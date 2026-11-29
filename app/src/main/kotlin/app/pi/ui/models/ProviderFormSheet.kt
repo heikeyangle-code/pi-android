@@ -1072,7 +1072,7 @@ private fun ProbeModelsPickerSheet(
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(
                         tr("选择要导入的模型", "Select Models to Import"),
-                        style = PiType.sheetTitle,
+                        style = PiType.title,
                         color = MaterialTheme.colorScheme.onSurface,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
