@@ -122,6 +122,21 @@ data class ProviderForm(
     ) {
         val hasCost: Boolean
             get() = listOf(costInput, costOutput, costCacheRead, costCacheWrite, costImageOutput).any { it.isNotBlank() }
+
+        /** 是否是点击「添加模型」后尚未填写任何字段的纯空白占位行。 */
+        val isBlankPlaceholder: Boolean
+            get() = id.isBlank() &&
+                name.isBlank() &&
+                api.isBlank() &&
+                baseUrl.isBlank() &&
+                !reasoning &&
+                !acceptsImages &&
+                contextWindow.isBlank() &&
+                maxTokens.isBlank() &&
+                !hasCost &&
+                costExtra.isEmpty() &&
+                compat.isEmpty &&
+                extra.isEmpty()
     }
 
     /** 若该 provider 在 `models.json` 里配置了 `modelOverrides`（用于覆盖内置模型参数），返回覆盖条数。 */
@@ -376,6 +391,49 @@ data class ProviderForm(
                 cleaned.isNotEmpty() -> cleaned
                 else -> tr("保存失败，请检查配置。", "Save failed. Please check your configuration.")
             }
+        }
+
+        /** 将上游接口探测到的模型映射为表单条目；仅填充上游明确返回的元数据，不覆盖未声明字段。 */
+        fun fromProbedModel(
+            id: String,
+            name: String? = null,
+            contextWindow: Int? = null,
+            maxTokens: Int? = null,
+            reasoning: Boolean? = null,
+            acceptsImages: Boolean? = null,
+        ): ModelForm {
+            val cleanId = id.trim()
+            val cleanName = name?.trim()?.takeIf { it.isNotEmpty() && it != cleanId }.orEmpty()
+            return ModelForm(
+                id = cleanId,
+                name = cleanName,
+                contextWindow = contextWindow?.takeIf { it > 0 }?.toString().orEmpty(),
+                maxTokens = maxTokens?.takeIf { it > 0 }?.toString().orEmpty(),
+                reasoning = reasoning == true,
+                acceptsImages = acceptsImages == true,
+            )
+        }
+
+        /**
+         * 将探测勾选的模型追加进已有模型列表：
+         * - 已存在的模型（按 trim 后的 ID 匹配）原样保留，绝不覆盖用户已手调的参数；
+         * - 忽略空白 ID，并对本次勾选列表自身去重；
+         * - 导入至少 1 个新模型时，自动清理此前误点「添加模型」留下的纯空白占位行。
+         */
+        fun mergeProbedModels(
+            existing: List<ModelForm>,
+            incoming: List<ModelForm>,
+        ): List<ModelForm> {
+            val seen = existing.mapNotNull { it.id.trim().takeIf(String::isNotEmpty) }.toMutableSet()
+            val added = ArrayList<ModelForm>(incoming.size)
+            for (m in incoming) {
+                val id = m.id.trim()
+                if (id.isEmpty() || !seen.add(id)) continue
+                added += m.copy(id = id)
+            }
+            if (added.isEmpty()) return existing
+            val base = existing.filterNot { it.isBlankPlaceholder }
+            return base + added
         }
 
         private fun str(e: JsonElement?): String = (e as? JsonPrimitive)?.content.orEmpty()

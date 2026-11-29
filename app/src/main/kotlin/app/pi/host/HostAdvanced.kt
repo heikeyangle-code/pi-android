@@ -120,6 +120,57 @@ class HostAdvanced(private val commands: HostCommands) {
 
     suspend fun removeProvider(id: String) { commands.call("models.config.removeProvider", JsonObject(mapOf("id" to JsonPrimitive(id)))) }
 
+    data class ProbedModel(
+        val id: String,
+        val name: String? = null,
+        val contextWindow: Int? = null,
+        val maxTokens: Int? = null,
+        val reasoning: Boolean? = null,
+        val acceptsImages: Boolean? = null,
+    )
+
+    data class ProbeModelsResult(
+        val endpoint: String,
+        val models: List<ProbedModel>,
+    )
+
+    /** 从上游供应商端点拉取可用模型列表（仅用于表单填表辅助，不写盘）。 */
+    suspend fun probeProviderModels(
+        baseUrl: String,
+        api: String? = null,
+        apiKey: String? = null,
+        authHeader: Boolean = false,
+        headers: Map<String, String> = emptyMap(),
+        providerId: String? = null,
+    ): ProbeModelsResult {
+        val args = JsonObject(
+            buildMap {
+                put("baseUrl", JsonPrimitive(baseUrl))
+                api?.trim()?.takeIf { it.isNotEmpty() }?.let { put("api", JsonPrimitive(it)) }
+                apiKey?.trim()?.takeIf { it.isNotEmpty() }?.let { put("apiKey", JsonPrimitive(it)) }
+                if (authHeader) put("authHeader", JsonPrimitive(true))
+                if (headers.isNotEmpty()) {
+                    put("headers", JsonObject(headers.mapValues { (_, v) -> JsonPrimitive(v) }))
+                }
+                providerId?.trim()?.takeIf { it.isNotEmpty() }?.let { put("providerId", JsonPrimitive(it)) }
+            },
+        )
+        val d = commands.call("models.config.probe", args, PROBE_MS).data
+        val models = rows(d["models"]).mapNotNull { row ->
+            val id = str(row["id"])?.trim().orEmpty()
+            if (id.isEmpty()) return@mapNotNull null
+            ProbedModel(
+                id = id,
+                name = str(row["name"])?.trim()?.takeIf { it.isNotEmpty() },
+                contextWindow = int(row["contextWindow"]),
+                maxTokens = int(row["maxTokens"]),
+                reasoning = (row["reasoning"] as? JsonPrimitive)?.content?.toBooleanStrictOrNull(),
+                acceptsImages = (row["acceptsImages"] as? JsonPrimitive)?.content?.toBooleanStrictOrNull(),
+            )
+        }
+        return ProbeModelsResult(endpoint = str(d["endpoint"]).orEmpty(), models = models)
+    }
+
     // ---- 命令与快捷键冲突诊断（catalog.diagnostics） ----
     data class CatalogDiagnostic(val kind: String, val message: String, val path: String?)
 
@@ -152,5 +203,8 @@ class HostAdvanced(private val commands: HostCommands) {
     private fun int(e: JsonElement?): Int? = (e as? JsonPrimitive)?.content?.toIntOrNull()
     private fun JsonElement?.orEmptyElement(): JsonElement = this ?: JsonNull
 
-    private companion object { const val LONG_MS = 180_000L }
+    private companion object {
+        const val LONG_MS = 180_000L
+        const val PROBE_MS = 20_000L
+    }
 }

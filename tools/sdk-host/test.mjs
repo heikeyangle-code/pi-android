@@ -467,6 +467,81 @@ try {
   expect("models.config.get 报出 SDK 的解析错误", /Failed to parse models.json/.test((await h.call("models.config.get")).data.error ?? ""));
   expect("整份 set 可以修好损坏的文件", (await h.call("models.config.set", { config: { providers: {} } })).ok);
   expect("models.config.setProvider 缺 id → bad_args", (await h.call("models.config.setProvider", { provider: good })).error?.code === "bad_args");
+  // ---- 6d-probe. models.config.probe：上游模型列表拉取（OpenAI + /v1 回退 / Anthropic / Gemini / 错误处理） ----
+  const probeSrv = createServer((req, res) => {
+    if (req.url === "/v1/models" && req.headers.authorization === "Bearer probe-key") {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({
+        data: [
+          {
+            id: "deepseek-r1",
+            name: "DeepSeek R1",
+            context_length: 131072,
+            max_completion_tokens: 16384,
+            supported_parameters: ["reasoning"],
+            architecture: { input_modalities: ["text", "image"] },
+          },
+          { id: "deepseek-r1" },
+          { id: "gpt-4o" },
+        ],
+      }));
+      return;
+    }
+    if (req.url === "/anthropic/v1/models" && req.headers["x-api-key"] === "ant-key" && req.headers["anthropic-version"] === "2023-06-01") {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ data: [{ id: "claude-sonnet-4-5", display_name: "Claude Sonnet 4.5" }] }));
+      return;
+    }
+    if (req.url === "/gemini/v1beta/models" && req.headers["x-goog-api-key"] === "gem-key") {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({
+        models: [{ name: "models/gemini-2.5-pro", displayName: "Gemini 2.5 Pro", inputTokenLimit: 1048576, outputTokenLimit: 65536 }],
+      }));
+      return;
+    }
+    if (req.url === "/unauth/models") {
+      res.writeHead(401, { "content-type": "application/json" });
+      res.end(JSON.stringify({ error: { message: "invalid api key" } }));
+      return;
+    }
+    res.writeHead(404, { "content-type": "application/json" });
+    res.end(JSON.stringify({ error: "not found" }));
+  });
+  await new Promise((r) => probeSrv.listen(0, "127.0.0.1", r));
+  const probeBase = `http://127.0.0.1:${probeSrv.address().port}`;
+  try {
+    const pOai = await h.call("models.config.probe", { baseUrl: probeBase, api: "openai-completions", apiKey: "probe-key" });
+    expect(
+      "models.config.probe：OpenAI /models 404 自动回退 /v1/models 并解析元数据去重",
+      pOai.ok &&
+        pOai.data.endpoint === `${probeBase}/v1/models` &&
+        pOai.data.models.length === 2 &&
+        pOai.data.models[0].id === "deepseek-r1" &&
+        pOai.data.models[0].contextWindow === 131072 &&
+        pOai.data.models[0].maxTokens === 16384 &&
+        pOai.data.models[0].reasoning === true &&
+        pOai.data.models[0].acceptsImages === true,
+      JSON.stringify(pOai.error ?? pOai.data),
+    );
+    const pAnt = await h.call("models.config.probe", { baseUrl: `${probeBase}/anthropic`, api: "anthropic-messages", apiKey: "ant-key" });
+    expect(
+      "models.config.probe：Anthropic x-api-key + display_name",
+      pAnt.ok && pAnt.data.models.length === 1 && pAnt.data.models[0].id === "claude-sonnet-4-5" && pAnt.data.models[0].name === "Claude Sonnet 4.5",
+      JSON.stringify(pAnt.error ?? pAnt.data),
+    );
+    const pGem = await h.call("models.config.probe", { baseUrl: `${probeBase}/gemini`, api: "google-generative-ai", apiKey: "gem-key" });
+    expect(
+      "models.config.probe：Gemini 剥离 models/ 前缀与上下文字段",
+      pGem.ok && pGem.data.models.length === 1 && pGem.data.models[0].id === "gemini-2.5-pro" && pGem.data.models[0].contextWindow === 1048576,
+      JSON.stringify(pGem.error ?? pGem.data),
+    );
+    const p401 = await h.call("models.config.probe", { baseUrl: `${probeBase}/unauth`, apiKey: "wrong" });
+    expect("models.config.probe：401 鉴权失败直接拒绝", p401.error?.code === "rejected" && /401/.test(p401.error.message), JSON.stringify(p401.error));
+    const pBed = await h.call("models.config.probe", { baseUrl: probeBase, api: "bedrock-converse-stream" });
+    expect("models.config.probe：Bedrock 协议明确返回 unsupported", pBed.error?.code === "unsupported", JSON.stringify(pBed.error));
+  } finally {
+    probeSrv.close();
+  }
 
   // ---- 6d. 已加载资源与项目信任（对照 SDK：resource-loader / trust-manager / project-trust） ----
   mkdirSync(join(h.agentDir, "skills", "user-skill"), { recursive: true });

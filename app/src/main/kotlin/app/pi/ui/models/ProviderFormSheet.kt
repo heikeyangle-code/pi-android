@@ -2,23 +2,32 @@ package app.pi.ui.models
 
 import android.content.ClipboardManager
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -31,17 +40,21 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import app.pi.host.HostAdvanced
 import app.pi.i18n.tr
 import app.pi.models.ProviderForm
 import app.pi.ui.components.PiPrimaryButton
 import app.pi.ui.components.PiSecondaryButton
 import app.pi.ui.components.PiSheet
+import app.pi.ui.components.PiSheetChromeMetrics
+import app.pi.ui.components.PiSpinner
 import app.pi.ui.components.PiType
 import app.pi.ui.settings.McpSegmentedTrack
 import app.pi.ui.settings.PiSettingsChip
@@ -86,6 +99,10 @@ internal fun ProviderFormSheet(
     var confirmDelete by remember { mutableStateOf(false) }
     var open by remember(initial) { mutableStateOf<Int?>(if (initial.models.size == 1) 0 else null) }
     var providerCompatOpen by remember(initial) { mutableStateOf(initial.compat.hasUiFields) }
+    var probing by remember(initial) { mutableStateOf(false) }
+    var probeError by remember(initial) { mutableStateOf<String?>(null) }
+    var probeNotice by remember(initial) { mutableStateOf<String?>(null) }
+    var probeResult by remember(initial) { mutableStateOf<HostAdvanced.ProbeModelsResult?>(null) }
 
     val idCheck = if (isNew) checkNewProviderId(f.id, customIds, knownIds) else IdCheck.Ok
     val overriding = if (isNew) idCheck == IdCheck.OverridesBuiltin else initial.id in knownIds
@@ -408,35 +425,171 @@ internal fun ProviderFormSheet(
                 if (overriding && f.models.isEmpty()) tr("模型（可选：沿用内置目录）", "Models (optional: inherits built-in)")
                 else tr("模型（${f.models.size}）", "Models (${f.models.size})"),
                 trailing = {
-                    Surface(
-                        onClick = {
-                            f = f.copy(models = f.models + ProviderForm.ModelForm())
-                            open = f.models.lastIndex
-                        },
-                        shape = RoundedCornerShape(8.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainerLow,
-                        border = BorderStroke(PiSpacing.hairlineThin, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.72f)),
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(3.dp),
+                        Surface(
+                            onClick = {
+                                if (probing || saving) return@Surface
+                                probeError = null
+                                probeNotice = null
+                                val effectiveBaseUrl = f.baseUrl.trim().ifBlank { activeHint?.defaultBaseUrl.orEmpty().trim() }
+                                if (effectiveBaseUrl.isEmpty()) {
+                                    probeError = tr(
+                                        "请先在上方填写 Base URL，再点「拉取模型」。",
+                                        "Enter a Base URL above before fetching models.",
+                                    )
+                                    return@Surface
+                                }
+                                val parsedHeaders = ProviderForm.parseHeaders(f.headersText)
+                                if (parsedHeaders == null) {
+                                    probeError = tr(
+                                        "自定义请求头格式有误（需每行「名称: 值」），请修正后再拉取。",
+                                        "Invalid custom headers (use one 'Name: Value' per line). Fix before fetching.",
+                                    )
+                                    return@Surface
+                                }
+                                val h = host()
+                                if (h == null) {
+                                    probeError = tr("引擎没在运行。", "Engine is not running.")
+                                    return@Surface
+                                }
+                                val effectiveApi = f.api.trim().ifBlank { activeHint?.defaultApi.orEmpty().trim() }
+                                probing = true
+                                scope.launch {
+                                    runCatching {
+                                        h.advanced.probeProviderModels(
+                                            baseUrl = effectiveBaseUrl,
+                                            api = effectiveApi.ifBlank { null },
+                                            apiKey = f.apiKey.trim().ifBlank { null },
+                                            authHeader = f.authHeader,
+                                            headers = parsedHeaders,
+                                            providerId = activeId.ifBlank { null },
+                                        )
+                                    }.onSuccess { result ->
+                                        probing = false
+                                        if (result.models.isEmpty()) {
+                                            probeNotice = tr(
+                                                "接口未返回可用模型（${result.endpoint}），可点「添加模型」手动填写。",
+                                                "Endpoint returned 0 models (${result.endpoint}). You can still add models manually.",
+                                            )
+                                        } else {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            probeResult = result
+                                        }
+                                    }.onFailure { err ->
+                                        probing = false
+                                        probeError = err.message?.takeIf { it.isNotBlank() }
+                                            ?: tr("拉取模型失败，可改用「添加模型」手动填写。", "Failed to fetch models. You can still add models manually.")
+                                    }
+                                }
+                            },
+                            enabled = !probing && !saving,
+                            shape = RoundedCornerShape(8.dp),
+                            color = palette.accent.copy(alpha = 0.12f),
+                            border = BorderStroke(PiSpacing.hairlineThin, palette.accent.copy(alpha = 0.42f)),
                         ) {
-                            Icon(
-                                Icons.Filled.Add,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier.size(14.dp),
-                            )
-                            Text(
-                                tr("添加模型", "Add Model"),
-                                style = PiTheme.text.meta.copy(fontWeight = FontWeight.Medium),
-                                color = MaterialTheme.colorScheme.onSurface,
-                            )
+                            Row(
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                if (probing) {
+                                    PiSpinner(size = 12.dp, color = palette.accent)
+                                } else {
+                                    Icon(
+                                        Icons.Filled.Refresh,
+                                        contentDescription = null,
+                                        tint = palette.accent,
+                                        modifier = Modifier.size(14.dp),
+                                    )
+                                }
+                                Text(
+                                    if (probing) tr("拉取中…", "Fetching…") else tr("拉取模型", "Fetch"),
+                                    style = PiTheme.text.meta.copy(fontWeight = FontWeight.Medium),
+                                    color = palette.accent,
+                                )
+                            }
+                        }
+                        Surface(
+                            onClick = {
+                                probeNotice = null
+                                f = f.copy(models = f.models + ProviderForm.ModelForm())
+                                open = f.models.lastIndex
+                            },
+                            shape = RoundedCornerShape(8.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            border = BorderStroke(PiSpacing.hairlineThin, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.72f)),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(3.dp),
+                            ) {
+                                Icon(
+                                    Icons.Filled.Add,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.size(14.dp),
+                                )
+                                Text(
+                                    tr("添加模型", "Add Model"),
+                                    style = PiTheme.text.meta.copy(fontWeight = FontWeight.Medium),
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                )
+                            }
                         }
                     }
                 },
             )
+            probeError?.let { msg ->
+                ModelsCard(onClick = { probeError = null }) {
+                    Column(Modifier.padding(ModelsCardPadding), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Text(msg, style = PiTheme.text.meta, color = palette.error)
+                        Text(
+                            tr("轻点关闭 · 仍可随时点「添加模型」手动填写", "Tap to dismiss · You can still add models manually"),
+                            style = PiTheme.text.meta,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+            probeNotice?.let { msg ->
+                ModelsCard(onClick = { probeNotice = null }) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(ModelsCardPadding),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(
+                            Icons.Filled.CheckCircle,
+                            contentDescription = null,
+                            tint = palette.success,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Text(
+                            msg,
+                            style = PiTheme.text.meta,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+            }
+            if (f.models.isEmpty() && !overriding) {
+                ModelsCard {
+                    Text(
+                        tr(
+                            "尚未添加模型。填写 Base URL 与 API Key 后可点右上角「拉取模型」自动发现，或点「添加模型」手动录入。",
+                            "No models yet. Fill Base URL & API Key then tap \"Fetch\" to discover models, or tap \"Add Model\" to enter manually.",
+                        ),
+                        style = PiTheme.text.meta,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(ModelsCardPadding),
+                    )
+                }
+            }
             f.models.forEachIndexed { i, m ->
                 val expanded = open == i
                 val hasModelAdvanced = m.api.isNotBlank() ||
@@ -684,6 +837,44 @@ internal fun ProviderFormSheet(
         }
     }
 
+    probeResult?.let { result ->
+        val existingIds = remember(f.models) {
+            f.models.mapNotNull { it.id.trim().takeIf(String::isNotEmpty) }.toSet()
+        }
+        ProbeModelsPickerSheet(
+            result = result,
+            existingIds = existingIds,
+            onDismiss = { probeResult = null },
+            onConfirm = { picked ->
+                val incoming = picked.map {
+                    ProviderForm.fromProbedModel(
+                        id = it.id,
+                        name = it.name,
+                        contextWindow = it.contextWindow,
+                        maxTokens = it.maxTokens,
+                        reasoning = it.reasoning,
+                        acceptsImages = it.acceptsImages,
+                    )
+                }
+                val beforeIds = f.models.mapNotNull { it.id.trim().takeIf(String::isNotEmpty) }.toSet()
+                val merged = ProviderForm.mergeProbedModels(f.models, incoming)
+                val addedCount = merged.count { it.id.trim().isNotEmpty() && it.id.trim() !in beforeIds }
+                f = f.copy(models = merged)
+                if (addedCount == 1) {
+                    open = merged.lastIndex
+                }
+                probeResult = null
+                if (addedCount > 0) {
+                    probeError = null
+                    probeNotice = tr(
+                        "已导入 $addedCount 个模型，可点开任意模型微调参数，最后点「保存配置」生效。",
+                        "Imported $addedCount model(s). Tap any model to fine-tune settings, then tap Save.",
+                    )
+                }
+            },
+        )
+    }
+
     if (confirmDelete && !isNew) {
         PiSettingsDialog(
             onDismissRequest = { confirmDelete = false },
@@ -825,4 +1016,348 @@ private fun CompatTriStateRow(
             },
         )
     }
+}
+
+/** 从上游 `/models` 接口拉取后的移动端多选导入面板（保留已有手调模型，支持搜索、筛选未添加、批量勾选）。 */
+@Composable
+private fun ProbeModelsPickerSheet(
+    result: HostAdvanced.ProbeModelsResult,
+    existingIds: Set<String>,
+    onDismiss: () -> Unit,
+    onConfirm: (List<HostAdvanced.ProbedModel>) -> Unit,
+) {
+    val palette = PiTheme.palette
+    var query by remember(result) { mutableStateOf("") }
+    var onlyNew by remember(result) { mutableStateOf(false) }
+    var selectedIds by remember(result) { mutableStateOf<Set<String>>(emptySet()) }
+
+    val availableCount = remember(result, existingIds) {
+        result.models.count { it.id !in existingIds }
+    }
+    val hasExistingOverlap = availableCount < result.models.size
+
+    val filtered = remember(result, query, onlyNew, existingIds) {
+        val q = query.trim().lowercase()
+        result.models.filter { m ->
+            if (onlyNew && m.id in existingIds) return@filter false
+            if (q.isEmpty()) return@filter true
+            m.id.lowercase().contains(q) || (m.name?.lowercase()?.contains(q) == true)
+        }
+    }
+    val selectableFilteredIds = remember(filtered, existingIds) {
+        filtered.mapNotNull { m -> m.id.takeIf { it !in existingIds } }
+    }
+    val allFilteredSelected = selectableFilteredIds.isNotEmpty() && selectableFilteredIds.all { it in selectedIds }
+
+    val endpointDisplay = remember(result.endpoint) {
+        result.endpoint.removePrefix("https://").removePrefix("http://")
+    }
+
+    PiSheet(
+        onDismiss = onDismiss,
+        fullHeight = result.models.size > 6,
+        resetKey = result.endpoint,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = PiSettingsMetrics.pageHorizontal, vertical = 4.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        tr("选择要导入的模型", "Select Models to Import"),
+                        style = PiType.sheetTitle,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        if (availableCount == 0) {
+                            tr(
+                                "共 ${result.models.size} 个模型（均已在列表中） · $endpointDisplay",
+                                "${result.models.size} models (all already added) · $endpointDisplay",
+                            )
+                        } else {
+                            tr(
+                                "发现 ${result.models.size} 个模型 · $endpointDisplay",
+                                "Found ${result.models.size} models · $endpointDisplay",
+                            )
+                        },
+                        style = PiTheme.text.meta,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .size(28.dp)
+                        .clip(CircleShape)
+                        .background(PiSheetChromeMetrics.sheetControlBg)
+                        .clickable(onClickLabel = tr("关闭", "Close"), onClick = onDismiss),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Close,
+                        contentDescription = tr("关闭", "Close"),
+                        modifier = Modifier.size(16.dp),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+
+            if (result.models.size >= 5) {
+                ModelsSearchBar(
+                    value = query,
+                    onValueChange = { query = it },
+                    placeholder = tr("搜索模型 ID 或名称", "Filter by model ID or name"),
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (hasExistingOverlap) {
+                        PiSettingsChip(
+                            text = tr("全部 (${result.models.size})", "All (${result.models.size})"),
+                            active = !onlyNew,
+                            onClick = { onlyNew = false },
+                        )
+                        PiSettingsChip(
+                            text = tr("未添加 ($availableCount)", "New ($availableCount)"),
+                            active = onlyNew,
+                            onClick = { onlyNew = true },
+                        )
+                    } else {
+                        Text(
+                            if (query.isBlank()) {
+                                tr("已选 ${selectedIds.size} / ${result.models.size}", "Selected ${selectedIds.size} / ${result.models.size}")
+                            } else {
+                                tr("匹配 ${filtered.size} 个 · 已选 ${selectedIds.size}", "${filtered.size} matched · ${selectedIds.size} selected")
+                            },
+                            style = PiTheme.text.meta,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+                if (selectableFilteredIds.isNotEmpty()) {
+                    Surface(
+                        onClick = {
+                            selectedIds = if (allFilteredSelected) {
+                                selectedIds - selectableFilteredIds.toSet()
+                            } else {
+                                selectedIds + selectableFilteredIds
+                            }
+                        },
+                        shape = RoundedCornerShape(8.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        border = BorderStroke(PiSpacing.hairlineThin, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)),
+                    ) {
+                        Text(
+                            if (allFilteredSelected) tr("取消全选", "Clear") else tr("全选当前", "Select All"),
+                            style = PiTheme.text.meta.copy(fontWeight = FontWeight.Medium),
+                            color = palette.accent,
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                        )
+                    }
+                }
+            }
+        }
+
+        val listModifier = Modifier
+            .weight(1f, fill = result.models.size > 6)
+            .fillMaxWidth()
+
+        if (filtered.isEmpty()) {
+            Box(
+                modifier = listModifier.padding(horizontal = PiSettingsMetrics.pageHorizontal, vertical = 28.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    tr("没有匹配的模型", "No matching models"),
+                    style = PiTheme.text.prose,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        } else {
+            LazyColumn(
+                modifier = listModifier,
+                contentPadding = PaddingValues(
+                    start = PiSettingsMetrics.pageHorizontal,
+                    end = PiSettingsMetrics.pageHorizontal,
+                    top = 6.dp,
+                    bottom = 12.dp,
+                ),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                itemsIndexed(filtered, key = { _, m -> m.id }) { _, model ->
+                    val alreadyAdded = model.id in existingIds
+                    val checked = model.id in selectedIds
+                    ProbeModelRow(
+                        model = model,
+                        checked = checked,
+                        alreadyAdded = alreadyAdded,
+                        onToggle = {
+                            if (alreadyAdded) return@ProbeModelRow
+                            selectedIds = if (checked) selectedIds - model.id else selectedIds + model.id
+                        },
+                    )
+                }
+            }
+        }
+
+        Surface(
+            color = MaterialTheme.colorScheme.surfaceContainerLow,
+            border = BorderStroke(PiSpacing.hairlineThin, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.50f)),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = PiSettingsMetrics.pageHorizontal, vertical = 10.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                PiSecondaryButton(
+                    label = tr("取消", "Cancel"),
+                    onClick = onDismiss,
+                )
+                PiPrimaryButton(
+                    label = if (selectedIds.isEmpty()) {
+                        tr("请选择模型", "Select Models")
+                    } else {
+                        tr("导入 ${selectedIds.size} 个模型", "Import ${selectedIds.size} Model(s)")
+                    },
+                    enabled = selectedIds.isNotEmpty(),
+                    modifier = Modifier.weight(1f),
+                    onClick = {
+                        val picked = result.models.filter { it.id in selectedIds && it.id !in existingIds }
+                        onConfirm(picked)
+                    },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ProbeModelRow(
+    model: HostAdvanced.ProbedModel,
+    checked: Boolean,
+    alreadyAdded: Boolean,
+    onToggle: () -> Unit,
+) {
+    val palette = PiTheme.palette
+    val borderColor = when {
+        checked -> palette.accent.copy(alpha = 0.55f)
+        else -> MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
+    }
+    val containerColor = when {
+        checked -> palette.accent.copy(alpha = 0.08f)
+        alreadyAdded -> MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.65f)
+        else -> MaterialTheme.colorScheme.surfaceContainerLow
+    }
+
+    Surface(
+        onClick = onToggle,
+        enabled = !alreadyAdded,
+        shape = RoundedCornerShape(12.dp),
+        color = containerColor,
+        border = BorderStroke(PiSpacing.hairlineThin, borderColor),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(20.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(
+                        when {
+                            alreadyAdded -> MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
+                            checked -> palette.accent
+                            else -> MaterialTheme.colorScheme.surface
+                        },
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (checked || alreadyAdded) {
+                    Icon(
+                        imageVector = Icons.Filled.Check,
+                        contentDescription = null,
+                        modifier = Modifier.size(14.dp),
+                        tint = if (alreadyAdded) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onPrimary,
+                    )
+                } else {
+                    Surface(
+                        modifier = Modifier.size(20.dp),
+                        shape = RoundedCornerShape(6.dp),
+                        color = MaterialTheme.colorScheme.surface,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    ) {}
+                }
+            }
+
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    model.name?.takeIf { it.isNotBlank() } ?: model.id,
+                    style = PiTheme.text.prose.copy(fontWeight = FontWeight.Medium),
+                    color = if (alreadyAdded) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (!model.name.isNullOrBlank() && model.name != model.id) {
+                    Text(
+                        model.id,
+                        style = PiTheme.text.monoSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                val tags = buildList {
+                    model.contextWindow?.takeIf { it > 0 }?.let { add(formatCompactTokens(it)) }
+                    model.maxTokens?.takeIf { it > 0 }?.let { add(tr("输出 ${formatCompactTokens(it)}", "Max ${formatCompactTokens(it)}")) }
+                    if (model.reasoning == true) add(tr("推理", "Reasoning"))
+                    if (model.acceptsImages == true) add(tr("视觉", "Vision"))
+                }
+                if (tags.isNotEmpty()) {
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        tags.forEach { TagPill(it) }
+                    }
+                }
+            }
+
+            if (alreadyAdded) {
+                TagPill(tr("已添加", "Added"))
+            }
+        }
+    }
+}
+
+private fun formatCompactTokens(tokens: Int): String = when {
+    tokens >= 1_000_000 && tokens % 1_000_000 == 0 -> "${tokens / 1_000_000}M"
+    tokens >= 1_048_576 && tokens % 1_048_576 == 0 -> "${tokens / 1_048_576}M"
+    tokens >= 1_000_000 -> "${String.format(java.util.Locale.US, "%.1f", tokens / 1_000_000.0)}M"
+    tokens >= 1_024 && tokens % 1_024 == 0 -> "${tokens / 1_024}K"
+    tokens >= 1_000 -> "${tokens / 1_000}K"
+    else -> tokens.toString()
 }

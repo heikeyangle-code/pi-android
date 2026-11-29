@@ -163,4 +163,67 @@ class ProviderFormTest {
         assertTrue(!formatted.contains("Provider deepseek:"))
         assertTrue(formatted.contains("deepseek"))
     }
+
+    @Test
+    fun mergeProbedModelsPreservesExistingDropsBlankPlaceholderAndDeduplicates() {
+        val handTuned = ProviderForm.ModelForm(
+            id = "deepseek-r1",
+            name = "My Hand-Tuned R1",
+            contextWindow = "65536",
+            reasoning = true,
+            costInput = "0.55",
+        )
+        val blankPlaceholder = ProviderForm.ModelForm()
+        val incoming = listOf(
+            ProviderForm.fromProbedModel(
+                id = " deepseek-r1 ",
+                name = "Upstream R1",
+                contextWindow = 131072,
+                reasoning = false,
+            ),
+            ProviderForm.fromProbedModel(
+                id = "gpt-4o",
+                name = "gpt-4o",
+                contextWindow = 128000,
+                maxTokens = 16384,
+                reasoning = null,
+                acceptsImages = true,
+            ),
+            ProviderForm.fromProbedModel(id = "gpt-4o", name = "Duplicate"),
+            ProviderForm.fromProbedModel(id = "   "),
+            ProviderForm.fromProbedModel(
+                id = "claude-sonnet-4-5",
+                name = "Claude Sonnet 4.5",
+                reasoning = true,
+            ),
+        )
+        val merged = ProviderForm.mergeProbedModels(listOf(handTuned, blankPlaceholder), incoming)
+        assertEquals(3, merged.size)
+        // Existing model untouched, blank placeholder cleaned
+        assertEquals("My Hand-Tuned R1", merged[0].name)
+        assertEquals("65536", merged[0].contextWindow)
+        assertEquals("0.55", merged[0].costInput)
+        // Newly added models have clean metadata and serialize to valid Pi models.json
+        assertEquals("gpt-4o", merged[1].id)
+        assertEquals("", merged[1].name) // stripped when identical to id
+        assertEquals("128000", merged[1].contextWindow)
+        assertEquals("16384", merged[1].maxTokens)
+        assertEquals(true, merged[1].acceptsImages)
+        assertEquals(false, merged[1].reasoning)
+        assertEquals("claude-sonnet-4-5", merged[2].id)
+        assertEquals("Claude Sonnet 4.5", merged[2].name)
+        assertEquals(true, merged[2].reasoning)
+
+        val serialized = ProviderForm(
+            id = "gw",
+            baseUrl = "https://gw.example.com/v1",
+            api = "openai-completions",
+            models = merged,
+        ).toJson()
+        assertTrue(serialized is ProviderForm.Result.Ok)
+        val arr = (serialized as ProviderForm.Result.Ok).json["models"]!!.jsonArray
+        assertEquals(3, arr.size)
+        assertEquals("gpt-4o", arr[1].jsonObject["id"]!!.jsonPrimitive.content)
+        assertEquals("128000", arr[1].jsonObject["contextWindow"]!!.jsonPrimitive.content)
+    }
 }
