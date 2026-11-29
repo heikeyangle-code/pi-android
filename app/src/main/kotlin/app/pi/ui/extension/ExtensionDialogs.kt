@@ -223,7 +223,7 @@ private fun SelectSheetContent(
             ) {
                 if (filtered.isEmpty()) {
                     Text(
-                        tr("没有匹配「$query」的选项。", "No options matching "$query"."),
+                        tr("没有匹配「$query」的选项。", "No options matching \"$query\"."),
                         style = PiTheme.text.meta,
                         color = palette.muted,
                         modifier = Modifier.padding(PiSpacing.cardPadding),
@@ -331,8 +331,7 @@ private fun EditorSheetContent(
     backlog: Int,
     onAnswer: (String, ExtensionAnswer) -> Unit,
 ) {
-    val lines = remember(draft) { if (draft.isEmpty()) 0 else draft.count { it == '
-' } + 1 }
+    val lines = remember(draft) { if (draft.isEmpty()) 0 else draft.count { it == '\n' } + 1 }
     val clipboard = LocalClipboardManager.current
     val haptic = LocalHapticFeedback.current
 
