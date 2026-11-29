@@ -4,7 +4,9 @@ import app.pi.host.HostRequest
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class HostDialogMappingTest {
@@ -70,5 +72,16 @@ class HostDialogMappingTest {
         assertNull(
             req(id = "r5", method = "auth.prompt", json = """{"message":"Enter code"}""").toExtensionDialog(),
         )
+    }
+
+    @Test
+    fun `isNavigationSelectOption recognizes back and cancel rows including ANSI labels`() {
+        assertTrue(isNavigationSelectOption("← 返回上一级"))
+        assertTrue(isNavigationSelectOption("\u001b[2m✕ 关闭\u001b[0m"))
+        assertTrue(isNavigationSelectOption("↩ 撤销上次变更"))
+        assertTrue(isNavigationSelectOption("Cancel"))
+        assertFalse(isNavigationSelectOption("1. 📋 本局动态"))
+        assertFalse(isNavigationSelectOption("📊 打开世界面板（全部功能）"))
+        assertEquals(9, SelectFilterMinOptions)
     }
 }

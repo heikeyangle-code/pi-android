@@ -13,7 +13,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -39,6 +38,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -49,6 +49,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
@@ -60,56 +61,26 @@ import app.pi.ui.components.PiAutoFocus
 import app.pi.ui.components.PiDialog
 import app.pi.ui.components.PiDialogAction
 import app.pi.ui.components.PiDialogActions
+import app.pi.ui.components.PiSheet
+import app.pi.ui.components.PiSheetChromeMetrics
 import app.pi.ui.settings.PiEditorField
 import app.pi.ui.settings.PiSettingsMetrics
-import app.pi.ui.components.PiSheet
 import app.pi.ui.theme.PiSpacing
 import app.pi.ui.theme.PiTheme
-import kotlin.math.roundToInt
 
 /**
- * v2 renderings of pi's four blocking dialog methods.
+ * 扩展阻塞式交互弹窗宿主（对应 Pi SDK `ctx.ui.select` / `confirm` / `input` / `editor`）。
  *
- * The shapes follow `docs/rpc.md` §"Extension UI Requests" one for one:
+ * ## 针对 Pi 扩展机制与手机单手操作的设计
  *
- *   select  title + options              -> `value` (the chosen option)
- *   confirm title + message              -> `confirmed` true/false
- *   input   title + placeholder          -> `value`
- *   editor  title + prefill (multi-line) -> `value`
- *
- * Every dialog can also be dismissed, which is pi's own Escape semantics: the
- * extension receives `undefined` for select/input/editor and `false` for confirm
- * (`docs/rpc.md` §"Cancellation response", `rpc-mode.ts` `createDialogPromise`).
- * So [onDismissRequest] answers [ExtensionAnswer.Cancelled]; it does not merely
- * close a window. A dialog this app hides without answering is exactly the
- * deadlock this file exists to remove.
- *
- * [onAnswer] receives the request id as well as the answer; the caller must use
- * that id as the correlation key. A timeout can resolve a dialog in the same
- * frame the user taps it, and by then the queue head is already the *next*
- * request — without the id, the tap would answer a different extension's promise
- * with the wrong value.
- *
- * ## Shell (`06 §2` 对话框, `phone55`–`phone58`)
- *
- * Max width 330, radius 14, `padding:18px 16px 12px`, a 1 px `borderMuted` rule, no
- * shadow. The shell is `ui/components/PiDialog.kt`, shared with the settings
- * dialogs; the board draws one `.b-dlg` for both, and the two shells had drifted
- * apart on the background (`surf-low` here, `surf-high` there) before the merge.
- * The board's own scrim, `rgba(0,0,0,.32)`, is drawn by that component.
- *
- * ## The three states this file has to make readable
- *
- *  - **awaiting** — the countdown: ten `3`-high segments (gap 1) above the message,
- *    filled in `warning` (the same tone as the `!`), plus the seconds in the title.
- *  - **queued** — `还有 N 个扩展对话框在排队`, in the footer.
- *  - **timeout** — `超时后自动拒绝/自动取消，晚到的回复会被丢弃。`, beside it.
- *
- * Both footer lines are one paragraph, which is how `phone55`/`phone57` show them
- * and why they are joined with a full stop instead of stacked: they are one
- * sentence about what happens to *this* request, not two unrelated notes.
- *
- * Colours come from [PiTheme.palette] only.
+ *  - **`select` 与 `editor` 统一走底部 [PiSheet]**：Pi 扩展常用多级嵌套 `select` 菜单（如 `/rp`
+ *    主菜单 → 子菜单 → 详情），统一留在底部拇指热区避免在居中弹窗与底部弹层之间来回跳动；
+ *    `editor` 也天然需要全宽与软键盘联动空间。
+ *  - **`confirm` 与 `input` 走居中 [PiDialog]**：权限/危险操作确认与单行快速输入在屏幕视觉焦点
+ *    居中呈现，输入时自动聚焦并随 `imePadding()` 避让软键盘。
+ *  - **`key(dialog.id)` + `resetKey = dialog.id` 强隔离**：当队列里前后两个扩展请求无缝顶上时，
+ *    外层窗口保持稳定无闪烁，内部草稿、筛选词、列表滚动位与拖拽位移全部按 `dialog.id` 干净重置，
+ *    绝不串号、绝不继承上一个弹窗的关闭或隐藏态。
  */
 @Composable
 fun ExtensionDialogHost(
@@ -118,157 +89,141 @@ fun ExtensionDialogHost(
     onAnswer: (String, ExtensionAnswer) -> Unit,
 ) {
     if (dialog == null) return
-    // The window, the scrim and the shell all come from `PiDialog` now (the same
-    // component the settings dialogs use), so this is one `Dialog` per request, not
-    // two nested ones. A dismissal still *answers* the request — pi treats it as
-    // Escape — rather than merely closing a window.
-    ExtensionDialogShell(dialog, backlog, onAnswer)
-}
 
-// ------------------------------------------------------------------- the shell
+    val useSheet = dialog.method == ExtensionDialogMethod.Select ||
+        dialog.method == ExtensionDialogMethod.Editor
 
-@Composable
-private fun ExtensionDialogShell(
-    dialog: ExtensionDialog,
-    backlog: Int,
-    onAnswer: (String, ExtensionAnswer) -> Unit,
-) {
-    // Keyed on the id so a promoted request starts empty instead of carrying the
-    // previous extension's answer over.
-    var draft by remember(dialog.id) { mutableStateOf(dialog.prefill.orEmpty()) }
-
-    // 长/宽的 select **换壳不换协议**（判定与阈值在 `ExtensionTextLines.selectNeedsSheet`，
-    // harness `text-lines` 钉着边界）：9 个以上选项在 330 宽的对话框里列表区（360dp ÷ 43dp
-    // 行高 = 8.4 行）必然内滚，任一标签超过 36 列则在对话框行里被省略号截掉 —— 这两种情况
-    // 改用 v2 的底部 sheet（正文余量 420dp、412 宽屏上一行约 49 列）。低于阈值仍是 `06 §2`
-    // 把扩展 select 归类的那个对话框。回包六条协议逐条不变，input/confirm/editor 不走这里。
-    if (dialog.method == ExtensionDialogMethod.Select &&
-        dialog.options.isNotEmpty() &&
-        selectNeedsSheet(dialog.options.map { visibleColumns(chromeText(it)) })
-    ) {
-        SelectSheetBody(dialog, backlog, onAnswer)
-        return
-    }
-
-    // 多行编辑器在 330dp 居中小弹窗里叠加软键盘极难编辑：改用全宽底部面板承载，
-    // 保留完整协议（回包 id / value / cancelled / timeout 倒计时完全不变）。
-    if (dialog.method == ExtensionDialogMethod.Editor) {
-        EditorSheetBody(dialog, draft, { draft = it }, backlog, onAnswer)
-        return
-    }
-
-    // 外壳与设置页的对话框是**同一个构件**（`ui/components/PiDialog.kt`）：最大宽
-    // 330、圆角 14、`surf-high` 底、1px `borderMuted`、`padding:18px 16px 12px`、
-    // scrim `rgba(0,0,0,.32)`。两边原先各画一套，底色一个 `surf-low` 一个
-    // `surf-high`（`06 §2` 只认 `surf-high`）。
-    PiDialog(onDismissRequest = { onAnswer(dialog.id, ExtensionAnswer.Cancelled) }) {
-        DialogHeading(dialog)
-        DialogMessage(dialog.message)
-
-        when (dialog.method) {
-            ExtensionDialogMethod.Select -> SelectBody(dialog, onAnswer)
-            ExtensionDialogMethod.Input -> InputBody(dialog, draft, { draft = it }, onAnswer)
-            ExtensionDialogMethod.Editor,
-            ExtensionDialogMethod.Confirm,
-            -> Unit
+    if (useSheet) {
+        PiSheet(
+            onDismiss = { onAnswer(dialog.id, ExtensionAnswer.Cancelled) },
+            resetKey = dialog.id,
+        ) {
+            key(dialog.id) {
+                var draft by remember(dialog.id) { mutableStateOf(dialog.prefill.orEmpty()) }
+                when (dialog.method) {
+                    ExtensionDialogMethod.Select -> SelectSheetContent(dialog, backlog, onAnswer)
+                    ExtensionDialogMethod.Editor -> EditorSheetContent(dialog, draft, { draft = it }, backlog, onAnswer)
+                    else -> Unit
+                }
+            }
         }
-
-        DialogActions(dialog, draft, onAnswer)
-        DialogFooter(dialog, backlog)
+    } else {
+        PiDialog(onDismissRequest = { onAnswer(dialog.id, ExtensionAnswer.Cancelled) }) {
+            key(dialog.id) {
+                var draft by remember(dialog.id) { mutableStateOf(dialog.prefill.orEmpty()) }
+                DialogHeading(dialog)
+                DialogMessage(dialog.message)
+                if (dialog.method == ExtensionDialogMethod.Input) {
+                    InputBody(dialog, draft, { draft = it }, onAnswer)
+                }
+                DialogActions(dialog, draft, onAnswer)
+                DialogFooter(dialog, backlog)
+            }
+        }
     }
 }
 
-// ------------------------------------------------------------------- select
+// ------------------------------------------------------------------- select sheet
+
+/** 仅当选项数达到该阈值时显示筛选框，避免 2–8 项高频菜单出现冗余输入栏并误触弹出软键盘。 */
+internal const val SelectFilterMinOptions = 9
 
 /**
- * A selection list, not a menu: pi's TUI renders select as a focusable list
- * (`docs/tui.md` §SelectList) and one tap must answer, so there is no confirm
- * button — only 取消.
- *
- * The rows are v2's unselected form (`○` + label, 1 px rules between them, radius
- * 10, `padding:10px 12px`). `phone55` also draws one *selected* row, but pi's wire
- * shape has no selected index — `select` carries `options: string[]` and nothing
- * else (`rpc-types.ts` `RpcExtensionUIRequest`) — so marking a row here would be
- * inventing a default the user never chose.
+ * 纯展示语义判断：识别扩展选项里的「返回 / 关闭 / 取消 / 退出」类导航项，仅调整柔和视觉权重，
+ * 点击仍原样回传完整 `option` 字符串（100% 忠实于 Pi 协议）。
  */
+internal fun isNavigationSelectOption(rawOption: String): Boolean {
+    val clean = stripAnsiControls(rawOption).trim()
+    if (clean.isEmpty()) return false
+    if (clean.startsWith("←") || clean.startsWith("↩") || clean.startsWith("✕") || clean.startsWith("×")) {
+        return true
+    }
+    val lower = clean.lowercase()
+    return lower.startsWith("返回") ||
+        lower.startsWith("取消") ||
+        lower.startsWith("关闭") ||
+        lower.startsWith("退出") ||
+        lower.startsWith("back") ||
+        lower.startsWith("cancel") ||
+        lower.startsWith("close") ||
+        lower.startsWith("exit")
+}
+
 @Composable
-private fun SelectBody(
+private fun SelectSheetContent(
     dialog: ExtensionDialog,
+    backlog: Int,
     onAnswer: (String, ExtensionAnswer) -> Unit,
 ) {
     val palette = PiTheme.palette
-    Spacer(Modifier.height(DialogControlGap))
-    if (dialog.options.isEmpty()) {
-        Text(
-            tr("这个扩展没有给出任何选项。", "This extension provided no options."),
-            style = MaterialTheme.typography.bodyMedium,
-            color = palette.warning,
-        )
-        return
-    }
-    val shape = RoundedCornerShape(DialogListRadius)
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .heightIn(max = DialogListMaxHeight)
-            .clip(shape)
-            .background(palette.cardBg)
-            .border(PiSpacing.hairlineThin, palette.borderMuted.copy(alpha = 0.55f), shape),
-    ) {
-        Column(Modifier.verticalScroll(rememberScrollState())) {
-            SelectOptionRows(dialog, onAnswer)
-        }
-    }
-}
-
-/**
- * 长/宽 select 的 sheet 外壳 —— 与 [SelectBody] 共用选项行本体，只换容器（使用 LazyColumn 保持长列表 60fps）。
- */
-@Composable
-private fun SelectSheetBody(
-    dialog: ExtensionDialog,
-    backlog: Int,
-    onAnswer: (String, ExtensionAnswer) -> Unit,
-) {
     var query by remember(dialog.id) { mutableStateOf("") }
     val needle = query.trim().lowercase()
     val filtered = remember(dialog.options, needle) {
         if (needle.isEmpty()) dialog.options
         else dialog.options.filter { chromeText(it).lowercase().contains(needle) }
     }
-    PiSheet(onDismiss = { onAnswer(dialog.id, ExtensionAnswer.Cancelled) }) {
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .padding(horizontal = PiSettingsMetrics.pageHorizontal)
-                .padding(top = PiSettingsMetrics.sheetHeadTop),
-        ) {
-            DialogHeading(dialog)
-            DialogMessage(dialog.message)
-            if (dialog.options.size >= 6) {
-                Spacer(Modifier.height(DialogControlGap))
-                PiEditorField(
-                    value = query,
-                    onValueChange = { query = it },
-                    modifier = Modifier.fillMaxWidth(),
-                    placeholder = tr("筛选选项（共 ${dialog.options.size} 项）", "Filter options (${dialog.options.size} total)"),
-                    height = PiSettingsMetrics.searchFieldHeight,
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = PiSettingsMetrics.pageHorizontal)
+            .padding(top = 2.dp, bottom = 14.dp),
+    ) {
+        DialogHeading(
+            dialog = dialog,
+            onClose = { onAnswer(dialog.id, ExtensionAnswer.Cancelled) },
+        )
+        DialogMessage(dialog.message)
+
+        if (dialog.options.size >= SelectFilterMinOptions) {
+            Spacer(Modifier.height(DialogControlGap))
+            PiEditorField(
+                value = query,
+                onValueChange = { query = it },
+                modifier = Modifier.fillMaxWidth(),
+                placeholder = tr("筛选选项（共 ${dialog.options.size} 项）", "Filter options (${dialog.options.size} total)"),
+                height = PiSettingsMetrics.searchFieldHeight,
+            )
+            if (needle.isNotEmpty()) {
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = tr("匹配 ${filtered.size} / ${dialog.options.size} 项", "${filtered.size} of ${dialog.options.size} matched"),
+                    style = PiTheme.text.meta,
+                    color = palette.dim,
                 )
             }
-            Spacer(Modifier.height(DialogControlGap))
-            val palette = PiTheme.palette
-            val shape = RoundedCornerShape(DialogListRadius)
+        }
+
+        Spacer(Modifier.height(DialogControlGap))
+        val shape = RoundedCornerShape(DialogListRadius)
+        if (dialog.options.isEmpty()) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = PiSettingsMetrics.sheetBodyMax)
                     .clip(shape)
-                    .background(app.pi.ui.components.PiSheetChromeMetrics.sheetCardBg)
+                    .background(PiSheetChromeMetrics.sheetCardBg)
+                    .border(PiSpacing.hairlineThin, palette.borderMuted.copy(alpha = 0.55f), shape)
+                    .padding(PiSpacing.cardPadding),
+            ) {
+                Text(
+                    tr("这个扩展没有给出任何选项。", "This extension provided no options."),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = palette.warning,
+                )
+            }
+        } else {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f, fill = false)
+                    .heightIn(max = SelectListMaxHeight)
+                    .clip(shape)
+                    .background(PiSheetChromeMetrics.sheetCardBg)
                     .border(PiSpacing.hairlineThin, palette.borderMuted.copy(alpha = 0.55f), shape),
             ) {
                 if (filtered.isEmpty()) {
                     Text(
-                        tr("没有匹配「$query」的选项。", "No options matching \"$query\"."),
+                        tr("没有匹配「$query」的选项。", "No options matching "$query"."),
                         style = PiTheme.text.meta,
                         color = palette.muted,
                         modifier = Modifier.padding(PiSpacing.cardPadding),
@@ -280,8 +235,9 @@ private fun SelectSheetBody(
                                 Box(
                                     Modifier
                                         .fillMaxWidth()
+                                        .padding(horizontal = 14.dp)
                                         .height(PiSpacing.hairlineThin)
-                                        .background(palette.borderMuted.copy(alpha = 0.45f)),
+                                        .background(palette.borderMuted.copy(alpha = 0.40f)),
                                 )
                             }
                             SelectOptionRow(dialog.id, option, onAnswer)
@@ -289,138 +245,37 @@ private fun SelectSheetBody(
                     }
                 }
             }
-            DialogActions(dialog, dialog.prefill.orEmpty(), onAnswer)
-            DialogFooter(dialog, backlog)
         }
+
+        Spacer(Modifier.height(10.dp))
+        SheetCancelBar(onCancel = { onAnswer(dialog.id, ExtensionAnswer.Cancelled) })
+        DialogFooter(dialog, backlog)
     }
 }
 
-/** 宽屏多行编辑面板：相比 330dp 小对话框，在手机竖屏叠加软键盘时有充足的横向与纵向编辑空间。 */
 @Composable
-private fun EditorSheetBody(
-    dialog: ExtensionDialog,
-    draft: String,
-    onDraftChange: (String) -> Unit,
-    backlog: Int,
-    onAnswer: (String, ExtensionAnswer) -> Unit,
-) {
-    val lines = remember(draft) { if (draft.isEmpty()) 0 else draft.count { it == '\n' } + 1 }
-    val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
+private fun SheetCancelBar(onCancel: () -> Unit) {
+    val palette = PiTheme.palette
     val haptic = LocalHapticFeedback.current
-    PiSheet(onDismiss = { onAnswer(dialog.id, ExtensionAnswer.Cancelled) }) {
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .imePadding()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = PiSettingsMetrics.pageHorizontal)
-                .padding(top = PiSettingsMetrics.sheetHeadTop),
-        ) {
-            DialogHeading(dialog)
-            DialogMessage(dialog.message)
-            Spacer(Modifier.height(DialogControlGap))
-            ExtField(
-                value = draft,
-                onValueChange = onDraftChange,
-                placeholder = dialog.placeholder ?: tr("编辑内容", "Edit text"),
-                singleLine = false,
-                height = null,
-                paddingHorizontal = 12.dp,
-                paddingVertical = 10.dp,
-                onSubmit = {},
-                minLinesOverride = 6,
-                maxLinesOverride = 14,
-                inSheet = true,
-            )
-            Spacer(Modifier.height(PiSpacing.small))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    tr("$lines 行 · ${draft.length} 字", "$lines lines · ${draft.length} chars"),
-                    style = PiTheme.text.meta,
-                    color = PiTheme.palette.dim,
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Row(
-                        modifier = Modifier
-                            .heightIn(min = 32.dp)
-                            .clip(CircleShape)
-                            .background(PiTheme.palette.accent.copy(alpha = 0.12f))
-                            .clickable(role = Role.Button) {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                val clip = clipboard.getText()?.text
-                                if (!clip.isNullOrEmpty()) onDraftChange(if (draft.isEmpty()) clip else draft + clip)
-                            }
-                            .padding(horizontal = 11.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.ContentPaste,
-                            contentDescription = null,
-                            tint = PiTheme.palette.accent,
-                            modifier = Modifier.size(13.dp),
-                        )
-                        Text(
-                            tr("粘贴", "Paste"),
-                            style = PiTheme.text.meta.copy(fontWeight = FontWeight.Medium),
-                            color = PiTheme.palette.accent,
-                        )
-                    }
-                    if (draft.isNotEmpty()) {
-                        Row(
-                            modifier = Modifier
-                                .heightIn(min = 32.dp)
-                                .clip(CircleShape)
-                                .background(app.pi.ui.components.PiSheetChromeMetrics.sheetControlBg)
-                                .clickable(role = Role.Button) {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    onDraftChange("")
-                                }
-                                .padding(horizontal = 11.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.Close,
-                                contentDescription = null,
-                                tint = PiTheme.palette.muted,
-                                modifier = Modifier.size(13.dp),
-                            )
-                            Text(
-                                tr("清空", "Clear"),
-                                style = PiTheme.text.meta,
-                                color = PiTheme.palette.muted,
-                            )
-                        }
-                    }
-                }
-            }
-            DialogActions(dialog, draft, onAnswer)
-            DialogFooter(dialog, backlog)
-        }
-    }
-}
-
-/** 两个外壳共用的选项行本体：扩展着色标签 + 触觉反馈，一点即答（无确认钮）。 */
-@Composable
-private fun SelectOptionRows(
-    dialog: ExtensionDialog,
-    onAnswer: (String, ExtensionAnswer) -> Unit,
-) {
-    dialog.options.forEachIndexed { index, option ->
-        if (index > 0) {
-            Box(
-                Modifier
-                    .fillMaxWidth()
-                    .height(PiSpacing.hairlineThin)
-                    .background(PiTheme.palette.borderMuted.copy(alpha = 0.45f)),
-            )
-        }
-        SelectOptionRow(dialog.id, option, onAnswer)
+    val shape = RoundedCornerShape(12.dp)
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(42.dp)
+            .clip(shape)
+            .background(PiSheetChromeMetrics.sheetControlBg)
+            .border(PiSpacing.hairlineThin, palette.borderMuted.copy(alpha = 0.45f), shape)
+            .clickable(role = Role.Button) {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                onCancel()
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = tr("取消", "Cancel"),
+            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+            color = palette.muted,
+        )
     }
 }
 
@@ -430,42 +285,157 @@ private fun SelectOptionRow(
     option: String,
     onAnswer: (String, ExtensionAnswer) -> Unit,
 ) {
+    val palette = PiTheme.palette
     val haptic = LocalHapticFeedback.current
+    val isNav = remember(option) { isNavigationSelectOption(option) }
+    val spans = remember(option) { chromeSpans(option) }
+
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .heightIn(min = SelectOptionMinHeight)
             .clickable(role = Role.Button) {
                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 onAnswer(dialogId, ExtensionAnswer.Value(option))
             }
-            .padding(horizontal = 14.dp, vertical = 13.dp),
+            .padding(horizontal = 14.dp, vertical = 12.dp),
         horizontalArrangement = Arrangement.spacedBy(10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(
-            modifier = Modifier
-                .size(14.dp)
-                .border(1.5.dp, PiTheme.palette.accent.copy(alpha = 0.55f), CircleShape),
-        )
         ExtensionSpans(
-            spans = remember(option) { chromeSpans(option) },
-            defaultColor = PiTheme.palette.text,
+            spans = spans,
+            defaultColor = if (isNav) palette.muted else palette.text,
             style = MaterialTheme.typography.bodyMedium,
             modifier = Modifier.weight(1f),
             richStyle = true,
         )
-        Icon(
-            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-            contentDescription = null,
-            tint = PiTheme.palette.dim,
-            modifier = Modifier.size(16.dp),
-        )
+        if (!isNav) {
+            Icon(
+                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                contentDescription = null,
+                tint = palette.dim.copy(alpha = 0.85f),
+                modifier = Modifier.size(16.dp),
+            )
+        }
     }
 }
 
-// -------------------------------------------------------------- input / editor
+// ------------------------------------------------------------------- editor sheet
 
-/** Single line: v2's 38-high field, `padding:0 10px`, radius 9. */
+/** 宽屏多行编辑面板：全宽底部弹层承载多行文本，配合 PiSheet 统一处理手势条与软键盘避让。 */
+@Composable
+private fun EditorSheetContent(
+    dialog: ExtensionDialog,
+    draft: String,
+    onDraftChange: (String) -> Unit,
+    backlog: Int,
+    onAnswer: (String, ExtensionAnswer) -> Unit,
+) {
+    val lines = remember(draft) { if (draft.isEmpty()) 0 else draft.count { it == '
+' } + 1 }
+    val clipboard = LocalClipboardManager.current
+    val haptic = LocalHapticFeedback.current
+
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = PiSettingsMetrics.pageHorizontal)
+            .padding(top = 2.dp, bottom = 14.dp),
+    ) {
+        DialogHeading(
+            dialog = dialog,
+            onClose = { onAnswer(dialog.id, ExtensionAnswer.Cancelled) },
+        )
+        DialogMessage(dialog.message)
+        Spacer(Modifier.height(DialogControlGap))
+        ExtField(
+            value = draft,
+            onValueChange = onDraftChange,
+            placeholder = dialog.placeholder ?: tr("编辑内容", "Edit text"),
+            singleLine = false,
+            height = null,
+            paddingHorizontal = 12.dp,
+            paddingVertical = 10.dp,
+            onSubmit = {},
+            minLinesOverride = 6,
+            maxLinesOverride = 14,
+            inSheet = true,
+        )
+        Spacer(Modifier.height(PiSpacing.small))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                tr("$lines 行 · ${draft.length} 字", "$lines lines · ${draft.length} chars"),
+                style = PiTheme.text.meta,
+                color = PiTheme.palette.dim,
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    modifier = Modifier
+                        .heightIn(min = 32.dp)
+                        .clip(CircleShape)
+                        .background(PiTheme.palette.accent.copy(alpha = 0.12f))
+                        .clickable(role = Role.Button) {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            val clip = clipboard.getText()?.text
+                            if (!clip.isNullOrEmpty()) onDraftChange(if (draft.isEmpty()) clip else draft + clip)
+                        }
+                        .padding(horizontal = 11.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.ContentPaste,
+                        contentDescription = null,
+                        tint = PiTheme.palette.accent,
+                        modifier = Modifier.size(13.dp),
+                    )
+                    Text(
+                        tr("粘贴", "Paste"),
+                        style = PiTheme.text.meta.copy(fontWeight = FontWeight.Medium),
+                        color = PiTheme.palette.accent,
+                    )
+                }
+                if (draft.isNotEmpty()) {
+                    Row(
+                        modifier = Modifier
+                            .heightIn(min = 32.dp)
+                            .clip(CircleShape)
+                            .background(PiSheetChromeMetrics.sheetControlBg)
+                            .clickable(role = Role.Button) {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onDraftChange("")
+                            }
+                            .padding(horizontal = 11.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Close,
+                            contentDescription = null,
+                            tint = PiTheme.palette.muted,
+                            modifier = Modifier.size(13.dp),
+                        )
+                        Text(
+                            tr("清空", "Clear"),
+                            style = PiTheme.text.meta,
+                            color = PiTheme.palette.muted,
+                        )
+                    }
+                }
+            }
+        }
+        DialogActions(dialog, draft, onAnswer)
+        DialogFooter(dialog, backlog)
+    }
+}
+
+// -------------------------------------------------------------- input / shared
+
 @Composable
 private fun InputBody(
     dialog: ExtensionDialog,
@@ -480,29 +450,17 @@ private fun InputBody(
         placeholder = dialog.placeholder ?: tr("输入内容", "Enter text"),
         singleLine = true,
         height = FieldHeight,
-        paddingHorizontal = 10.dp,
+        paddingHorizontal = 12.dp,
         paddingVertical = 0.dp,
         onSubmit = { onAnswer(dialog.id, ExtensionAnswer.Value(value)) },
     )
 }
 
-// ------------------------------------------------------------------- shared
-
-/**
- * pi's timed dialogs show the remaining seconds in the title — "Title (5s)" in
- * `docs/extensions.md` §"Timed Dialogs with Countdown" — and the app copies that
- * because the title is the one line the user is already reading.
- *
- * The title is monospace, as `phone55`–`phone58` draw it: an extension supplies
- * this string, so it is machine text like every other string a machine emitted
- * (`05 §3.10`). It uses `PiTheme.text.mono`, the app's one machine role (13 sp,
- * where the board's `mono` class sits at 14) — the role is used unmodified so the
- * user's font-scale setting still moves it, and `B7` owns the mono scale itself.
- * The `!` is the warning half of `06 §4`'s 三重编码 — every one of the four types
- * is a request waiting on the user, which is what `!` means here.
- */
 @Composable
-private fun DialogHeading(dialog: ExtensionDialog) {
+private fun DialogHeading(
+    dialog: ExtensionDialog,
+    onClose: (() -> Unit)? = null,
+) {
     val palette = PiTheme.palette
     val isPermission = dialog.blockedKind == "permission" ||
         (dialog.blockedKind == null && dialog.method == ExtensionDialogMethod.Confirm)
@@ -565,6 +523,24 @@ private fun DialogHeading(dialog: ExtensionDialog) {
                 maxLines = 1,
             )
         }
+        if (onClose != null) {
+            val closeLabel = tr("关闭", "Close")
+            Box(
+                modifier = Modifier
+                    .size(30.dp)
+                    .clip(CircleShape)
+                    .background(PiSheetChromeMetrics.sheetControlBg)
+                    .clickable(role = Role.Button, onClickLabel = closeLabel, onClick = onClose),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Close,
+                    contentDescription = closeLabel,
+                    tint = palette.muted,
+                    modifier = Modifier.size(15.dp),
+                )
+            }
+        }
     }
     if (dialog.timed) CountdownRow(dialog)
 }
@@ -597,7 +573,6 @@ private fun CountdownRow(dialog: ExtensionDialog) {
 private fun DialogMessage(message: String?) {
     if (message.isNullOrBlank()) return
     Spacer(Modifier.height(DialogControlGap))
-    // 限制消息区最大高度并支持内部滚动与划词复制，防止扩展传入几十行预览/命令把「拒绝/允许」按钮顶出屏幕。
     Box(
         modifier = Modifier
             .fillMaxWidth()
@@ -615,19 +590,12 @@ private fun DialogMessage(message: String?) {
     }
 }
 
-/**
- * The button row, right-aligned with a `6` gap: `拒绝 允许` for a confirm,
- * `取消 确定` for the two editors, and only `取消` for a select (one tap on an
- * option *is* the answer — see [SelectBody]).
- */
 @Composable
 private fun DialogActions(
     dialog: ExtensionDialog,
     draft: String,
     onAnswer: (String, ExtensionAnswer) -> Unit,
 ) {
-    // 按钮用共享构件（`ui/components/PiDialog.kt` 的 `PiDialogAction`）：v2 的对话框
-    // 按钮只有一套取值（`padding:7px 12px`、圆角 8、主按钮 accent + 600）。
     PiDialogActions {
         when (dialog.method) {
             ExtensionDialogMethod.Select -> PiDialogAction(
@@ -635,7 +603,6 @@ private fun DialogActions(
                 primary = false,
                 onClick = { onAnswer(dialog.id, ExtensionAnswer.Cancelled) },
             )
-
             ExtensionDialogMethod.Confirm -> {
                 PiDialogAction(
                     label = tr("拒绝", "Decline"),
@@ -648,7 +615,6 @@ private fun DialogActions(
                     onClick = { onAnswer(dialog.id, ExtensionAnswer.Confirmed(true)) },
                 )
             }
-
             ExtensionDialogMethod.Input,
             ExtensionDialogMethod.Editor,
             -> {
@@ -667,16 +633,6 @@ private fun DialogActions(
     }
 }
 
-/**
- * The footer: `还有 N 个扩展对话框在排队` and the timeout sentence, in the app's
- * `meta` role at `muted` (the board's `t12`; `meta` is the same role one step
- * under it and `B7` owns that scale).
- *
- * Both are the product's own strings (`02-real-content.md` §6.3) and both are about
- * the same thing — what happens to a request the user has not answered yet — so
- * they are one paragraph (`phone55`/`phone57`), not two notes. A dialog that is
- * neither queued nor timed gets no footer at all.
- */
 @Composable
 private fun DialogFooter(dialog: ExtensionDialog, backlog: Int) {
     val parts = buildList {
@@ -701,32 +657,6 @@ private fun DialogFooter(dialog: ExtensionDialog, backlog: Int) {
     )
 }
 
-// --------------------------------------------------------------- the field
-
-/**
- * The one text field both `input` and `editor` use: v2 draws them as the same
- * box — radius 9, `borderAccent` while focused, the `surf-low` fill, a monospace
- * body for `editor` and the text face for `input`.
- *
- * `BasicTextField` rather than M3's `TextField` because the shell's numbers
- * (`padding:0 10px`, a 38-high single line, a 10/12-padded monospace block) are not
- * M3 slots. The border follows focus: `phone56` captures the field focused, and
- * drawing the focus ring on a field the keyboard is not attached to would claim a
- * focus the user does not have — which is also why the field **asks** for that
- * focus when it appears (`PiAutoFocus`): a request arrives with the keyboard up,
- * and the user's next tap is the answer, not a tap into the field.
- *
- * The editor's vertical scroll is M3-free too: `minLines 4` / `maxLines 10` is the
- * existing behaviour and the field scrolls internally once the text passes ten
- * lines.
- *
- * [placeholder] is drawn with the extension's colour; [value] is **not**, because
- * `BasicTextField` takes one `String` and that string is the answer that goes back
- * to pi on confirm. Painting it would mean either editing a payload or splitting
- * the value from what is displayed, and a draft the user is editing is not a
- * label — so escapes in a `prefill` reach the field verbatim, exactly as they
- * reach pi's own editor.
- */
 @Composable
 private fun ExtField(
     value: String,
@@ -748,10 +678,11 @@ private fun ExtField(
     PiAutoFocus(focusRequester)
     val shape = RoundedCornerShape(FieldRadius)
     val fieldBg = if (inSheet) {
-        app.pi.ui.components.PiSheetChromeMetrics.sheetCardBg
+        PiSheetChromeMetrics.sheetCardBg
     } else {
         MaterialTheme.colorScheme.surfaceContainerLow
     }
+
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -817,8 +748,9 @@ private fun ExtField(
 }
 
 private val DialogControlGap = 10.dp
-private val DialogListRadius = 12.dp
-private val DialogListMaxHeight = 360.dp
+private val DialogListRadius = 14.dp
+private val SelectListMaxHeight = 480.dp
+private val SelectOptionMinHeight = 48.dp
 private val FieldHeight = 44.dp
 private val FieldRadius = 12.dp
 private const val EditorMinLines = 4

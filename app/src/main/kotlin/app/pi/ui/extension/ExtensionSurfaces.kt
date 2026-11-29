@@ -63,6 +63,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -240,8 +241,9 @@ fun ExtensionSurfaceHost(
         overlayOptions = custom.overlayOptions,
     )
     // 下滑把手 / 点遮罩 = 最小化（后台保留扩展运行状态，方便随时回聊天框和 AI 对话）；点右上角 ✕ 才真正关闭。
-    PiSheet(onDismiss = onMinimize, fullHeight = useFullHeight) {
-        SurfaceSheetBody(
+    PiSheet(onDismiss = onMinimize, fullHeight = useFullHeight, resetKey = id) {
+        key(id) {
+            SurfaceSheetBody(
             surfaceId = id,
             title = title,
             stackCount = stackCount,
@@ -260,7 +262,8 @@ fun ExtensionSurfaceHost(
             onMouse = onMouse,
             onResize = onResize,
             onClose = { onClose(id) },
-        )
+            )
+        }
     }
 }
 
@@ -493,8 +496,9 @@ fun ExtensionWidgetSurfaceSheet(
         else -> widgetCaption(panel.key) ?: tr("扩展组件", "Extension Widget")
     }
     val useFullHeight = panelRows(panel.lines).size > COMPACT_OVERLAY_MAX_ROWS
-    PiSheet(onDismiss = onDismiss, fullHeight = useFullHeight) {
-        SurfaceSheetBody(
+    PiSheet(onDismiss = onDismiss, fullHeight = useFullHeight, resetKey = id) {
+        key(id) {
+            SurfaceSheetBody(
             surfaceId = id,
             title = title,
             stackCount = 1,
@@ -513,7 +517,8 @@ fun ExtensionWidgetSurfaceSheet(
             onMouse = onMouse,
             onResize = onResize,
             onClose = onDismiss,
-        )
+            )
+        }
     }
 }
 

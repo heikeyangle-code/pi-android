@@ -1,6 +1,7 @@
 package app.pi.ui.components
 
 import android.view.WindowManager
+import android.animation.ValueAnimator
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
@@ -18,6 +19,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -27,7 +30,9 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -35,6 +40,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
@@ -99,44 +105,61 @@ fun PiDialog(
     modifier: Modifier = Modifier,
     content: @Composable ColumnScope.() -> Unit,
 ) {
+    val currentOnDismiss by rememberUpdatedState(onDismissRequest)
+    val isDark = PiTheme.isDark
     Dialog(
-        onDismissRequest = onDismissRequest,
-        // Spelled out because both halves are load-bearing: back and an outside tap
-        // must dismiss, and the platform's own width (280–560, content sized) must
-        // not constrain the 330 the board draws.
+        onDismissRequest = { currentOnDismiss() },
+        // Spelled out because every flag is load-bearing: back and outside tap
+        // dismiss, width is not constrained by platform defaults, and edge-to-edge
+        // lets the scrim cover status and navigation bars seamlessly.
         properties = DialogProperties(
             dismissOnBackPress = true,
             dismissOnClickOutside = true,
             usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false,
         ),
     ) {
-        ClearDialogPlatformDim()
-        val enter = remember { Animatable(0f) }
+        ConfigurePiDialogWindow(isDark = isDark)
+        val animEnabled = remember { ValueAnimator.areAnimatorsEnabled() }
+        // Start visibly above 0f and snap to 1f in finally so an interrupted animation
+        // can never leave a transparent touch-blocking dialog window on screen.
+        val enter = remember { Animatable(if (animEnabled) 0.15f else 1f) }
         LaunchedEffect(Unit) {
-            enter.animateTo(
-                1f,
-                spring(dampingRatio = 0.86f, stiffness = Spring.StiffnessMedium),
-            )
+            if (animEnabled) {
+                try {
+                    enter.animateTo(
+                        1f,
+                        spring(dampingRatio = 0.86f, stiffness = Spring.StiffnessMedium),
+                    )
+                } finally {
+                    enter.snapTo(1f)
+                }
+            }
         }
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .graphicsLayer { alpha = enter.value }
-                .background(MaterialTheme.colorScheme.scrim.copy(alpha = PiDialogScrimAlpha))
-                // A tap anywhere on the scrim dismisses, which is the half of
-                // `dismissOnClickOutside` the platform cannot do once the window is
-                // full width.
-                .clickable(
-                    interactionSource = null,
-                    indication = null,
-                    onClick = onDismissRequest,
-                )
-                .imePadding()
-                .padding(PiDialogWrapPadding),
+                .graphicsLayer { alpha = (0.35f + 0.65f * enter.value).coerceIn(0f, 1f) },
             contentAlignment = Alignment.Center,
         ) {
+            // Backdrop scrim as lower sibling: outside taps dismiss immediately; card taps
+            // never leak through and never consume child pointer events.
+            Box(
+                modifier = Modifier
+                    .matchParentSize()
+                    .background(MaterialTheme.colorScheme.scrim.copy(alpha = PiDialogScrimAlpha))
+                    .clickable(
+                        interactionSource = null,
+                        indication = null,
+                        onClick = { currentOnDismiss() },
+                    ),
+            )
             Surface(
                 modifier = modifier
+                    .statusBarsPadding()
+                    .navigationBarsPadding()
+                    .imePadding()
+                    .padding(PiDialogWrapPadding)
                     .widthIn(max = PiDialogMaxWidth)
                     .fillMaxWidth()
                     .graphicsLayer {
@@ -144,10 +167,13 @@ fun PiDialog(
                         scaleX = s
                         scaleY = s
                     }
-                    // Swallows taps so a tap inside the shell is not read as a tap
-                    // outside it. No ripple and no semantics: this box is not a
-                    // control.
-                    .clickable(interactionSource = null, indication = null) {},
+                    .pointerInput(Unit) {
+                        awaitPointerEventScope {
+                            while (true) {
+                                awaitPointerEvent()
+                            }
+                        }
+                    },
                 shape = PiDialogShape,
                 color = MaterialTheme.colorScheme.surfaceContainerHigh,
                 border = BorderStroke(PiDialogHairline, PiTheme.palette.borderMuted),

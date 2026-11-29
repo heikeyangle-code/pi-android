@@ -26,41 +26,9 @@ import app.pi.ui.settings.PiSettingsMetrics
 /**
  * 底部弹层「看起来是同一个东西」的那一层：视觉常量、把手、视觉壳。
  *
- * ## 为什么要有这个文件
- *
- * App 里有两套底部弹层外壳，**行为**不同而且应当不同：
- *
- *  - [PiSheet]（本包）：包装 M3 `ModalBottomSheet`。聊天与设置的弹层都走它，下滑关闭、
- *    点遮罩关闭、返回键关闭都是 M3 白送的；CI 规则只允许这个文件直调那个 API。
- *  - `ui/screens/WorkspaceChrome.kt` 里的 `WsSheet`：`Dialog` + 自绘遮罩 + 手写
- *    fade/rise + 拖拽关闭 + nestedScroll。工作区的面板要 ✕、要页脚槽、要 `maxHeight`
- *    与自己的动画时长，这些 M3 外壳里没有。
- *
- * 行为分开有理由，**外观分开没有**。上一轮已经把这些数字对齐了（圆角 16、把手 32×3、
- * 遮罩同一个字面量），但它们仍是分别写在两个文件里的两份实现，于是留下三处真实差异：
- * 顶部 1px 描边只有自绘那套有、把手下方 6dp 间距只有 M3 那套有、把手的圆角与颜色两处
- * 各写一遍。数字对齐挡不住这些 —— 改一处不会改另一处，而用户看到的是「两个弹层不是
- * 一个东西」。所以视觉部分收进这里：常量一处、把手一处、壳一处。
- *
- * 收进来的**只有视觉**：没有手势、没有动画、没有高度策略。壳里的 `content` 由调用方
- * 决定自己在 `Dialog` 里还是在 `ModalBottomSheet` 里。
- *
- * ## 为什么 [PiSheet] 不套 [PiSheetChromeFrame]
- *
- * `ModalBottomSheet` 的底色与圆角是它自己的参数（`containerColor` / `shape`），表面由
- * 它来画；再在 content 里套一层 frame 等于把同一个表面画两遍，两层只要有一点不一致，
- * 露出来的就是一圈更深的边。所以 [PiSheet] 直接把这些常量喂给 M3 的参数，只有自绘的
- * `WsSheet` 才需要 frame。两条路读的是同一份常量，这才是「同一个东西」；壳的形态不同
- * 只是各自的容器决定的。
- *
- * ## 数值的唯一出处
- *
- * 设置面 token 里已有的那几个（[PiSettingsMetrics.sheetTopRadius]、
- * `sheetHandleWidth/Height`、`sheetHeadTop/Bottom`、`sheetFooterTop/Bottom`、
- * `pageHorizontal`）在这里**转引**，不另抄一份数字：token 文件不归本批可改，而转引之后
- * 每个数字仍然只有一处字面量，弹层侧也只有一个入口。只属于弹层的几个（把手圆角 2、
- * 把手上 8 下 6、遮罩 `0x52000000`）则直接落在本文件 —— 它们此前是在两个文件里各写
- * 一遍的。
+ * 全 App 所有底部弹层现在统一走 [PiSheet]（基于原生全屏 `Dialog` + [PiSheetChromeFrame]），
+ * 彻底移除 Material3 `ModalBottomSheet` 的 `Hidden` 态隐形窗口竞态，视觉常量、圆角、
+ * 顶部细描边与把手全部由此文件唯一定义。
  */
 internal object PiSheetChromeMetrics {
 

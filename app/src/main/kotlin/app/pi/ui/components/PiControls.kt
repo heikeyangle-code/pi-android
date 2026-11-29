@@ -1,7 +1,12 @@
 package app.pi.ui.components
 
 import android.animation.ValueAnimator
+import android.graphics.Color as AndroidColor
+import android.os.Build
+import android.view.Gravity
+import android.view.Window
 import android.view.WindowManager
+import androidx.core.view.WindowCompat
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
@@ -485,6 +490,73 @@ fun ClearDialogPlatformDim() {
                 w.setDimAmount(0f)
             }
         }
+    }
+}
+
+/**
+ * Configures a fullscreen edge-to-edge Compose `Dialog` window synchronously before frame 0:
+ *  - Forces `MATCH_PARENT` + `Gravity.FILL` so custom scrims and sheets never clip or shift;
+ *  - Clears platform `FLAG_DIM_BEHIND` so custom scrims never double-stack or flash;
+ *  - Keeps system status/navigation bars truly transparent with matching icon polarity and
+ *    disables Android 10+ navigation-bar contrast enforcement (no white bottom strip on HyperOS);
+ *  - Ensures `SOFT_INPUT_ADJUST_RESIZE` so `WindowInsets.ime` reports reliably across API 26–36.
+ */
+@Composable
+fun ConfigurePiDialogWindow(isDark: Boolean) {
+    val view = LocalView.current
+    fun apply(w: Window, initEdgeToEdge: Boolean) {
+        if (initEdgeToEdge) {
+            WindowCompat.setDecorFitsSystemWindows(w, false)
+        }
+        if (w.attributes.width != WindowManager.LayoutParams.MATCH_PARENT ||
+            w.attributes.height != WindowManager.LayoutParams.MATCH_PARENT
+        ) {
+            w.setLayout(
+                WindowManager.LayoutParams.MATCH_PARENT,
+                WindowManager.LayoutParams.MATCH_PARENT,
+            )
+            w.setGravity(Gravity.FILL)
+        }
+        if ((w.attributes.flags and WindowManager.LayoutParams.FLAG_DIM_BEHIND) != 0 ||
+            w.attributes.dimAmount != 0f
+        ) {
+            w.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+            w.setDimAmount(0f)
+        }
+        if ((w.attributes.flags and WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS) == 0) {
+            w.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS)
+        }
+        val adjustMode = w.attributes.softInputMode and WindowManager.LayoutParams.SOFT_INPUT_MASK_ADJUST
+        if (adjustMode != WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE) {
+            val stateMode = w.attributes.softInputMode and WindowManager.LayoutParams.SOFT_INPUT_MASK_STATE
+            @Suppress("DEPRECATION")
+            w.setSoftInputMode(stateMode or WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+        }
+        @Suppress("DEPRECATION")
+        if (w.statusBarColor != AndroidColor.TRANSPARENT) {
+            w.statusBarColor = AndroidColor.TRANSPARENT
+        }
+        @Suppress("DEPRECATION")
+        if (w.navigationBarColor != AndroidColor.TRANSPARENT) {
+            w.navigationBarColor = AndroidColor.TRANSPARENT
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            w.isNavigationBarContrastEnforced = false
+        }
+        val controller = WindowCompat.getInsetsController(w, view)
+        if (controller.isAppearanceLightStatusBars != !isDark) {
+            controller.isAppearanceLightStatusBars = !isDark
+        }
+        if (controller.isAppearanceLightNavigationBars != !isDark) {
+            controller.isAppearanceLightNavigationBars = !isDark
+        }
+    }
+    remember(view, isDark) {
+        (view.parent as? DialogWindowProvider)?.window?.let { apply(it, initEdgeToEdge = true) }
+        true
+    }
+    SideEffect {
+        (view.parent as? DialogWindowProvider)?.window?.let { apply(it, initEdgeToEdge = false) }
     }
 }
 
