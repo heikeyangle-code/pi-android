@@ -172,6 +172,7 @@ class ProviderFormTest {
             contextWindow = "65536",
             reasoning = true,
             costInput = "0.55",
+            costOutput = "2.19",
         )
         val blankPlaceholder = ProviderForm.ModelForm()
         val incoming = listOf(
