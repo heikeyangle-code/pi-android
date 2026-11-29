@@ -38,6 +38,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -53,12 +54,12 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import androidx.compose.ui.window.DialogWindowProvider
 import app.pi.bridge.DeviceActionException
 import app.pi.bridge.DeviceSystemActions
 import app.pi.i18n.tr
 import app.pi.protocol.PiImage
 import app.pi.ui.theme.PiSpacing
+import app.pi.ui.components.ConfigurePiDialogWindow
 import app.pi.ui.theme.PiTheme
 import java.io.File
 import java.util.Locale
@@ -165,20 +166,21 @@ fun PiImageViewer(
     onDismiss: () -> Unit,
     onMessage: (String) -> Unit,
 ) {
+    val currentOnDismiss by rememberUpdatedState(onDismiss)
+    val isDark = PiTheme.isDark
     Dialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { currentOnDismiss() },
         properties = DialogProperties(
             dismissOnBackPress = true,
-            // Kept on even though the content fills the window: it costs nothing and
-            // documents the intent (`PiDialog` spells out the same pair).
             dismissOnClickOutside = true,
             usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false,
         ),
     ) {
-        ClearViewerPlatformDim()
+        ConfigurePiDialogWindow(isDark = isDark)
         PiImageViewerSurface(
             image = PiImageViewerSource.Wire(image.base64, image.mimeType),
-            onDismiss = onDismiss,
+            onDismiss = { currentOnDismiss() },
             onMessage = onMessage,
         )
     }
@@ -883,25 +885,6 @@ private fun wireImageName(mimeType: String, nowMs: Long): String {
  * window is reached through `DialogWindowProvider`, which is the parent view Compose
  * installs for it.
  */
-@Composable
-private fun ClearViewerPlatformDim() {
-    val view = LocalView.current
-    remember(view) {
-        (view.parent as? DialogWindowProvider)?.window?.let { w ->
-            w.clearFlags(android.view.WindowManager.LayoutParams.FLAG_DIM_BEHIND)
-            w.setDimAmount(0f)
-        }
-        true
-    }
-    SideEffect {
-        (view.parent as? DialogWindowProvider)?.window?.let { w ->
-            if ((w.attributes.flags and android.view.WindowManager.LayoutParams.FLAG_DIM_BEHIND) != 0 || w.attributes.dimAmount != 0f) {
-                w.clearFlags(android.view.WindowManager.LayoutParams.FLAG_DIM_BEHIND)
-                w.setDimAmount(0f)
-            }
-        }
-    }
-}
 
 /**
  * 倍率的**绝对**上限（8×）。它不是每张图的上限 —— 那由 [maxZoomForSource] 按源分辨率算

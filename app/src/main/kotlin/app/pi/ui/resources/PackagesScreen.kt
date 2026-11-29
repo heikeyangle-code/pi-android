@@ -30,7 +30,6 @@ import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Inventory2
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Warning
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -61,6 +60,7 @@ import app.pi.ui.components.PiIconSquareButton
 import app.pi.ui.components.PiPrimaryButton
 import app.pi.ui.components.PiSecondaryButton
 import app.pi.ui.components.PiSheet
+import app.pi.ui.components.PiSpinner
 import app.pi.ui.components.PiType
 import app.pi.ui.models.ModelsCard
 import app.pi.ui.models.ModelsCardPadding
@@ -348,9 +348,9 @@ internal fun PackagesScreen(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
                                 when {
-                                    busy != null -> CircularProgressIndicator(
-                                        modifier = Modifier.size(16.dp),
-                                        strokeWidth = 2.dp,
+                                    busy != null -> PiSpinner(
+                                        size = 16.dp,
+                                        strokeWidth = 1.8.dp,
                                         color = palette.accent,
                                     )
                                     isErr -> Icon(

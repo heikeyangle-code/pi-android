@@ -23,7 +23,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Compress
 import androidx.compose.material.icons.filled.Info
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -53,7 +52,6 @@ import app.pi.ui.theme.contrastOn
 import java.util.Locale
 
 /** 上下文与用量仪表盘：环形占比主卡 + 本轮/累计双卡对比 + 缓存命中率 + 支持可选保留重点的一键压缩。 */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ContextSheet(
     state: PiSessionViewModel.UiState,
@@ -259,7 +257,6 @@ fun ContextSheet(
 }
 
 /** 会话信息与统计（对齐官方 `/session`：名称、ID、文件路径、消息与工具计数、上下文与 Token 费用）。 */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SessionStatsSheet(
     state: PiSessionViewModel.UiState,

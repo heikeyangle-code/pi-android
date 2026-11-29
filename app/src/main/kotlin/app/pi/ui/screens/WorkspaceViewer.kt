@@ -90,6 +90,7 @@ import app.pi.ui.render.PiCodeLanguage
 import app.pi.ui.render.rememberPiHighlightedCode
 import app.pi.ui.settings.PiSettingsMetrics
 import app.pi.ui.theme.PiSpacing
+import app.pi.ui.components.ConfigurePiDialogWindow
 import app.pi.ui.theme.PiTheme
 import app.pi.ui.theme.StateChip
 import app.pi.ui.theme.StateTone
@@ -326,6 +327,7 @@ internal fun WorkspaceViewer(
         }
     }
 
+    val isDark = PiTheme.isDark
     Dialog(
         onDismissRequest = { leave() },
         properties = DialogProperties(
@@ -335,39 +337,7 @@ internal fun WorkspaceViewer(
             decorFitsSystemWindows = false,
         ),
     ) {
-        // 首帧绘制前同步清除 Dialog 默认暗幕，并强制 Window 为 MATCH_PARENT + Gravity.FILL：
-        // Android Dialog 默认高宽是 WRAP_CONTENT + Gravity.CENTER，内嵌 WebView 渲染高页或
-        // 100vh/flex HTML 时会把整张 Dialog 居中撑爆，导致顶栏和上半屏被顶出屏幕上方。
-        val dialogView = androidx.compose.ui.platform.LocalView.current
-        remember(dialogView) {
-            (dialogView.parent as? androidx.compose.ui.window.DialogWindowProvider)?.window?.let { w ->
-                w.setLayout(
-                    WindowManager.LayoutParams.MATCH_PARENT,
-                    WindowManager.LayoutParams.MATCH_PARENT,
-                )
-                w.setGravity(android.view.Gravity.FILL)
-                w.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
-                w.setDimAmount(0f)
-            }
-            true
-        }
-        androidx.compose.runtime.SideEffect {
-            (dialogView.parent as? androidx.compose.ui.window.DialogWindowProvider)?.window?.let { w ->
-                if (w.attributes.width != WindowManager.LayoutParams.MATCH_PARENT ||
-                    w.attributes.height != WindowManager.LayoutParams.MATCH_PARENT
-                ) {
-                    w.setLayout(
-                        WindowManager.LayoutParams.MATCH_PARENT,
-                        WindowManager.LayoutParams.MATCH_PARENT,
-                    )
-                    w.setGravity(android.view.Gravity.FILL)
-                }
-                if ((w.attributes.flags and WindowManager.LayoutParams.FLAG_DIM_BEHIND) != 0 || w.attributes.dimAmount != 0f) {
-                    w.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
-                    w.setDimAmount(0f)
-                }
-            }
-        }
+        ConfigurePiDialogWindow(isDark = isDark)
         Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) {
             Column(Modifier.fillMaxSize().navigationBarsPadding().imePadding()) {
                 ViewerTopBar(

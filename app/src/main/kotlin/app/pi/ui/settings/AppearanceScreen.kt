@@ -43,7 +43,6 @@ import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.FileUpload
 import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.Palette
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -104,7 +103,6 @@ import kotlinx.serialization.json.JsonPrimitive
  * - 全内联 1-tap 分段控制（全局字体、排版密度、字号、代码字体、Mermaid 渲染、界面语言），告别繁琐的逐项弹窗；
  * - 彻底去除导入主题时冗长的“不支持字段/颜色回退”大段说明文字。
  */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AppearanceScreen(
     store: PiSettingsStore,
@@ -1833,7 +1831,6 @@ private fun AppearanceSwitchRow(
  * 主题导入面板：支持选择 `.json` 文件或粘贴 JSON，实时预览色板，
  * 导入时自动规范化为官方 Pi 1.6.0 Schema 并静默兼容第三方主题，不弹大段警告文字。
  */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ThemeImportSheet(
     agentDir: File,

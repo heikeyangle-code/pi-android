@@ -7,7 +7,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -34,7 +33,6 @@ import kotlinx.serialization.json.JsonPrimitive
  * on its own, and it accepts a [highlightKey] so a jump can scroll to a row and
  * tint it (spec §6.3).
  */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsGroupScreen(
     groupId: String,

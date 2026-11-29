@@ -28,7 +28,6 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -62,7 +61,6 @@ import app.pi.ui.theme.PiTheme
 import app.pi.ui.theme.contrastOn
 
 /** 模型选择器：带搜索胶囊、默认开关胶囊、供应商分组计数、克制中性能力/价格标签卡与官方轮换范围入口。 */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ModelPickerSheet(
     models: List<PiResponses.ModelInfo>,
@@ -443,7 +441,6 @@ private fun NeutralMetaBadge(text: String) {
 }
 
 /** 思考等级选择器：按当前模型真实支持的档位渲染克制触感卡片，保持正文高可读性。 */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ThinkingPickerSheet(
     levels: List<String>,

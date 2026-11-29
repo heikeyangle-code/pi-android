@@ -33,7 +33,6 @@ import androidx.compose.material.icons.filled.DriveFileRenameOutline
 import androidx.compose.material.icons.filled.FileCopy
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.IosShare
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -76,7 +75,6 @@ import app.pi.ui.theme.PiTheme
 import app.pi.ui.theme.contrastOn
 
 /** 队列与自动容错策略面板：不再与右上角命令中心重复堆叠会话操作，专注 Steering / Follow-up 队列策略与自动压缩/重试开关。 */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SessionToolsSheet(
     state: PiSessionViewModel.UiState,
@@ -291,7 +289,6 @@ private fun QueueModeRow(
 }
 
 /** 分叉选择器：编号卡片列表，严格保留 pi 可分叉消息顺序。 */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ForkPickerSheet(
     messages: List<PiResponses.ForkMessage>,
@@ -534,7 +531,6 @@ private val PROJECT_INSTRUCTIONS_REGEX = Regex("""<project_instructions\s+path="
  * 与 `ChatCommandCenterSheet` 共用同一套现代卡片视觉，自动解析 Pi 1.6.0 `<tools>/<rules>/<project_context>/<skills>/<addendum>` 分段，
  * 支持分段快速筛选、一键复制、一键跳转编辑提示词与上下文文件。
  */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun ActiveSystemPromptSheet(
     session: PiSessionViewModel,
@@ -730,7 +726,6 @@ internal fun ActiveSystemPromptSheet(
 /**
  * `/changelog`：直读官方 Pi SDK `CHANGELOG.md` 与 `VERSION` 并用应用内 Markdown 管线渲染。
  */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun ChangelogSheet(
     session: PiSessionViewModel,
@@ -862,7 +857,6 @@ internal fun ChangelogSheet(
 /**
  * `/logout`：就地列出当前已配置登录凭据的服务商，支持一键退出，无需跳转离屏。
  */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun LogoutPickerSheet(
     session: PiSessionViewModel,

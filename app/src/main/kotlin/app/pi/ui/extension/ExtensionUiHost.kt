@@ -1,8 +1,16 @@
 package app.pi.ui.extension
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
@@ -19,32 +27,31 @@ import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.SnackbarDuration
-import androidx.compose.material3.SnackbarHost
-import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import app.pi.host.ExtCustom
 import app.pi.i18n.tr
 import app.pi.protocol.Notice
 import app.pi.ui.PiSessionViewModel
 import app.pi.ui.theme.PiTheme
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 
@@ -70,7 +77,7 @@ private fun PiSessionViewModel.UiState.toExtensionHostSlice(): ExtensionHostSlic
 
 /**
  * 全应用扩展交互与顶部通知宿主（由 PiRoot 唯一挂载）：
- *  - 顶部悬浮通知条（TopCenter，绝不遮挡输入框、工具栏与软键盘，点击即可立即收起）；
+ *  - 自绘顶部悬浮通知条（TopCenter，上滑或轻点即收起，不再依赖 Material3 `SnackbarHost`）；
  *  - 阻塞式扩展弹窗（select / confirm / input / editor）；
  *  - 扩展自定义交互表面及最小化悬浮胶囊；
  *  - 终端响铃（BEL / OSC 通知）音频播放。
@@ -85,17 +92,16 @@ fun ExtensionUiHost(
     val hostSlice by remember(session) {
         session.state.map { it.toExtensionHostSlice() }.distinctUntilChanged()
     }.collectAsStateWithLifecycle(initialValue = session.state.value.toExtensionHostSlice())
-    val hostState = remember { SnackbarHostState() }
     val context = LocalContext.current
     val bellMuted = ExtensionSound.muted
     var lastHandledBellSeq by remember { mutableStateOf(hostSlice.bellSeq) }
     var minimizedSurfaceId by remember { mutableStateOf<String?>(null) }
     var promotedFloatingId by remember { mutableStateOf<String?>(null) }
-
     val floatingCustom = hostSlice.nonCapturingCustom
     val activeCustom = hostSlice.custom
         ?: floatingCustom?.takeIf { it.surfaceId == promotedFloatingId }
     val activeSurfaceId = activeCustom?.surfaceId
+
     LaunchedEffect(activeSurfaceId) {
         if (activeSurfaceId == null || activeSurfaceId != minimizedSurfaceId) {
             minimizedSurfaceId = null
@@ -106,7 +112,6 @@ fun ExtensionUiHost(
             promotedFloatingId = null
         }
     }
-
     LaunchedEffect(hostSlice.bellSeq) {
         if (hostSlice.bellSeq > lastHandledBellSeq) {
             lastHandledBellSeq = hostSlice.bellSeq
@@ -114,28 +119,21 @@ fun ExtensionUiHost(
         }
     }
 
-    var shownTone by remember { mutableStateOf(Notice.Tone.Info) }
     val head = hostSlice.notices.firstOrNull()
+    var lastNotice by remember { mutableStateOf<ExtensionNotice?>(null) }
+    if (head != null) lastNotice = head
 
     LaunchedEffect(head?.seq) {
         val current = head ?: return@LaunchedEffect
-        shownTone = current.tone
-        hostState.showSnackbar(
-            message = current.message,
-            actionLabel = if (current.tone == Notice.Tone.Error) tr("知道了", "Got it") else null,
-            duration = if (current.tone == Notice.Tone.Error) {
-                SnackbarDuration.Long
-            } else {
-                SnackbarDuration.Short
-            },
-        )
+        val durationMs = if (current.tone == Notice.Tone.Error) TOAST_ERROR_DURATION_MS else TOAST_SHORT_DURATION_MS
+        delay(durationMs)
         session.consumeNotice(current.seq)
     }
 
     Box(modifier) {
-        // 顶部悬浮通知条：贴在顶栏下方，永远不盖住底部输入框和软键盘；点条本体即可收起。
-        SnackbarHost(
-            hostState = hostState,
+        // 顶部悬浮通知条：贴在顶栏下方，永远不盖住底部输入框和软键盘；点条本体或上滑即可立即收起。
+        AnimatedVisibility(
+            visible = head != null,
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .fillMaxWidth()
@@ -145,15 +143,31 @@ fun ExtensionUiHost(
                     end = ToastSideInset,
                     top = ToastTopOffset,
                 ),
-        ) { data ->
-            val tone = hostSlice.notices.firstOrNull { it.message == data.visuals.message }?.tone ?: shownTone
-            ExtensionSnack(
-                tone = tone,
-                message = data.visuals.message,
-                actionLabel = data.visuals.actionLabel,
-                onAction = { data.performAction() },
-                onDismiss = { data.dismiss() },
-            )
+            enter = slideInVertically(
+                animationSpec = spring(
+                    dampingRatio = Spring.DampingRatioNoBouncy,
+                    stiffness = Spring.StiffnessMediumLow,
+                ),
+            ) { -it } + fadeIn(),
+            exit = slideOutVertically(
+                animationSpec = spring(
+                    dampingRatio = Spring.DampingRatioNoBouncy,
+                    stiffness = Spring.StiffnessMedium,
+                ),
+            ) { -it } + fadeOut(),
+            label = "extension-toast",
+        ) {
+            val shown = head ?: lastNotice
+            if (shown != null) {
+                val dismissNotice: () -> Unit = { session.consumeNotice(shown.seq) }
+                ExtensionSnack(
+                    tone = shown.tone,
+                    message = shown.message,
+                    actionLabel = if (shown.tone == Notice.Tone.Error) tr("知道了", "Got it") else null,
+                    onAction = dismissNotice,
+                    onDismiss = dismissNotice,
+                )
+            }
         }
 
         ExtensionDialogHost(
@@ -232,9 +246,23 @@ private fun ExtensionSnack(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .shadow(elevation = 8.dp, shape = shape, clip = false)
             .clip(shape)
             .background(container)
             .border(0.5.dp, accent.copy(alpha = 0.28f), shape)
+            .pointerInput(onDismiss) {
+                var accumY = 0f
+                detectVerticalDragGestures(
+                    onDragStart = { accumY = 0f },
+                    onVerticalDrag = { _, dragAmount ->
+                        accumY += dragAmount
+                        if (accumY < -36f) {
+                            onDismiss()
+                            accumY = 0f
+                        }
+                    },
+                )
+            }
             .clickable(onClickLabel = tr("关闭提示", "Dismiss notice"), onClick = onDismiss)
             .padding(horizontal = ToastPaddingHorizontal, vertical = ToastPaddingVertical),
         horizontalArrangement = Arrangement.spacedBy(ToastGap),
@@ -276,6 +304,8 @@ private fun ExtensionSnack(
     }
 }
 
+private const val TOAST_SHORT_DURATION_MS = 3400L
+private const val TOAST_ERROR_DURATION_MS = 6500L
 private val ToastSideInset = 14.dp
 private val ToastTopOffset = 60.dp
 private val MinimizedSurfaceClearance = 96.dp

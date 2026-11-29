@@ -29,7 +29,6 @@ import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -205,7 +204,7 @@ private fun McpInlinePasteChip(onPaste: (String) -> Unit) {
  *  - 短标题 + 换行说明（杜绝 1 行标签截断），支持一键粘贴与密钥显隐；
  *  - 高级项默认折叠、吸底统一操作栏，全部字段与校验严格对齐 Pi 1.6.1 SDK。
  */
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun McpEditSheet(
     initial: PiMcpConfig.Draft,
@@ -967,7 +966,6 @@ private fun McpOauthFields(draft: PiMcpConfig.Draft, onChange: (PiMcpConfig.Draf
 }
 
 /** 粘贴或选择 `.json` 文件导入别的客户端的配置，实时预览检测到的服务器，支持一键格式化 JSON。 */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun McpImportSheet(
     onDismiss: () -> Unit,

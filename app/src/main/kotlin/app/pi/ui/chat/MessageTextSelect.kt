@@ -44,6 +44,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -69,6 +70,7 @@ import app.pi.i18n.tr
 import app.pi.ui.PiSeg
 import app.pi.ui.PiTopBar
 import app.pi.ui.theme.PiSpacing
+import app.pi.ui.components.ConfigurePiDialogWindow
 import app.pi.ui.theme.PiTheme
 import app.pi.ui.theme.contrastOn
 
@@ -355,8 +357,10 @@ internal fun MessageTextSelectDialog(
         onDismiss()
     }
 
+    val currentOnDismiss by rememberUpdatedState(onDismiss)
+    val isDark = PiTheme.isDark
     Dialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { currentOnDismiss() },
         properties = DialogProperties(
             dismissOnBackPress = true,
             dismissOnClickOutside = false,
@@ -364,6 +368,7 @@ internal fun MessageTextSelectDialog(
             decorFitsSystemWindows = false,
         ),
     ) {
+        ConfigurePiDialogWindow(isDark = isDark)
         Surface(
             modifier = Modifier.fillMaxSize(),
             color = MaterialTheme.colorScheme.background,

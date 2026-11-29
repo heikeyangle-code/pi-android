@@ -1,5 +1,7 @@
 package app.pi.ui.components
 
+import android.animation.ValueAnimator
+
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
@@ -36,10 +38,12 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.IntOffset
@@ -269,22 +273,39 @@ fun PiMenu(
         PiMenuPlacement.Below -> PI_MENU_ANCHOR_GAP
     }
     val hasAnySymbol = items.any { it.symbol != null }
+    val currentOnDismiss by rememberUpdatedState(onDismiss)
+    val menuShape = RoundedCornerShape(PI_MENU_RADIUS)
     Popup(
         alignment = if (alignEnd) Alignment.TopEnd else Alignment.TopStart,
         offset = with(density) { IntOffset(0, offsetY.roundToPx()) },
-        onDismissRequest = onDismiss,
+        onDismissRequest = { currentOnDismiss() },
         properties = PopupProperties(focusable = true),
     ) {
-        val enterAlpha = remember { androidx.compose.animation.core.Animatable(0f) }
+        val animEnabled = remember { ValueAnimator.areAnimatorsEnabled() }
+        // Start visibly above 0f and snap to 1f in finally so a focusable Popup window
+        // can never stay invisible while trapping taps or focus.
+        val enterAlpha = remember { androidx.compose.animation.core.Animatable(if (animEnabled) 0.2f else 1f) }
         androidx.compose.runtime.LaunchedEffect(Unit) {
-            enterAlpha.animateTo(1f, tween(110))
+            if (animEnabled) {
+                try {
+                    enterAlpha.animateTo(1f, tween(110))
+                } finally {
+                    enterAlpha.snapTo(1f)
+                }
+            }
         }
         Column(
             modifier = modifier
-                .graphicsLayer { alpha = enterAlpha.value }
+                .graphicsLayer {
+                    alpha = enterAlpha.value
+                    val scale = 0.96f + 0.04f * enterAlpha.value
+                    scaleX = scale
+                    scaleY = scale
+                }
+                .shadow(elevation = 10.dp, shape = menuShape, clip = false)
                 .width(if (hasAnySymbol) PI_MENU_WIDTH else 208.dp)
                 .heightIn(max = maxHeight)
-                .clip(RoundedCornerShape(PI_MENU_RADIUS))
+                .clip(menuShape)
                 .background(MaterialTheme.colorScheme.surfaceContainerHigh)
                 .border(
                     width = PiSpacing.hairlineThin,

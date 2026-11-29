@@ -33,8 +33,6 @@ import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.Hub
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Terminal
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -68,6 +66,7 @@ import app.pi.ui.PiTopBarIcon
 import app.pi.ui.components.PiPrimaryButton
 import app.pi.ui.components.PiSecondaryButton
 import app.pi.ui.components.PiSheet
+import app.pi.ui.components.PiSpinner
 import app.pi.ui.components.PiType
 import app.pi.ui.theme.PiSpacing
 import app.pi.ui.theme.PiTheme
@@ -90,7 +89,7 @@ import kotlinx.serialization.json.JsonPrimitive
  * - 项目层对全局服务器的 `enabled` 与 `exposure` 覆盖；
  * - 实时检测连接（工具数 + MCP 资源能力）、OAuth 授权与供应商认证（`auth.provider`）、JSON 兼容导入。
  */
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun McpServersScreen(
     contentPadding: PaddingValues,
@@ -1418,7 +1417,6 @@ private fun McpMetaTag(text: String, tone: Color? = null) {
  * 「步骤 1 · 浏览器授权（打开 / 复制链接）」与「步骤 2 · 手动粘贴回调 URL（备用）」，
  * 关闭或取消时统一触发宿主 cancel + 挂起回调拒绝，绝不锁死后续登录。
  */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun McpOAuthSheet(
     ui: LoginUi,
@@ -1465,9 +1463,9 @@ private fun McpOAuthSheet(
                     contentAlignment = Alignment.Center,
                 ) {
                     when (ui.phase) {
-                        LoginUi.Phase.Waiting -> CircularProgressIndicator(
-                            modifier = Modifier.size(18.dp),
-                            strokeWidth = 2.dp,
+                        LoginUi.Phase.Waiting -> PiSpinner(
+                            size = 18.dp,
+                            strokeWidth = 1.8.dp,
                             color = palette.accent,
                         )
                         LoginUi.Phase.Done -> Icon(
