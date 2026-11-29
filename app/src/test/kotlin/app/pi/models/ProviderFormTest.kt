@@ -173,7 +173,6 @@ class ProviderFormTest {
             reasoning = true,
             costInput = "0.55",
             costOutput = "2.19",
-            costOutput = "2.19",
         )
         val blankPlaceholder = ProviderForm.ModelForm()
         val incoming = listOf(
