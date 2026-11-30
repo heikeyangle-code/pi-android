@@ -3,11 +3,15 @@ package app.pi.ui.components
 import android.view.WindowManager
 import android.animation.ValueAnimator
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutLinearInEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -28,7 +32,11 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -46,6 +54,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import app.pi.ui.theme.PiTheme
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 /**
  * The one dialog shell the app draws, to v2's `.b-dlg`
@@ -104,8 +115,9 @@ fun PiDialog(
 ) {
     val currentOnDismiss by rememberUpdatedState(onDismissRequest)
     val isDark = PiTheme.isDark
+    var dismissTrigger by remember { mutableStateOf<(() -> Unit)?>(null) }
     Dialog(
-        onDismissRequest = { currentOnDismiss() },
+        onDismissRequest = { dismissTrigger?.invoke() ?: currentOnDismiss() },
         // Spelled out because every flag is load-bearing: back and outside tap
         // dismiss, width is not constrained by platform defaults, and edge-to-edge
         // lets the scrim cover status and navigation bars seamlessly.
@@ -118,9 +130,43 @@ fun PiDialog(
     ) {
         ConfigurePiDialogWindow(isDark = isDark, blurBehind = true)
         val animEnabled = remember { ValueAnimator.areAnimatorsEnabled() }
+        val scope = rememberCoroutineScope()
         // Start visibly above 0f and snap to 1f in finally so an interrupted animation
         // can never leave a transparent touch-blocking dialog window on screen.
         val enter = remember { Animatable(if (animEnabled) 0.15f else 1f) }
+        var dismissing by remember { mutableStateOf(false) }
+        var dismissJob by remember { mutableStateOf<Job?>(null) }
+
+        fun runDismissAnimation() {
+            if (dismissing) return
+            dismissJob?.cancel()
+            dismissJob = scope.launch {
+                dismissing = true
+                try {
+                    if (animEnabled) {
+                        enter.animateTo(
+                            targetValue = 0f,
+                            animationSpec = tween(durationMillis = 110, easing = FastOutLinearInEasing),
+                        )
+                    }
+                    currentOnDismiss()
+                    delay(180L)
+                    enter.animateTo(
+                        targetValue = 1f,
+                        animationSpec = spring(dampingRatio = 0.86f, stiffness = Spring.StiffnessMedium),
+                    )
+                } finally {
+                    dismissing = false
+                }
+            }
+        }
+
+        val animatedDismiss = remember { { runDismissAnimation() } }
+        DisposableEffect(Unit) {
+            dismissTrigger = animatedDismiss
+            onDispose { dismissTrigger = null }
+        }
+
         LaunchedEffect(Unit) {
             if (animEnabled) {
                 try {
@@ -129,17 +175,23 @@ fun PiDialog(
                         spring(dampingRatio = 0.86f, stiffness = Spring.StiffnessMedium),
                     )
                 } finally {
-                    enter.snapTo(1f)
+                    if (!dismissing) enter.snapTo(1f)
                 }
             }
         }
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .graphicsLayer { alpha = (0.35f + 0.65f * enter.value).coerceIn(0f, 1f) },
+                .graphicsLayer {
+                    alpha = if (dismissing) {
+                        enter.value.coerceIn(0f, 1f)
+                    } else {
+                        (0.35f + 0.65f * enter.value).coerceIn(0f, 1f)
+                    }
+                },
             contentAlignment = Alignment.Center,
         ) {
-            // Backdrop scrim as lower sibling: outside taps dismiss immediately; card taps
+            // Backdrop scrim as lower sibling: outside taps run smooth exit; card taps
             // never leak through and never consume child pointer events.
             Box(
                 modifier = Modifier
@@ -148,7 +200,7 @@ fun PiDialog(
                     .clickable(
                         interactionSource = null,
                         indication = null,
-                        onClick = { currentOnDismiss() },
+                        onClick = animatedDismiss,
                     ),
             )
             Surface(
@@ -293,11 +345,15 @@ fun PiDialogAction(
         primary -> palette.accent
         else -> palette.text
     }
+    val interactionSource = remember { MutableInteractionSource() }
     Box(
         modifier = modifier
+            .piPressScale(interactionSource, pressedScale = 0.96f, enabled = enabled)
             .clip(PiDialogActionShape)
             .background(bg)
             .clickable(
+                interactionSource = interactionSource,
+                indication = LocalIndication.current,
                 enabled = enabled,
                 role = androidx.compose.ui.semantics.Role.Button,
                 onClick = onClick,

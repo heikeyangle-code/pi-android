@@ -13,6 +13,7 @@ import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
@@ -21,6 +22,9 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.InteractionSource
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -39,6 +43,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
@@ -56,6 +61,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
@@ -83,6 +89,34 @@ private val STUDIO_BUTTON_SHAPE = RoundedCornerShape(10.dp)
 private val STUDIO_BUTTON_HEIGHT = 40.dp
 private val STUDIO_BUTTON_HEIGHT_COMPACT = 34.dp
 
+/**
+ * Tactile spring press scale read strictly inside `graphicsLayer` (zero child recomposition,
+ * respects Android system animator-duration scale).
+ */
+@Composable
+fun Modifier.piPressScale(
+    interactionSource: InteractionSource,
+    pressedScale: Float = 0.96f,
+    enabled: Boolean = true,
+): Modifier {
+    val animEnabled = remember { ValueAnimator.areAnimatorsEnabled() }
+    if (!animEnabled || !enabled) return this
+    val pressed by interactionSource.collectIsPressedAsState()
+    val scaleState = animateFloatAsState(
+        targetValue = if (pressed) pressedScale else 1f,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioNoBouncy,
+            stiffness = Spring.StiffnessHigh,
+        ),
+        label = "pi-press-scale",
+    )
+    return this.graphicsLayer {
+        val s = scaleState.value
+        scaleX = s
+        scaleY = s
+    }
+}
+
 @Composable
 fun PiPrimaryButton(
     label: String,
@@ -95,15 +129,22 @@ fun PiPrimaryButton(
 ) {
     val palette = PiTheme.palette
     val haptic = LocalHapticFeedback.current
+    val interactionSource = remember { MutableInteractionSource() }
     val fill = tone ?: palette.accent
     val fg = palette.contrastOn(fill)
     Row(
         modifier = modifier
+            .piPressScale(interactionSource, pressedScale = 0.965f, enabled = enabled)
             .height(if (compact) STUDIO_BUTTON_HEIGHT_COMPACT else STUDIO_BUTTON_HEIGHT)
             .alpha(if (enabled) 1f else 0.42f)
             .clip(STUDIO_BUTTON_SHAPE)
             .background(fill)
-            .clickable(enabled = enabled, role = Role.Button) {
+            .clickable(
+                interactionSource = interactionSource,
+                indication = ripple(color = fg),
+                enabled = enabled,
+                role = Role.Button,
+            ) {
                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 onClick()
             }
@@ -137,16 +178,23 @@ fun PiSecondaryButton(
 ) {
     val palette = PiTheme.palette
     val haptic = LocalHapticFeedback.current
+    val interactionSource = remember { MutableInteractionSource() }
     val fg = tone ?: MaterialTheme.colorScheme.onSurface
     val borderColor = if (tone != null) tone.copy(alpha = 0.42f) else palette.borderMuted.copy(alpha = 0.65f)
     Row(
         modifier = modifier
+            .piPressScale(interactionSource, pressedScale = 0.965f, enabled = enabled)
             .height(if (compact) STUDIO_BUTTON_HEIGHT_COMPACT else STUDIO_BUTTON_HEIGHT)
             .alpha(if (enabled) 1f else 0.42f)
             .clip(STUDIO_BUTTON_SHAPE)
             .background(containerColor)
             .border(PiSpacing.hairlineThin, borderColor, STUDIO_BUTTON_SHAPE)
-            .clickable(enabled = enabled, role = Role.Button) {
+            .clickable(
+                interactionSource = interactionSource,
+                indication = ripple(color = fg),
+                enabled = enabled,
+                role = Role.Button,
+            ) {
                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 onClick()
             }
@@ -230,8 +278,10 @@ fun PiIconSquareButton(
     iconSize: Dp = 18.dp,
 ) {
     val shape = RoundedCornerShape(10.dp)
+    val interactionSource = remember { MutableInteractionSource() }
     Box(
         modifier = modifier
+            .piPressScale(interactionSource, pressedScale = 0.92f, enabled = enabled)
             .size(size)
             .alpha(if (enabled) 1f else 0.42f)
             .clip(shape)
@@ -240,7 +290,14 @@ fun PiIconSquareButton(
                 if (borderColor != null) Modifier.border(PiSpacing.hairlineThin, borderColor, shape)
                 else Modifier,
             )
-            .clickable(enabled = enabled, role = Role.Button, onClickLabel = contentDescription, onClick = onClick),
+            .clickable(
+                interactionSource = interactionSource,
+                indication = ripple(color = tint),
+                enabled = enabled,
+                role = Role.Button,
+                onClickLabel = contentDescription,
+                onClick = onClick,
+            ),
         contentAlignment = Alignment.Center,
     ) {
         Icon(

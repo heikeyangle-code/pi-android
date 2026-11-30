@@ -21,12 +21,14 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.LocalIndication
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.ContentCopy
-import androidx.compose.material.icons.filled.TouchApp
-import androidx.compose.material.icons.filled.Visibility
-import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.TouchApp
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -63,7 +65,9 @@ import app.pi.ui.blocks.BlockCard
 import app.pi.ui.blocks.BlockCardRowPadding
 import app.pi.ui.blocks.ExpandLabel
 import app.pi.ui.blocks.toggleContent
+import app.pi.ui.components.LocalPiSheetDismiss
 import app.pi.ui.components.PiSheet
+import app.pi.ui.components.piPressScale
 import app.pi.ui.components.PiType
 import app.pi.ui.theme.PiSpacing
 import app.pi.ui.theme.PiTheme
@@ -145,7 +149,7 @@ fun ExtensionFooterStatusStrip(
             contentAlignment = Alignment.Center,
         ) {
             Icon(
-                imageVector = Icons.Filled.VisibilityOff,
+                imageVector = Icons.Rounded.VisibilityOff,
                 contentDescription = hideLabel,
                 modifier = Modifier.size(13.dp),
                 tint = palette.muted,
@@ -291,15 +295,23 @@ fun ExtensionWidgetsSheet(
                     }
                 }
                 val closeLabel = tr("关闭", "Close")
+                val sheetDismiss = LocalPiSheetDismiss.current
+                val closeInteraction = remember { MutableInteractionSource() }
                 Box(
                     modifier = Modifier
+                        .piPressScale(closeInteraction, pressedScale = 0.92f)
                         .size(34.dp)
                         .clip(CircleShape)
-                        .clickable(onClickLabel = closeLabel, onClick = onDismiss),
+                        .clickable(
+                            interactionSource = closeInteraction,
+                            indication = LocalIndication.current,
+                            onClickLabel = closeLabel,
+                            onClick = { (sheetDismiss ?: onDismiss)() },
+                        ),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
-                        imageVector = Icons.Filled.Close,
+                        imageVector = Icons.Rounded.Close,
                         contentDescription = closeLabel,
                         modifier = Modifier.size(18.dp),
                         tint = palette.muted,
@@ -412,7 +424,7 @@ fun ExtensionWidgetsSheet(
                                         contentAlignment = Alignment.Center,
                                     ) {
                                         Icon(
-                                            imageVector = Icons.Filled.ContentCopy,
+                                            imageVector = Icons.Rounded.ContentCopy,
                                             contentDescription = copyLabel,
                                             modifier = Modifier.size(14.dp),
                                             tint = palette.dim,
@@ -754,7 +766,7 @@ internal fun ExtensionPanelCard(
                             contentAlignment = Alignment.Center,
                         ) {
                             Icon(
-                                imageVector = Icons.Filled.ContentCopy,
+                                imageVector = Icons.Rounded.ContentCopy,
                                 contentDescription = copyLabel,
                                 tint = palette.muted,
                                 modifier = Modifier.size(14.dp),
@@ -920,7 +932,7 @@ private fun InteractPill(
         horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         Icon(
-            imageVector = Icons.Filled.TouchApp,
+            imageVector = Icons.Rounded.TouchApp,
             contentDescription = null,
             tint = palette.accent,
             modifier = Modifier.size(13.dp),
@@ -959,7 +971,7 @@ private fun VisibilityTogglePill(hidden: Boolean, onClick: () -> Unit) {
         horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         Icon(
-            imageVector = if (hidden) Icons.Filled.Visibility else Icons.Filled.VisibilityOff,
+            imageVector = if (hidden) Icons.Rounded.Visibility else Icons.Rounded.VisibilityOff,
             contentDescription = null,
             tint = if (!hidden) palette.accent else palette.muted,
             modifier = Modifier.size(13.dp),
@@ -990,7 +1002,7 @@ private fun HideWidgetPill(onClick: () -> Unit) {
         contentAlignment = Alignment.Center,
     ) {
         Icon(
-            imageVector = Icons.Filled.VisibilityOff,
+            imageVector = Icons.Rounded.VisibilityOff,
             contentDescription = hideLabel,
             tint = palette.muted,
             modifier = Modifier.size(13.dp),

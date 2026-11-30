@@ -47,23 +47,23 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
-import androidx.compose.material.icons.automirrored.filled.Sort
-import androidx.compose.material.icons.filled.AccountTree
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Bookmark
-import androidx.compose.material.icons.filled.BookmarkBorder
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material.icons.filled.FolderOpen
-import androidx.compose.material.icons.filled.Forum
-import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material.icons.filled.MyLocation
-import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Schedule
-import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.rounded.Sort
+import androidx.compose.material.icons.rounded.AccountTree
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Bookmark
+import androidx.compose.material.icons.rounded.BookmarkBorder
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.Forum
+import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.MyLocation
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Schedule
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -308,13 +308,13 @@ fun SessionsScreen(
                             onOpenChat()
                         },
                         contentDescription = tr("新建会话", "New session"),
-                        icon = Icons.Filled.Add,
+                        icon = Icons.Rounded.Add,
                     )
                 } else {
                     PiTopBarIcon(
                         onClick = { treeJumpCurrentTick++ },
                         contentDescription = tr("定位当前位置", "Jump to current position"),
-                        icon = Icons.Filled.MyLocation,
+                        icon = Icons.Rounded.MyLocation,
                     )
                 }
                 PiTopBarIcon(
@@ -327,14 +327,14 @@ fun SessionsScreen(
                         }
                     },
                     contentDescription = if (activeSearchOpen) tr("收起搜索", "Hide search") else tr("搜索", "Search"),
-                    icon = Icons.Filled.Search,
+                    icon = Icons.Rounded.Search,
                     highlighted = activeSearchOpen,
                 )
                 Box {
                     PiTopBarIcon(
                         onClick = { menuOpen = true },
                         contentDescription = tr("更多", "More"),
-                        icon = Icons.Filled.MoreVert,
+                        icon = Icons.Rounded.MoreVert,
                     )
                     if (menuOpen) {
                         PiMenu(
@@ -459,7 +459,7 @@ fun SessionsScreen(
                             if (allGroups.size > 1 || currentProjectOnly) {
                                 SessionFilterPill(
                                     text = if (currentProjectOnly) tr("当前项目", "Current") else tr("全部项目", "All projects"),
-                                    icon = Icons.Filled.FolderOpen,
+                                    icon = Icons.Rounded.FolderOpen,
                                     active = currentProjectOnly,
                                     onClick = { currentProjectOnly = !currentProjectOnly },
                                 )
@@ -476,9 +476,9 @@ fun SessionsScreen(
                                     SessionSort.Relevance -> tr("最相关", "Relevance")
                                 },
                                 icon = when (effectiveSort) {
-                                    SessionSort.Threaded -> if (searching) Icons.Filled.Schedule else Icons.Filled.AccountTree
-                                    SessionSort.Recent -> Icons.Filled.Schedule
-                                    SessionSort.Relevance -> Icons.AutoMirrored.Filled.Sort
+                                    SessionSort.Threaded -> if (searching) Icons.Rounded.Schedule else Icons.Rounded.AccountTree
+                                    SessionSort.Recent -> Icons.Rounded.Schedule
+                                    SessionSort.Relevance -> Icons.AutoMirrored.Rounded.Sort
                                 },
                                 active = false,
                                 onClick = {
@@ -492,7 +492,7 @@ fun SessionsScreen(
                             )
                             SessionFilterPill(
                                 text = tr("已命名", "Named"),
-                                icon = if (list.query.namedOnly) Icons.Filled.Bookmark else Icons.Filled.BookmarkBorder,
+                                icon = if (list.query.namedOnly) Icons.Rounded.Bookmark else Icons.Rounded.BookmarkBorder,
                                 active = list.query.namedOnly,
                                 onClick = { session.setSessionNamedOnly(!list.query.namedOnly) },
                             )
@@ -540,41 +540,41 @@ fun SessionsScreen(
                         when {
                             uniqueRows.isEmpty() && list.loading -> SessionsLoading(list.loaded, list.loadTotal)
                             uniqueRows.isEmpty() && list.failed -> SessionsEmpty(
-                                icon = Icons.Filled.Warning,
+                                icon = Icons.Rounded.Warning,
                                 title = tr("读不到会话列表", "Failed to load sessions"),
                                 body = tr("这一次读取失败了，不是没有会话。可以再试一次。", "Loading failed this time — it does not mean there are no sessions. Please try again."),
                                 actionLabel = tr("重试", "Retry"),
-                                actionIcon = Icons.Filled.Refresh,
+                                actionIcon = Icons.Rounded.Refresh,
                                 onAction = { session.refreshSessions() },
                             )
                             uniqueRows.isEmpty() && list.queryError != null -> SessionsEmpty(
-                                icon = Icons.Filled.Warning,
+                                icon = Icons.Rounded.Warning,
                                 title = tr("搜索写法有误", "Invalid search syntax"),
                                 body = tr("请调整上方搜索表达式，或清空搜索查看全部会话。", "Adjust the search pattern above or clear search to view all sessions."),
                                 actionLabel = tr("清空搜索", "Clear search"),
-                                actionIcon = Icons.Filled.Close,
+                                actionIcon = Icons.Rounded.Close,
                                 onAction = { session.setSessionQuery("") },
                             )
                             uniqueRows.isEmpty() && noQuery && list.query.namedOnly -> SessionsEmpty(
-                                icon = Icons.Filled.BookmarkBorder,
+                                icon = Icons.Rounded.BookmarkBorder,
                                 title = tr("没有已命名的会话", "No named sessions"),
                                 body = tr("长按任意会话并重命名后，会出现在这里。", "Rename any session to see it under Named."),
                                 actionLabel = tr("显示全部会话", "Show all sessions"),
                                 onAction = { session.setSessionNamedOnly(false) },
                             )
                             uniqueRows.isEmpty() && noQuery -> SessionsEmpty(
-                                icon = Icons.Filled.Forum,
+                                icon = Icons.Rounded.Forum,
                                 title = tr("还没有会话", "No sessions yet"),
                                 body = tr("发出第一条消息后，会话就会出现在这里。", "Your sessions will appear here after you send your first message."),
                                 actionLabel = tr("新建会话", "New Session"),
-                                actionIcon = Icons.Filled.Add,
+                                actionIcon = Icons.Rounded.Add,
                                 onAction = {
                                     session.newSession()
                                     onOpenChat()
                                 },
                             )
                             searching && rows.isEmpty() -> SessionsEmpty(
-                                icon = Icons.Filled.Search,
+                                icon = Icons.Rounded.Search,
                                 title = tr("没有匹配的会话", "No matching sessions"),
                                 body = if (currentProjectOnly) {
                                     tr("当前项目下没有匹配项，可切换到「全部项目」或清空筛选。", "No matches in current project. Switch to All projects or clear filters.")
@@ -582,7 +582,7 @@ fun SessionsScreen(
                                     tr("换一个关键词，或清空筛选条件。", "Try a different keyword or reset filters.")
                                 },
                                 actionLabel = if (currentProjectOnly) tr("查看全部项目", "Show all projects") else tr("清空筛选", "Clear filters"),
-                                actionIcon = if (currentProjectOnly) Icons.Filled.FolderOpen else Icons.Filled.Close,
+                                actionIcon = if (currentProjectOnly) Icons.Rounded.FolderOpen else Icons.Rounded.Close,
                                 onAction = {
                                     if (currentProjectOnly) {
                                         currentProjectOnly = false
@@ -593,7 +593,7 @@ fun SessionsScreen(
                                 },
                             )
                             noQuery && visibleGroups.isEmpty() -> SessionsEmpty(
-                                icon = Icons.Filled.FolderOpen,
+                                icon = Icons.Rounded.FolderOpen,
                                 title = tr("当前项目没有符合条件的会话", "No matching sessions in this project"),
                                 body = tr("可以切换到「全部项目」查看其他工作区的历史会话。", "Switch to \"All projects\" to browse sessions from other workspaces."),
                                 actionLabel = tr("查看全部项目", "Show all projects"),
@@ -772,7 +772,7 @@ fun SessionsScreen(
             ) {
                 Column(Modifier.fillMaxWidth()) {
                     SessionActionRow(
-                        icon = Icons.Filled.Edit,
+                        icon = Icons.Rounded.Edit,
                         label = tr("重命名", "Rename"),
                         subtitle = null,
                         destructive = false,
@@ -787,7 +787,7 @@ fun SessionsScreen(
                             color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
                         )
                         SessionActionRow(
-                            icon = Icons.Filled.AccountTree,
+                            icon = Icons.Rounded.AccountTree,
                             label = if (isOtherProject) tr("分支到当前项目", "Fork into current project") else tr("分支为新会话", "Fork as new session"),
                             subtitle = if (isOtherProject) {
                                 tr("保留历史上下文，以当前项目目录继续对话", "Keep history and branch into the current project directory")
@@ -807,7 +807,7 @@ fun SessionsScreen(
                         color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
                     )
                     SessionActionRow(
-                        icon = Icons.Filled.Delete,
+                        icon = Icons.Rounded.Delete,
                         label = tr("删除会话", "Delete session"),
                         subtitle = if (actingIsCurrent) tr("将自动新建对话并删除当前会话", "Starts a new chat and deletes this active session") else null,
                         destructive = true,
@@ -978,7 +978,7 @@ private fun SessionSearchField(query: String, loading: Boolean, onChange: (Strin
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Icon(
-                    Icons.Filled.Search,
+                    Icons.Rounded.Search,
                     contentDescription = null,
                     modifier = Modifier.size(16.dp),
                     tint = PiTheme.palette.muted,
@@ -1024,7 +1024,7 @@ private fun SessionSearchField(query: String, loading: Boolean, onChange: (Strin
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(
-                            Icons.Filled.Close,
+                            Icons.Rounded.Close,
                             contentDescription = tr("清除", "Clear"),
                             modifier = Modifier.size(16.dp),
                             tint = PiTheme.palette.muted,
@@ -1137,7 +1137,7 @@ private fun SessionListRow(
                     ) {
                         if (named) {
                             Icon(
-                                imageVector = Icons.Filled.Bookmark,
+                                imageVector = Icons.Rounded.Bookmark,
                                 contentDescription = tr("已命名", "Named"),
                                 tint = if (active) accent else MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.size(13.dp),
@@ -1205,7 +1205,7 @@ private fun SessionListRow(
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
-                        imageVector = Icons.Filled.MoreVert,
+                        imageVector = Icons.Rounded.MoreVert,
                         contentDescription = tr("更多操作", "More actions"),
                         tint = PiTheme.palette.dim,
                         modifier = Modifier.size(18.dp),
@@ -1304,7 +1304,7 @@ private fun WorkspaceGroupHeader(
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
-                    Icons.Filled.FolderOpen,
+                    Icons.Rounded.FolderOpen,
                     contentDescription = null,
                     modifier = Modifier.size(15.dp),
                     tint = if (current) MaterialTheme.colorScheme.onSurface.copy(alpha = 0.84f) else PiTheme.palette.muted,
@@ -1353,7 +1353,7 @@ private fun WorkspaceGroupHeader(
                 color = PiTheme.palette.muted,
             )
             Icon(
-                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
                 contentDescription = null,
                 modifier = Modifier.size(18.dp).rotate(angle),
                 tint = PiTheme.palette.muted,
@@ -1432,7 +1432,7 @@ private fun SessionFilterPill(
 @Composable
 private fun SessionsLoading(loaded: Int, total: Int) {
     SessionsEmpty(
-        icon = Icons.Filled.Schedule,
+        icon = Icons.Rounded.Schedule,
         title = tr("正在读取会话…", "Loading sessions…"),
         body = if (total > 0) {
             tr("已读 $loaded/$total 个会话文件，读到的会陆续出现。", "Loaded $loaded/$total session files; results appear as they load.")

@@ -56,9 +56,16 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.KeyboardArrowDown
-import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalHapticFeedback
+import kotlin.math.abs
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -1670,9 +1677,49 @@ internal fun ChatBody(
         row !is ChatRow.Single || row.item !is DateSeparator
     }
 
+    // 单手右滑快开会话抽屉：起始于左半屏 24dp..48% 宽（严格避开系统边缘返回手势），
+    // 仅在 Main 通道未被横向代码块/表格或纵向列表消费时触发，零状态分配、零重组开销。
+    val openSessionsLatest by rememberUpdatedState(onOpenSessions)
+    val chatSwipeHaptic = LocalHapticFeedback.current
+    val swipeEdgeGuardPx = with(density) { 24.dp.toPx() }
+    val swipeTriggerPx = with(density) { 64.dp.toPx() }
+
     // 全高无界聊天画布：从屏幕最顶端（状态栏下方）一路铺到最底端（手势条区域），
     // 顶部双悬浮胶囊与底部悬浮工作台上下对称叠在柔和渐隐羽化层之上。
-    Box(Modifier.fillMaxSize().imePadding().clipToBounds()) {
+    Box(
+        Modifier
+            .fillMaxSize()
+            .imePadding()
+            .clipToBounds()
+            .pointerInput(swipeEdgeGuardPx, swipeTriggerPx) {
+                val slop = viewConfiguration.touchSlop
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = true, pass = PointerEventPass.Main)
+                    val startX = down.position.x
+                    val maxStartX = size.width * 0.48f
+                    if (startX < swipeEdgeGuardPx || startX > maxStartX) return@awaitEachGesture
+                    val pointerId = down.id
+                    while (true) {
+                        val event = awaitPointerEvent(PointerEventPass.Main)
+                        if (event.changes.size > 1) return@awaitEachGesture
+                        val change = event.changes.firstOrNull { it.id == pointerId } ?: return@awaitEachGesture
+                        if (!change.pressed || change.isConsumed) return@awaitEachGesture
+                        val dx = change.position.x - down.position.x
+                        val dy = change.position.y - down.position.y
+                        if (dx < -slop) return@awaitEachGesture
+                        if (abs(dy) > slop && abs(dy) > dx * 0.9f) return@awaitEachGesture
+                        if (dx >= swipeTriggerPx && dx > abs(dy) * 1.6f) {
+                            change.consume()
+                            focus.clearFocus(force = true)
+                            keyboard?.hide()
+                            chatSwipeHaptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            openSessionsLatest()
+                            return@awaitEachGesture
+                        }
+                    }
+                }
+            },
+    ) {
             if (emptyTranscript) {
                 ChatEmptyWelcome(
                     modifier = Modifier
@@ -2064,7 +2111,7 @@ internal fun ChatBody(
                 ) {
                     if (showUp) {
                         ScrollArrowButton(
-                            icon = Icons.Filled.KeyboardArrowUp,
+                            icon = Icons.Rounded.KeyboardArrowUp,
                             label = tr("回到顶部", "Scroll to top"),
                             dimmed = scrollButtonsDimmed,
                             onClick = {
@@ -2076,7 +2123,7 @@ internal fun ChatBody(
                     }
                     if (showDown) {
                         ScrollArrowButton(
-                            icon = Icons.Filled.KeyboardArrowDown,
+                            icon = Icons.Rounded.KeyboardArrowDown,
                             label = tr("回到最新", "Jump to latest"),
                             unreadCount = unseenRows,
                             dimmed = scrollButtonsDimmed,

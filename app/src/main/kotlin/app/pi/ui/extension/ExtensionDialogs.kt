@@ -26,13 +26,14 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
-import androidx.compose.material.icons.automirrored.filled.List
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.ContentPaste
-import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.rounded.List
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ContentPaste
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -63,7 +64,9 @@ import app.pi.ui.components.PiAutoFocus
 import app.pi.ui.components.PiDialog
 import app.pi.ui.components.PiDialogAction
 import app.pi.ui.components.PiDialogActions
+import app.pi.ui.components.LocalPiSheetDismiss
 import app.pi.ui.components.PiSheet
+import app.pi.ui.components.piPressScale
 import app.pi.ui.components.PiSheetChromeMetrics
 import app.pi.ui.settings.PiEditorField
 import app.pi.ui.settings.PiSettingsMetrics
@@ -373,7 +376,7 @@ private fun SelectOptionRow(
         }
         if (!isNav) {
             Icon(
-                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
                 contentDescription = null,
                 tint = palette.dim.copy(alpha = 0.72f),
                 modifier = Modifier.size(16.dp),
@@ -450,7 +453,7 @@ private fun EditorSheetContent(
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     Icon(
-                        imageVector = Icons.Filled.ContentPaste,
+                        imageVector = Icons.Rounded.ContentPaste,
                         contentDescription = null,
                         tint = PiTheme.palette.accent,
                         modifier = Modifier.size(13.dp),
@@ -476,7 +479,7 @@ private fun EditorSheetContent(
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
                         Icon(
-                            imageVector = Icons.Filled.Close,
+                            imageVector = Icons.Rounded.Close,
                             contentDescription = null,
                             tint = PiTheme.palette.muted,
                             modifier = Modifier.size(13.dp),
@@ -527,9 +530,9 @@ private fun DialogHeading(
         (dialog.blockedKind == null && dialog.method == ExtensionDialogMethod.Confirm)
     val isLogin = dialog.blockedKind == "login"
     val (icon, badgeTint) = when {
-        isPermission -> Icons.Filled.Warning to palette.warning
-        dialog.method == ExtensionDialogMethod.Select -> Icons.AutoMirrored.Filled.List to palette.accent
-        else -> Icons.Filled.Edit to palette.accent
+        isPermission -> Icons.Rounded.Warning to palette.warning
+        dialog.method == ExtensionDialogMethod.Select -> Icons.AutoMirrored.Rounded.List to palette.accent
+        else -> Icons.Rounded.Edit to palette.accent
     }
     val kindLabel = when {
         isPermission -> tr("权限确认", "Permission")
@@ -626,16 +629,25 @@ private fun DialogHeading(
         }
         if (onClose != null) {
             val closeLabel = tr("关闭", "Close")
+            val sheetDismiss = LocalPiSheetDismiss.current
+            val closeInteraction = remember { MutableInteractionSource() }
             Box(
                 modifier = Modifier
+                    .piPressScale(closeInteraction, pressedScale = 0.92f)
                     .size(30.dp)
                     .clip(CircleShape)
                     .background(PiSheetChromeMetrics.sheetControlBg)
-                    .clickable(role = Role.Button, onClickLabel = closeLabel, onClick = onClose),
+                    .clickable(
+                        interactionSource = closeInteraction,
+                        indication = LocalIndication.current,
+                        role = Role.Button,
+                        onClickLabel = closeLabel,
+                        onClick = { (sheetDismiss ?: onClose)() },
+                    ),
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
-                    imageVector = Icons.Filled.Close,
+                    imageVector = Icons.Rounded.Close,
                     contentDescription = closeLabel,
                     tint = palette.muted,
                     modifier = Modifier.size(15.dp),
@@ -838,7 +850,7 @@ private fun ExtField(
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
-                    imageVector = Icons.Filled.Close,
+                    imageVector = Icons.Rounded.Close,
                     contentDescription = clearLabel,
                     tint = palette.dim,
                     modifier = Modifier.size(14.dp),

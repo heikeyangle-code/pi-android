@@ -23,32 +23,28 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.Article
-import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
-import androidx.compose.material.icons.filled.AccountTree
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Compress
-import androidx.compose.material.icons.filled.ContentCopy
-import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material.icons.filled.FileUpload
-import androidx.compose.material.icons.filled.FolderOpen
-import androidx.compose.material.icons.filled.Info
-import androidx.compose.material.icons.filled.KeyboardArrowDown
-import androidx.compose.material.icons.filled.KeyboardArrowUp
-import androidx.compose.material.icons.filled.Layers
-import androidx.compose.material.icons.filled.MoreHoriz
-import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.Share
-import androidx.compose.material.icons.filled.Terminal
-import androidx.compose.material.icons.filled.Tune
-import androidx.compose.material.icons.filled.UnfoldLess
-import androidx.compose.material.icons.filled.UnfoldMore
+import androidx.compose.material.icons.automirrored.rounded.Article
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.Folder
+import androidx.compose.material.icons.rounded.AccountTree
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Compress
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.FileUpload
+import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
+import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.MoreHoriz
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.UnfoldLess
+import androidx.compose.material.icons.rounded.UnfoldMore
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -86,6 +82,7 @@ import app.pi.ui.chat.ChatAction
 import app.pi.ui.chat.activity.ActivityDisplayMode
 import app.pi.ui.components.PiSheet
 import app.pi.ui.components.PiType
+import app.pi.ui.components.piPressScale
 import app.pi.ui.theme.PiSpacing
 import app.pi.ui.theme.PiTheme
 import app.pi.ui.theme.engineStateTone
@@ -149,12 +146,16 @@ internal fun ChatTopBar(
             modifier = Modifier.weight(1f),
             contentAlignment = Alignment.CenterStart,
         ) {
-            FloatingTopCapsule(scrolled = scrolled) {
+            val sessionInteraction = remember { MutableInteractionSource() }
+            FloatingTopCapsule(
+                scrolled = scrolled,
+                modifier = Modifier.piPressScale(sessionInteraction, pressedScale = 0.975f),
+            ) {
                 Row(
                     modifier = Modifier
                         .height(42.dp)
                         .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
+                            interactionSource = sessionInteraction,
                             indication = ripple(color = palette.text),
                             role = Role.Button,
                             onClickLabel = tr("打开会话列表", "Open sessions"),
@@ -356,6 +357,7 @@ private fun normalizeTitleCore(raw: String?): String {
 @Composable
 private fun FloatingTopCapsule(
     scrolled: Boolean,
+    modifier: Modifier = Modifier,
     content: @Composable () -> Unit,
 ) {
     val palette = PiTheme.palette
@@ -399,7 +401,7 @@ private fun FloatingTopCapsule(
         Color.Black.copy(alpha = if (isDark) 0.55f else 0.18f)
     }
     Box(
-        modifier = Modifier
+        modifier = modifier
             .shadow(
                 elevation = if (scrolled) 7.dp else 3.dp,
                 shape = capsuleShape,
@@ -421,12 +423,14 @@ private fun FloatingCapsuleAction(
     content: @Composable () -> Unit,
 ) {
     val palette = PiTheme.palette
+    val actionInteraction = remember { MutableInteractionSource() }
     Box(
         modifier = Modifier
+            .piPressScale(actionInteraction, pressedScale = 0.90f)
             .size(34.dp)
             .clip(CircleShape)
             .clickable(
-                interactionSource = remember { MutableInteractionSource() },
+                interactionSource = actionInteraction,
                 indication = ripple(bounded = true, color = palette.text),
                 role = Role.Button,
                 onClickLabel = contentDescription,
@@ -565,7 +569,7 @@ private fun ChatCommandCenterSheet(
                             horizontalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
                             Icon(
-                                imageVector = Icons.Filled.FolderOpen,
+                                imageVector = Icons.Rounded.FolderOpen,
                                 contentDescription = null,
                                 modifier = Modifier.size(13.dp),
                                 tint = palette.muted,
@@ -578,7 +582,7 @@ private fun ChatCommandCenterSheet(
                                 overflow = TextOverflow.Ellipsis,
                             )
                             Icon(
-                                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
                                 contentDescription = null,
                                 modifier = Modifier.size(13.dp),
                                 tint = palette.dim,
@@ -621,19 +625,19 @@ private fun ChatCommandCenterSheet(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     QuickTile(
-                        icon = Icons.Filled.AccountTree,
+                        icon = Icons.Rounded.AccountTree,
                         label = tr("会话树", "Session Tree"),
                         modifier = Modifier.weight(1f),
                         onClick = { onAction(ChatAction.OpenTree) },
                     )
                     QuickTile(
-                        icon = Icons.AutoMirrored.Filled.Article,
+                        icon = Icons.AutoMirrored.Rounded.Article,
                         label = tr("系统提示词", "System Prompt"),
                         modifier = Modifier.weight(1f),
                         onClick = { onAction(ChatAction.ViewSystemPrompt) },
                     )
                     QuickTile(
-                        icon = Icons.Filled.Refresh,
+                        icon = Icons.Rounded.Refresh,
                         label = tr("重载扩展", "Reload"),
                         modifier = Modifier.weight(1f),
                         onClick = { onAction(ChatAction.ReloadResources) },
@@ -644,19 +648,19 @@ private fun ChatCommandCenterSheet(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     QuickTile(
-                        icon = Icons.Filled.Share,
+                        icon = Icons.Rounded.Share,
                         label = tr("导出会话", "Export"),
                         modifier = Modifier.weight(1f),
                         onClick = { onAction(ChatAction.ExportSession) },
                     )
                     QuickTile(
-                        icon = Icons.Filled.Info,
+                        icon = Icons.Rounded.Info,
                         label = tr("会话统计", "Session Stats"),
                         modifier = Modifier.weight(1f),
                         onClick = { onAction(ChatAction.SessionStats) },
                     )
                     QuickTile(
-                        icon = Icons.Filled.Settings,
+                        icon = Icons.Rounded.Settings,
                         label = tr("设置", "Settings"),
                         modifier = Modifier.weight(1f),
                         onClick = { onAction(ChatAction.OpenSettings) },
@@ -678,7 +682,7 @@ private fun ChatCommandCenterSheet(
                 )
                 SheetHairline()
                 SheetActionRow(
-                    icon = Icons.Filled.Search,
+                    icon = Icons.Rounded.Search,
                     label = if (searchOpen) tr("关闭对话内查找", "Close search") else tr("查找内容 / 快速定位提问", "Search chat / jump prompts"),
                     showChevron = !searchOpen,
                     onClick = onToggleSearch,
@@ -691,7 +695,7 @@ private fun ChatCommandCenterSheet(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     PromptJumpButton(
-                        icon = Icons.Filled.KeyboardArrowUp,
+                        icon = Icons.Rounded.KeyboardArrowUp,
                         label = tr("上一条提问", "Prev prompt"),
                         modifier = Modifier.weight(1f),
                         onClick = {
@@ -700,7 +704,7 @@ private fun ChatCommandCenterSheet(
                         },
                     )
                     PromptJumpButton(
-                        icon = Icons.Filled.KeyboardArrowDown,
+                        icon = Icons.Rounded.KeyboardArrowDown,
                         label = tr("下一条提问", "Next prompt"),
                         modifier = Modifier.weight(1f),
                         onClick = {
@@ -711,7 +715,7 @@ private fun ChatCommandCenterSheet(
                 }
                 SheetHairline()
                 SheetActionRow(
-                    icon = if (toolsExpanded) Icons.Filled.UnfoldLess else Icons.Filled.UnfoldMore,
+                    icon = if (toolsExpanded) Icons.Rounded.UnfoldLess else Icons.Rounded.UnfoldMore,
                     label = when {
                         isCompactMode && toolsExpanded -> tr("收起全部执行过程", "Collapse all traces")
                         isCompactMode -> tr("展开全部执行过程", "Expand all traces")
@@ -723,7 +727,7 @@ private fun ChatCommandCenterSheet(
                 )
                 SheetHairline()
                 SheetActionRow(
-                    icon = Icons.Filled.ContentCopy,
+                    icon = Icons.Rounded.ContentCopy,
                     label = tr("复制最后一条回复", "Copy last response"),
                     onClick = { onAction(ChatAction.CopyLastAssistant) },
                 )
@@ -732,14 +736,14 @@ private fun ChatCommandCenterSheet(
             // 当前会话与策略组
             ActionGroupCard(title = tr("当前会话与策略", "Session & Policy")) {
                 SheetActionRow(
-                    icon = Icons.Filled.Edit,
+                    icon = Icons.Rounded.Edit,
                     label = tr("重命名会话", "Rename session"),
                     showChevron = true,
                     onClick = { onAction(ChatAction.RenameSession) },
                 )
                 SheetHairline()
                 SheetActionRow(
-                    icon = Icons.Filled.AccountTree,
+                    icon = Icons.Rounded.AccountTree,
                     label = tr("从历史消息分叉", "Fork from message"),
                     subtitle = tr("回到某条用户消息创建独立分支会话", "Branch into a new session from an earlier prompt"),
                     showChevron = true,
@@ -747,20 +751,20 @@ private fun ChatCommandCenterSheet(
                 )
                 SheetHairline()
                 SheetActionRow(
-                    icon = Icons.Filled.ContentCopy,
+                    icon = Icons.Rounded.ContentCopy,
                     label = tr("克隆当前会话", "Clone session"),
                     onClick = { onAction(ChatAction.CloneSession) },
                 )
                 SheetHairline()
                 SheetActionRow(
-                    icon = Icons.Filled.Compress,
+                    icon = Icons.Rounded.Compress,
                     label = tr("立即压缩上下文", "Compact context now"),
                     subtitle = tr("总结较早轮次释放上下文窗口", "Summarize earlier turns to free context window"),
                     onClick = { onAction(ChatAction.Compact) },
                 )
                 SheetHairline()
                 SheetActionRow(
-                    icon = Icons.Filled.Tune,
+                    icon = Icons.Rounded.Tune,
                     label = tr("队列与自动容错策略", "Queue & Auto-Policy"),
                     subtitle = tr("引导/后续投递方式、自动压缩与自动重试开关", "Steering/follow-up mode, auto-compaction & auto-retry"),
                     showChevron = true,
@@ -768,7 +772,7 @@ private fun ChatCommandCenterSheet(
                 )
                 SheetHairline()
                 SheetActionRow(
-                    icon = Icons.Filled.FileUpload,
+                    icon = Icons.Rounded.FileUpload,
                     label = tr("导入 JSONL 会话文件", "Import JSONL session"),
                     showChevron = true,
                     onClick = { onAction(ChatAction.ImportSession) },
@@ -950,7 +954,7 @@ private fun SheetActionRow(
             )
         } else if (showChevron) {
             Icon(
-                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
                 contentDescription = null,
                 modifier = Modifier.size(16.dp),
                 tint = PiTheme.palette.dim,
@@ -984,7 +988,7 @@ private fun ToolDisplayModeSwitchRow(
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Icon(
-                imageVector = Icons.Filled.Layers,
+                imageVector = Icons.Rounded.Layers,
                 contentDescription = null,
                 modifier = Modifier.size(19.dp),
                 tint = palette.muted,

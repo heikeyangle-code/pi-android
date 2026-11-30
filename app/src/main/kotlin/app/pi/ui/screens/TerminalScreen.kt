@@ -2,7 +2,9 @@ package app.pi.ui.screens
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -30,12 +32,12 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Keyboard
-import androidx.compose.material.icons.filled.KeyboardHide
-import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Keyboard
+import androidx.compose.material.icons.rounded.KeyboardHide
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -61,6 +63,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.pi.i18n.tr
 import app.pi.ui.components.PiDialog
+import app.pi.ui.components.piPressScale
 import app.pi.ui.components.PiDialogAction
 import app.pi.ui.components.PiDialogActions
 import app.pi.ui.components.PiDialogBody
@@ -173,7 +176,7 @@ private fun TerminalTabHeader(
             onClick = onBack,
         ) {
             Icon(
-                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
                 contentDescription = null,
                 tint = palette.foreground.copy(alpha = 0.88f),
                 modifier = Modifier.size(22.dp),
@@ -246,7 +249,7 @@ private fun TerminalTabHeader(
             },
         ) {
             Icon(
-                imageVector = if (imeVisible) Icons.Filled.KeyboardHide else Icons.Filled.Keyboard,
+                imageVector = if (imeVisible) Icons.Rounded.KeyboardHide else Icons.Rounded.Keyboard,
                 contentDescription = null,
                 tint = if (imeVisible) palette.accent else palette.foreground.copy(alpha = 0.88f),
                 modifier = Modifier.size(21.dp),
@@ -259,7 +262,7 @@ private fun TerminalTabHeader(
             onClick = { PiTerminalManager.createTab(context) },
         ) {
             Icon(
-                imageVector = Icons.Filled.Add,
+                imageVector = Icons.Rounded.Add,
                 contentDescription = null,
                 tint = palette.foreground.copy(alpha = 0.88f),
                 modifier = Modifier.size(22.dp),
@@ -273,7 +276,7 @@ private fun TerminalTabHeader(
                 onClick = { menuOpen = true },
             ) {
                 Icon(
-                    imageVector = Icons.Filled.MoreVert,
+                    imageVector = Icons.Rounded.MoreVert,
                     contentDescription = null,
                     tint = palette.foreground.copy(alpha = 0.88f),
                     modifier = Modifier.size(22.dp),
@@ -449,7 +452,7 @@ private fun TerminalTabPill(
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
-                    imageVector = Icons.Filled.Close,
+                    imageVector = Icons.Rounded.Close,
                     contentDescription = null,
                     tint = palette.foreground.copy(alpha = 0.58f),
                     modifier = Modifier.size(14.dp),
@@ -465,11 +468,18 @@ private fun HeaderIconButton(
     onClick: () -> Unit,
     content: @Composable () -> Unit,
 ) {
+    val btnInteraction = remember { MutableInteractionSource() }
     Box(
         modifier = Modifier
+            .piPressScale(btnInteraction, pressedScale = 0.90f)
             .size(44.dp)
             .clip(CircleShape)
-            .clickable(role = Role.Button, onClick = onClick)
+            .clickable(
+                interactionSource = btnInteraction,
+                indication = LocalIndication.current,
+                role = Role.Button,
+                onClick = onClick,
+            )
             .semantics { this.contentDescription = contentDescription },
         contentAlignment = Alignment.Center,
     ) {

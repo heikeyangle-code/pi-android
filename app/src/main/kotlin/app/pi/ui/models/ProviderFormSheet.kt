@@ -23,7 +23,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.Close
+import androidx.compose.foundation.LocalIndication
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
@@ -52,7 +54,9 @@ import app.pi.i18n.tr
 import app.pi.models.ProviderForm
 import app.pi.ui.components.PiPrimaryButton
 import app.pi.ui.components.PiSecondaryButton
+import app.pi.ui.components.LocalPiSheetDismiss
 import app.pi.ui.components.PiSheet
+import app.pi.ui.components.piPressScale
 import app.pi.ui.components.PiSheetChromeMetrics
 import app.pi.ui.components.PiSpinner
 import app.pi.ui.components.PiType
@@ -1095,16 +1099,24 @@ private fun ProbeModelsPickerSheet(
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
+                val sheetDismiss = LocalPiSheetDismiss.current
+                val closeInteraction = remember { MutableInteractionSource() }
                 Box(
                     modifier = Modifier
+                        .piPressScale(closeInteraction, pressedScale = 0.92f)
                         .size(28.dp)
                         .clip(CircleShape)
                         .background(PiSheetChromeMetrics.sheetControlBg)
-                        .clickable(onClickLabel = tr("关闭", "Close"), onClick = onDismiss),
+                        .clickable(
+                            interactionSource = closeInteraction,
+                            indication = LocalIndication.current,
+                            onClickLabel = tr("关闭", "Close"),
+                            onClick = { (sheetDismiss ?: onDismiss)() },
+                        ),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
-                        imageVector = Icons.Filled.Close,
+                        imageVector = Icons.Rounded.Close,
                         contentDescription = tr("关闭", "Close"),
                         modifier = Modifier.size(16.dp),
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,

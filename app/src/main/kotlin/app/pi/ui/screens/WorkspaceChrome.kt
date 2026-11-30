@@ -27,10 +27,12 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.LocalIndication
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.MoreHoriz
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -58,7 +60,9 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.pi.i18n.tr
+import app.pi.ui.components.LocalPiSheetDismiss
 import app.pi.ui.components.PiSheet
+import app.pi.ui.components.piPressScale
 import app.pi.ui.components.PiSheetChromeMetrics
 import app.pi.ui.components.PiType
 import app.pi.ui.settings.PiSettingsMetrics
@@ -301,7 +305,7 @@ internal fun WsSectionAction(label: String, onClick: () -> Unit, modifier: Modif
         horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         Icon(
-            Icons.Filled.Add,
+            Icons.Rounded.Add,
             contentDescription = null,
             modifier = Modifier.size(WS_SECTION_ACTION_ICON),
             tint = PiTheme.palette.accent,
@@ -670,7 +674,7 @@ internal fun WsMoreButton(onClick: () -> Unit) {
         contentAlignment = Alignment.Center,
     ) {
         Icon(
-            imageVector = Icons.Filled.MoreHoriz,
+            imageVector = Icons.Rounded.MoreHoriz,
             contentDescription = tr("更多操作", "More actions"),
             modifier = Modifier.size(18.dp),
             tint = PiTheme.palette.muted,
@@ -830,16 +834,23 @@ internal fun WsSheet(
                         overflow = TextOverflow.Ellipsis,
                     )
                     trailing?.invoke()
+                    val sheetDismiss = LocalPiSheetDismiss.current
+                    val closeInteraction = remember { MutableInteractionSource() }
                     Box(
                         modifier = Modifier
+                            .piPressScale(closeInteraction, pressedScale = 0.92f)
                             .size(WsSheetCloseSize)
                             .clip(CircleShape)
                             .background(PiSheetChromeMetrics.sheetControlBg)
-                            .clickable(onClick = onClose),
+                            .clickable(
+                                interactionSource = closeInteraction,
+                                indication = LocalIndication.current,
+                                onClick = { (sheetDismiss ?: onClose)() },
+                            ),
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(
-                            imageVector = Icons.Filled.Close,
+                            imageVector = Icons.Rounded.Close,
                             contentDescription = tr("关闭", "Close"),
                             modifier = Modifier.size(WsSheetCloseIconSize),
                             tint = palette.muted,

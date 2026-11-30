@@ -29,6 +29,9 @@ import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -77,6 +80,12 @@ import kotlinx.coroutines.launch
  *     HyperOS 浅色底部白条与首帧双暗幕），底部统一通过 `navigationBars.union(ime)` +
  *     `consumeWindowInsets` 避让手势条与软键盘，内部调用方叠加 `imePadding()` 也不会双倍留白。
  */
+/**
+ * Animated dismissal hook provided inside [PiSheet] so close `×` buttons trigger the same
+ * smooth slide-down exit animation as scrim taps and back gestures.
+ */
+val LocalPiSheetDismiss = staticCompositionLocalOf<(() -> Unit)?> { null }
+
 @Composable
 fun PiSheet(
     onDismiss: () -> Unit,
@@ -93,9 +102,10 @@ fun PiSheet(
     val topEdgeColor = remember(palette.borderMuted, isDark) {
         palette.borderMuted.copy(alpha = if (isDark) 0.72f else 0.48f)
     }
+    var dismissTrigger by remember { mutableStateOf<(() -> Unit)?>(null) }
 
     Dialog(
-        onDismissRequest = { currentOnDismiss() },
+        onDismissRequest = { dismissTrigger?.invoke() ?: currentOnDismiss() },
         properties = DialogProperties(
             dismissOnBackPress = true,
             dismissOnClickOutside = true,
@@ -142,49 +152,65 @@ fun PiSheet(
             dragOffsetPx = 0f
         }
 
+        fun runDismissAnimation() {
+            if (dismissing) return
+            settleJob?.cancel()
+            settleJob = scope.launch {
+                dismissing = true
+                try {
+                    if (animEnabled) {
+                        val target = if (sheetHeightPx > 0f) sheetHeightPx else enterSlidePx * 2.5f
+                        animate(
+                            initialValue = dragOffsetPx,
+                            targetValue = target,
+                            animationSpec = tween(
+                                durationMillis = 120,
+                                easing = FastOutLinearInEasing,
+                            ),
+                        ) { value, _ ->
+                            dragOffsetPx = value
+                        }
+                    }
+                    currentOnDismiss()
+                    // 自愈兜底：正常情况下调用方会在下一帧卸载 PiSheet 并取消此协程；
+                    // 若调用方因未保存校验等原因阻止关闭，180ms 后平滑回位，绝不滞留屏外。
+                    delay(180L)
+                    animate(
+                        initialValue = dragOffsetPx,
+                        targetValue = 0f,
+                        animationSpec = spring(
+                            dampingRatio = Spring.DampingRatioNoBouncy,
+                            stiffness = Spring.StiffnessMediumLow,
+                        ),
+                    ) { value, _ ->
+                        dragOffsetPx = value
+                    }
+                } finally {
+                    dismissing = false
+                }
+            }
+        }
+
+        val animatedDismiss = remember { { runDismissAnimation() } }
+        DisposableEffect(Unit) {
+            dismissTrigger = animatedDismiss
+            onDispose { dismissTrigger = null }
+        }
+
         fun settleDrag(velocityY: Float) {
             if (dismissing) return
+            if (dragOffsetPx <= 0f && velocityY <= 0f) return
             val threshold = if (sheetHeightPx > 0f) {
                 minOf(sheetHeightPx * 0.28f, dismissThresholdMaxPx)
             } else {
                 dismissThresholdMaxPx
             }
             val shouldDismiss = velocityY > flingVelocityThresholdPx || dragOffsetPx > threshold
-            settleJob?.cancel()
-            settleJob = scope.launch {
-                if (shouldDismiss) {
-                    dismissing = true
-                    try {
-                        if (animEnabled && sheetHeightPx > 0f) {
-                            animate(
-                                initialValue = dragOffsetPx,
-                                targetValue = sheetHeightPx,
-                                animationSpec = tween(
-                                    durationMillis = 120,
-                                    easing = FastOutLinearInEasing,
-                                ),
-                            ) { value, _ ->
-                                dragOffsetPx = value
-                            }
-                        }
-                        currentOnDismiss()
-                        // 自愈兜底：正常情况下调用方会在下一帧卸载 PiSheet 并取消此协程；
-                        // 若调用方因未保存校验等原因阻止关闭，180ms 后平滑回位，绝不滞留屏外。
-                        delay(180L)
-                        animate(
-                            initialValue = dragOffsetPx,
-                            targetValue = 0f,
-                            animationSpec = spring(
-                                dampingRatio = Spring.DampingRatioNoBouncy,
-                                stiffness = Spring.StiffnessMediumLow,
-                            ),
-                        ) { value, _ ->
-                            dragOffsetPx = value
-                        }
-                    } finally {
-                        dismissing = false
-                    }
-                } else {
+            if (shouldDismiss) {
+                runDismissAnimation()
+            } else {
+                settleJob?.cancel()
+                settleJob = scope.launch {
                     animate(
                         initialValue = dragOffsetPx,
                         targetValue = 0f,
@@ -274,7 +300,7 @@ fun PiSheet(
                     .clickable(
                         interactionSource = null,
                         indication = null,
-                        onClick = { currentOnDismiss() },
+                        onClick = animatedDismiss,
                     ),
             )
             PiSheetChromeFrame(
@@ -291,6 +317,16 @@ fun PiSheet(
                         alpha = (0.45f + 0.55f * enter.value).coerceIn(0f, 1f)
                     }
                     .nestedScroll(sheetNestedScroll)
+                    .draggable(
+                        orientation = Orientation.Vertical,
+                        state = rememberDraggableState { delta ->
+                            if (dismissing) return@rememberDraggableState
+                            if (dragOffsetPx <= 0f && delta < 0f) return@rememberDraggableState
+                            settleJob?.cancel()
+                            dragOffsetPx = (dragOffsetPx + delta).coerceAtLeast(0f)
+                        },
+                        onDragStopped = { velocity -> settleDrag(velocity) },
+                    )
                     .pointerInput(Unit) {
                         awaitPointerEventScope {
                             while (true) {
@@ -300,29 +336,17 @@ fun PiSheet(
                     },
                 topEdge = topEdgeColor,
             ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .draggable(
-                            orientation = Orientation.Vertical,
-                            state = rememberDraggableState { delta ->
-                                if (dismissing) return@rememberDraggableState
-                                settleJob?.cancel()
-                                dragOffsetPx = (dragOffsetPx + delta).coerceAtLeast(0f)
-                            },
-                            onDragStopped = { velocity -> settleDrag(velocity) },
-                        ),
-                ) {
-                    PiSheetHandle()
+                PiSheetHandle()
+                CompositionLocalProvider(LocalPiSheetDismiss provides animatedDismiss) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .then(if (fullHeight) Modifier.weight(1f) else Modifier)
+                            .windowInsetsPadding(bottomInsets)
+                            .consumeWindowInsets(bottomInsets),
+                        content = content,
+                    )
                 }
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .then(if (fullHeight) Modifier.weight(1f) else Modifier)
-                        .windowInsetsPadding(bottomInsets)
-                        .consumeWindowInsets(bottomInsets),
-                    content = content,
-                )
             }
         }
     }

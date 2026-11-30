@@ -23,6 +23,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -49,9 +50,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.AttachFile
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.rounded.AttachFile
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.History
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -67,6 +68,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEvent
@@ -78,6 +80,7 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.key.utf16CodePoint
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
@@ -100,6 +103,7 @@ import app.pi.protocol.PiResponses
 import app.pi.ui.chat.thinkingLabelOf
 import app.pi.ui.components.PiContextRing
 import app.pi.ui.components.PiType
+import app.pi.ui.components.piPressScale
 import app.pi.ui.theme.PiProseFamily
 import app.pi.ui.theme.PiSpacing
 import app.pi.ui.theme.PiTheme
@@ -238,17 +242,63 @@ internal fun Composer(
         else -> 0.62f
     }
 
+    val isDark = PiTheme.isDark
+    val surfaceBrush = remember(palette.cardBg, palette.pageBg, isDark) {
+        if (isDark) {
+            Brush.verticalGradient(
+                colors = listOf(
+                    lerp(palette.cardBg, Color.White, 0.055f),
+                    palette.cardBg,
+                ),
+            )
+        } else {
+            Brush.verticalGradient(
+                colors = listOf(
+                    lerp(palette.cardBg, Color.White, 0.45f),
+                    lerp(palette.cardBg, palette.pageBg, 0.08f),
+                ),
+            )
+        }
+    }
+    val shadowTint = remember(isDark) {
+        Color.Black.copy(alpha = if (isDark) 0.48f else 0.14f)
+    }
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
+            .shadow(
+                elevation = 4.dp,
+                shape = inputShape,
+                ambientColor = shadowTint,
+                spotColor = shadowTint,
+            )
             .clip(inputShape)
-            .background(palette.cardBg, inputShape)
+            .background(surfaceBrush, inputShape)
             .drawWithContent {
                 drawContent()
                 val factor = pulseState?.value ?: 1f
                 val strokePx = borderWidth.toPx()
                 val half = strokePx / 2f
                 val radiusPx = (PiSpacing.composerRadius.toPx() - half).coerceAtLeast(0f)
+                if (!isBash) {
+                    val topRimAlpha = if (isDark) 0.13f else 0.78f
+                    drawRoundRect(
+                        brush = Brush.verticalGradient(
+                            0f to Color.White.copy(alpha = topRimAlpha),
+                            0.36f to Color.Transparent,
+                            startY = 0f,
+                            endY = size.height,
+                        ),
+                        topLeft = Offset(0.5f, 0.5f),
+                        size = Size(size.width - 1f, size.height - 1f),
+                        cornerRadius = CornerRadius(
+                            (PiSpacing.composerRadius.toPx() - 0.5f).coerceAtLeast(0f),
+                            (PiSpacing.composerRadius.toPx() - 0.5f).coerceAtLeast(0f),
+                        ),
+                        style = Stroke(width = 0.75.dp.toPx()),
+                    )
+                }
                 val alpha = (borderColor.alpha * idleAlpha * factor).coerceIn(0.15f, 1f)
                 drawRoundRect(
                     color = borderColor.copy(alpha = alpha),
@@ -507,7 +557,7 @@ internal fun Composer(
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
-                        imageVector = Icons.Filled.Close,
+                        imageVector = Icons.Rounded.Close,
                         contentDescription = tr("清空", "Clear"),
                         modifier = Modifier.size(14.dp),
                         tint = palette.muted,
@@ -553,15 +603,22 @@ internal fun Composer(
                     onLongClick = onOpenBashExcluded,
                 )
             }
+            val attachInteraction = remember { MutableInteractionSource() }
             Box(
                 modifier = Modifier
+                    .piPressScale(attachInteraction, pressedScale = 0.90f)
                     .size(36.dp)
                     .clip(CircleShape)
-                    .clickable(onClickLabel = tr("添加图片或文件", "Attach image or file"), onClick = onPickAttachment),
+                    .clickable(
+                        interactionSource = attachInteraction,
+                        indication = LocalIndication.current,
+                        onClickLabel = tr("添加图片或文件", "Attach image or file"),
+                        onClick = onPickAttachment,
+                    ),
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
-                    imageVector = Icons.Filled.AttachFile,
+                    imageVector = Icons.Rounded.AttachFile,
                     contentDescription = tr("附件", "Attach"),
                     modifier = Modifier.size(19.dp),
                     tint = palette.muted,
@@ -569,11 +626,15 @@ internal fun Composer(
             }
             if (!showDeliveryPills) {
                 if (draft.isEmpty() && !streaming && hasPromptHistory && onRecallLastPrompt != null) {
+                    val historyInteraction = remember { MutableInteractionSource() }
                     Box(
                         modifier = Modifier
+                            .piPressScale(historyInteraction, pressedScale = 0.90f)
                             .size(36.dp)
                             .clip(CircleShape)
                             .combinedClickable(
+                                interactionSource = historyInteraction,
+                                indication = LocalIndication.current,
                                 onClickLabel = tr("召回上一条消息（长按查看历史）", "Recall last prompt (long-press for history)"),
                                 onClick = {
                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -590,7 +651,7 @@ internal fun Composer(
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(
-                            imageVector = Icons.Filled.History,
+                            imageVector = Icons.Rounded.History,
                             contentDescription = tr("历史消息", "Prompt history"),
                             modifier = Modifier.size(19.dp),
                             tint = palette.muted,
@@ -912,15 +973,17 @@ private fun ComposerExtensionChip(
         palette.borderMuted.copy(alpha = 0.58f)
     }
     val glyphColor = if (chip.hasInteractive) palette.accent else palette.muted
+    val chipInteraction = remember { MutableInteractionSource() }
     Row(
         modifier = Modifier
+            .piPressScale(chipInteraction, pressedScale = 0.95f)
             .height(28.dp)
             .widthIn(max = 148.dp)
             .clip(shape)
             .background(capsuleBg)
             .border(0.5.dp, borderColor, shape)
             .combinedClickable(
-                interactionSource = remember { MutableInteractionSource() },
+                interactionSource = chipInteraction,
                 indication = ripple(color = palette.text),
                 onClickLabel = tr("打开扩展中心", "Open extensions"),
                 onClick = onClick,
@@ -1095,8 +1158,10 @@ private fun ComposerQuickKey(
 ) {
     val palette = PiTheme.palette
     val shape = RoundedCornerShape(9.dp)
+    val keyInteraction = remember { MutableInteractionSource() }
     Box(
         modifier = Modifier
+            .piPressScale(keyInteraction, pressedScale = 0.90f)
             .size(34.dp)
             .clip(shape)
             .background(if (active) activeColor.copy(alpha = 0.11f) else Color.Transparent)
@@ -1105,6 +1170,8 @@ private fun ComposerQuickKey(
                 else Modifier,
             )
             .combinedClickable(
+                interactionSource = keyInteraction,
+                indication = LocalIndication.current,
                 onClickLabel = contentDescription,
                 onClick = onClick,
                 onLongClickLabel = if (onLongClick != null) contentDescription else null,

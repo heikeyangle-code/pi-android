@@ -1,6 +1,7 @@
 package app.pi.ui
 
-import androidx.activity.compose.BackHandler
+import androidx.activity.compose.PredictiveBackHandler
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
@@ -36,12 +37,15 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.LocalIndication
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import app.pi.ui.components.PiType
+import app.pi.ui.components.piPressScale
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -55,6 +59,7 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
@@ -85,7 +90,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import app.pi.R
 import app.pi.i18n.piStr
 import app.pi.i18n.tr
@@ -243,7 +250,7 @@ fun PiTopBar(
     statusLabel: String? = null,
     subtitle: String? = null,
     onBack: (() -> Unit)? = null,
-    navigationIcon: ImageVector = Icons.AutoMirrored.Filled.ArrowBack,
+    navigationIcon: ImageVector = Icons.AutoMirrored.Rounded.ArrowBack,
     navigationContentDescription: String? = null,
     scrolled: Boolean = false,
     titleContent: (@Composable RowScope.() -> Unit)? = null,
@@ -344,12 +351,19 @@ fun PiTopBarIcon(
         animationSpec = tween(150),
         label = "topbar-icon-bg",
     )
+    val iconInteraction = remember { MutableInteractionSource() }
     Box(
         modifier = Modifier
+            .piPressScale(iconInteraction, pressedScale = 0.90f)
             .size(TOP_BAR_ICON_BOX)
             .clip(TOP_BAR_ICON_SHAPE)
             .background(bg)
-            .clickable(onClickLabel = contentDescription, onClick = onClick),
+            .clickable(
+                interactionSource = iconInteraction,
+                indication = LocalIndication.current,
+                onClickLabel = contentDescription,
+                onClick = onClick,
+            ),
         contentAlignment = Alignment.Center,
     ) {
         Icon(
@@ -842,6 +856,13 @@ fun PiRoot() {
             if (overlayState != null) lastOverlay = overlayState
             val renderOverlay = overlayState ?: lastOverlay
             val isSessionDrawer = renderOverlay?.slot == OverlaySlot.SessionList
+            val overlayBackProgress = remember { Animatable(0f) }
+            val overlayScope = rememberCoroutineScope()
+            LaunchedEffect(overlayState) {
+                if (overlayState != null && overlayBackProgress.value != 0f) {
+                    overlayBackProgress.snapTo(0f)
+                }
+            }
             val ovSlideSpec = spring<IntOffset>(
                 dampingRatio = Spring.DampingRatioNoBouncy,
                 stiffness = Spring.StiffnessMediumLow,
@@ -866,7 +887,22 @@ fun PiRoot() {
             ) {
                 val active = renderOverlay ?: return@AnimatedVisibility
                 Surface(
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            val p = overlayBackProgress.value
+                            if (p > 0f) {
+                                if (isSessionDrawer) {
+                                    translationX = -size.width * 0.22f * p
+                                } else {
+                                    translationY = size.height * 0.14f * p
+                                }
+                                val scale = 1f - 0.04f * p
+                                scaleX = scale
+                                scaleY = scale
+                                alpha = (1f - 0.22f * p).coerceIn(0f, 1f)
+                            }
+                        },
                     color = MaterialTheme.colorScheme.background,
                 ) {
                     when (active.slot) {
@@ -919,7 +955,24 @@ fun PiRoot() {
             // - `PiSettingsStack`：内层 → 上一级 → 首页 → 对话；
             // 两者都在 `when (dest)` 分支里组合得更早，覆盖层开着时下面这条 handler
             // 会因组合顺序在后（`OnBackPressedDispatcher` LIFO）优先接管返回键。
-            BackHandler(enabled = overlayState != null) { closeOverlay() }
+            PredictiveBackHandler(enabled = overlayState != null) { progress ->
+                try {
+                    progress.collect { backEvent ->
+                        overlayBackProgress.snapTo(backEvent.progress)
+                    }
+                    closeOverlay()
+                } catch (_: CancellationException) {
+                    overlayScope.launch {
+                        overlayBackProgress.animateTo(
+                            targetValue = 0f,
+                            animationSpec = spring(
+                                dampingRatio = Spring.DampingRatioNoBouncy,
+                                stiffness = Spring.StiffnessMedium,
+                            ),
+                        )
+                    }
+                }
+            }
 
             // Mounted once, above the destination switch, because an extension
             // dialog is not chat-specific: `notify` and `extension_error` arrive
