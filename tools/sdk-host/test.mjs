@@ -1853,6 +1853,22 @@ try {
         rHeal.open.ok && rHeal.note === "healed-from-js|helper-ok|subpkg-ok|pkgmod-ok",
         JSON.stringify({ ok: rHeal.open.ok, note: rHeal.note }),
       );
+
+      // Run 4: Corrupted/truncated cache file self-healing (SyntaxError -> stock rebuildFsCache retry)
+      const corruptAudit = join(jitiTmpDir, "corrupt-audit.log");
+      if (indexCacheFile) {
+        const fullCachePath = join(cacheDir, indexCacheFile);
+        const origBody = readFileSync(fullCachePath, "utf8");
+        const hashLineIdx = origBody.lastIndexOf("/* v");
+        const hashSuffix = hashLineIdx >= 0 ? origBody.slice(hashLineIdx) : "";
+        writeFileSync(fullCachePath, "function broken((( { " + hashSuffix, "utf8");
+      }
+      const rCorrupt = await runAccelHost(corruptAudit);
+      expect(
+        "jiti-accel 缓存写残自愈：损坏缓存报 SyntaxError 时自动重建并加载成功",
+        rCorrupt.open.ok && rCorrupt.note === "healed-from-js|helper-ok|subpkg-ok|pkgmod-ok",
+        JSON.stringify({ ok: rCorrupt.open.ok, note: rCorrupt.note }),
+      );
     } finally {
       rmSync(jitiTmpDir, { recursive: true, force: true });
     }

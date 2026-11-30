@@ -9,18 +9,18 @@
  *  并抛 `ERR_MODULE_NOT_FOUND`，一个 40 文件的 TS 扩展单次热启动就会触发近 2 万次 `statSync`。
  *  在 Android proot / proroot / tawcroot 沙箱下，每次 `stat` 都要经过系统调用翻译，把启动拖慢 5-20 倍。
  *
- * 做法（仅用 `jiti` 公开参数，不改 Pi SDK、不碰 `jiti` 内部混淆符号）：
- *  1. 零冷启动开销：仅挂 `Module._load` 拦截 `"jiti"`，未装外部扩展时绝不加载 `jiti` 或 `babel.cjs`；
- *  2. 懒加载 Babel：仅在 fsCache 未命中时才按需加载 `jiti/dist/babel.cjs`（1.5MB），热启动零 Babel 开销；
+ * 做法（仅用 `jiti` 公开参数，同时覆盖 CJS `require("jiti")` 与 ESM `import "jiti"`，不改 Pi SDK）：
+ *  1. 零冷启动开销：仅在 `Module._extensions[".js"]` 首次加载 `jiti/dist/jiti.cjs` 时挂接包装器，
+ *     未装外部扩展时绝不加载 `jiti` 或 `babel.cjs`，也不会对已缓存模块增加任何每次 require 开销；
+ *  2. 复用 `jiti` 自身懒加载的 `opts.transform`：热启动命中缓存时完全不加载 1.5MB 的 `babel.cjs`；
  *  3. 编译期直达改写：对 `.ts/.tsx/.mts/.cts` 经 Babel 生成的 `jitiImport("./...")` 相对导入，
  *     仅当 `.js` 不存在且对应 `.ts` 真实存在时直接写入真实 `.ts` 路径（同样支持无后缀相对路径，
  *     自动避开含 `package.json` 的子目录）；
- *  4. 自愈兜底：若未来扩展文件改名（如 `.ts` 换成 `.js` 而未改动引用方）导致缓存命中后报
- *     `MODULE_NOT_FOUND` / `ENOENT`，自动用原版 `jiti` + `rebuildFsCache: true` 重试一次，
- *     保证任何扩展都不会因缓存改写而加载失败。
+ *  4. 自愈兜底：若扩展文件改名（如 `.ts` 换成 `.js` 而未改动引用方）或缓存文件意外写残（`SyntaxError`）
+ *     导致加载失败，自动用原版 `jiti` + `rebuildFsCache: true` 重试一次，保证只要原版 Pi 能加载的扩展都 100% 加载成功。
  */
 import { existsSync, statSync } from "node:fs";
-import Module, { createRequire } from "node:module";
+import Module from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, extname, join, resolve } from "node:path";
 
@@ -28,6 +28,7 @@ const PATCHED = Symbol.for("pi.android.jitiAccel.patched");
 const CACHE_DIR_NAME = "pi-jiti-cache-v1";
 const TS_FILE_RE = /\.[cm]?tsx?$/i;
 const JITI_IMPORT_RE = /\bjitiImport\((["'])(\.\.?\/[^"'\n\r]+)\1\)/g;
+const JITI_CORE_RE = /(?:^|[/\\])jiti[/\\]dist[/\\]jiti\.cjs$/i;
 
 const JS_TO_TS_EXTS = {
   ".js": [".ts", ".tsx"],
@@ -122,65 +123,42 @@ export function rewriteRelativeTsImports(code, filename) {
   });
 }
 
-function isStaleCacheResolutionError(err) {
+function isRecoverableCacheError(err) {
   if (!err || typeof err !== "object") return false;
+  if (err instanceof SyntaxError || err.name === "SyntaxError") return true;
   const code = String(err.code ?? "");
-  if (code === "ERR_MODULE_NOT_FOUND" || code === "MODULE_NOT_FOUND" || code === "ENOENT") return true;
+  if (
+    code === "ERR_MODULE_NOT_FOUND" ||
+    code === "MODULE_NOT_FOUND" ||
+    code === "ENOENT" ||
+    code === "ERR_REQUIRE_ESM" ||
+    code === "ERR_IMPORT_ATTRIBUTE_MISSING"
+  ) {
+    return true;
+  }
   const msg = String(err.message ?? "");
   return msg.includes("Cannot find module") || msg.includes("ENOENT");
 }
 
-function resolveJitiBabelPath(request, parent) {
-  try {
-    const entry = Module._resolveFilename(request, parent, false);
-    const candidates = [
-      resolve(dirname(entry), "../dist/babel.cjs"),
-      resolve(dirname(entry), "dist/babel.cjs"),
-    ];
-    for (const candidate of candidates) {
-      if (isRegularFile(candidate)) return candidate;
-    }
-    try {
-      const req = createRequire(entry);
-      const viaPkg = req.resolve("jiti/dist/babel.cjs");
-      if (isRegularFile(viaPkg)) return viaPkg;
-    } catch {
-      // ignore
-    }
-  } catch {
-    // ignore
-  }
-  return null;
-}
-
-function wrapJitiExports(jitiExports, babelPath) {
-  const origCreate = jitiExports.createJiti;
-  let babelTransform = null;
-  const loadBabel = () => {
-    if (!babelTransform) {
-      const req = createRequire(import.meta.url);
-      babelTransform = req(babelPath);
-    }
-    return babelTransform;
-  };
-
-  jitiExports.createJiti = function acceleratedCreateJiti(id, opts = {}) {
-    // Respect callers supplying their own custom transform.
-    if (opts && typeof opts.transform === "function") {
-      return origCreate.call(this, id, opts);
+function wrapCoreCreateJiti(origCreate) {
+  function acceleratedCreateJiti(id, opts = {}, internals, isNested) {
+    // Only wrap top-level jiti creation calls (not recursive child createJiti inside jiti itself).
+    if (isNested || !opts || typeof opts.transform !== "function") {
+      return origCreate.apply(this, arguments);
     }
 
+    const origTransform = opts.transform;
     const fsCacheDisabled =
-      opts?.fsCache === false ||
-      opts?.cache === false ||
+      opts.fsCache === false ||
+      opts.cache === false ||
       isFalsyEnv(process.env.JITI_FS_CACHE) ||
       isFalsyEnv(process.env.JITI_CACHE);
 
     const cacheDir = fsCacheDisabled
       ? false
-      : typeof opts?.fsCache === "string"
+      : typeof opts.fsCache === "string"
         ? opts.fsCache
-        : typeof opts?.cache === "string"
+        : typeof opts.cache === "string"
           ? opts.cache
           : join(tmpdir(), CACHE_DIR_NAME);
 
@@ -188,7 +166,7 @@ function wrapJitiExports(jitiExports, babelPath) {
       ...opts,
       ...(cacheDir !== false ? { fsCache: cacheDir } : {}),
       transform(tOpts) {
-        const out = loadBabel()(tOpts);
+        const out = origTransform(tOpts);
         if (out && typeof out.code === "string" && tOpts?.filename) {
           return { ...out, code: rewriteRelativeTsImports(out.code, tOpts.filename) };
         }
@@ -196,30 +174,31 @@ function wrapJitiExports(jitiExports, babelPath) {
       },
     };
 
-    const instance = origCreate.call(this, id, accelOpts);
+    const instance = origCreate.call(this, id, accelOpts, internals, isNested);
     if (instance && typeof instance.import === "function") {
       const origImport = instance.import.bind(instance);
       instance.import = async function selfHealingImport(target, importOpts) {
         try {
           return await origImport(target, importOpts);
         } catch (error) {
-          if (!isStaleCacheResolutionError(error)) throw error;
-          // Self-heal stale rewritten cache entries (e.g., extension updated `.ts` -> `.js`
-          // without modifying importer bytes) by retrying once with stock jiti + rebuildFsCache.
+          if (!isRecoverableCacheError(error)) throw error;
+          // Self-heal stale rewritten cache entries or truncated cache files
+          // by retrying once with stock transform + rebuildFsCache.
           const fallbackOpts = {
             ...opts,
             ...(cacheDir !== false ? { fsCache: cacheDir } : {}),
             rebuildFsCache: true,
           };
-          const fallback = origCreate.call(jitiExports, id, fallbackOpts);
+          const fallback = origCreate.call(this, id, fallbackOpts, internals, isNested);
           return await fallback.import(target, importOpts);
         }
       };
     }
     return instance;
-  };
+  }
 
-  Object.defineProperty(jitiExports, PATCHED, { value: true, enumerable: false });
+  Object.defineProperty(acceleratedCreateJiti, PATCHED, { value: true, enumerable: false });
+  return acceleratedCreateJiti;
 }
 
 export function installJitiAccelerator() {
@@ -227,21 +206,18 @@ export function installJitiAccelerator() {
   if (process.env.PI_HOST_NO_JITI_ACCEL === "1") return;
   installed = true;
 
-  const origLoad = Module._load;
-  Module._load = function piAcceleratedModuleLoad(request, parent, isMain) {
-    const loaded = origLoad.apply(this, arguments);
+  const origJsLoader = Module._extensions?.[".js"];
+  if (typeof origJsLoader !== "function") return;
+
+  Module._extensions[".js"] = function piAcceleratedJsExtension(mod, filename) {
+    origJsLoader.call(this, mod, filename);
     if (
-      (request === "jiti" || request === "jiti/static") &&
-      loaded &&
-      (typeof loaded === "object" || typeof loaded === "function") &&
-      typeof loaded.createJiti === "function" &&
-      !loaded[PATCHED]
+      typeof filename === "string" &&
+      JITI_CORE_RE.test(filename) &&
+      typeof mod.exports === "function" &&
+      !mod.exports[PATCHED]
     ) {
-      const babelPath = resolveJitiBabelPath(request, parent);
-      if (babelPath) {
-        wrapJitiExports(loaded, babelPath);
-      }
+      mod.exports = wrapCoreCreateJiti(mod.exports);
     }
-    return loaded;
   };
 }
