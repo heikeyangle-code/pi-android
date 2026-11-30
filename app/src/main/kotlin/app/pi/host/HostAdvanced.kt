@@ -205,6 +205,6 @@ class HostAdvanced(private val commands: HostCommands) {
 
     private companion object {
         const val LONG_MS = 180_000L
-        const val PROBE_MS = 20_000L
+        const val PROBE_MS = 25_000L
     }
 }

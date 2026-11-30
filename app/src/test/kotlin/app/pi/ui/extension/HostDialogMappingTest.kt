@@ -100,8 +100,8 @@ class HostDialogMappingTest {
             splitSelectOptionDisplay("7. 🚪 退出本会话角色扮演"),
         )
         assertEquals(
-            SelectTextPair("[32mGreen (tag)[0m", null),
-            splitSelectOptionDisplay("[32mGreen (tag)[0m"),
+            SelectTextPair("\u001B[32mGreen (tag)\u001B[0m", null),
+            splitSelectOptionDisplay("\u001B[32mGreen (tag)\u001B[0m"),
         )
     }
 
@@ -136,6 +136,22 @@ class HostDialogMappingTest {
                 workspaceName = "sees",
                 extensionTitle = "Build passing",
                 sessionTitle = "Fix CI",
+            ),
+        )
+        assertEquals(
+            "sees · T1",
+            app.pi.ui.screens.dedupeTopBarSubtitle(
+                workspaceName = "sees",
+                extensionTitle = "T1",
+                sessionTitle = "Session T1234",
+            ),
+        )
+        assertEquals(
+            "sees · ◆",
+            app.pi.ui.screens.dedupeTopBarSubtitle(
+                workspaceName = "sees",
+                extensionTitle = "◆",
+                sessionTitle = "Long Session Title",
             ),
         )
     }

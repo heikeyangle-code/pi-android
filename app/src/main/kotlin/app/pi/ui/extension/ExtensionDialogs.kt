@@ -161,7 +161,7 @@ internal data class SelectTextPair(
  * 让列表一眼看出重点；仅作用于无 ANSI 转义色的纯文本，点击仍原样回传完整 `rawOption` 给 Pi SDK。
  */
 internal fun splitSelectOptionDisplay(rawOption: String): SelectTextPair {
-    if (rawOption.contains('')) return SelectTextPair(rawOption)
+    if (rawOption.contains('\u001B')) return SelectTextPair(rawOption)
     val trimmed = rawOption.trim()
     if (trimmed.length < 5) return SelectTextPair(rawOption)
     val closeChar = trimmed.last()
@@ -196,7 +196,7 @@ internal fun splitSelectOptionDisplay(rawOption: String): SelectTextPair {
  * 避免 3 行大号粗体压垮弹层头部；含 ANSI 转义色或短标题原样渲染。
  */
 internal fun splitSelectHeaderDisplay(rawTitle: String): SelectTextPair {
-    if (rawTitle.contains('')) return SelectTextPair(rawTitle)
+    if (rawTitle.contains('\u001B')) return SelectTextPair(rawTitle)
     val trimmed = rawTitle.trim()
     if (trimmed.length < 24) return SelectTextPair(trimmed)
     val sep = " · "

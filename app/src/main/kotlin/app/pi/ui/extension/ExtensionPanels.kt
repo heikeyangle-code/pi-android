@@ -540,6 +540,7 @@ fun ExtensionWidgetsSheet(
                                 if (desc != null) {
                                     Text(
                                         text = desc,
+                                        modifier = Modifier.weight(1f, fill = false),
                                         style = PiTheme.text.meta.copy(fontWeight = FontWeight.Medium),
                                         color = palette.text,
                                         maxLines = 1,

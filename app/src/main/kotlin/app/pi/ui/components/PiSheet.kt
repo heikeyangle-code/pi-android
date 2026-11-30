@@ -7,7 +7,6 @@ import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.draggable
@@ -40,6 +39,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
@@ -246,17 +246,10 @@ fun PiSheet(
             }
         }
 
-        val dragFraction = if (sheetHeightPx > 0f) {
-            (1f - dragOffsetPx / sheetHeightPx).coerceIn(0f, 1f)
-        } else {
-            1f
-        }
-        val scrimAlpha = (PiSheetChromeMetrics.scrim.alpha * enter.value * dragFraction)
-            .coerceIn(0f, PiSheetChromeMetrics.scrim.alpha)
-
         val bottomInsets = WindowInsets.navigationBars
             .union(WindowInsets.ime)
             .only(WindowInsetsSides.Bottom)
+        val scrimBase = PiSheetChromeMetrics.scrim
 
         Box(
             modifier = Modifier.fillMaxSize(),
@@ -264,10 +257,20 @@ fun PiSheet(
         ) {
             // Backdrop scrim sits as a lower sibling: taps outside the sheet dismiss immediately,
             // while taps inside the sheet are hit-blocked without consuming child touch events.
+            // Read enter.value & dragOffsetPx strictly inside drawBehind for zero per-frame recomposition.
             Box(
                 modifier = Modifier
                     .matchParentSize()
-                    .background(PiSheetChromeMetrics.scrim.copy(alpha = scrimAlpha))
+                    .drawBehind {
+                        val dragFraction = if (sheetHeightPx > 0f) {
+                            (1f - dragOffsetPx / sheetHeightPx).coerceIn(0f, 1f)
+                        } else {
+                            1f
+                        }
+                        val scrimAlpha = (scrimBase.alpha * enter.value * dragFraction)
+                            .coerceIn(0f, scrimBase.alpha)
+                        drawRect(scrimBase.copy(alpha = scrimAlpha))
+                    }
                     .clickable(
                         interactionSource = null,
                         indication = null,

@@ -878,15 +878,6 @@ private fun wireImageName(mimeType: String, nowMs: Long): String {
 }
 
 /**
- * Clears the platform's dialog dim so the one backdrop above is the only one.
- *
- * Same technique as `ui/components/PiDialog.kt`'s `ClearPlatformDim` (that helper is
- * private to its file and `ui/components` is not this batch's to edit): the dialog
- * window is reached through `DialogWindowProvider`, which is the parent view Compose
- * installs for it.
- */
-
-/**
  * 倍率的**绝对**上限（8×）。它不是每张图的上限 —— 那由 [maxZoomForSource] 按源分辨率算
  * （`min(这个数, 2 × 1:1 倍率)`，源尺寸未知时退回这个数）。这里是「再高也没有意义」的一刀：
  * 8× 已经超过普通 12 MP 照片在 1080 窗口里的 1:1 倍率（3.7×）一倍以上。

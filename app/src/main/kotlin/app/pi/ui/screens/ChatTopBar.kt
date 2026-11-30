@@ -328,7 +328,7 @@ internal fun dedupeTopBarSubtitle(
         if (candidate == ws || candidate == sessionTitle) return@takeIf false
         val coreSession = normalizeTitleCore(sessionTitle)
         val coreExt = normalizeTitleCore(candidate)
-        if (coreSession.length >= 4 && (coreExt.contains(coreSession) || coreSession.contains(coreExt))) {
+        if (coreSession.length >= 4 && coreExt.length >= 4 && (coreExt.contains(coreSession) || coreSession.contains(coreExt))) {
             false
         } else {
             true

@@ -33,6 +33,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -40,6 +41,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
@@ -243,6 +245,8 @@ private fun ExtensionSnack(
         Notice.Tone.Error -> Icons.Filled.Close
     }
     val shape = RoundedCornerShape(ToastRadius)
+    val currentOnDismiss by rememberUpdatedState(onDismiss)
+    val dismissThresholdPx = with(LocalDensity.current) { ToastSwipeDismissThreshold.toPx() }
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -250,14 +254,14 @@ private fun ExtensionSnack(
             .clip(shape)
             .background(container)
             .border(0.5.dp, accent.copy(alpha = 0.28f), shape)
-            .pointerInput(onDismiss) {
+            .pointerInput(dismissThresholdPx) {
                 var accumY = 0f
                 detectVerticalDragGestures(
                     onDragStart = { accumY = 0f },
                     onVerticalDrag = { _, dragAmount ->
                         accumY += dragAmount
-                        if (accumY < -36f) {
-                            onDismiss()
+                        if (accumY < -dismissThresholdPx) {
+                            currentOnDismiss()
                             accumY = 0f
                         }
                     },
@@ -308,6 +312,7 @@ private const val TOAST_SHORT_DURATION_MS = 3400L
 private const val TOAST_ERROR_DURATION_MS = 6500L
 private val ToastSideInset = 14.dp
 private val ToastTopOffset = 60.dp
+private val ToastSwipeDismissThreshold = 24.dp
 private val MinimizedSurfaceClearance = 96.dp
 private val ToastRadius = 14.dp
 private val ToastPaddingHorizontal = 12.dp

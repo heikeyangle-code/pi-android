@@ -470,30 +470,6 @@ fun PiDivider(
 }
 
 /**
- * Synchronously clears Android's platform dialog dim before the first frame so custom scrims
- * never double-stack or flash darker on frame 0.
- */
-@Composable
-fun ClearDialogPlatformDim() {
-    val view = LocalView.current
-    remember(view) {
-        (view.parent as? DialogWindowProvider)?.window?.let { w ->
-            w.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
-            w.setDimAmount(0f)
-        }
-        true
-    }
-    SideEffect {
-        (view.parent as? DialogWindowProvider)?.window?.let { w ->
-            if ((w.attributes.flags and WindowManager.LayoutParams.FLAG_DIM_BEHIND) != 0 || w.attributes.dimAmount != 0f) {
-                w.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
-                w.setDimAmount(0f)
-            }
-        }
-    }
-}
-
-/**
  * Configures a fullscreen edge-to-edge Compose `Dialog` window synchronously before frame 0:
  *  - Forces `MATCH_PARENT` + `Gravity.FILL` so custom scrims and sheets never clip or shift;
  *  - Clears platform `FLAG_DIM_BEHIND` so custom scrims never double-stack or flash;
@@ -545,10 +521,10 @@ fun ConfigurePiDialogWindow(isDark: Boolean, blurBehind: Boolean = false) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             w.isNavigationBarContrastEnforced = false
         }
-        if (blurBehind && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             runCatching {
                 val wm = w.windowManager
-                if (wm != null && wm.isCrossWindowBlurEnabled) {
+                if (blurBehind && wm != null && wm.isCrossWindowBlurEnabled) {
                     @Suppress("DEPRECATION")
                     if ((w.attributes.flags and WindowManager.LayoutParams.FLAG_BLUR_BEHIND) == 0) {
                         w.addFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
@@ -557,6 +533,11 @@ fun ConfigurePiDialogWindow(isDark: Boolean, blurBehind: Boolean = false) {
                     if (lp.blurBehindRadius != DIALOG_BLUR_BEHIND_RADIUS_PX) {
                         lp.blurBehindRadius = DIALOG_BLUR_BEHIND_RADIUS_PX
                         w.attributes = lp
+                    }
+                } else {
+                    @Suppress("DEPRECATION")
+                    if ((w.attributes.flags and WindowManager.LayoutParams.FLAG_BLUR_BEHIND) != 0) {
+                        w.clearFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
                     }
                 }
             }
@@ -569,7 +550,7 @@ fun ConfigurePiDialogWindow(isDark: Boolean, blurBehind: Boolean = false) {
             controller.isAppearanceLightNavigationBars = !isDark
         }
     }
-    remember(view, isDark) {
+    remember(view, isDark, blurBehind) {
         (view.parent as? DialogWindowProvider)?.window?.let { apply(it, initEdgeToEdge = true) }
         true
     }

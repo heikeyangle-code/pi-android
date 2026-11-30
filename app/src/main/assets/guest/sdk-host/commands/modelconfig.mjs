@@ -22,6 +22,8 @@ import { join } from "node:path";
 import { ERR, HostError, bad, bool, optStr, str } from "../protocol.mjs";
 
 const PROBE_TIMEOUT_MS = 12_000;
+const PROBE_TOTAL_TIMEOUT_MS = 18_000;
+const PROBE_MAX_BODY_BYTES = 8 * 1024 * 1024;
 const ENV_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const DOLLAR_ENV_RE = /^\$([A-Za-z_][A-Za-z0-9_]*)$/;
 
@@ -101,9 +103,15 @@ export function buildProbePlan({ baseUrl, api = "", apiKey = "", authHeader = fa
     );
   }
 
-  const cleanBase = rawBase.replace(/\/+$/, "");
-  const endsWithModels = /\/models$/i.test(parsed.pathname.replace(/\/+$/, ""));
-  const endsWithVersion = /\/v1(beta\d*|alpha\d*)?$/i.test(parsed.pathname.replace(/\/+$/, ""));
+  const basePathname = parsed.pathname.replace(/\/+$/, "");
+  const endsWithModels = /\/models$/i.test(basePathname);
+  const endsWithVersion = /\/v\d+(beta\d*|alpha\d*)?$/i.test(basePathname);
+  const joinPath = (suffix) => {
+    const u = new URL(parsed.href);
+    u.hash = "";
+    u.pathname = suffix ? `${basePathname}${suffix}` : (basePathname || "/");
+    return u.href;
+  };
 
   const reqHeaders = {};
   if (headers && typeof headers === "object" && !Array.isArray(headers)) {
@@ -128,12 +136,12 @@ export function buildProbePlan({ baseUrl, api = "", apiKey = "", authHeader = fa
 
   if (isAnthropic) {
     if (endsWithModels) {
-      pushUrl(cleanBase);
+      pushUrl(joinPath(""));
     } else if (endsWithVersion) {
-      pushUrl(`${cleanBase}/models`);
+      pushUrl(joinPath("/models"));
     } else {
-      pushUrl(`${cleanBase}/v1/models`);
-      pushUrl(`${cleanBase}/models`);
+      pushUrl(joinPath("/v1/models"));
+      pushUrl(joinPath("/models"));
     }
     if (!hasHeaderCI(reqHeaders, "anthropic-version")) {
       reqHeaders["anthropic-version"] = "2023-06-01";
@@ -147,13 +155,13 @@ export function buildProbePlan({ baseUrl, api = "", apiKey = "", authHeader = fa
     }
   } else if (isGemini) {
     if (endsWithModels) {
-      pushUrl(cleanBase);
+      pushUrl(joinPath(""));
     } else if (endsWithVersion) {
-      pushUrl(`${cleanBase}/models`);
+      pushUrl(joinPath("/models"));
     } else {
-      pushUrl(`${cleanBase}/v1beta/models`);
-      pushUrl(`${cleanBase}/models`);
-      pushUrl(`${cleanBase}/v1/models`);
+      pushUrl(joinPath("/v1beta/models"));
+      pushUrl(joinPath("/models"));
+      pushUrl(joinPath("/v1/models"));
     }
     if (apiKey) {
       if (authHeader) {
@@ -165,11 +173,11 @@ export function buildProbePlan({ baseUrl, api = "", apiKey = "", authHeader = fa
   } else {
     // OpenAI-compatible（openai-completions / openai-responses / azure-openai-responses / 默认留空）
     if (endsWithModels) {
-      pushUrl(cleanBase);
+      pushUrl(joinPath(""));
     } else {
-      pushUrl(`${cleanBase}/models`);
+      pushUrl(joinPath("/models"));
       if (!endsWithVersion) {
-        pushUrl(`${cleanBase}/v1/models`);
+        pushUrl(joinPath("/v1/models"));
       }
     }
     if (apiKey && !hasHeaderCI(reqHeaders, "Authorization")) {
@@ -464,21 +472,27 @@ export function register(reg, { controller, hub }) {
     let lastStatus = null;
     let lastDetail = "";
     let lastUrl = plan.urls[0];
+    const deadlineAt = Date.now() + PROBE_TOTAL_TIMEOUT_MS;
 
     for (let i = 0; i < plan.urls.length; i++) {
       const url = plan.urls[i];
       lastUrl = url;
+      const remainingMs = deadlineAt - Date.now();
+      if (remainingMs <= 500) {
+        throw new HostError(ERR.REJECTED, "拉取模型超时，请检查网络、代理设置或 Base URL。");
+      }
+      const attemptTimeoutMs = Math.min(PROBE_TIMEOUT_MS, remainingMs);
       let res;
       try {
         res = await fetch(url, {
           method: "GET",
           headers: plan.headers,
-          signal: AbortSignal.timeout(PROBE_TIMEOUT_MS),
+          signal: AbortSignal.timeout(attemptTimeoutMs),
         });
       } catch (err) {
         const isTimeout = err?.name === "TimeoutError" || err?.name === "AbortError";
         if (isTimeout) {
-          throw new HostError(ERR.REJECTED, "拉取模型超时（12 秒），请检查网络、代理设置或 Base URL。");
+          throw new HostError(ERR.REJECTED, "拉取模型超时，请检查网络、代理设置或 Base URL。");
         }
         const causeMsg = String(err?.cause?.message ?? err?.message ?? "").trim().slice(0, 160);
         throw new HostError(
@@ -487,6 +501,13 @@ export function register(reg, { controller, hub }) {
         );
       }
 
+      const contentLen = Number(res.headers.get("content-length") ?? "0");
+      if (Number.isFinite(contentLen) && contentLen > PROBE_MAX_BODY_BYTES) {
+        throw new HostError(
+          ERR.REJECTED,
+          `接口 ${url} 返回内容过大（超过 8 MB），请检查 Base URL 是否指向模型列表接口。`,
+        );
+      }
       const bodyText = await res.text().catch(() => "");
       if (res.ok) {
         let json;

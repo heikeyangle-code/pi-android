@@ -500,6 +500,11 @@ try {
       }));
       return;
     }
+    if (req.url === "/azure/models?api-version=2024-06-01") {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ data: [{ id: "gpt-4o-azure" }] }));
+      return;
+    }
     if (req.url === "/unauth/models") {
       res.writeHead(401, { "content-type": "application/json" });
       res.end(JSON.stringify({ error: { message: "invalid api key" } }));
@@ -535,6 +540,12 @@ try {
       "models.config.probe：Gemini 剥离 models/ 前缀与上下文字段",
       pGem.ok && pGem.data.models.length === 1 && pGem.data.models[0].id === "gemini-2.5-pro" && pGem.data.models[0].contextWindow === 1048576,
       JSON.stringify(pGem.error ?? pGem.data),
+    );
+    const pAzure = await h.call("models.config.probe", { baseUrl: `${probeBase}/azure?api-version=2024-06-01`, api: "azure-openai-responses", apiKey: "az-key" });
+    expect(
+      "models.config.probe：带 query 参数的 Base URL 正确拼接 /models 并保留查询串",
+      pAzure.ok && pAzure.data.endpoint === `${probeBase}/azure/models?api-version=2024-06-01` && pAzure.data.models[0]?.id === "gpt-4o-azure",
+      JSON.stringify(pAzure.error ?? pAzure.data),
     );
     const p401 = await h.call("models.config.probe", { baseUrl: `${probeBase}/unauth`, apiKey: "wrong" });
     expect("models.config.probe：401 鉴权失败直接拒绝", p401.error?.code === "rejected" && /401/.test(p401.error.message), JSON.stringify(p401.error));
