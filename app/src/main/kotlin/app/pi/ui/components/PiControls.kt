@@ -501,8 +501,10 @@ fun ClearDialogPlatformDim() {
  *    disables Android 10+ navigation-bar contrast enforcement (no white bottom strip on HyperOS);
  *  - Ensures `SOFT_INPUT_ADJUST_RESIZE` so `WindowInsets.ime` reports reliably across API 26–36.
  */
+private const val DIALOG_BLUR_BEHIND_RADIUS_PX = 20
+
 @Composable
-fun ConfigurePiDialogWindow(isDark: Boolean) {
+fun ConfigurePiDialogWindow(isDark: Boolean, blurBehind: Boolean = false) {
     val view = LocalView.current
     fun apply(w: Window, initEdgeToEdge: Boolean) {
         if (initEdgeToEdge) {
@@ -542,6 +544,22 @@ fun ConfigurePiDialogWindow(isDark: Boolean) {
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             w.isNavigationBarContrastEnforced = false
+        }
+        if (blurBehind && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            runCatching {
+                val wm = w.windowManager
+                if (wm != null && wm.isCrossWindowBlurEnabled) {
+                    @Suppress("DEPRECATION")
+                    if ((w.attributes.flags and WindowManager.LayoutParams.FLAG_BLUR_BEHIND) == 0) {
+                        w.addFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
+                    }
+                    val lp = w.attributes
+                    if (lp.blurBehindRadius != DIALOG_BLUR_BEHIND_RADIUS_PX) {
+                        lp.blurBehindRadius = DIALOG_BLUR_BEHIND_RADIUS_PX
+                        w.attributes = lp
+                    }
+                }
+            }
         }
         val controller = WindowCompat.getInsetsController(w, view)
         if (controller.isAppearanceLightStatusBars != !isDark) {

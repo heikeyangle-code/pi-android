@@ -226,7 +226,10 @@ private fun TerminalTabHeader(
 
         // 一键收起 / 弹出软键盘（响应真实 IME 状态，直接走 WindowInsetsControllerCompat，无菜单焦点竞争）
         val density = LocalDensity.current
-        val imeVisible = WindowInsets.ime.getBottom(density) > 0
+        val imeInsets = WindowInsets.ime
+        val imeVisible by remember(density) {
+            androidx.compose.runtime.derivedStateOf { imeInsets.getBottom(density) > 0 }
+        }
         HeaderIconButton(
             contentDescription = if (imeVisible) {
                 tr("收起软键盘", "Hide keyboard")

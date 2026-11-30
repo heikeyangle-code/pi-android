@@ -45,6 +45,10 @@ import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.UnfoldLess
 import androidx.compose.material.icons.filled.UnfoldMore
+import androidx.compose.material.icons.outlined.Folder
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.MoreHoriz
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -59,9 +63,16 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.semantics.Role
@@ -117,19 +128,12 @@ internal fun ChatTopBar(
         keyboardController?.hide()
     }
 
-    val capsuleShape = RoundedCornerShape(20.dp)
-    val capsuleBg = palette.cardBg.copy(alpha = 0.94f)
-    val capsuleBorder = palette.borderMuted.copy(alpha = if (scrolled) 0.72f else 0.56f)
-    val capsuleElevation = if (scrolled) 1.5.dp else 0.dp
-
     val subtitleText = remember(workspaceName, extensionTitle, sessionTitle) {
-        val ws = workspaceName?.trim()?.takeIf { it.isNotEmpty() }
-        val ext = extensionTitle?.trim()?.takeIf { it.isNotEmpty() && it != sessionTitle && it != ws }
-        when {
-            ws != null && ext != null -> "$ws · $ext"
-            ext != null -> ext
-            else -> ws
-        }
+        dedupeTopBarSubtitle(
+            workspaceName = workspaceName,
+            extensionTitle = extensionTitle,
+            sessionTitle = sessionTitle,
+        )
     }
 
     Row(
@@ -140,20 +144,15 @@ internal fun ChatTopBar(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        // 左侧合并会话胶囊：内容紧凑时自动留出中间呼吸画布，长标题时平滑扩展至可用宽度
+        // 左侧合并会话胶囊：第一行对话名、第二行项目名（自动去重与标题重叠的扩展标题），柔和陶瓷/玻璃质感。
         Box(
             modifier = Modifier.weight(1f),
             contentAlignment = Alignment.CenterStart,
         ) {
-            Surface(
-                shape = capsuleShape,
-                color = capsuleBg,
-                border = BorderStroke(0.5.dp, capsuleBorder),
-                shadowElevation = capsuleElevation,
-            ) {
+            FloatingTopCapsule(scrolled = scrolled) {
                 Row(
                     modifier = Modifier
-                        .heightIn(min = 40.dp)
+                        .height(42.dp)
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = ripple(color = palette.text),
@@ -163,9 +162,9 @@ internal fun ChatTopBar(
                             hideIme()
                             onOpenSessions()
                         }
-                        .padding(start = 11.dp, end = 12.dp, top = 3.dp, bottom = 3.dp),
+                        .padding(start = 12.dp, end = 13.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     PiSidebarBarsGlyph(color = palette.muted.copy(alpha = 0.85f))
                     PiEngineStatusDot(statusLabel = engineLabel)
@@ -201,16 +200,11 @@ internal fun ChatTopBar(
             }
         }
 
-        // 右侧聚合精工工具胶囊：新建 + 终端 + 项目文件 +（查找态/宽屏搜索）│ 更多
-        Surface(
-            shape = capsuleShape,
-            color = capsuleBg,
-            border = BorderStroke(0.5.dp, capsuleBorder),
-            shadowElevation = capsuleElevation,
-        ) {
+        // 右侧聚合精工工具胶囊：统一细线条光学笔重（新建 + 自绘细线终端 + 细线文件 + 查找 │ 更多）。
+        FloatingTopCapsule(scrolled = scrolled) {
             Row(
                 modifier = Modifier
-                    .height(40.dp)
+                    .height(42.dp)
                     .padding(horizontal = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(1.dp),
@@ -221,10 +215,10 @@ internal fun ChatTopBar(
                         onAction(ChatAction.NewSession)
                     },
                     contentDescription = tr("新建会话", "New session"),
-                    icon = Icons.Filled.Add,
+                    icon = Icons.Rounded.Add,
                 )
                 Box {
-                    FloatingCapsuleIcon(
+                    FloatingCapsuleAction(
                         onClick = {
                             hideIme()
                             onOpenTerminal()
@@ -234,9 +228,11 @@ internal fun ChatTopBar(
                         } else {
                             tr("打开终端", "Open terminal")
                         },
-                        icon = Icons.Filled.Terminal,
-                        highlighted = terminalRunningCount > 0,
-                    )
+                    ) {
+                        PiTerminalGlyph(
+                            color = if (terminalRunningCount > 0) palette.accent else palette.text.copy(alpha = 0.82f),
+                        )
+                    }
                     if (terminalRunningCount > 0) {
                         Box(
                             modifier = Modifier
@@ -254,13 +250,13 @@ internal fun ChatTopBar(
                         onOpenWorkspace()
                     },
                     contentDescription = tr("项目与文件", "Project & Files"),
-                    icon = Icons.Filled.FolderOpen,
+                    icon = Icons.Outlined.Folder,
                 )
                 if (wideScreen || searchOpen) {
                     FloatingCapsuleIcon(
                         onClick = { onToggleSearch(false) },
                         contentDescription = if (searchOpen) tr("关闭对话内查找", "Close search") else tr("在对话里查找", "Search in chat"),
-                        icon = Icons.Filled.Search,
+                        icon = Icons.Rounded.Search,
                         highlighted = searchOpen,
                     )
                 }
@@ -269,7 +265,7 @@ internal fun ChatTopBar(
                         .padding(horizontal = 2.dp)
                         .width(0.5.dp)
                         .height(14.dp)
-                        .background(palette.borderMuted.copy(alpha = 0.55f)),
+                        .background(palette.borderMuted.copy(alpha = 0.45f)),
                 )
                 FloatingCapsuleIcon(
                     onClick = {
@@ -277,7 +273,7 @@ internal fun ChatTopBar(
                         commandCenterOpen = true
                     },
                     contentDescription = tr("更多操作", "More actions"),
-                    icon = Icons.Filled.MoreHoriz,
+                    icon = Icons.Rounded.MoreHoriz,
                 )
             }
         }
@@ -317,12 +313,112 @@ internal fun ChatTopBar(
     }
 }
 
+/**
+ * 顶部悬浮胶囊副标题去重：保留「项目名」，仅在扩展标题与主对话标题不重复时才拼接，
+ * 避免 `sees · ◆ 关东 Redemption...` 在 42dp 胶囊里重复显示主标题。
+ */
+internal fun dedupeTopBarSubtitle(
+    workspaceName: String?,
+    extensionTitle: String?,
+    sessionTitle: String?,
+): String? {
+    val ws = workspaceName?.trim()?.takeIf { it.isNotEmpty() }
+    val extRaw = extensionTitle?.trim()?.takeIf { it.isNotEmpty() }
+    val ext = extRaw?.takeIf { candidate ->
+        if (candidate == ws || candidate == sessionTitle) return@takeIf false
+        val coreSession = normalizeTitleCore(sessionTitle)
+        val coreExt = normalizeTitleCore(candidate)
+        if (coreSession.length >= 4 && (coreExt.contains(coreSession) || coreSession.contains(coreExt))) {
+            false
+        } else {
+            true
+        }
+    }
+    return when {
+        ws != null && ext != null -> "$ws · $ext"
+        ext != null -> ext
+        else -> ws
+    }
+}
+
+private fun normalizeTitleCore(raw: String?): String {
+    if (raw.isNullOrBlank()) return ""
+    val trimmed = raw.trim().dropWhile { ch ->
+        !ch.isLetterOrDigit() && ch.code !in 0x4E00..0x9FFF
+    }
+    return trimmed.lowercase()
+}
+
+/**
+ * 顶部悬浮精工胶囊外壳：柔和低饱和环境阴影 + 垂直微光泽表面 + 顶部高光/底部微深度描边，
+ * 消除纯平半透明灰边带来的塑料贴纸感，浅色与深色主题均具备清晰实体层次。
+ */
 @Composable
-private fun FloatingCapsuleIcon(
+private fun FloatingTopCapsule(
+    scrolled: Boolean,
+    content: @Composable () -> Unit,
+) {
+    val palette = PiTheme.palette
+    val isDark = PiTheme.isDark
+    val capsuleShape = RoundedCornerShape(21.dp)
+    val surfaceBrush = remember(palette.cardBg, palette.pageBg, isDark) {
+        if (isDark) {
+            Brush.verticalGradient(
+                colors = listOf(
+                    lerp(palette.cardBg, Color.White, 0.085f).copy(alpha = 0.96f),
+                    palette.cardBg.copy(alpha = 0.94f),
+                ),
+            )
+        } else {
+            Brush.verticalGradient(
+                colors = listOf(
+                    lerp(palette.cardBg, Color.White, 0.55f).copy(alpha = 0.98f),
+                    lerp(palette.cardBg, palette.pageBg, 0.16f).copy(alpha = 0.96f),
+                ),
+            )
+        }
+    }
+    val rimBrush = remember(palette.borderMuted, isDark, scrolled) {
+        if (isDark) {
+            Brush.verticalGradient(
+                colors = listOf(
+                    Color.White.copy(alpha = if (scrolled) 0.19f else 0.15f),
+                    palette.borderMuted.copy(alpha = if (scrolled) 0.42f else 0.30f),
+                ),
+            )
+        } else {
+            Brush.verticalGradient(
+                colors = listOf(
+                    Color.White.copy(alpha = 0.95f),
+                    palette.borderMuted.copy(alpha = if (scrolled) 0.55f else 0.38f),
+                ),
+            )
+        }
+    }
+    val shadowTint = remember(isDark) {
+        Color.Black.copy(alpha = if (isDark) 0.55f else 0.18f)
+    }
+    Box(
+        modifier = Modifier
+            .shadow(
+                elevation = if (scrolled) 7.dp else 3.dp,
+                shape = capsuleShape,
+                ambientColor = shadowTint,
+                spotColor = shadowTint,
+            )
+            .clip(capsuleShape)
+            .background(surfaceBrush)
+            .border(width = 0.75.dp, brush = rimBrush, shape = capsuleShape),
+    ) {
+        content()
+    }
+}
+
+@Composable
+private fun FloatingCapsuleAction(
     onClick: () -> Unit,
     contentDescription: String,
-    icon: ImageVector,
-    highlighted: Boolean = false,
+    content: @Composable () -> Unit,
 ) {
     val palette = PiTheme.palette
     Box(
@@ -338,11 +434,59 @@ private fun FloatingCapsuleIcon(
             ),
         contentAlignment = Alignment.Center,
     ) {
+        content()
+    }
+}
+
+@Composable
+private fun FloatingCapsuleIcon(
+    onClick: () -> Unit,
+    contentDescription: String,
+    icon: ImageVector,
+    highlighted: Boolean = false,
+) {
+    val palette = PiTheme.palette
+    FloatingCapsuleAction(
+        onClick = onClick,
+        contentDescription = contentDescription,
+    ) {
         Icon(
             imageVector = icon,
             contentDescription = contentDescription,
             modifier = Modifier.size(18.5.dp),
-            tint = if (highlighted) palette.accent else palette.text.copy(alpha = 0.80f),
+            tint = if (highlighted) palette.accent else palette.text.copy(alpha = 0.82f),
+        )
+    }
+}
+
+/** 统一细线光学笔重的终端图标（圆角外框 + `>_`），替代实心黑块 Filled.Terminal。 */
+@Composable
+private fun PiTerminalGlyph(color: Color) {
+    Canvas(modifier = Modifier.size(17.dp)) {
+        val strokePx = 1.45.dp.toPx()
+        val inset = strokePx * 0.6f
+        val rectW = size.width - inset * 2f
+        val rectH = size.height - inset * 2f - 1.5.dp.toPx()
+        val topY = inset + 0.75.dp.toPx()
+        drawRoundRect(
+            color = color,
+            topLeft = Offset(inset, topY),
+            size = Size(rectW, rectH),
+            cornerRadius = CornerRadius(3.dp.toPx(), 3.dp.toPx()),
+            style = Stroke(width = strokePx, cap = StrokeCap.Round, join = StrokeJoin.Round),
+        )
+        val chevronLeft = size.width * 0.27f
+        val chevronMid = size.width * 0.43f
+        val cy = topY + rectH * 0.50f
+        val chevronHalf = rectH * 0.17f
+        drawLine(color, Offset(chevronLeft, cy - chevronHalf), Offset(chevronMid, cy), strokePx, StrokeCap.Round)
+        drawLine(color, Offset(chevronMid, cy), Offset(chevronLeft, cy + chevronHalf), strokePx, StrokeCap.Round)
+        drawLine(
+            color,
+            Offset(size.width * 0.53f, cy + chevronHalf),
+            Offset(size.width * 0.73f, cy + chevronHalf),
+            strokePx,
+            StrokeCap.Round,
         )
     }
 }

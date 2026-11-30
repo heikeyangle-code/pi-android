@@ -553,6 +553,8 @@ internal class PiCardMenuItem(
 @Composable
 internal fun PiCardMenu(palette: PiPalette, items: List<PiCardMenuItem>) {
     if (items.isEmpty()) return
+    val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
+    val keyboardController = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
     var open by remember { mutableStateOf(false) }
     Box {
         val moreLabel = tr("更多选项", "More options")
@@ -560,7 +562,11 @@ internal fun PiCardMenu(palette: PiPalette, items: List<PiCardMenuItem>) {
             modifier = Modifier
                 .size(32.dp)
                 .clip(RoundedCornerShape(8.dp))
-                .clickable(role = Role.Button, onClickLabel = moreLabel) { open = true }
+                .clickable(role = Role.Button, onClickLabel = moreLabel) {
+                    focusManager.clearFocus(force = true)
+                    keyboardController?.hide()
+                    open = true
+                }
                 .semantics { contentDescription = moreLabel },
             contentAlignment = Alignment.Center,
         ) {

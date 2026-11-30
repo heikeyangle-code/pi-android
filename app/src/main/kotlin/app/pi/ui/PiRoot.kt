@@ -51,6 +51,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -477,10 +478,15 @@ fun PiRoot() {
     val keyboardController = LocalSoftwareKeyboardController.current
     val rootView = LocalView.current
     val density = LocalDensity.current
-    val imeBottomPx = WindowInsets.ime.getBottom(density)
+    // Wrap IME visibility in derivedStateOf so 60/120Hz keyboard slide animation frames
+    // do not recompose the entire PiRoot tree or restart LaunchedEffect on every pixel delta.
+    val imeInsets = WindowInsets.ime
+    val imeVisible by remember(density) {
+        derivedStateOf { imeInsets.getBottom(density) > 0 }
+    }
     var suppressStaleImePadding by remember { mutableStateOf(false) }
-    LaunchedEffect(imeBottomPx) {
-        if (imeBottomPx == 0 && suppressStaleImePadding) {
+    LaunchedEffect(imeVisible) {
+        if (!imeVisible && suppressStaleImePadding) {
             suppressStaleImePadding = false
         }
     }
@@ -491,7 +497,7 @@ fun PiRoot() {
         }
     }
     val dismissIme: () -> Unit = {
-        if (imeBottomPx > 0) suppressStaleImePadding = true
+        if (imeVisible) suppressStaleImePadding = true
         focusManager.clearFocus(force = true)
         keyboardController?.hide()
         rootView.windowToken?.let { token ->

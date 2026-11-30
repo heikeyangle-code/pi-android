@@ -45,16 +45,16 @@ internal object PiSheetChromeMetrics {
         topEnd = topRadius,
     )
 
-    /** 把手 `36×4` 胶囊条。 */
-    val handleWidth: Dp = 36.dp
-    val handleHeight: Dp = 4.dp
+    /** 轻盈把手 `32×3.5` 胶囊条（克制低对比，不再像一根突兀黑条）。 */
+    val handleWidth: Dp = 32.dp
+    val handleHeight: Dp = 3.5.dp
 
     /** 把手圆角 999。 */
     val handleRadius: Dp = 999.dp
 
-    /** 把手上方 10、下方 8。 */
-    val handleTopPadding: Dp = 10.dp
-    val handleBottomGap: Dp = 8.dp
+    /** 把手上方 8、下方 6。 */
+    val handleTopPadding: Dp = 8.dp
+    val handleBottomGap: Dp = 6.dp
 
     /** 头部 `12px 14px 8px`；14 与设置面的页边同值。 */
     val headTop: Dp = PiSettingsMetrics.sheetHeadTop
@@ -73,7 +73,7 @@ internal object PiSheetChromeMetrics {
      * 与稿子的 `rgba(0,0,0,.32)` 换算结果差一档；两套壳各写一遍就会各漂各的，用同一个
      * 字面量则改遮罩只需改一处。
      */
-    val scrim: Color = Color(0x52000000)
+    val scrim: Color = Color(0x42000000)
 
     /** 面板底色 `surfaceContainerHigh`：深色浮起、浅色纯白。 */
     val containerColor: Color
@@ -104,11 +104,13 @@ internal object PiSheetChromeMetrics {
             MaterialTheme.colorScheme.surfaceContainer
         }
 
-    /** 把手色 `outlineVariant`。 */
+    /** 把手色：柔和低饱和度提示条，不抢标题焦点。 */
     val handleColor: Color
         @Composable
         @ReadOnlyComposable
-        get() = MaterialTheme.colorScheme.outlineVariant
+        get() = MaterialTheme.colorScheme.outlineVariant.copy(
+            alpha = if (app.pi.ui.theme.PiTheme.isDark) 0.72f else 0.55f,
+        )
 }
 
 /**

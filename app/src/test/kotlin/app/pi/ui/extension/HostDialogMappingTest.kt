@@ -84,4 +84,59 @@ class HostDialogMappingTest {
         assertFalse(isNavigationSelectOption("📊 打开世界面板（全部功能）"))
         assertEquals(9, SelectFilterMinOptions)
     }
+
+    @Test
+    fun `splitSelectOptionDisplay separates trailing parenthesized metadata without touching ANSI`() {
+        assertEquals(
+            SelectTextPair("1. 📋 本局动态", "变更 13 · 事实 2 · 伏笔 0"),
+            splitSelectOptionDisplay("1. 📋 本局动态（变更 13 · 事实 2 · 伏笔 0）"),
+        )
+        assertEquals(
+            SelectTextPair("2. 📍 场景与世界", "烟台港旧址·新堤码头 · 时钟 0"),
+            splitSelectOptionDisplay("2. 📍 场景与世界 (烟台港旧址·新堤码头 · 时钟 0)"),
+        )
+        assertEquals(
+            SelectTextPair("7. 🚪 退出本会话角色扮演", null),
+            splitSelectOptionDisplay("7. 🚪 退出本会话角色扮演"),
+        )
+        assertEquals(
+            SelectTextPair("[32mGreen (tag)[0m", null),
+            splitSelectOptionDisplay("[32mGreen (tag)[0m"),
+        )
+    }
+
+    @Test
+    fun `splitSelectHeaderDisplay splits long middot headers into title and muted context`() {
+        assertEquals(
+            SelectTextPair(
+                "◆ 关东 Redemption: 风雪长歌 v3.0",
+                "纪元一：蛮荒与金砂（拓荒期）· 公元2284年，深秋清晨 · T36",
+            ),
+            splitSelectHeaderDisplay("◆ 关东 Redemption: 风雪长歌 v3.0 · 纪元一：蛮荒与金砂（拓荒期）· 公元2284年，深秋清晨 · T36"),
+        )
+        assertEquals(
+            SelectTextPair("Pick one", null),
+            splitSelectHeaderDisplay("Pick one"),
+        )
+    }
+
+    @Test
+    fun `dedupeTopBarSubtitle keeps project name and suppresses overlapping extension title`() {
+        assertEquals(
+            "sees",
+            app.pi.ui.screens.dedupeTopBarSubtitle(
+                workspaceName = "sees",
+                extensionTitle = "◆ 关东 Redemption: 风雪长歌 v3.0 · 纪元一",
+                sessionTitle = "🎭 关东 Redemption: 风雪长歌 v3.0",
+            ),
+        )
+        assertEquals(
+            "sees · Build passing",
+            app.pi.ui.screens.dedupeTopBarSubtitle(
+                workspaceName = "sees",
+                extensionTitle = "Build passing",
+                sessionTitle = "Fix CI",
+            ),
+        )
+    }
 }

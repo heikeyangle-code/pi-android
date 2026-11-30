@@ -103,7 +103,7 @@ fun PiSheet(
             decorFitsSystemWindows = false,
         ),
     ) {
-        ConfigurePiDialogWindow(isDark = isDark)
+        ConfigurePiDialogWindow(isDark = isDark, blurBehind = true)
 
         val animEnabled = remember { ValueAnimator.areAnimatorsEnabled() }
         val scope = rememberCoroutineScope()

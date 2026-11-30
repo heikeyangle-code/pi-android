@@ -104,6 +104,22 @@ const piAiMod = piAiModelsPath
   : { __error: "missing pi-ai/dist/models.js" };
 check("兄弟包 @earendil-works/pi-ai dist/models.js 导出 getSupportedThinkingLevels（model.mjs）", typeof piAiMod.getSupportedThinkingLevels === "function");
 
+// 校验 sdk-host/ui/context.mjs 的懒加载默认快捷键表与当前 Pi SDK 默认配置完全一致。
+// 以后升级 Pi SDK 若新增/修改官方默认快捷键，这里会自动红灯提醒同步，不会静默漂移。
+try {
+  const kbMod = await import(pathToFileURL(join(pi, "dist/core/keybindings.js")).href);
+  const { createUiContext } = await import(
+    pathToFileURL(join(process.cwd(), "app/src/main/assets/guest/sdk-host/ui/context.mjs")).href
+  );
+  const official = kbMod.KeybindingsManager.create().getEffectiveConfig();
+  const hostDefaults = createUiContext({ emit: () => {}, request: async () => null }).keybindings.getEffectiveConfig();
+  const same = JSON.stringify(Object.keys(official).sort()) === JSON.stringify(Object.keys(hostDefaults).sort()) &&
+    Object.keys(official).every((k) => JSON.stringify(official[k]) === JSON.stringify(hostDefaults[k]));
+  check("ui/context.mjs DEFAULT_KEYBINDINGS_CONFIG 与 Pi SDK 默认快捷键表完全一致", same, same ? "" : "Pi SDK 默认快捷键已变更，请同步 ui/context.mjs");
+} catch (e) {
+  check("ui/context.mjs DEFAULT_KEYBINDINGS_CONFIG 同步校验", false, String(e?.message ?? e));
+}
+
 console.log(`pi ${sdk.VERSION}`);
 if (failures.length) {
   console.log(`CONTRACT BROKEN (${failures.length}):\n  ${failures.join("\n  ")}`);

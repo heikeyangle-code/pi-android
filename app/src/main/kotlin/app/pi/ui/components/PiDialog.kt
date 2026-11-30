@@ -116,7 +116,7 @@ fun PiDialog(
             decorFitsSystemWindows = false,
         ),
     ) {
-        ConfigurePiDialogWindow(isDark = isDark)
+        ConfigurePiDialogWindow(isDark = isDark, blurBehind = true)
         val animEnabled = remember { ValueAnimator.areAnimatorsEnabled() }
         // Start visibly above 0f and snap to 1f in finally so an interrupted animation
         // can never leave a transparent touch-blocking dialog window on screen.

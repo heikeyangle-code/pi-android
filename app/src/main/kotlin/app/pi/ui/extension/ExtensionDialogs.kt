@@ -53,9 +53,11 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import app.pi.i18n.tr
 import app.pi.ui.components.PiAutoFocus
 import app.pi.ui.components.PiDialog
@@ -147,6 +149,63 @@ internal fun isNavigationSelectOption(rawOption: String): Boolean {
         lower.startsWith("cancel") ||
         lower.startsWith("close") ||
         lower.startsWith("exit")
+}
+
+internal data class SelectTextPair(
+    val primary: String,
+    val secondary: String? = null,
+)
+
+/**
+ * 纯展示排版拆解：把扩展选项末尾的括号摘要 `主标题（详情）` / `Label (meta)` 拆为主副两层显示，
+ * 让列表一眼看出重点；仅作用于无 ANSI 转义色的纯文本，点击仍原样回传完整 `rawOption` 给 Pi SDK。
+ */
+internal fun splitSelectOptionDisplay(rawOption: String): SelectTextPair {
+    if (rawOption.contains('')) return SelectTextPair(rawOption)
+    val trimmed = rawOption.trim()
+    if (trimmed.length < 5) return SelectTextPair(rawOption)
+    val closeChar = trimmed.last()
+    val openChar = when (closeChar) {
+        '）' -> '（'
+        ')' -> '('
+        else -> return SelectTextPair(rawOption)
+    }
+    var depth = 0
+    var openIdx = -1
+    for (i in trimmed.lastIndex downTo 0) {
+        when (trimmed[i]) {
+            closeChar -> depth++
+            openChar -> {
+                depth--
+                if (depth == 0) {
+                    openIdx = i
+                    break
+                }
+            }
+        }
+    }
+    if (openIdx <= 0) return SelectTextPair(rawOption)
+    val primary = trimmed.substring(0, openIdx).trimEnd()
+    val detail = trimmed.substring(openIdx + 1, trimmed.lastIndex).trim()
+    if (primary.isEmpty() || detail.isEmpty()) return SelectTextPair(rawOption)
+    return SelectTextPair(primary = primary, secondary = detail)
+}
+
+/**
+ * 纯展示排版拆解：把扩展传来的超长 `标题 · 副信息 · 状态` 拆成紧凑主标题 + 柔和上下文副标题，
+ * 避免 3 行大号粗体压垮弹层头部；含 ANSI 转义色或短标题原样渲染。
+ */
+internal fun splitSelectHeaderDisplay(rawTitle: String): SelectTextPair {
+    if (rawTitle.contains('')) return SelectTextPair(rawTitle)
+    val trimmed = rawTitle.trim()
+    if (trimmed.length < 24) return SelectTextPair(trimmed)
+    val sep = " · "
+    val idx = trimmed.indexOf(sep)
+    if (idx <= 0) return SelectTextPair(trimmed)
+    val primary = trimmed.substring(0, idx).trim()
+    val secondary = trimmed.substring(idx + sep.length).trim()
+    if (primary.isEmpty() || secondary.isEmpty()) return SelectTextPair(trimmed)
+    return SelectTextPair(primary = primary, secondary = secondary)
 }
 
 @Composable
@@ -247,35 +306,7 @@ private fun SelectSheetContent(
             }
         }
 
-        Spacer(Modifier.height(10.dp))
-        SheetCancelBar(onCancel = { onAnswer(dialog.id, ExtensionAnswer.Cancelled) })
         DialogFooter(dialog, backlog)
-    }
-}
-
-@Composable
-private fun SheetCancelBar(onCancel: () -> Unit) {
-    val palette = PiTheme.palette
-    val haptic = LocalHapticFeedback.current
-    val shape = RoundedCornerShape(12.dp)
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(42.dp)
-            .clip(shape)
-            .background(PiSheetChromeMetrics.sheetControlBg)
-            .border(PiSpacing.hairlineThin, palette.borderMuted.copy(alpha = 0.45f), shape)
-            .clickable(role = Role.Button) {
-                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                onCancel()
-            },
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(
-            text = tr("取消", "Cancel"),
-            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
-            color = palette.muted,
-        )
     }
 }
 
@@ -288,7 +319,8 @@ private fun SelectOptionRow(
     val palette = PiTheme.palette
     val haptic = LocalHapticFeedback.current
     val isNav = remember(option) { isNavigationSelectOption(option) }
-    val spans = remember(option) { chromeSpans(option) }
+    val split = remember(option) { splitSelectOptionDisplay(option) }
+    val spans = remember(option) { if (split.secondary == null) chromeSpans(option) else emptyList() }
 
     Row(
         modifier = Modifier
@@ -298,22 +330,52 @@ private fun SelectOptionRow(
                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 onAnswer(dialogId, ExtensionAnswer.Value(option))
             }
-            .padding(horizontal = 14.dp, vertical = 12.dp),
+            .padding(horizontal = 14.dp, vertical = 11.dp),
         horizontalArrangement = Arrangement.spacedBy(10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        ExtensionSpans(
-            spans = spans,
-            defaultColor = if (isNav) palette.muted else palette.text,
-            style = MaterialTheme.typography.bodyMedium,
-            modifier = Modifier.weight(1f),
-            richStyle = true,
-        )
+        if (split.secondary != null) {
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Text(
+                    text = split.primary,
+                    style = MaterialTheme.typography.bodyMedium.copy(
+                        fontWeight = if (isNav) FontWeight.Normal else FontWeight.Medium,
+                        lineHeight = 20.sp,
+                    ),
+                    color = if (isNav) palette.muted else palette.text,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = split.secondary,
+                    style = PiTheme.text.meta.copy(
+                        fontSize = 12.sp,
+                        lineHeight = 16.sp,
+                    ),
+                    color = if (isNav) palette.dim else palette.muted,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        } else {
+            ExtensionSpans(
+                spans = spans,
+                defaultColor = if (isNav) palette.muted else palette.text,
+                style = MaterialTheme.typography.bodyMedium.copy(
+                    fontWeight = if (isNav) FontWeight.Normal else FontWeight.Medium,
+                ),
+                modifier = Modifier.weight(1f),
+                richStyle = true,
+            )
+        }
         if (!isNav) {
             Icon(
                 imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
                 contentDescription = null,
-                tint = palette.dim.copy(alpha = 0.85f),
+                tint = palette.dim.copy(alpha = 0.72f),
                 modifier = Modifier.size(16.dp),
             )
         }
@@ -474,26 +536,39 @@ private fun DialogHeading(
         isLogin -> tr("登录认证", "Sign in")
         else -> null
     }
+    val isSelect = dialog.method == ExtensionDialogMethod.Select
+    val showBadge = !isSelect || isPermission || isLogin
+    val titleText = dialog.title.ifBlank { dialog.method.fallbackTitle }
+    val headerSplit = remember(titleText, isSelect) {
+        if (isSelect) splitSelectHeaderDisplay(titleText) else SelectTextPair(titleText)
+    }
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(10.dp),
-        verticalAlignment = Alignment.CenterVertically,
+        verticalAlignment = if (headerSplit.secondary != null) Alignment.Top else Alignment.CenterVertically,
     ) {
-        Box(
-            modifier = Modifier
-                .size(28.dp)
-                .clip(CircleShape)
-                .background(badgeTint.copy(alpha = 0.14f)),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = badgeTint,
-                modifier = Modifier.size(16.dp),
-            )
+        if (showBadge) {
+            Box(
+                modifier = Modifier
+                    .size(28.dp)
+                    .clip(CircleShape)
+                    .background(badgeTint.copy(alpha = 0.14f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = badgeTint,
+                    modifier = Modifier.size(16.dp),
+                )
+            }
         }
-        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .padding(top = if (headerSplit.secondary != null) 1.dp else 0.dp),
+            verticalArrangement = Arrangement.spacedBy(3.dp),
+        ) {
             if (kindLabel != null) {
                 Text(
                     text = kindLabel,
@@ -502,13 +577,40 @@ private fun DialogHeading(
                     maxLines = 1,
                 )
             }
-            val titleText = dialog.title.ifBlank { dialog.method.fallbackTitle }
-            ExtensionSpans(
-                spans = remember(titleText) { chromeSpans(titleText) },
-                defaultColor = palette.text,
-                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-                richStyle = true,
-            )
+            if (headerSplit.secondary != null) {
+                Text(
+                    text = headerSplit.primary,
+                    style = MaterialTheme.typography.titleMedium.copy(
+                        fontSize = 15.5.sp,
+                        lineHeight = 21.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    ),
+                    color = palette.text,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = headerSplit.secondary,
+                    style = PiTheme.text.meta.copy(
+                        fontSize = 12.sp,
+                        lineHeight = 16.5.sp,
+                    ),
+                    color = palette.muted,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            } else {
+                ExtensionSpans(
+                    spans = remember(titleText) { chromeSpans(titleText) },
+                    defaultColor = palette.text,
+                    style = MaterialTheme.typography.titleMedium.copy(
+                        fontSize = 15.5.sp,
+                        lineHeight = 21.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    ),
+                    richStyle = true,
+                )
+            }
         }
         dialog.remainingSeconds()?.let { secs ->
             Text(

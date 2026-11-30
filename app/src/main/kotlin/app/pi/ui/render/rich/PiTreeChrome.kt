@@ -295,12 +295,18 @@ internal fun PiTreeRawSource(
 @Composable
 internal fun PiTreeRowMenu(actions: List<Pair<String, () -> Unit>>) {
     if (actions.isEmpty()) return
+    val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
+    val keyboardController = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
     var open by remember { mutableStateOf(false) }
     val dotColor = PiTheme.palette.dim.copy(alpha = 0.72f)
     Box {
         Box(
             modifier = Modifier
-                .clickable(onClickLabel = tr("更多操作", "More actions")) { open = true }
+                .clickable(onClickLabel = tr("更多操作", "More actions")) {
+                    focusManager.clearFocus(force = true)
+                    keyboardController?.hide()
+                    open = true
+                }
                 .padding(horizontal = 10.dp, vertical = 7.dp),
             contentAlignment = Alignment.Center,
         ) {

@@ -305,7 +305,11 @@ internal fun ChatBody(
     // listBottomPad 保证末条消息完整停在输入框上方、零遮挡。
     val density = LocalDensity.current
     val navOnlyInsets = WindowInsets.navigationBars.only(WindowInsetsSides.Bottom).exclude(WindowInsets.ime)
-    val imeVisible = WindowInsets.ime.getBottom(density) > 0
+    // Derive IME visibility as a boolean so 60/120Hz keyboard animation frames never recompose ChatScreen.
+    val imeInsets = WindowInsets.ime
+    val imeVisible by remember(density) {
+        derivedStateOf { imeInsets.getBottom(density) > 0 }
+    }
     val statusTopPx = WindowInsets.statusBars.getTop(density)
     val defaultTopChromePx = statusTopPx + with(density) { 52.dp.roundToPx() }
     var topChromeHeightPx by remember { mutableIntStateOf(defaultTopChromePx) }
@@ -402,9 +406,20 @@ internal fun ChatBody(
     // it is complaining about.
     val keyboard = LocalSoftwareKeyboardController.current
     val focus = LocalFocusManager.current
+    // When the user dismisses the software keyboard (Back / hide key), clear stale focus from the
+    // composer BasicTextField so opening/closing any Popup or Dialog later never resurrects IME.
+    var hadImeVisible by remember { mutableStateOf(false) }
+    LaunchedEffect(imeVisible) {
+        if (imeVisible) {
+            hadImeVisible = true
+        } else if (hadImeVisible) {
+            hadImeVisible = false
+            focus.clearFocus(force = true)
+        }
+    }
     val dismissKeys: () -> Unit = {
         keyboard?.hide()
-        focus.clearFocus()
+        focus.clearFocus(force = true)
     }
 
     // pi's `tui.altScreen.previousPrompt` / `nextPrompt`
@@ -2075,31 +2090,27 @@ internal fun ChatBody(
             }
             }
 
-            // 顶部柔和渐隐羽化层：与底部羽化层严格镜像对称（物理 18dp 羽化带 + 0.96/0.84/0.34/0.00 曲线），
-            // 搜索栏或扩展头展开时仍保持一致物理过渡距离，文字滑过双悬浮胶囊下方丝滑融进画布。
+            // 顶部柔光渐隐遮罩：状态栏区域纯色托底防止正文穿帮撞字，胶囊下方 24dp 平滑羽化融进画布。
+            val topFeather = PiSpacing.composerGradientFade + 6.dp
             Box(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .fillMaxWidth()
-                    .height(topChromeHeightDp + PiSpacing.composerGradientFade)
+                    .height(topChromeHeightDp + topFeather)
                     .drawBehind {
-                        val featherPx = PiSpacing.composerGradientFade.toPx().coerceAtMost(size.height * 0.4f)
-                        val stopFeather = if (size.height > 0f) {
-                            (1f - featherPx / size.height).coerceIn(0.60f, 0.94f)
-                        } else {
-                            0.82f
-                        }
-                        val stopUpper = if (size.height > 0f) {
-                            (1f - (featherPx + (size.height - featherPx) * 0.32f) / size.height)
-                                .coerceIn(0.10f, stopFeather - 0.05f)
-                        } else {
-                            0.56f
-                        }
+                        val h = size.height
+                        if (h <= 0f) return@drawBehind
+                        val featherPx = topFeather.toPx().coerceAtMost(h * 0.42f)
+                        val statusStop = (statusTopPx.toFloat() / h).coerceIn(0.18f, 0.48f)
+                        val capsuleBottomStop = (1f - featherPx / h).coerceIn(statusStop + 0.14f, 0.86f)
+                        val midFeatherStop = (capsuleBottomStop + (1f - capsuleBottomStop) * 0.52f)
+                            .coerceIn(capsuleBottomStop + 0.04f, 0.96f)
                         drawRect(
                             brush = Brush.verticalGradient(
-                                0f to pageBackground.copy(alpha = 0.96f),
-                                stopUpper to pageBackground.copy(alpha = 0.84f),
-                                stopFeather to pageBackground.copy(alpha = 0.34f),
+                                0f to pageBackground,
+                                statusStop to pageBackground.copy(alpha = 0.98f),
+                                capsuleBottomStop to pageBackground.copy(alpha = 0.88f),
+                                midFeatherStop to pageBackground.copy(alpha = 0.34f),
                                 1f to pageBackground.copy(alpha = 0f),
                             ),
                         )
