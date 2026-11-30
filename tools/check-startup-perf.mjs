@@ -139,6 +139,21 @@ for (const entry of readdirSync(blocksDir)) {
   );
 }
 
+// 9: Generic jiti extension accelerator + lazy keybindings in catalog.mjs
+const jitiAccelPath = join(repo, "app/src/main/assets/guest/sdk-host/jiti-accel.mjs");
+const catalogMjs = readFileSync(join(repo, "app/src/main/assets/guest/sdk-host/commands/catalog.mjs"), "utf8");
+check(
+  "sdk-host/jiti-accel.mjs wired in main.mjs",
+  existsSync(jitiAccelPath) && mainMjs.includes("installJitiAccelerator()"),
+  "main.mjs must install the generic jiti extension accelerator before loading the SDK",
+);
+check(
+  "sdk-host/commands/catalog.mjs lazy keybindings on startup",
+  catalogMjs.includes("ensureKeybindingsForShortcuts") &&
+    !catalogMjs.includes(`reg.add("catalog.commands", async () => {\n    const s = controller.requireSession();\n    await ensureKeybindingsReady();`),
+  "catalog.commands must use ensureKeybindingsForShortcuts(s) instead of unconditionally loading dist/core/keybindings.js",
+);
+
 if (failures.length > 0) {
   console.error("startup-perf check FAILED:");
   for (const f of failures) console.error("  - " + f);

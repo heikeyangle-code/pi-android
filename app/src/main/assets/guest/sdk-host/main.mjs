@@ -22,6 +22,7 @@ import { createTheme } from "./ui/theme.mjs";
 import { createUiContext } from "./ui/context.mjs";
 import { Controller } from "./controller.mjs";
 import { loadSdk } from "./sdk.mjs";
+import { installJitiAccelerator } from "./jiti-accel.mjs";
 import * as hostCmds from "./commands/host.mjs";
 import * as sessionCmds from "./commands/session.mjs";
 import * as libraryCmds from "./commands/library.mjs";
@@ -40,6 +41,7 @@ import * as settingsCmds from "./commands/settings.mjs";
 import * as genericCmds from "./commands/generic.mjs";
 
 const rawWrite = takeOverStdout();
+installJitiAccelerator();
 // 扩展靠 PI_CODING_AGENT 判断「在 pi 里」，AI_AGENT 给子进程（git 等）识别，
 // PI_SDK_HOST 标识运行在 Android SDK 宿主内，同时去掉 Node 的 ExperimentalWarning 刷屏。
 process.title = "pi-sdk-host";

@@ -11,7 +11,8 @@
 import { dirname, join, resolve } from "node:path";
 import { createServer } from "node:http";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { startHost } from "./client.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -1715,10 +1716,16 @@ try {
       );
       const auditLines = readFileSync(bundleAuditFile, "utf8").split("\n").filter(Boolean);
       const forbidden = auditLines.filter(
-        (u) => u.includes("jiti") || u.includes("babel") || u.includes("http-dispatcher") || u.includes("undici"),
+        (u) =>
+          u.includes("jiti") ||
+          u.includes("babel") ||
+          u.includes("http-dispatcher") ||
+          u.includes("undici") ||
+          u.includes("core/keybindings.js") ||
+          u.includes("typebox/compile"),
       );
       expect(
-        "bundle 冷启动零 jiti / Babel / undici / http-dispatcher 导入",
+        "bundle 冷启动（含 catalog.commands）零 jiti / Babel / undici / http-dispatcher / keybindings.js 导入",
         forbidden.length === 0,
         forbidden.slice(0, 5).join(", "),
       );
@@ -1727,6 +1734,127 @@ try {
       b.stop();
       rmSync(b.root, { recursive: true, force: true });
       rmSync(bundleAuditFile, { force: true });
+    }
+
+    // ---- 9b. 通用 jiti 扩展加速器 + 快捷键真懒加载 + 缓存自愈验证 ----
+    const jitiTmpDir = mkdtempSync(join(tmpdir(), "pi-jiti-accel-test-"));
+    const extRoot = join(jitiTmpDir, "multi-ts-ext");
+    mkdirSync(join(extRoot, "subpkg"), { recursive: true });
+    mkdirSync(join(extRoot, "pkgmod"), { recursive: true });
+    writeFileSync(join(extRoot, "sub.ts"), "export const SUB_VAL = \"from-ts\";\n");
+    writeFileSync(join(extRoot, "helper.ts"), "export const HELPER_VAL = \"helper-ok\";\n");
+    writeFileSync(join(extRoot, "subpkg", "index.ts"), "export const SUBPKG_VAL = \"subpkg-ok\";\n");
+    writeFileSync(join(extRoot, "pkgmod", "package.json"), JSON.stringify({ name: "pkgmod", main: "./entry.js" }));
+    writeFileSync(join(extRoot, "pkgmod", "entry.js"), "module.exports = { PKG_VAL: \"pkgmod-ok\" };\n");
+    writeFileSync(
+      join(extRoot, "index.ts"),
+      [
+        "import { SUB_VAL } from \"./sub.js\";",
+        "import { HELPER_VAL } from \"./helper\";",
+        "import { SUBPKG_VAL } from \"./subpkg\";",
+        "import pkgmod from \"./pkgmod\";",
+        "export default function (pi: any) {",
+        "  pi.registerCommand(\"accel-check\", {",
+        "    description: \"verify jiti-accel\",",
+        "    handler: async (_args: string, ctx: any) => {",
+        "      ctx.ui.notify([SUB_VAL, HELPER_VAL, SUBPKG_VAL, pkgmod.PKG_VAL].join(\"|\"), \"info\");",
+        "    },",
+        "  });",
+        "  pi.registerShortcut(\"ctrl+c\", { description: \"should conflict\", handler: async () => {} });",
+        "  pi.registerShortcut(\"alt+shift+k\", { description: \"valid accel shortcut\", handler: async () => {} });",
+        "}",
+      ].join("\n"),
+    );
+
+    const runAccelHost = async (auditFilePath) => {
+      writeFileSync(auditFilePath, "");
+      const h2 = startHost({
+        hostEntry: bundleEntry,
+        nodeArgs: ["--import", join(here, "fixtures/import-audit.mjs")],
+        extensions: [extRoot],
+        env: {
+          TMPDIR: jitiTmpDir,
+          PI_IMPORT_AUDIT_FILE: auditFilePath,
+          ...(flag("no-bundle") ? { PI_HOST_NO_BUNDLE: "1" } : {}),
+        },
+        extraArgs: ["--pi-dir", pi],
+      });
+      try {
+        await h2.waitFor(h2.evt("host.ready"), 15000);
+        const o2 = await h2.call("session.open", { session: { mode: "new" } }, 60000);
+        await h2.waitFor(h2.evt("ext.bound"), 15000);
+        const cmds2 = await h2.call("catalog.commands", {}, 15000);
+        const diag2 = await h2.call("catalog.diagnostics", {}, 15000);
+        const m2 = h2.frames.length;
+        await h2.call("chat.send", { message: "/accel-check" }, 15000);
+        const note2 = await h2.waitFor(
+          (f) => h2.frames.indexOf(f) >= m2 && h2.evt("ui.notify", (d) => String(d.message ?? "").includes("helper-ok"))(f),
+          10000,
+        ).catch(() => null);
+        await h2.call("host.shutdown");
+        return { open: o2, cmds: cmds2, diag: diag2, note: note2?.data?.message ?? null };
+      } finally {
+        h2.stop();
+        rmSync(h2.root, { recursive: true, force: true });
+      }
+    };
+
+    const coldAudit = join(jitiTmpDir, "cold-audit.log");
+    const warmAudit = join(jitiTmpDir, "warm-audit.log");
+    const healAudit = join(jitiTmpDir, "heal-audit.log");
+    try {
+      // Run 1: Cold compile populates pi-jiti-cache-v1
+      const rCold = await runAccelHost(coldAudit);
+      expect(
+        "jiti-accel 冷启动完整加载 .js->.ts / 无后缀 / 目录index / package.json 子包",
+        rCold.open.ok && rCold.note === "from-ts|helper-ok|subpkg-ok|pkgmod-ok",
+        JSON.stringify({ ok: rCold.open.ok, note: rCold.note }),
+      );
+      const shortcuts = rCold.cmds.data?.shortcuts ?? [];
+      expect(
+        "无 keybindings.json 时仍用官方默认保留键拦截 ctrl+c 且保留 alt+shift+k",
+        shortcuts.some((sc) => sc.shortcut === "alt+shift+k") && !shortcuts.some((sc) => sc.shortcut === "ctrl+c"),
+        JSON.stringify(shortcuts),
+      );
+      const coldAuditLines = readFileSync(coldAudit, "utf8").split("\n").filter(Boolean);
+      expect(
+        "有扩展快捷键但无自定义 keybindings.json 时不加载 dist/core/keybindings.js",
+        !coldAuditLines.some((u) => u.includes("core/keybindings.js") || u.includes("typebox/compile")),
+        coldAuditLines.filter((u) => u.includes("keybindings") || u.includes("typebox/compile")).slice(0, 5).join(", "),
+      );
+      const cacheDir = join(jitiTmpDir, "pi-jiti-cache-v1");
+      const cachedFiles = existsSync(cacheDir) ? readdirSync(cacheDir) : [];
+      const indexCacheFile = cachedFiles.find((f) => f.startsWith("multi-ts-ext-index."));
+      const indexCacheBody = indexCacheFile ? readFileSync(join(cacheDir, indexCacheFile), "utf8") : "";
+      expect(
+        "jiti-accel 缓存产物已将相对 .js/无后缀 导入直连为真实 .ts（且保留 package.json 子包原样）",
+        indexCacheBody.includes("\"./sub.ts\"") &&
+          indexCacheBody.includes("\"./helper.ts\"") &&
+          indexCacheBody.includes("\"./subpkg/index.ts\"") &&
+          indexCacheBody.includes("\"./pkgmod\""),
+        indexCacheBody.slice(0, 300),
+      );
+
+      // Run 2: Warm boot must hit cache with ZERO babel.cjs load
+      const rWarm = await runAccelHost(warmAudit);
+      const warmAuditLines = readFileSync(warmAudit, "utf8").split("\n").filter(Boolean);
+      expect(
+        "jiti-accel 二次热启动完整可用且零 Babel 加载",
+        rWarm.open.ok && rWarm.note === "from-ts|helper-ok|subpkg-ok|pkgmod-ok" && !warmAuditLines.some((u) => u.includes("babel")),
+        JSON.stringify({ note: rWarm.note, babel: warmAuditLines.filter((u) => u.includes("babel")) }),
+      );
+
+      // Run 3: Stale-cache self-healing — replace sub.ts with sub.js WITHOUT modifying index.ts
+      rmSync(join(extRoot, "sub.ts"), { force: true });
+      writeFileSync(join(extRoot, "sub.js"), "export const SUB_VAL = \"healed-from-js\";\n");
+      const rHeal = await runAccelHost(healAudit);
+      expect(
+        "jiti-accel 缓存自愈：.ts 改名成 .js 且未改引用方时自动回退重建并加载成功",
+        rHeal.open.ok && rHeal.note === "healed-from-js|helper-ok|subpkg-ok|pkgmod-ok",
+        JSON.stringify({ ok: rHeal.open.ok, note: rHeal.note }),
+      );
+    } finally {
+      rmSync(jitiTmpDir, { recursive: true, force: true });
     }
   }
 } catch (error) {

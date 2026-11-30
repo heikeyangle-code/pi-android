@@ -206,8 +206,10 @@ class RuntimeFacts(
             deleteNoFollow(dir)
         }
 
-        // 1. V8 compile cache (`<rootfs>/tmp/pi-node-compile-cache`)
+        // 1. V8 compile cache & jiti TS extension transpile caches
         removeTreeNoFollow(File(paths.rootfs, COMPILE_CACHE_REL))
+        removeTreeNoFollow(File(paths.rootfs, JITI_ACCEL_CACHE_REL))
+        removeTreeNoFollow(File(paths.rootfs, JITI_LEGACY_CACHE_REL))
 
         // 2. apt downloaded `.deb` archives only (leave directory & lock structure intact)
         val aptArchives = File(paths.rootfs, APT_ARCHIVES_REL)
@@ -259,7 +261,9 @@ class RuntimeFacts(
             rel == "root/projects" || rel.startsWith("root/projects/") ||
             rel == "workspace/pi/workspaces" || rel.startsWith("workspace/pi/workspaces/") -> CAT_USER_DATA
 
-        rel == COMPILE_CACHE_REL || rel.startsWith("$COMPILE_CACHE_REL/") -> CAT_COMPILE_CACHE
+        rel == COMPILE_CACHE_REL || rel.startsWith("$COMPILE_CACHE_REL/") ||
+            rel == JITI_ACCEL_CACHE_REL || rel.startsWith("$JITI_ACCEL_CACHE_REL/") ||
+            rel == JITI_LEGACY_CACHE_REL || rel.startsWith("$JITI_LEGACY_CACHE_REL/") -> CAT_COMPILE_CACHE
 
         rel == NPM_CACHE_REL || rel.startsWith("$NPM_CACHE_REL/") ||
             rel == ROOT_CACHE_REL || rel.startsWith("$ROOT_CACHE_REL/") ||
@@ -344,6 +348,8 @@ class RuntimeFacts(
 
     companion object {
         const val COMPILE_CACHE_REL = "tmp/pi-node-compile-cache"
+        const val JITI_ACCEL_CACHE_REL = "tmp/pi-jiti-cache-v1"
+        private const val JITI_LEGACY_CACHE_REL = "tmp/jiti"
         private const val APT_ARCHIVES_REL = "var/cache/apt/archives"
         private const val NPM_CACHE_REL = "root/.npm/_cacache"
         private const val ROOT_CACHE_REL = "root/.cache"

@@ -44,9 +44,32 @@ export function register(reg, { controller }) {
     }
   }
 
+  /**
+   * 仅当「有扩展注册了快捷键」且「存在用户自定义 keybindings.json」时，
+   * 才在快捷键查询路径按需加载未打包的 dist/core/keybindings.js（~739 个文件）。
+   * 否则使用 ui/context.mjs 内与官方 Pi 1.7.0 一致的默认键位表，结果完全等价、冷启动零开销。
+   */
+  function hasExtensionShortcuts(session) {
+    const exts = session?.extensionRunner?.extensions;
+    if (!Array.isArray(exts)) return false;
+    return exts.some((ext) => ext?.shortcuts && ext.shortcuts.size > 0);
+  }
+
+  function hasCustomKeybindingsFile() {
+    const dir = controller.cfg?.agentDir;
+    return Boolean(dir && existsSync(join(dir, "keybindings.json")));
+  }
+
+  async function ensureKeybindingsForShortcuts(session) {
+    if (controller.keybindings) return;
+    if (hasExtensionShortcuts(session) && hasCustomKeybindingsFile()) {
+      await ensureKeybindingsReady();
+    }
+  }
+
   reg.add("catalog.commands", async () => {
     const s = controller.requireSession();
-    await ensureKeybindingsReady();
+    await ensureKeybindingsForShortcuts(s);
     const commands = [];
     for (const c of s.extensionRunner.getRegisteredCommands()) {
       commands.push({
@@ -89,13 +112,14 @@ export function register(reg, { controller }) {
   }
 
   reg.add("catalog.shortcuts", async () => {
-    await ensureKeybindingsReady();
+    const s = controller.requireSession();
+    await ensureKeybindingsForShortcuts(s);
     return { shortcuts: listExtensionShortcuts(controller) };
   });
 
   reg.add("catalog.triggerShortcut", async (args) => {
     const s = controller.requireSession();
-    await ensureKeybindingsReady();
+    await ensureKeybindingsForShortcuts(s);
     const runner = s.extensionRunner;
     const requested = str(args, "shortcut").trim().toLowerCase();
     const kbConfig = controller.ui?.keybindings?.getEffectiveConfig?.() ?? {};
@@ -256,7 +280,7 @@ export function register(reg, { controller }) {
   // 扩展快捷键：手机没有物理键盘，但外接键盘时有意义；同时把冲突诊断一并给出。
   reg.add("catalog.diagnostics", async () => {
     const s = controller.requireSession();
-    await ensureKeybindingsReady();
+    await ensureKeybindingsForShortcuts(s);
     const runner = s.extensionRunner;
     if (typeof runner.getShortcuts === "function") {
       runner.getShortcuts(controller.ui?.keybindings?.getEffectiveConfig?.() ?? {});
