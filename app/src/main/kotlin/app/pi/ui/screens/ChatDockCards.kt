@@ -158,7 +158,7 @@ internal fun ChatDockStatusAndWidgets(
                 widgets = aboveWidgets,
                 onInteract = onInteractWidget,
                 onHide = { panel -> onHideWidget(panel.key) },
-                maxStackHeight = 132.dp,
+                maxStackHeight = 260.dp,
             )
         }
 

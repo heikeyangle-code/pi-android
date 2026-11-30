@@ -1730,6 +1730,7 @@ class PiSessionViewModel(app: Application) : AndroidViewModel(app) {
 
         session = engine
         api = engine.api
+        syncPanelColumnsTo(engine)
         // 扩展 UI 的状态直接来自引擎的归并器；换引擎时 [clearExtensionChrome] 已经清空了上一份。
         extUiJob?.cancel()
         extUiJob = viewModelScope.launch {
@@ -1781,6 +1782,7 @@ class PiSessionViewModel(app: Application) : AndroidViewModel(app) {
                         markdownTransformCache.reset()
                         probeEntryTypes(_state.value.transcript)
                         _renderRev.value += 1
+                        syncPanelColumnsTo(engine)
                         refreshCommands()
                     }
                 }
@@ -3565,8 +3567,9 @@ class PiSessionViewModel(app: Application) : AndroidViewModel(app) {
     private var panelResizeJob: Job? = null
 
     /**
-     * 面板能放多少列等宽字符 → 宿主，让组件工厂按这个宽度重绘。布局抖动时防抖 100 ms，
-     * 同一个值不重发；引擎换了（重启 / 新进程）下一次布局变化会再发——宿主只在内存里存这一个数。
+     * 面板能放多少列等宽字符 → 宿主，让组件工厂按这个宽度重绘。布局抖动时防抖 100 ms；
+     * 引擎冷启动挂接（attach）或扩展绑定完成（ext.bound）时由 [syncPanelColumnsTo] 主动补发，
+     * 避免首帧测量早于引擎就绪导致宿主永久停留在桌面默认 80 列、右侧被裁断。
      */
     fun setPanelColumns(columns: Int) {
         if (columns == panelColumns) return
@@ -3575,6 +3578,15 @@ class PiSessionViewModel(app: Application) : AndroidViewModel(app) {
         panelResizeJob = viewModelScope.launch {
             delay(PANEL_RESIZE_DEBOUNCE_MS)
             runCatching { session?.commands?.uiResize(columns) }
+        }
+    }
+
+    private fun syncPanelColumnsTo(engine: PiEngineSession) {
+        val cols = panelColumns
+        if (cols <= 0) return
+        viewModelScope.launch {
+            if (session !== engine) return@launch
+            runCatching { engine.commands.uiResize(cols) }
         }
     }
 

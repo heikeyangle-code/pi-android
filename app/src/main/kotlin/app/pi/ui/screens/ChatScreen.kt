@@ -2216,7 +2216,7 @@ internal fun ChatBody(
                                     hiddenWidgetKeys = hiddenWidgetKeys + app.pi.ui.extension.HIDE_KEY_HEADER
                                 }
                             },
-                            maxStackHeight = 96.dp,
+                            maxStackHeight = 180.dp,
                         )
                     }
                 }
@@ -2274,6 +2274,9 @@ internal fun ChatBody(
                     (state.ext.widgets + listOfNotNull(state.ext.header, state.ext.footer))
                         .firstOrNull { it.interactive && it.surfaceId != null }
                 }
+                val showFooterStatuses = state.ext.footer == null &&
+                    state.ext.statuses.isNotEmpty() &&
+                    app.pi.ui.extension.HIDE_KEY_STATUSES !in hiddenWidgetSet
                 val extDefaultLabel = tr("扩展", "Ext")
                 val keysDefaultLabel = tr("快捷", "Keys")
                 val extensionChip = remember(
@@ -2282,6 +2285,8 @@ internal fun ChatBody(
                     state.ext.header,
                     state.ext.footer,
                     state.ext.editorTakeover,
+                    showFooterStatuses,
+                    hiddenWidgetSet,
                     hubShortcuts,
                     firstInteractivePanel,
                     extDefaultLabel,
@@ -2297,11 +2302,17 @@ internal fun ChatBody(
                             val firstStatus = state.ext.statuses.firstOrNull()?.let { st ->
                                 stripAnsiControls(st.text).trim().ifEmpty { widgetCaption(st.key) ?: st.key }
                             }
-                            val firstPanel = (state.ext.widgets + listOfNotNull(state.ext.header, state.ext.footer))
-                                .firstOrNull()?.let { panel -> widgetCaption(panel.key) ?: panel.key }
+                            val hiddenPanel = (state.ext.widgets + listOfNotNull(state.ext.header, state.ext.footer))
+                                .firstOrNull { panel ->
+                                    panel.key in hiddenWidgetSet ||
+                                        (panel === state.ext.header && app.pi.ui.extension.HIDE_KEY_HEADER in hiddenWidgetSet) ||
+                                        (panel === state.ext.footer && app.pi.ui.extension.HIDE_KEY_FOOTER in hiddenWidgetSet)
+                                }?.let { panel -> widgetCaption(panel.key) ?: panel.key }
                             val label = when {
-                                firstStatus != null -> firstStatus.take(18)
-                                firstPanel != null -> firstPanel.take(18)
+                                // 底部状态条已直接在屏幕展示全部状态时，芯片保持简洁不重复抄字；
+                                // 一旦状态条被隐藏或被自定义 footer 接管，芯片立刻接力显示状态摘要，零信息遗漏。
+                                !showFooterStatuses && firstStatus != null -> firstStatus.take(18)
+                                hiddenPanel != null -> hiddenPanel.take(18)
                                 else -> extDefaultLabel
                             }
                             ComposerExtensionChipState(
@@ -2540,7 +2551,7 @@ internal fun ChatBody(
                         onHide = { panel ->
                             if (panel.key !in hiddenWidgetKeys) hiddenWidgetKeys = hiddenWidgetKeys + panel.key
                         },
-                        maxStackHeight = 96.dp,
+                        maxStackHeight = 180.dp,
                     )
                 }
 
@@ -2560,15 +2571,12 @@ internal fun ChatBody(
                                     hiddenWidgetKeys = hiddenWidgetKeys + app.pi.ui.extension.HIDE_KEY_FOOTER
                                 }
                             },
-                            maxStackHeight = 84.dp,
+                            maxStackHeight = 160.dp,
                         )
                     }
                 }
 
                 // 官方 footer 状态条（`ctx.ui.setStatus`）：无自定义 setFooter 接管时默认显示在输入框最底部，支持一键收起。
-                val showFooterStatuses = state.ext.footer == null &&
-                    state.ext.statuses.isNotEmpty() &&
-                    app.pi.ui.extension.HIDE_KEY_STATUSES !in hiddenWidgetSet
                 androidx.compose.animation.AnimatedVisibility(
                     visible = !imeVisible && showFooterStatuses,
                     enter = androidx.compose.animation.expandVertically(tween(150)) + fadeIn(tween(130)),

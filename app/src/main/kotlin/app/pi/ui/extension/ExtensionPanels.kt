@@ -54,6 +54,7 @@ import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import app.pi.host.ExtPanel
 import app.pi.host.ExtStatus
 import app.pi.host.ExtWorking
@@ -176,7 +177,8 @@ fun ExtensionWidgetStack(
     val charPx = remember(measurer, mono) {
         (measurer.measure("0123456789", mono).size.width / 10f).coerceAtLeast(1f)
     }
-    val chromePx = with(density) { (PiSpacing.composerPageMargin * 2 + CARD_SIDE_PADDING * 2 + 2.dp).roundToPx() }
+    // 预留 6dp 安全余量，确保按聊天区宽度渲染的 TUI 工厂面板在扩展中心内同样不发生右边缘裁切。
+    val chromePx = with(density) { (PiSpacing.composerPageMargin * 2 + CARD_SIDE_PADDING * 2 + 6.dp).roundToPx() }
 
     Column(modifier = modifier.fillMaxWidth()) {
         if (onColumns != null) {
@@ -212,6 +214,7 @@ fun ExtensionWidgetStack(
                             null
                         },
                         onHide = if (onHide != null) { { onHide(widget) } } else null,
+                        allowInnerVerticalScroll = maxStackHeight == Dp.Infinity,
                     )
                 }
             }
@@ -307,7 +310,7 @@ fun ExtensionWidgetsSheet(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = 520.dp)
+                    .weight(1f, fill = false)
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
@@ -456,6 +459,7 @@ fun ExtensionWidgetsSheet(
                                 } else {
                                     null
                                 },
+                                allowInnerVerticalScroll = false,
                             )
                         }
                         widgets.forEach { w ->
@@ -478,6 +482,7 @@ fun ExtensionWidgetsSheet(
                                     } else {
                                         null
                                     },
+                                    allowInnerVerticalScroll = false,
                                 )
                             }
                         }
@@ -497,6 +502,7 @@ fun ExtensionWidgetsSheet(
                                 } else {
                                     null
                                 },
+                                allowInnerVerticalScroll = false,
                             )
                         }
                     }
@@ -507,6 +513,8 @@ fun ExtensionWidgetsSheet(
                         title = tr("扩展快捷键", "Shortcuts"),
                         count = shortcuts.size,
                     )
+                    val keycapBg = remember(palette) { lerp(palette.cardBg, palette.text, 0.055f) }
+                    val keycapShape = RoundedCornerShape(5.dp)
                     FlowRow(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -514,33 +522,45 @@ fun ExtensionWidgetsSheet(
                     ) {
                         shortcuts.forEach { sc ->
                             val chipShape = RoundedCornerShape(10.dp)
+                            val desc = sc.description?.takeIf { it.isNotBlank() }
                             Row(
                                 modifier = Modifier
                                     .clip(chipShape)
-                                    .background(MaterialTheme.colorScheme.surfaceContainer)
-                                    .border(PiSpacing.hairline, palette.borderMuted.copy(alpha = 0.55f), chipShape)
+                                    .background(palette.cardBg)
+                                    .border(PiSpacing.hairlineThin, palette.borderMuted.copy(alpha = 0.55f), chipShape)
                                     .clickable(role = Role.Button) {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                         onDismiss()
                                         onTriggerShortcut(sc.key)
                                     }
-                                    .padding(horizontal = 9.dp, vertical = 6.dp),
+                                    .padding(horizontal = 10.dp, vertical = 7.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
-                                Text(
-                                    text = sc.label,
-                                    style = PiTheme.text.monoSmall.copy(fontWeight = FontWeight.SemiBold),
-                                    color = palette.accent,
-                                    maxLines = 1,
-                                )
-                                val desc = sc.description?.takeIf { it.isNotBlank() }
                                 if (desc != null) {
                                     Text(
                                         text = desc,
-                                        style = PiTheme.text.meta,
+                                        style = PiTheme.text.meta.copy(fontWeight = FontWeight.Medium),
                                         color = palette.text,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        text = sc.label,
+                                        modifier = Modifier
+                                            .clip(keycapShape)
+                                            .background(keycapBg)
+                                            .padding(horizontal = 5.dp, vertical = 1.dp),
+                                        style = PiTheme.text.monoSmall.copy(fontSize = 10.5.sp),
+                                        color = palette.muted,
+                                        maxLines = 1,
+                                    )
+                                } else {
+                                    Text(
+                                        text = sc.label,
+                                        style = PiTheme.text.monoSmall.copy(fontWeight = FontWeight.SemiBold),
+                                        color = palette.accent,
+                                        maxLines = 1,
                                     )
                                 }
                             }
@@ -672,6 +692,7 @@ internal fun ExtensionPanelCard(
     onToggleHide: (() -> Unit)? = null,
     onHide: (() -> Unit)? = null,
     onInteract: (() -> Unit)? = null,
+    allowInnerVerticalScroll: Boolean = true,
 ) {
     val palette = PiTheme.palette
     val clipboard = LocalClipboardManager.current
@@ -756,10 +777,11 @@ internal fun ExtensionPanelCard(
                     }
                 }
             }
+            val useInnerScroll = expanded && allowInnerVerticalScroll
             val body = Modifier
                 .fillMaxWidth()
-                .then(if (expanded) Modifier.heightIn(max = EXPANDED_MAX_HEIGHT) else Modifier)
-            Column(modifier = if (expanded) body.verticalScroll(rememberScrollState()) else body) {
+                .then(if (useInnerScroll) Modifier.heightIn(max = EXPANDED_MAX_HEIGHT) else Modifier)
+            Column(modifier = if (useInnerScroll) body.verticalScroll(rememberScrollState()) else body) {
                 if (geometric) {
                     GeometricAnsiLines(lines = shown, modifier = Modifier.fillMaxWidth())
                 } else if (expanded && wide) {
@@ -954,33 +976,23 @@ private fun VisibilityTogglePill(hidden: Boolean, onClick: () -> Unit) {
 private fun HideWidgetPill(onClick: () -> Unit) {
     val palette = PiTheme.palette
     val haptic = LocalHapticFeedback.current
-    val shape = RoundedCornerShape(7.dp)
-    val neutralBg = remember(palette) { lerp(palette.cardBg, palette.text, 0.05f) }
-    Row(
+    val hideLabel = tr("收纳进扩展中心", "Hide to Extensions")
+    Box(
         modifier = Modifier
-            .heightIn(min = 26.dp)
-            .clip(shape)
-            .background(neutralBg)
-            .border(PiSpacing.hairlineThin, palette.borderMuted.copy(alpha = 0.45f), shape)
-            .clickable(role = Role.Button) {
+            .size(26.dp)
+            .clip(CircleShape)
+            .background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f))
+            .clickable(role = Role.Button, onClickLabel = hideLabel) {
                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 onClick()
-            }
-            .padding(horizontal = 8.dp, vertical = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(3.dp),
+            },
+        contentAlignment = Alignment.Center,
     ) {
         Icon(
             imageVector = Icons.Filled.VisibilityOff,
-            contentDescription = null,
+            contentDescription = hideLabel,
             tint = palette.muted,
-            modifier = Modifier.size(12.dp),
-        )
-        Text(
-            text = tr("收纳", "Hide"),
-            style = PiTheme.text.meta,
-            color = palette.muted,
-            maxLines = 1,
+            modifier = Modifier.size(13.dp),
         )
     }
 }
