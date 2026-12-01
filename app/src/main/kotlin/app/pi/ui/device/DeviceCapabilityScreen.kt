@@ -1,8 +1,15 @@
 package app.pi.ui.device
 
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
+import android.content.Intent
+import android.net.Uri
 import android.os.Build
+import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.app.ActivityCompat
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -166,8 +173,24 @@ fun DeviceCapabilityScreen(
 
     val mediaPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions(),
-    ) {
+    ) { results ->
         refresh()
+        if (results.isNotEmpty() && results.values.none { it } && !store.hasMediaReadPermission()) {
+            val activity = context.findActivity()
+            val permanentlyDenied = activity != null && results.keys.none { perm ->
+                ActivityCompat.shouldShowRequestPermissionRationale(activity, perm)
+            }
+            if (permanentlyDenied) {
+                runCatching {
+                    context.startActivity(
+                        Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                            data = Uri.fromParts("package", context.packageName, null)
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        },
+                    )
+                }
+            }
+        }
     }
 
     val listState = rememberLazyListState()
@@ -619,3 +642,9 @@ private data class CapabilitySnapshot(
     val tokenPresent: Boolean,
     val auditTail: List<String>,
 )
+
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
+}
