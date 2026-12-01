@@ -1112,6 +1112,14 @@ try {
     await new Promise((r) => setTimeout(r, 40));
     const clobbered = h.frames.slice(mTui).some(h.evt("ui.surface", (d) => d.surfaceId === sid && d.width === 42));
     expect("ui.resize(surfaceId) 独立生效且不被全局 widget 列宽覆盖", !!afterSurfResize && !clobbered, JSON.stringify({ resized: !!afterSurfResize, clobbered }));
+    // reset: true 清空独立 overrideWidth 并恢复按全局列宽重绘
+    const mReset = h.frames.length;
+    await h.call("ui.resize", { surfaceId: sid, reset: true });
+    const afterReset = await h.waitFor((f) => h.frames.indexOf(f) >= mReset && h.evt("ui.surface", (d) => d.surfaceId === sid && d.width === 42)(f), 5000).catch(() => null);
+    expect("ui.resize(surfaceId, reset: true) 清空独立列宽并恢复跟随全局宽度", !!afterReset, JSON.stringify({ afterReset: !!afterReset }));
+    // 恢复为 64 列供后续断言继续使用
+    await h.call("ui.resize", { surfaceId: sid, width: 64, height: 30 });
+    await h.call("ui.resize", { width: 80 });
 
     // 方向键走真实 KeybindingsManager（kb.matches(data, "tui.select.down")）
     await h.call("ui.input", { surfaceId: sid, data: "\x1b[B" });

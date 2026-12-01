@@ -412,6 +412,13 @@ class HostCommands(
         })
     }
 
+    suspend fun uiResetSurfaceSize(surfaceId: String) {
+        client.call("ui.resize", obj {
+            put("surfaceId", JsonPrimitive(surfaceId))
+            put("reset", JsonPrimitive(true))
+        })
+    }
+
     suspend fun uiClose(surfaceId: String) { client.call("ui.close", obj { put("surfaceId", JsonPrimitive(surfaceId)) }) }
 
     suspend fun uiEditorState(text: String) {

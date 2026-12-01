@@ -2737,6 +2737,7 @@ internal fun ChatBody(
                 onInput = session::sendSurfaceInput,
                 onMouse = session::sendSurfaceMouse,
                 onResize = session::resizeSurface,
+                onResetResize = session::resetSurfaceSize,
                 onDismiss = { interactingWidgetKey = null },
             )
         }

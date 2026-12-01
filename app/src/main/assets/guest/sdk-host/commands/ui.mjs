@@ -20,10 +20,15 @@ export function register(reg, { controller, hub, surfaces, ui, themeHandle }) {
   reg.add("ui.mouse", (args) => ({ handled: surfaces.mouse(str(args, "surfaceId"), args) }));
 
   reg.add("ui.resize", (args) => {
+    const surfaceId = typeof args.surfaceId === "string" && args.surfaceId.trim() ? args.surfaceId.trim() : null;
+    const reset = bool(args, "reset", false);
+    if (reset && surfaceId) {
+      surfaces.resize(null, null, surfaceId, true);
+      return;
+    }
     const width = Number(args.width);
     if (!Number.isFinite(width) || width < 1) throw new HostError(ERR.BAD_ARGS, "width 必须是正数（字符列数）");
-    const surfaceId = typeof args.surfaceId === "string" && args.surfaceId.trim() ? args.surfaceId.trim() : null;
-    surfaces.resize(width, Number(args.height), surfaceId);
+    surfaces.resize(width, Number(args.height), surfaceId, false);
   });
 
   reg.add("ui.close", (args) => ({ closed: surfaces.close(str(args, "surfaceId")) }));

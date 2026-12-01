@@ -61,6 +61,7 @@ import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -487,9 +488,14 @@ fun ExtensionWidgetSurfaceSheet(
     onInput: (surfaceId: String, data: String) -> Unit,
     onMouse: (surfaceId: String, x: Int, y: Int, width: Int, height: Int, type: String, wheelDelta: Int?) -> Unit,
     onResize: (surfaceId: String, columns: Int, rows: Int) -> Unit,
+    onResetResize: (surfaceId: String) -> Unit = {},
     onDismiss: () -> Unit,
 ) {
     val id = panel.surfaceId ?: return
+    val latestOnResetResize by rememberUpdatedState(onResetResize)
+    DisposableEffect(id) {
+        onDispose { latestOnResetResize(id) }
+    }
     val title = when (panel.key) {
         "header" -> tr("扩展顶栏", "Extension Header")
         "footer" -> tr("扩展底栏", "Extension Footer")
@@ -658,12 +664,22 @@ private fun SurfaceSheetBody(
     val charWidthPx = cellMetrics.first
     val lineHeightPx = cellMetrics.second
 
+    val viewportCols = if (viewportWidthPx > viewportPadHPx) {
+        columnsForFloat(viewportWidthPx, chromePx = viewportPadHPx + 2, charPx = charWidthPx)
+    } else {
+        naturalCols
+    }
     var measuredCols by remember(surfaceId) { mutableIntStateOf(0) }
     var measuredRows by remember(surfaceId) { mutableIntStateOf(0) }
 
-    LaunchedEffect(surfaceId, viewportWidthPx, viewportHeightPx, charWidthPx, lineHeightPx, useFullHeight) {
+    LaunchedEffect(surfaceId, viewportWidthPx, viewportHeightPx, charWidthPx, lineHeightPx, useFullHeight, fitWidth, targetCols) {
         if (viewportWidthPx <= viewportPadHPx) return@LaunchedEffect
-        val cols = columnsForFloat(viewportWidthPx, chromePx = viewportPadHPx + 2, charPx = charWidthPx)
+        val cols = surfaceSheetResizeColumns(
+            fitWidth = fitWidth,
+            viewportCols = viewportCols,
+            currentMeasuredCols = measuredCols,
+            targetCols = targetCols,
+        )
         val rowCount = if (useFullHeight && viewportHeightPx > viewportPadVPx) {
             val usableH = (viewportHeightPx - viewportPadVPx).coerceAtLeast((lineHeightPx * 10).toInt())
             (usableH / lineHeightPx).toInt().coerceIn(10, 100)
@@ -680,7 +696,7 @@ private fun SurfaceSheetBody(
 
     val effectiveCols = if (measuredCols > 0) measuredCols else naturalCols
     val effectiveRows = if (measuredRows > 0) measuredRows else 24
-    val needsHorizontalScroll = remember(maxContentCols, effectiveCols) { maxContentCols > effectiveCols }
+    val needsHorizontalScroll = remember(maxContentCols, viewportCols) { maxContentCols > viewportCols }
     val availViewportHeightPx = (viewportHeightPx - viewportPadVPx).coerceAtLeast(0)
     // 以实测像素高度为准判断溢出（软键盘弹起压缩视口高度时也能立刻启用原生滚动，不再被硬编码行数卡死）。
     val needsVerticalScroll = remember(rows.size, effectiveRows, useFullHeight, availViewportHeightPx, lineHeightPx) {
