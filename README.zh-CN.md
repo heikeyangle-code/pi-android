@@ -2,64 +2,92 @@
 
 <div align="center">
 <h1>Pi for Android</h1>
-<p>手机上的 AI Agent：聊天好看，动手也行</p>
-<p><sub>基于官方 Pi SDK（<code>@earendil-works/pi-coding-agent</code>）构建的第三方 Android 客户端，非官方出品。</sub></p>
+<p>手机上的 AI Agent：优雅离线阅读、本地 Linux 编码，与芯片级硬件视频 / GPU 创作引擎</p>
+<p><sub>基于官方 Pi SDK（<code>@earendil-works/pi-coding-agent</code> 1.7.0）构建的第三方 Android 客户端，非官方出品。</sub></p>
 <p>
-<a href="https://github.com/heikeyangle-code/pi-mobile-agent/releases/latest"><img src="https://img.shields.io/github/v/release/heikeyangle-code/pi-mobile-agent?label=%E6%9C%80%E6%96%B0%E7%89%88%E6%9C%AC&style=flat-square" alt="最新版本" /></a>
-<a href="https://github.com/heikeyangle-code/pi-mobile-agent/releases"><img src="https://img.shields.io/github/downloads/heikeyangle-code/pi-mobile-agent/total?label=%E4%B8%8B%E8%BD%BD%E9%87%8F&style=flat-square" alt="总下载量" /></a>
-<a href="https://github.com/heikeyangle-code/pi-mobile-agent/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/heikeyangle-code/pi-mobile-agent/ci.yml?branch=main&label=CI&style=flat-square" alt="CI 状态" /></a>
-<a href="https://github.com/heikeyangle-code/pi-mobile-agent/stargazers"><img src="https://img.shields.io/github/stars/heikeyangle-code/pi-mobile-agent?label=Stars&style=flat-square" alt="GitHub Stars" /></a>
-<a href="LICENSE"><img src="https://img.shields.io/github/license/heikeyangle-code/pi-mobile-agent?label=%E8%AE%B8%E5%8F%AF%E8%AF%81&style=flat-square" alt="MIT 许可证" /></a>
+<a href="https://github.com/heikeyangle-code/pi-android/releases/latest"><img src="https://img.shields.io/github/v/release/heikeyangle-code/pi-android?label=%E6%9C%80%E6%96%B0%E7%89%88%E6%9C%AC&style=flat-square" alt="最新版本" /></a>
+<a href="https://github.com/heikeyangle-code/pi-android/releases"><img src="https://img.shields.io/github/downloads/heikeyangle-code/pi-android/total?label=%E4%B8%8B%E8%BD%BD%E9%87%8F&style=flat-square" alt="总下载量" /></a>
+<a href="https://github.com/heikeyangle-code/pi-android/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/heikeyangle-code/pi-android/ci.yml?branch=main&label=CI&style=flat-square" alt="CI 状态" /></a>
+<a href="https://github.com/heikeyangle-code/pi-android/stargazers"><img src="https://img.shields.io/github/stars/heikeyangle-code/pi-android?label=Stars&style=flat-square" alt="GitHub Stars" /></a>
+<a href="LICENSE"><img src="https://img.shields.io/github/license/heikeyangle-code/pi-android?label=%E8%AE%B8%E5%8F%AF%E8%AF%81&style=flat-square" alt="MIT 许可证" /></a>
 <img src="https://img.shields.io/badge/Android-8.0%2B%20%7C%20arm64-4B5563?style=flat-square" alt="支持 Android 8.0 及以上 arm64 设备" />
 </p>
-<p><a href="https://github.com/heikeyangle-code/pi-mobile-agent/releases/latest"><strong>下载最新 APK</strong></a> · <a href="#安装">安装步骤</a> · <a href="#常见问题">常见问题</a></p>
+<p><a href="https://github.com/heikeyangle-code/pi-android/releases/latest"><strong>下载最新 APK</strong></a> · <a href="#安装">安装步骤</a> · <a href="#安卓原生硬件视频gpu-与浏览器引擎">原生硬件媒体 / GPU 引擎</a> · <a href="#常见问题">常见问题</a></p>
 </div>
 
 <picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/hero-zh-dark.webp" /><source media="(prefers-color-scheme: light)" srcset="docs/assets/hero-zh-light.webp" /><img src="docs/assets/hero-zh-light.webp" alt="Pi for Android 聊天主界面展示，包含 Markdown 表格、MathJax 数学公式、Mermaid 图表与代码高亮" width="100%" /></picture>
 
 <p align="center"><img src="docs/assets/demo-chat-zh.gif" alt="Pi for Android 16 秒聊天流式输出演示，展示输入提问、思考计时、实时表格与公式渲染以及队列排队" width="460" /><br /><sub>16 秒实录演示：流式排版、离线公式与消息排队（<a href="docs/assets/demo-chat-zh.mp4">高清 MP4 版本</a>）。</sub></p>
 
-<p align="center"><a href="#好看好读的聊天">我只想聊天</a> · <a href="#需要时让它动手">我想让它动手</a> · <a href="#给开发者">我想看实现</a></p>
+<p align="center"><a href="#好看好读的聊天">我只想聊天</a> · <a href="#需要时让它动手">我想写代码</a> · <a href="#安卓原生硬件视频gpu-与浏览器引擎">我想剪视频 / 跑 GPU</a> · <a href="#给开发者">我想看架构</a></p>
 
 ## 定位与适用人群
 
-- **只想好好聊天**：你可以把它当成一款排版干净、不绑定厂商的聊天 App，自带模型账号或密钥，对话只存在自己手机里。
-- **需要它动手干活**：在同一段对话里，你可以让它读取手机上的项目文件夹、查看修改差异、运行测试或在终端里执行命令。
-- **喜欢折腾与扩展**：你可以安装 Pi 扩展、接入外部工具服务器、切换本地运行引擎，或者直接阅读源码参与改进。
+- **只想好好聊天**：排版克制、不绑定厂商的原生聊天 App，支持离线公式图表、**系统分享直达聊天**（微信/相册/文件管理器一键把图片、视频、音频、PDF 或文字分享进来），历史对话纯本机 JSONL 保存。
+- **需要它动手写代码与管文件**：内置免配置 Ubuntu 24.04 ARM64 Linux 环境与多标签 PTY 终端；全新重构的工作区支持 O(1) 极速浏览、UTF-8 / UTF-16 / GB18030 自动识别、字级 Diff，以及原生 **PDF / SVG / ZIP / HTML / ExoPlayer 音视频预览**。
+- **想让 AI 在手机上剪视频、做代码动画或驱动真浏览器**：内置可选的**安卓原生硬件媒体、GPU 与浏览器引擎**，直接调用手机芯片硬编（**Jetpack Media3 1.11**）、**系统硬件 GPU WebView + VirtualDisplay**、**Android 13+ AGSL 着色器**、**MediaStore 相册**与**官方 Shizuku UserService**——默认全关，**0 Token 占用**。
+- **完整的 Pi 1.7.0 生态**：底层直调官方 `@earendil-works/pi-coding-agent` 1.7.0 SDK，桌面端扩展、技能、主题、MCP 服务器、Code Mode 与 `~/.pi` 配置无缝沿用到手机。
 
 ## 好看、好读的聊天
 
-你可以离线渲染 Markdown、表格、数学公式、流程图表和语法高亮代码，回复逐字输出时页面稳定不跳动。遇到长回答，可以切进独立选字界面自由划选或按段落勾选复制。
+离线渲染 Markdown、表格、MathJax 4 数学公式、Mermaid 12 流程图表和语法高亮代码，流式输出全程稳定不跳动。遇到长回答可进入独立划选工作台按段复制；AI 渲染出的视频与音频可直接在聊天卡片中点开内置 **ExoPlayer** 原生预览。
 
 <picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/f1-reading-zh-dark.webp" /><source media="(prefers-color-scheme: light)" srcset="docs/assets/f1-reading-zh-light.webp" /><img src="docs/assets/f1-reading-zh-light.webp" alt="Pi for Android 离线富渲染界面：MathJax 数学公式、Mermaid 流程图、代码高亮与全屏划选复制工作台" width="100%" /></picture>
 
 ## 你的模型，你的对话
 
-你可以用订阅账号 OAuth 直接登录、填写各家 API Key，或者接入自建的兼容接口。输入栏里随时调节思考深度与上下文用量，历史对话以文件形式保存在本机，支持分支回溯与导出。
+支持订阅账号 OAuth 直接登录、各家 API Key，以及任意自建 OpenAI / Anthropic / Gemini 兼容中转。新增自定义供应商**一键拉取上游模型列表**，完整保留上游 `reasoning_levels` / `thinkingLevelMap`（支持 `off` 到 `xhigh` / `max` 全 7 档思考深度），并提供可视化逐模型思考档位编辑与 `/tree` 会话分支树。
 
 <picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/f2-models-zh-dark.webp" /><source media="(prefers-color-scheme: light)" srcset="docs/assets/f2-models-zh-light.webp" /><img src="docs/assets/f2-models-zh-light.webp" alt="模型与供应商管理、思考深度与上下文用量控制以及会话分支树界面" width="100%" /></picture>
 
 ## 需要时，让它动手
 
-应用内置了免配置的本地 Linux 环境（包含常用开发工具），选中手机里的项目目录后，模型可以直接读文件、改代码、展示逐词对比的修改记录，你也能随时打开内置多标签终端亲自操作。
+应用内置免配置的本地 Linux 环境（Ubuntu 24.04 ARM64、Node.js、Git、ripgrep、fd），选中手机里的项目目录后，模型可直接读文件、改代码、展示字级 Diff，你也能随时切进内置多标签 PTY 终端亲自操作。
+
+全新重构的 **工作区与全能原生文件预览**：
+- O(1) 极速目录浏览（不再逐个读取文件内容）、自动识别 UTF-8 / UTF-16 / GB18030 中文编码、超大文件分块流式加载，支持只读查找、自动换行与搜索命中行号直达高亮。
+- 内置原生预览器：**PDF 多页矢量浏览**（`PdfRenderer`）、**SVG 缩放与明暗画布切换**（`AndroidSVG`）、**ZIP / JAR / APK 压缩包树形查看与一键解压**、**HTML 同源安全预览 + 源码切换**（`WebViewAssetLoader`），以及 **ExoPlayer 音视频播放**。
+- 「本会话改动」收敛为按需弹出的底部面板与可折叠内联 Diff，进入子目录浏览清爽不遮挡。
 
 <picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/f3-coding-zh-dark.webp" /><source media="(prefers-color-scheme: light)" srcset="docs/assets/f3-coding-zh-light.webp" /><img src="docs/assets/f3-coding-zh-light.webp" alt="编码回合工具卡片与字级 Diff、工作区文件浏览与多标签本地终端" width="100%" /></picture>
 
+## 安卓原生硬件视频、GPU 与浏览器引擎
+
+在手机上用传统 Linux 容器（`PRoot` + CPU 版 `FFmpeg` + 残血无头 Chromium）做视频剪辑、网页渲染或代码生成视频，通常会撞上几堵硬墙：纯 CPU 软编发热掉电慢如蜗牛、PRoot 里装无头浏览器动辄 300–600 MB 且必须 `--disable-gpu --no-sandbox` 导致 WebGL 退化成软件光栅、缺中文字体乱码、完全读不到系统相册，后台还随时被安卓 LMK 杀进程。
+
+**Pi for Android 采用「Linux 容器 + 安卓原生硬件桥接」混合架构**：Linux 容器负责写代码、跑 Python/Node 脚本、准备数据与字幕，再通过本地安全桥接（`builtin:pi-android-bridge`）把视频编解码、GPU 着色器、真浏览器渲染与相册访问直接交给 **Android 原生芯片级硬件管线**完成。
+
+### 这套引擎到底能干什么、能达到什么效果？
+
+| 能力分组 | 暴露工具 | 实战能做什么 |
+| :--- | :--- | :--- |
+| **相册与素材库** | `media_library` | 直接检索系统 `MediaStore` 相册与分组、查看音视频元信息；通过 **Media3 `FrameExtractor`** 提取智能缩略图或帧精确关键帧（支持 `inlineImage` 直接发给多模态模型「看懂画面」）；读取或一键擦除照片 GPS/设备隐私 EXIF；把成片直接写回系统相册。 |
+| **硬件视频剪辑** | `video_compose` | 基于 **Jetpack Media3 1.11 Transformer** 的真机硬件剪辑：多段素材精确裁剪拼接与转场、静图转视频、分段变速曲线（`speedSegments`）、多轨画中画/分屏、描边字幕/进度条/时间码叠层、`.cube` 3D LUT / HaldCLUT 电影调色与自定义 GLSL ES 滤镜、BGM 多轨混音（支持关键帧音量闪避与 `skipSilence` 自动去静音）——全程 **SoC 硬件 H.264 / HEVC 编码**（纯裁剪还可无损高速 Remux）。 |
+| **GPU 与网页渲染** | `web_browser`、`web_render`、`shader_render`<br>*(Pi 1.7.0 延迟加载)* | **持久硬件浏览器（`web_browser`）**：直接驱动手机自带的硬件加速 Chromium WebView，支持多会话、独立 `ProfileStore` 隔离 Cookie、异步 JS 执行、点击/输入/滚动、网络请求抓包、屏蔽广告与媒体提速、整页拼接长截图（可直传模型看图）以及原生 `PdfDocument` 可选文字矢量 PDF 导出。<br>**代码驱动视频（`web_render`）**：手机版 Remotion / Manim 工作流！让 AI 编写 HTML / CSS / SVG / Canvas2D / Three.js / ECharts 动画代码，在 Activity 托管的 **GPU `VirtualDisplay`** 上逐帧精确渲染，直接硬件编码输出恒定帧率高清 MP4（数据动态榜单、数学/算法演示动画、代码讲解片、产品展示短片）。<br>**GPU 着色器渲染（`shader_render`）**：调用 Android 13+ **AGSL `RuntimeShader`** 跑在手机 GPU 上，支持多贴图输入（`iChannel0..3`）、`ImageDecoder`（原生支持 HEIF/AVIF/HDR），经零拷贝 **EGL → `MediaCodec`** 直出高清壁纸或程序化动效视频。 |
+| **Shizuku 设备 Shell** | `android_shizuku` | 通过官方 **Shizuku AIDL `UserService`**（自动兼容 Sui）以 ADB（`uid=2000`）或 Root 身份直接执行完整系统 Shell 命令，OS 管道流式输出最高 4 MiB，并内置应用包名查询与 `getprop` 系统属性读取。 |
+
+> **零 Token 开销与后台护航**：四组能力**默认全部关闭（0 Token 占用）**，不申请敏感权限；GPU/浏览器工具采用 Pi 1.7.0 延迟加载机制，平时不挤占系统提示词。长时硬件渲染会自动拉起前台服务与唤醒锁，在通知栏实时显示渲染进度条（支持 **Android 16 `Notification.ProgressStyle`**）并提供一键取消；渲染完成直接在聊天卡片内点开 **ExoPlayer** 播放验收。
+
+### 对比传统「PRoot + 无头浏览器 + 软编 FFmpeg」方案
+
+| 对比维度 | 传统 PRoot + 无头 Chromium + 软编 FFmpeg | Pi for Android 原生硬件桥接 + Linux 混合架构 |
+| :--- | :--- | :--- |
+| **视频剪辑与编码** | Linux `ffmpeg` 无法调用手机 MediaCodec 硬编，纯 CPU `libx264/x265` 叠加 `ptrace` 系统调用开销，发热掉电严重 | **Media3 1.11 Transformer 芯片级硬解硬编**：硬件解码 → OpenGL ES GPU 滤镜/LUT/叠层 → 硬件 H.264/HEVC 编码，全程 Surface 零拷贝 |
+| **代码视频与网页渲染** | 需在 PRoot 内额外装 300–600 MB Chromium + 字体，被迫 `--no-sandbox --disable-gpu --disable-dev-shm-usage`，WebGL 退化为纯 CPU SwiftShader 慢且易崩 | 直接复用**系统原生 GPU WebView + `VirtualDisplay`**，零额外体积、原生支持 WebGL2/Canvas2D 硬件加速与系统全套中文/Emoji 字体 |
+| **着色器与生成式画面** | 靠 Python/Pillow/ImageMagick 在 CPU 逐像素硬算 | **Android 13+ AGSL `RuntimeShader`** 直接跑在手机 GPU 上，配合 **EGL Surface Blitter** 直喂硬件 `MediaCodec` |
+| **相册素材与视觉闭环** | 容器内与系统相册隔离，来回手动拷文件，无原生 EXIF 读取/去隐私，成片也没法在聊天里直接看 | 直连 `MediaStore` + `ExifInterface` + Media3 `FrameExtractor`（关键帧直接附给视觉模型看图）+ 聊天内 **ExoPlayer** 即点即播 |
+| **后台防杀与稳定性** | PRoot 后台任务极易被安卓限频或 LMK 强杀，无头 Chrome 常残留僵尸进程吃光内存 | 前台服务 + WakeLock + 实时进度通知（含 **Android 16 `ProgressStyle`**）+ 一键取消 + 统一内存裁剪 |
+| **生态上限（两全其美）** | 只有残缺 Linux，摸不到手机 GPU/硬编/相册 | **Linux + 安卓原生强强联合**：在 Linux 里跑 Python/Node/Git 生成数据、脚本、字幕或 Three.js 场景，再交给安卓硬件管线极速渲染成片 |
+
 ## 完整的 Pi 生态
 
-由于底层直接运行官方 Pi SDK，桌面端的扩展、技能、提示模板与配置目录可以沿用到手机上。你也可以配置 MCP（模型上下文协议，用于连接外部数据源和工具的服务标准）服务器，或用 Code Mode 在单次调用里编排多个工具。
+由于底层直接运行官方 Pi SDK，桌面端的扩展、技能、提示模板与配置目录可以沿用到手机上。你也可以配置 MCP（模型上下文协议）服务器，或用 Code Mode 在单次调用里编排多个工具。
 
 <picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/f4-ecosystem-zh-dark.webp" /><source media="(prefers-color-scheme: light)" srcset="docs/assets/f4-ecosystem-zh-light.webp" /><img src="docs/assets/f4-ecosystem-zh-light.webp" alt="官方 Pi 扩展与技能管理界面以及 MCP 工具服务器与 Code Mode 编排视图" width="100%" /></picture>
 
-## 可选的设备副驾
-
-三组手机设备能力（系统交互、屏幕自动化、设备 Shell）默认全部关闭，关闭时不占用任何上下文额度。按需开启后，发送回复等不可逆操作会弹出原生三选一确认框，由你逐项放行。
-
-<picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/f5-copilot-zh-dark.webp" /><source media="(prefers-color-scheme: light)" srcset="docs/assets/f5-copilot-zh-light.webp" /><img src="docs/assets/f5-copilot-zh-light.webp" alt="设备能力默认全关设置页以及高风险操作的原生三选一确认弹窗" width="100%" /></picture>
-
 ## 把桌面终端扩展带到手机
 
-桌面端 Pi 扩展常常会绘制字符界面的面板、进度条或状态栏。应用通过虚拟 TUI（把终端字符画实时映射为可触控界面的渲染层）将它们直接搬到手机屏幕上，支持手指滑动、点击链接和快捷按键。
+桌面端 Pi 扩展常常会绘制字符界面的面板、进度条或状态栏。应用通过虚拟 TUI 将它们直接搬到手机屏幕上，保留官方桌面 80 列渲染下限（窄屏下丝滑横向滑动并带边缘渐隐，不把布局压扁截断），支持触控滚动、点击链接和快捷按键芯片。
 
 <picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/f6-virtual-tui-zh-dark.webp" /><source media="(prefers-color-scheme: light)" srcset="docs/assets/f6-virtual-tui-zh-light.webp" /><img src="docs/assets/f6-virtual-tui-zh-light.webp" alt="移动端虚拟 TUI 字符面板与悬浮扩展状态组件" width="100%" /></picture>
 
@@ -67,19 +95,20 @@
 
 | 维度 | 云端聊天套壳 App | Termux + 命令行 pi | Pi for Android |
 | :--- | :--- | :--- | :--- |
-| 日常聊天与排版 | 原生界面，渲染能力视厂商而定 | 纯终端文字输出，依赖小字滚动 | 原生界面，离线渲染公式、图表与代码 |
-| 本地文件与命令行 | 通常仅支持上传附件，无本机执行环境 | 完整本地环境，需自行安装配置 | 内置 Linux 运行时与终端，安装即用 |
-| 对话与模型自主权 | 账号与历史多托管于服务商云端 | 本机保存，模型自由配置 | 本机保存，支持 OAuth、API Key 与自建端点 |
-| 桌面 Pi 扩展界面 | 不兼容 Pi 扩展生态 | 原生终端显示，触屏按键操作不便 | 虚拟 TUI 映射，支持触控滑动与快捷芯片 |
-| 手机设备能力联动 | 仅限系统分享等基础入口 | 需自行编写 Termux API 或 ADB 脚本 | 内置可选桥接，默认全关，高危操作需确认 |
+| 日常聊天与排版 | 原生界面，渲染能力视厂商而定 | 纯终端文字输出，依赖小字滚动 | 原生界面，离线渲染 MathJax 4、Mermaid 12 与代码 |
+| 本地文件与命令行 | 通常仅支持上传附件，无本机执行环境 | 完整本地环境，需自行安装配置 | 内置 Linux 运行时、原生 PDF/SVG/ZIP/HTML/音视频预览与 PTY 终端 |
+| 对话与模型自主权 | 账号与历史多托管于服务商云端 | 本机保存，模型自由配置 | 本机保存，OAuth / API Key / 一键拉取模型与 7 档思考深度映射 |
+| 视频剪辑、GPU 与浏览器 | 仅限云端或不支持 | 软编 FFmpeg 慢发热、PRoot Chromium 易崩 | 原生 **Media3 1.11 硬编**、**GPU WebView**、**AGSL 着色器**、**MediaStore** 与 **Shizuku** |
+| 桌面 Pi 扩展界面 | 不兼容 Pi 扩展生态 | 原生终端显示，触屏按键操作不便 | 虚拟 TUI 映射（80 列下限 + 横滑渐隐 + 快捷操作芯片） |
 
 ## 安装
 
-系统要求：Android 8.0（API 26）及以上、64 位 ARM（`arm64-v8a`）设备，不需要 Root，也不需要先装 Termux。
+系统要求：Android 8.0（API 26）及以上、64 位 ARM（`arm64-v8a`）设备（AGSL GPU 着色器需 Android 13+），不需要 Root，也不需要先装 Termux。
 
-1. 前往 [GitHub Releases](https://github.com/heikeyangle-code/pi-mobile-agent/releases/latest) 下载 `pi-android-*-sideload28-arm64.apk` 并安装。
+1. 前往 [GitHub Releases](https://github.com/heikeyangle-code/pi-android/releases/latest) 下载 `pi-android-*-sideload28-arm64.apk` 并安装。
 2. 打开应用，首次启动会自动解包内置环境，稍等片刻即可进入聊天页。
-3. 打开 **设置 → 模型与供应商**，使用 OAuth 登录或填写 API Key，返回对话页即可开始聊天（需要写代码时，再在顶栏菜单里选择项目文件夹）。
+3. 打开 **设置 → 模型与供应商**，使用 OAuth 登录、填写 API Key，或配置自定义中转后一键拉取模型列表，返回对话页即可开始聊天。
+4. *（按需）* 想用硬件剪视频、GPU 渲染或浏览器自动化，可在 **设置 → 设备能力** 按需开启对应分组；想写代码则在顶栏选择项目文件夹。
 
 版本选择说明：日常侧载安装直接选 **`sideload28`**（固定兼容安卓 10 及以上执行内置工具的策略，稳定性最好）；`modern36` 面向想实测较新系统目标版本行为的用户。后续可在设置页的「应用更新」里原地覆盖升级，不会清空历史对话和环境。
 
@@ -88,21 +117,21 @@
 <details>
 <summary>1. 需要 Root 或懂 Linux 吗？</summary>
 
-都不需要。日常当聊天软件使用时，完全不会接触命令行或 Linux 概念；只有在你想让它改代码、跑测试时，才需要选一个项目目录。
+都不需要。日常聊天、系统分享发素材，甚至让 AI 用原生引擎剪视频、做动态图表视频，全程都可以用自然语言完成，不需要碰命令行；只有在你想让它改项目代码或跑测试时，才需要选一个项目目录。
 
 </details>
 
 <details>
-<summary>2. 能当普通聊天 App 用吗，能发图片吗？</summary>
+<summary>2. 能从微信、相册或文件管理器直接分享图片/视频/文件给 Pi 吗？</summary>
 
-可以。默认打开就是干净的聊天界面，支持从相册或文件选择器添加图片附件（按当前模型支持的图片上限自动缩放发送），非图片文件则会自动放进当前工作区供模型读取。
+可以。应用已注册为 Android 系统分享目标（`ACTION_SEND` / `ACTION_SEND_MULTIPLE`），并集成系统 `PickVisualMedia` 图片/视频选择器。图片会自动附带进多模态视觉对话，视频、音频、PDF 等文件会自动暂存到当前工作区，方便 AI 或原生媒体引擎立即处理。
 
 </details>
 
 <details>
-<summary>3. 能联网搜索吗？</summary>
+<summary>3. 能联网搜索或操作真实动态网页吗？</summary>
 
-应用本身不内置独立的搜索引擎代理。若你需要联网检索，可以通过模型供应商自带的搜索能力、在内置终端里调用命令行工具，或在设置中接入外部搜索类 MCP 服务器与社区扩展。
+你可以使用模型供应商自带的搜索能力、容器内命令行工具、外部搜索 MCP 服务器，或者开启内置的 **GPU 与网页渲染** 分组（`web_browser`），直接驱动手机自带的硬件加速 Chromium WebView 访问动态网页、执行 JS、抓网络包、截长图或导出矢量 PDF。
 
 </details>
 
@@ -116,7 +145,7 @@
 <details>
 <summary>5. 安装和运行需要多少存储空间？</summary>
 
-单个 APK 安装包约 149 MB（内含 Ubuntu 24.04 ARM64 基础系统、Node.js、Git、ripgrep、fd 与离线公式图表资源）。首次启动解包后，建议手机预留约 1 GB 可用空间以容纳运行时及后续依赖缓存。
+单个 APK 安装包约 150 MB（内含 Ubuntu 24.04 ARM64 基础系统、Node.js、Git、ripgrep、fd 与离线公式图表资源）。首次启动解包后，建议手机预留约 1 GB 可用空间以容纳运行时、依赖缓存及视频渲染输出。
 
 </details>
 
@@ -130,7 +159,7 @@
 <details>
 <summary>7. 和桌面版 Pi 配置互通吗？</summary>
 
-互通。应用直接调用官方 `@earendil-works/pi-coding-agent` SDK，配置目录结构（`~/.pi/agent/` 与项目级 `.pi/`）、主题 JSON、会话 JSONL、技能与扩展格式与桌面端保持一致。
+互通。应用直接调用官方 `@earendil-works/pi-coding-agent` 1.7.0 SDK，配置目录结构（`~/.pi/agent/` 与项目级 `.pi/`）、`models.json`（含 `thinkingLevelMap`）、主题 JSON、会话 JSONL、技能与扩展格式与桌面端保持一致。
 
 </details>
 
@@ -142,9 +171,9 @@
 </details>
 
 <details>
-<summary>9. 设备能力安全吗？</summary>
+<summary>9. 原生设备与媒体能力安全吗，会多消耗 Token 吗？</summary>
 
-应用内置的三组设备能力默认全部关闭。未开启的能力不会把工具说明塞给模型，也不申请对应敏感权限；开启后，发消息、删文件、执行高危指令等不可逆动作会弹出原生三选一确认框，你可以随时在设置里关闭。
+四组原生能力（**相册与素材库**、**硬件视频剪辑**、**GPU 与网页渲染**、**Shizuku 设备 Shell**）默认全部关闭，关闭时不会把任何工具定义塞进上下文（0 Token 开销），且每组均支持「仅本会话临时暂停」。所有调用均走仅本机可达的 `127.0.0.1` 回环端口，使用每会话随机 256-bit Bearer Token 鉴权并写入预写式 JSONL 审计日志。
 
 </details>
 
@@ -164,9 +193,12 @@
 
 ## 数据、权限与风险提示
 
-- **数据流向**：应用不含遥测统计与第三方广告 SDK。除你主动配置的模型供应商、MCP 服务器及手动触发的 GitHub 更新检查外，不向其他地址发送数据。
-- **核心权限说明**：`INTERNET` 用于访问模型接口；前台服务与唤醒锁用于熄屏后保持长回合运行不中断；`MANAGE_EXTERNAL_STORAGE`（所有文件访问）仅在你主动选择手机真实目录作为代码工作区时申请，因为容器需要绑定真实文件系统路径；`usesCleartextTraffic` 为全局放行明文 HTTP，以便加载 Markdown 中的 `http://` 图片资源。
-- **可选设备能力风险提示**：系统交互（含通知监听、定位、手电筒等）、屏幕自动化（无障碍服务）与设备 Shell（可选对接 Shizuku 获取 ADB 级权限）默认全部关闭。开启无障碍或 Shizuku 后，若模型误操作或遭遇提示词注入，可能读到屏幕隐私或执行意外操作，请仅在明确需要时开启并仔细核对确认弹窗中的参数。
+- **数据流向**：应用不含遥测统计与第三方广告 SDK。除你主动配置的模型供应商、MCP 服务器、显式指示浏览器访问的网页及手动触发的 GitHub 更新检查外，不向其他地址发送数据。
+- **核心权限说明**：`INTERNET` 用于访问模型接口；前台服务（`specialUse`）、唤醒锁与通知权限用于在熄屏/后台时保持长回合与硬件视频渲染不中断并展示进度；`MANAGE_EXTERNAL_STORAGE`（所有文件访问）仅在你主动选择手机真实目录作为代码工作区时申请；`usesCleartextTraffic` 用于本地回环服务及 Markdown 中的 `http://` 图片资源。
+- **可选原生能力权限与风险**：
+  - **相册与素材库**：仅在你主动点击授权时申请 `READ_MEDIA_IMAGES` / `READ_MEDIA_VIDEO` / `READ_MEDIA_AUDIO`（支持 Android 14+ 部分照片选择 `READ_MEDIA_VISUAL_USER_SELECTED`，Android 12 及以下使用 `READ_EXTERNAL_STORAGE`）。
+  - **硬件视频剪辑**与 **GPU 与网页渲染**：直接操作工作区文件并调用安卓硬件编解码/WebView，无需额外运行时敏感权限。
+  - **Shizuku 设备 Shell**：仅在你自行安装、启动并手动授权 Shizuku 后生效。开启后模型可通过 Shizuku `UserService` 以 ADB（`uid=2000`）或 Root 身份执行系统命令，存在提示词注入或误操作风险，请仅在明确需要时开启并在用完后随时暂停。
 
 ## 给开发者
 
@@ -178,24 +210,26 @@
 ```mermaid
 flowchart TB
     A["Android 原生界面（Kotlin · Jetpack Compose）"]
-    B["离线渲染管线（GFM · MathJax 4 · Mermaid 12）· 虚拟 TUI · PTY 终端"]
+    B["离线渲染管线（GFM · MathJax 4 · Mermaid 12）· 虚拟 TUI · PTY 终端 · 原生预览（PDF/SVG/ZIP/ExoPlayer）"]
     C["强类型 JSONL 帧协议（seq · epoch · backpressure）"]
     D["Node.js SDK 宿主（host.bundle.mjs + builtin:pi-android-bridge）"]
-    E["官方 @earendil-works/pi-coding-agent 1.6.1 SDK"]
+    E["官方 @earendil-works/pi-coding-agent 1.7.0 SDK"]
     F["容器运行时（PRoot · Proroot · TAWCROOT）+ Ubuntu 24.04 ARM64 / Node 24"]
+    G["Android 原生硬件桥接（127.0.0.1 · Bearer Token · 审计日志）\nMedia3 1.11 Transformer · AGSL/EGL MediaCodec · GPU WebView VirtualDisplay · MediaStore · Shizuku UserService"]
 
     A --> B --> C <--> D --> E
     D --> F
+    D <--> G
 ```
 
 - **核心文档**：[架构设计](docs/sdk-host/architecture.md) · [通信协议](docs/sdk-host/protocol.md) · [SDK 升级指南](docs/sdk-host/upgrading.md) · [运行时引擎说明](docs/runtime-engines.md) · [工程规范 AGENTS.md](AGENTS.md)
-- **自动化验证与冷启动守卫**：GitHub Actions 每次推送运行 6 项流水线（`tawcroot` NDK 构建、`SDK Host` 契约与运行态测试含冷启动 `import-audit`、`Static safety guards` 含 12 项冷启动守卫与双语校验、`JVM unit tests`、`APK modern36`、`APK sideload28`）。
+- **自动化验证与冷启动守卫**：GitHub Actions 每次推送运行 6 项流水线（`tawcroot` NDK 构建、`SDK Host` 契约与运行态测试含冷启动 `import-audit`、`Static safety guards` 含冷启动守卫与双语校验、`JVM unit tests`、`APK modern36`、`APK sideload28`）。
 
 ### 从源码构建
 
 ```bash
-git clone https://github.com/heikeyangle-code/pi-mobile-agent.git
-cd pi-mobile-agent
+git clone https://github.com/heikeyangle-code/pi-android.git
+cd pi-android
 
 # 1. 运行 SDK 宿主契约、运行态测试与静态守卫
 node tools/sdk-host/contract.mjs
@@ -223,12 +257,12 @@ python3 tools/readme-assets/render.py
 
 ## 社区与反馈
 
-- 遇到问题或提交功能建议，请前往 [GitHub Issues](https://github.com/heikeyangle-code/pi-mobile-agent/issues)。
-- 获取最新安装包与更新日志，请关注 [GitHub Releases](https://github.com/heikeyangle-code/pi-mobile-agent/releases)。
+- 遇到问题或提交功能建议，请前往 [GitHub Issues](https://github.com/heikeyangle-code/pi-android/issues)。
+- 获取最新安装包与更新日志，请关注 [GitHub Releases](https://github.com/heikeyangle-code/pi-android/releases)。
 
 ## 参与贡献
 
-欢迎提交 Issue 与 Pull Request。改动代码前请先阅读 [AGENTS.md](AGENTS.md) 了解冷启动性能守卫、渲染约束与双语规范；若修改了 `app/src/main/assets/guest/sdk-host/` 下的文件，提交前请运行 `node tools/sdk-host/build-bundle.mjs` 重新打包，并确保静态守卫与测试通过。
+欢迎提交 Issue 与 Pull Request。改动代码前请先阅读 [AGENTS.md](AGENTS.md) 了解冷启动性能守卫、渲染约束与双语规范；若修改了 `app/src/main/assets/guest/sdk-host/` 或 `app/src/main/assets/pi-extensions/pi-android-bridge/` 下的文件，提交前请运行 `node tools/sdk-host/build-bundle.mjs` 重新打包，并确保静态守卫与测试通过。
 
 ## 许可证与致谢
 
@@ -237,6 +271,7 @@ python3 tools/readme-assets/render.py
 致谢以下开源与上游项目：
 
 - **[@earendil-works/pi-coding-agent](https://www.npmjs.com/package/@earendil-works/pi-coding-agent)**：提供核心 Agent 会话、工具、扩展与 MCP 运行时能力。
+- **[AndroidX Jetpack Media3](https://developer.android.com/media/media3)** 与 **[AndroidX WebKit](https://developer.android.com/jetpack/androidx/releases/webkit)**：提供硬件视频剪辑（`Transformer`）、GPU 特效（`Effect`）、音视频播放（`ExoPlayer`）、帧/元数据检测（`Inspector`）、`ProfileStore` 与 `WebViewAssetLoader`。
 - **[Termux](https://github.com/termux)**：提供 `terminal-emulator`、`terminal-view`、`proot` 与 `libandroid-shmem`。
 - **[proroot](https://github.com/coderredlab/proroot)**：提供可选的实验性容器运行时（专有组件，未修改原样分发，条款见 `proroot-license.txt`）。
 - **[wmww/tawc](https://github.com/wmww/tawc)**：提供实验性单进程 `seccomp` 容器后端 `tawcroot`（MIT）。
