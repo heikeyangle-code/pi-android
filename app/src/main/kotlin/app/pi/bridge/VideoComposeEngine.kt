@@ -1,6 +1,7 @@
 package app.pi.bridge
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.opengl.GLES20
@@ -12,13 +13,17 @@ import android.text.style.AbsoluteSizeSpan
 import android.text.style.BackgroundColorSpan
 import android.text.style.ForegroundColorSpan
 import androidx.annotation.OptIn
+import androidx.media3.common.C
 import androidx.media3.common.Effect
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
+import androidx.media3.common.OverlaySettings
+import androidx.media3.common.SpeedParameters
 import androidx.media3.common.VideoFrameProcessingException
 import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.common.audio.ChannelMixingAudioProcessor
 import androidx.media3.common.audio.ChannelMixingMatrix
+import androidx.media3.common.audio.SpeedProvider
 import androidx.media3.common.util.GlProgram
 import androidx.media3.common.util.GlUtil
 import androidx.media3.common.util.Size
@@ -38,6 +43,7 @@ import androidx.media3.effect.StaticOverlaySettings
 import androidx.media3.effect.TextOverlay
 import androidx.media3.effect.TextureOverlay
 import androidx.media3.transformer.Composition
+import androidx.media3.transformer.DefaultEncoderFactory
 import androidx.media3.transformer.EditedMediaItem
 import androidx.media3.transformer.EditedMediaItemSequence
 import androidx.media3.transformer.Effects
@@ -45,20 +51,22 @@ import androidx.media3.transformer.ExportException
 import androidx.media3.transformer.ExportResult
 import androidx.media3.transformer.ProgressHolder
 import androidx.media3.transformer.Transformer
+import androidx.media3.transformer.VideoEncoderSettings
 import org.json.JSONArray
 import org.json.JSONObject
-import java.io.File
 
 /**
  * Hardware video editing & GPU effects engine powered by Jetpack Media3 Transformer (1.11.1).
  *
  * Accepts a declarative JSON timeline:
- *  - `clips`: ordered video/image clips with trim, still-image duration, rotation/scale/crop,
- *    built-in color effects (`contrast`, `hue`, `saturation`, `lightness`, `grayscale`, `invert`),
- *    and custom OpenGL ES fragment shaders (`glsl: { fragment, uniforms }`).
- *  - `audioTracks`: optional BGM / voiceover tracks mixed with `ChannelMixingAudioProcessor`.
- *  - `overlays`: text or image overlays composited on GPU via `OverlayEffect`.
- *  - `output`: resolution/layout (`Presentation`), codec MIME, HDR mode, and optional Gallery export.
+ *  - `clips`: ordered video/image clips with trim, leading gap (`gapMs`), speed (`speed` +
+ *    `maintainPitch`), still-image duration, rotation/scale/crop, built-in color effects
+ *    (`contrast`, `hue`, `saturation`, `lightness`, `grayscale`, `invert`), and custom
+ *    OpenGL ES fragment shaders (`glsl: { fragment, uniforms }`).
+ *  - `audioTracks`: optional BGM / voiceover tracks with `gapMs`, trim, loop, and gain.
+ *  - `overlays`: static or time-ranged (`startMs`/`endMs`) text or image overlays on GPU.
+ *  - `output`: resolution/layout (`Presentation`), bitrate, codec MIME, transmux, HDR mode,
+ *    and optional Gallery export.
  */
 @OptIn(UnstableApi::class)
 object VideoComposeEngine {
@@ -86,6 +94,17 @@ object VideoComposeEngine {
         if (videoMime != null) transformerBuilder.setVideoMimeType(videoMime)
         val audioMime = normalizeAudioMime(outputSpec.optString("audioMime"))
         if (audioMime != null) transformerBuilder.setAudioMimeType(audioMime)
+
+        val bitrate = outputSpec.optInt("bitrate", 0)
+        if (bitrate > 0) {
+            val videoSettings = VideoEncoderSettings.Builder()
+                .setBitrate(bitrate.coerceIn(200_000, 60_000_000))
+                .build()
+            val encoderFactory = DefaultEncoderFactory.Builder(context.applicationContext)
+                .setRequestedVideoEncoderSettings(videoSettings)
+                .build()
+            transformerBuilder.setEncoderFactory(encoderFactory)
+        }
 
         val saveToGallery = outputSpec.optBoolean("saveToGallery", false)
         val album = outputSpec.optString("album").takeIf { it.isNotBlank() }
@@ -182,15 +201,17 @@ object VideoComposeEngine {
         clipsJson: JSONArray,
         outputSpec: JSONObject,
     ): Composition {
-        val primaryItems = ArrayList<EditedMediaItem>(clipsJson.length())
+        val primarySeqBuilder = EditedMediaItemSequence.Builder(emptyList())
         for (i in 0 until clipsJson.length()) {
             val clip = clipsJson.optJSONObject(i)
                 ?: throw DeviceActionException(DeviceDenial(DeviceDenial.BAD_REQUEST, "clips[$i] 必须是对象。"))
-            primaryItems.add(buildClip(context, clip))
+            val gapMs = clip.optLong("gapMs", 0L)
+            if (gapMs > 0L) primarySeqBuilder.addGap(gapMs * 1000L)
+            primarySeqBuilder.addItem(buildClip(context, clip))
         }
 
         val sequences = ArrayList<EditedMediaItemSequence>()
-        sequences.add(EditedMediaItemSequence.Builder(primaryItems).build())
+        sequences.add(primarySeqBuilder.build())
 
         val audioTracks = spec.optJSONArray("audioTracks")
         if (audioTracks != null) {
@@ -221,7 +242,10 @@ object VideoComposeEngine {
                     .setRemoveVideo(true)
                     .setEffects(Effects(audioProcessors, emptyList()))
                     .build()
-                val seqBuilder = EditedMediaItemSequence.Builder(listOf(edited))
+                val seqBuilder = EditedMediaItemSequence.Builder(emptyList())
+                val gapMs = track.optLong("gapMs", 0L)
+                if (gapMs > 0L) seqBuilder.addGap(gapMs * 1000L)
+                seqBuilder.addItem(edited)
                 if (track.optBoolean("loop", false)) {
                     seqBuilder.setIsLooping(true)
                 }
@@ -240,6 +264,8 @@ object VideoComposeEngine {
         if (compositionVideoEffects.isNotEmpty()) {
             compBuilder.setEffects(Effects(emptyList(), compositionVideoEffects))
         }
+        if (outputSpec.optBoolean("transmuxVideo", false)) compBuilder.setTransmuxVideo(true)
+        if (outputSpec.optBoolean("transmuxAudio", false)) compBuilder.setTransmuxAudio(true)
         val hdrMode = when (outputSpec.optString("hdrMode").trim().lowercase()) {
             "tone_map_sdr", "sdr" -> Composition.HDR_MODE_TONE_MAP_HDR_TO_SDR_USING_OPEN_GL
             else -> Composition.HDR_MODE_KEEP_HDR
@@ -327,7 +353,19 @@ object VideoComposeEngine {
         val editedBuilder = EditedMediaItem.Builder(itemBuilder.build())
             .setRemoveAudio(clip.optBoolean("removeAudio", false))
             .setRemoveVideo(clip.optBoolean("removeVideo", false))
+            .setFlattenForSlowMotion(clip.optBoolean("flattenForSlowMotion", false))
             .setEffects(Effects(audioProcessors, videoEffects))
+
+        val speed = clip.optDouble("speed", 1.0).toFloat()
+        if (speed > 0f && speed != 1f) {
+            val clampedSpeed = speed.coerceIn(0.1f, 16f)
+            val maintainPitch = clip.optBoolean("maintainPitch", true)
+            val provider = object : SpeedProvider {
+                override fun getSpeed(timeUs: Long): Float = clampedSpeed
+                override fun getNextSpeedChangeTimeUs(timeUs: Long): Long = C.TIME_UNSET
+            }
+            editedBuilder.setSpeed(SpeedParameters(provider, maintainPitch))
+        }
 
         val durationMs = clip.optLong("durationMs", -1L)
         if (durationMs > 0L) {
@@ -359,9 +397,11 @@ object VideoComposeEngine {
     private fun buildOverlayEffect(context: Context, overlaysJson: JSONArray?): OverlayEffect? {
         if (overlaysJson == null || overlaysJson.length() == 0) return null
         val list = ArrayList<TextureOverlay>()
+        val hiddenSettings = StaticOverlaySettings.Builder().setAlphaScale(0f).build()
+
         for (i in 0 until overlaysJson.length()) {
             val spec = overlaysJson.optJSONObject(i) ?: continue
-            val settings = StaticOverlaySettings.Builder()
+            val visibleSettings = StaticOverlaySettings.Builder()
                 .setBackgroundFrameAnchor(
                     spec.optDouble("x", 0.0).toFloat().coerceIn(-1f, 1f),
                     spec.optDouble("y", 0.0).toFloat().coerceIn(-1f, 1f),
@@ -374,6 +414,10 @@ object VideoComposeEngine {
                 .setAlphaScale(spec.optDouble("alpha", 1.0).toFloat().coerceIn(0f, 1f))
                 .setRotationDegrees(spec.optDouble("rotation", 0.0).toFloat())
                 .build()
+
+            val startUs = if (spec.has("startMs")) spec.optLong("startMs", 0L).coerceAtLeast(0L) * 1000L else -1L
+            val endUs = if (spec.has("endMs")) spec.optLong("endMs", -1L) * 1000L else -1L
+            val hasWindow = startUs >= 0L || endUs >= 0L
 
             when (spec.optString("type").trim().lowercase()) {
                 "text" -> {
@@ -389,7 +433,20 @@ object VideoComposeEngine {
                         val bg = parseColorOrDefault(bgRaw, Color.argb(160, 0, 0, 0))
                         span.setSpan(BackgroundColorSpan(bg), 0, text.length, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
                     }
-                    list.add(TextOverlay.createStaticTextOverlay(span, settings))
+                    if (!hasWindow) {
+                        list.add(TextOverlay.createStaticTextOverlay(span, visibleSettings))
+                    } else {
+                        list.add(
+                            object : TextOverlay() {
+                                override fun getText(presentationTimeUs: Long): SpannableString = span
+                                override fun getOverlaySettings(presentationTimeUs: Long): OverlaySettings {
+                                    val afterStart = startUs < 0L || presentationTimeUs >= startUs
+                                    val beforeEnd = endUs < 0L || presentationTimeUs <= endUs
+                                    return if (afterStart && beforeEnd) visibleSettings else hiddenSettings
+                                }
+                            },
+                        )
+                    }
                 }
 
                 "image" -> {
@@ -398,7 +455,20 @@ object VideoComposeEngine {
                     val file = MediaPathResolver.resolveExistingFile(context, source)
                     val bmp = BitmapFactory.decodeFile(file.absolutePath)
                         ?: throw DeviceActionException(DeviceDenial(DeviceDenial.BAD_REQUEST, "无法解码贴图：$source"))
-                    list.add(BitmapOverlay.createStaticBitmapOverlay(bmp, settings))
+                    if (!hasWindow) {
+                        list.add(BitmapOverlay.createStaticBitmapOverlay(bmp, visibleSettings))
+                    } else {
+                        list.add(
+                            object : BitmapOverlay() {
+                                override fun getBitmap(presentationTimeUs: Long): Bitmap = bmp
+                                override fun getOverlaySettings(presentationTimeUs: Long): OverlaySettings {
+                                    val afterStart = startUs < 0L || presentationTimeUs >= startUs
+                                    val beforeEnd = endUs < 0L || presentationTimeUs <= endUs
+                                    return if (afterStart && beforeEnd) visibleSettings else hiddenSettings
+                                }
+                            },
+                        )
+                    }
                 }
             }
         }
@@ -448,11 +518,6 @@ object VideoComposeEngine {
 
     /**
      * Custom OpenGL ES fragment shader effect running zero-copy inside Media3 Transformer.
-     * Standard uniforms automatically bound when declared by the fragment shader:
-     *  - `uniform sampler2D uTexSampler;` (input video frame)
-     *  - `uniform float uTime;` (frame presentation time in seconds)
-     *  - `uniform vec2 uResolution;` (frame width, height in pixels)
-     *  - `varying vec2 vTexSamplingCoord;` (normalized UV 0..1)
      */
     class CustomGlslEffect(
         private val fragmentShader: String,

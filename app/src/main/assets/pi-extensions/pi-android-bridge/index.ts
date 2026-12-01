@@ -67,6 +67,10 @@ const ClipSpec = Type.Object({
 	endMs: Type.Optional(Type.Number({ description: "trim end ms" })),
 	durationMs: Type.Optional(Type.Number({ description: "still-image clip duration ms" })),
 	frameRate: Type.Optional(Type.Number({ description: "target fps for image clip" })),
+	gapMs: Type.Optional(Type.Number({ description: "leading gap before clip in ms" })),
+	speed: Type.Optional(Type.Number({ description: "playback speed 0.1..16 (default 1)" })),
+	maintainPitch: Type.Optional(Type.Boolean({ description: "keep audio pitch on speed change (default true)" })),
+	flattenForSlowMotion: Type.Optional(Type.Boolean()),
 	removeAudio: Type.Optional(Type.Boolean()),
 	removeVideo: Type.Optional(Type.Boolean()),
 	rotation: Type.Optional(Type.Number({ description: "degrees CCW" })),
@@ -86,6 +90,7 @@ const AudioTrackSpec = Type.Object({
 	source: Type.String({ description: "audio file path or content:// URI" }),
 	startMs: Type.Optional(Type.Number()),
 	endMs: Type.Optional(Type.Number()),
+	gapMs: Type.Optional(Type.Number({ description: "leading delay before track starts in ms" })),
 	loop: Type.Optional(Type.Boolean()),
 	gain: Type.Optional(Type.Number({ description: "0..4" })),
 });
@@ -102,6 +107,8 @@ const OverlaySpec = Type.Object({
 	color: Type.Optional(Type.String({ description: "text color hex, e.g. #FFFFFF" })),
 	background: Type.Optional(Type.String({ description: "text background hex, e.g. #99000000" })),
 	sizePx: Type.Optional(Type.Number({ description: "text size px (default 48)" })),
+	startMs: Type.Optional(Type.Number({ description: "optional show start ms" })),
+	endMs: Type.Optional(Type.Number({ description: "optional show end ms" })),
 });
 
 const VideoComposeParams = Type.Object({
@@ -116,6 +123,9 @@ const VideoComposeParams = Type.Object({
 			height: Type.Optional(Type.Number()),
 			layout: Type.Optional(StringEnum(["scale_to_fit", "scale_to_fit_with_crop", "stretch"] as const)),
 			videoMime: Type.Optional(StringEnum(["h264", "hevc", "av1"] as const)),
+			bitrate: Type.Optional(Type.Number({ description: "target video bps" })),
+			transmuxVideo: Type.Optional(Type.Boolean()),
+			transmuxAudio: Type.Optional(Type.Boolean()),
 			audioMime: Type.Optional(StringEnum(["aac"] as const)),
 			hdrMode: Type.Optional(StringEnum(["keep", "tone_map_sdr"] as const)),
 			saveToGallery: Type.Optional(Type.Boolean()),
