@@ -2,7 +2,7 @@ package app.pi.ui.chat
 
 import android.content.Context
 import app.pi.bridge.DeviceActionException
-import app.pi.bridge.DeviceSystemActions
+import app.pi.bridge.AppFileExport
 import app.pi.i18n.tr
 import app.pi.ui.ExportedSession
 import java.io.File
@@ -20,10 +20,10 @@ import java.io.File
  * way to take it — and it already owns exactly two of them for its own diagnostic
  * report ([app.pi.ui.settings.DiagnosticsExport]):
  *
- *  - **Download**, through [DeviceSystemActions.export] — MediaStore on API 29+, the
+ *  - **Download**, through [AppFileExport.export] — MediaStore on API 29+, the
  *    legacy public directory below it, no new permission on modern Android. This is
  *    the app's one writer to a user-visible location.
- *  - **The system share sheet**, through [DeviceSystemActions.share].
+ *  - **The system share sheet**, through [AppFileExport.share].
  *
  * Deliberately the same two sinks as the diagnostic report: a third storage
  * location, or a `FileProvider` of this app's own, would be a second channel to
@@ -36,7 +36,7 @@ import java.io.File
  *
  * ## Sharing is text, and that has a limit
  *
- * [DeviceSystemActions.share] puts the content in `Intent.EXTRA_TEXT`, which
+ * [AppFileExport.share] puts the content in `Intent.EXTRA_TEXT`, which
  * travels through Binder. A session export is not bounded like the diagnostic
  * report is (`DiagnosticsReport` caps itself at 120 000 characters for this very
  * reason): an HTML export of a long conversation is legitimately megabytes. So a
@@ -79,7 +79,7 @@ object SessionExportDelivery {
      */
     fun saveToDownloads(context: Context, exported: ExportedSession): Result = try {
         for (file in exported.files) {
-            DeviceSystemActions.export(
+            AppFileExport.export(
                 context = context,
                 name = file.name,
                 text = null,
@@ -134,7 +134,7 @@ object SessionExportDelivery {
                 if (text.length > MAX_SHARE_CHARS) {
                     Result(tooLargeMessage(), warning = true)
                 } else {
-                    DeviceSystemActions.share(
+                    AppFileExport.share(
                         context = context,
                         text = text,
                         subject = html.name,

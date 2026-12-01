@@ -76,7 +76,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.FileProvider
 import app.pi.bridge.DeviceActionException
-import app.pi.bridge.DeviceSystemActions
+import app.pi.bridge.AppFileExport
 import app.pi.i18n.tr
 import app.pi.ui.blocks.PiImageViewerSource
 import app.pi.ui.blocks.PiImageViewerSurface
@@ -192,7 +192,7 @@ internal fun WorkspaceViewer(
     var editLoading by remember(target.relativePath) { mutableStateOf(false) }
     var askUnsaved by remember(target.relativePath) { mutableStateOf(false) }
     var htmlReload by remember(target.relativePath) { mutableIntStateOf(0) }
-    // 一次导出还没落地时不再接第二次点按：`DeviceSystemActions.export` 的 `sanitizeName`
+    // 一次导出还没落地时不再接第二次点按：`AppFileExport.export` 的 `sanitizeName`
     // 不带序号，连点两下会写出两份同名文件（第二份是覆盖还是"（1）"由系统说了算）—— 与图片
     // 查看器那一颗 ⤓ 的判据是同一条（`PiImageViewer` 的 `saving`）。
     var exporting by remember(target.relativePath) { mutableStateOf(false) }
@@ -207,7 +207,7 @@ internal fun WorkspaceViewer(
      * 把这一屏正在看的文件导出到公共 Download，并把**落点**说给用户听。
      *
      * 这一屏只有二进制那一支还从正文里调它（其余形态的两条路在行菜单里，见
-     * `WorkspaceMenuSheet`）。走 App 唯一那条写公共目录的路（`DeviceSystemActions.export`），
+     * `WorkspaceMenuSheet`）。走 App 唯一那条写公共目录的路（`AppFileExport.export`），
      * 而且在 IO 线程上 —— 这里以前是在主线程上直接调的，点一下「导出到 Download」就阻塞住；
      * 而 `export` 自己那时又整份 `readBytes()`，一个几百 MB 的文件是「卡住」和「OOM」一起发生。
      *
@@ -956,7 +956,7 @@ private fun TooLargeBody(opened: WorkspaceOpen.TooLarge, path: String) {
  *
  * 为什么不在这里另写一个"图片预览"：解码只有一份（`decodePiImageFile`）、闸门只有一把
  * （`piImageDecodeGate`）、手势只有一套（捏合 / 拖动 / 双击），而"保存到下载目录"这件事
- * 也就只有一处（`DeviceSystemActions.export`）。抄一份出来的第一天就会和那一份不一致 ——
+ * 也就只有一处（`AppFileExport.export`）。抄一份出来的第一天就会和那一份不一致 ——
  * 这个文件里每一个"第二份"都写着同样的结论。
  *
  * 这一支只说明"画哪里"：它已经在一个全屏 `Dialog` 里（顶栏、⋮ 菜单都在），再为一张图开
@@ -1621,7 +1621,7 @@ private fun isFileUriWithinRoot(uri: Uri, allowedRootCanonical: String?): Boolea
  * 是让两个文件互相依赖对方的措辞；而「外部工作区」那一条还要拿到刚导出那一份的 URI。
  *
  * @param sentence 给用户看的那句话：成功时说清**落点**或结果，失败时说清原因（与
- *   `DeviceSystemActions` 的 deny 文案同一套）。
+ *   `AppFileExport` 的 deny 文案同一套）。
  * @param ok 成功与否 —— 调用方据此选提示语气。
  * @param handoffUri 可以直接交给别的应用的那一份的 URI（`content://`）。只有「导出到 Download」
  *   成功时可能有值；API<29 时 `export` 回的是 `file://`，而那个**不能**交出去（`targetSdk` 24
@@ -1636,14 +1636,14 @@ internal data class FileActionResult(
 /**
  * 把一个工作区文件导出到公共 Download —— **任何**文件，不再只是二进制。
  *
- * 走 App 既有的那条导出通道（`DeviceSystemActions.export`，设置里「导出诊断报告」与对话里的
+ * 走 App 既有的那条导出通道（`AppFileExport.export`，设置里「导出诊断报告」与对话里的
  * 「保存到 Download」用的是同一支），而不是在这里另写一个 `MediaStore` 写入器：那会变成
  * 第二条写公共目录的路径，两条路径迟早会在分区存储的某个分支上不一致。
  *
  * **调用方负责在 IO 线程上调它**（查看器的 `exportToDownload` 与行菜单的 `onExport` 都是这么
  * 做的），而且 `export` 自己现在是流式的：磁盘那一支不再把整份文件读进堆里，峰值与文件大小无关。
  *
- * MIME 用 `DeviceSystemActions.mimeTypeForFile`（名字，答不出来再闻一下文件头）而不是只看名字：
+ * MIME 用 `AppFileExport.mimeTypeForFile`（名字，答不出来再闻一下文件头）而不是只看名字：
  * 无后缀的 `Makefile`、`LICENSE` 只有闻过才知道是文本，而 `text/plain` 才会让文本编辑器出现在
  * 文件管理器的"打开方式"里。
  *
@@ -1651,12 +1651,12 @@ internal data class FileActionResult(
  * 超长），照原名说会与磁盘上那个不一致。
  */
 internal fun exportWorkspaceFile(context: Context, file: File): FileActionResult = try {
-    val result = DeviceSystemActions.export(
+    val result = AppFileExport.export(
         context = context,
         name = file.name,
         text = null,
         base64 = null,
-        mimeType = DeviceSystemActions.mimeTypeForFile(file),
+        mimeType = AppFileExport.mimeTypeForFile(file),
         sourceFile = file,
     )
     val directory = result.optString("location").ifEmpty { "Download" }
@@ -1713,7 +1713,7 @@ internal fun exportWorkspaceFile(context: Context, file: File): FileActionResult
  *
  * ## 为什么是 `suspend`
  *
- * MIME 不再只看名字：`DeviceSystemActions.mimeTypeForFile` 在名字答不出来时会闻一下文件头
+ * MIME 不再只看名字：`AppFileExport.mimeTypeForFile` 在名字答不出来时会闻一下文件头
  * （前 512 字节），所以取 MIME 要读盘、要放 IO 线程。写成 `suspend` 让"哪一段在 IO 上"留在
  * 实现里，而不是让每个调用点自己记着 —— 取完 MIME 回到调用方的线程（主线程）再 `startActivity`：
  * 起界面仍在主线程，这是这一支唯一必须成立的事。
@@ -1724,7 +1724,7 @@ internal fun exportWorkspaceFile(context: Context, file: File): FileActionResult
  */
 internal suspend fun openWithOtherApp(context: Context, file: File): FileActionResult {
     // 读盘那一步先做完：`mimeTypeForFile` 在名字答不出来时要闻文件头。
-    val mime = withContext(Dispatchers.IO) { DeviceSystemActions.mimeTypeForFile(file) }
+    val mime = withContext(Dispatchers.IO) { AppFileExport.mimeTypeForFile(file) }
     val uri = try {
         FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
             .toString()
@@ -1819,7 +1819,7 @@ private fun startViewIntent(
  * 外部目录文件自动先流式导出到 Download 获取可授权 `content://` URI 后再唤起系统分享面板。
  */
 internal suspend fun shareWorkspaceFile(context: Context, file: File): FileActionResult {
-    val mime = withContext(Dispatchers.IO) { DeviceSystemActions.mimeTypeForFile(file) }
+    val mime = withContext(Dispatchers.IO) { AppFileExport.mimeTypeForFile(file) }
     val uri: String = try {
         FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file).toString()
     } catch (_: IllegalArgumentException) {

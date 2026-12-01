@@ -164,7 +164,8 @@ object DeviceBridgeController {
             put("tokenFile", GUEST_TOKEN_FILE)
             put("tokenPresent", token != null)
             put("auditLogPath", auditLog?.path ?: "")
-            put("accessibilityRunning", DeviceAccessibilityService.isRunning())
+            put("agslSupported", store.supportsAgsl())
+            put("mediaReadGranted", store.hasMediaReadPermission())
             val caps = JSONArray()
             for (state in store.states()) {
                 caps.put(

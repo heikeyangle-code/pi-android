@@ -55,7 +55,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import app.pi.bridge.DeviceActionException
-import app.pi.bridge.DeviceSystemActions
+import app.pi.bridge.AppFileExport
 import app.pi.i18n.tr
 import app.pi.protocol.PiImage
 import app.pi.ui.theme.PiSpacing
@@ -99,9 +99,9 @@ internal sealed interface PiImageViewerSource {
 
     /** 宿主文件：工作区（guest `/` 那一棵）里的图片。 */
     data class HostFile(val file: File) : PiImageViewerSource {
-        // 类型按后缀问平台那张表（`DeviceSystemActions.mimeTypeForFileName`，与"用其他应用
+        // 类型按后缀问平台那张表（`AppFileExport.mimeTypeForFileName`，与"用其他应用
         // 打开"同一个判据）；答不出来时是 `*/*`，那句"无法解码"会照实说出来。
-        override val mimeType: String get() = DeviceSystemActions.mimeTypeForFileName(file.name)
+        override val mimeType: String get() = AppFileExport.mimeTypeForFileName(file.name)
 
         /**
          * 键在**构造时**算好，不是每次读的时候算。
@@ -825,7 +825,7 @@ private fun hostFileHeaderBytes(file: File): ByteArray = runCatching {
 }.getOrDefault(ByteArray(0))
 
 /**
- * 保存到公共 Download —— 走 App 唯一那条写公共目录的路（[DeviceSystemActions.export]，
+ * 保存到公共 Download —— 走 App 唯一那条写公共目录的路（[AppFileExport.export]，
  * 设置里的「导出诊断报告」、工作区查看器的「导出到 Download」都是它），不新开第二个写入器。
  *
  * 两种来源的差别只有"字节从哪里来"：wire 的 base64 原样交给它（不在这里先解一次再编一次），
@@ -837,7 +837,7 @@ private fun saveImage(context: Context, image: PiImageViewerSource): String = tr
     when (image) {
         is PiImageViewerSource.Wire -> {
             val name = wireImageName(image.mimeType, System.currentTimeMillis())
-            DeviceSystemActions.export(
+            AppFileExport.export(
                 context = context,
                 name = name,
                 text = null,
@@ -848,7 +848,7 @@ private fun saveImage(context: Context, image: PiImageViewerSource): String = tr
         }
 
         is PiImageViewerSource.HostFile -> {
-            DeviceSystemActions.export(
+            AppFileExport.export(
                 context = context,
                 name = image.file.name,
                 text = null,

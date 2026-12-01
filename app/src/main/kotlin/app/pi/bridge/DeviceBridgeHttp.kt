@@ -71,7 +71,7 @@ class BridgeHttpResponse(
         fun denial(denial: DeviceDenial, capability: DeviceCapability? = null): BridgeHttpResponse {
             val status = when (denial.code) {
                 DeviceDenial.UNAUTHORIZED -> 401
-                DeviceDenial.DISABLED, DeviceDenial.BLOCKED_BY_POLICY, DeviceDenial.BLOCKED_BACKGROUND -> 403
+                DeviceDenial.DISABLED, DeviceDenial.BLOCKED_BY_POLICY -> 403
                 DeviceDenial.NO_PERMISSION -> 403
                 DeviceDenial.NOT_FOUND -> 404
                 DeviceDenial.BAD_REQUEST -> 400
@@ -81,7 +81,7 @@ class BridgeHttpResponse(
                 // rebinding, or Shizuku/the bridge is not there). A client that
                 // treats them as one thing gives the wrong advice for one of them.
                 DeviceDenial.BUSY -> 409
-                DeviceDenial.NOT_CONNECTED, DeviceDenial.BRIDGE_DOWN -> 503
+                DeviceDenial.BRIDGE_DOWN -> 503
                 else -> 500
             }
             return BridgeHttpResponse(status, denialJson(denial, capability).toString())

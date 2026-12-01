@@ -6,7 +6,7 @@ import android.os.Build
 import android.os.StatFs
 import app.pi.BuildConfig
 import app.pi.bridge.DeviceActionException
-import app.pi.bridge.DeviceSystemActions
+import app.pi.bridge.AppFileExport
 import app.pi.i18n.tr
 import app.pi.runtime.BootAudit
 import app.pi.runtime.DurableLayout
@@ -694,10 +694,10 @@ object DiagnosticsReport {
  *
  * Both sinks are deliberate:
  *
- *  - **Download** through `DeviceSystemActions.export`, which is the app's one
+ *  - **Download** through `AppFileExport.export`, which is the app's one
  *    existing writer to a user-visible location (MediaStore on API 29+, the
  *    legacy directory below it). It needs no new permission on modern Android.
- *  - **The system share sheet** through `DeviceSystemActions.share`, which works
+ *  - **The system share sheet** through `AppFileExport.share`, which works
  *    even where Download does not (pre-API-29 without the storage grant, or a
  *    locked-down work profile) — and it is the path that actually gets the file
  *    to whoever is going to read it.
@@ -715,7 +715,7 @@ object DiagnosticsExport {
 
     /** Save to the public Download folder; returns the sentence to show the user. */
     fun saveToDownloads(context: Context, text: String, name: String): String = try {
-        DeviceSystemActions.export(
+        AppFileExport.export(
             context = context,
             name = name,
             text = text,
@@ -734,7 +734,7 @@ object DiagnosticsExport {
 
     /** Open the share sheet with the whole report; returns the sentence to show. */
     fun share(context: Context, text: String, name: String): String = try {
-        DeviceSystemActions.share(context = context, text = text, subject = name, url = null)
+        AppFileExport.share(context = context, text = text, subject = name, url = null)
         tr("已打开分享", "Share sheet opened")
     } catch (error: DeviceActionException) {
         tr("分享失败：", "Share failed: ") + error.denial.toMessage()

@@ -1,0 +1,528 @@
+package app.pi.bridge
+
+import android.content.Context
+import android.graphics.BitmapFactory
+import android.graphics.Color
+import android.opengl.GLES20
+import android.os.Handler
+import android.os.Looper
+import android.text.Spannable
+import android.text.SpannableString
+import android.text.style.AbsoluteSizeSpan
+import android.text.style.BackgroundColorSpan
+import android.text.style.ForegroundColorSpan
+import androidx.annotation.OptIn
+import androidx.media3.common.Effect
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MimeTypes
+import androidx.media3.common.VideoFrameProcessingException
+import androidx.media3.common.audio.AudioProcessor
+import androidx.media3.common.audio.ChannelMixingAudioProcessor
+import androidx.media3.common.audio.ChannelMixingMatrix
+import androidx.media3.common.util.GlProgram
+import androidx.media3.common.util.GlUtil
+import androidx.media3.common.util.Size
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.effect.BaseGlShaderProgram
+import androidx.media3.effect.BitmapOverlay
+import androidx.media3.effect.Contrast
+import androidx.media3.effect.Crop
+import androidx.media3.effect.GlEffect
+import androidx.media3.effect.GlShaderProgram
+import androidx.media3.effect.HslAdjustment
+import androidx.media3.effect.OverlayEffect
+import androidx.media3.effect.Presentation
+import androidx.media3.effect.RgbFilter
+import androidx.media3.effect.ScaleAndRotateTransformation
+import androidx.media3.effect.StaticOverlaySettings
+import androidx.media3.effect.TextOverlay
+import androidx.media3.effect.TextureOverlay
+import androidx.media3.transformer.Composition
+import androidx.media3.transformer.EditedMediaItem
+import androidx.media3.transformer.EditedMediaItemSequence
+import androidx.media3.transformer.Effects
+import androidx.media3.transformer.ExportException
+import androidx.media3.transformer.ExportResult
+import androidx.media3.transformer.ProgressHolder
+import androidx.media3.transformer.Transformer
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+
+/**
+ * Hardware video editing & GPU effects engine powered by Jetpack Media3 Transformer (1.11.1).
+ *
+ * Accepts a declarative JSON timeline:
+ *  - `clips`: ordered video/image clips with trim, still-image duration, rotation/scale/crop,
+ *    built-in color effects (`contrast`, `hue`, `saturation`, `lightness`, `grayscale`, `invert`),
+ *    and custom OpenGL ES fragment shaders (`glsl: { fragment, uniforms }`).
+ *  - `audioTracks`: optional BGM / voiceover tracks mixed with `ChannelMixingAudioProcessor`.
+ *  - `overlays`: text or image overlays composited on GPU via `OverlayEffect`.
+ *  - `output`: resolution/layout (`Presentation`), codec MIME, HDR mode, and optional Gallery export.
+ */
+@OptIn(UnstableApi::class)
+object VideoComposeEngine {
+
+    private val mainHandler = Handler(Looper.getMainLooper())
+
+    fun startCompose(context: Context, spec: JSONObject): JSONObject {
+        val clipsJson = spec.optJSONArray("clips")
+        if (clipsJson == null || clipsJson.length() == 0) {
+            throw DeviceActionException(
+                DeviceDenial(DeviceDenial.BAD_REQUEST, "video_compose 需要至少 1 个 clips 片段。"),
+            )
+        }
+        val outputSpec = spec.optJSONObject("output") ?: JSONObject()
+        val outFile = MediaPathResolver.resolveOutputFile(
+            context,
+            outputSpec.optString("path").takeIf { it.isNotBlank() },
+            "compose_${System.currentTimeMillis()}.mp4",
+        )
+        if (outFile.exists()) outFile.delete()
+
+        val composition = buildComposition(context, spec, clipsJson, outputSpec)
+        val transformerBuilder = Transformer.Builder(context.applicationContext)
+        val videoMime = normalizeVideoMime(outputSpec.optString("videoMime"))
+        if (videoMime != null) transformerBuilder.setVideoMimeType(videoMime)
+        val audioMime = normalizeAudioMime(outputSpec.optString("audioMime"))
+        if (audioMime != null) transformerBuilder.setAudioMimeType(audioMime)
+
+        val saveToGallery = outputSpec.optBoolean("saveToGallery", false)
+        val album = outputSpec.optString("album").takeIf { it.isNotBlank() }
+
+        val job = MediaJobManager.create("video_compose")
+        job.updateProgress(0, "preparing")
+
+        mainHandler.post {
+            if (job.isCancelled) return@post
+            var progressRunnable: Runnable? = null
+            val transformer = transformerBuilder
+                .addListener(
+                    object : Transformer.Listener {
+                        override fun onCompleted(composition: Composition, exportResult: ExportResult) {
+                            progressRunnable?.let { mainHandler.removeCallbacks(it) }
+                            val result = JSONObject().apply {
+                                put("path", MediaPathResolver.toGuestPath(context, outFile))
+                                put("hostPath", outFile.absolutePath)
+                                put("bytes", outFile.length())
+                                put("durationMs", exportResult.durationMs)
+                                put("width", exportResult.width)
+                                put("height", exportResult.height)
+                                put("videoFrameCount", exportResult.videoFrameCount)
+                                exportResult.videoEncoderName?.let { put("videoEncoder", it) }
+                                exportResult.audioEncoderName?.let { put("audioEncoder", it) }
+                            }
+                            if (saveToGallery) {
+                                runCatching {
+                                    val saved = MediaLibraryEngine.saveToGallery(
+                                        context = context,
+                                        sourcePath = outFile.absolutePath,
+                                        displayName = outFile.name,
+                                        album = album,
+                                    )
+                                    result.put("gallery", saved)
+                                }.onFailure { err ->
+                                    result.put("galleryError", err.message ?: "save failed")
+                                }
+                            }
+                            job.complete(result)
+                        }
+
+                        override fun onError(
+                            composition: Composition,
+                            exportResult: ExportResult,
+                            exportException: ExportException,
+                        ) {
+                            progressRunnable?.let { mainHandler.removeCallbacks(it) }
+                            val detail = buildString {
+                                append(exportException.errorCodeName)
+                                exportException.message?.let { append(": ").append(it) }
+                            }
+                            job.fail(detail)
+                        }
+                    },
+                )
+                .build()
+
+            job.setCancelHook {
+                mainHandler.post {
+                    progressRunnable?.let { mainHandler.removeCallbacks(it) }
+                    runCatching { transformer.cancel() }
+                }
+            }
+
+            try {
+                job.updateProgress(1, "encoding")
+                transformer.start(composition, outFile.absolutePath)
+                val holder = ProgressHolder()
+                val poll = object : Runnable {
+                    override fun run() {
+                        if (job.isCancelled || job.finishedAtMs != null) return
+                        val state = runCatching { transformer.getProgress(holder) }
+                            .getOrDefault(Transformer.PROGRESS_STATE_NOT_STARTED)
+                        if (state == Transformer.PROGRESS_STATE_AVAILABLE) {
+                            job.updateProgress(holder.progress, "encoding")
+                        }
+                        mainHandler.postDelayed(this, 250L)
+                    }
+                }
+                progressRunnable = poll
+                mainHandler.postDelayed(poll, 250L)
+            } catch (error: Exception) {
+                job.fail("Transformer 启动失败：${error.message}")
+            }
+        }
+
+        return job.toJson()
+    }
+
+    private fun buildComposition(
+        context: Context,
+        spec: JSONObject,
+        clipsJson: JSONArray,
+        outputSpec: JSONObject,
+    ): Composition {
+        val primaryItems = ArrayList<EditedMediaItem>(clipsJson.length())
+        for (i in 0 until clipsJson.length()) {
+            val clip = clipsJson.optJSONObject(i)
+                ?: throw DeviceActionException(DeviceDenial(DeviceDenial.BAD_REQUEST, "clips[$i] 必须是对象。"))
+            primaryItems.add(buildClip(context, clip))
+        }
+
+        val sequences = ArrayList<EditedMediaItemSequence>()
+        sequences.add(EditedMediaItemSequence.Builder(primaryItems).build())
+
+        val audioTracks = spec.optJSONArray("audioTracks")
+        if (audioTracks != null) {
+            for (i in 0 until audioTracks.length()) {
+                val track = audioTracks.optJSONObject(i) ?: continue
+                val source = track.optString("source").trim()
+                if (source.isEmpty()) continue
+                val uri = MediaPathResolver.resolveInputUri(context, source)
+                val itemBuilder = MediaItem.Builder().setUri(uri)
+                val startMs = track.optLong("startMs", -1L)
+                val endMs = track.optLong("endMs", -1L)
+                if (startMs >= 0L || endMs > 0L) {
+                    val clipCfg = MediaItem.ClippingConfiguration.Builder().apply {
+                        if (startMs >= 0L) setStartPositionMs(startMs)
+                        if (endMs > 0L) setEndPositionMs(endMs)
+                    }.build()
+                    itemBuilder.setClippingConfiguration(clipCfg)
+                }
+                val audioProcessors = ArrayList<AudioProcessor>()
+                if (track.has("gain")) {
+                    val gain = track.optDouble("gain", 1.0).toFloat().coerceIn(0f, 4f)
+                    val mixer = ChannelMixingAudioProcessor()
+                    mixer.putChannelMixingMatrix(ChannelMixingMatrix.createForConstantGain(1, 2).scaleBy(gain))
+                    mixer.putChannelMixingMatrix(ChannelMixingMatrix.createForConstantGain(2, 2).scaleBy(gain))
+                    audioProcessors.add(mixer)
+                }
+                val edited = EditedMediaItem.Builder(itemBuilder.build())
+                    .setRemoveVideo(true)
+                    .setEffects(Effects(audioProcessors, emptyList()))
+                    .build()
+                val seqBuilder = EditedMediaItemSequence.Builder(listOf(edited))
+                if (track.optBoolean("loop", false)) {
+                    seqBuilder.setIsLooping(true)
+                }
+                sequences.add(seqBuilder.build())
+            }
+        }
+
+        val compositionVideoEffects = ArrayList<Effect>()
+        buildPresentation(outputSpec)?.let { compositionVideoEffects.add(it) }
+        buildOverlayEffect(context, spec.optJSONArray("overlays"))?.let { compositionVideoEffects.add(it) }
+        spec.optJSONObject("glsl")?.let { glsl ->
+            compositionVideoEffects.add(parseGlslEffect(glsl))
+        }
+
+        val compBuilder = Composition.Builder(sequences)
+        if (compositionVideoEffects.isNotEmpty()) {
+            compBuilder.setEffects(Effects(emptyList(), compositionVideoEffects))
+        }
+        val hdrMode = when (outputSpec.optString("hdrMode").trim().lowercase()) {
+            "tone_map_sdr", "sdr" -> Composition.HDR_MODE_TONE_MAP_HDR_TO_SDR_USING_OPEN_GL
+            else -> Composition.HDR_MODE_KEEP_HDR
+        }
+        compBuilder.setHdrMode(hdrMode)
+        return compBuilder.build()
+    }
+
+    private fun buildClip(context: Context, clip: JSONObject): EditedMediaItem {
+        val source = clip.optString("source").trim()
+        val uri = MediaPathResolver.resolveInputUri(context, source)
+        val itemBuilder = MediaItem.Builder().setUri(uri)
+
+        val startMs = clip.optLong("startMs", -1L)
+        val endMs = clip.optLong("endMs", -1L)
+        if (startMs >= 0L || endMs > 0L) {
+            val clipCfg = MediaItem.ClippingConfiguration.Builder().apply {
+                if (startMs >= 0L) setStartPositionMs(startMs)
+                if (endMs > 0L) setEndPositionMs(endMs)
+            }.build()
+            itemBuilder.setClippingConfiguration(clipCfg)
+        }
+
+        val videoEffects = ArrayList<Effect>()
+        val audioProcessors = ArrayList<AudioProcessor>()
+
+        // Crop: [left, right, bottom, top] in normalized device coordinates (-1..1)
+        clip.optJSONArray("crop")?.let { c ->
+            if (c.length() == 4) {
+                videoEffects.add(
+                    Crop(
+                        c.optDouble(0, -1.0).toFloat(),
+                        c.optDouble(1, 1.0).toFloat(),
+                        c.optDouble(2, -1.0).toFloat(),
+                        c.optDouble(3, 1.0).toFloat(),
+                    ),
+                )
+            }
+        }
+
+        val rotation = clip.optDouble("rotation", 0.0).toFloat()
+        val scale = clip.optDouble("scale", 1.0).toFloat()
+        if (rotation != 0f || scale != 1f) {
+            videoEffects.add(
+                ScaleAndRotateTransformation.Builder()
+                    .setRotationDegrees(rotation)
+                    .setScale(scale, scale)
+                    .build(),
+            )
+        }
+
+        if (clip.has("contrast")) {
+            val contrast = clip.optDouble("contrast", 0.0).toFloat().coerceIn(-1f, 1f)
+            if (contrast != 0f) videoEffects.add(Contrast(contrast))
+        }
+
+        if (clip.has("hue") || clip.has("saturation") || clip.has("lightness")) {
+            val hsl = HslAdjustment.Builder()
+                .adjustHue(clip.optDouble("hue", 0.0).toFloat())
+                .adjustSaturation(clip.optDouble("saturation", 0.0).toFloat().coerceIn(-100f, 100f))
+                .adjustLightness(clip.optDouble("lightness", 0.0).toFloat().coerceIn(-100f, 100f))
+                .build()
+            videoEffects.add(hsl)
+        }
+
+        if (clip.optBoolean("grayscale", false)) {
+            videoEffects.add(RgbFilter.createGrayscaleFilter())
+        }
+        if (clip.optBoolean("invert", false)) {
+            videoEffects.add(RgbFilter.createInvertedFilter())
+        }
+
+        clip.optJSONObject("glsl")?.let { glsl ->
+            videoEffects.add(parseGlslEffect(glsl))
+        }
+
+        if (clip.has("gain")) {
+            val gain = clip.optDouble("gain", 1.0).toFloat().coerceIn(0f, 4f)
+            val mixer = ChannelMixingAudioProcessor()
+            mixer.putChannelMixingMatrix(ChannelMixingMatrix.createForConstantGain(1, 2).scaleBy(gain))
+            mixer.putChannelMixingMatrix(ChannelMixingMatrix.createForConstantGain(2, 2).scaleBy(gain))
+            audioProcessors.add(mixer)
+        }
+
+        val editedBuilder = EditedMediaItem.Builder(itemBuilder.build())
+            .setRemoveAudio(clip.optBoolean("removeAudio", false))
+            .setRemoveVideo(clip.optBoolean("removeVideo", false))
+            .setEffects(Effects(audioProcessors, videoEffects))
+
+        val durationMs = clip.optLong("durationMs", -1L)
+        if (durationMs > 0L) {
+            editedBuilder.setDurationUs(durationMs * 1000L)
+        }
+        val frameRate = clip.optInt("frameRate", -1)
+        if (frameRate > 0) {
+            editedBuilder.setFrameRate(frameRate.coerceIn(1, 120))
+        }
+        return editedBuilder.build()
+    }
+
+    private fun buildPresentation(outputSpec: JSONObject): Presentation? {
+        val width = outputSpec.optInt("width", 0)
+        val height = outputSpec.optInt("height", 0)
+        if (width <= 0 && height <= 0) return null
+        val layout = when (outputSpec.optString("layout").trim().lowercase()) {
+            "crop", "scale_to_fit_with_crop" -> Presentation.LAYOUT_SCALE_TO_FIT_WITH_CROP
+            "stretch", "stretch_to_fit" -> Presentation.LAYOUT_STRETCH_TO_FIT
+            else -> Presentation.LAYOUT_SCALE_TO_FIT
+        }
+        return if (width > 0 && height > 0) {
+            Presentation.createForWidthAndHeight(width, height, layout)
+        } else {
+            Presentation.createForHeight(height.coerceAtLeast(16))
+        }
+    }
+
+    private fun buildOverlayEffect(context: Context, overlaysJson: JSONArray?): OverlayEffect? {
+        if (overlaysJson == null || overlaysJson.length() == 0) return null
+        val list = ArrayList<TextureOverlay>()
+        for (i in 0 until overlaysJson.length()) {
+            val spec = overlaysJson.optJSONObject(i) ?: continue
+            val settings = StaticOverlaySettings.Builder()
+                .setBackgroundFrameAnchor(
+                    spec.optDouble("x", 0.0).toFloat().coerceIn(-1f, 1f),
+                    spec.optDouble("y", 0.0).toFloat().coerceIn(-1f, 1f),
+                )
+                .setOverlayFrameAnchor(0f, 0f)
+                .setScale(
+                    spec.optDouble("scale", 1.0).toFloat().coerceIn(0.05f, 4f),
+                    spec.optDouble("scale", 1.0).toFloat().coerceIn(0.05f, 4f),
+                )
+                .setAlphaScale(spec.optDouble("alpha", 1.0).toFloat().coerceIn(0f, 1f))
+                .setRotationDegrees(spec.optDouble("rotation", 0.0).toFloat())
+                .build()
+
+            when (spec.optString("type").trim().lowercase()) {
+                "text" -> {
+                    val text = spec.optString("text")
+                    if (text.isEmpty()) continue
+                    val span = SpannableString(text)
+                    val fg = parseColorOrDefault(spec.optString("color"), Color.WHITE)
+                    span.setSpan(ForegroundColorSpan(fg), 0, text.length, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
+                    val sizePx = spec.optInt("sizePx", 48).coerceIn(12, 240)
+                    span.setSpan(AbsoluteSizeSpan(sizePx), 0, text.length, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
+                    val bgRaw = spec.optString("background").trim()
+                    if (bgRaw.isNotEmpty()) {
+                        val bg = parseColorOrDefault(bgRaw, Color.argb(160, 0, 0, 0))
+                        span.setSpan(BackgroundColorSpan(bg), 0, text.length, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
+                    }
+                    list.add(TextOverlay.createStaticTextOverlay(span, settings))
+                }
+
+                "image" -> {
+                    val source = spec.optString("source").trim()
+                    if (source.isEmpty()) continue
+                    val file = MediaPathResolver.resolveExistingFile(context, source)
+                    val bmp = BitmapFactory.decodeFile(file.absolutePath)
+                        ?: throw DeviceActionException(DeviceDenial(DeviceDenial.BAD_REQUEST, "无法解码贴图：$source"))
+                    list.add(BitmapOverlay.createStaticBitmapOverlay(bmp, settings))
+                }
+            }
+        }
+        return if (list.isEmpty()) null else OverlayEffect(list)
+    }
+
+    private fun parseGlslEffect(glsl: JSONObject): CustomGlslEffect {
+        val fragment = glsl.optString("fragment").trim()
+        if (fragment.isEmpty()) {
+            throw DeviceActionException(DeviceDenial(DeviceDenial.BAD_REQUEST, "glsl.fragment 不能为空。"))
+        }
+        val uniforms = LinkedHashMap<String, FloatArray>()
+        glsl.optJSONObject("uniforms")?.let { obj ->
+            val keys = obj.keys()
+            while (keys.hasNext()) {
+                val key = keys.next()
+                val raw = obj.opt(key)
+                when (raw) {
+                    is Number -> uniforms[key] = floatArrayOf(raw.toFloat())
+                    is JSONArray -> {
+                        val arr = FloatArray(raw.length()) { idx -> raw.optDouble(idx, 0.0).toFloat() }
+                        uniforms[key] = arr
+                    }
+                }
+            }
+        }
+        return CustomGlslEffect(fragmentShader = fragment, uniforms = uniforms)
+    }
+
+    private fun parseColorOrDefault(raw: String?, fallback: Int): Int {
+        val trimmed = raw?.trim().orEmpty()
+        if (trimmed.isEmpty()) return fallback
+        return runCatching { Color.parseColor(trimmed) }.getOrDefault(fallback)
+    }
+
+    private fun normalizeVideoMime(raw: String?): String? = when (raw?.trim()?.lowercase()) {
+        "h264", "avc", "video/avc" -> MimeTypes.VIDEO_H264
+        "h265", "hevc", "video/hevc" -> MimeTypes.VIDEO_H265
+        "av1", "video/av01" -> MimeTypes.VIDEO_AV1
+        else -> null
+    }
+
+    private fun normalizeAudioMime(raw: String?): String? = when (raw?.trim()?.lowercase()) {
+        "aac", "audio/mp4a-latm" -> MimeTypes.AUDIO_AAC
+        else -> null
+    }
+
+    /**
+     * Custom OpenGL ES fragment shader effect running zero-copy inside Media3 Transformer.
+     * Standard uniforms automatically bound when declared by the fragment shader:
+     *  - `uniform sampler2D uTexSampler;` (input video frame)
+     *  - `uniform float uTime;` (frame presentation time in seconds)
+     *  - `uniform vec2 uResolution;` (frame width, height in pixels)
+     *  - `varying vec2 vTexSamplingCoord;` (normalized UV 0..1)
+     */
+    class CustomGlslEffect(
+        private val fragmentShader: String,
+        private val uniforms: Map<String, FloatArray>,
+    ) : GlEffect {
+        override fun toGlShaderProgram(context: Context, useHdr: Boolean): GlShaderProgram =
+            CustomGlslShaderProgram(useHdr, fragmentShader, uniforms)
+    }
+
+    private class CustomGlslShaderProgram(
+        useHdr: Boolean,
+        fragmentShader: String,
+        private val uniforms: Map<String, FloatArray>,
+    ) : BaseGlShaderProgram(useHdr, 1) {
+
+        private val glProgram: GlProgram
+        private var frameWidth = 0
+        private var frameHeight = 0
+
+        init {
+            try {
+                glProgram = GlProgram(VERTEX_SHADER, fragmentShader)
+                glProgram.setBufferAttribute(
+                    "aFramePosition",
+                    GlUtil.getNormalizedCoordinateBounds(),
+                    4,
+                )
+            } catch (error: GlUtil.GlException) {
+                throw VideoFrameProcessingException("GLSL 编译失败：${error.message}", error)
+            }
+        }
+
+        override fun configure(inputWidth: Int, inputHeight: Int): Size {
+            frameWidth = inputWidth
+            frameHeight = inputHeight
+            return Size(inputWidth, inputHeight)
+        }
+
+        override fun drawFrame(inputTexId: Int, presentationTimeUs: Long) {
+            try {
+                glProgram.use()
+                glProgram.setSamplerTexIdUniform("uTexSampler", inputTexId, 0)
+                glProgram.setFloatsUniformIfPresent("uTime", floatArrayOf(presentationTimeUs / 1_000_000f))
+                glProgram.setFloatsUniformIfPresent("uResolution", floatArrayOf(frameWidth.toFloat(), frameHeight.toFloat()))
+                for ((name, values) in uniforms) {
+                    glProgram.setFloatsUniformIfPresent(name, values)
+                }
+                glProgram.bindAttributesAndUniforms()
+                GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+                GlUtil.checkGlError()
+            } catch (error: GlUtil.GlException) {
+                throw VideoFrameProcessingException("GLSL 绘制失败：${error.message}", error)
+            }
+        }
+
+        override fun release() {
+            super.release()
+            runCatching { glProgram.delete() }
+        }
+
+        companion object {
+            private const val VERTEX_SHADER = """
+                #version 100
+                attribute vec4 aFramePosition;
+                varying vec2 vTexSamplingCoord;
+                void main() {
+                  gl_Position = aFramePosition;
+                  vTexSamplingCoord = vec2(aFramePosition.x * 0.5 + 0.5, aFramePosition.y * 0.5 + 0.5);
+                }
+            """
+        }
+    }
+}

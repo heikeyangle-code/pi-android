@@ -251,8 +251,10 @@ dependencies {
     // compiles against; `provider` is required at runtime for the binder handoff
     // (see the ShizukuProvider entry in AndroidManifest.xml). Both are MIT and
     // neither pulls native code.
-    implementation(libs.shizuku.api)
-    implementation(libs.shizuku.provider)
+    implementation(libs.media3.transformer)
+    implementation(libs.media3.effect)
+    implementation(libs.media3.common)
+    implementation(libs.media3.inspector)
 
     testImplementation(libs.junit)
 }

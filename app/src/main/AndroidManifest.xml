@@ -6,7 +6,7 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
 
-    <!-- Long turns must survive the screen going off. -->
+    <!-- Long turns and hardware video exports must survive the screen going off. -->
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
@@ -16,52 +16,15 @@
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
     <!--
-      Device capability bridge. None of these are needed until the user turns on
-      the matching capability group in 设置 → 设备能力 (docs/pi-android-app-design.md
-      §21.4), and each one is requested with a reason naming this exact line when
-      it is missing — never silently.
-        VIBRATE                    → android_vibrate
-        KILL_BACKGROUND_PROCESSES  → android_stop_app
-        ACCESS_*_LOCATION          → android_device_state(what="location") (runtime request)
-        CAMERA                     → android_torch (runtime request). Since API 23
-                                     `CameraManager.setTorchMode` requires it; without
-                                     it some ROMs fail with a message that reads like
-                                     "no flash on this device", which is why the
-                                     missing grant is now reported as NO_PERMISSION.
-        QUERY_ALL_PACKAGES         → keeps android_app(action="list") complete on API 30+, where
-                                     package visibility is filtered by default
+      Native MediaStore gallery access for the media engine (API 33+ granular media
+      permissions; API 34+ partial visual access; API <= 32 legacy read/write).
+      Never requested until the user enables「相册与素材库」in 设置 → 设备能力.
     -->
-    <uses-permission android:name="android.permission.VIBRATE" />
-    <uses-permission android:name="android.permission.KILL_BACKGROUND_PROCESSES" />
-    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
-    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
-    <uses-permission android:name="android.permission.CAMERA" />
-    <uses-permission
-        android:name="android.permission.QUERY_ALL_PACKAGES"
-        tools:ignore="QueryAllPackagesPermission" />
+    <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
+    <uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />
+    <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />
+    <uses-permission android:name="android.permission.READ_MEDIA_VISUAL_USER_SELECTED" />
 
-    <!--
-      Declaring CAMERA would otherwise imply `android.hardware.camera` (and
-      autofocus) as *required* features, which filters the app off devices without
-      a camera in any store listing. This app only ever points the flash at
-      `setTorchMode`, so all three are optional.
-    -->
-    <uses-feature android:name="android.hardware.camera" android:required="false" />
-    <uses-feature android:name="android.hardware.camera.autofocus" android:required="false" />
-    <uses-feature android:name="android.hardware.camera.flash" android:required="false" />
-
-    <!--
-      The pre-scoped-storage path, and only there.
-
-      `minSdk 26` means Android 8/9 are supported, where writing the public
-      Download folder needs WRITE_EXTERNAL_STORAGE and reading another app's file
-      there needs READ_EXTERNAL_STORAGE. Both are declared with `maxSdkVersion` so
-      they are requestable exactly where they still mean anything: on API 29+ the
-      app uses MediaStore, and from API 30 onwards the OS ignores
-      WRITE_EXTERNAL_STORAGE anyway. Before this, the code told the user to "let the
-      maintainer add the permission to the manifest" — i.e. android_download(op="write") could not
-      work at all on the API levels this app claims to support.
-    -->
     <uses-permission
         android:name="android.permission.WRITE_EXTERNAL_STORAGE"
         android:maxSdkVersion="29" />
@@ -70,52 +33,14 @@
         android:maxSdkVersion="32" />
 
     <!--
-      「从设备目录选择」——把一个设备上的真目录当作工作区。
-
-      工作区必须是**真实文件路径**：`PiEngineHost.bootLocked` 把
-      `workspace.absolutePath` 绑进 guest 并把它当作引擎的 cwd
-      （`PiEngineHost.kt:407`、`:451`），而 proot/proroot 的绑定点只吃真路径。
-      SAF 给的是 `content://` 树 URI，能经 `/app/saf/*` 读写，但**不能当工作区根** ——
-      所以这里要的是「所有文件访问」，不是文档选择器。
-
-      No `maxSdkVersion`: on API 30+ this is the only way to reach an arbitrary real
-      directory, and below 30 the OS simply ignores it (the classic
-      WRITE/READ_EXTERNAL_STORAGE pair above is what works there — the runtime check
-      in `WorkspaceExternalPicker` asks for those on old versions and for this one on
-      API 30+, never the old pair on a modern device, where it is meaningless).
-
-      `tools:ignore="ScopedStorage"` is the lint id for this permission: the app uses
-      it for exactly the documented exception (a user-picked directory that a
-      container has to bind-mount), not for broad file browsing for its own sake.
+      「从设备目录选择」——把一个设备上的真目录当作工作区（bind-mount 进 guest）。
     -->
     <uses-permission
         android:name="android.permission.MANAGE_EXTERNAL_STORAGE"
         tools:ignore="ScopedStorage" />
 
-    <!-- Package visibility for the Shizuku manager app (modern & legacy ids),
-         so the status card can distinguish 「未安装」 from 「未运行」. -->
-    <queries>
-        <package android:name="moe.shizuku.privileged.api" />
-        <package android:name="moe.shizuku.manager" />
-    </queries>
-
     <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
 
-    <!--
-      明文 HTTP **全局**放行（用户拍板：「明文开」）。
-
-      为什么需要：渲染层现在真的会去取 markdown 里的 `http(s)` 图片
-      （`bridge/GuestImageBytes.kt` 的 `fromRemote`），而 `app/build.gradle.kts` 的
-      `targetSdk` 默认是 28（那个文件顶部写着理由）—— API 28 起平台默认拒绝明文，于是
-      `http://` 的图片一律在取字节那一步失败，报出来的是
-      `IOException: Cleartext HTTP traffic not permitted`，只有 `https://` 能用。
-
-      范围要说清楚，这一条不是「只放行图片」：`usesCleartextTraffic` 是**整个应用进程**的
-      网络策略开关，Java 网络栈（`HttpURLConnection`/OkHttp）与 `WebView` 的资源加载一起
-      放开，本进程任何一次出站请求都可以走 `http://`。想收窄只能换成 network security
-      config 的按域名白名单，而那要求事先知道用户会贴哪些图片站 —— 做不到，所以这里如实
-      开全局，而不是把范围写得比实际小。
-    -->
     <application
         android:name=".PiApplication"
         android:allowBackup="false"
@@ -133,38 +58,7 @@
         tools:targetApi="36">
 
         <!--
-          Shizuku (dev.rikka.shizuku:provider) delivers the ADB-level binder to this
-          app through this provider. Without it the binder never arrives, so
-          ShizukuShellBackend would report 「未运行」 even while Shizuku is running.
-
-          A provider is only legal *inside* application. Declared one level up, AAPT
-          fails the release build with "unexpected element provider found in
-          manifest" (CI run b1945fd, APK job, step 9 "Assemble arm64 release APK").
-
-          `android:permission="android.permission.INTERACT_ACROSS_USERS_FULL"` is what
-          the Shizuku-API README specifies for the declaration: it keeps ordinary apps
-          from calling the provider, so only the platform (and therefore Shizuku) can.
-        -->
-        <provider
-            android:name="rikka.shizuku.ShizukuProvider"
-            android:authorities="${applicationId}.shizuku"
-            android:enabled="true"
-            android:exported="true"
-            android:multiprocess="false"
-            android:permission="android.permission.INTERACT_ACROSS_USERS_FULL" />
-
-        <!--
-          「用其他应用打开」：把一个工作区文件以 `content://` URI + 读权限交给系统里的应用
-          （`WorkspaceViewer.openWithOtherApp`）。
-
-          为什么必须有 provider：这些文件在应用私有目录里（`<files>/pi/runtime/rootfs/…`），
-          别的应用读不到；而 `file://` 从 Android 7 起交给另一个应用会抛
-          `FileUriExposedException`。唯一的通道就是 FileProvider 的 URI +
-          `FLAG_GRANT_READ_URI_PERMISSION`。
-
-          路径范围见 `res/xml/file_paths.xml`：**只有 `<files>/pi/` 这一棵**。
-          `exported="false"` 挡住外面直接查询它；`grantUriPermissions="true"` 是必须的，
-          否则连我们自己的显式授权也传不出去 —— 授权仍然是一次一个 URI 的，不是开放整棵树。
+          「用其他应用打开」：通过 FileProvider 把工作区文件以 content:// URI 交给系统应用。
         -->
         <provider
             android:name="androidx.core.content.FileProvider"
@@ -188,57 +82,14 @@
             </intent-filter>
         </activity>
 
-        <!-- Keeps a running turn alive while the app is backgrounded. -->
+        <!-- Keeps a running turn or hardware video export alive while backgrounded. -->
         <service
             android:name=".service.PiEngineService"
             android:exported="false"
             android:foregroundServiceType="specialUse">
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
-                android:value="Runs a local AI coding agent (pi) whose tool calls run while backgrounded" />
-        </service>
-
-        <!--
-          Device capability bridge: the only component in the app that can read the
-          screen and inject input. Deliberately not exported and protected by
-          BIND_ACCESSIBILITY_SERVICE, so only the platform can bind it. The user
-          still has to enable it by hand in Settings → Accessibility, and every
-          capability behind it additionally needs the matching opt-in switch
-          (docs/pi-android-app-design.md §21.4, §23.2).
-        -->
-        <!--
-          `android:description` is deliberately absent: AAPT requires a
-          @string/... reference there, and the user-visible wording already
-          lives in res/xml/accessibility_service_config.xml, which is what the
-          accessibility settings screen actually reads.
-        -->
-        <service
-            android:name=".bridge.DeviceAccessibilityService"
-            android:exported="false"
-            android:label="@string/accessibility_service_label"
-            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
-            <intent-filter>
-                <action android:name="android.accessibilityservice.AccessibilityService" />
-            </intent-filter>
-            <meta-data
-                android:name="android.accessibilityservice"
-                android:resource="@xml/accessibility_service_config" />
-        </service>
-
-        <!--
-          通知监听（并入「基础」能力组，端点 `/app/notify/*`）。
-
-          它没有别的入口：系统只把通知内容交给自己绑定过的 listener，而绑定要求
-          用户先在 系统设置 → 通知 → 通知使用权 里勾选本应用。`BIND_NOTIFICATION_LISTENER_SERVICE`
-          保证只有系统能绑它。
-        -->
-        <service
-            android:name=".bridge.PiNotificationListener"
-            android:exported="true"
-            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
-            <intent-filter>
-                <action android:name="android.service.notification.NotificationListenerService" />
-            </intent-filter>
+                android:value="Runs a local AI coding agent (pi) whose tool calls and media renders run while backgrounded" />
         </service>
 
     </application>

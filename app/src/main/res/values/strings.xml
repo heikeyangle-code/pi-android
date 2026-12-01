@@ -15,8 +15,6 @@
     <string name="action_stop">Stop</string>
     <string name="action_open">Open</string>
 
-    <string name="accessibility_service_label">PI Device Bridge</string>
-    <string name="accessibility_service_description">Allows PI to read the screen, tap, swipe, type, and take screenshots. Turning this off immediately revokes these capabilities from the agent.</string>
 
     <!-- Navigation & destinations -->
     <string name="nav_chat">Chat</string>

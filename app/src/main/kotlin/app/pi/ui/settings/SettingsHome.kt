@@ -81,9 +81,9 @@ fun SettingsHome(
     }
     val capUsable = capStates.count { it.usable }
     val capSupporting = if (capStates.isEmpty() || capUsable == 0) {
-        tr("未启用（0 Token 占用）· 屏幕自动化、系统交互与设备 Shell", "Disabled (0 Token) · Screen automation, system & device shell")
+        tr("未启用（0 Token 占用）· 相册素材、硬件视频剪辑与 GPU 渲染", "Disabled (0 Token) · MediaStore, Media3 video & GPU render")
     } else {
-        tr("$capUsable/${capStates.size} 组就绪 · 屏幕自动化、系统交互与设备 Shell", "$capUsable/${capStates.size} active · Screen automation, system & device shell")
+        tr("$capUsable/${capStates.size} 组就绪 · 相册素材、硬件视频剪辑与 GPU 渲染", "$capUsable/${capStates.size} active · MediaStore, Media3 video & GPU render")
     }
 
     val listState = androidx.compose.foundation.lazy.rememberLazyListState()

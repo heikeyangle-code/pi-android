@@ -15,8 +15,6 @@
     <string name="action_stop">停止</string>
     <string name="action_open">打开</string>
 
-    <string name="accessibility_service_label">PI 设备桥</string>
-    <string name="accessibility_service_description">让 PI 读取屏幕、点按、滑动、输入与截屏。关闭后 Agent 立即失去这些能力。</string>
 
     <!-- Navigation & destinations -->
     <string name="nav_chat">对话</string>

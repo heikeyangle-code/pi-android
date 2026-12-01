@@ -4,28 +4,17 @@ import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
+import android.os.Environment
 import androidx.core.content.ContextCompat
 import java.util.Collections
 
 /**
- * A refusal with a machine-readable code and a human sentence.
- *
- * [code] deliberately mirrors the DSH bridge semantics the design doc asks for
- * (design §21.4: 沿用 DISABLED/NO_PERMISSION 语义), and the model is instructed to
- * relay [reason] verbatim rather than invent an explanation.
+ * A refusal with a machine-readable code and a concise human-readable reason.
  */
 data class DeviceDenial(
     val code: String,
     val reason: String,
     val hint: String? = null,
-    /**
-     * True when calling the exact same endpoint again, unchanged, has a real
-     * chance of succeeding. This is the one field that tells the model the
-     * difference between 「重试」 and 「找人」, so it is a property of the code
-     * rather than something each call site has to remember to state:
-     * `BUSY`, `NOT_CONNECTED` and a dropped bridge are retryable; a disabled
-     * capability, a policy block and a bad parameter never are.
-     */
     val retryable: Boolean = false,
 ) {
     companion object {
@@ -37,37 +26,7 @@ data class DeviceDenial(
         const val UNAUTHORIZED = "UNAUTHORIZED"
         const val ERROR = "ERROR"
         const val BLOCKED_BY_POLICY = "BLOCKED_BY_POLICY"
-
-        /**
-         * Another gesture is already in flight on the accessibility channel, or
-         * the platform cancelled ours. Nothing about the request is wrong: wait
-         * ~1s and send it again. Distinct from [UNSUPPORTED] on purpose — the old
-         * code returned UNSUPPORTED for both, which reads as "this device cannot
-         * do it" and sends the model (and the user) down the wrong path.
-         */
         const val BUSY = "BUSY"
-
-        /**
-         * The accessibility service is enabled in Settings but the platform has
-         * not (re)bound it yet — the normal state for a second or two after the
-         * user flips the switch, after a reboot, or after the app is updated.
-         * Not a settings problem, so the wording must not send the user back to
-         * Settings: it is a "wait 1s and retry" state.
-         */
-        const val NOT_CONNECTED = "NOT_CONNECTED"
-
-        /**
-         * `startActivity` returned without throwing (Android 10+ does not throw
-         * for a dropped background start) and the foreground package never
-         * changed. The request was not delivered, so this must never be reported
-         * as a success.
-         */
-        const val BLOCKED_BACKGROUND = "BLOCKED_BACKGROUND"
-
-        /**
-         * The engine could not reach the loopback bridge at all: the app process
-         * is gone, the bridge is stopped, or the token is stale after a restart.
-         */
         const val BRIDGE_DOWN = "BRIDGE_DOWN"
     }
 
@@ -78,23 +37,8 @@ data class DeviceDenial(
 }
 
 /**
- * The opt-in state behind the authorization page (UI spec §5.6).
- *
- * Two layers, on purpose:
- *  - **persisted** — the card's switch. Stored in SharedPreferences, survives
- *    restarts, and is the user's standing decision.
- *  - **session** — the card's 「本会话暂时禁用」 quick switch. In memory only, so
- *    a user who is nervous about one task can cut a capability without having to
- *    remember to turn it back on afterwards.
- *
- * The store also folds in the Android-side preconditions (the accessibility
- * service being enabled, a runtime permission being granted) so that a group can
- * be switched *on* and still report a precise reason why it cannot work yet.
- * That distinction is the whole point: "关闭" and "已开启但系统未授权" need
- * different actions from the user, so they must not read the same.
- *
- * A single instance per process is shared with the UI (see [get]) so the
- * in-memory session overrides are the same set the HTTP server consults.
+ * Persisted opt-in state and per-session temporary pause switches for the native
+ * media & GPU capability groups.
  */
 class DeviceCapabilityStore private constructor(context: Context) {
 
@@ -104,21 +48,17 @@ class DeviceCapabilityStore private constructor(context: Context) {
     private val _version = kotlinx.coroutines.flow.MutableStateFlow(0)
     val version: kotlinx.coroutines.flow.StateFlow<Int> = _version
 
-    /** The user's standing decision for [capability], ignoring the session switch. */
     fun isPersistentlyEnabled(capability: DeviceCapability): Boolean =
         prefs.getBoolean(prefKey(capability), capability.defaultEnabled)
 
     fun isSessionDisabled(capability: DeviceCapability): Boolean =
         sessionDisabled.contains(capability.id)
 
-    /** Persisted decision **and** not cut for this session. */
     fun isEnabled(capability: DeviceCapability): Boolean =
         isPersistentlyEnabled(capability) && !isSessionDisabled(capability)
 
     fun setEnabled(capability: DeviceCapability, enabled: Boolean) {
         prefs.edit().putBoolean(prefKey(capability), enabled).apply()
-        // Switching a group off clears its session override, so turning it back
-        // on cannot leave a stale "暂时禁用" behind.
         if (!enabled) sessionDisabled.remove(capability.id)
         _version.value = _version.value + 1
     }
@@ -137,7 +77,7 @@ class DeviceCapabilityStore private constructor(context: Context) {
             !persisted ->
                 "设备能力「${capability.title}」已关闭。请让用户在 pi-android 的「设置 → 设备能力」中打开「${capability.title}」后重试。"
             sessionOff ->
-                "设备能力「${capability.title}」在本会话中被用户暂时禁用（App 里的「本会话暂时禁用」开关）。请让用户在本会话内重新打开它，或开一个新会话。"
+                "设备能力「${capability.title}」在本会话中被用户暂时禁用。请让用户在本会话内重新打开它，或开启新会话。"
             denial != null -> denial.reason
             else -> null
         }
@@ -152,149 +92,80 @@ class DeviceCapabilityStore private constructor(context: Context) {
 
     fun states(): List<DeviceCapabilityState> = DeviceCapability.entries.map { state(it) }
 
-    /**
-     * The gate every endpoint goes through. Returns `null` when the capability is
-     * usable, otherwise a [DeviceDenial] carrying the reason to relay.
-     */
     fun check(capability: DeviceCapability): DeviceDenial? {
         val state = state(capability)
         if (state.usable) return null
         val denial = androidPrecondition(capability)
-        if (denial != null && denial.retryable && state.enabled && state.enabledForSession) {
-            // A transient system-side state (the accessibility service is still
-            // rebinding) must keep its own code: reporting it as NO_PERMISSION
-            // reads as "go to Settings", which is exactly what the user should
-            // *not* do. `state.reason` is the same sentence, kept single-sourced.
-            return denial.copy(reason = state.reason ?: denial.reason)
-        }
         val code = if (!state.enabled || !state.enabledForSession) {
             DeviceDenial.DISABLED
         } else {
-            DeviceDenial.NO_PERMISSION
+            denial?.code ?: DeviceDenial.NO_PERMISSION
         }
         return DeviceDenial(
             code = code,
             reason = state.reason ?: "设备能力不可用。",
             hint = denial?.hint,
+            retryable = denial?.retryable == true,
         )
     }
 
-    /**
-     * Android-side precondition for a group. The accessibility group is the one
-     * that needs a system service rather than a permission; getting this wrong in
-     * either direction produces the worst UX in the app (a switch that looks on
-     * and does nothing), so it is checked here rather than at call time.
-     */
     private fun androidPrecondition(capability: DeviceCapability): DeviceDenial? = when (capability) {
-        DeviceCapability.Accessibility -> when (DeviceAccessibilityService.state(appContext)) {
-            DeviceAccessibilityService.State.CONNECTED -> null
-
-            // Enabled in Settings but not bound yet. Two opposite mistakes live
-            // here and both were made before: telling the user to go to Settings
-            // (they already did), or reporting a flat failure (it recovers by
-            // itself). It is a retry state, so it says so and carries a code the
-            // caller can act on.
-            DeviceAccessibilityService.State.ENABLED_NOT_CONNECTED -> DeviceDenial(
-                code = DeviceDenial.NOT_CONNECTED,
-                reason = "无障碍已启用但系统未连上（正在重连）。",
-                hint = "等约 1 秒重试；仍失败让用户重开「设置 → 无障碍 → PI 设备桥」。",
-                retryable = true,
-            )
-
-            DeviceAccessibilityService.State.NOT_ENABLED -> DeviceDenial(
-                code = DeviceDenial.NO_PERMISSION,
-                reason = "无障碍服务未启用，无法操作屏幕。",
-                hint = "让用户在「设置 → 设备能力 → 无障碍服务」启用 PI 设备桥。",
-            )
-        }
-
-        DeviceCapability.Shell ->
-            if (DeviceShellGuard.backends().any { it.available }) {
+        DeviceCapability.MediaLibrary ->
+            if (hasMediaReadPermission()) {
                 null
             } else {
                 DeviceDenial(
                     code = DeviceDenial.NO_PERMISSION,
-                    reason = "Shell 已开启但没有可用后端。",
-                    hint = "应用自身身份后端（uid=${android.os.Process.myUid()}）；Shizuku 未接入。",
+                    reason = "缺少系统相册/媒体读取权限。",
+                    hint = "请让用户在「设置 → 设备能力 → 相册与素材库」点「授予媒体读取权限」。",
                 )
             }
 
-        // 系统交互组（剪贴板、应用启动、电量、分享等）不设强制存储前置；
-        // 通知使用权、定位、相机（手电筒）均按端点各自按需检查。
-        DeviceCapability.Basic -> null
-    }
-
-    /** True when the app already holds the location runtime permission. */
-    fun hasLocationPermission(): Boolean {
-        val fine = ContextCompat.checkSelfPermission(appContext, Manifest.permission.ACCESS_FINE_LOCATION)
-        val coarse = ContextCompat.checkSelfPermission(appContext, Manifest.permission.ACCESS_COARSE_LOCATION)
-        return fine == PackageManager.PERMISSION_GRANTED || coarse == PackageManager.PERMISSION_GRANTED
+        // VideoEngine and GpuRenderer operate on workspace files and Android hardware
+        // codecs/GPU directly; no extra runtime permission is required to start.
+        DeviceCapability.VideoEngine -> null
+        DeviceCapability.GpuRenderer -> null
     }
 
     /**
-     * The pre-API-29 storage path.
-     *
-     * The manifest declares `WRITE_EXTERNAL_STORAGE` with `maxSdkVersion="29"` and
-     * `READ_EXTERNAL_STORAGE` with `maxSdkVersion="32"`, so both are requestable
-     * exactly where they still mean something and invisible above that. Before this
-     * the code told the user to add the permission to the manifest — the reason
-     * `android_download` simply could not work on Android 8/9,
-     * which `minSdk 26` says this app supports.
+     * True when the app holds permission to query system MediaStore images/video/audio.
+     * On API 30+, MANAGE_EXTERNAL_STORAGE also covers reading shared media files.
      */
-    fun hasLegacyStoragePermission(): Boolean {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) return true
-        val read = ContextCompat.checkSelfPermission(appContext, Manifest.permission.READ_EXTERNAL_STORAGE)
-        if (read != PackageManager.PERMISSION_GRANTED) return false
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) return true
-        val write = ContextCompat.checkSelfPermission(appContext, Manifest.permission.WRITE_EXTERNAL_STORAGE)
-        return write == PackageManager.PERMISSION_GRANTED
+    fun hasMediaReadPermission(): Boolean {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && Environment.isExternalStorageManager()) {
+            return true
+        }
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val images = granted(Manifest.permission.READ_MEDIA_IMAGES)
+            val video = granted(Manifest.permission.READ_MEDIA_VIDEO)
+            val audio = granted(Manifest.permission.READ_MEDIA_AUDIO)
+            val partial = Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
+                granted(Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED)
+            images || video || audio || partial
+        } else {
+            granted(Manifest.permission.READ_EXTERNAL_STORAGE)
+        }
     }
 
-    /** The permissions the storage card should request on this API level. */
-    fun legacyStoragePermissions(): List<String> = buildList {
-        if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.P) add(Manifest.permission.WRITE_EXTERNAL_STORAGE)
-        if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.S_V2) add(Manifest.permission.READ_EXTERNAL_STORAGE)
-    }
-
-    /** True when the app may post notifications (always true below API 33). */
-    fun hasNotificationPermission(): Boolean =
+    /** Permissions to request when the user taps「授予媒体读取权限」. */
+    fun mediaPermissionsToRequest(): List<String> = buildList {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            ContextCompat.checkSelfPermission(appContext, Manifest.permission.POST_NOTIFICATIONS) ==
-                PackageManager.PERMISSION_GRANTED
+            add(Manifest.permission.READ_MEDIA_IMAGES)
+            add(Manifest.permission.READ_MEDIA_VIDEO)
+            add(Manifest.permission.READ_MEDIA_AUDIO)
         } else {
-            true
+            add(Manifest.permission.READ_EXTERNAL_STORAGE)
+            if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.P) {
+                add(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+            }
         }
+    }
 
-    /** True when the app holds the VIBRATE permission (a normal permission). */
-    fun hasVibratePermission(): Boolean =
-        ContextCompat.checkSelfPermission(appContext, Manifest.permission.VIBRATE) ==
-            PackageManager.PERMISSION_GRANTED
+    /** True on Android 13+ (API 33+) where AGSL RuntimeShader is natively available. */
+    fun supportsAgsl(): Boolean = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
 
-    /** True when the app holds CAMERA, which `setTorchMode` has required since API 23. */
-    fun hasCameraPermission(): Boolean =
-        ContextCompat.checkSelfPermission(appContext, Manifest.permission.CAMERA) ==
-            PackageManager.PERMISSION_GRANTED
-
-    /**
-     * The camera precondition, checked per *endpoint* rather than per group.
-     *
-     * The 系统交互与硬件 group also carries location, the sensor list, the battery reading and
-     * the clipboard, none of which need CAMERA. So a missing grant must not
-     * make the whole group unusable — but it must be reported as `NO_PERMISSION` with
-     * the camera permission named, and never as "this device has no flash". Before the
-     * manifest declared CAMERA, that mis-reporting was guaranteed on every ROM that
-     * enforces the permission.
-     */
-    fun cameraPrecondition(): DeviceDenial? =
-        if (hasCameraPermission()) {
-            null
-        } else {
-            DeviceDenial(
-                code = DeviceDenial.NO_PERMISSION,
-                reason = "控制手电筒需要 CAMERA 权限（API 23+ 要求）。",
-                hint = "让用户在「设置 → 设备能力 → 系统交互与硬件」点「授予相机(手电筒)」；部分设备需先用一次相机。",
-            )
-        }
+    private fun granted(permission: String): Boolean =
+        ContextCompat.checkSelfPermission(appContext, permission) == PackageManager.PERMISSION_GRANTED
 
     companion object {
         private const val PREFS_NAME = "pi-device-capabilities"
