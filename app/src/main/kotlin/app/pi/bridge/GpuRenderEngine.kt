@@ -24,6 +24,7 @@ import android.os.Looper
 import android.view.Surface
 import android.view.View
 import android.webkit.ConsoleMessage
+import android.webkit.CookieManager
 import android.webkit.WebChromeClient
 import android.webkit.WebSettings
 import android.webkit.WebView
@@ -40,14 +41,16 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 
 /**
- * Offscreen GPU rendering engine:
+ * Offscreen GPU & headless WebView engine:
  *  1. **AGSL (`RuntimeShader` + `HardwareRenderer` + `RenderNode`, Android 13+)**:
  *     Renders procedural shaders or photo filters directly on GPU into PNG/JPEG or
  *     deterministic fixed-FPS MP4 via `MediaCodec.createInputSurface()` + `MediaMuxer`.
- *  2. **Deterministic `WebView` + `MediaCodec`**:
- *     Loads local HTML/CSS/SVG/Canvas/WebGL scenes offscreen, drives `window.__renderAt(ms)`
- *     step-by-step at exact frame timestamps, and hardware-encodes into PNG/JPEG or MP4
- *     with zero frame drops.
+ *  2. **Headless `WebView` (`loadUrl` / local HTML + `CookieManager` + `MediaCodec`)**:
+ *     - `extract` mode: loads a remote URL or local HTML, waits for SPA/selector settle,
+ *       optionally runs custom JS (`evalJs`), extracts title/text/links/HTML, manages
+ *       app-scoped `CookieManager` cookies, and optionally saves a screenshot.
+ *     - `image` / `video` mode: renders HTML/SVG/Canvas/WebGL or remote pages into PNG/JPG
+ *       or frame-accurate MP4 by stepping `window.__renderAt(timeMs)` into `MediaCodec`.
  */
 object GpuRenderEngine {
 
@@ -273,7 +276,7 @@ object GpuRenderEngine {
             totalFrames = totalFrames,
             outFile = outFile,
             job = job,
-        ) { surface, frameIndex, presentationTimeUs ->
+        ) { surface, _, presentationTimeUs ->
             val timeSec = presentationTimeUs / 1_000_000f
             runCatching { shader.setFloatUniform("uTime", timeSec) }
             val canvas = surface.lockHardwareCanvas()
@@ -297,22 +300,37 @@ object GpuRenderEngine {
         }
     }
 
-    // -------------------------------------------------------------- WebView ----
+    // ------------------------------------------------------ Headless WebView ----
 
     fun startWebRender(context: Context, spec: JSONObject): JSONObject {
+        val url = spec.optString("url").trim()
         val htmlInline = spec.optString("html").trim()
         val htmlPath = spec.optString("htmlPath").trim()
-        if (htmlInline.isEmpty() && htmlPath.isEmpty()) {
+        if (url.isEmpty() && htmlInline.isEmpty() && htmlPath.isEmpty()) {
             throw DeviceActionException(
-                DeviceDenial(DeviceDenial.BAD_REQUEST, "web_render 需要提供 html 或 htmlPath。"),
+                DeviceDenial(DeviceDenial.BAD_REQUEST, "web_render 需要提供 url、html 或 htmlPath 之一。"),
             )
         }
-        val mode = spec.optString("mode", "video").trim().lowercase()
-        val width = alignEven(spec.optInt("width", 1080).coerceIn(64, 2160))
-        val height = alignEven(spec.optInt("height", 1920).coerceIn(64, 2160))
+        if (url.isNotEmpty() && !url.startsWith("http://", ignoreCase = true) && !url.startsWith("https://", ignoreCase = true)) {
+            throw DeviceActionException(
+                DeviceDenial(DeviceDenial.BAD_REQUEST, "url 必须以 http:// 或 https:// 开头。"),
+            )
+        }
+
+        val defaultMode = if (url.isNotEmpty()) "extract" else "video"
+        val mode = spec.optString("mode", defaultMode).trim().lowercase()
+        val width = alignEven(spec.optInt("width", if (mode == "extract") 1280 else 1080).coerceIn(64, 2160))
+        val height = alignEven(spec.optInt("height", if (mode == "extract") 800 else 1920).coerceIn(64, 2160))
         val fps = spec.optInt("fps", 30).coerceIn(1, 60)
         val durationMs = spec.optLong("durationMs", 3000L).coerceIn(100L, 120_000L)
         val timeMs = spec.optLong("timeMs", 0L).coerceAtLeast(0L)
+        val waitMs = spec.optLong("waitMs", if (url.isNotEmpty()) 500L else 120L).coerceIn(0L, 15_000L)
+        val waitForSelector = spec.optString("waitForSelector").trim().takeIf { it.isNotEmpty() }
+        val evalJs = spec.optString("evalJs").trim().takeIf { it.isNotEmpty() }
+        val includeHtml = spec.optBoolean("includeHtml", false)
+        val userAgent = spec.optString("userAgent").trim().takeIf { it.isNotEmpty() }
+        val headers = parseStringMap(spec.optJSONObject("headers"))
+        val cookiesSpec = spec.optJSONObject("cookies")
         val bitrate = spec.optInt("bitrate", 8_000_000).coerceIn(500_000, 40_000_000)
         val format = spec.optString("format", if (mode == "video") "mp4" else "png").trim().lowercase()
         val saveToGallery = spec.optBoolean("saveToGallery", false)
@@ -320,11 +338,16 @@ object GpuRenderEngine {
 
         val sourceFile = if (htmlPath.isNotEmpty()) MediaPathResolver.resolveExistingFile(context, htmlPath) else null
         val defaultExt = if (mode == "video") "mp4" else if (format == "jpg" || format == "jpeg") "jpg" else "png"
-        val outFile = MediaPathResolver.resolveOutputFile(
-            context,
-            spec.optString("outputPath").takeIf { it.isNotBlank() },
-            "web_${System.currentTimeMillis()}.$defaultExt",
-        )
+        val outputPathRaw = spec.optString("outputPath").takeIf { it.isNotBlank() }
+        val outFile = if (mode == "extract" && outputPathRaw == null) {
+            null
+        } else {
+            MediaPathResolver.resolveOutputFile(
+                context,
+                outputPathRaw,
+                "web_${System.currentTimeMillis()}.$defaultExt",
+            )
+        }
 
         val job = MediaJobManager.create("web_render")
         job.updateProgress(0, "loading_webview")
@@ -334,6 +357,7 @@ object GpuRenderEngine {
             try {
                 val result = runWebRenderPipeline(
                     context = context,
+                    url = url,
                     htmlInline = htmlInline,
                     sourceFile = sourceFile,
                     mode = mode,
@@ -342,13 +366,20 @@ object GpuRenderEngine {
                     fps = fps,
                     durationMs = durationMs,
                     timeMs = timeMs,
+                    waitMs = waitMs,
+                    waitForSelector = waitForSelector,
+                    evalJs = evalJs,
+                    includeHtml = includeHtml,
+                    userAgent = userAgent,
+                    headers = headers,
+                    cookiesSpec = cookiesSpec,
                     bitrate = bitrate,
                     useJpeg = defaultExt == "jpg",
                     outFile = outFile,
                     job = job,
                 )
                 if (!job.isCancelled) {
-                    if (saveToGallery) {
+                    if (saveToGallery && outFile != null && outFile.isFile) {
                         runCatching {
                             result.put(
                                 "gallery",
@@ -368,6 +399,7 @@ object GpuRenderEngine {
     @SuppressLint("SetJavaScriptEnabled")
     private fun runWebRenderPipeline(
         context: Context,
+        url: String,
         htmlInline: String,
         sourceFile: File?,
         mode: String,
@@ -376,9 +408,16 @@ object GpuRenderEngine {
         fps: Int,
         durationMs: Long,
         timeMs: Long,
+        waitMs: Long,
+        waitForSelector: String?,
+        evalJs: String?,
+        includeHtml: Boolean,
+        userAgent: String?,
+        headers: Map<String, String>,
+        cookiesSpec: JSONObject?,
         bitrate: Int,
         useJpeg: Boolean,
-        outFile: File,
+        outFile: File?,
         job: MediaJobManager.JobHandle,
     ): JSONObject {
         val webViewRef = AtomicReference<WebView?>(null)
@@ -388,20 +427,43 @@ object GpuRenderEngine {
 
         mainHandler.post {
             try {
+                val cookieManager = CookieManager.getInstance()
+                cookieManager.setAcceptCookie(true)
+                if (cookiesSpec != null) {
+                    if (cookiesSpec.optBoolean("clear", false)) {
+                        cookieManager.removeAllCookies(null)
+                    }
+                    val setList = cookiesSpec.optJSONArray("set")
+                    if (setList != null) {
+                        for (i in 0 until setList.length()) {
+                            val item = setList.optJSONObject(i) ?: continue
+                            val cUrl = item.optString("url").trim().ifEmpty { url }
+                            val cVal = item.optString("cookie").trim()
+                            if (cUrl.isNotEmpty() && cVal.isNotEmpty()) {
+                                cookieManager.setCookie(cUrl, cVal)
+                            }
+                        }
+                    }
+                    cookieManager.flush()
+                }
+
                 val wv = WebView(context.applicationContext)
+                cookieManager.setAcceptThirdPartyCookies(wv, true)
                 wv.setLayerType(View.LAYER_TYPE_SOFTWARE, null)
-                wv.setBackgroundColor(Color.TRANSPARENT)
+                wv.setBackgroundColor(if (mode == "extract") Color.WHITE else Color.TRANSPARENT)
                 wv.settings.apply {
                     javaScriptEnabled = true
                     domStorageEnabled = true
-                    allowFileAccess = true
+                    databaseEnabled = true
+                    allowFileAccess = sourceFile != null || htmlInline.isNotEmpty()
                     @Suppress("DEPRECATION")
-                    allowFileAccessFromFileURLs = true
+                    allowFileAccessFromFileURLs = sourceFile != null || htmlInline.isNotEmpty()
                     @Suppress("DEPRECATION")
                     allowUniversalAccessFromFileURLs = false
-                    cacheMode = WebSettings.LOAD_NO_CACHE
+                    cacheMode = WebSettings.LOAD_DEFAULT
                     useWideViewPort = true
                     loadWithOverviewMode = true
+                    if (userAgent != null) userAgentString = userAgent
                 }
                 wv.webChromeClient = object : WebChromeClient() {
                     override fun onConsoleMessage(msg: ConsoleMessage): Boolean {
@@ -414,7 +476,7 @@ object GpuRenderEngine {
                     }
                 }
                 wv.webViewClient = object : WebViewClient() {
-                    override fun onPageFinished(view: WebView, url: String?) {
+                    override fun onPageFinished(view: WebView, finishedUrl: String?) {
                         loadLatch.countDown()
                     }
                 }
@@ -424,13 +486,19 @@ object GpuRenderEngine {
                 wv.layout(0, 0, width, height)
                 webViewRef.set(wv)
 
-                if (sourceFile != null) {
-                    val baseUrl = "file://${sourceFile.parentFile?.absolutePath ?: ""}/"
-                    val html = sourceFile.readText(Charsets.UTF_8)
-                    wv.loadDataWithBaseURL(baseUrl, html, "text/html", "UTF-8", null)
-                } else {
-                    val baseUrl = DeviceWorkspace.shellPath()?.let { "file://$it/" } ?: "about:blank"
-                    wv.loadDataWithBaseURL(baseUrl, htmlInline, "text/html", "UTF-8", null)
+                when {
+                    url.isNotEmpty() -> {
+                        if (headers.isNotEmpty()) wv.loadUrl(url, headers) else wv.loadUrl(url)
+                    }
+                    sourceFile != null -> {
+                        val baseUrl = "file://${sourceFile.parentFile?.absolutePath ?: ""}/"
+                        val html = sourceFile.readText(Charsets.UTF_8)
+                        wv.loadDataWithBaseURL(baseUrl, html, "text/html", "UTF-8", null)
+                    }
+                    else -> {
+                        val baseUrl = DeviceWorkspace.shellPath()?.let { "file://$it/" } ?: "about:blank"
+                        wv.loadDataWithBaseURL(baseUrl, htmlInline, "text/html", "UTF-8", null)
+                    }
                 }
             } catch (error: Exception) {
                 loadError.set(error.message ?: "WebView init failed")
@@ -438,9 +506,9 @@ object GpuRenderEngine {
             }
         }
 
-        if (!loadLatch.await(15, TimeUnit.SECONDS)) {
+        if (!loadLatch.await(20, TimeUnit.SECONDS)) {
             destroyWebView(webViewRef.get())
-            throw IllegalStateException("WebView 加载页面超时（15s）。")
+            throw IllegalStateException("WebView 加载页面超时（20s）。")
         }
         loadError.get()?.let {
             destroyWebView(webViewRef.get())
@@ -448,16 +516,80 @@ object GpuRenderEngine {
         }
         val wv = webViewRef.get() ?: throw IllegalStateException("WebView 初始化失败。")
 
-        // Allow fonts/layout one short settle tick.
-        Thread.sleep(120L)
+        if (waitMs > 0L) Thread.sleep(waitMs)
+        if (waitForSelector != null) {
+            waitForDomSelector(wv, waitForSelector, timeoutMs = 8_000L)
+        }
 
         try {
+            if (mode == "extract") {
+                job.updateProgress(60, "extracting_dom")
+                val jsEvalOut = if (evalJs != null) evalJsSync(wv, evalJs) else null
+                val extractScript = """
+                    (() => {
+                      const links = Array.from(document.querySelectorAll('a[href]')).slice(0, 80).map(a => ({
+                        text: (a.innerText || '').trim().slice(0, 120),
+                        href: a.href
+                      })).filter(x => x.href);
+                      return JSON.stringify({
+                        title: document.title || '',
+                        url: location.href,
+                        text: (document.body ? document.body.innerText : '') || '',
+                        links: links,
+                        html: ${if (includeHtml) "document.documentElement.outerHTML" else "null"}
+                      });
+                    })()
+                """.trimIndent()
+                val rawJson = evalJsSync(wv, extractScript)
+                val parsed = parseEvaluatedJsonObject(rawJson)
+                val finalUrl = parsed.optString("url").ifEmpty { url }
+
+                val out = JSONObject().apply {
+                    put("mode", "extract")
+                    put("url", finalUrl)
+                    put("title", parsed.optString("title"))
+                    put("text", parsed.optString("text"))
+                    put("links", parsed.optJSONArray("links") ?: JSONArray())
+                    if (includeHtml && !parsed.isNull("html")) {
+                        put("html", parsed.optString("html"))
+                    }
+                    if (jsEvalOut != null) put("jsResult", jsEvalOut)
+                    if (cookiesSpec?.optBoolean("get", false) == true && finalUrl.isNotEmpty()) {
+                        val cm = CookieManager.getInstance()
+                        cm.flush()
+                        put("cookies", cm.getCookie(finalUrl) ?: "")
+                    }
+                    if (consoleErrors.isNotEmpty()) put("consoleErrors", JSONArray(consoleErrors))
+                }
+
+                if (outFile != null) {
+                    job.updateProgress(85, "capturing_screenshot")
+                    val bmp = captureWebViewBitmap(wv, width, height)
+                    try {
+                        FileOutputStream(outFile).use { stream ->
+                            bmp.compress(
+                                if (useJpeg) Bitmap.CompressFormat.JPEG else Bitmap.CompressFormat.PNG,
+                                if (useJpeg) 92 else 100,
+                                stream,
+                            )
+                        }
+                    } finally {
+                        bmp.recycle()
+                    }
+                    out.put("screenshotPath", MediaPathResolver.toGuestPath(context, outFile))
+                    out.put("screenshotBytes", outFile.length())
+                }
+                return out
+            }
+
+            val targetFile = requireNotNull(outFile) { "缺少输出文件路径。" }
             if (mode != "video") {
                 job.updateProgress(40, "capturing_image")
-                stepWebClock(wv, timeMs)
+                if (evalJs != null) evalJsSync(wv, evalJs)
+                if (timeMs > 0L) stepWebClock(wv, timeMs)
                 val bmp = captureWebViewBitmap(wv, width, height)
                 try {
-                    FileOutputStream(outFile).use { stream ->
+                    FileOutputStream(targetFile).use { stream ->
                         bmp.compress(
                             if (useJpeg) Bitmap.CompressFormat.JPEG else Bitmap.CompressFormat.PNG,
                             if (useJpeg) 92 else 100,
@@ -469,15 +601,16 @@ object GpuRenderEngine {
                 }
                 return JSONObject().apply {
                     put("mode", "image")
-                    put("path", MediaPathResolver.toGuestPath(context, outFile))
-                    put("hostPath", outFile.absolutePath)
+                    put("path", MediaPathResolver.toGuestPath(context, targetFile))
+                    put("hostPath", targetFile.absolutePath)
                     put("width", width)
                     put("height", height)
-                    put("bytes", outFile.length())
+                    put("bytes", targetFile.length())
                     if (consoleErrors.isNotEmpty()) put("consoleErrors", JSONArray(consoleErrors))
                 }
             }
 
+            if (evalJs != null) evalJsSync(wv, evalJs)
             val totalFrames = ((durationMs * fps) / 1000L).coerceAtLeast(1L).toInt()
             val frameBmp = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
             val frameCanvas = Canvas(frameBmp)
@@ -488,9 +621,9 @@ object GpuRenderEngine {
                     fps = fps,
                     bitrate = bitrate,
                     totalFrames = totalFrames,
-                    outFile = outFile,
+                    outFile = targetFile,
                     job = job,
-                ) { surface, frameIndex, presentationTimeUs ->
+                ) { surface, _, presentationTimeUs ->
                     val tMs = presentationTimeUs / 1000L
                     stepWebClock(wv, tMs)
                     drawWebViewIntoCanvas(wv, frameBmp, frameCanvas)
@@ -507,19 +640,56 @@ object GpuRenderEngine {
 
             return JSONObject().apply {
                 put("mode", "video")
-                put("path", MediaPathResolver.toGuestPath(context, outFile))
-                put("hostPath", outFile.absolutePath)
+                put("path", MediaPathResolver.toGuestPath(context, targetFile))
+                put("hostPath", targetFile.absolutePath)
                 put("width", width)
                 put("height", height)
                 put("fps", fps)
                 put("durationMs", durationMs)
                 put("frames", totalFrames)
-                put("bytes", outFile.length())
+                put("bytes", targetFile.length())
                 if (consoleErrors.isNotEmpty()) put("consoleErrors", JSONArray(consoleErrors))
             }
         } finally {
+            runCatching { CookieManager.getInstance().flush() }
             destroyWebView(wv)
         }
+    }
+
+    private fun waitForDomSelector(wv: WebView, selector: String, timeoutMs: Long) {
+        val escaped = JSONObject.quote(selector)
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (System.currentTimeMillis() < deadline) {
+            val found = evalJsSync(wv, "Boolean(document.querySelector($escaped))")
+            if (found == "true") return
+            Thread.sleep(150L)
+        }
+    }
+
+    private fun evalJsSync(wv: WebView, script: String): String {
+        val latch = CountDownLatch(1)
+        val resultRef = AtomicReference<String>("null")
+        mainHandler.post {
+            wv.evaluateJavascript(script) { value ->
+                resultRef.set(value ?: "null")
+                latch.countDown()
+            }
+        }
+        latch.await(5, TimeUnit.SECONDS)
+        return resultRef.get()
+    }
+
+    private fun parseEvaluatedJsonObject(raw: String): JSONObject {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty() || trimmed == "null") return JSONObject()
+        return runCatching {
+            val unwrapped = if (trimmed.startsWith("\"")) {
+                JSONObject("{\"v\":$trimmed}").getString("v")
+            } else {
+                trimmed
+            }
+            JSONObject(unwrapped)
+        }.getOrDefault(JSONObject())
     }
 
     private fun stepWebClock(wv: WebView, timeMs: Long) {
@@ -665,6 +835,18 @@ object GpuRenderEngine {
                 is Number -> out[k] = floatArrayOf(v.toFloat())
                 is JSONArray -> out[k] = FloatArray(v.length()) { idx -> v.optDouble(idx, 0.0).toFloat() }
             }
+        }
+        return out
+    }
+
+    private fun parseStringMap(obj: JSONObject?): Map<String, String> {
+        if (obj == null) return emptyMap()
+        val out = LinkedHashMap<String, String>()
+        val keys = obj.keys()
+        while (keys.hasNext()) {
+            val k = keys.next()
+            val v = obj.optString(k)
+            if (v.isNotEmpty()) out[k] = v
         }
         return out
     }

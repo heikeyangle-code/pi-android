@@ -135,17 +135,31 @@ const VideoComposeParams = Type.Object({
 });
 
 const WebRenderParams = Type.Object({
+	url: Type.Optional(Type.String({ description: "http(s) URL for headless WebView browsing/extraction/capture" })),
 	html: Type.Optional(Type.String({ description: "inline HTML document" })),
 	htmlPath: Type.Optional(Type.String({ description: "workspace .html file path" })),
-	mode: Type.Optional(StringEnum(["video", "image"] as const, { description: "default video" })),
-	width: Type.Optional(Type.Number({ description: "px (default 1080)" })),
-	height: Type.Optional(Type.Number({ description: "px (default 1920)" })),
-	fps: Type.Optional(Type.Number({ description: "1..60 (default 30)" })),
+	mode: Type.Optional(StringEnum(["extract", "image", "video"] as const, { description: "default extract for url, video for html" })),
+	width: Type.Optional(Type.Number({ description: "viewport px" })),
+	height: Type.Optional(Type.Number({ description: "viewport px" })),
+	waitMs: Type.Optional(Type.Number({ description: "extra settle ms after load (0..15000)" })),
+	waitForSelector: Type.Optional(Type.String({ description: "CSS selector to wait for before extract/capture" })),
+	evalJs: Type.Optional(Type.String({ description: "JS expression evaluated after page settle" })),
+	includeHtml: Type.Optional(Type.Boolean({ description: "extract: include rendered outerHTML" })),
+	headers: Type.Optional(Type.Record(Type.String(), Type.String(), { description: "extra HTTP headers for url" })),
+	userAgent: Type.Optional(Type.String({ description: "custom User-Agent" })),
+	cookies: Type.Optional(
+		Type.Object({
+			set: Type.Optional(Type.Array(Type.Object({ url: Type.String(), cookie: Type.String() }))),
+			get: Type.Optional(Type.Boolean({ description: "return app-scoped WebView cookies for final URL" })),
+			clear: Type.Optional(Type.Boolean({ description: "clear app-scoped WebView cookies before load" })),
+		}),
+	),
+	fps: Type.Optional(Type.Number({ description: "video fps 1..60 (default 30)" })),
 	durationMs: Type.Optional(Type.Number({ description: "video duration ms (default 3000)" })),
 	timeMs: Type.Optional(Type.Number({ description: "image mode timestamp ms" })),
 	bitrate: Type.Optional(Type.Number({ description: "bps (default 8000000)" })),
 	format: Type.Optional(StringEnum(["mp4", "png", "jpg"] as const)),
-	outputPath: Type.Optional(Type.String({ description: "workspace output path" })),
+	outputPath: Type.Optional(Type.String({ description: "workspace output path (optional screenshot in extract mode)" })),
 	saveToGallery: Type.Optional(Type.Boolean()),
 	album: Type.Optional(Type.String()),
 });
@@ -225,7 +239,7 @@ function buildGuidance(usable: Set<string>): string {
 		lines.push("- `video_compose`: hardware-accelerated Media3 Transformer timeline (trim/concat clips, still-to-video, overlays, audio mixing, custom GLSL ES 1.00 filters).");
 	}
 	if (usable.has("gpu_renderer")) {
-		lines.push("- Deferred GPU tools (`tool_search` namespace `android_media`): `web_render` (deterministic HTML/SVG/WebGL → MP4/PNG via `window.__renderAt(timeMs)`) and `shader_render` (Android 13+ AGSL `RuntimeShader` → PNG/MP4).");
+		lines.push("- Deferred WebView/GPU tools (`tool_search` namespace `android_media`): `web_render` (headless WebView URL extraction, JS eval, app-scoped CookieManager, & HTML/SVG/WebGL → PNG/MP4) and `shader_render` (Android 13+ AGSL `RuntimeShader` → PNG/MP4).");
 	}
 	return lines.join("\n");
 }
@@ -307,12 +321,15 @@ export default async function (pi: ExtensionAPI) {
 	pi.registerTool({
 		name: "web_render",
 		label: "WebView Render",
-		description: "Deterministic offscreen WebView + MediaCodec renderer for HTML/CSS/SVG/Canvas/WebGL to MP4 or PNG. Expose window.__renderAt(timeMs) for frame-accurate video.",
-		promptSnippet: "Render HTML/SVG/Canvas/WebGL animations to MP4 or PNG via WebView + MediaCodec",
+		description: "Android headless WebView engine: browse/extract http(s) URLs with JS & app-scoped CookieManager, or render HTML/SVG/Canvas/WebGL to PNG/MP4 (supports window.__renderAt(timeMs)).",
+		promptSnippet: "Headless Android WebView for JS page extraction, screenshots, cookies, and HTML-to-MP4 rendering",
+		promptGuidelines: [
+			"Use web_render(url, mode=\"extract\") for JS-rendered web pages and web_render(html/htmlPath, mode=\"video\") for frame-accurate HTML animations.",
+		],
 		namespace: MEDIA_NAMESPACE,
 		exposure: "deferred",
 		executionMode: "sequential",
-		annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
+		annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
 		parameters: WebRenderParams,
 		async execute(_toolCallId, params: Static<typeof WebRenderParams>, signal, onUpdate) {
 			const started = await bridgeCall<JobStatus>("/app/render/web", params as unknown as Record<string, unknown>, signal, 30_000);
