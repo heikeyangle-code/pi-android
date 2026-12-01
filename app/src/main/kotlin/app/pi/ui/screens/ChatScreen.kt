@@ -641,6 +641,19 @@ internal fun ChatBody(
         handlePickedUris(uris)
     }
 
+    val pendingShare by session.pendingShare.collectAsStateWithLifecycle()
+    LaunchedEffect(pendingShare?.id) {
+        val share = pendingShare ?: return@LaunchedEffect
+        session.consumeIncomingShare(share.id)
+        if (!share.text.isNullOrBlank()) {
+            historyIndex = -1
+            setDraftWithCursor(if (draft.isBlank()) share.text else "$draft\n${share.text}")
+        }
+        if (share.uris.isNotEmpty()) {
+            handlePickedUris(share.uris)
+        }
+    }
+
     fun clipboardImageUri(): android.net.Uri? {
         val sysClipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
             ?: return null
@@ -2651,7 +2664,7 @@ internal fun ChatBody(
             stagedCount = attachments.size,
             maxPerMessage = state.meta.model?.inputLimits?.images?.maxPerMessage,
             onPickPhotos = {
-                photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
             },
             onPickFiles = {
                 filePicker.launch(arrayOf("*/*"))

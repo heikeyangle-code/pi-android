@@ -14,6 +14,10 @@
     <string name="engine_idle_text">空闲</string>
     <string name="action_stop">停止</string>
     <string name="action_open">打开</string>
+    <string name="action_cancel_jobs">取消任务</string>
+    <string name="media_job_title">PI 正在后台渲染</string>
+    <string name="media_job_text">%1$s · %2$d%%</string>
+    <string name="media_job_text_multi">%1$s · %2$d%%（另有 %3$d 项）</string>
 
 
     <!-- Navigation & destinations -->

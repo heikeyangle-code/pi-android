@@ -43,8 +43,14 @@ object PiEngineLifecyclePolicy {
      */
     const val ACTION_STOP = "app.pi.action.STOP_ENGINE"
 
+    /** Notification action that cancels active background media/GPU jobs without killing the engine. */
+    const val ACTION_CANCEL_MEDIA_JOBS = "app.pi.action.CANCEL_MEDIA_JOBS"
+
+    /** Internal service start action when waking foreground protection solely for background media jobs. */
+    const val ACTION_MEDIA_JOB_UPDATE = "app.pi.action.MEDIA_JOB_UPDATE"
+
     /** What one `onStartCommand` means. */
-    enum class StartCommand { StartEngine, StopEngine }
+    enum class StartCommand { StartEngine, StopEngine, CancelMediaJobs, MediaJobUpdate }
 
     /**
      * What a start command means, including the one the framework sends by itself.
@@ -58,50 +64,40 @@ object PiEngineLifecyclePolicy {
      */
     fun startCommand(action: String?, systemRestart: Boolean): StartCommand = when {
         action == ACTION_STOP -> StartCommand.StopEngine
+        action == ACTION_CANCEL_MEDIA_JOBS -> StartCommand.CancelMediaJobs
+        action == ACTION_MEDIA_JOB_UPDATE -> StartCommand.MediaJobUpdate
         systemRestart -> StartCommand.StopEngine
         else -> StartCommand.StartEngine
     }
 
     /**
      * Whether the CPU must stay awake: while the runtime is being unpacked and pi is
-     * starting (both are CPU-bound with nothing on screen), or while a turn is
-     * running (a model call plus unbounded tool calls — the whole reason the service
-     * exists).
+     * starting (both are CPU-bound with nothing on screen), while a turn is running,
+     * or while a native hardware media/GPU job is exporting in the background.
      *
      * Deliberately **not** "while the service runs": an idle engine that is merely
      * alive needs no CPU, and a lock held for hours is how a phone loses battery to
-     * an app that is doing nothing. It is also what makes the six-hour cap
-     * (`PiEngineService.WAKE_LOCK_TIMEOUT_MS`) harmless for every ordinary case: the
-     * lock is taken per busy period, so it only ever expires inside a single
-     * six-hour-long turn.
+     * an app that is doing nothing.
      */
-    fun shouldHoldWakeLock(booting: Boolean, turnRunning: Boolean): Boolean = booting || turnRunning
+    fun shouldHoldWakeLock(
+        booting: Boolean,
+        turnRunning: Boolean,
+        mediaJobsActive: Boolean = false,
+    ): Boolean = booting || turnRunning || mediaJobsActive
 
     /**
      * Whether the foreground service should exist right now.
      *
-     * `keepAlive` is the user's switch (`app.runtime.keepAlive`); the other two say
-     * whether there is anything to protect — an attached engine, or a boot in
-     * progress. After the engine exits on its own, this is false: a foreground
-     * service with no engine is a permanent notification about a process that does
-     * not exist, and the honest state is the engine's own (`Boot.Failed` + 重试).
-     */
-    /**
-     * @param turnRunning 此刻是否有一轮正在跑（模型调用 + 工具调用）。
-     *
-     * **回合进行中一律保活，与 `app.runtime.keepAlive` 无关。** 这条是 2026-11-02 补的：
-     * 那个开关的语义是"空闲时也别让引擎退出"，而旧判定把它当成了"要不要保护正在干活的
-     * 引擎"——关掉开关的人（或默认被改过的构建）在跑 `npm run build` 时没有任何前台服务，
-     * Android 的内存回收会把整棵进程树收走，用户看到的就是「引擎被系统结束了」那一屏。
-     * 打包/构建这种一跑几分钟的回合正是最需要前台服务的时候，它不该取决于一个描述
-     * "后台保活"的开关。
+     * `keepAlive` is the user's switch (`app.runtime.keepAlive`); `turnRunning` and
+     * `mediaJobsActive` always keep foreground protection active while work is in flight.
      */
     fun shouldServiceRun(
         keepAlive: Boolean,
         engineAttached: Boolean,
         bootInProgress: Boolean,
         turnRunning: Boolean = false,
-    ): Boolean = bootInProgress || (engineAttached && (keepAlive || turnRunning))
+        mediaJobsActive: Boolean = false,
+    ): Boolean = bootInProgress || mediaJobsActive || (engineAttached && (keepAlive || turnRunning))
 
     /**
      * How long a one-second countdown may sleep: up to the moment its displayed

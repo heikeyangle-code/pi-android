@@ -25,6 +25,7 @@ import androidx.compose.material.icons.automirrored.filled.InsertDriveFile
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowUpward
+import androidx.compose.material.icons.filled.Audiotrack
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Checklist
 import androidx.compose.material.icons.filled.Close
@@ -37,6 +38,7 @@ import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Language
+import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.filled.Search
@@ -1600,6 +1602,13 @@ internal fun EntryGlyph(kind: WorkspaceEntryKind, name: String = "") {
 
         kind == WorkspaceEntryKind.Image -> Icon(
             Icons.Filled.Image,
+            contentDescription = null,
+            modifier = Modifier.size(PiSettingsMetrics.searchIconSize),
+            tint = tint,
+        )
+
+        kind == WorkspaceEntryKind.Media -> Icon(
+            if (ext in setOf("mp3", "m4a", "aac", "ogg", "opus", "wav", "flac")) Icons.Filled.Audiotrack else Icons.Filled.Movie,
             contentDescription = null,
             modifier = Modifier.size(PiSettingsMetrics.searchIconSize),
             tint = tint,

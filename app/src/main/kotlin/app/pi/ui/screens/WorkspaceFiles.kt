@@ -54,6 +54,9 @@ internal enum class WorkspaceEntryKind {
      */
     Image,
 
+    /** 音视频：查看器内直接使用 Jetpack Media3 ExoPlayer 原生播放。 */
+    Media,
+
     /** 二进制：查看器不展开，只给类型与大小，并由系统里的应用去打开。 */
     Binary,
 }
@@ -101,6 +104,9 @@ internal sealed interface WorkspaceOpen {
      * `MimeTypeMap` 按后缀判断 —— 多一个没人读的字段就是第二份真相。
      */
     data object Image : WorkspaceOpen
+
+    /** 音视频：**一个字节也不读**，交给原生 Media3 ExoPlayer 流式硬解播放。 */
+    data object Media : WorkspaceOpen
 
     /** 二进制：不展开内容。 */
     data class Binary(val sizeBytes: Long, val typeLabel: String) : WorkspaceOpen
@@ -167,14 +173,24 @@ internal object WorkspaceFiles {
         "png", "jpg", "jpeg", "gif", "webp", "bmp", "ico", "heic", "avif",
     )
 
-    /** 已知的二进制后缀（`.so` / 压缩包 / 数据库 / 音视频 …）。图片不在这里，见 [IMAGE_SUFFIXES]。 */
+    private val AUDIO_SUFFIXES = setOf(
+        "mp3", "m4a", "aac", "ogg", "opus", "wav", "flac",
+    )
+
+    private val MEDIA_SUFFIXES = AUDIO_SUFFIXES + setOf(
+        "mp4", "m4v", "mkv", "webm", "mov", "3gp",
+    )
+
+    /** 已知的二进制后缀（`.so` / 压缩包 / 数据库 …）。图片与音视频分别走 [IMAGE_SUFFIXES] 与 [MEDIA_SUFFIXES]。 */
     private val BINARY_SUFFIXES = setOf(
         "so", "dylib", "dll", "a", "o", "class", "dex", "jar", "apk", "aar", "zip",
         "gz", "tgz", "bz2", "xz", "zst", "7z", "rar", "tar",
-        "mp3", "m4a", "aac", "ogg", "opus", "wav", "flac", "mp4", "mkv", "webm", "mov",
         "ttf", "otf", "woff", "woff2", "pdf", "db", "sqlite", "sqlite3", "bin", "dat",
         "keystore", "jks", "p12", "pfx",
     )
+
+    fun isAudioOnly(file: File): Boolean =
+        file.name.substringAfterLast('.', "").lowercase(Locale.US) in AUDIO_SUFFIXES
 
     /** A directory's newest mtime would need a walk; the board shows the directory's own. */
     fun list(dir: File): Result<List<WorkspaceEntry>> = runCatching {
@@ -197,20 +213,11 @@ internal object WorkspaceFiles {
         childCount = if (file.isDirectory) file.list()?.size ?: 0 else 0,
     )
 
-    /**
-     * 一个文件是文本、HTML、图片、目录还是二进制。
-     *
-     * 后缀先判（`.so` 一眼就是二进制，`.png` 一眼就该画出来），后缀不确定时**闻一下头部**：
-     * 出现 NUL 字节就当二进制。这个判据来自 `file(1)` 的经典做法，也是 pi 自己区分文本行的
-     * 做法。
-     *
-     * 图片优先于二进制：两边都只看后缀，而图片是**能渲染**的那一类 —— 顺序写反就等于把
-     * 图片重新丢回"二进制"。
-     */
     fun kindOf(file: File): WorkspaceEntryKind {
         val name = file.name.lowercase(Locale.US)
         val suffix = name.substringAfterLast('.', "")
         if (suffix in IMAGE_SUFFIXES) return WorkspaceEntryKind.Image
+        if (suffix in MEDIA_SUFFIXES) return WorkspaceEntryKind.Media
         if (suffix == "html" || suffix == "htm") return WorkspaceEntryKind.Html
         if (suffix in BINARY_SUFFIXES) return WorkspaceEntryKind.Binary
         return if (looksBinary(file)) WorkspaceEntryKind.Binary else WorkspaceEntryKind.Text
@@ -689,6 +696,7 @@ internal object WorkspaceFiles {
         // 图片**不在这里读**：查看器按自己的目标框采样解码（`decodePiImageFile`），
         // 这里读一遍就等于一张 4000px 的截图先在内存里躺一份。
         if (kind == WorkspaceEntryKind.Image) return WorkspaceOpen.Image
+        if (kind == WorkspaceEntryKind.Media) return WorkspaceOpen.Media
         if (kind == WorkspaceEntryKind.Binary) {
             return WorkspaceOpen.Binary(file.length(), binaryLabel(file))
         }

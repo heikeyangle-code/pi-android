@@ -36,6 +36,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -128,8 +129,12 @@ fun DeviceCapabilityScreen(
         revision++
     }
 
-    LaunchedEffect(Unit) {
-        DeviceShizuku.addPermissionResultListener { refresh() }
+    DisposableEffect(Unit) {
+        val listener: (Boolean) -> Unit = { refresh() }
+        DeviceShizuku.addPermissionResultListener(listener)
+        onDispose {
+            DeviceShizuku.removePermissionResultListener(listener)
+        }
     }
 
     LaunchedEffect(revision, screenVisible, diagnosticsExpanded) {

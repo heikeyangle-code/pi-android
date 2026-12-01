@@ -873,8 +873,8 @@ internal fun AttachmentPickerSheet(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 AttachmentSourceTile(
-                    title = tr("相册图片", "Photos"),
-                    subtitle = tr("支持多选与智能压缩", "Multi-select with smart resize"),
+                    title = tr("相册图片/视频", "Photos & Videos"),
+                    subtitle = tr("免存储权限多选图片或视频", "Pick photos & videos directly"),
                     icon = androidx.compose.material.icons.Icons.Filled.PhotoLibrary,
                     modifier = Modifier.weight(1f),
                     onClick = {

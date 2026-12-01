@@ -78,14 +78,69 @@ object MediaPathResolver {
         }
     }
 
+    private val allowedContentAuthorities = setOf(
+        "media",
+        "com.android.providers.media",
+        "com.android.providers.media.documents",
+        "com.android.providers.downloads.documents",
+        "com.android.externalstorage.documents",
+    )
+
+    internal fun isAllowedContentAuthority(authority: String?): Boolean {
+        if (authority.isNullOrBlank()) return false
+        return authority.lowercase() in allowedContentAuthorities
+    }
+
+    /** Strips anything unsafe for a single filename/id segment (no slashes, `..`, or control chars). */
+    fun sanitizeFileToken(raw: String, fallback: String = "item", maxLen: Int = 48): String {
+        val cleaned = raw.trim().replace(Regex("[^A-Za-z0-9._-]"), "_").trim('.', '_')
+        return cleaned.take(maxLen).ifEmpty { fallback }
+    }
+
+    private fun blockedSensitivePaths(context: Context): List<String> {
+        val paths = piPaths(context)
+        val candidates = listOf(
+            paths.agentDir,
+            File(paths.rootfs, "root/.pi/agent/auth.json"),
+            File(paths.rootfs, "root/.pi/agent/mcp-auth.json"),
+            File(paths.rootfs, "root/.pi/agent/device-bridge.json"),
+            File(paths.rootfs, "root/.pi/device-bridge.json"),
+            File(paths.home, "device-bridge-audit.log"),
+        )
+        val out = LinkedHashSet<String>()
+        for (item in candidates) {
+            val canonical = canonicalOf(item).path.trimEnd('/')
+            if (canonical.isNotEmpty()) out.add(canonical)
+            val abs = item.absolutePath.trimEnd('/')
+            if (abs.isNotEmpty()) out.add(abs)
+        }
+        return out.toList()
+    }
+
+    internal fun isPathBlocked(canonicalPath: String, blockedPaths: List<String>): Boolean {
+        val clean = canonicalPath.trimEnd('/')
+        if (clean.isEmpty()) return true
+        return blockedPaths.any { blocked ->
+            clean == blocked || clean.startsWith("$blocked/")
+        }
+    }
+
+    private fun isAllowedTarget(
+        canonicalPath: String,
+        allowed: List<String>,
+        blocked: List<String>,
+    ): Boolean = isWithinAllowedRoots(canonicalPath, allowed) && !isPathBlocked(canonicalPath, blocked)
+
     private fun requireAllowedFile(context: Context, file: File, rawLabel: String): File {
         val canonical = canonicalOf(file)
-        if (!isWithinAllowedRoots(canonical.path, allowedRoots(context))) {
+        val allowed = allowedRoots(context)
+        val blocked = blockedSensitivePaths(context)
+        if (!isAllowedTarget(canonical.path, allowed, blocked)) {
             throw DeviceActionException(
                 DeviceDenial(
                     code = DeviceDenial.BLOCKED_BY_POLICY,
-                    reason = "路径超出允许的媒体读写目录：$rawLabel",
-                    hint = "仅允许访问工作区、guest rootfs、外部存储（/sdcard）或应用媒体输出子目录。",
+                    reason = "路径超出允许的媒体读写目录或命中受保护凭据文件：$rawLabel",
+                    hint = "仅允许访问工作区、普通 guest 文件、外部存储（/sdcard）或应用媒体输出子目录，禁止读写桥接令牌与认证目录。",
                 ),
             )
         }
@@ -96,13 +151,25 @@ object MediaPathResolver {
     fun isContentUri(raw: String): Boolean =
         normalizeRaw(raw).startsWith("content://", ignoreCase = true)
 
-    /** Resolves an existing input source to a [Uri] (either `content://` or `file://`). */
+    /** Resolves an existing input source to a [Uri] (either allowlisted `content://` or `file://`). */
     fun resolveInputUri(context: Context, raw: String): Uri {
         val cleaned = normalizeRaw(raw)
         if (cleaned.isEmpty()) {
             throw DeviceActionException(DeviceDenial(DeviceDenial.BAD_REQUEST, "缺少输入路径或 URI。"))
         }
-        if (cleaned.startsWith("content://", ignoreCase = true)) return Uri.parse(cleaned)
+        if (cleaned.startsWith("content://", ignoreCase = true)) {
+            val parsed = Uri.parse(cleaned)
+            if (!isAllowedContentAuthority(parsed.authority)) {
+                throw DeviceActionException(
+                    DeviceDenial(
+                        code = DeviceDenial.BLOCKED_BY_POLICY,
+                        reason = "拒绝访问非媒体库的 content:// URI：${parsed.authority ?: "(empty)"}",
+                        hint = "仅允许访问系统 MediaStore / Documents 媒体 URI，禁止读取其他应用的 ContentProvider。",
+                    ),
+                )
+            }
+            return parsed
+        }
         if (cleaned.startsWith("file://", ignoreCase = true)) {
             val parsedPath = Uri.parse(cleaned).path.orEmpty()
             if (parsedPath.isEmpty()) {
@@ -129,12 +196,13 @@ object MediaPathResolver {
             throw DeviceActionException(DeviceDenial(DeviceDenial.BAD_REQUEST, "文件路径不能为空。"))
         }
         val allowed = allowedRoots(context)
+        val blocked = blockedSensitivePaths(context)
         var blockedMatch = false
 
         val direct = File(cleaned)
         if (direct.isAbsolute && direct.isFile) {
             val canonical = canonicalOf(direct)
-            if (isWithinAllowedRoots(canonical.path, allowed)) return canonical
+            if (isAllowedTarget(canonical.path, allowed, blocked)) return canonical
             blockedMatch = true
         }
 
@@ -146,7 +214,7 @@ object MediaPathResolver {
             val f = File(candidate)
             if (!f.isFile) continue
             val canonical = canonicalOf(f)
-            if (isWithinAllowedRoots(canonical.path, allowed)) return canonical
+            if (isAllowedTarget(canonical.path, allowed, blocked)) return canonical
             blockedMatch = true
         }
 
@@ -155,7 +223,7 @@ object MediaPathResolver {
                 DeviceDenial(
                     code = DeviceDenial.BLOCKED_BY_POLICY,
                     reason = "拒绝访问受保护路径：$cleaned",
-                    hint = "禁止读取应用私有目录或越界路径。",
+                    hint = "禁止读取应用私有目录、桥接令牌、认证凭据或越界路径。",
                 ),
             )
         }

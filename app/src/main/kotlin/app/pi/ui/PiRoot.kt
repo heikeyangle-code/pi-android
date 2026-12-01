@@ -651,6 +651,13 @@ fun PiRoot() {
         session.state.map { it.models }.distinctUntilChanged()
     }.collectAsStateWithLifecycle(initialValue = session.state.value.models)
     val overlayState by session.overlay.collectAsStateWithLifecycle()
+    val pendingShare by session.pendingShare.collectAsStateWithLifecycle()
+    LaunchedEffect(pendingShare?.id) {
+        if (pendingShare != null) {
+            closeOverlay()
+            destinationName = PiDestination.Chat.name
+        }
+    }
     var pendingTerminalCwd by remember { mutableStateOf<String?>(null) }
     var navImeInitialized by remember { mutableStateOf(false) }
     LaunchedEffect(current, overlayState?.slot) {

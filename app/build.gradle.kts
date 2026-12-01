@@ -248,11 +248,13 @@ dependencies {
     implementation(libs.termux.terminal.emulator)
     implementation(libs.termux.terminal.view)
 
-    // Native Android media editing & inspection (Media3 1.11.1).
+    // Native Android media editing, playback & inspection (Media3 1.11.1).
     implementation(libs.media3.transformer)
     implementation(libs.media3.effect)
     implementation(libs.media3.common)
+    implementation(libs.media3.exoplayer)
     implementation(libs.media3.inspector)
+    implementation(libs.media3.inspector.frame)
 
     // Elevated (uid=2000 / root) shell via official Shizuku UserService (AIDL)
     // and ShizukuProvider (auto-initializes Sui as well). MIT, no native code.

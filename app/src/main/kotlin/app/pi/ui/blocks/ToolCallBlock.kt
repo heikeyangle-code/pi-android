@@ -209,6 +209,9 @@ fun ToolCallBlock(
         paramText.isNotEmpty() ||
         item.images.isNotEmpty() ||
         item.details != null
+    val mediaOutputFile = remember(item.details, state) {
+        if (state == ToolState.Success) extractToolOutputMediaFile(item.details) else null
+    }
     ToolActionMenu(command = commandText, output = item.output, fullOutputPath = fullOutputPath) {
         BlockColumn(modifier) {
             if (isSelfShell) {
@@ -232,6 +235,9 @@ fun ToolCallBlock(
                             expandHint = { hidden -> tr("还有 $hidden 行，点击展开", "$hidden more lines, tap to expand") },
                         )
                         ToolImages(item.images, onImageClick)
+                        if (mediaOutputFile != null) {
+                            PiInlineMediaCard(file = mediaOutputFile)
+                        }
                     }
                 }
             } else {
@@ -488,6 +494,9 @@ fun ToolCallBlock(
                 // position, tap handling and the whole pi argument are [ToolImages]' own
                 // KDoc (one place, because every tool card paints them now).
                 ToolImages(item.images, onImageClick)
+                if (mediaOutputFile != null) {
+                    PiInlineMediaCard(file = mediaOutputFile)
+                }
 
                 ToolFooter(text = footer)
             }

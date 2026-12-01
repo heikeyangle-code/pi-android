@@ -1,11 +1,14 @@
 package app.pi.bridge
 
+import android.Manifest
 import android.content.ContentResolver
 import android.content.ContentUris
 import android.content.ContentValues
 import android.content.Context
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.ImageDecoder
 import android.media.ExifInterface
 import android.media.MediaExtractor
 import android.media.MediaFormat
@@ -16,26 +19,78 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Environment
 import android.provider.MediaStore
+import androidx.annotation.OptIn
+import androidx.core.content.ContextCompat
+import androidx.media3.common.C
+import androidx.media3.common.ColorInfo
+import androidx.media3.common.Format
+import androidx.media3.common.MediaItem
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.effect.Presentation
+import androidx.media3.exoplayer.SeekParameters
+import androidx.media3.inspector.MediaExtractorCompat
+import androidx.media3.inspector.MetadataRetriever
+import androidx.media3.inspector.frame.FrameExtractor
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
+import java.util.UUID
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 
 /**
- * Native Android MediaStore + MediaMetadataRetriever + MediaExtractor engine:
- *  - Query device images, videos, and audio with structured metadata.
- *  - Inspect resolution, rotation, duration, FPS, bitrate, per-track codec/audio/subtitle metadata, and HDR color transfer.
- *  - Extract scaled keyframes directly into the Linux guest workspace so multimodal models
- *    can inspect footage before editing.
- *  - Copy MediaStore assets into the workspace, or publish rendered MP4/PNG/JPG/M4A files
- *    back into the system Gallery via MediaStore (`IS_PENDING` on API 29+).
+ * Native Android MediaStore + Jetpack Media3 Inspector (`MetadataRetriever`, `MediaExtractorCompat`,
+ * `FrameExtractor`) + `ExifInterface` + `ImageDecoder` engine:
+ *  - Query device images, videos, audio, and albums with Android 14+ partial-access reporting.
+ *  - Inspect full per-track codec/HDR `ColorInfo` metadata via official Media3 `MetadataRetriever`,
+ *    and full EXIF + Android 14+ UltraHDR gainmap presence for images.
+ *  - Strip or update image EXIF metadata cleanly via official `ExifInterface`.
+ *  - Extract GPU-decoded, HDR-to-SDR tone-mapped frames or smart representative thumbnails via
+ *    official Media3 `FrameExtractor` (sync or tracked async job), with API 28+ `BitmapParams`
+ *    platform fallback and collision-free output naming.
+ *  - Import MediaStore items into the workspace or publish outputs back to the system Gallery.
  */
+@OptIn(UnstableApi::class)
 object MediaLibraryEngine {
 
     private const val COPY_BUFFER_BYTES = 64 * 1024
     private const val ALL_PER_TYPE_MAX_CAP = 5000
+    private const val INSPECTOR_TIMEOUT_SEC = 10L
+    private const val FRAME_TIMEOUT_SEC = 15L
+
+    private val framePool = Executors.newCachedThreadPool { runnable ->
+        Thread(runnable, "pi-media-frames").apply { isDaemon = true }
+    }
+
+    private val SENSITIVE_EXIF_TAGS = listOf(
+        ExifInterface.TAG_GPS_LATITUDE,
+        ExifInterface.TAG_GPS_LATITUDE_REF,
+        ExifInterface.TAG_GPS_LONGITUDE,
+        ExifInterface.TAG_GPS_LONGITUDE_REF,
+        ExifInterface.TAG_GPS_ALTITUDE,
+        ExifInterface.TAG_GPS_ALTITUDE_REF,
+        ExifInterface.TAG_GPS_TIMESTAMP,
+        ExifInterface.TAG_GPS_DATESTAMP,
+        ExifInterface.TAG_GPS_PROCESSING_METHOD,
+        ExifInterface.TAG_GPS_SPEED,
+        ExifInterface.TAG_GPS_IMG_DIRECTION,
+        ExifInterface.TAG_MAKE,
+        ExifInterface.TAG_MODEL,
+        ExifInterface.TAG_SOFTWARE,
+        ExifInterface.TAG_ARTIST,
+        ExifInterface.TAG_COPYRIGHT,
+        ExifInterface.TAG_USER_COMMENT,
+        ExifInterface.TAG_IMAGE_DESCRIPTION,
+        ExifInterface.TAG_DATETIME,
+        ExifInterface.TAG_DATETIME_ORIGINAL,
+        ExifInterface.TAG_DATETIME_DIGITIZED,
+        ExifInterface.TAG_SUBSEC_TIME,
+        ExifInterface.TAG_SUBSEC_TIME_ORIGINAL,
+        ExifInterface.TAG_SUBSEC_TIME_DIGITIZED,
+    )
 
     fun list(
         context: Context,
@@ -110,13 +165,118 @@ object MediaLibraryEngine {
             )
         }
 
+        val (partialAccess, grantedScopes) = readPermissionScopes(context)
         return JSONObject().apply {
             put("type", kind)
             put("count", sliced.size)
             put("offset", skip)
             put("hasMore", hasMore)
+            put("partialAccess", partialAccess)
+            put("grantedScopes", grantedScopes)
             put("items", JSONArray(sliced))
         }
+    }
+
+    /** Lists MediaStore buckets / albums with item count, latest modified timestamp, and cover URI. */
+    fun listAlbums(context: Context, type: String = "all"): JSONObject {
+        val kind = type.trim().lowercase().ifEmpty { "all" }
+        data class BucketAcc(
+            val name: String,
+            var imageCount: Int = 0,
+            var videoCount: Int = 0,
+            var latestModifiedSec: Long = 0L,
+            var coverUri: String = "",
+        )
+        val map = LinkedHashMap<String, BucketAcc>()
+
+        fun scan(collection: Uri, isVideo: Boolean) {
+            val bucketCol = when {
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q -> MediaStore.MediaColumns.BUCKET_DISPLAY_NAME
+                isVideo -> MediaStore.Video.Media.BUCKET_DISPLAY_NAME
+                else -> MediaStore.Images.Media.BUCKET_DISPLAY_NAME
+            }
+            val projection = arrayOf(
+                MediaStore.MediaColumns._ID,
+                bucketCol,
+                MediaStore.MediaColumns.DATE_MODIFIED,
+            )
+            val sortOrder = "${MediaStore.MediaColumns.DATE_MODIFIED} DESC"
+            context.contentResolver.query(collection, projection, null, null, sortOrder)?.use { c ->
+                val idIdx = c.getColumnIndexOrThrow(MediaStore.MediaColumns._ID)
+                val bucketIdx = c.getColumnIndex(bucketCol)
+                val modIdx = c.getColumnIndex(MediaStore.MediaColumns.DATE_MODIFIED)
+                while (c.moveToNext()) {
+                    val name = if (bucketIdx >= 0 && !c.isNull(bucketIdx)) {
+                        c.getString(bucketIdx)?.takeIf { it.isNotBlank() } ?: "Root"
+                    } else {
+                        "Root"
+                    }
+                    val mod = if (modIdx >= 0 && !c.isNull(modIdx)) c.getLong(modIdx) else 0L
+                    val uri = ContentUris.withAppendedId(collection, c.getLong(idIdx)).toString()
+                    val acc = map.getOrPut(name) { BucketAcc(name = name) }
+                    if (isVideo) acc.videoCount++ else acc.imageCount++
+                    if (mod >= acc.latestModifiedSec || acc.coverUri.isEmpty()) {
+                        acc.latestModifiedSec = maxOf(acc.latestModifiedSec, mod)
+                        if (acc.coverUri.isEmpty()) acc.coverUri = uri
+                    }
+                }
+            }
+        }
+
+        if (kind == "all" || kind == "image" || kind == "images" || kind == "photo") {
+            scan(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, isVideo = false)
+        }
+        if (kind == "all" || kind == "video" || kind == "videos") {
+            scan(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, isVideo = true)
+        }
+
+        val albums = JSONArray()
+        map.values.sortedByDescending { it.latestModifiedSec }.forEach { acc ->
+            albums.put(
+                JSONObject()
+                    .put("name", acc.name)
+                    .put("count", acc.imageCount + acc.videoCount)
+                    .put("imageCount", acc.imageCount)
+                    .put("videoCount", acc.videoCount)
+                    .put("latestModifiedSec", acc.latestModifiedSec)
+                    .put("coverUri", acc.coverUri),
+            )
+        }
+        val (partialAccess, grantedScopes) = readPermissionScopes(context)
+        return JSONObject()
+            .put("type", kind)
+            .put("count", albums.length())
+            .put("partialAccess", partialAccess)
+            .put("grantedScopes", grantedScopes)
+            .put("albums", albums)
+    }
+
+    private fun readPermissionScopes(context: Context): Pair<Boolean, JSONArray> {
+        fun granted(perm: String): Boolean =
+            ContextCompat.checkSelfPermission(context, perm) == PackageManager.PERMISSION_GRANTED
+
+        val scopes = JSONArray()
+        var partial = false
+        when {
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU -> {
+                val img = granted(Manifest.permission.READ_MEDIA_IMAGES)
+                val vid = granted(Manifest.permission.READ_MEDIA_VIDEO)
+                val aud = granted(Manifest.permission.READ_MEDIA_AUDIO)
+                val selected = Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
+                    granted(Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED)
+                if (img) scopes.put("images")
+                if (vid) scopes.put("videos")
+                if (aud) scopes.put("audio")
+                if (selected) scopes.put("visual_user_selected")
+                partial = selected && (!img || !vid)
+            }
+            else -> {
+                if (granted(Manifest.permission.READ_EXTERNAL_STORAGE)) {
+                    scopes.put("storage")
+                }
+            }
+        }
+        return partial to scopes
     }
 
     private fun queryCollection(
@@ -236,7 +396,8 @@ object MediaLibraryEngine {
                     DeviceDenial(DeviceDenial.ERROR, "无法解码图片尺寸或图片已损坏：$source"),
                 )
             }
-            val rotation = readImageExifRotation(context, uri)
+            val (rotation, exifObj) = readImageExif(context, uri)
+            val hasGainmap = detectUltraHdrGainmap(context, uri)
             val sizeBytes = resolveSize(context, uri)
             return JSONObject().apply {
                 put("source", source)
@@ -246,10 +407,196 @@ object MediaLibraryEngine {
                 put("width", opts.outWidth)
                 put("height", opts.outHeight)
                 put("rotation", rotation)
+                put("hasGainmap", hasGainmap)
+                if (exifObj.length() > 0) put("exif", exifObj)
                 if (sizeBytes >= 0) put("sizeBytes", sizeBytes)
             }
         }
 
+        // Primary backend: official Media3 Inspector (MetadataRetriever + MediaExtractorCompat)
+        val media3Result = runCatching { inspectWithMedia3(context, uri, source, mime) }.getOrNull()
+        if (media3Result != null) {
+            return media3Result
+        }
+
+        // Fallback: platform MediaMetadataRetriever + MediaExtractor
+        return inspectWithPlatform(context, uri, source, mime)
+    }
+
+    private fun inspectWithMedia3(
+        context: Context,
+        uri: Uri,
+        source: String,
+        fallbackMime: String,
+    ): JSONObject {
+        val mediaItem = MediaItem.fromUri(uri)
+        val trackGroups = MetadataRetriever.Builder(context.applicationContext, mediaItem).build().use { mr ->
+            val tg = mr.retrieveTrackGroups().get(INSPECTOR_TIMEOUT_SEC, TimeUnit.SECONDS)
+            val durUs = runCatching { mr.retrieveDurationUs().get(INSPECTOR_TIMEOUT_SEC, TimeUnit.SECONDS) }
+                .getOrDefault(C.TIME_UNSET)
+            tg to durUs
+        }
+        val groups = trackGroups.first
+        val rawDurUs = trackGroups.second
+
+        var hasVideo = false
+        var hasAudio = false
+        var width: Int? = null
+        var height: Int? = null
+        var rotation = 0
+        var videoFps: Double? = null
+        var isHdr = false
+        var primaryColorInfo: JSONObject? = null
+        var totalBitrate = 0L
+        var containerMime: String? = null
+        val tracks = JSONArray()
+        var trackIndex = 0
+
+        for (g in 0 until groups.length) {
+            val group = groups.get(g)
+            for (t in 0 until group.length) {
+                val fmt = group.getFormat(t)
+                val sampleMime = fmt.sampleMimeType.orEmpty()
+                val lowerMime = sampleMime.lowercase()
+                if (containerMime == null && !fmt.containerMimeType.isNullOrBlank()) {
+                    containerMime = fmt.containerMimeType
+                }
+                val trackType = when (group.type) {
+                    C.TRACK_TYPE_VIDEO -> "video"
+                    C.TRACK_TYPE_AUDIO -> "audio"
+                    C.TRACK_TYPE_TEXT -> "subtitle"
+                    C.TRACK_TYPE_IMAGE -> "image"
+                    else -> when {
+                        lowerMime.startsWith("video/") -> "video"
+                        lowerMime.startsWith("audio/") -> "audio"
+                        lowerMime.startsWith("text/") -> "subtitle"
+                        else -> "other"
+                    }
+                }
+                if (trackType == "video") {
+                    hasVideo = true
+                    if (width == null && fmt.width > 0) width = fmt.width
+                    if (height == null && fmt.height > 0) height = fmt.height
+                    if (rotation == 0 && fmt.rotationDegrees != 0) rotation = fmt.rotationDegrees
+                    if (videoFps == null && fmt.frameRate > 0f) videoFps = fmt.frameRate.toDouble()
+                    if (ColorInfo.isTransferHdr(fmt.colorInfo)) isHdr = true
+                    if (primaryColorInfo == null && fmt.colorInfo != null) {
+                        primaryColorInfo = colorInfoToJson(fmt.colorInfo!!)
+                    }
+                } else if (trackType == "audio") {
+                    hasAudio = true
+                }
+                if (fmt.bitrate > 0) totalBitrate += fmt.bitrate.toLong()
+
+                tracks.put(
+                    JSONObject().apply {
+                        put("index", trackIndex++)
+                        put("type", trackType)
+                        put("mime", sampleMime)
+                        put("codec", codecNameFromMime(lowerMime))
+                        if (!fmt.codecs.isNullOrBlank()) put("codecs", fmt.codecs)
+                        if (fmt.bitrate > 0) put("bitrate", fmt.bitrate)
+                        if (fmt.width > 0) put("width", fmt.width)
+                        if (fmt.height > 0) put("height", fmt.height)
+                        if (fmt.rotationDegrees != 0) put("rotation", fmt.rotationDegrees)
+                        if (fmt.frameRate > 0f) put("frameRate", Math.round(fmt.frameRate.toDouble() * 100.0) / 100.0)
+                        if (fmt.sampleRate > 0) put("sampleRate", fmt.sampleRate)
+                        if (fmt.channelCount > 0) put("channelCount", fmt.channelCount)
+                        if (!fmt.language.isNullOrBlank()) put("language", fmt.language)
+                        if (!fmt.label.isNullOrBlank()) put("label", fmt.label)
+                        fmt.colorInfo?.let { ci -> put("colorInfo", colorInfoToJson(ci)) }
+                    },
+                )
+            }
+        }
+
+        // Supplement container duration / bitrate via MediaMetadataRetriever when MetadataRetriever reports TIME_UNSET.
+        var durationMs = if (rawDurUs != C.TIME_UNSET && rawDurUs >= 0L) rawDurUs / 1000L else -1L
+        var frameCount: Long? = null
+        if (durationMs < 0L || totalBitrate <= 0L || (hasVideo && videoFps == null)) {
+            val mmr = MediaMetadataRetriever()
+            try {
+                mmr.setDataSource(context, uri)
+                if (durationMs < 0L) {
+                    durationMs = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+                }
+                if (totalBitrate <= 0L) {
+                    totalBitrate = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_BITRATE)?.toLongOrNull() ?: 0L
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    frameCount = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_FRAME_COUNT)?.toLongOrNull()
+                }
+                if (videoFps == null && frameCount != null && durationMs > 0L) {
+                    videoFps = (frameCount * 1000.0) / durationMs.toDouble()
+                }
+            } catch (_: Exception) {
+                // Best-effort supplement.
+            } finally {
+                runCatching { mmr.release() }
+            }
+        }
+
+        val sizeBytes = resolveSize(context, uri)
+        return JSONObject().apply {
+            put("source", source)
+            put("uri", uri.toString())
+            put("inspector", "media3")
+            put("kind", if (hasVideo) "video" else "audio")
+            put("mimeType", containerMime ?: fallbackMime)
+            put("durationMs", durationMs.coerceAtLeast(0L))
+            put("hasVideo", hasVideo)
+            put("hasAudio", hasAudio)
+            if (width != null) put("width", width)
+            if (height != null) put("height", height)
+            put("rotation", rotation)
+            if (totalBitrate > 0L) put("bitrate", totalBitrate)
+            if (frameCount != null) put("frameCount", frameCount)
+            if (videoFps != null) put("fps", Math.round(videoFps * 100.0) / 100.0)
+            put("isHdr", isHdr)
+            if (primaryColorInfo != null) put("colorInfo", primaryColorInfo)
+            put("tracks", tracks)
+            if (sizeBytes >= 0) put("sizeBytes", sizeBytes)
+        }
+    }
+
+    private fun colorInfoToJson(ci: ColorInfo): JSONObject = JSONObject().apply {
+        put("colorSpace", colorSpaceName(ci.colorSpace))
+        put("colorTransfer", colorTransferName(ci.colorTransfer))
+        put("colorRange", colorRangeName(ci.colorRange))
+        if (ci.lumaBitdepth != Format.NO_VALUE) put("lumaBitdepth", ci.lumaBitdepth)
+        if (ci.chromaBitdepth != Format.NO_VALUE) put("chromaBitdepth", ci.chromaBitdepth)
+        put("isHdr", ColorInfo.isTransferHdr(ci))
+    }
+
+    private fun colorSpaceName(code: Int): String = when (code) {
+        C.COLOR_SPACE_BT601 -> "bt601"
+        C.COLOR_SPACE_BT709 -> "bt709"
+        C.COLOR_SPACE_BT2020 -> "bt2020"
+        else -> "unspecified"
+    }
+
+    private fun colorTransferName(code: Int): String = when (code) {
+        C.COLOR_TRANSFER_LINEAR -> "linear"
+        C.COLOR_TRANSFER_SDR -> "sdr"
+        C.COLOR_TRANSFER_SRGB -> "srgb"
+        C.COLOR_TRANSFER_GAMMA_2_2 -> "gamma22"
+        C.COLOR_TRANSFER_ST2084 -> "pq_st2084"
+        C.COLOR_TRANSFER_HLG -> "hlg"
+        else -> "unspecified"
+    }
+
+    private fun colorRangeName(code: Int): String = when (code) {
+        C.COLOR_RANGE_LIMITED -> "limited"
+        C.COLOR_RANGE_FULL -> "full"
+        else -> "unspecified"
+    }
+
+    private fun inspectWithPlatform(
+        context: Context,
+        uri: Uri,
+        source: String,
+        mime: String,
+    ): JSONObject {
         val retriever = MediaMetadataRetriever()
         return try {
             retriever.setDataSource(context, uri)
@@ -277,12 +624,13 @@ object MediaLibraryEngine {
             } else {
                 null
             }
-            val tracks = extractTracksMetadata(context, uri)
+            val tracks = extractTracksMetadataCompat(context, uri)
             val sizeBytes = resolveSize(context, uri)
 
             JSONObject().apply {
                 put("source", source)
                 put("uri", uri.toString())
+                put("inspector", "platform")
                 put("kind", if (hasVideo) "video" else "audio")
                 put("mimeType", retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_MIMETYPE) ?: mime)
                 put("durationMs", durationMs)
@@ -307,6 +655,90 @@ object MediaLibraryEngine {
         }
     }
 
+    /**
+     * Strips privacy EXIF metadata or updates standard EXIF fields via official [ExifInterface].
+     * Always writes to a new file (or resolved `outputPath`) so original gallery items stay intact.
+     */
+    fun editExif(
+        context: Context,
+        source: String,
+        stripAll: Boolean,
+        tags: JSONObject?,
+        outputPath: String?,
+    ): JSONObject {
+        val uri = MediaPathResolver.resolveInputUri(context, source)
+        val fallbackName = queryDisplayName(context, uri)
+            ?: uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
+            ?: "exif_${System.currentTimeMillis()}.jpg"
+        val outFile = MediaPathResolver.resolveOutputFile(context, outputPath, "exif_${AppFileExport.sanitizeName(fallbackName)}")
+
+        try {
+            val srcFile = if (uri.scheme == "file") File(requireNotNull(uri.path)) else null
+            if (srcFile == null || srcFile.canonicalFile != outFile.canonicalFile) {
+                openStream(context, uri).use { input ->
+                    FileOutputStream(outFile).use { output ->
+                        input.copyTo(output, COPY_BUFFER_BYTES)
+                    }
+                }
+            }
+
+            val exif = ExifInterface(outFile.absolutePath)
+            var strippedCount = 0
+            if (stripAll) {
+                for (tag in SENSITIVE_EXIF_TAGS) {
+                    if (exif.getAttribute(tag) != null) {
+                        exif.setAttribute(tag, null)
+                        strippedCount++
+                    }
+                }
+            }
+
+            val updatedTags = JSONArray()
+            if (tags != null) {
+                val allowedWriteMap = mapOf(
+                    "artist" to ExifInterface.TAG_ARTIST,
+                    "copyright" to ExifInterface.TAG_COPYRIGHT,
+                    "userComment" to ExifInterface.TAG_USER_COMMENT,
+                    "description" to ExifInterface.TAG_IMAGE_DESCRIPTION,
+                    "software" to ExifInterface.TAG_SOFTWARE,
+                    "dateTime" to ExifInterface.TAG_DATETIME,
+                    "make" to ExifInterface.TAG_MAKE,
+                    "model" to ExifInterface.TAG_MODEL,
+                    "orientation" to ExifInterface.TAG_ORIENTATION,
+                )
+                val keys = tags.keys()
+                while (keys.hasNext()) {
+                    val key = keys.next()
+                    val exifTag = allowedWriteMap[key] ?: continue
+                    val value = if (tags.isNull(key)) null else tags.optString(key)
+                    exif.setAttribute(exifTag, value)
+                    updatedTags.put(key)
+                }
+            }
+            exif.saveAttributes()
+
+            val (_, afterExif) = readImageExif(context, Uri.fromFile(outFile))
+            return JSONObject().apply {
+                put("path", MediaPathResolver.toGuestPath(context, outFile))
+                put("hostPath", outFile.absolutePath)
+                put("bytes", outFile.length())
+                put("strippedCount", strippedCount)
+                put("updatedTags", updatedTags)
+                put("exif", afterExif)
+            }
+        } catch (error: DeviceActionException) {
+            throw error
+        } catch (error: Exception) {
+            throw DeviceActionException(
+                DeviceDenial(DeviceDenial.ERROR, "EXIF 处理失败（仅 JPEG/PNG/WebP/DNG 支持写入 EXIF）：${error.message}"),
+            )
+        }
+    }
+
+    /**
+     * Synchronous frame extraction (uses official Media3 `FrameExtractor` first for GPU-accelerated
+     * HDR→SDR tone-mapped decoding and `getThumbnail()` support, with API 28+ `BitmapParams` fallback).
+     */
     fun extractFrames(
         context: Context,
         source: String,
@@ -317,6 +749,8 @@ object MediaLibraryEngine {
         outputDir: String?,
         format: String,
         quality: Int? = null,
+        thumbnail: Boolean = false,
+        job: MediaJobManager.JobHandle? = null,
     ): JSONObject {
         val uri = MediaPathResolver.resolveInputUri(context, source)
         val outDir = MediaPathResolver.resolveOutputDir(context, outputDir, "media-frames")
@@ -334,60 +768,269 @@ object MediaLibraryEngine {
                 }
                 Triple("webp", webpFmt, 86)
             }
-            "jpeg", "jpg", "" -> Triple("jpg", Bitmap.CompressFormat.JPEG, 86)
             else -> Triple("jpg", Bitmap.CompressFormat.JPEG, 86)
         }
         val compressQuality = (quality ?: defaultQuality).coerceIn(1, 100)
+        val runToken = UUID.randomUUID().toString().replace("-", "").take(6)
 
+        // Probe basic dimensions & duration cleanly.
+        val (durationMs, displayW, displayH) = probeVideoBoundsAndDuration(context, uri)
+        val (dstW, dstH) = computeScaledTarget(displayW, displayH, targetMaxWidth)
+
+        val times = when {
+            thumbnail -> emptyList()
+            timestampsMs.isNotEmpty() -> timestampsMs.take(120)
+            intervalMs > 0L && durationMs > 0L -> {
+                val step = intervalMs.coerceAtLeast(100L)
+                val list = ArrayList<Long>()
+                var cur = 0L
+                while (cur <= durationMs && list.size < 120) {
+                    list.add(cur)
+                    cur += step
+                }
+                list
+            }
+            durationMs > 0L -> listOf(0L, durationMs / 3, (durationMs * 2) / 3, (durationMs - 100L).coerceAtLeast(0L)).distinct()
+            else -> listOf(0L)
+        }
+
+        // Try official Media3 FrameExtractor first (hardware GPU + HDR->SDR + getThumbnail).
+        val media3Frames = runCatching {
+            extractWithMedia3FrameExtractor(
+                context = context,
+                uri = uri,
+                source = source,
+                durationMs = durationMs,
+                times = times,
+                thumbnail = thumbnail,
+                exact = exact,
+                dstW = dstW,
+                dstH = dstH,
+                outDir = outDir,
+                runToken = runToken,
+                ext = ext,
+                compressFormat = compressFormat,
+                compressQuality = compressQuality,
+                job = job,
+            )
+        }.getOrNull()
+        if (media3Frames != null) {
+            return media3Frames
+        }
+
+        // Fallback to platform MediaMetadataRetriever (with API 28+ BitmapParams ARGB_8888).
+        return extractWithPlatformRetriever(
+            context = context,
+            uri = uri,
+            source = source,
+            durationMs = durationMs,
+            times = if (thumbnail) listOf((durationMs / 4L).coerceAtLeast(0L)) else times,
+            exact = exact,
+            dstW = dstW,
+            dstH = dstH,
+            targetMaxWidth = targetMaxWidth,
+            outDir = outDir,
+            runToken = runToken,
+            ext = ext,
+            compressFormat = compressFormat,
+            compressQuality = compressQuality,
+            job = job,
+        )
+    }
+
+    /** Asynchronous batch frame extraction tracked by [MediaJobManager] (`kind = "extract_frames"`). */
+    fun startExtractFramesJob(
+        context: Context,
+        source: String,
+        timestampsMs: List<Long>,
+        intervalMs: Long,
+        exact: Boolean,
+        maxWidth: Int,
+        outputDir: String?,
+        format: String,
+        quality: Int? = null,
+        thumbnail: Boolean = false,
+    ): JSONObject {
+        val appContext = context.applicationContext
+        // Validate input & output paths synchronously before launching job.
+        MediaPathResolver.resolveInputUri(appContext, source)
+        MediaPathResolver.resolveOutputDir(appContext, outputDir, "media-frames")
+
+        val job = MediaJobManager.create("extract_frames")
+        job.updateProgress(0, "extracting")
+        framePool.execute {
+            if (job.isCancelled) return@execute
+            try {
+                val result = extractFrames(
+                    context = appContext,
+                    source = source,
+                    timestampsMs = timestampsMs,
+                    intervalMs = intervalMs,
+                    exact = exact,
+                    maxWidth = maxWidth,
+                    outputDir = outputDir,
+                    format = format,
+                    quality = quality,
+                    thumbnail = thumbnail,
+                    job = job,
+                )
+                if (!job.isCancelled) {
+                    job.complete(result)
+                }
+            } catch (error: DeviceActionException) {
+                if (!job.isCancelled) job.fail(error.denial.toMessage())
+            } catch (error: Throwable) {
+                if (!job.isCancelled) job.fail("抽帧失败：${error.message ?: error::class.java.simpleName}")
+            }
+        }
+        return job.toJson()
+    }
+
+    private fun extractWithMedia3FrameExtractor(
+        context: Context,
+        uri: Uri,
+        source: String,
+        durationMs: Long,
+        times: List<Long>,
+        thumbnail: Boolean,
+        exact: Boolean,
+        dstW: Int,
+        dstH: Int,
+        outDir: File,
+        runToken: String,
+        ext: String,
+        compressFormat: Bitmap.CompressFormat,
+        compressQuality: Int,
+        job: MediaJobManager.JobHandle?,
+    ): JSONObject {
+        val evenW = if (dstW % 2 == 0) dstW else (dstW + 1)
+        val evenH = if (dstH % 2 == 0) dstH else (dstH + 1)
+        val effects = if (evenW >= 16 && evenH >= 16) {
+            listOf(Presentation.createForWidthAndHeight(evenW, evenH, Presentation.LAYOUT_SCALE_TO_FIT))
+        } else {
+            emptyList()
+        }
+        val builder = FrameExtractor.Builder(context.applicationContext, MediaItem.fromUri(uri))
+            .setSeekParameters(if (exact) SeekParameters.EXACT else SeekParameters.CLOSEST_SYNC)
+            .setExtractHdrFrames(false)
+        if (effects.isNotEmpty()) {
+            builder.setEffects(effects)
+        }
+
+        val frames = JSONArray()
+        builder.build().use { extractor ->
+            if (thumbnail) {
+                if (job?.isCancelled == true) {
+                    return JSONObject().put("source", source).put("count", 0).put("frames", frames)
+                }
+                val frame = extractor.getThumbnail().get(FRAME_TIMEOUT_SEC, TimeUnit.SECONDS)
+                val bmp = frame.bitmap
+                val ts = frame.presentationTimeMs.coerceAtLeast(0L)
+                val file = File(outDir, "thumb_${runToken}_${ts}ms.$ext")
+                val w: Int
+                val h: Int
+                try {
+                    BufferedOutputStream(FileOutputStream(file), COPY_BUFFER_BYTES).use { stream ->
+                        bmp.compress(compressFormat, compressQuality, stream)
+                    }
+                    w = bmp.width
+                    h = bmp.height
+                } finally {
+                    runCatching { if (!bmp.isRecycled) bmp.recycle() }
+                }
+                frames.put(
+                    JSONObject()
+                        .put("timestampMs", ts)
+                        .put("width", w)
+                        .put("height", h)
+                        .put("path", MediaPathResolver.toGuestPath(context, file))
+                        .put("hostPath", file.absolutePath)
+                        .put("bytes", file.length())
+                        .put("thumbnail", true),
+                )
+                job?.updateProgress(95, "extracting")
+            } else {
+                val total = times.size.coerceAtLeast(1)
+                for ((idx, ms) in times.withIndex()) {
+                    if (job?.isCancelled == true) break
+                    val frame = extractor.getFrame(ms.coerceAtLeast(0L)).get(FRAME_TIMEOUT_SEC, TimeUnit.SECONDS)
+                    val bmp = frame.bitmap
+                    val actualMs = frame.presentationTimeMs.coerceAtLeast(0L)
+                    val file = File(outDir, "frame_${runToken}_${idx}_${actualMs}ms.$ext")
+                    val w: Int
+                    val h: Int
+                    try {
+                        BufferedOutputStream(FileOutputStream(file), COPY_BUFFER_BYTES).use { stream ->
+                            bmp.compress(compressFormat, compressQuality, stream)
+                        }
+                        w = bmp.width
+                        h = bmp.height
+                    } finally {
+                        runCatching { if (!bmp.isRecycled) bmp.recycle() }
+                    }
+                    frames.put(
+                        JSONObject()
+                            .put("timestampMs", actualMs)
+                            .put("requestedTimestampMs", ms)
+                            .put("width", w)
+                            .put("height", h)
+                            .put("path", MediaPathResolver.toGuestPath(context, file))
+                            .put("hostPath", file.absolutePath)
+                            .put("bytes", file.length()),
+                    )
+                    job?.updateProgress((((idx + 1) * 95) / total).coerceIn(1, 95), "extracting (${idx + 1}/$total)")
+                }
+            }
+        }
+        return JSONObject().apply {
+            put("source", source)
+            put("extractor", "media3_frame_extractor")
+            put("durationMs", durationMs)
+            put("count", frames.length())
+            put("frames", frames)
+        }
+    }
+
+    private fun extractWithPlatformRetriever(
+        context: Context,
+        uri: Uri,
+        source: String,
+        durationMs: Long,
+        times: List<Long>,
+        exact: Boolean,
+        dstW: Int,
+        dstH: Int,
+        targetMaxWidth: Int,
+        outDir: File,
+        runToken: String,
+        ext: String,
+        compressFormat: Bitmap.CompressFormat,
+        compressQuality: Int,
+        job: MediaJobManager.JobHandle?,
+    ): JSONObject {
         val retriever = MediaMetadataRetriever()
         return try {
             retriever.setDataSource(context, uri)
-            val durationMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
-            val rawW = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
-            val rawH = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
-            val rot = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
-            val displayW = if (rot == 90 || rot == 270) rawH else rawW
-            val displayH = if (rot == 90 || rot == 270) rawW else rawH
-            val (dstW, dstH) = if (displayW > 0 && displayH > 0) {
-                if (displayW <= targetMaxWidth) {
-                    displayW to displayH
-                } else {
-                    val scale = targetMaxWidth.toDouble() / displayW.toDouble()
-                    targetMaxWidth to (displayH * scale).toInt().coerceAtLeast(1)
-                }
-            } else {
-                targetMaxWidth to (targetMaxWidth * 2)
-            }
-
-            val times = when {
-                timestampsMs.isNotEmpty() -> timestampsMs.take(120)
-                intervalMs > 0L && durationMs > 0L -> {
-                    val step = intervalMs.coerceAtLeast(100L)
-                    val list = ArrayList<Long>()
-                    var cur = 0L
-                    while (cur <= durationMs && list.size < 120) {
-                        list.add(cur)
-                        cur += step
-                    }
-                    list
-                }
-                durationMs > 0L -> listOf(0L, durationMs / 3, (durationMs * 2) / 3, (durationMs - 100L).coerceAtLeast(0L)).distinct()
-                else -> listOf(0L)
-            }
-
             val option = if (exact) MediaMetadataRetriever.OPTION_CLOSEST else MediaMetadataRetriever.OPTION_CLOSEST_SYNC
             val frames = JSONArray()
+            val total = times.size.coerceAtLeast(1)
             for ((idx, ms) in times.withIndex()) {
+                if (job?.isCancelled == true) break
                 val us = ms.coerceAtLeast(0L) * 1000L
-                val bmp = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
-                    retriever.getScaledFrameAtTime(us, option, dstW, dstH)
-                } else {
-                    retriever.getFrameAtTime(us, option)?.let { raw ->
-                        scaleDown(raw, targetMaxWidth)
+                val bmp = when {
+                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.R -> {
+                        val params = MediaMetadataRetriever.BitmapParams().apply {
+                            preferredConfig = Bitmap.Config.ARGB_8888
+                        }
+                        retriever.getScaledFrameAtTime(us, option, dstW, dstH, params)
                     }
+                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1 ->
+                        retriever.getScaledFrameAtTime(us, option, dstW, dstH)
+                    else ->
+                        retriever.getFrameAtTime(us, option)?.let { raw -> scaleDown(raw, targetMaxWidth) }
                 } ?: continue
 
-                val file = File(outDir, "frame_${idx}_${ms}ms.$ext")
+                val file = File(outDir, "frame_${runToken}_${idx}_${ms}ms.$ext")
                 val w: Int
                 val h: Int
                 try {
@@ -410,9 +1053,11 @@ object MediaLibraryEngine {
                         put("bytes", file.length())
                     },
                 )
+                job?.updateProgress((((idx + 1) * 95) / total).coerceIn(1, 95), "extracting (${idx + 1}/$total)")
             }
             JSONObject().apply {
                 put("source", source)
+                put("extractor", "platform_retriever")
                 put("durationMs", durationMs)
                 put("count", frames.length())
                 put("frames", frames)
@@ -423,6 +1068,37 @@ object MediaLibraryEngine {
             )
         } finally {
             runCatching { retriever.release() }
+        }
+    }
+
+    private fun probeVideoBoundsAndDuration(context: Context, uri: Uri): Triple<Long, Int, Int> {
+        val retriever = MediaMetadataRetriever()
+        return try {
+            retriever.setDataSource(context, uri)
+            val durationMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+            val rawW = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
+            val rawH = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
+            val rot = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
+            val displayW = if (rot == 90 || rot == 270) rawH else rawW
+            val displayH = if (rot == 90 || rot == 270) rawW else rawH
+            Triple(durationMs, displayW, displayH)
+        } catch (_: Exception) {
+            Triple(0L, 0, 0)
+        } finally {
+            runCatching { retriever.release() }
+        }
+    }
+
+    private fun computeScaledTarget(displayW: Int, displayH: Int, targetMaxWidth: Int): Pair<Int, Int> {
+        return if (displayW > 0 && displayH > 0) {
+            if (displayW <= targetMaxWidth) {
+                displayW to displayH
+            } else {
+                val scale = targetMaxWidth.toDouble() / displayW.toDouble()
+                targetMaxWidth to (displayH * scale).toInt().coerceAtLeast(16)
+            }
+        } else {
+            targetMaxWidth to ((targetMaxWidth * 9) / 16).coerceAtLeast(16)
         }
     }
 
@@ -462,7 +1138,7 @@ object MediaLibraryEngine {
     ): JSONObject {
         val file = MediaPathResolver.resolveExistingFile(context, sourcePath)
         val safeName = AppFileExport.sanitizeName(displayName?.takeIf { it.isNotBlank() } ?: file.name)
-        val mime = AppFileExport.mimeTypeForFile(file)
+        val mime = inferGalleryMime(context, file, safeName)
         val albumName = sanitizeAlbumName(album)
 
         val (collection, baseDir) = when {
@@ -552,63 +1228,103 @@ object MediaLibraryEngine {
         }
     }
 
-    private fun extractTracksMetadata(context: Context, uri: Uri): JSONArray {
+    private fun inferGalleryMime(context: Context, file: File, safeName: String): String {
+        val fromFile = AppFileExport.mimeTypeForFile(file)
+        if (fromFile.startsWith("video/") || fromFile.startsWith("image/") || fromFile.startsWith("audio/")) {
+            return fromFile
+        }
+        val fromName = AppFileExport.mimeTypeForFileName(safeName)
+        if (fromName.startsWith("video/") || fromName.startsWith("image/") || fromName.startsWith("audio/")) {
+            return fromName
+        }
+        // Sniff image header via BitmapFactory.
+        val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        runCatching { BitmapFactory.decodeFile(file.absolutePath, opts) }
+        val imgMime = opts.outMimeType
+        if (!imgMime.isNullOrBlank() && imgMime.startsWith("image/")) {
+            return imgMime
+        }
+        // Sniff video/audio container via MediaMetadataRetriever.
+        val mmr = MediaMetadataRetriever()
+        try {
+            mmr.setDataSource(context, Uri.fromFile(file))
+            val probed = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_MIMETYPE)
+            if (!probed.isNullOrBlank() && (probed.startsWith("video/") || probed.startsWith("audio/"))) {
+                return probed
+            }
+        } catch (_: Exception) {
+            // Fall back to generic MIME.
+        } finally {
+            runCatching { mmr.release() }
+        }
+        return fromName
+    }
+
+    private fun extractTracksMetadataCompat(context: Context, uri: Uri): JSONArray {
         val result = JSONArray()
+        val compat = MediaExtractorCompat(context.applicationContext)
+        try {
+            compat.setDataSource(context, uri, null)
+            val count = compat.trackCount
+            for (index in 0 until count) {
+                result.put(formatToTrackJson(index, compat.getTrackFormat(index)))
+            }
+            if (result.length() > 0) return result
+        } catch (_: Exception) {
+            // Fall through to platform MediaExtractor.
+        } finally {
+            runCatching { compat.release() }
+        }
+
         val extractor = MediaExtractor()
         try {
             extractor.setDataSource(context, uri, null)
-            val count = extractor.trackCount
-            for (index in 0 until count) {
-                val fmt = extractor.getTrackFormat(index)
-                val mime = if (fmt.containsKey(MediaFormat.KEY_MIME)) {
-                    fmt.getString(MediaFormat.KEY_MIME).orEmpty()
-                } else {
-                    ""
-                }
-                val lowerMime = mime.lowercase()
-                val trackType = when {
-                    lowerMime.startsWith("video/") -> "video"
-                    lowerMime.startsWith("audio/") -> "audio"
-                    lowerMime.startsWith("text/") ||
-                        lowerMime.contains("sub") ||
-                        lowerMime.contains("caption") ||
-                        lowerMime.contains("cea-608") ||
-                        lowerMime.contains("cea-708") ||
-                        lowerMime.contains("ttml") ||
-                        lowerMime.contains("pgs") -> "subtitle"
-                    else -> "other"
-                }
-                val codec = codecNameFromMime(lowerMime)
-                val bitrate = readIntOrNull(fmt, MediaFormat.KEY_BIT_RATE)?.takeIf { it > 0 }
-                val frameRate = readNumericOrNull(fmt, MediaFormat.KEY_FRAME_RATE)?.takeIf { it > 0.0 }
-                val sampleRate = readIntOrNull(fmt, MediaFormat.KEY_SAMPLE_RATE)?.takeIf { it > 0 }
-                val channelCount = readIntOrNull(fmt, MediaFormat.KEY_CHANNEL_COUNT)?.takeIf { it > 0 }
-                val language = if (fmt.containsKey(MediaFormat.KEY_LANGUAGE)) {
-                    runCatching { fmt.getString(MediaFormat.KEY_LANGUAGE)?.trim() }.getOrNull()?.takeIf { it.isNotEmpty() }
-                } else {
-                    null
-                }
-
-                result.put(
-                    JSONObject().apply {
-                        put("index", index)
-                        put("type", trackType)
-                        put("mime", mime)
-                        put("codec", codec)
-                        if (bitrate != null) put("bitrate", bitrate)
-                        if (frameRate != null) put("frameRate", Math.round(frameRate * 100.0) / 100.0)
-                        if (sampleRate != null) put("sampleRate", sampleRate)
-                        if (channelCount != null) put("channelCount", channelCount)
-                        if (language != null) put("language", language)
-                    },
-                )
+            for (index in 0 until extractor.trackCount) {
+                result.put(formatToTrackJson(index, extractor.getTrackFormat(index)))
             }
         } catch (_: Exception) {
-            // Fall back to empty tracks array if container demuxing is unsupported by MediaExtractor.
+            // Container unsupported.
         } finally {
             runCatching { extractor.release() }
         }
         return result
+    }
+
+    private fun formatToTrackJson(index: Int, fmt: MediaFormat): JSONObject {
+        val mime = if (fmt.containsKey(MediaFormat.KEY_MIME)) fmt.getString(MediaFormat.KEY_MIME).orEmpty() else ""
+        val lowerMime = mime.lowercase()
+        val trackType = when {
+            lowerMime.startsWith("video/") -> "video"
+            lowerMime.startsWith("audio/") -> "audio"
+            lowerMime.startsWith("text/") ||
+                lowerMime.contains("sub") ||
+                lowerMime.contains("caption") ||
+                lowerMime.contains("cea-608") ||
+                lowerMime.contains("cea-708") ||
+                lowerMime.contains("ttml") ||
+                lowerMime.contains("pgs") -> "subtitle"
+            else -> "other"
+        }
+        val bitrate = readIntOrNull(fmt, MediaFormat.KEY_BIT_RATE)?.takeIf { it > 0 }
+        val frameRate = readNumericOrNull(fmt, MediaFormat.KEY_FRAME_RATE)?.takeIf { it > 0.0 }
+        val sampleRate = readIntOrNull(fmt, MediaFormat.KEY_SAMPLE_RATE)?.takeIf { it > 0 }
+        val channelCount = readIntOrNull(fmt, MediaFormat.KEY_CHANNEL_COUNT)?.takeIf { it > 0 }
+        val language = if (fmt.containsKey(MediaFormat.KEY_LANGUAGE)) {
+            runCatching { fmt.getString(MediaFormat.KEY_LANGUAGE)?.trim() }.getOrNull()?.takeIf { it.isNotEmpty() }
+        } else {
+            null
+        }
+        return JSONObject().apply {
+            put("index", index)
+            put("type", trackType)
+            put("mime", mime)
+            put("codec", codecNameFromMime(lowerMime))
+            if (bitrate != null) put("bitrate", bitrate)
+            if (frameRate != null) put("frameRate", Math.round(frameRate * 100.0) / 100.0)
+            if (sampleRate != null) put("sampleRate", sampleRate)
+            if (channelCount != null) put("channelCount", channelCount)
+            if (language != null) put("language", language)
+        }
     }
 
     private fun codecNameFromMime(lowerMime: String): String = when (lowerMime) {
@@ -652,21 +1368,66 @@ object MediaLibraryEngine {
             .replace("%", "\\%")
             .replace("_", "\\_")
 
-    private fun readImageExifRotation(context: Context, uri: Uri): Int {
-        val orientation = runCatching {
-            openStream(context, uri).use { input ->
-                ExifInterface(input).getAttributeInt(
-                    ExifInterface.TAG_ORIENTATION,
-                    ExifInterface.ORIENTATION_NORMAL,
-                )
+    private fun detectUltraHdrGainmap(context: Context, uri: Uri): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) return false
+        return runCatching {
+            val source = if (uri.scheme == "file") {
+                ImageDecoder.createSource(File(requireNotNull(uri.path)))
+            } else {
+                ImageDecoder.createSource(context.contentResolver, uri)
             }
-        }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
-        return when (orientation) {
-            ExifInterface.ORIENTATION_ROTATE_90, ExifInterface.ORIENTATION_TRANSPOSE -> 90
-            ExifInterface.ORIENTATION_ROTATE_180, ExifInterface.ORIENTATION_FLIP_VERTICAL -> 180
-            ExifInterface.ORIENTATION_ROTATE_270, ExifInterface.ORIENTATION_TRANSVERSE -> 270
-            else -> 0
+            val sample = ImageDecoder.decodeBitmap(source) { decoder, _, _ ->
+                decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                decoder.setTargetSize(64, 64)
+            }
+            try {
+                sample.hasGainmap()
+            } finally {
+                runCatching { if (!sample.isRecycled) sample.recycle() }
+            }
+        }.getOrDefault(false)
+    }
+
+    private fun readImageExif(context: Context, uri: Uri): Pair<Int, JSONObject> {
+        val obj = JSONObject()
+        var rotation = 0
+        runCatching {
+            openStream(context, uri).use { input ->
+                val exif = ExifInterface(input)
+                val orientation = exif.getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
+                rotation = when (orientation) {
+                    ExifInterface.ORIENTATION_ROTATE_90, ExifInterface.ORIENTATION_TRANSPOSE -> 90
+                    ExifInterface.ORIENTATION_ROTATE_180, ExifInterface.ORIENTATION_FLIP_VERTICAL -> 180
+                    ExifInterface.ORIENTATION_ROTATE_270, ExifInterface.ORIENTATION_TRANSVERSE -> 270
+                    else -> 0
+                }
+                fun putStr(key: String, tag: String) {
+                    exif.getAttribute(tag)?.trim()?.takeIf { it.isNotEmpty() }?.let { obj.put(key, it) }
+                }
+                putStr("make", ExifInterface.TAG_MAKE)
+                putStr("model", ExifInterface.TAG_MODEL)
+                putStr("software", ExifInterface.TAG_SOFTWARE)
+                putStr("dateTime", ExifInterface.TAG_DATETIME_ORIGINAL)
+                if (!obj.has("dateTime")) putStr("dateTime", ExifInterface.TAG_DATETIME)
+                putStr("exposureTime", ExifInterface.TAG_EXPOSURE_TIME)
+                putStr("fNumber", ExifInterface.TAG_F_NUMBER)
+                putStr("iso", "PhotographicSensitivity")
+                if (!obj.has("iso")) putStr("iso", "ISOSpeedRatings")
+                putStr("focalLength", ExifInterface.TAG_FOCAL_LENGTH)
+                putStr("artist", ExifInterface.TAG_ARTIST)
+                putStr("copyright", ExifInterface.TAG_COPYRIGHT)
+                putStr("userComment", ExifInterface.TAG_USER_COMMENT)
+                putStr("description", ExifInterface.TAG_IMAGE_DESCRIPTION)
+                val latLong = FloatArray(2)
+                if (exif.getLatLong(latLong)) {
+                    obj.put("latitude", latLong[0].toDouble())
+                    obj.put("longitude", latLong[1].toDouble())
+                }
+                val alt = exif.getAltitude(Double.NaN)
+                if (!alt.isNaN()) obj.put("altitudeMeters", alt)
+            }
         }
+        return rotation to obj
     }
 
     private fun sanitizeAlbumName(album: String?): String {

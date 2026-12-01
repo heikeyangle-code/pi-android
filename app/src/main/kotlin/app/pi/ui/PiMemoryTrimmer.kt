@@ -1,6 +1,9 @@
 package app.pi.ui
 
 import android.content.ComponentCallbacks2
+import app.pi.PiApplication
+import app.pi.bridge.DeviceShizuku
+import app.pi.bridge.HeadlessBrowserEngine
 import app.pi.bridge.PiAnimatedImages
 import app.pi.bridge.PiGuestImageTransformer
 import app.pi.ui.blocks.ParseCaches
@@ -36,8 +39,8 @@ internal object PiMemoryTrimmer {
 
     /**
      * 响应系统 `ComponentCallbacks2.onTrimMemory(level)` 分级释放：
-     *  - 进入后台（UI 不可见）：先释动图原始字节、文本解析缓存、高亮/Mermaid 缓存；
-     *  - 内存告警或深度后台：连带释放全部解码位图缓存与行高记忆，把堆压到最低以保活引擎进程。
+     *  - 进入后台（UI 不可见）：先释动图原始字节、文本解析缓存、高亮/Mermaid 缓存，并裁剪空闲无头浏览器；
+     *  - 内存告警或深度后台：连带释放全部解码位图、关闭无头浏览器会话、解绑 Shizuku UserService，把堆压到最低以保活引擎进程。
      */
     @Suppress("DEPRECATION")
     fun onTrimMemory(level: Int) {
@@ -47,6 +50,7 @@ internal object PiMemoryTrimmer {
             PiTreeParseCache.clear()
             clearPiMarkdownDocCache()
             clearPiCodeHighlightCache()
+            runCatching { HeadlessBrowserEngine.trimMemory(aggressive = false) }
         }
         if (
             level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND ||
@@ -63,6 +67,8 @@ internal object PiMemoryTrimmer {
             RowHeightCache.shared.clear()
             PiRichBlockHeightCache.clear()
             app.pi.update.AppUpdater.clearCache()
+            runCatching { HeadlessBrowserEngine.trimMemory(aggressive = true) }
+            runCatching { DeviceShizuku.unbindIfBound(PiApplication.context) }
         }
     }
 
@@ -82,5 +88,7 @@ internal object PiMemoryTrimmer {
         RowHeightCache.shared.clear()
         PiRichBlockHeightCache.clear()
         app.pi.update.AppUpdater.clearCache()
+        runCatching { HeadlessBrowserEngine.trimMemory(aggressive = true) }
+        runCatching { DeviceShizuku.unbindIfBound(PiApplication.context) }
     }
 }

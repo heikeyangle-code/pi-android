@@ -4819,6 +4819,33 @@ class PiSessionViewModel(app: Application) : AndroidViewModel(app) {
     private val _overlay = MutableStateFlow<OverlayState?>(null)
     val overlay: StateFlow<OverlayState?> = _overlay.asStateFlow()
 
+    /** Incoming payload shared from another Android app via `ACTION_SEND` / `ACTION_SEND_MULTIPLE`. */
+    data class IncomingShare(
+        val id: Long,
+        val text: String?,
+        val uris: List<android.net.Uri>,
+    )
+
+    private val shareSeq = java.util.concurrent.atomic.AtomicLong(0L)
+    private val _pendingShare = MutableStateFlow<IncomingShare?>(null)
+    val pendingShare: StateFlow<IncomingShare?> = _pendingShare.asStateFlow()
+
+    fun enqueueIncomingShare(text: String?, uris: List<android.net.Uri>) {
+        val cleanText = text?.trim()?.takeIf { it.isNotEmpty() }
+        if (cleanText == null && uris.isEmpty()) return
+        _pendingShare.value = IncomingShare(
+            id = shareSeq.incrementAndGet(),
+            text = cleanText,
+            uris = uris,
+        )
+    }
+
+    fun consumeIncomingShare(id: Long) {
+        if (_pendingShare.value?.id == id) {
+            _pendingShare.value = null
+        }
+    }
+
     /** 举起覆盖层；重复调用就是改 [OverlayState.view]（覆盖层开着时再来一次 `/tree`）。 */
     fun raiseOverlay(slot: OverlaySlot, view: OverlayView) {
         _overlay.value = OverlayState(slot, view)

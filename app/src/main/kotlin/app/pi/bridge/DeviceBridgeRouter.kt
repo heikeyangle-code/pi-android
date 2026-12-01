@@ -32,7 +32,7 @@ class DeviceBridgeRouter(
                 "/app/capabilities" -> BridgeHttpResponse.okRaw(JSONObject().put("capabilities", capabilityArray()))
                 "/app/audit" -> BridgeHttpResponse.okRaw(audit(params.optInt("lines", 100)))
 
-                // --- MediaLibrary (MediaStore + MediaMetadataRetriever) ---
+                // --- MediaLibrary (MediaStore + Media3 Inspector + FrameExtractor + ExifInterface) ---
                 "/app/media/list" -> withCapability(DeviceCapability.MediaLibrary) {
                     MediaLibraryEngine.list(
                         context = context,
@@ -43,8 +43,23 @@ class DeviceBridgeRouter(
                         offset = params.optInt("offset", 0),
                     )
                 }
+                "/app/media/albums" -> withCapability(DeviceCapability.MediaLibrary) {
+                    MediaLibraryEngine.listAlbums(
+                        context = context,
+                        type = params.optString("type", "all"),
+                    )
+                }
                 "/app/media/inspect" -> withCapability(DeviceCapability.MediaLibrary) {
                     MediaLibraryEngine.inspect(context, params.optString("source"))
+                }
+                "/app/media/exif" -> withCapability(DeviceCapability.MediaLibrary) {
+                    MediaLibraryEngine.editExif(
+                        context = context,
+                        source = params.optString("source"),
+                        stripAll = params.optBoolean("stripAll", false),
+                        tags = params.optJSONObject("tags"),
+                        outputPath = params.optString("outputPath").takeIf { it.isNotBlank() },
+                    )
                 }
                 "/app/media/frames" -> withCapability(DeviceCapability.MediaLibrary) {
                     val tsJson = params.optJSONArray("timestampsMs")
@@ -54,17 +69,42 @@ class DeviceBridgeRouter(
                             timestamps.add(tsJson.optLong(i, 0L))
                         }
                     }
-                    MediaLibraryEngine.extractFrames(
-                        context = context,
-                        source = params.optString("source"),
-                        timestampsMs = timestamps,
-                        intervalMs = params.optLong("intervalMs", 0L),
-                        exact = params.optBoolean("exact", false),
-                        maxWidth = params.optInt("maxWidth", 720),
-                        outputDir = params.optString("outputDir").takeIf { it.isNotBlank() },
-                        format = params.optString("format", "jpg"),
-                        quality = if (params.has("quality")) params.optInt("quality", 85) else null,
-                    )
+                    val source = params.optString("source")
+                    val intervalMs = params.optLong("intervalMs", 0L)
+                    val exact = params.optBoolean("exact", false)
+                    val maxWidth = params.optInt("maxWidth", 720)
+                    val outputDir = params.optString("outputDir").takeIf { it.isNotBlank() }
+                    val format = params.optString("format", "jpg")
+                    val quality = if (params.has("quality")) params.optInt("quality", 86) else null
+                    val thumbnail = params.optBoolean("thumbnail", false)
+                    val async = params.optBoolean("async", false)
+                    if (async) {
+                        MediaLibraryEngine.startExtractFramesJob(
+                            context = context,
+                            source = source,
+                            timestampsMs = timestamps,
+                            intervalMs = intervalMs,
+                            exact = exact,
+                            maxWidth = maxWidth,
+                            outputDir = outputDir,
+                            format = format,
+                            quality = quality,
+                            thumbnail = thumbnail,
+                        )
+                    } else {
+                        MediaLibraryEngine.extractFrames(
+                            context = context,
+                            source = source,
+                            timestampsMs = timestamps,
+                            intervalMs = intervalMs,
+                            exact = exact,
+                            maxWidth = maxWidth,
+                            outputDir = outputDir,
+                            format = format,
+                            quality = quality,
+                            thumbnail = thumbnail,
+                        )
+                    }
                 }
                 "/app/media/import" -> withCapability(DeviceCapability.MediaLibrary) {
                     MediaLibraryEngine.importToWorkspace(
@@ -87,7 +127,7 @@ class DeviceBridgeRouter(
                     VideoComposeEngine.startCompose(context, params)
                 }
 
-                // --- GpuRenderer (WebView + MediaCodec & AGSL RuntimeShader) ---
+                // --- GpuRenderer (WebView + EGL/MediaCodec & AGSL RuntimeShader) ---
                 "/app/render/web" -> withCapability(DeviceCapability.GpuRenderer) {
                     GpuRenderEngine.startWebRender(context, params)
                 }
@@ -95,18 +135,30 @@ class DeviceBridgeRouter(
                     GpuRenderEngine.startShaderRender(context, params)
                 }
 
-                // --- Headless Browser Sessions (WebView + VirtualDisplay + CookieManager) ---
+                // --- Headless Browser Sessions (WebView + ProfileStore + WebMessageListener) ---
                 "/app/browser/open" -> withCapability(DeviceCapability.GpuRenderer) {
                     HeadlessBrowserEngine.open(context, params)
                 }
                 "/app/browser/eval" -> withCapability(DeviceCapability.GpuRenderer) {
                     HeadlessBrowserEngine.eval(params)
                 }
+                "/app/browser/click" -> withCapability(DeviceCapability.GpuRenderer) {
+                    HeadlessBrowserEngine.click(params)
+                }
+                "/app/browser/type" -> withCapability(DeviceCapability.GpuRenderer) {
+                    HeadlessBrowserEngine.type(params)
+                }
+                "/app/browser/scroll" -> withCapability(DeviceCapability.GpuRenderer) {
+                    HeadlessBrowserEngine.scroll(params)
+                }
                 "/app/browser/extract" -> withCapability(DeviceCapability.GpuRenderer) {
                     HeadlessBrowserEngine.extract(params)
                 }
                 "/app/browser/screenshot" -> withCapability(DeviceCapability.GpuRenderer) {
                     HeadlessBrowserEngine.screenshot(context, params)
+                }
+                "/app/browser/pdf" -> withCapability(DeviceCapability.GpuRenderer) {
+                    HeadlessBrowserEngine.pdf(context, params)
                 }
                 "/app/browser/network" -> withCapability(DeviceCapability.GpuRenderer) {
                     HeadlessBrowserEngine.network(params)
@@ -135,14 +187,27 @@ class DeviceBridgeRouter(
                         )
                     }
                     val cwd = params.optString("cwd").takeIf { it.isNotBlank() }
+                    val stdin = if (params.has("stdin") && !params.isNull("stdin")) params.optString("stdin") else null
+                    val env = params.optJSONObject("env")
                     val timeoutMs = params.optInt("timeoutMs", 30_000)
-                    val maxOutputBytes = params.optInt("maxOutputBytes", 256 * 1024)
+                    val maxOutputBytes = params.optInt("maxOutputBytes", 512 * 1024)
                     val async = params.optBoolean("async", false)
                     if (async || timeoutMs > 30_000) {
-                        DeviceShizuku.startExecJob(context, command, cwd, timeoutMs, maxOutputBytes)
+                        DeviceShizuku.startExecJob(context, command, cwd, stdin, env, timeoutMs, maxOutputBytes)
                     } else {
-                        DeviceShizuku.execSync(context, command, cwd, timeoutMs, maxOutputBytes)
+                        DeviceShizuku.execSync(context, command, cwd, stdin, env, timeoutMs, maxOutputBytes)
                     }
+                }
+                "/app/shizuku/packages" -> withCapability(DeviceCapability.ShizukuShell) {
+                    DeviceShizuku.queryPackages(
+                        context = context,
+                        filter = params.optString("filter").takeIf { it.isNotBlank() },
+                        includeSystem = params.optBoolean("includeSystem", false),
+                        limit = params.optInt("limit", 100),
+                    )
+                }
+                "/app/shizuku/prop" -> withCapability(DeviceCapability.ShizukuShell) {
+                    DeviceShizuku.getSystemProp(context, params.optString("key"))
                 }
                 "/app/shizuku/unbind" -> {
                     DeviceShizuku.unbindIfBound(context)
@@ -155,12 +220,18 @@ class DeviceBridgeRouter(
                 )
                 "/app/jobs/status" -> {
                     val jobId = params.optString("jobId").trim()
+                    if (jobId.isEmpty()) {
+                        throw DeviceActionException(DeviceDenial(DeviceDenial.BAD_REQUEST, "缺少 jobId 参数。"))
+                    }
                     val job = MediaJobManager.get(jobId)
                         ?: throw DeviceActionException(DeviceDenial(DeviceDenial.NOT_FOUND, "找不到任务：$jobId"))
                     BridgeHttpResponse.okRaw(job.toJson())
                 }
                 "/app/jobs/cancel" -> {
                     val jobId = params.optString("jobId").trim()
+                    if (jobId.isEmpty()) {
+                        throw DeviceActionException(DeviceDenial(DeviceDenial.BAD_REQUEST, "缺少 jobId 参数。"))
+                    }
                     BridgeHttpResponse.okRaw(MediaJobManager.cancel(jobId))
                 }
 
@@ -230,14 +301,16 @@ class DeviceBridgeRouter(
 
     companion object {
         const val DEFAULT_PORT = 3175
-        const val BRIDGE_VERSION = 2
+        const val BRIDGE_VERSION = 3
 
         val ENDPOINTS: List<String> = listOf(
             "/app/health",
             "/app/capabilities",
             "/app/audit",
             "/app/media/list",
+            "/app/media/albums",
             "/app/media/inspect",
+            "/app/media/exif",
             "/app/media/frames",
             "/app/media/import",
             "/app/media/save",
@@ -246,8 +319,12 @@ class DeviceBridgeRouter(
             "/app/render/shader",
             "/app/browser/open",
             "/app/browser/eval",
+            "/app/browser/click",
+            "/app/browser/type",
+            "/app/browser/scroll",
             "/app/browser/extract",
             "/app/browser/screenshot",
+            "/app/browser/pdf",
             "/app/browser/network",
             "/app/browser/cookies",
             "/app/browser/close",
@@ -255,6 +332,8 @@ class DeviceBridgeRouter(
             "/app/browser/close_all",
             "/app/shizuku/status",
             "/app/shizuku/exec",
+            "/app/shizuku/packages",
+            "/app/shizuku/prop",
             "/app/shizuku/unbind",
             "/app/jobs",
             "/app/jobs/status",

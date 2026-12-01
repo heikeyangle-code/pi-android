@@ -2,15 +2,19 @@
  * Built-in Pi 1.7.0 extension (`builtin:pi-android-bridge`).
  *
  * 6 focused native Android tools across 4 opt-in capability groups:
- *  - `media_library`    [direct]   MediaStore query, track/EXIF inspect, keyframe extract, import/save
- *  - `video_compose`    [direct]   Media3 Transformer 1.11.1 timeline (multi-track PiP, filters, audio fade, GLSL)
- *  - `android_shizuku`  [direct]   Full Android shell via official Shizuku UserService (ADB uid=2000 / root)
- *  - `web_browser`      [deferred] Persistent hardware WebView sessions (open, eval, extract, screenshot, network, cookies, close)
- *  - `web_render`       [deferred] Deterministic HTML/SVG/Canvas/WebGL or URL -> PNG/JPG/WebP/MP4 via WebView + MediaCodec
- *  - `shader_render`    [deferred] Android 13+ AGSL RuntimeShader + HardwareRenderer/MediaCodec (multi-input images/buffers)
+ *  - `media_library`    [direct]   MediaStore list/albums, Media3 Inspector/EXIF/UltraHDR inspect, EXIF strip/write, Media3 FrameExtractor keyframes/thumbnail, import/save
+ *  - `video_compose`    [direct]   Media3 Transformer 1.11.1 timeline (multi-track PiP/split-screen, SingleColorLut, LanczosResample, GainProcessor/ducking, SilenceSkipping, CanvasOverlay, piecewise speed, GLSL)
+ *  - `android_shizuku`  [direct]   Full Android shell via official Shizuku UserService (streaming pipes, stdin/env, process-group cleanup, packages/prop queries)
+ *  - `web_browser`      [deferred] Persistent hardware WebView sessions (open, eval/Promise, click, type, scroll, extract, screenshot, pdf, network/blockMedia, ProfileStore isolation, cookies, close)
+ *  - `web_render`       [deferred] Deterministic HTML/SVG/Canvas/WebGL or URL -> MP4/PNG/JPG/WebP/PDF via WebView + WebViewAssetLoader + EGL MediaCodec
+ *  - `shader_render`    [deferred] Android 13+ AGSL RuntimeShader + multi-pass RenderEffect + EGL MediaCodec (fitMode, DECAL, blurRadius, opaque)
  *
- * Deferred tools stay at 0 schema tokens until discovered via `tool_search`, and remain
- * hidden whenever `gpu_renderer` is disabled.
+ * Follows official Pi 1.7.0 Extension API:
+ *  - `prepareArguments` parameter normalization
+ *  - `outputSchema` + `structuredContent` for Pi `codemode`
+ *  - `inlineImage` returning official Pi `ImageContent` blocks
+ *  - Lightweight `renderCall` / `renderResult` (zero heavy imports -> 0ms cold start impact)
+ *  - `/android-bridge` slash command + `ctx.ui.setStatus` live progress
  */
 import { StringEnum } from "@earendil-works/pi-ai";
 import {
@@ -23,42 +27,57 @@ import { type Static, Type } from "typebox";
 import {
 	bridgeCall,
 	bridgeHealth,
+	computeRenderMaxWaitMs,
+	type InlineImageContent,
 	type JobStatus,
 	loadInitialUsableCapabilities,
+	loadInlineImageContent,
 	waitForJob,
 } from "./client.ts";
 
 const MEDIA_NAMESPACE = {
 	name: "android_media",
 	aliases: ["media", "android"],
-	description: "Native Android MediaStore, Media3 Transformer video editing, headless WebView browser, AGSL/WebView GPU rendering, and Shizuku shell.",
+	description: "Native Android MediaStore, Media3 Inspector/Transformer, headless WebView browser, AGSL/WebView GPU rendering, and Shizuku UserService.",
 	instructions: [
-		"Paths: workspace-relative paths, guest absolute paths (/root/...), or MediaStore content:// URIs all work (leading @ is stripped).",
-		"video_compose: clips[], videoTracks[] (PiP x/y/scale/alpha), audioTracks[] (gain/fadeInMs/fadeOutMs), overlays[], built-in blur/brightness/rgb, glsl ({fragment, uniforms}), output ({path, width, height, layout, frameRate, bitrate, videoMime, audioMime, hdrMode, transmuxVideo, transmuxAudio, saveToGallery, album}). Crop uses Media3 NDC [left, right, bottom, top] in -1..1.",
-		"web_browser: persistent WebView sessions with VirtualDisplay GPU (WebGL), darkMode, fullPage screenshot, network log, and CookieManager.",
-		"web_render: frame-accurate video via window.__renderAt(timeMs) stepped into MediaCodec; supports url/html/htmlPath, headers, cookies, userAgent, bitrateMode.",
-		"shader_render: Android 13+ AGSL RuntimeShader; auto-binds uResolution, uTime, uInput/uInputSize, named inputImages/inputBuffers, tileMode, int/float/color uniforms.",
-		"android_shizuku: full Android shell via Shizuku UserService (ADB uid=2000 or root uid=0).",
+		"Paths: workspace-relative paths, guest absolute paths (/root/...), or MediaStore content:// URIs all work (leading @ is stripped automatically).",
+		"media_library: actions=list|albums|inspect|exif|frames|import|save. Uses Media3 MetadataRetriever + FrameExtractor (supports thumbnail:true, async:true, inlineImage:true) and ExifInterface read/strip/write.",
+		"video_compose: Media3 1.11.1 Transformer with clips[], primaryLayout, videoTracks[] (PiP/split-screen), audioTracks[] (GainProcessor gain/fadeInMs/fadeOutMs/fadeCurve/gainKeyframes/skipSilence), lut (.cube/PNG), speedSegments[], overlays (text/styled_text/image/progress_bar/timecode + keyframes), glsl, output (resampling:'lanczos', bitrateMode, iFrameIntervalSec, maxBFrames, audioBitrate, codecDbLite).",
+		"web_browser: persistent WebView sessions (open, eval [Promise-aware], click, type, scroll, extract, screenshot [png/jpg/webp, fullPage up to 12288px, inlineImage], pdf, network, cookies, sessions, close); supports isolatedProfile (ProfileStore), blockMedia, blockUrls, darkMode.",
+		"web_render: frame-accurate EGL MediaCodec MP4 (window.__renderAt(timeMs)), image (inlineImage:true), extract, or vector pdf; serves local HTML safely via WebViewAssetLoader.",
+		"shader_render: Android 13+ AGSL RuntimeShader; supports single/multi-pass passes[], blurRadius, fitMode (raw/stretch/cover/contain), tileMode (clamp/repeat/mirror/decal), opaque, inlineImage:true, and EGL MediaCodec video.",
+		"android_shizuku: action='exec' (default, streaming pipes up to 4MiB, stdin, env), 'packages' (privileged package list), 'prop' (getprop), or 'status'.",
 	].join("\n"),
 };
 
 // ----------------------------------------------------------------- Schemas ----
 
+const GenericResultSchema = Type.Object(
+	{},
+	{ additionalProperties: true, description: "Structured JSON result object from Android native bridge" },
+);
+
 const MediaLibraryParams = Type.Object({
-	action: StringEnum(["list", "inspect", "frames", "import", "save"] as const),
+	action: StringEnum(["list", "albums", "inspect", "exif", "frames", "import", "save"] as const),
 	type: Type.Optional(StringEnum(["all", "video", "image", "audio"] as const)),
 	query: Type.Optional(Type.String()),
 	album: Type.Optional(Type.String()),
 	limit: Type.Optional(Type.Number()),
 	offset: Type.Optional(Type.Number()),
 	source: Type.Optional(Type.String()),
+	stripAll: Type.Optional(Type.Boolean({ description: "exif: strip GPS/device/privacy EXIF tags" })),
+	tags: Type.Optional(Type.Record(Type.String(), Type.Any(), { description: "exif: tags to write (artist, copyright, description, userComment, dateTime, make, model, orientation)" })),
+	outputPath: Type.Optional(Type.String({ description: "exif: optional output file path" })),
 	timestampsMs: Type.Optional(Type.Array(Type.Number())),
 	intervalMs: Type.Optional(Type.Number({ description: "frames: auto-sample interval ms" })),
-	exact: Type.Optional(Type.Boolean({ description: "frames: frame-exact decode (slower than keyframe)" })),
+	thumbnail: Type.Optional(Type.Boolean({ description: "frames: extract single smart representative thumbnail via Media3 FrameExtractor.getThumbnail()" })),
+	exact: Type.Optional(Type.Boolean({ description: "frames: frame-exact decode (SeekParameters.EXACT)" })),
+	async: Type.Optional(Type.Boolean({ description: "frames: run as tracked background job with progress" })),
 	maxWidth: Type.Optional(Type.Number()),
 	outputDir: Type.Optional(Type.String()),
 	format: Type.Optional(StringEnum(["jpg", "png", "webp"] as const)),
 	quality: Type.Optional(Type.Number({ description: "1..100 for jpg/webp" })),
+	inlineImage: Type.Optional(Type.Boolean({ description: "frames: attach up to 4 extracted frames directly as ImageContent" })),
 	uri: Type.Optional(Type.String()),
 	destPath: Type.Optional(Type.String()),
 	path: Type.Optional(Type.String()),
@@ -68,22 +87,38 @@ const MediaLibraryParams = Type.Object({
 const GlslSpec = Type.Object({
 	fragment: Type.String({ description: "GLSL ES 1.00 or 3.00 es fragment shader (uTexSampler, uTime, uResolution, vTexSamplingCoord)" }),
 	uniforms: Type.Optional(Type.Record(Type.String(), Type.Any())),
+	startMs: Type.Optional(Type.Number({ description: "optional TimestampWrapper start ms" })),
+	endMs: Type.Optional(Type.Number({ description: "optional TimestampWrapper end ms" })),
+});
+
+const GainKeyframeSpec = Type.Object({
+	timeMs: Type.Number(),
+	gain: Type.Number({ description: "0..4" }),
+});
+
+const SpeedSegmentSpec = Type.Object({
+	startMs: Type.Number(),
+	endMs: Type.Number(),
+	speed: Type.Number({ description: "0.1..16" }),
 });
 
 const ClipSpec = Type.Object({
 	source: Type.String(),
+	isImage: Type.Optional(Type.Boolean()),
 	startMs: Type.Optional(Type.Number()),
 	endMs: Type.Optional(Type.Number()),
 	durationMs: Type.Optional(Type.Number()),
 	frameRate: Type.Optional(Type.Number()),
 	gapMs: Type.Optional(Type.Number()),
 	speed: Type.Optional(Type.Number()),
+	speedSegments: Type.Optional(Type.Array(SpeedSegmentSpec, { description: "piecewise SpeedProvider segments" })),
 	maintainPitch: Type.Optional(Type.Boolean()),
 	flattenForSlowMotion: Type.Optional(Type.Boolean()),
 	removeAudio: Type.Optional(Type.Boolean()),
 	removeVideo: Type.Optional(Type.Boolean()),
 	rotation: Type.Optional(Type.Number()),
 	scale: Type.Optional(Type.Number()),
+	alpha: Type.Optional(Type.Number({ description: "AlphaScale 0..1" })),
 	crop: Type.Optional(Type.Array(Type.Number(), { description: "NDC [left, right, bottom, top] in -1..1" })),
 	contrast: Type.Optional(Type.Number()),
 	brightness: Type.Optional(Type.Number({ description: "-1..1" })),
@@ -94,15 +129,31 @@ const ClipSpec = Type.Object({
 	lightness: Type.Optional(Type.Number()),
 	grayscale: Type.Optional(Type.Boolean()),
 	invert: Type.Optional(Type.Boolean()),
+	lut: Type.Optional(Type.String({ description: "path to Adobe .cube 3D LUT or N x N^2 HaldCLUT PNG" })),
 	gain: Type.Optional(Type.Number()),
 	fadeInMs: Type.Optional(Type.Number()),
 	fadeOutMs: Type.Optional(Type.Number()),
+	fadeCurve: Type.Optional(StringEnum(["linear", "equal_power"] as const)),
+	gainKeyframes: Type.Optional(Type.Array(GainKeyframeSpec, { description: "keyframed audio gain / BGM ducking" })),
+	skipSilence: Type.Optional(Type.Boolean({ description: "Media3 SilenceSkippingAudioProcessor" })),
 	glsl: Type.Optional(GlslSpec),
 });
 
-// Lean secondary track schema (avoids duplicating full ClipSpec in JSON Schema).
+const LayoutSpec = Type.Object({
+	x: Type.Optional(Type.Number({ description: "anchor x (-1..1)" })),
+	y: Type.Optional(Type.Number({ description: "anchor y (-1..1)" })),
+	overlayAnchorX: Type.Optional(Type.Number()),
+	overlayAnchorY: Type.Optional(Type.Number()),
+	scale: Type.Optional(Type.Number()),
+	scaleX: Type.Optional(Type.Number()),
+	scaleY: Type.Optional(Type.Number()),
+	alpha: Type.Optional(Type.Number({ description: "0..1" })),
+	rotation: Type.Optional(Type.Number()),
+});
+
 const VideoTrackSpec = Type.Object({
 	source: Type.Optional(Type.String()),
+	isImage: Type.Optional(Type.Boolean()),
 	clips: Type.Optional(Type.Array(Type.Record(Type.String(), Type.Any()), { description: "optional clip objects (same shape as clips[])" })),
 	startMs: Type.Optional(Type.Number()),
 	endMs: Type.Optional(Type.Number()),
@@ -111,6 +162,8 @@ const VideoTrackSpec = Type.Object({
 	x: Type.Optional(Type.Number({ description: "PiP anchor x (-1..1)" })),
 	y: Type.Optional(Type.Number({ description: "PiP anchor y (-1..1)" })),
 	scale: Type.Optional(Type.Number({ description: "PiP scale (default 0.5)" })),
+	scaleX: Type.Optional(Type.Number()),
+	scaleY: Type.Optional(Type.Number()),
 	alpha: Type.Optional(Type.Number({ description: "0..1" })),
 	rotation: Type.Optional(Type.Number()),
 });
@@ -124,29 +177,77 @@ const AudioTrackSpec = Type.Object({
 	gain: Type.Optional(Type.Number()),
 	fadeInMs: Type.Optional(Type.Number()),
 	fadeOutMs: Type.Optional(Type.Number()),
+	fadeCurve: Type.Optional(StringEnum(["linear", "equal_power"] as const)),
+	gainKeyframes: Type.Optional(Type.Array(GainKeyframeSpec)),
+	skipSilence: Type.Optional(Type.Boolean()),
+});
+
+const OverlayKeyframeSpec = Type.Object({
+	timeMs: Type.Number(),
+	x: Type.Optional(Type.Number()),
+	y: Type.Optional(Type.Number()),
+	scale: Type.Optional(Type.Number()),
+	scaleX: Type.Optional(Type.Number()),
+	scaleY: Type.Optional(Type.Number()),
+	alpha: Type.Optional(Type.Number()),
+	rotation: Type.Optional(Type.Number()),
 });
 
 const OverlaySpec = Type.Object({
-	type: StringEnum(["text", "image"] as const),
+	type: StringEnum(["text", "styled_text", "image", "progress_bar", "timecode"] as const),
 	text: Type.Optional(Type.String()),
 	source: Type.Optional(Type.String()),
 	x: Type.Optional(Type.Number()),
 	y: Type.Optional(Type.Number()),
+	overlayAnchorX: Type.Optional(Type.Number()),
+	overlayAnchorY: Type.Optional(Type.Number()),
 	scale: Type.Optional(Type.Number()),
+	scaleX: Type.Optional(Type.Number()),
+	scaleY: Type.Optional(Type.Number()),
 	alpha: Type.Optional(Type.Number()),
 	rotation: Type.Optional(Type.Number()),
+	hdrLuminanceMultiplier: Type.Optional(Type.Number()),
 	color: Type.Optional(Type.String()),
+	strokeColor: Type.Optional(Type.String({ description: "styled_text outline color" })),
+	strokeWidth: Type.Optional(Type.Number()),
 	background: Type.Optional(Type.String()),
+	cornerRadius: Type.Optional(Type.Number()),
+	paddingPx: Type.Optional(Type.Number()),
+	maxWidthPx: Type.Optional(Type.Number()),
+	bold: Type.Optional(Type.Boolean()),
+	italic: Type.Optional(Type.Boolean()),
+	shadow: Type.Optional(Type.Boolean()),
+	align: Type.Optional(StringEnum(["left", "center", "right"] as const)),
 	sizePx: Type.Optional(Type.Number()),
+	widthPx: Type.Optional(Type.Number({ description: "progress_bar width" })),
+	heightPx: Type.Optional(Type.Number({ description: "progress_bar height" })),
+	totalDurationMs: Type.Optional(Type.Number({ description: "progress_bar total duration" })),
+	showCentis: Type.Optional(Type.Boolean({ description: "timecode: include .cc centiseconds" })),
+	prefix: Type.Optional(Type.String({ description: "timecode prefix" })),
 	startMs: Type.Optional(Type.Number()),
 	endMs: Type.Optional(Type.Number()),
+	fadeInMs: Type.Optional(Type.Number()),
+	fadeOutMs: Type.Optional(Type.Number()),
+	keyframes: Type.Optional(Type.Array(OverlayKeyframeSpec)),
 });
 
 const VideoComposeParams = Type.Object({
 	clips: Type.Array(ClipSpec),
+	primaryLayout: Type.Optional(LayoutSpec),
 	videoTracks: Type.Optional(Type.Array(VideoTrackSpec, { description: "secondary video tracks for PiP/split-screen" })),
 	audioTracks: Type.Optional(Type.Array(AudioTrackSpec)),
+	audio: Type.Optional(
+		Type.Object({
+			gain: Type.Optional(Type.Number()),
+			fadeInMs: Type.Optional(Type.Number()),
+			fadeOutMs: Type.Optional(Type.Number()),
+			fadeCurve: Type.Optional(StringEnum(["linear", "equal_power"] as const)),
+			gainKeyframes: Type.Optional(Type.Array(GainKeyframeSpec)),
+			skipSilence: Type.Optional(Type.Boolean()),
+		}),
+	),
 	overlays: Type.Optional(Type.Array(OverlaySpec)),
+	lut: Type.Optional(Type.String({ description: "composition-level .cube 3D LUT or HaldCLUT PNG" })),
 	glsl: Type.Optional(GlslSpec),
 	output: Type.Optional(
 		Type.Object({
@@ -154,11 +255,18 @@ const VideoComposeParams = Type.Object({
 			width: Type.Optional(Type.Number()),
 			height: Type.Optional(Type.Number()),
 			layout: Type.Optional(StringEnum(["scale_to_fit", "scale_to_fit_with_crop", "stretch"] as const)),
+			resampling: Type.Optional(StringEnum(["default", "lanczos"] as const)),
 			frameRate: Type.Optional(Type.Number()),
 			bitrate: Type.Optional(Type.Number()),
+			bitrateMode: Type.Optional(StringEnum(["vbr", "cbr", "cq"] as const)),
+			iFrameIntervalSec: Type.Optional(Type.Number()),
+			maxBFrames: Type.Optional(Type.Number()),
+			audioBitrate: Type.Optional(Type.Number()),
+			codecDbLite: Type.Optional(Type.Boolean()),
 			videoMime: Type.Optional(StringEnum(["h264", "hevc", "av1"] as const)),
 			audioMime: Type.Optional(StringEnum(["aac", "opus"] as const)),
 			hdrMode: Type.Optional(StringEnum(["keep", "tone_map_sdr", "tone_map_mediacodec"] as const)),
+			retainUltraHdr: Type.Optional(Type.Boolean()),
 			transmuxVideo: Type.Optional(Type.Boolean()),
 			transmuxAudio: Type.Optional(Type.Boolean()),
 			saveToGallery: Type.Optional(Type.Boolean()),
@@ -168,34 +276,66 @@ const VideoComposeParams = Type.Object({
 });
 
 const ShizukuParams = Type.Object({
-	command: Type.String({ description: "Shell command to run as ADB (uid=2000) or root via Shizuku UserService" }),
-	cwd: Type.Optional(Type.String({ description: "Optional working directory" })),
-	timeoutMs: Type.Optional(Type.Number({ description: "Timeout in ms (default 30000; >30000 runs async with progress)" })),
-	maxOutputBytes: Type.Optional(Type.Number({ description: "Max stdout/stderr bytes per stream (default 262144)" })),
-	async: Type.Optional(Type.Boolean({ description: "Force background job polling for long commands" })),
+	action: Type.Optional(StringEnum(["exec", "packages", "prop", "status"] as const)),
+	command: Type.Optional(Type.String({ description: "exec: shell command to run as ADB (uid=2000) or root" })),
+	cwd: Type.Optional(Type.String({ description: "exec: optional working directory" })),
+	stdin: Type.Optional(Type.String({ description: "exec: optional UTF-8 text fed to stdin" })),
+	env: Type.Optional(Type.Record(Type.String(), Type.String(), { description: "exec: extra environment variables" })),
+	timeoutMs: Type.Optional(Type.Number({ description: "exec: timeout in ms (default 30000; >30000 runs async with streaming progress)" })),
+	maxOutputBytes: Type.Optional(Type.Number({ description: "exec: max bytes per stream over OS pipe (default 524288, up to 4194304)" })),
+	async: Type.Optional(Type.Boolean({ description: "exec: force background job polling" })),
+	filter: Type.Optional(Type.String({ description: "packages: package name substring filter" })),
+	includeSystem: Type.Optional(Type.Boolean({ description: "packages: include system apps (default false)" })),
+	limit: Type.Optional(Type.Number({ description: "packages: max returned packages (default 100)" })),
+	key: Type.Optional(Type.String({ description: "prop: Android system property key (e.g. ro.build.version.release)" })),
 });
 
 const CookieEntrySpec = Type.Object({ url: Type.String(), cookie: Type.String() });
 
 const WebBrowserParams = Type.Object({
-	action: StringEnum(["open", "eval", "extract", "screenshot", "network", "cookies", "close", "sessions"] as const),
+	action: StringEnum([
+		"open",
+		"eval",
+		"click",
+		"type",
+		"scroll",
+		"extract",
+		"screenshot",
+		"pdf",
+		"network",
+		"cookies",
+		"close",
+		"sessions",
+	] as const),
 	sessionId: Type.Optional(Type.String()),
 	url: Type.Optional(Type.String()),
-	script: Type.Optional(Type.String({ description: "eval: JS to run in page" })),
-	selector: Type.Optional(Type.String({ description: "extract: optional root CSS selector" })),
+	script: Type.Optional(Type.String({ description: "eval: JS expression/statements (Promises are awaited automatically)" })),
+	selector: Type.Optional(Type.String({ description: "extract/click/type/scroll: CSS selector" })),
+	text: Type.Optional(Type.String({ description: "type: text to enter" })),
+	submit: Type.Optional(Type.Boolean({ description: "type: press Enter / submit form after typing" })),
+	x: Type.Optional(Type.Number({ description: "click/scroll: X coordinate" })),
+	y: Type.Optional(Type.Number({ description: "click/scroll: Y coordinate" })),
+	deltaX: Type.Optional(Type.Number({ description: "scroll: relative horizontal delta" })),
+	deltaY: Type.Optional(Type.Number({ description: "scroll: relative vertical delta" })),
+	position: Type.Optional(StringEnum(["top", "bottom"] as const)),
 	waitForSelector: Type.Optional(Type.String()),
 	waitMs: Type.Optional(Type.Number()),
+	timeoutMs: Type.Optional(Type.Number()),
 	width: Type.Optional(Type.Number()),
 	height: Type.Optional(Type.Number()),
-	hardware: Type.Optional(Type.Boolean({ description: "default true (VirtualDisplay GPU / WebGL)" })),
+	hardware: Type.Optional(Type.Boolean({ description: "default true (Activity-hosted VirtualDisplay GPU / WebGL)" })),
+	isolatedProfile: Type.Optional(Type.Boolean({ description: "open: isolate cookies/storage in dedicated WebView ProfileStore profile" })),
+	blockMedia: Type.Optional(Type.Boolean({ description: "open: block images/fonts/video/audio for fast scraping" })),
+	blockUrls: Type.Optional(Type.Array(Type.String(), { description: "open: URL substrings to block with HTTP 204" })),
 	darkMode: Type.Optional(Type.Boolean({ description: "enable WebSettingsCompat algorithmic darkening" })),
-	fullPage: Type.Optional(Type.Boolean({ description: "screenshot: capture stitched full-page scroll (up to 4096px tall)" })),
+	fullPage: Type.Optional(Type.Boolean({ description: "screenshot: capture stitched full-page scroll" })),
+	maxHeight: Type.Optional(Type.Number({ description: "screenshot: fullPage height cap (default 8192, max 12288)" })),
 	headers: Type.Optional(Type.Record(Type.String(), Type.String())),
 	userAgent: Type.Optional(Type.String()),
 	includeHtml: Type.Optional(Type.Boolean()),
 	maxLinks: Type.Optional(Type.Number()),
 	filter: Type.Optional(Type.String({ description: "network: URL substring filter" })),
-	clear: Type.Optional(Type.Boolean({ description: "network/cookies: clear after/before" })),
+	clear: Type.Optional(Type.Boolean({ description: "network/cookies/type: clear before/after" })),
 	limit: Type.Optional(Type.Number()),
 	set: Type.Optional(Type.Array(CookieEntrySpec)),
 	cookies: Type.Optional(
@@ -205,6 +345,12 @@ const WebBrowserParams = Type.Object({
 		}),
 	),
 	format: Type.Optional(StringEnum(["png", "jpg", "webp"] as const)),
+	quality: Type.Optional(Type.Number({ description: "1..100 for jpg/webp" })),
+	pageSize: Type.Optional(StringEnum(["a4", "letter", "legal", "a3", "a5"] as const)),
+	landscape: Type.Optional(Type.Boolean()),
+	marginMm: Type.Optional(Type.Number()),
+	maxPages: Type.Optional(Type.Number()),
+	inlineImage: Type.Optional(Type.Boolean({ description: "screenshot: attach captured image directly as ImageContent" })),
 	outputPath: Type.Optional(Type.String()),
 });
 
@@ -212,7 +358,7 @@ const WebRenderParams = Type.Object({
 	url: Type.Optional(Type.String()),
 	html: Type.Optional(Type.String()),
 	htmlPath: Type.Optional(Type.String()),
-	mode: Type.Optional(StringEnum(["video", "image", "extract"] as const)),
+	mode: Type.Optional(StringEnum(["video", "image", "extract", "pdf"] as const)),
 	width: Type.Optional(Type.Number()),
 	height: Type.Optional(Type.Number()),
 	fps: Type.Optional(Type.Number()),
@@ -220,7 +366,7 @@ const WebRenderParams = Type.Object({
 	timeMs: Type.Optional(Type.Number()),
 	waitMs: Type.Optional(Type.Number()),
 	waitForSelector: Type.Optional(Type.String()),
-	evalJs: Type.Optional(Type.String()),
+	evalJs: Type.Optional(Type.String({ description: "JS expression/statements (Promises are awaited)" })),
 	includeHtml: Type.Optional(Type.Boolean()),
 	userAgent: Type.Optional(Type.String()),
 	headers: Type.Optional(Type.Record(Type.String(), Type.String())),
@@ -228,23 +374,40 @@ const WebRenderParams = Type.Object({
 		Type.Object({
 			set: Type.Optional(Type.Array(CookieEntrySpec)),
 			clear: Type.Optional(Type.Boolean()),
-			get: Type.Optional(Type.String()),
+			get: Type.Optional(Type.Union([Type.Boolean(), Type.String()])),
 		}),
 	),
-	hardware: Type.Optional(Type.Boolean({ description: "default true (VirtualDisplay GPU / WebGL)" })),
+	hardware: Type.Optional(Type.Boolean({ description: "default true (Activity-hosted VirtualDisplay GPU / WebGL)" })),
 	codec: Type.Optional(StringEnum(["h264", "hevc"] as const)),
 	bitrate: Type.Optional(Type.Number()),
 	bitrateMode: Type.Optional(StringEnum(["vbr", "cbr", "cq"] as const)),
 	iFrameIntervalSec: Type.Optional(Type.Number()),
-	format: Type.Optional(StringEnum(["mp4", "png", "jpg", "webp"] as const)),
+	format: Type.Optional(StringEnum(["mp4", "png", "jpg", "webp", "pdf"] as const)),
 	quality: Type.Optional(Type.Number({ description: "1..100 for jpg/webp" })),
+	pageSize: Type.Optional(StringEnum(["a4", "letter", "legal", "a3", "a5"] as const)),
+	landscape: Type.Optional(Type.Boolean()),
+	marginMm: Type.Optional(Type.Number()),
+	maxPages: Type.Optional(Type.Number()),
+	inlineImage: Type.Optional(Type.Boolean({ description: "image/extract: attach rendered image directly as ImageContent" })),
 	outputPath: Type.Optional(Type.String()),
 	saveToGallery: Type.Optional(Type.Boolean()),
 	album: Type.Optional(Type.String()),
 });
 
+const ShaderPassSpec = Type.Object({
+	agsl: Type.Optional(Type.String({ description: "post-process AGSL shader reading previous pass via inputShaderName (default uPrev)" })),
+	inputShaderName: Type.Optional(Type.String({ description: "uniform shader name for previous pass (default uPrev)" })),
+	blurRadius: Type.Optional(Type.Number({ description: "optional RenderEffect Gaussian blur radius" })),
+	inputImage: Type.Optional(Type.String()),
+	inputImages: Type.Optional(Type.Record(Type.String(), Type.String())),
+	inputBuffers: Type.Optional(Type.Record(Type.String(), Type.String())),
+	uniforms: Type.Optional(Type.Record(Type.String(), Type.Any())),
+});
+
 const ShaderRenderParams = Type.Object({
-	agsl: Type.String({ description: "AGSL source (Android 13+); auto-binds uResolution, uTime, uInput, inputImages, inputBuffers" }),
+	agsl: Type.Optional(Type.String({ description: "AGSL source (Android 13+); auto-binds uResolution, uTime, uInput, inputImages, inputBuffers" })),
+	passes: Type.Optional(Type.Array(ShaderPassSpec, { description: "optional multi-pass RenderEffect post-processing chain" })),
+	blurRadius: Type.Optional(Type.Number({ description: "optional RenderEffect blur radius on base pass" })),
 	mode: Type.Optional(StringEnum(["image", "video"] as const)),
 	width: Type.Optional(Type.Number()),
 	height: Type.Optional(Type.Number()),
@@ -257,11 +420,14 @@ const ShaderRenderParams = Type.Object({
 	iFrameIntervalSec: Type.Optional(Type.Number()),
 	format: Type.Optional(StringEnum(["png", "jpg", "webp", "mp4"] as const)),
 	quality: Type.Optional(Type.Number({ description: "1..100 for jpg/webp" })),
-	tileMode: Type.Optional(StringEnum(["clamp", "repeat", "mirror"] as const)),
+	opaque: Type.Optional(Type.Boolean({ description: "image: set false for transparent PNG/WebP (default false for png/webp)" })),
+	tileMode: Type.Optional(StringEnum(["clamp", "repeat", "mirror", "decal"] as const)),
+	fitMode: Type.Optional(StringEnum(["raw", "stretch", "cover", "contain"] as const)),
 	inputImage: Type.Optional(Type.String()),
 	inputImages: Type.Optional(Type.Record(Type.String(), Type.String(), { description: "named shader image inputs {uniformName: path}" })),
 	inputBuffers: Type.Optional(Type.Record(Type.String(), Type.String(), { description: "named raw/unpremultiplied shader buffers via setInputBuffer" })),
-	uniforms: Type.Optional(Type.Record(Type.String(), Type.Any(), { description: "float, float[], int, or #RRGGBB/#AARRGGBB color uniforms" })),
+	uniforms: Type.Optional(Type.Record(Type.String(), Type.Any(), { description: "float, float[], int, bool, or #RRGGBB/#AARRGGBB color uniforms" })),
+	inlineImage: Type.Optional(Type.Boolean({ description: "image: attach rendered image directly as ImageContent" })),
 	outputPath: Type.Optional(Type.String()),
 	saveToGallery: Type.Optional(Type.Boolean()),
 	album: Type.Optional(Type.String()),
@@ -275,6 +441,71 @@ function formatJsonResult(data: unknown): { text: string; truncated: boolean } {
 	if (!t.truncated) return { text: t.content, truncated: false };
 	const notice = `\n[output truncated: showing ${t.outputBytes} of ${t.totalBytes} bytes (${t.outputLines}/${t.totalLines} lines). Narrow your query/limit or inspect saved file directly.]`;
 	return { text: `${t.content}${notice}`, truncated: true };
+}
+
+function stripAtPrefix(value: unknown): unknown {
+	if (typeof value === "string" && value.startsWith("@")) return value.slice(1).trim();
+	return value;
+}
+
+function normalizePathFields(obj: Record<string, unknown>, keys: string[]): Record<string, unknown> {
+	const next: Record<string, unknown> = { ...obj };
+	for (const k of keys) {
+		if (k in next) next[k] = stripAtPrefix(next[k]);
+	}
+	return next;
+}
+
+/** Zero-import lightweight Pi TUI component for crisp tool cards (preserves 0ms cold-start). */
+function textComponent(lines: string[]) {
+	return {
+		render: (width: number) => {
+			if (width <= 0) return lines;
+			return lines.flatMap((l) => l.split("\n"));
+		},
+		invalidate: () => {},
+	};
+}
+
+function renderResultWithExpand(
+	summary: string,
+	result: { content?: Array<{ type: string; text?: string }> },
+	opts: { expanded?: boolean; isPartial?: boolean } | undefined,
+	theme: { fg: (color: "muted" | "toolOutput", text: string) => string },
+) {
+	if (!opts?.expanded || opts?.isPartial) return textComponent([summary]);
+	const firstText = result.content?.find((c) => c.type === "text" && typeof c.text === "string")?.text;
+	if (!firstText) return textComponent([summary]);
+	const rawLines = firstText.split("\n");
+	const limit = 24;
+	const shown = rawLines.slice(0, limit).map((l) => theme.fg("toolOutput", l));
+	if (rawLines.length > limit) {
+		shown.push(theme.fg("muted", `… (${rawLines.length - limit} more lines)`));
+	}
+	return textComponent([summary, ...shown]);
+}
+
+function formatBytesShort(bytes: unknown): string {
+	const n = typeof bytes === "number" ? bytes : 0;
+	if (n <= 0) return "";
+	if (n < 1024) return `${n}B`;
+	if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)}KB`;
+	return `${(n / (1024 * 1024)).toFixed(1)}MB`;
+}
+
+function buildResultWithImages(
+	payload: Record<string, unknown>,
+	images: InlineImageContent[],
+) {
+	const content: Array<{ type: "text"; text: string } | InlineImageContent> = [
+		{ type: "text", text: formatJsonResult(payload).text },
+		...images,
+	];
+	return {
+		content,
+		details: payload,
+		structuredContent: payload as never,
+	};
 }
 
 type CapabilityId = "media_library" | "video_engine" | "gpu_renderer" | "shizuku_shell";
@@ -303,16 +534,16 @@ const DEFERRED_NAMES = new Set(DEFERRED_TOOLS.map((t) => t.name));
 function buildGuidance(usable: Set<string>): string {
 	const lines: string[] = [];
 	if (usable.has("media_library")) {
-		lines.push("- `media_library`: MediaStore list/inspect (with MediaExtractor tracks & EXIF)/frames/import/save.");
+		lines.push("- `media_library`: MediaStore list/albums, Media3 Inspector + EXIF/UltraHDR inspect, EXIF edit/strip, Media3 FrameExtractor keyframes/thumbnail (`inlineImage: true`), import/save.");
 	}
 	if (usable.has("video_engine")) {
-		lines.push("- `video_compose`: Media3 Transformer hardware video editing, PiP videoTracks, blur/brightness/rgb/GLSL filters, audio mix & fade-in/out.");
+		lines.push("- `video_compose`: Media3 1.11.1 Transformer (clips, primaryLayout/videoTracks PiP/split-screen, SingleColorLut `.cube`, LanczosResample, GainProcessor/ducking, SilenceSkipping, CanvasOverlay styled text/progress/timecode, piecewise speed, GLSL).");
 	}
 	if (usable.has("gpu_renderer")) {
-		lines.push("- Deferred `android_media` tools (discover via `tool_search`): `web_browser` (persistent hardware WebView, darkMode, fullPage screenshot, network/cookies), `web_render` (HTML/WebGL -> MP4/PNG/WebP), `shader_render` (Android 13+ AGSL GPU shaders).");
+		lines.push("- Deferred `android_media` tools (discover via `tool_search`): `web_browser` (persistent hardware WebView: open/eval/click/type/scroll/extract/screenshot/pdf/network/cookies + ProfileStore isolation & blockMedia), `web_render` (HTML/WebGL -> EGL MP4/PNG/WebP/PDF), `shader_render` (Android 13+ AGSL single/multi-pass RenderEffect + EGL MP4).");
 	}
 	if (usable.has("shizuku_shell")) {
-		lines.push("- `android_shizuku`: run full Android shell commands via Shizuku UserService (ADB uid=2000 or root).");
+		lines.push("- `android_shizuku`: Shizuku UserService (ADB uid=2000 or root) with OS-pipe streaming (`stdin`, `env`), `packages`, `prop`, and `status`.");
 	}
 	return lines.join("\n");
 }
@@ -331,36 +562,105 @@ export default async function (pi: ExtensionAPI) {
 	pi.registerTool({
 		name: "media_library",
 		label: "Media Library",
-		description: "Android MediaStore: list media, inspect metadata (tracks & EXIF), extract keyframes (timestamps or intervalMs), import to workspace, or save to Gallery.",
-		promptSnippet: "Query Android MediaStore, inspect tracks/EXIF, extract video keyframes, or save media to Gallery",
+		description: "Android MediaStore + Media3 Inspector/FrameExtractor + ExifInterface: list media/albums, inspect tracks/HDR/EXIF/UltraHDR, edit/strip EXIF, extract keyframes or smart thumbnail, import to workspace, or save to Gallery.",
+		promptSnippet: "Query Android MediaStore/albums, inspect tracks/EXIF, extract video keyframes/thumbnails, edit EXIF, or save to Gallery",
 		promptGuidelines: [
-			"Use media_library(action=\"frames\") to inspect video footage before editing, then call read on the returned image paths to view frames.",
+			"Use media_library(action=\"frames\", inlineImage=true) or thumbnail=true to view video frames directly in one turn.",
 		],
 		namespace: MEDIA_NAMESPACE,
 		exposure: "direct",
 		defaultActive: initial.has("media_library"),
 		annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
 		parameters: MediaLibraryParams,
-		async execute(_toolCallId, params: Static<typeof MediaLibraryParams>, signal) {
+		outputSchema: GenericResultSchema,
+		prepareArguments(raw) {
+			if (!raw || typeof raw !== "object") return raw as Static<typeof MediaLibraryParams>;
+			const obj = normalizePathFields(raw as Record<string, unknown>, ["source", "path", "destPath", "outputPath", "outputDir"]);
+			if (obj.action === "list_albums") obj.action = "albums";
+			if (obj.action === "strip_exif" || obj.action === "stripExif") {
+				obj.action = "exif";
+				obj.stripAll = true;
+			}
+			return obj as Static<typeof MediaLibraryParams>;
+		},
+		renderCall(args, theme) {
+			const action = typeof args?.action === "string" ? args.action : "…";
+			const target = args?.source ?? args?.path ?? args?.uri ?? args?.query ?? args?.album ?? args?.type ?? "";
+			const line = `${theme.bold("media_library")} ${theme.fg("accent", action)}${target ? ` ${theme.fg("muted", String(target).slice(0, 60))}` : ""}`;
+			return textComponent([line]);
+		},
+		renderResult(result, opts, theme) {
+			const d = (result.details ?? {}) as Record<string, unknown>;
+			let summary = theme.fg("muted", "ok");
+			if (Array.isArray(d.frames)) {
+				summary = theme.fg("success", `Extracted ${d.frames.length} frame(s)` + (d.extractor ? ` (${d.extractor})` : ""));
+			} else if (Array.isArray(d.items)) {
+				summary = theme.fg("muted", `${d.items.length} media item(s)` + (d.partialAccess ? " [partial access]" : ""));
+			} else if (Array.isArray(d.albums)) {
+				summary = theme.fg("muted", `${d.albums.length} album(s)`);
+			} else if (d.path) {
+				summary = theme.fg("success", `${d.path} ${formatBytesShort(d.bytes)}`.trim());
+			} else if (d.kind) {
+				const dim = d.width && d.height ? ` ${d.width}x${d.height}` : "";
+				const dur = typeof d.durationMs === "number" && d.durationMs > 0 ? ` ${(d.durationMs / 1000).toFixed(1)}s` : "";
+				summary = theme.fg("muted", `${d.kind}${dim}${dur}${d.isHdr ? " HDR" : ""}`);
+			} else if (typeof d.stage === "string") {
+				summary = theme.fg("muted", `${d.stage} ${d.progress ?? 0}%`);
+			}
+			return renderResultWithExpand(summary, result, opts, theme);
+		},
+		async execute(_toolCallId, params: Static<typeof MediaLibraryParams>, signal, onUpdate, ctx) {
 			const endpointMap: Record<typeof params.action, string> = {
 				list: "/app/media/list",
+				albums: "/app/media/albums",
 				inspect: "/app/media/inspect",
+				exif: "/app/media/exif",
 				frames: "/app/media/frames",
 				import: "/app/media/import",
 				save: "/app/media/save",
 			};
-			const res = await bridgeCall(endpointMap[params.action], params as unknown as Record<string, unknown>, signal, 120_000);
-			return { content: [{ type: "text", text: formatJsonResult(res).text }], details: res };
+			const rawRes = await bridgeCall<Record<string, unknown>>(
+				endpointMap[params.action],
+				params as unknown as Record<string, unknown>,
+				signal,
+				params.async ? 30_000 : 120_000,
+			);
+			let payload = rawRes;
+			if (params.action === "frames" && typeof rawRes.jobId === "string" && typeof rawRes.status === "string") {
+				try {
+					const done = await waitForJob(rawRes.jobId, {
+						signal,
+						onProgress: (st) => {
+							ctx?.ui?.setStatus("android_media", `Frames: ${st.progress}% (${st.stage})`);
+							onUpdate?.({
+								content: [{ type: "text", text: `FrameExtractor (${st.stage}): ${st.progress}%` }],
+								details: st as unknown as Record<string, unknown>,
+							});
+						},
+					});
+					payload = done.output ?? (done as unknown as Record<string, unknown>);
+				} finally {
+					ctx?.ui?.setStatus("android_media", undefined);
+				}
+			}
+			const images: InlineImageContent[] = [];
+			if (params.action === "frames" && params.inlineImage && Array.isArray(payload.frames)) {
+				for (const entry of (payload.frames as Array<Record<string, unknown>>).slice(0, 4)) {
+					const img = await loadInlineImageContent(typeof entry.path === "string" ? entry.path : undefined);
+					if (img) images.push(img);
+				}
+			}
+			return buildResultWithImages(payload, images);
 		},
 	});
 
 	pi.registerTool({
 		name: "video_compose",
 		label: "Video Compose",
-		description: "Android Media3 Transformer hardware editor: clips, multi-track PiP videoTracks, audioTracks (fadeInMs/fadeOutMs), timed overlays, blur/brightness/rgb/GLSL filters, and MP4 export.",
-		promptSnippet: "Compose, filter, and hardware-encode MP4 videos with Media3 Transformer",
+		description: "Android Media3 1.11.1 Transformer hardware editor: clips, primaryLayout + videoTracks PiP/split-screen, audioTracks (GainProcessor/ducking/fadeCurve/skipSilence), SingleColorLut (.cube), LanczosResample, CanvasOverlay (styled_text/progress_bar/timecode + keyframes), piecewise speedSegments, GLSL, and MP4 export.",
+		promptSnippet: "Compose, filter, mix audio, and hardware-encode MP4 videos with Media3 1.11.1 Transformer",
 		promptGuidelines: [
-			"Use video_compose for hardware video editing and GLSL/Media3 filters instead of CPU ffmpeg.",
+			"Use video_compose for hardware video editing, LUTs, styled overlays, BGM ducking, and GLSL filters instead of CPU ffmpeg.",
 		],
 		namespace: MEDIA_NAMESPACE,
 		exposure: "direct",
@@ -368,36 +668,133 @@ export default async function (pi: ExtensionAPI) {
 		defaultActive: initial.has("video_engine"),
 		annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
 		parameters: VideoComposeParams,
-		async execute(_toolCallId, params: Static<typeof VideoComposeParams>, signal, onUpdate) {
+		outputSchema: GenericResultSchema,
+		prepareArguments(raw) {
+			if (!raw || typeof raw !== "object") return raw as Static<typeof VideoComposeParams>;
+			const obj = normalizePathFields(raw as Record<string, unknown>, ["lut"]);
+			if (Array.isArray(obj.clips)) {
+				obj.clips = obj.clips.map((c) =>
+					c && typeof c === "object" ? normalizePathFields(c as Record<string, unknown>, ["source", "lut"]) : c,
+				);
+			}
+			if (Array.isArray(obj.videoTracks)) {
+				obj.videoTracks = obj.videoTracks.map((vt) => {
+					if (!vt || typeof vt !== "object") return vt;
+					const nextVt = { ...(vt as Record<string, unknown>) };
+					if (Array.isArray(nextVt.clips)) {
+						nextVt.clips = nextVt.clips.map((c) =>
+							c && typeof c === "object" ? normalizePathFields(c as Record<string, unknown>, ["source", "lut"]) : c,
+						);
+					}
+					return nextVt;
+				});
+			}
+			if (Array.isArray(obj.overlays)) {
+				obj.overlays = obj.overlays.map((ov) =>
+					ov && typeof ov === "object" ? normalizePathFields(ov as Record<string, unknown>, ["source"]) : ov,
+				);
+			}
+			if (Array.isArray(obj.audioTracks)) {
+				obj.audioTracks = obj.audioTracks.map((t) =>
+					t && typeof t === "object" ? normalizePathFields(t as Record<string, unknown>, ["source"]) : t,
+				);
+			}
+			if (obj.output && typeof obj.output === "object") {
+				obj.output = normalizePathFields(obj.output as Record<string, unknown>, ["path"]);
+			}
+			return obj as Static<typeof VideoComposeParams>;
+		},
+		renderCall(args, theme) {
+			const clipCount = Array.isArray(args?.clips) ? args.clips.length : 0;
+			const out = args?.output?.path ? ` → ${args.output.path}` : "";
+			return textComponent([`${theme.bold("video_compose")} ${theme.fg("accent", `${clipCount} clip(s)`)}${theme.fg("muted", out)}`]);
+		},
+		renderResult(result, opts, theme) {
+			const d = (result.details ?? {}) as Record<string, unknown>;
+			let summary = theme.fg("muted", typeof d.stage === "string" ? `${d.stage} ${d.progress ?? 0}%` : "done");
+			if (d.path) {
+				const dim = d.width && d.height ? `${d.width}x${d.height} ` : "";
+				const dur = typeof d.durationMs === "number" && d.durationMs > 0 ? `${(d.durationMs / 1000).toFixed(1)}s ` : "";
+				summary = theme.fg("success", `${dim}${dur}${formatBytesShort(d.bytes)} → ${d.path}`.trim());
+			}
+			return renderResultWithExpand(summary, result, opts, theme);
+		},
+		async execute(_toolCallId, params: Static<typeof VideoComposeParams>, signal, onUpdate, ctx) {
 			const started = await bridgeCall<JobStatus>("/app/video/compose", params as unknown as Record<string, unknown>, signal, 30_000);
-			const done = await waitForJob(started.jobId, {
-				signal,
-				onProgress: (st) => {
-					onUpdate?.({
-						content: [{ type: "text", text: `Media3 ${st.stage}: ${st.progress}%` }],
-						details: st as unknown as Record<string, unknown>,
-					});
-				},
-			});
-			const payload = done.output ?? (done as unknown as Record<string, unknown>);
-			return { content: [{ type: "text", text: formatJsonResult(payload).text }], details: payload };
+			const estDurationMs = (params.clips ?? []).reduce((sum, c) => sum + (c.durationMs ?? 30_000), 0);
+			try {
+				const done = await waitForJob(started.jobId, {
+					signal,
+					maxWaitMs: computeRenderMaxWaitMs(estDurationMs),
+					onProgress: (st) => {
+						ctx?.ui?.setStatus("android_media", `Media3 ${st.stage}: ${st.progress}%`);
+						onUpdate?.({
+							content: [{ type: "text", text: `Media3 ${st.stage}: ${st.progress}%` }],
+							details: st as unknown as Record<string, unknown>,
+						});
+					},
+				});
+				const payload = done.output ?? (done as unknown as Record<string, unknown>);
+				return buildResultWithImages(payload, []);
+			} finally {
+				ctx?.ui?.setStatus("android_media", undefined);
+			}
 		},
 	});
 
 	pi.registerTool({
 		name: "android_shizuku",
 		label: "Shizuku Shell",
-		description: "Execute Android system shell commands via official Shizuku UserService (ADB uid=2000 or root uid=0; auto-compatible with Sui).",
-		promptSnippet: "Run Android system shell commands via Shizuku UserService (ADB uid=2000 / root)",
+		description: "Run Android system shell commands via official Shizuku UserService (ADB uid=2000 or root; OS-pipe streaming with stdin & env), query installed packages, or read system properties.",
+		promptSnippet: "Run Android system shell commands (streaming pipes/stdin/env), query packages, or read system properties via Shizuku UserService",
 		promptGuidelines: [
-			"Use android_shizuku for Android OS commands requiring ADB/root privileges (pm, am, dumpsys, settings, input, screencap, logcat, etc.); avoid interactive TTY prompts.",
+			"Use android_shizuku for Android OS commands requiring ADB/root privileges (pm, am, dumpsys, settings, input, screencap, logcat); use action='packages' or 'prop' for fast structured queries.",
 		],
 		namespace: MEDIA_NAMESPACE,
 		exposure: "direct",
 		defaultActive: initial.has("shizuku_shell"),
 		annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: true },
 		parameters: ShizukuParams,
-		async execute(_toolCallId, params: Static<typeof ShizukuParams>, signal, onUpdate) {
+		outputSchema: GenericResultSchema,
+		prepareArguments(raw) {
+			if (!raw || typeof raw !== "object") return raw as Static<typeof ShizukuParams>;
+			const obj = { ...(raw as Record<string, unknown>) };
+			if (!obj.action) obj.action = "exec";
+			return obj as Static<typeof ShizukuParams>;
+		},
+		renderCall(args, theme) {
+			const act = typeof args?.action === "string" ? args.action : "exec";
+			const detail = act === "exec" ? String(args?.command ?? "").slice(0, 72) : act === "prop" ? String(args?.key ?? "") : String(args?.filter ?? "");
+			return textComponent([`${theme.bold("android_shizuku")} ${theme.fg("accent", act)}${detail ? ` ${theme.fg("muted", detail)}` : ""}`]);
+		},
+		renderResult(result, opts, theme) {
+			const d = (result.details ?? {}) as Record<string, unknown>;
+			let summary = theme.fg("muted", typeof d.stage === "string" ? `${d.stage} ${d.progress ?? 0}%` : "ok");
+			if (typeof d.exitCode === "number") {
+				const tone = d.exitCode === 0 ? "success" : "error";
+				const dur = typeof d.durationMs === "number" ? ` (${d.durationMs}ms)` : "";
+				summary = theme.fg(tone, `exit=${d.exitCode} uid=${d.uid ?? "?"}${dur}`);
+			} else if (Array.isArray(d.packages)) {
+				summary = theme.fg("muted", `${d.packages.length} package(s)`);
+			} else if (typeof d.key === "string") {
+				summary = theme.fg("muted", `${d.key}=${d.value ?? ""}`);
+			}
+			return renderResultWithExpand(summary, result, opts, theme);
+		},
+		async execute(_toolCallId, params: Static<typeof ShizukuParams>, signal, onUpdate, ctx) {
+			const action = params.action ?? "exec";
+			if (action === "status") {
+				const res = await bridgeCall<Record<string, unknown>>("/app/shizuku/status", {}, signal, 10_000);
+				return buildResultWithImages(res, []);
+			}
+			if (action === "packages") {
+				const res = await bridgeCall<Record<string, unknown>>("/app/shizuku/packages", params as unknown as Record<string, unknown>, signal, 20_000);
+				return buildResultWithImages(res, []);
+			}
+			if (action === "prop") {
+				const res = await bridgeCall<Record<string, unknown>>("/app/shizuku/prop", params as unknown as Record<string, unknown>, signal, 10_000);
+				return buildResultWithImages(res, []);
+			}
 			const reqTimeout = Math.max(35_000, Math.min((params.timeoutMs ?? 30_000) + 10_000, 120_000));
 			const res = await bridgeCall<Record<string, unknown>>(
 				"/app/shizuku/exec",
@@ -406,20 +803,25 @@ export default async function (pi: ExtensionAPI) {
 				params.async || (params.timeoutMs ?? 30_000) > 30_000 ? 30_000 : reqTimeout,
 			);
 			if (typeof res.jobId === "string" && typeof res.status === "string") {
-				const done = await waitForJob(res.jobId, {
-					signal,
-					maxWaitMs: Math.max(60_000, (params.timeoutMs ?? 300_000) + 30_000),
-					onProgress: (st) => {
-						onUpdate?.({
-							content: [{ type: "text", text: `Shizuku (${st.stage}): ${st.progress}%` }],
-							details: st as unknown as Record<string, unknown>,
-						});
-					},
-				});
-				const payload = done.output ?? (done as unknown as Record<string, unknown>);
-				return { content: [{ type: "text", text: formatJsonResult(payload).text }], details: payload };
+				try {
+					const done = await waitForJob(res.jobId, {
+						signal,
+						maxWaitMs: Math.max(60_000, (params.timeoutMs ?? 300_000) + 30_000),
+						onProgress: (st) => {
+							ctx?.ui?.setStatus("android_media", `Shizuku (${st.stage}): ${st.progress}%`);
+							onUpdate?.({
+								content: [{ type: "text", text: `Shizuku (${st.stage}): ${st.progress}%` }],
+								details: st as unknown as Record<string, unknown>,
+							});
+						},
+					});
+					const payload = done.output ?? (done as unknown as Record<string, unknown>);
+					return buildResultWithImages(payload, []);
+				} finally {
+					ctx?.ui?.setStatus("android_media", undefined);
+				}
 			}
-			return { content: [{ type: "text", text: formatJsonResult(res).text }], details: res };
+			return buildResultWithImages(res, []);
 		},
 	});
 
@@ -427,93 +829,227 @@ export default async function (pi: ExtensionAPI) {
 		pi.registerTool({
 			name: "web_browser",
 			label: "Headless WebView Browser",
-			description: "Persistent hardware-accelerated Android WebView browser: open, eval JS, extract DOM/text/links, screenshot (viewport/fullPage), inspect network requests, manage CookieManager, close.",
-			promptSnippet: "Control persistent headless Android WebView sessions with JS, network capture, and CookieManager",
+			description: "Persistent hardware-accelerated Android WebView browser: open (with ProfileStore isolation & blockMedia/blockUrls), Promise-aware eval, click, type, scroll, extract DOM, screenshot (PNG/JPG/WebP, fullPage, inlineImage), vector PDF export, network log, cookies, close.",
+			promptSnippet: "Control persistent headless Android WebView sessions (click/type/scroll/eval/extract/screenshot/pdf/network/cookies)",
 			promptGuidelines: [
-				"Use web_browser(action=\"open\") then eval/extract/network/screenshot, call read on saved screenshots to view them, and call web_browser(action=\"close\") when done.",
+				"Use web_browser(action=\"open\") then click/type/scroll/eval/extract/screenshot(inlineImage=true)/pdf, and call web_browser(action=\"close\") when done.",
 			],
 			namespace: MEDIA_NAMESPACE,
 			exposure,
 			executionMode: "sequential",
 			annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
 			parameters: WebBrowserParams,
+			outputSchema: GenericResultSchema,
+			prepareArguments(raw) {
+				if (!raw || typeof raw !== "object") return raw as Static<typeof WebBrowserParams>;
+				return normalizePathFields(raw as Record<string, unknown>, ["outputPath"]) as Static<typeof WebBrowserParams>;
+			},
+			renderCall(args, theme) {
+				const action = typeof args?.action === "string" ? args.action : "…";
+				const target = args?.url ?? args?.selector ?? args?.sessionId ?? "";
+				return textComponent([`${theme.bold("web_browser")} ${theme.fg("accent", action)}${target ? ` ${theme.fg("muted", String(target).slice(0, 64))}` : ""}`]);
+			},
+			renderResult(result, opts, theme) {
+				const d = (result.details ?? {}) as Record<string, unknown>;
+				let summary = theme.fg("muted", "ok");
+				if (d.path) summary = theme.fg("success", `${d.path} ${formatBytesShort(d.bytes)}`.trim());
+				else if (d.title || d.url) summary = theme.fg("muted", `${d.title ? `${d.title} — ` : ""}${d.url ?? ""}`.slice(0, 88));
+				return renderResultWithExpand(summary, result, opts, theme);
+			},
 			async execute(_toolCallId, params: Static<typeof WebBrowserParams>, signal) {
 				const endpointMap: Record<typeof params.action, string> = {
 					open: "/app/browser/open",
 					eval: "/app/browser/eval",
+					click: "/app/browser/click",
+					type: "/app/browser/type",
+					scroll: "/app/browser/scroll",
 					extract: "/app/browser/extract",
 					screenshot: "/app/browser/screenshot",
+					pdf: "/app/browser/pdf",
 					network: "/app/browser/network",
 					cookies: "/app/browser/cookies",
 					close: "/app/browser/close",
 					sessions: "/app/browser/sessions",
 				};
-				const res = await bridgeCall(endpointMap[params.action], params as unknown as Record<string, unknown>, signal, 60_000);
-				return { content: [{ type: "text", text: formatJsonResult(res).text }], details: res };
+				const res = await bridgeCall<Record<string, unknown>>(
+					endpointMap[params.action],
+					params as unknown as Record<string, unknown>,
+					signal,
+					60_000,
+				);
+				const images: InlineImageContent[] = [];
+				if (params.action === "screenshot" && params.inlineImage) {
+					const img = await loadInlineImageContent(typeof res.path === "string" ? res.path : undefined);
+					if (img) images.push(img);
+				}
+				return buildResultWithImages(res, images);
 			},
 		});
 
 		pi.registerTool({
 			name: "web_render",
-			label: "WebView Video/Image Render",
-			description: "Deterministic offscreen WebView + MediaCodec renderer for HTML/SVG/Canvas/WebGL or URL to MP4/PNG/JPG/WebP (stepped via window.__renderAt(timeMs)).",
-			promptSnippet: "Render HTML/SVG/Canvas/WebGL scenes to frame-accurate MP4 or image via WebView + MediaCodec",
+			label: "WebView Video/Image/PDF Render",
+			description: "Deterministic offscreen WebView + WebViewAssetLoader + EGL MediaCodec renderer for HTML/SVG/Canvas/WebGL or URL to MP4/PNG/JPG/WebP/PDF (stepped via window.__renderAt(timeMs)).",
+			promptSnippet: "Render HTML/SVG/Canvas/WebGL scenes to frame-accurate MP4, image, extract, or vector PDF via WebView + EGL MediaCodec",
 			promptGuidelines: [
-				"For animated MP4 output, define window.__renderAt(timeMs) in your HTML so each frame is stepped deterministically; call read on output image paths to inspect renders.",
+				"For animated MP4 output, define window.__renderAt(timeMs) in your HTML; pass inlineImage=true in image mode to view the result immediately.",
 			],
 			namespace: MEDIA_NAMESPACE,
 			exposure,
 			executionMode: "sequential",
 			annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
 			parameters: WebRenderParams,
-			async execute(_toolCallId, params: Static<typeof WebRenderParams>, signal, onUpdate) {
+			outputSchema: GenericResultSchema,
+			prepareArguments(raw) {
+				if (!raw || typeof raw !== "object") return raw as Static<typeof WebRenderParams>;
+				return normalizePathFields(raw as Record<string, unknown>, ["htmlPath", "outputPath"]) as Static<typeof WebRenderParams>;
+			},
+			renderCall(args, theme) {
+				const mode = typeof args?.mode === "string" ? args.mode : args?.url ? "extract" : "video";
+				const src = String(args?.url ?? args?.htmlPath ?? "(inline html)");
+				return textComponent([`${theme.bold("web_render")} ${theme.fg("accent", mode)} ${theme.fg("muted", src.slice(0, 60))}`]);
+			},
+			renderResult(result, opts, theme) {
+				const d = (result.details ?? {}) as Record<string, unknown>;
+				let summary = theme.fg("muted", typeof d.stage === "string" ? `${d.stage} ${d.progress ?? 0}%` : (d.title ? String(d.title).slice(0, 72) : "done"));
+				if (d.path) summary = theme.fg("success", `${d.mode ?? "out"} ${formatBytesShort(d.bytes)} → ${d.path}`.trim());
+				return renderResultWithExpand(summary, result, opts, theme);
+			},
+			async execute(_toolCallId, params: Static<typeof WebRenderParams>, signal, onUpdate, ctx) {
 				const started = await bridgeCall<JobStatus>("/app/render/web", params as unknown as Record<string, unknown>, signal, 30_000);
-				const done = await waitForJob(started.jobId, {
-					signal,
-					onProgress: (st) => {
-						onUpdate?.({
-							content: [{ type: "text", text: `WebView render (${st.stage}): ${st.progress}%` }],
-							details: st as unknown as Record<string, unknown>,
-						});
-					},
-				});
-				const payload = done.output ?? (done as unknown as Record<string, unknown>);
-				return { content: [{ type: "text", text: formatJsonResult(payload).text }], details: payload };
+				try {
+					const done = await waitForJob(started.jobId, {
+						signal,
+						maxWaitMs: computeRenderMaxWaitMs(params.durationMs),
+						onProgress: (st) => {
+							ctx?.ui?.setStatus("android_media", `WebView ${st.stage}: ${st.progress}%`);
+							onUpdate?.({
+								content: [{ type: "text", text: `WebView render (${st.stage}): ${st.progress}%` }],
+								details: st as unknown as Record<string, unknown>,
+							});
+						},
+					});
+					const payload = done.output ?? (done as unknown as Record<string, unknown>);
+					const images: InlineImageContent[] = [];
+					if (params.inlineImage) {
+						const imgPath = typeof payload.path === "string" ? payload.path : typeof payload.screenshotPath === "string" ? payload.screenshotPath : undefined;
+						const img = await loadInlineImageContent(imgPath);
+						if (img) images.push(img);
+					}
+					return buildResultWithImages(payload, images);
+				} finally {
+					ctx?.ui?.setStatus("android_media", undefined);
+				}
 			},
 		});
 
 		pi.registerTool({
 			name: "shader_render",
 			label: "AGSL Shader Render",
-			description: "Android 13+ AGSL RuntimeShader GPU renderer to PNG/JPG/WebP/MP4; supports uResolution, uTime, uInput, named inputImages/inputBuffers, tileMode, and float/int/color uniforms.",
-			promptSnippet: "Render GPU images or videos from AGSL RuntimeShader code (Android 13+)",
+			description: "Android 13+ AGSL RuntimeShader + multi-pass RenderEffect GPU renderer to transparent/opaque PNG/JPG/WebP or EGL MediaCodec MP4; supports fitMode (raw/stretch/cover/contain), tileMode (clamp/repeat/mirror/decal), blurRadius, passes[], and float/int/bool/color uniforms.",
+			promptSnippet: "Render GPU images or videos from single/multi-pass AGSL RuntimeShader code (Android 13+)",
 			promptGuidelines: [
-				"Write standard AGSL with half4 main(float2 fragCoord); uResolution and uTime are auto-bound, and inputImages/inputBuffers bind uniform shader + <name>Size.",
+				"Write standard AGSL with half4 main(float2 fragCoord); uResolution and uTime are auto-bound. Pass inlineImage=true in image mode to inspect output immediately.",
 			],
 			namespace: MEDIA_NAMESPACE,
 			exposure,
 			executionMode: "sequential",
 			annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
 			parameters: ShaderRenderParams,
-			async execute(_toolCallId, params: Static<typeof ShaderRenderParams>, signal, onUpdate) {
+			outputSchema: GenericResultSchema,
+			prepareArguments(raw) {
+				if (!raw || typeof raw !== "object") return raw as Static<typeof ShaderRenderParams>;
+				return normalizePathFields(raw as Record<string, unknown>, ["inputImage", "outputPath"]) as Static<typeof ShaderRenderParams>;
+			},
+			renderCall(args, theme) {
+				const mode = typeof args?.mode === "string" ? args.mode : args?.format === "mp4" ? "video" : "image";
+				const dim = `${args?.width ?? 1080}x${args?.height ?? 1920}`;
+				return textComponent([`${theme.bold("shader_render")} ${theme.fg("accent", mode)} ${theme.fg("muted", dim)}`]);
+			},
+			renderResult(result, opts, theme) {
+				const d = (result.details ?? {}) as Record<string, unknown>;
+				let summary = theme.fg("muted", typeof d.stage === "string" ? `${d.stage} ${d.progress ?? 0}%` : "done");
+				if (d.path) summary = theme.fg("success", `${d.width ?? ""}x${d.height ?? ""} ${formatBytesShort(d.bytes)} → ${d.path}`.trim());
+				return renderResultWithExpand(summary, result, opts, theme);
+			},
+			async execute(_toolCallId, params: Static<typeof ShaderRenderParams>, signal, onUpdate, ctx) {
 				const started = await bridgeCall<JobStatus>("/app/render/shader", params as unknown as Record<string, unknown>, signal, 30_000);
-				const done = await waitForJob(started.jobId, {
-					signal,
-					onProgress: (st) => {
-						onUpdate?.({
-							content: [{ type: "text", text: `AGSL render (${st.stage}): ${st.progress}%` }],
-							details: st as unknown as Record<string, unknown>,
-						});
-					},
-				});
-				const payload = done.output ?? (done as unknown as Record<string, unknown>);
-				return { content: [{ type: "text", text: formatJsonResult(payload).text }], details: payload };
+				try {
+					const done = await waitForJob(started.jobId, {
+						signal,
+						maxWaitMs: computeRenderMaxWaitMs(params.durationMs),
+						onProgress: (st) => {
+							ctx?.ui?.setStatus("android_media", `AGSL ${st.stage}: ${st.progress}%`);
+							onUpdate?.({
+								content: [{ type: "text", text: `AGSL render (${st.stage}): ${st.progress}%` }],
+								details: st as unknown as Record<string, unknown>,
+							});
+						},
+					});
+					const payload = done.output ?? (done as unknown as Record<string, unknown>);
+					const images: InlineImageContent[] = [];
+					if (params.inlineImage) {
+						const img = await loadInlineImageContent(typeof payload.path === "string" ? payload.path : undefined);
+						if (img) images.push(img);
+					}
+					return buildResultWithImages(payload, images);
+				} finally {
+					ctx?.ui?.setStatus("android_media", undefined);
+				}
 			},
 		});
 	};
 
 	let deferredVisible = initial.has("gpu_renderer");
 	registerDeferredTools(deferredVisible ? "deferred" : "hidden");
+
+	// Interactive slash command for inspecting/managing the native Android bridge directly.
+	pi.registerCommand("android-bridge", {
+		description: "Inspect Android native bridge status, active media/GPU jobs, or close headless browsers",
+		getArgumentCompletions(prefix) {
+			const subs = [
+				{ value: "status", label: "status", description: "Show Android bridge capabilities & Shizuku status" },
+				{ value: "jobs", label: "jobs", description: "List recent/active background render & Shizuku jobs" },
+				{ value: "close-browsers", label: "close-browsers", description: "Close all active headless WebView sessions" },
+				{ value: "unbind-shizuku", label: "unbind-shizuku", description: "Unbind the Shizuku UserService" },
+			];
+			const p = prefix.trim().toLowerCase();
+			return p ? subs.filter((s) => s.value.startsWith(p)) : subs;
+		},
+		async handler(args, ctx) {
+			const parts = args.trim().split(/\s+/).filter(Boolean);
+			const sub = (parts[0] ?? "status").toLowerCase();
+			try {
+				if (sub === "jobs") {
+					const res = await bridgeCall<{ jobs: JobStatus[] }>("/app/jobs", { limit: 15 }, undefined, 5_000);
+					const list = res.jobs ?? [];
+					const summary = list.length === 0
+						? "No background media/GPU jobs."
+						: list.map((j) => `${j.jobId} [${j.status}] ${j.progress}% (${j.stage})`).join("\n");
+					ctx.ui.notify(summary, "info");
+				} else if (sub === "cancel" && parts[1]) {
+					const res = await bridgeCall("/app/jobs/cancel", { jobId: parts[1] }, undefined, 5_000);
+					ctx.ui.notify(`Cancelled ${parts[1]}: ${JSON.stringify(res)}`, "info");
+				} else if (sub === "close-browsers") {
+					const res = await bridgeCall<{ closed: number }>("/app/browser/close_all", {}, undefined, 5_000);
+					ctx.ui.notify(`Closed ${res.closed ?? 0} headless browser session(s).`, "info");
+				} else if (sub === "unbind-shizuku") {
+					await bridgeCall("/app/shizuku/unbind", {}, undefined, 5_000);
+					ctx.ui.notify("Shizuku UserService unbound.", "info");
+				} else {
+					const health = await bridgeHealth();
+					if (!health) {
+						ctx.ui.notify("Android local bridge is not reachable.", "warning");
+						return;
+					}
+					const caps = health.capabilities.map((c) => `${c.id}: ${c.usable ? "ON" : "off"}`).join(" · ");
+					ctx.ui.notify(`Android Bridge v${health.version} (API ${health.sdkInt})\n${caps}`, "info");
+				}
+			} catch (err) {
+				ctx.ui.notify(err instanceof Error ? err.message : String(err), "error");
+			}
+		},
+	});
 
 	const syncActiveTools = (usable: Set<string>): boolean => {
 		const gpuUsable = usable.has("gpu_renderer");
@@ -535,8 +1071,6 @@ export default async function (pi: ExtensionAPI) {
 
 			for (const name of current) {
 				if (DIRECT_NAMES.has(name)) continue;
-				// Preserve already-discovered deferred tools while gpu_renderer is usable;
-				// only withdraw them when gpu_renderer is disabled.
 				if (DEFERRED_NAMES.has(name) && !gpuUsable) continue;
 				if (!seen.has(name)) {
 					next.push(name);
@@ -551,7 +1085,6 @@ export default async function (pi: ExtensionAPI) {
 				}
 			}
 
-			// Ensure `tool_search` is active when deferred GPU tools are usable so the model can discover them.
 			if (gpuUsable && allRegistered.has("tool_search") && !seen.has("tool_search")) {
 				next.push("tool_search");
 				seen.add("tool_search");

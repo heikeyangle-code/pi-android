@@ -1,11 +1,12 @@
 /**
  * Thin authenticated HTTP client for the Android local media, GPU & Shizuku bridge (127.0.0.1:3175).
- * Reads `device-bridge.json` (with 0-HTTP cold-start `usableCapabilities` snapshot) and
- * provides structured error mapping + async job polling with real AbortSignal cancellation.
+ * Reads `device-bridge.json` (with 0-HTTP cold-start `usableCapabilities` snapshot),
+ * provides structured error mapping, async job polling with real AbortSignal cancellation,
+ * and bounded inline ImageContent loading for multimodal tools.
  */
-import { readFile } from "node:fs/promises";
+import { readFile, stat } from "node:fs/promises";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { extname, join } from "node:path";
 
 export interface BridgeConfig {
 	port: number;
@@ -30,6 +31,7 @@ export interface BridgeHealth {
 	agslSupported: boolean;
 	mediaReadGranted: boolean;
 	mediaFullGranted?: boolean;
+	shizuku?: Record<string, unknown>;
 	workspace: string;
 	capabilities: BridgeCapability[];
 }
@@ -42,6 +44,12 @@ export interface JobStatus {
 	stage: string;
 	output?: Record<string, unknown>;
 	error?: string;
+}
+
+export interface InlineImageContent {
+	type: "image";
+	data: string;
+	mimeType: string;
 }
 
 export class BridgeError extends Error {
@@ -104,6 +112,39 @@ export async function loadInitialUsableCapabilities(): Promise<Set<string> | und
 	const cfg = await readBridgeConfig(true);
 	if (!cfg || !Array.isArray(cfg.usableCapabilities)) return undefined;
 	return new Set(cfg.usableCapabilities);
+}
+
+const IMAGE_MIME_MAP: Record<string, string> = {
+	".png": "image/png",
+	".jpg": "image/jpeg",
+	".jpeg": "image/jpeg",
+	".webp": "image/webp",
+	".gif": "image/gif",
+};
+
+/**
+ * Loads a rendered/captured image from guest path into an official Pi `ImageContent` block
+ * when under `maxBytes` (default 2 MiB) so multimodal models can inspect renders in one turn.
+ */
+export async function loadInlineImageContent(
+	filePath: string | undefined,
+	maxBytes = 2 * 1024 * 1024,
+): Promise<InlineImageContent | null> {
+	if (!filePath || typeof filePath !== "string") return null;
+	const mimeType = IMAGE_MIME_MAP[extname(filePath).toLowerCase()];
+	if (!mimeType) return null;
+	try {
+		const info = await stat(filePath);
+		if (!info.isFile() || info.size <= 0 || info.size > maxBytes) return null;
+		const buf = await readFile(filePath);
+		return {
+			type: "image",
+			data: buf.toString("base64"),
+			mimeType,
+		};
+	} catch {
+		return null;
+	}
 }
 
 function abortableSleep(ms: number, signal?: AbortSignal): Promise<void> {
@@ -207,6 +248,15 @@ export async function bridgeHealth(signal?: AbortSignal): Promise<BridgeHealth |
 	}
 }
 
+/** Scales job wait deadline proportionally with requested video durationMs so long exports never time out prematurely. */
+export function computeRenderMaxWaitMs(durationMs?: number): number {
+	const base = 10 * 60 * 1000;
+	if (typeof durationMs !== "number" || !Number.isFinite(durationMs) || durationMs <= 0) {
+		return base;
+	}
+	return Math.min(45 * 60 * 1000, Math.max(base, Math.round(durationMs * 6 + 120_000)));
+}
+
 export async function waitForJob(
 	jobId: string,
 	options: {
@@ -218,10 +268,10 @@ export async function waitForJob(
 ): Promise<JobStatus> {
 	const pollMs = options.pollMs ?? 300;
 	const deadline = Date.now() + (options.maxWaitMs ?? 10 * 60 * 1000);
-	let lastReported = -1;
+	let lastProgress = -1;
+	let lastStage = "";
 
 	const cancelRemote = async (): Promise<void> => {
-		// Never pass the already-aborted caller signal to /app/jobs/cancel.
 		await bridgeCall("/app/jobs/cancel", { jobId }, undefined, 5_000).catch(() => {});
 	};
 
@@ -240,8 +290,9 @@ export async function waitForJob(
 			}
 			throw error;
 		}
-		if (status.progress !== lastReported) {
-			lastReported = status.progress;
+		if (status.progress !== lastProgress || status.stage !== lastStage) {
+			lastProgress = status.progress;
+			lastStage = status.stage;
 			options.onProgress?.(status);
 		}
 		if (status.status === "completed") return status;

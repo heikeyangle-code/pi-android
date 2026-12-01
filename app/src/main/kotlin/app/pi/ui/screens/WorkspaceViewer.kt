@@ -733,6 +733,13 @@ private fun ViewerBody(
 
         is WorkspaceOpen.TooLarge -> TooLargeBody(opened, path)
         is WorkspaceOpen.Image -> ImageBody(file, onDismissImage, onMessage)
+        is WorkspaceOpen.Media -> app.pi.ui.blocks.PiMediaPlayerSurface(
+            file = file,
+            autoPlay = false,
+            onExport = onExport,
+            onShare = onShare,
+            modifier = Modifier.fillMaxSize(),
+        )
         is WorkspaceOpen.Binary -> BinaryBody(opened, file.name, onOpenWithApp, onExport, onShare)
         is WorkspaceOpen.Failed -> Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
             Spacer(Modifier.height(PiSettingsMetrics.notePaddingVertical))

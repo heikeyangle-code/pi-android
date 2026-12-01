@@ -1602,6 +1602,7 @@ internal fun WorkspacePropertiesSheet(
             p.isDirectory -> tr("文件夹", "Folder")
             WorkspaceFiles.isZipFile(file) -> tr("ZIP 压缩包", "ZIP archive")
             p.kind == WorkspaceEntryKind.Image -> tr("图片文件", "Image")
+            p.kind == WorkspaceEntryKind.Media -> if (WorkspaceFiles.isAudioOnly(file)) tr("音频文件", "Audio") else tr("视频文件", "Video")
             p.kind == WorkspaceEntryKind.Html -> tr("HTML 网页", "HTML document")
             p.kind == WorkspaceEntryKind.Binary -> WorkspaceFiles.binaryLabel(file)
             else -> tr("文本文件", "Text file")

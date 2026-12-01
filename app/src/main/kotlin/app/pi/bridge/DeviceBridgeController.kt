@@ -149,6 +149,7 @@ object DeviceBridgeController {
     fun stop() {
         server?.stop()
         server = null
+        runCatching { HeadlessBrowserEngine.closeAllSessions() }
         lastReport = "已停止"
     }
 

@@ -1,7 +1,9 @@
 package app.pi
 
+import android.content.Intent
 import android.graphics.Color
 import android.graphics.drawable.ColorDrawable
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -11,6 +13,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.core.content.IntentCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -39,6 +42,47 @@ class MainActivity : ComponentActivity() {
         PiMemoryTrimmer.onLowMemory()
     }
 
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        val session = ViewModelProvider(this)[PiSessionViewModel::class.java]
+        dispatchShareIntent(intent, session)
+    }
+
+    private fun dispatchShareIntent(intent: Intent?, session: PiSessionViewModel) {
+        if (intent == null) return
+        val action = intent.action
+        if (action != Intent.ACTION_SEND && action != Intent.ACTION_SEND_MULTIPLE) return
+
+        val uris = LinkedHashSet<Uri>()
+        if (action == Intent.ACTION_SEND) {
+            IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)?.let { uris.add(it) }
+        } else {
+            IntentCompat.getParcelableArrayListExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)
+                ?.forEach { if (it != null) uris.add(it) }
+        }
+        // ClipData fallback (modern Android shares often place URIs in ClipData).
+        intent.clipData?.let { clip ->
+            for (i in 0 until clip.itemCount) {
+                clip.getItemAt(i)?.uri?.let { uris.add(it) }
+            }
+        }
+        val subject = intent.getStringExtra(Intent.EXTRA_SUBJECT)?.trim().orEmpty()
+        val extraText = intent.getStringExtra(Intent.EXTRA_TEXT)?.trim().orEmpty()
+        val combinedText = when {
+            subject.isNotEmpty() && extraText.isNotEmpty() && !extraText.contains(subject) -> "$subject\n$extraText"
+            extraText.isNotEmpty() -> extraText
+            subject.isNotEmpty() -> subject
+            else -> null
+        }
+
+        if (combinedText != null || uris.isNotEmpty()) {
+            session.enqueueIncomingShare(combinedText, uris.toList())
+        }
+        // Clear action so configuration changes or relaunch from recents never replay this share.
+        intent.action = Intent.ACTION_MAIN
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
@@ -47,6 +91,9 @@ class MainActivity : ComponentActivity() {
         // 让引擎进程拉起与首帧 UI 布局完全并行。
         val session = ViewModelProvider(this)[PiSessionViewModel::class.java]
         session.boot()
+        if (savedInstanceState == null) {
+            dispatchShareIntent(intent, session)
+        }
 
         setContent {
             // isSystemInDarkTheme() is @Composable, so it has to be read in the

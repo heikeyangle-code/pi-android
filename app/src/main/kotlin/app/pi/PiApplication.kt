@@ -6,30 +6,30 @@ import android.app.NotificationManager
 import android.content.Context
 import android.content.res.Configuration
 import android.os.Build
-import android.webkit.WebView
+import app.pi.bridge.MediaJobManager
 import app.pi.i18n.PiLocale
 import app.pi.i18n.PiStrings
 import app.pi.runtime.PiCrashStore
+import app.pi.service.PiEngineService
 
 /**
  * Process-wide entry point.
  *
- * Deliberately thin: the engine is *not* started here. Starting a Node runtime
- * inside `Application.onCreate` would stall the first frame, and on Android the
- * engine belongs to a foreground service, not to whichever process happens to
- * be alive.
+ * Deliberately thin: the engine is *not* started here, and no `WebView` API is invoked
+ * here (see `PiWebViewBootstrap.ensureWholeDocumentDraw()` for lazy one-time WebView setup).
  */
 class PiApplication : Application() {
 
     override fun onCreate() {
         super.onCreate()
         instance = this
-        // Must be called before any WebView is constructed in the process so Chromium/Skia
-        // offscreen Mermaid captures are never clipped to the viewport tile.
-        runCatching { WebView.enableSlowWholeDocumentDraw() }
+        PiActivityTracker.install(this)
         PiCrashStore.installUncaughtExceptionHandler(this)
         // PiLocale.init() invokes the callback once synchronously when ready.
         PiLocale.init(this) { createNotificationChannels() }
+        MediaJobManager.setObserver { snapshot ->
+            PiEngineService.reportMediaJob(this, snapshot)
+        }
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {

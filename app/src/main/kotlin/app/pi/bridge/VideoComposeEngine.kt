@@ -3,21 +3,31 @@ package app.pi.bridge
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.RectF
+import android.graphics.Typeface
 import android.media.ExifInterface
+import android.media.MediaCodecInfo
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.opengl.GLES20
 import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
+import android.text.Layout
 import android.text.Spannable
 import android.text.SpannableString
+import android.text.StaticLayout
+import android.text.TextPaint
 import android.text.style.AbsoluteSizeSpan
 import android.text.style.BackgroundColorSpan
 import android.text.style.ForegroundColorSpan
+import android.util.Pair as AndroidPair
 import androidx.annotation.OptIn
 import androidx.media3.common.C
+import androidx.media3.common.ColorInfo
 import androidx.media3.common.Effect
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
@@ -26,17 +36,18 @@ import androidx.media3.common.SpeedParameters
 import androidx.media3.common.VideoCompositorSettings
 import androidx.media3.common.VideoFrameProcessingException
 import androidx.media3.common.audio.AudioProcessor
-import androidx.media3.common.audio.BaseAudioProcessor
-import androidx.media3.common.audio.ChannelMixingAudioProcessor
-import androidx.media3.common.audio.ChannelMixingMatrix
+import androidx.media3.common.audio.DefaultGainProvider
+import androidx.media3.common.audio.GainProcessor
 import androidx.media3.common.audio.SpeedProvider
 import androidx.media3.common.util.GlProgram
 import androidx.media3.common.util.GlUtil
 import androidx.media3.common.util.Size
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.effect.AlphaScale
 import androidx.media3.effect.BaseGlShaderProgram
 import androidx.media3.effect.BitmapOverlay
 import androidx.media3.effect.Brightness
+import androidx.media3.effect.CanvasOverlay
 import androidx.media3.effect.Contrast
 import androidx.media3.effect.Crop
 import androidx.media3.effect.FrameDropEffect
@@ -44,14 +55,19 @@ import androidx.media3.effect.GaussianBlur
 import androidx.media3.effect.GlEffect
 import androidx.media3.effect.GlShaderProgram
 import androidx.media3.effect.HslAdjustment
+import androidx.media3.effect.LanczosResample
 import androidx.media3.effect.OverlayEffect
 import androidx.media3.effect.Presentation
 import androidx.media3.effect.RgbAdjustment
 import androidx.media3.effect.RgbFilter
 import androidx.media3.effect.ScaleAndRotateTransformation
+import androidx.media3.effect.SingleColorLut
 import androidx.media3.effect.StaticOverlaySettings
 import androidx.media3.effect.TextOverlay
 import androidx.media3.effect.TextureOverlay
+import androidx.media3.effect.TimestampWrapper
+import androidx.media3.exoplayer.audio.SilenceSkippingAudioProcessor
+import androidx.media3.transformer.AudioEncoderSettings
 import androidx.media3.transformer.Composition
 import androidx.media3.transformer.DefaultEncoderFactory
 import androidx.media3.transformer.EditedMediaItem
@@ -66,35 +82,37 @@ import androidx.media3.transformer.VideoEncoderSettings
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
-import java.nio.ByteBuffer
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.Semaphore
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
+import kotlin.math.abs
+import kotlin.math.roundToInt
 
 /**
- * Hardware video editing & GPU effects engine powered by Jetpack Media3 Transformer (1.11.1).
+ * Hardware video editing & GPU effects engine powered by official Jetpack Media3 Transformer (1.11.1).
  *
- * Accepts a declarative JSON timeline:
- *  - `clips`: ordered video/image clips with trim, leading gap (`gapMs`), speed (`speed` +
- *    `maintainPitch`), still-image duration, rotation/scale/crop, built-in color/blur effects
- *    (`contrast`, `brightness`, `blur`, `rgb`, `hue`, `saturation`, `lightness`, `grayscale`,
- *    `invert`), audio (`gain`, `fadeInMs`, `fadeOutMs`), and custom OpenGL ES fragment shaders
- *    (`glsl: { fragment, uniforms }`).
- *  - `audioTracks`: optional BGM / voiceover tracks with `gapMs`, trim, loop, `gain`, `fadeInMs`,
- *    and `fadeOutMs`.
- *  - `videoTracks`: optional secondary video tracks for multi-track PiP / split-screen.
- *  - `overlays`: static or time-ranged (`startMs`/`endMs`) text or image overlays on GPU.
- *  - `output`: resolution/layout (`Presentation`), bitrate, codec MIME, transmux, HDR mode,
- *    and optional Gallery export.
+ * Uses official Media3 APIs throughout:
+ *  - Audio: `GainProcessor` + `DefaultGainProvider` (linear / equal-power fades, arbitrary channels,
+ *    keyframed BGM ducking) and `SilenceSkippingAudioProcessor`.
+ *  - Video Effects: `Crop`, `ScaleAndRotateTransformation`, `AlphaScale`, `Contrast`, `Brightness`,
+ *    `GaussianBlur`, `RgbAdjustment`, `HslAdjustment`, `RgbFilter`, `SingleColorLut` (`.cube` 3D LUT
+ *    and HaldCLUT PNG), `LanczosResample`, `Presentation`, `FrameDropEffect`, `TimestampWrapper`,
+ *    `OverlayEffect` (`TextOverlay`, `BitmapOverlay`, `CanvasOverlay` for styled text / progress bar /
+ *    live timecode + animated keyframe `OverlaySettings`), and zero-copy custom GLSL shaders.
+ *  - Speed: constant `speed` or piecewise `speedSegments` via official `SpeedParameters` (`maintainPitch`).
+ *  - Multi-track: `VideoCompositorSettings` with optional `primaryLayout` (`inputId = 0`) + secondary
+ *    `videoTracks` and `audioTracks` with `addGap`.
+ *  - Encoding: `DefaultEncoderFactory` with `CodecDbLite`, full `VideoEncoderSettings` (`bitrate`,
+ *    `bitrateMode`, `iFrameIntervalSec`, `maxBFrames`), and `AudioEncoderSettings` (`audioBitrate`).
  */
 @OptIn(UnstableApi::class)
 object VideoComposeEngine {
 
     private const val MAX_CONCURRENT_JOBS = 2
-    private const val PROGRESS_POLL_INTERVAL_MS = 500L
+    private const val PROGRESS_POLL_INTERVAL_MS = 400L
     private const val DEFAULT_IMAGE_DURATION_MS = 3000L
     private const val DEFAULT_IMAGE_FRAME_RATE = 30
 
@@ -126,11 +144,24 @@ object VideoComposeEngine {
         val hasSpeedChange: Boolean,
         val removeAudio: Boolean,
         val removeVideo: Boolean,
+        val estimatedDurationMs: Long,
     )
 
     private data class CompositionBuildResult(
         val composition: Composition,
         val canTrimOptimize: Boolean,
+    )
+
+    private data class GainKeyframe(val timeMs: Long, val gain: Float)
+    private data class SpeedSegment(val startUs: Long, val endUs: Long, val speed: Float)
+    private data class OverlayKeyframe(
+        val timeUs: Long,
+        val x: Float,
+        val y: Float,
+        val scaleX: Float,
+        val scaleY: Float,
+        val alpha: Float,
+        val rotation: Float,
     )
 
     fun startCompose(context: Context, spec: JSONObject): JSONObject {
@@ -168,17 +199,42 @@ object VideoComposeEngine {
             if (audioMime != null) transformerBuilder.setAudioMimeType(audioMime)
 
             val bitrate = outputSpec.optInt("bitrate", 0)
-            if (bitrate > 0) {
-                val videoSettings = VideoEncoderSettings.Builder()
-                    .setBitrate(bitrate.coerceIn(200_000, 80_000_000))
-                    .build()
-                val encoderFactory = DefaultEncoderFactory.Builder(appContext)
-                    .setRequestedVideoEncoderSettings(videoSettings)
-                    .build()
-                transformerBuilder.setEncoderFactory(encoderFactory)
+            val bitrateMode = normalizeBitrateMode(outputSpec.optString("bitrateMode"))
+            val iFrameIntervalSec = outputSpec.optDouble("iFrameIntervalSec", -1.0).toFloat()
+            val maxBFrames = outputSpec.optInt("maxBFrames", -1)
+            val audioBitrate = outputSpec.optInt("audioBitrate", 0)
+            val useCodecDbLite = outputSpec.optBoolean("codecDbLite", true)
+
+            val hasCustomVideoEncoder = bitrate > 0 || bitrateMode != null || iFrameIntervalSec > 0f || maxBFrames >= 0
+            val hasCustomAudioEncoder = audioBitrate > 0
+            if (hasCustomVideoEncoder || hasCustomAudioEncoder || useCodecDbLite) {
+                val encBuilder = DefaultEncoderFactory.Builder(appContext)
+                    .setEnableFallback(true)
+                    .setEnableCodecDbLite(useCodecDbLite)
+                if (hasCustomVideoEncoder) {
+                    val vBuilder = VideoEncoderSettings.Builder()
+                    if (bitrate > 0) vBuilder.setBitrate(bitrate.coerceIn(200_000, 100_000_000))
+                    if (bitrateMode != null) vBuilder.setBitrateMode(bitrateMode)
+                    if (iFrameIntervalSec > 0f) vBuilder.setiFrameIntervalSeconds(iFrameIntervalSec.coerceIn(0.25f, 30f))
+                    if (maxBFrames >= 0) vBuilder.setMaxBFrames(maxBFrames.coerceIn(0, 8))
+                    encBuilder.setRequestedVideoEncoderSettings(vBuilder.build())
+                }
+                if (hasCustomAudioEncoder) {
+                    val aSettings = AudioEncoderSettings.Builder()
+                        .setBitrate(audioBitrate.coerceIn(32_000, 512_000))
+                        .build()
+                    encBuilder.setRequestedAudioEncoderSettings(aSettings)
+                }
+                transformerBuilder.setEncoderFactory(encBuilder.build())
             }
 
-            if (built.canTrimOptimize && videoMime == null && audioMime == null && bitrate <= 0) {
+            if (
+                built.canTrimOptimize &&
+                videoMime == null &&
+                audioMime == null &&
+                !hasCustomVideoEncoder &&
+                !hasCustomAudioEncoder
+            ) {
                 transformerBuilder.experimentalSetTrimOptimizationEnabled(true)
             }
         } catch (error: Throwable) {
@@ -192,6 +248,7 @@ object VideoComposeEngine {
 
         val activeTransformer = AtomicReference<Transformer?>(null)
         val activePoll = AtomicReference<Runnable?>(null)
+        val exportFinished = AtomicBoolean(false)
         val permitAcquired = AtomicBoolean(false)
         val permitReleased = AtomicBoolean(false)
         val fallbacks = JSONArray()
@@ -202,23 +259,27 @@ object VideoComposeEngine {
             }
         }
 
-        fun cleanupResources(deleteOutput: Boolean) {
+        fun cleanupResources(deleteOutput: Boolean, safeToRecycleBitmaps: Boolean) {
             activePoll.getAndSet(null)?.let { transformerHandler.removeCallbacks(it) }
-            recycleBitmaps(overlayBitmaps)
-            if (deleteOutput) {
+            if (safeToRecycleBitmaps) {
+                recycleBitmaps(overlayBitmaps)
+            } else {
+                // On cancel, Transformer's GL thread may still be tearing down textures; drop strong refs safely.
+                synchronized(overlayBitmaps) { overlayBitmaps.clear() }
+            }
+            if (deleteOutput && !exportFinished.get()) {
                 runCatching { if (outFile.exists()) outFile.delete() }
             }
             releasePermitOnce()
         }
 
-        // Register cancel hook BEFORE dispatching so early cancellation is never lost.
         job.setCancelHook {
             transformerHandler.post {
                 activePoll.getAndSet(null)?.let { transformerHandler.removeCallbacks(it) }
                 activeTransformer.getAndSet(null)?.let { t ->
                     runCatching { t.cancel() }
                 }
-                cleanupResources(deleteOutput = true)
+                cleanupResources(deleteOutput = true, safeToRecycleBitmaps = false)
             }
         }
 
@@ -238,7 +299,7 @@ object VideoComposeEngine {
                 }
             }
             if (job.isCancelled) {
-                cleanupResources(deleteOutput = true)
+                cleanupResources(deleteOutput = true, safeToRecycleBitmaps = true)
                 return@execute
             }
 
@@ -246,7 +307,7 @@ object VideoComposeEngine {
 
             transformerHandler.post {
                 if (job.isCancelled) {
-                    cleanupResources(deleteOutput = true)
+                    cleanupResources(deleteOutput = true, safeToRecycleBitmaps = true)
                     return@post
                 }
 
@@ -257,15 +318,17 @@ object VideoComposeEngine {
                                 composition: Composition,
                                 exportResult: ExportResult,
                             ) {
+                                exportFinished.set(true)
                                 activeTransformer.set(null)
-                                cleanupResources(deleteOutput = false)
+                                cleanupResources(deleteOutput = false, safeToRecycleBitmaps = true)
 
-                                val safeDurationMs =
-                                    if (exportResult.durationMs == C.TIME_UNSET || exportResult.durationMs < 0L) {
-                                        0L
-                                    } else {
+                                val safeDurationMs = when {
+                                    exportResult.durationMs != C.TIME_UNSET && exportResult.durationMs >= 0L ->
                                         exportResult.durationMs
-                                    }
+                                    exportResult.approximateDurationMs != C.TIME_UNSET && exportResult.approximateDurationMs >= 0L ->
+                                        exportResult.approximateDurationMs
+                                    else -> 0L
+                                }
                                 val result = JSONObject().apply {
                                     put("path", MediaPathResolver.toGuestPath(appContext, outFile))
                                     put("hostPath", outFile.absolutePath)
@@ -274,6 +337,15 @@ object VideoComposeEngine {
                                     put("width", exportResult.width)
                                     put("height", exportResult.height)
                                     put("videoFrameCount", exportResult.videoFrameCount)
+                                    if (exportResult.averageVideoBitrate > 0) {
+                                        put("averageVideoBitrate", exportResult.averageVideoBitrate)
+                                    }
+                                    if (exportResult.averageAudioBitrate > 0) {
+                                        put("averageAudioBitrate", exportResult.averageAudioBitrate)
+                                    }
+                                    put("videoConversionProcess", conversionProcessName(exportResult.videoConversionProcess))
+                                    put("audioConversionProcess", conversionProcessName(exportResult.audioConversionProcess))
+                                    put("isHdrOutput", ColorInfo.isTransferHdr(exportResult.colorInfo))
                                     exportResult.videoEncoderName?.let { put("videoEncoder", it) }
                                     exportResult.audioEncoderName?.let { put("audioEncoder", it) }
                                     if (fallbacks.length() > 0) {
@@ -308,7 +380,7 @@ object VideoComposeEngine {
                                 exportException: ExportException,
                             ) {
                                 activeTransformer.set(null)
-                                cleanupResources(deleteOutput = true)
+                                cleanupResources(deleteOutput = true, safeToRecycleBitmaps = true)
                                 val detail = buildString {
                                     append(exportException.errorCodeName)
                                     exportException.message?.let { append(": ").append(it) }
@@ -345,7 +417,7 @@ object VideoComposeEngine {
 
                 if (job.isCancelled) {
                     activeTransformer.set(null)
-                    cleanupResources(deleteOutput = true)
+                    cleanupResources(deleteOutput = true, safeToRecycleBitmaps = true)
                     return@post
                 }
 
@@ -371,7 +443,7 @@ object VideoComposeEngine {
                     transformerHandler.postDelayed(poll, PROGRESS_POLL_INTERVAL_MS)
                 } catch (error: Exception) {
                     activeTransformer.set(null)
-                    cleanupResources(deleteOutput = true)
+                    cleanupResources(deleteOutput = true, safeToRecycleBitmaps = true)
                     job.fail("Transformer 启动失败：${error.message}")
                 }
             }
@@ -388,6 +460,7 @@ object VideoComposeEngine {
         overlayBitmaps: MutableList<Bitmap>,
     ): CompositionBuildResult {
         val primaryClips = ArrayList<Pair<Long, ClipBuildResult>>(clipsJson.length())
+        var estimatedPrimaryDurationMs = 0L
         for (i in 0 until clipsJson.length()) {
             val clip = clipsJson.optJSONObject(i)
                 ?: throw DeviceActionException(DeviceDenial(DeviceDenial.BAD_REQUEST, "clips[$i] 必须是对象。"))
@@ -395,7 +468,9 @@ object VideoComposeEngine {
             if (gapMs < 0L) {
                 throw DeviceActionException(DeviceDenial(DeviceDenial.BAD_REQUEST, "clips[$i].gapMs 不能为负数。"))
             }
-            primaryClips.add(gapMs to buildClip(context, clip, applyTransform = true))
+            val builtClip = buildClip(context, clip, applyTransform = true, label = "clips[$i]")
+            primaryClips.add(gapMs to builtClip)
+            estimatedPrimaryDurationMs += gapMs + builtClip.estimatedDurationMs.coerceAtLeast(0L)
         }
 
         val allRemoveVideo = primaryClips.all { it.second.removeVideo }
@@ -426,23 +501,17 @@ object VideoComposeEngine {
                 val itemBuilder = MediaItem.Builder().setUri(uri)
                 val (startMs, endMs) = validateAndApplyClipping(itemBuilder, track, "audioTracks[$i]")
 
-                val audioProcessors = ArrayList<AudioProcessor>()
-                if (track.has("gain")) {
-                    val gain = track.optDouble("gain", 1.0).toFloat().coerceIn(0f, 4f)
-                    audioProcessors.add(createGainProcessor(gain))
-                    hasAudioTrackEffects = true
-                }
-                val trackFadeIn = track.optLong("fadeInMs", 0L).coerceAtLeast(0L)
-                val trackFadeOut = track.optLong("fadeOutMs", 0L).coerceAtLeast(0L)
-                if (trackFadeIn > 0L || trackFadeOut > 0L) {
-                    val totalDurMs = if (trackFadeOut > 0L) {
-                        resolveEffectiveDurationMs(context, uri, track, startMs, endMs, speed = 1f)
-                    } else {
-                        -1L
-                    }
-                    audioProcessors.add(FadeAudioProcessor(trackFadeIn, trackFadeOut, totalDurMs))
-                    hasAudioTrackEffects = true
-                }
+                val audioProcessors = buildAudioProcessors(
+                    context = context,
+                    uri = uri,
+                    spec = track,
+                    startMs = startMs,
+                    endMs = endMs,
+                    speed = 1f,
+                    label = "audioTracks[$i]",
+                )
+                if (audioProcessors.isNotEmpty()) hasAudioTrackEffects = true
+
                 val edited = EditedMediaItem.Builder(itemBuilder.build())
                     .setRemoveVideo(true)
                     .setEffects(Effects(audioProcessors, emptyList()))
@@ -462,10 +531,15 @@ object VideoComposeEngine {
             }
         }
 
-        // Optional secondary video tracks for multi-track PiP / split-screen via VideoCompositorSettings.
-        // Video compositor inputId counts video sequences only (0 = primary, 1+ = extra videoTracks).
+        // Video compositor inputId counts video sequences only.
         val trackOverlayMap = LinkedHashMap<Int, OverlaySettings>()
-        var videoInputIndex = 1
+        var videoInputIndex = if (allRemoveVideo) 0 else 1
+
+        // Optional primaryLayout allows real split-screen positioning of inputId = 0.
+        spec.optJSONObject("primaryLayout")?.let { primaryLayout ->
+            trackOverlayMap[0] = parseStaticOverlaySettings(primaryLayout, defaultScale = 1.0)
+        }
+
         val extraVideoTracks = spec.optJSONArray("videoTracks")
         if (extraVideoTracks != null) {
             for (i in 0 until extraVideoTracks.length()) {
@@ -481,11 +555,10 @@ object VideoComposeEngine {
                                 DeviceDenial(DeviceDenial.BAD_REQUEST, "videoTracks[$i].clips[$j].gapMs 不能为负数。"),
                             )
                         }
-                        builtTrackClips.add(g to buildClip(context, c, applyTransform = true))
+                        builtTrackClips.add(g to buildClip(context, c, applyTransform = true, label = "videoTracks[$i].clips[$j]"))
                     }
                 } else if (track.optString("source").isNotBlank()) {
-                    // Shorthand single-source track: track-level scale/rotation go into StaticOverlaySettings only.
-                    builtTrackClips.add(0L to buildClip(context, track, applyTransform = false))
+                    builtTrackClips.add(0L to buildClip(context, track, applyTransform = false, label = "videoTracks[$i]"))
                 } else {
                     continue
                 }
@@ -511,35 +584,54 @@ object VideoComposeEngine {
 
                 val inputId = videoInputIndex++
                 sequences.add(trackSeqBuilder.build())
-                val settings = StaticOverlaySettings.Builder()
-                    .setBackgroundFrameAnchor(
-                        track.optDouble("x", 0.0).toFloat().coerceIn(-1f, 1f),
-                        track.optDouble("y", 0.0).toFloat().coerceIn(-1f, 1f),
-                    )
-                    .setOverlayFrameAnchor(0f, 0f)
-                    .setScale(
-                        track.optDouble("scale", 0.5).toFloat().coerceIn(0.05f, 4f),
-                        track.optDouble("scale", 0.5).toFloat().coerceIn(0.05f, 4f),
-                    )
-                    .setAlphaScale(track.optDouble("alpha", 1.0).toFloat().coerceIn(0f, 1f))
-                    .setRotationDegrees(track.optDouble("rotation", 0.0).toFloat())
-                    .build()
-                trackOverlayMap[inputId] = settings
+                trackOverlayMap[inputId] = parseStaticOverlaySettings(track, defaultScale = 0.5)
             }
         }
 
         val compositionVideoEffects = ArrayList<Effect>()
+        val compositionAudioProcessors = ArrayList<AudioProcessor>()
+
         val firstClipUri = primaryClips.first().second.uri
+        val targetOutSize = resolveTargetOutputSize(context, outputSpec, firstClipUri)
+        val resampling = outputSpec.optString("resampling").trim().lowercase()
+        if (resampling == "lanczos" && targetOutSize != null) {
+            compositionVideoEffects.add(LanczosResample.scaleToFit(targetOutSize.width, targetOutSize.height))
+        }
         buildPresentation(context, outputSpec, firstClipUri)?.let { compositionVideoEffects.add(it) }
+
         val outputFps = outputSpec.optDouble("frameRate", 0.0).toFloat()
         if (outputFps > 0f) {
             compositionVideoEffects.add(FrameDropEffect.createDefaultFrameDropEffect(outputFps.coerceIn(1f, 120f)))
         }
-        buildOverlayEffect(context, spec.optJSONArray("overlays"), overlayBitmaps)?.let {
+        spec.optString("lut").trim().takeIf { it.isNotEmpty() }?.let { lutPath ->
+            compositionVideoEffects.add(loadColorLutEffect(context, lutPath))
+        }
+        buildOverlayEffect(
+            context = context,
+            overlaysJson = spec.optJSONArray("overlays"),
+            trackedBitmaps = overlayBitmaps,
+            totalDurationMs = estimatedPrimaryDurationMs,
+        )?.let {
             compositionVideoEffects.add(it)
         }
         spec.optJSONObject("glsl")?.let { glsl ->
-            compositionVideoEffects.add(parseGlslEffect(glsl))
+            compositionVideoEffects.add(wrapWithOptionalTimestamp(parseGlslEffect(glsl), glsl, "glsl"))
+        }
+
+        // Optional composition-level audio processing (master gain / fade / skipSilence).
+        spec.optJSONObject("audio")?.let { masterAudio ->
+            compositionAudioProcessors.addAll(
+                buildAudioProcessors(
+                    context = context,
+                    uri = firstClipUri,
+                    spec = masterAudio,
+                    startMs = -1L,
+                    endMs = -1L,
+                    speed = 1f,
+                    label = "audio",
+                    overrideTotalDurationMs = estimatedPrimaryDurationMs.takeIf { it > 0L },
+                ),
+            )
         }
 
         val transmuxVideo = outputSpec.optBoolean("transmuxVideo", false)
@@ -569,13 +661,14 @@ object VideoComposeEngine {
                 anyClipAudioEffect ||
                     anyClipSpeedChange ||
                     hasExtraAudioTracks ||
-                    hasAudioTrackEffects
+                    hasAudioTrackEffects ||
+                    compositionAudioProcessors.isNotEmpty()
                 )
         ) {
             throw DeviceActionException(
                 DeviceDenial(
                     DeviceDenial.BAD_REQUEST,
-                    "transmuxAudio 不能与音频滤镜（gain/fade）、变速或多音轨混音同时使用。",
+                    "transmuxAudio 不能与音频滤镜（gain/fade/skipSilence）、变速或多音轨混音同时使用。",
                 ),
             )
         }
@@ -586,18 +679,23 @@ object VideoComposeEngine {
             compBuilder.setVideoCompositorSettings(
                 object : VideoCompositorSettings {
                     override fun getOutputSize(inputSizes: List<Size>): Size =
-                        inputSizes.firstOrNull() ?: Size(1080, 1920)
+                        targetOutSize ?: inputSizes.firstOrNull() ?: Size(1080, 1920)
                     override fun getOverlaySettings(inputId: Int, presentationTimeUs: Long): OverlaySettings =
                         trackOverlayMap[inputId] ?: defaultSettings
                 },
             )
         }
-        if (compositionVideoEffects.isNotEmpty()) {
-            compBuilder.setEffects(Effects(emptyList(), compositionVideoEffects))
+        if (compositionVideoEffects.isNotEmpty() || compositionAudioProcessors.isNotEmpty()) {
+            compBuilder.setEffects(Effects(compositionAudioProcessors, compositionVideoEffects))
         }
         if (transmuxVideo) compBuilder.setTransmuxVideo(true)
         if (transmuxAudio) compBuilder.setTransmuxAudio(true)
-        compBuilder.setHdrMode(resolveHdrMode(outputSpec.optString("hdrMode")))
+
+        val hdrMode = resolveHdrMode(outputSpec.optString("hdrMode"))
+        compBuilder.setHdrMode(hdrMode)
+        if (outputSpec.optBoolean("retainUltraHdr", false)) {
+            compBuilder.experimentalSetRetainHdrFromUltraHdrImage(true)
+        }
 
         val canTrimOptimize = primaryClips.size == 1 &&
             primaryClips[0].first == 0L &&
@@ -609,6 +707,8 @@ object VideoComposeEngine {
             !hasExtraAudioTracks &&
             trackOverlayMap.isEmpty() &&
             compositionVideoEffects.isEmpty() &&
+            compositionAudioProcessors.isEmpty() &&
+            hdrMode == Composition.HDR_MODE_KEEP_HDR &&
             !transmuxVideo &&
             !transmuxAudio
 
@@ -622,13 +722,22 @@ object VideoComposeEngine {
         context: Context,
         clip: JSONObject,
         applyTransform: Boolean,
+        label: String,
     ): ClipBuildResult {
         val source = clip.optString("source").trim()
         val uri = MediaPathResolver.resolveInputUri(context, source)
         val isImage = isImageSource(context, uri, source, clip)
-        val itemBuilder = MediaItem.Builder().setUri(uri)
+        val removeAudio = clip.optBoolean("removeAudio", false)
+        val removeVideo = clip.optBoolean("removeVideo", false)
 
-        val (startMs, endMs) = validateAndApplyClipping(itemBuilder, clip, "clip")
+        if (removeAudio && removeVideo) {
+            throw DeviceActionException(
+                DeviceDenial(DeviceDenial.BAD_REQUEST, "$label 不能同时设置 removeVideo=true 和 removeAudio=true。"),
+            )
+        }
+
+        val itemBuilder = MediaItem.Builder().setUri(uri)
+        val (startMs, endMs) = validateAndApplyClipping(itemBuilder, clip, label, rejectForImage = isImage)
         val hasClipping = startMs >= 0L || endMs > 0L
 
         if (isImage) {
@@ -637,13 +746,12 @@ object VideoComposeEngine {
         }
 
         val videoEffects = ArrayList<Effect>()
-        val audioProcessors = ArrayList<AudioProcessor>()
 
-        // Crop: [left, right, bottom, top] in normalized device coordinates (-1..1)
+        // Crop: [left, right, bottom, top] in NDC (-1..1)
         clip.optJSONArray("crop")?.let { c ->
             if (c.length() != 4) {
                 throw DeviceActionException(
-                    DeviceDenial(DeviceDenial.BAD_REQUEST, "crop 必须是长度为 4 的数组 [left, right, bottom, top]。"),
+                    DeviceDenial(DeviceDenial.BAD_REQUEST, "$label.crop 必须是长度为 4 的数组 [left, right, bottom, top]。"),
                 )
             }
             val left = c.optDouble(0, Double.NaN).toFloat()
@@ -657,7 +765,7 @@ object VideoComposeEngine {
                 throw DeviceActionException(
                     DeviceDenial(
                         DeviceDenial.BAD_REQUEST,
-                        "crop 参数无效：需满足 -1 <= left < right <= 1 且 -1 <= bottom < top <= 1。",
+                        "$label.crop 参数无效：需满足 -1 <= left < right <= 1 且 -1 <= bottom < top <= 1。",
                     ),
                 )
             }
@@ -677,6 +785,11 @@ object VideoComposeEngine {
             }
         }
 
+        if (clip.has("alpha")) {
+            val alpha = clip.optDouble("alpha", 1.0).toFloat().coerceIn(0f, 1f)
+            if (alpha < 1f) videoEffects.add(AlphaScale(alpha))
+        }
+
         if (clip.has("contrast")) {
             val contrast = clip.optDouble("contrast", 0.0).toFloat().coerceIn(-1f, 1f)
             if (contrast != 0f) videoEffects.add(Contrast(contrast))
@@ -690,7 +803,7 @@ object VideoComposeEngine {
         if (clip.has("blur")) {
             val sigma = clip.optDouble("blur", 0.0).toFloat()
             if (sigma < 0f) {
-                throw DeviceActionException(DeviceDenial(DeviceDenial.BAD_REQUEST, "blur sigma 不能为负数。"))
+                throw DeviceActionException(DeviceDenial(DeviceDenial.BAD_REQUEST, "$label.blur sigma 不能为负数。"))
             }
             if (sigma > 0f) {
                 videoEffects.add(GaussianBlur(sigma.coerceAtMost(50f)))
@@ -702,7 +815,7 @@ object VideoComposeEngine {
             val g = (if (rgb.has("g")) rgb.optDouble("g", 1.0) else rgb.optDouble("green", 1.0)).toFloat()
             val b = (if (rgb.has("b")) rgb.optDouble("b", 1.0) else rgb.optDouble("blue", 1.0)).toFloat()
             if (r < 0f || g < 0f || b < 0f) {
-                throw DeviceActionException(DeviceDenial(DeviceDenial.BAD_REQUEST, "rgb 增益值不能为负数。"))
+                throw DeviceActionException(DeviceDenial(DeviceDenial.BAD_REQUEST, "$label.rgb 增益值不能为负数。"))
             }
             if (r != 1f || g != 1f || b != 1f) {
                 videoEffects.add(
@@ -731,31 +844,30 @@ object VideoComposeEngine {
             videoEffects.add(RgbFilter.createInvertedFilter())
         }
 
+        clip.optString("lut").trim().takeIf { it.isNotEmpty() }?.let { lutPath ->
+            videoEffects.add(loadColorLutEffect(context, lutPath))
+        }
+
         clip.optJSONObject("glsl")?.let { glsl ->
-            videoEffects.add(parseGlslEffect(glsl))
+            videoEffects.add(wrapWithOptionalTimestamp(parseGlslEffect(glsl), glsl, "$label.glsl"))
         }
 
-        val speed = clip.optDouble("speed", 1.0).toFloat()
-        val hasSpeedChange = speed > 0f && speed != 1f
-        val effectiveSpeed = if (hasSpeedChange) speed.coerceIn(0.1f, 16f) else 1f
+        // Speed: either piecewise speedSegments[] or constant speed
+        val speedSegments = parseSpeedSegments(clip.optJSONArray("speedSegments"), label)
+        val constantSpeed = clip.optDouble("speed", 1.0).toFloat()
+        val hasConstantSpeed = speedSegments.isEmpty() && constantSpeed > 0f && constantSpeed != 1f
+        val hasSpeedChange = speedSegments.isNotEmpty() || hasConstantSpeed
+        val effectiveSpeed = if (hasConstantSpeed) constantSpeed.coerceIn(0.1f, 16f) else 1f
 
-        if (clip.has("gain")) {
-            val gain = clip.optDouble("gain", 1.0).toFloat().coerceIn(0f, 4f)
-            audioProcessors.add(createGainProcessor(gain))
-        }
-        val clipFadeIn = clip.optLong("fadeInMs", 0L).coerceAtLeast(0L)
-        val clipFadeOut = clip.optLong("fadeOutMs", 0L).coerceAtLeast(0L)
-        if (clipFadeIn > 0L || clipFadeOut > 0L) {
-            val totalDurMs = if (clipFadeOut > 0L) {
-                resolveEffectiveDurationMs(context, uri, clip, startMs, endMs, effectiveSpeed)
-            } else {
-                -1L
-            }
-            audioProcessors.add(FadeAudioProcessor(clipFadeIn, clipFadeOut, totalDurMs))
-        }
-
-        val removeAudio = clip.optBoolean("removeAudio", false)
-        val removeVideo = clip.optBoolean("removeVideo", false)
+        val audioProcessors = buildAudioProcessors(
+            context = context,
+            uri = uri,
+            spec = clip,
+            startMs = startMs,
+            endMs = endMs,
+            speed = effectiveSpeed,
+            label = label,
+        )
 
         val editedBuilder = EditedMediaItem.Builder(itemBuilder.build())
             .setRemoveAudio(removeAudio)
@@ -765,9 +877,13 @@ object VideoComposeEngine {
 
         if (hasSpeedChange) {
             val maintainPitch = clip.optBoolean("maintainPitch", true)
-            val provider = object : SpeedProvider {
-                override fun getSpeed(timeUs: Long): Float = effectiveSpeed
-                override fun getNextSpeedChangeTimeUs(timeUs: Long): Long = C.TIME_UNSET
+            val provider: SpeedProvider = if (speedSegments.isNotEmpty()) {
+                PiecewiseSpeedProvider(speedSegments)
+            } else {
+                object : SpeedProvider {
+                    override fun getSpeed(timeUs: Long): Float = effectiveSpeed
+                    override fun getNextSpeedChangeTimeUs(timeUs: Long): Long = C.TIME_UNSET
+                }
             }
             editedBuilder.setSpeed(SpeedParameters(provider, maintainPitch))
         }
@@ -785,6 +901,12 @@ object VideoComposeEngine {
             editedBuilder.setFrameRate(frameRate.coerceIn(1, 120))
         }
 
+        val estDurMs = if (isImage) {
+            clip.optLong("durationMs", DEFAULT_IMAGE_DURATION_MS).coerceAtLeast(100L)
+        } else {
+            resolveEffectiveDurationMs(context, uri, clip, startMs, endMs, effectiveSpeed).coerceAtLeast(0L)
+        }
+
         return ClipBuildResult(
             item = editedBuilder.build(),
             uri = uri,
@@ -795,19 +917,282 @@ object VideoComposeEngine {
             hasSpeedChange = hasSpeedChange,
             removeAudio = removeAudio,
             removeVideo = removeVideo,
+            estimatedDurationMs = estDurMs,
         )
+    }
+
+    /**
+     * Builds official Media3 audio processors:
+     *  - `SilenceSkippingAudioProcessor` when `skipSilence: true`
+     *  - `GainProcessor` backed by `DefaultGainProvider` (for constant gain + linear / equal-power
+     *    fades) or keyframed `GainProvider` (for BGM ducking `gainKeyframes`).
+     */
+    private fun buildAudioProcessors(
+        context: Context,
+        uri: Uri,
+        spec: JSONObject,
+        startMs: Long,
+        endMs: Long,
+        speed: Float,
+        label: String,
+        overrideTotalDurationMs: Long? = null,
+    ): ArrayList<AudioProcessor> {
+        val processors = ArrayList<AudioProcessor>()
+
+        if (spec.optBoolean("skipSilence", false)) {
+            val silenceProcessor = SilenceSkippingAudioProcessor().apply { setEnabled(true) }
+            processors.add(silenceProcessor)
+        }
+
+        val hasGain = spec.has("gain")
+        val baseGain = if (hasGain) spec.optDouble("gain", 1.0).toFloat().coerceIn(0f, 4f) else 1f
+        val fadeInMs = spec.optLong("fadeInMs", 0L).coerceAtLeast(0L)
+        val fadeOutMs = spec.optLong("fadeOutMs", 0L).coerceAtLeast(0L)
+        val equalPower = spec.optString("fadeCurve").trim().lowercase() in setOf("equal_power", "log", "smooth")
+        val keyframes = parseGainKeyframes(spec.optJSONArray("gainKeyframes"), label)
+
+        if (keyframes.isNotEmpty()) {
+            val totalDurMs = if (fadeOutMs > 0L) {
+                overrideTotalDurationMs ?: resolveEffectiveDurationMs(context, uri, spec, startMs, endMs, speed)
+            } else {
+                -1L
+            }
+            processors.add(
+                GainProcessor(
+                    KeyframedGainProvider(
+                        baseGain = baseGain,
+                        fadeInUs = fadeInMs * 1000L,
+                        fadeOutUs = fadeOutMs * 1000L,
+                        totalDurationUs = if (totalDurMs > 0L) totalDurMs * 1000L else -1L,
+                        equalPower = equalPower,
+                        keyframes = keyframes,
+                    ),
+                ),
+            )
+        } else if ((hasGain && abs(baseGain - 1f) > 1e-4f) || fadeInMs > 0L || fadeOutMs > 0L) {
+            val builder = DefaultGainProvider.Builder(baseGain)
+            if (fadeInMs > 0L) {
+                val baseFadeIn = if (equalPower) {
+                    DefaultGainProvider.FADE_IN_EQUAL_POWER
+                } else {
+                    DefaultGainProvider.FADE_IN_LINEAR
+                }
+                val scaledFadeIn = if (abs(baseGain - 1f) > 1e-4f) {
+                    DefaultGainProvider.FadeProvider { idx, dur -> baseGain * baseFadeIn.getGainFactorAt(idx, dur) }
+                } else {
+                    baseFadeIn
+                }
+                builder.addFadeAt(0L, fadeInMs * 1000L, scaledFadeIn)
+            }
+            if (fadeOutMs > 0L) {
+                val totalDurMs = overrideTotalDurationMs
+                    ?: resolveEffectiveDurationMs(context, uri, spec, startMs, endMs, speed)
+                if (totalDurMs > 0L) {
+                    val totalUs = totalDurMs * 1000L
+                    val effectiveFadeOutUs = (fadeOutMs * 1000L).coerceAtMost(totalUs)
+                    val fadeOutStartUs = (totalUs - effectiveFadeOutUs).coerceAtLeast(0L)
+                    if (effectiveFadeOutUs > 1L) {
+                        val baseFadeOut = if (equalPower) {
+                            DefaultGainProvider.FADE_OUT_EQUAL_POWER
+                        } else {
+                            DefaultGainProvider.FADE_OUT_LINEAR
+                        }
+                        val scaledFadeOut = if (abs(baseGain - 1f) > 1e-4f) {
+                            DefaultGainProvider.FadeProvider { idx, dur -> baseGain * baseFadeOut.getGainFactorAt(idx, dur) }
+                        } else {
+                            baseFadeOut
+                        }
+                        builder.addFadeAt(fadeOutStartUs, effectiveFadeOutUs, scaledFadeOut)
+                    }
+                }
+            }
+            processors.add(GainProcessor(builder.build()))
+        }
+
+        return processors
+    }
+
+    private fun parseGainKeyframes(arr: JSONArray?, label: String): List<GainKeyframe> {
+        if (arr == null || arr.length() == 0) return emptyList()
+        val list = ArrayList<GainKeyframe>(arr.length())
+        for (i in 0 until arr.length()) {
+            val obj = arr.optJSONObject(i)
+                ?: throw DeviceActionException(DeviceDenial(DeviceDenial.BAD_REQUEST, "$label.gainKeyframes[$i] 必须是对象。"))
+            val t = obj.optLong("timeMs", -1L)
+            if (t < 0L) {
+                throw DeviceActionException(DeviceDenial(DeviceDenial.BAD_REQUEST, "$label.gainKeyframes[$i].timeMs 不能小于 0。"))
+            }
+            val g = obj.optDouble("gain", 1.0).toFloat().coerceIn(0f, 4f)
+            list.add(GainKeyframe(t, g))
+        }
+        return list.sortedBy { it.timeMs }
+    }
+
+    private fun parseSpeedSegments(arr: JSONArray?, label: String): List<SpeedSegment> {
+        if (arr == null || arr.length() == 0) return emptyList()
+        val list = ArrayList<SpeedSegment>(arr.length())
+        for (i in 0 until arr.length()) {
+            val obj = arr.optJSONObject(i)
+                ?: throw DeviceActionException(DeviceDenial(DeviceDenial.BAD_REQUEST, "$label.speedSegments[$i] 必须是对象。"))
+            val startMs = obj.optLong("startMs", -1L)
+            val endMs = obj.optLong("endMs", -1L)
+            val spd = obj.optDouble("speed", 1.0).toFloat()
+            if (startMs < 0L || endMs <= startMs || spd <= 0f) {
+                throw DeviceActionException(
+                    DeviceDenial(
+                        DeviceDenial.BAD_REQUEST,
+                        "$label.speedSegments[$i] 无效：需满足 0 <= startMs < endMs 且 speed > 0。",
+                    ),
+                )
+            }
+            list.add(SpeedSegment(startMs * 1000L, endMs * 1000L, spd.coerceIn(0.1f, 16f)))
+        }
+        return list.sortedBy { it.startUs }
+    }
+
+    private fun wrapWithOptionalTimestamp(effect: GlEffect, obj: JSONObject, label: String): Effect {
+        val hasStart = obj.has("startMs")
+        val hasEnd = obj.has("endMs")
+        if (!hasStart && !hasEnd) return effect
+        val startMs = if (hasStart) obj.optLong("startMs", 0L) else 0L
+        val endMs = if (hasEnd) obj.optLong("endMs", -1L) else Long.MAX_VALUE / 2000L
+        if (startMs < 0L || endMs <= startMs) {
+            throw DeviceActionException(
+                DeviceDenial(DeviceDenial.BAD_REQUEST, "$label 时间窗无效：需满足 0 <= startMs < endMs。"),
+            )
+        }
+        return TimestampWrapper(effect, startMs * 1000L, endMs * 1000L)
+    }
+
+    /**
+     * Loads a 3D Color LUT from either a standard Adobe `.cube` file or an `N x N^2` HaldCLUT PNG
+     * image into Media3's official [SingleColorLut].
+     */
+    private fun loadColorLutEffect(context: Context, rawPath: String): SingleColorLut {
+        val file = MediaPathResolver.resolveExistingFile(context, rawPath)
+        if (file.extension.equals("cube", ignoreCase = true)) {
+            val cube = parseCubeLut(file)
+            return SingleColorLut.createFromCube(cube)
+        }
+        val bmp = MediaPathResolver.decodeBitmap(context, file.absolutePath, maxSide = 4096)
+        return try {
+            val w = bmp.width
+            val h = bmp.height
+            if (w <= 0 || w * w != h) {
+                throw DeviceActionException(
+                    DeviceDenial(
+                        DeviceDenial.BAD_REQUEST,
+                        "LUT 图片尺寸必须为 N x N^2（收到 ${w}x$h），或请直接传入标准 .cube 3D LUT 文件。",
+                    ),
+                )
+            }
+            val argb = if (bmp.config == Bitmap.Config.ARGB_8888) bmp else bmp.copy(Bitmap.Config.ARGB_8888, false)
+            SingleColorLut.createFromBitmap(argb)
+        } finally {
+            runCatching { if (!bmp.isRecycled) bmp.recycle() }
+        }
+    }
+
+    internal fun parseCubeLut(file: File): Array<Array<IntArray>> {
+        val lines = file.readLines(Charsets.UTF_8)
+        var size = -1
+        var domainMinR = 0f
+        var domainMinG = 0f
+        var domainMinB = 0f
+        var domainMaxR = 1f
+        var domainMaxG = 1f
+        var domainMaxB = 1f
+        val triples = ArrayList<Int>(33 * 33 * 33)
+
+        for (rawLine in lines) {
+            val line = rawLine.substringBefore('#').trim()
+            if (line.isEmpty()) continue
+            val parts = line.split(Regex("\\s+"))
+            when (parts[0].uppercase()) {
+                "TITLE", "LUT_1D_SIZE" -> continue
+                "LUT_3D_SIZE" -> {
+                    size = parts.getOrNull(1)?.toIntOrNull() ?: -1
+                    if (size < 2 || size > 65) {
+                        throw DeviceActionException(
+                            DeviceDenial(DeviceDenial.BAD_REQUEST, "无效的 LUT_3D_SIZE=$size（支持 2..65）。"),
+                        )
+                    }
+                }
+                "DOMAIN_MIN" -> {
+                    if (parts.size >= 4) {
+                        domainMinR = parts[1].toFloatOrNull() ?: 0f
+                        domainMinG = parts[2].toFloatOrNull() ?: 0f
+                        domainMinB = parts[3].toFloatOrNull() ?: 0f
+                    }
+                }
+                "DOMAIN_MAX" -> {
+                    if (parts.size >= 4) {
+                        domainMaxR = parts[1].toFloatOrNull() ?: 1f
+                        domainMaxG = parts[2].toFloatOrNull() ?: 1f
+                        domainMaxB = parts[3].toFloatOrNull() ?: 1f
+                    }
+                }
+                else -> {
+                    if (parts.size >= 3) {
+                        val r = parts[0].toFloatOrNull() ?: continue
+                        val g = parts[1].toFloatOrNull() ?: continue
+                        val b = parts[2].toFloatOrNull() ?: continue
+                        val spanR = (domainMaxR - domainMinR).takeIf { it > 0f } ?: 1f
+                        val spanG = (domainMaxG - domainMinG).takeIf { it > 0f } ?: 1f
+                        val spanB = (domainMaxB - domainMinB).takeIf { it > 0f } ?: 1f
+                        val nr = ((r - domainMinR) / spanR).coerceIn(0f, 1f)
+                        val ng = ((g - domainMinG) / spanG).coerceIn(0f, 1f)
+                        val nb = ((b - domainMinB) / spanB).coerceIn(0f, 1f)
+                        triples.add(
+                            Color.rgb(
+                                (nr * 255f).roundToInt().coerceIn(0, 255),
+                                (ng * 255f).roundToInt().coerceIn(0, 255),
+                                (nb * 255f).roundToInt().coerceIn(0, 255),
+                            ),
+                        )
+                    }
+                }
+            }
+        }
+        val expected = if (size > 0) size * size * size else -1
+        if (size < 2 || triples.size != expected) {
+            throw DeviceActionException(
+                DeviceDenial(
+                    DeviceDenial.BAD_REQUEST,
+                    ".cube LUT 解析失败：期望 ${expected.coerceAtLeast(0)} 个采样点（size=$size），实际 ${triples.size} 个。",
+                ),
+            )
+        }
+        // Standard Adobe .cube iterates R fastest, then G, then B slowest — matches SingleColorLut cube[b][g][r].
+        var idx = 0
+        return Array(size) {
+            Array(size) {
+                IntArray(size) {
+                    triples[idx++]
+                }
+            }
+        }
     }
 
     private fun validateAndApplyClipping(
         itemBuilder: MediaItem.Builder,
         obj: JSONObject,
         label: String,
+        rejectForImage: Boolean = false,
     ): Pair<Long, Long> {
         val hasStart = obj.has("startMs")
         val hasEnd = obj.has("endMs")
         val startMs = if (hasStart) obj.optLong("startMs", -1L) else -1L
         val endMs = if (hasEnd) obj.optLong("endMs", -1L) else -1L
 
+        if (rejectForImage && (hasStart || hasEnd)) {
+            throw DeviceActionException(
+                DeviceDenial(
+                    DeviceDenial.BAD_REQUEST,
+                    "$label 是静态图片，不能设置 startMs/endMs 裁剪区间；请使用 durationMs 指定展示时长。",
+                ),
+            )
+        }
         if (hasStart && startMs < 0L) {
             throw DeviceActionException(DeviceDenial(DeviceDenial.BAD_REQUEST, "$label.startMs 不能小于 0。"))
         }
@@ -830,6 +1215,39 @@ object VideoComposeEngine {
         return startMs to endMs
     }
 
+    private fun resolveTargetOutputSize(
+        context: Context,
+        outputSpec: JSONObject,
+        firstClipUri: Uri,
+    ): Size? {
+        val width = outputSpec.optInt("width", 0)
+        val height = outputSpec.optInt("height", 0)
+        if (width <= 0 && height <= 0) return null
+        return when {
+            width > 0 && height > 0 -> Size(roundToEven(width), roundToEven(height))
+            height > 0 -> {
+                val safeH = roundToEven(height)
+                val (srcW, srcH) = probeMediaDimensions(context, firstClipUri)
+                val computedW = if (srcW > 0 && srcH > 0) {
+                    roundToEven(((safeH.toLong() * srcW.toLong()) / srcH.toLong()).toInt())
+                } else {
+                    roundToEven((safeH * 16) / 9)
+                }
+                Size(computedW, safeH)
+            }
+            else -> {
+                val safeW = roundToEven(width)
+                val (srcW, srcH) = probeMediaDimensions(context, firstClipUri)
+                val computedH = if (srcW > 0 && srcH > 0) {
+                    roundToEven(((safeW.toLong() * srcH.toLong()) / srcW.toLong()).toInt())
+                } else {
+                    roundToEven((safeW * 9) / 16)
+                }
+                Size(safeW, computedH)
+            }
+        }
+    }
+
     private fun buildPresentation(
         context: Context,
         outputSpec: JSONObject,
@@ -845,24 +1263,17 @@ object VideoComposeEngine {
         }
         return when {
             width > 0 && height > 0 ->
-                Presentation.createForWidthAndHeight(width, height, layout)
+                Presentation.createForWidthAndHeight(roundToEven(width), roundToEven(height), layout)
             height > 0 ->
-                Presentation.createForHeight(height.coerceAtLeast(16))
+                Presentation.createForHeight(roundToEven(height))
             else -> {
-                // Media3 Presentation has no createForWidth(); probe first clip aspect ratio to compute even height.
-                val safeWidth = roundToEven(width.coerceAtLeast(16))
-                val (srcW, srcH) = probeMediaDimensions(context, firstClipUri)
-                val computedHeight = if (srcW > 0 && srcH > 0) {
-                    roundToEven(((safeWidth.toLong() * srcH.toLong()) / srcW.toLong()).toInt().coerceAtLeast(16))
-                } else {
-                    roundToEven(((safeWidth * 9) / 16).coerceAtLeast(16))
-                }
-                Presentation.createForWidthAndHeight(safeWidth, computedHeight, layout)
+                val size = resolveTargetOutputSize(context, outputSpec, firstClipUri) ?: return null
+                Presentation.createForWidthAndHeight(size.width, size.height, layout)
             }
         }
     }
 
-    private fun roundToEven(value: Int): Int {
+    internal fun roundToEven(value: Int): Int {
         val clamped = value.coerceAtLeast(16)
         return if (clamped % 2 == 0) clamped else clamped + 1
     }
@@ -973,20 +1384,130 @@ object VideoComposeEngine {
         else -> Composition.HDR_MODE_KEEP_HDR
     }
 
-    private fun createGainProcessor(gain: Float): ChannelMixingAudioProcessor {
-        val mixer = ChannelMixingAudioProcessor()
-        mixer.putChannelMixingMatrix(ChannelMixingMatrix.createForConstantGain(1, 2).scaleBy(gain))
-        mixer.putChannelMixingMatrix(ChannelMixingMatrix.createForConstantGain(2, 2).scaleBy(gain))
-        for (ch in 3..6) {
-            mixer.putChannelMixingMatrix(ChannelMixingMatrix.createForConstantPower(ch, 2).scaleBy(gain))
+    private fun parseStaticOverlaySettings(spec: JSONObject, defaultScale: Double): StaticOverlaySettings {
+        val defaultS = spec.optDouble("scale", defaultScale).toFloat().coerceIn(0.05f, 4f)
+        val scaleX = if (spec.has("scaleX")) spec.optDouble("scaleX", defaultS.toDouble()).toFloat().coerceIn(0.05f, 4f) else defaultS
+        val scaleY = if (spec.has("scaleY")) spec.optDouble("scaleY", defaultS.toDouble()).toFloat().coerceIn(0.05f, 4f) else defaultS
+        return StaticOverlaySettings.Builder()
+            .setBackgroundFrameAnchor(
+                spec.optDouble("x", 0.0).toFloat().coerceIn(-1f, 1f),
+                spec.optDouble("y", 0.0).toFloat().coerceIn(-1f, 1f),
+            )
+            .setOverlayFrameAnchor(
+                spec.optDouble("overlayAnchorX", 0.0).toFloat().coerceIn(-1f, 1f),
+                spec.optDouble("overlayAnchorY", 0.0).toFloat().coerceIn(-1f, 1f),
+            )
+            .setScale(scaleX, scaleY)
+            .setAlphaScale(spec.optDouble("alpha", 1.0).toFloat().coerceIn(0f, 1f))
+            .setRotationDegrees(spec.optDouble("rotation", 0.0).toFloat())
+            .setHdrLuminanceMultiplier(spec.optDouble("hdrLuminanceMultiplier", 1.0).toFloat().coerceIn(0.1f, 10f))
+            .build()
+    }
+
+    private fun parseOverlayKeyframes(spec: JSONObject, base: StaticOverlaySettings): List<OverlayKeyframe> {
+        val arr = spec.optJSONArray("keyframes") ?: return emptyList()
+        if (arr.length() == 0) return emptyList()
+        val list = ArrayList<OverlayKeyframe>(arr.length())
+        for (i in 0 until arr.length()) {
+            val k = arr.optJSONObject(i) ?: continue
+            val tMs = k.optLong("timeMs", 0L).coerceAtLeast(0L)
+            val s = k.optDouble("scale", base.scale.first.toDouble()).toFloat().coerceIn(0.05f, 4f)
+            list.add(
+                OverlayKeyframe(
+                    timeUs = tMs * 1000L,
+                    x = k.optDouble("x", base.backgroundFrameAnchor.first.toDouble()).toFloat().coerceIn(-1f, 1f),
+                    y = k.optDouble("y", base.backgroundFrameAnchor.second.toDouble()).toFloat().coerceIn(-1f, 1f),
+                    scaleX = if (k.has("scaleX")) k.optDouble("scaleX", s.toDouble()).toFloat().coerceIn(0.05f, 4f) else s,
+                    scaleY = if (k.has("scaleY")) k.optDouble("scaleY", s.toDouble()).toFloat().coerceIn(0.05f, 4f) else s,
+                    alpha = k.optDouble("alpha", base.alphaScale.toDouble()).toFloat().coerceIn(0f, 1f),
+                    rotation = k.optDouble("rotation", base.rotationDegrees.toDouble()).toFloat(),
+                ),
+            )
         }
-        return mixer
+        return list.sortedBy { it.timeUs }
+    }
+
+    private fun evaluateDynamicOverlaySettings(
+        presentationTimeUs: Long,
+        base: StaticOverlaySettings,
+        hidden: StaticOverlaySettings,
+        startUs: Long,
+        endUs: Long,
+        fadeInUs: Long,
+        fadeOutUs: Long,
+        keyframes: List<OverlayKeyframe>,
+    ): OverlaySettings {
+        if (startUs >= 0L && presentationTimeUs < startUs) return hidden
+        if (endUs >= 0L && presentationTimeUs > endUs) return hidden
+
+        var x = base.backgroundFrameAnchor.first
+        var y = base.backgroundFrameAnchor.second
+        var scaleX = base.scale.first
+        var scaleY = base.scale.second
+        var alpha = base.alphaScale
+        var rotation = base.rotationDegrees
+
+        if (keyframes.isNotEmpty()) {
+            val first = keyframes.first()
+            val last = keyframes.last()
+            when {
+                presentationTimeUs <= first.timeUs -> {
+                    x = first.x; y = first.y; scaleX = first.scaleX; scaleY = first.scaleY
+                    alpha = first.alpha; rotation = first.rotation
+                }
+                presentationTimeUs >= last.timeUs -> {
+                    x = last.x; y = last.y; scaleX = last.scaleX; scaleY = last.scaleY
+                    alpha = last.alpha; rotation = last.rotation
+                }
+                else -> {
+                    for (idx in 0 until keyframes.size - 1) {
+                        val a = keyframes[idx]
+                        val b = keyframes[idx + 1]
+                        if (presentationTimeUs in a.timeUs..b.timeUs) {
+                            val span = (b.timeUs - a.timeUs).coerceAtLeast(1L).toFloat()
+                            val f = ((presentationTimeUs - a.timeUs).toFloat() / span).coerceIn(0f, 1f)
+                            x = a.x + (b.x - a.x) * f
+                            y = a.y + (b.y - a.y) * f
+                            scaleX = a.scaleX + (b.scaleX - a.scaleX) * f
+                            scaleY = a.scaleY + (b.scaleY - a.scaleY) * f
+                            alpha = a.alpha + (b.alpha - a.alpha) * f
+                            rotation = a.rotation + (b.rotation - a.rotation) * f
+                            break
+                        }
+                    }
+                }
+            }
+        }
+
+        if (fadeInUs > 0L) {
+            val origin = if (startUs >= 0L) startUs else 0L
+            val elapsed = presentationTimeUs - origin
+            if (elapsed < fadeInUs) {
+                alpha *= (elapsed.coerceAtLeast(0L).toFloat() / fadeInUs.toFloat()).coerceIn(0f, 1f)
+            }
+        }
+        if (fadeOutUs > 0L && endUs > 0L) {
+            val remaining = endUs - presentationTimeUs
+            if (remaining < fadeOutUs) {
+                alpha *= (remaining.coerceAtLeast(0L).toFloat() / fadeOutUs.toFloat()).coerceIn(0f, 1f)
+            }
+        }
+
+        return StaticOverlaySettings.Builder()
+            .setBackgroundFrameAnchor(x, y)
+            .setOverlayFrameAnchor(base.overlayFrameAnchor.first, base.overlayFrameAnchor.second)
+            .setScale(scaleX, scaleY)
+            .setAlphaScale(alpha.coerceIn(0f, 1f))
+            .setRotationDegrees(rotation)
+            .setHdrLuminanceMultiplier(base.hdrLuminanceMultiplier)
+            .build()
     }
 
     private fun buildOverlayEffect(
         context: Context,
         overlaysJson: JSONArray?,
         trackedBitmaps: MutableList<Bitmap>,
+        totalDurationMs: Long,
     ): OverlayEffect? {
         if (overlaysJson == null || overlaysJson.length() == 0) return null
         val list = ArrayList<TextureOverlay>()
@@ -994,19 +1515,8 @@ object VideoComposeEngine {
 
         for (i in 0 until overlaysJson.length()) {
             val spec = overlaysJson.optJSONObject(i) ?: continue
-            val visibleSettings = StaticOverlaySettings.Builder()
-                .setBackgroundFrameAnchor(
-                    spec.optDouble("x", 0.0).toFloat().coerceIn(-1f, 1f),
-                    spec.optDouble("y", 0.0).toFloat().coerceIn(-1f, 1f),
-                )
-                .setOverlayFrameAnchor(0f, 0f)
-                .setScale(
-                    spec.optDouble("scale", 1.0).toFloat().coerceIn(0.05f, 4f),
-                    spec.optDouble("scale", 1.0).toFloat().coerceIn(0.05f, 4f),
-                )
-                .setAlphaScale(spec.optDouble("alpha", 1.0).toFloat().coerceIn(0f, 1f))
-                .setRotationDegrees(spec.optDouble("rotation", 0.0).toFloat())
-                .build()
+            val visibleSettings = parseStaticOverlaySettings(spec, defaultScale = 1.0)
+            val keyframes = parseOverlayKeyframes(spec, visibleSettings)
 
             val hasStart = spec.has("startMs")
             val hasEnd = spec.has("endMs")
@@ -1028,9 +1538,12 @@ object VideoComposeEngine {
             }
             val startUs = if (hasStart) startMs * 1000L else -1L
             val endUs = if (hasEnd) endMs * 1000L else -1L
-            val hasWindow = startUs >= 0L || endUs >= 0L
+            val fadeInUs = spec.optLong("fadeInMs", 0L).coerceAtLeast(0L) * 1000L
+            val fadeOutUs = spec.optLong("fadeOutMs", 0L).coerceAtLeast(0L) * 1000L
+            val isDynamicSettings = startUs >= 0L || endUs >= 0L || fadeInUs > 0L || fadeOutUs > 0L || keyframes.isNotEmpty()
 
-            when (spec.optString("type").trim().lowercase()) {
+            val overlayType = spec.optString("type").trim().lowercase()
+            when (overlayType) {
                 "text" -> {
                     val text = spec.optString("text")
                     if (text.isEmpty()) continue
@@ -1044,20 +1557,91 @@ object VideoComposeEngine {
                         val bg = parseColorOrDefault(bgRaw, Color.argb(160, 0, 0, 0))
                         span.setSpan(BackgroundColorSpan(bg), 0, text.length, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
                     }
-                    if (!hasWindow) {
+                    if (!isDynamicSettings) {
                         list.add(TextOverlay.createStaticTextOverlay(span, visibleSettings))
                     } else {
                         list.add(
                             object : TextOverlay() {
                                 override fun getText(presentationTimeUs: Long): SpannableString = span
-                                override fun getOverlaySettings(presentationTimeUs: Long): OverlaySettings {
-                                    val afterStart = startUs < 0L || presentationTimeUs >= startUs
-                                    val beforeEnd = endUs < 0L || presentationTimeUs <= endUs
-                                    return if (afterStart && beforeEnd) visibleSettings else hiddenSettings
-                                }
+                                override fun getOverlaySettings(presentationTimeUs: Long): OverlaySettings =
+                                    evaluateDynamicOverlaySettings(
+                                        presentationTimeUs, visibleSettings, hiddenSettings,
+                                        startUs, endUs, fadeInUs, fadeOutUs, keyframes,
+                                    )
                             },
                         )
                     }
+                }
+
+                "styled_text" -> {
+                    val text = spec.optString("text")
+                    if (text.isEmpty()) continue
+                    list.add(
+                        StyledTextCanvasOverlay(
+                            text = text,
+                            sizePx = spec.optInt("sizePx", 52).coerceIn(14, 240).toFloat(),
+                            fgColor = parseColorOrDefault(spec.optString("color"), Color.WHITE),
+                            strokeColor = spec.optString("strokeColor").trim().takeIf { it.isNotEmpty() }
+                                ?.let { parseColorOrDefault(it, Color.BLACK) },
+                            strokeWidth = spec.optDouble("strokeWidth", 4.0).toFloat().coerceIn(0f, 24f),
+                            bgColor = spec.optString("background").trim().takeIf { it.isNotEmpty() }
+                                ?.let { parseColorOrDefault(it, Color.argb(176, 0, 0, 0)) },
+                            cornerRadius = spec.optDouble("cornerRadius", 16.0).toFloat().coerceIn(0f, 80f),
+                            paddingPx = spec.optInt("paddingPx", 20).coerceIn(0, 80),
+                            maxWidthPx = spec.optInt("maxWidthPx", 960).coerceIn(120, 3600),
+                            bold = spec.optBoolean("bold", true),
+                            italic = spec.optBoolean("italic", false),
+                            shadow = spec.optBoolean("shadow", true),
+                            align = spec.optString("align", "center"),
+                            visibleSettings = visibleSettings,
+                            hiddenSettings = hiddenSettings,
+                            startUs = startUs,
+                            endUs = endUs,
+                            fadeInUs = fadeInUs,
+                            fadeOutUs = fadeOutUs,
+                            keyframes = keyframes,
+                        ),
+                    )
+                }
+
+                "progress_bar" -> {
+                    val barTotalUs = (spec.optLong("totalDurationMs", totalDurationMs).coerceAtLeast(100L)) * 1000L
+                    list.add(
+                        ProgressBarCanvasOverlay(
+                            widthPx = spec.optInt("widthPx", 800).coerceIn(64, 3840),
+                            heightPx = spec.optInt("heightPx", 14).coerceIn(4, 120),
+                            fgColor = parseColorOrDefault(spec.optString("color"), Color.WHITE),
+                            bgColor = parseColorOrDefault(spec.optString("background"), Color.argb(96, 255, 255, 255)),
+                            cornerRadius = spec.optDouble("cornerRadius", 7.0).toFloat().coerceIn(0f, 60f),
+                            totalDurationUs = barTotalUs,
+                            visibleSettings = visibleSettings,
+                            hiddenSettings = hiddenSettings,
+                            startUs = startUs,
+                            endUs = endUs,
+                            fadeInUs = fadeInUs,
+                            fadeOutUs = fadeOutUs,
+                            keyframes = keyframes,
+                        ),
+                    )
+                }
+
+                "timecode" -> {
+                    list.add(
+                        TimecodeCanvasOverlay(
+                            sizePx = spec.optInt("sizePx", 42).coerceIn(14, 180).toFloat(),
+                            fgColor = parseColorOrDefault(spec.optString("color"), Color.WHITE),
+                            bgColor = parseColorOrDefault(spec.optString("background"), Color.argb(160, 0, 0, 0)),
+                            showCentis = spec.optBoolean("showCentis", true),
+                            prefix = spec.optString("prefix", ""),
+                            visibleSettings = visibleSettings,
+                            hiddenSettings = hiddenSettings,
+                            startUs = startUs,
+                            endUs = endUs,
+                            fadeInUs = fadeInUs,
+                            fadeOutUs = fadeOutUs,
+                            keyframes = keyframes,
+                        ),
+                    )
                 }
 
                 "image" -> {
@@ -1069,20 +1653,29 @@ object VideoComposeEngine {
                         maxSide = 2048,
                     )
                     trackedBitmaps.add(bmp)
-                    if (!hasWindow) {
+                    if (!isDynamicSettings) {
                         list.add(BitmapOverlay.createStaticBitmapOverlay(bmp, visibleSettings))
                     } else {
                         list.add(
                             object : BitmapOverlay() {
                                 override fun getBitmap(presentationTimeUs: Long): Bitmap = bmp
-                                override fun getOverlaySettings(presentationTimeUs: Long): OverlaySettings {
-                                    val afterStart = startUs < 0L || presentationTimeUs >= startUs
-                                    val beforeEnd = endUs < 0L || presentationTimeUs <= endUs
-                                    return if (afterStart && beforeEnd) visibleSettings else hiddenSettings
-                                }
+                                override fun getOverlaySettings(presentationTimeUs: Long): OverlaySettings =
+                                    evaluateDynamicOverlaySettings(
+                                        presentationTimeUs, visibleSettings, hiddenSettings,
+                                        startUs, endUs, fadeInUs, fadeOutUs, keyframes,
+                                    )
                             },
                         )
                     }
+                }
+
+                else -> {
+                    throw DeviceActionException(
+                        DeviceDenial(
+                            DeviceDenial.BAD_REQUEST,
+                            "overlays[$i].type 不支持：'$overlayType'（支持 text / styled_text / image / progress_bar / timecode）。",
+                        ),
+                    )
                 }
             }
         }
@@ -1105,22 +1698,40 @@ object VideoComposeEngine {
         if (fragment.isEmpty()) {
             throw DeviceActionException(DeviceDenial(DeviceDenial.BAD_REQUEST, "glsl.fragment 不能为空。"))
         }
-        val uniforms = LinkedHashMap<String, FloatArray>()
+        val floatUniforms = LinkedHashMap<String, FloatArray>()
+        val intUniforms = LinkedHashMap<String, IntArray>()
         glsl.optJSONObject("uniforms")?.let { obj ->
             val keys = obj.keys()
             while (keys.hasNext()) {
                 val key = keys.next()
                 val raw = obj.opt(key)
+                val declaredIntOrBool = Regex(
+                    """\buniform\s+(?:(?:highp|mediump|lowp)\s+)?(?:int|bool|ivec[234]|bvec[234])\s+${Regex.escape(key)}\b""",
+                ).containsMatchIn(fragment)
                 when (raw) {
-                    is Number -> uniforms[key] = floatArrayOf(raw.toFloat())
+                    is Boolean -> intUniforms[key] = intArrayOf(if (raw) 1 else 0)
+                    is Number -> {
+                        if (declaredIntOrBool) {
+                            intUniforms[key] = intArrayOf(raw.toInt())
+                        } else {
+                            floatUniforms[key] = floatArrayOf(raw.toFloat())
+                        }
+                    }
                     is JSONArray -> {
-                        val arr = FloatArray(raw.length()) { idx -> raw.optDouble(idx, 0.0).toFloat() }
-                        uniforms[key] = arr
+                        if (declaredIntOrBool) {
+                            intUniforms[key] = IntArray(raw.length()) { idx -> raw.optInt(idx, 0) }
+                        } else {
+                            floatUniforms[key] = FloatArray(raw.length()) { idx -> raw.optDouble(idx, 0.0).toFloat() }
+                        }
                     }
                 }
             }
         }
-        return CustomGlslEffect(fragmentShader = fragment, uniforms = uniforms)
+        return CustomGlslEffect(
+            fragmentShader = fragment,
+            floatUniforms = floatUniforms,
+            intUniforms = intUniforms,
+        )
     }
 
     private fun parseColorOrDefault(raw: String?, fallback: Int): Int {
@@ -1142,24 +1753,317 @@ object VideoComposeEngine {
         else -> null
     }
 
+    private fun normalizeBitrateMode(raw: String?): Int? = when (raw?.trim()?.lowercase()) {
+        "cbr" -> MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR
+        "vbr" -> MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR
+        "cq" -> MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CQ
+        else -> null
+    }
+
+    private fun conversionProcessName(code: Int): String = when (code) {
+        ExportResult.CONVERSION_PROCESS_TRANSCODED -> "transcoded"
+        ExportResult.CONVERSION_PROCESS_TRANSMUXED -> "transmuxed"
+        ExportResult.CONVERSION_PROCESS_TRANSMUXED_AND_TRANSCODED -> "transmuxed_and_transcoded"
+        else -> "na"
+    }
+
+    // ------------------------------------------------------------- official Media3 providers & overlays ----
+
+    private class PiecewiseSpeedProvider(
+        private val segments: List<SpeedSegment>,
+    ) : SpeedProvider {
+        override fun getSpeed(timeUs: Long): Float {
+            for (seg in segments) {
+                if (timeUs >= seg.startUs && timeUs < seg.endUs) return seg.speed
+            }
+            return 1f
+        }
+
+        override fun getNextSpeedChangeTimeUs(timeUs: Long): Long {
+            var next = Long.MAX_VALUE
+            for (seg in segments) {
+                if (seg.startUs > timeUs && seg.startUs < next) next = seg.startUs
+                if (seg.endUs > timeUs && seg.endUs < next) next = seg.endUs
+            }
+            return if (next == Long.MAX_VALUE) C.TIME_UNSET else next
+        }
+    }
+
+    private class KeyframedGainProvider(
+        private val baseGain: Float,
+        private val fadeInUs: Long,
+        private val fadeOutUs: Long,
+        private val totalDurationUs: Long,
+        private val equalPower: Boolean,
+        private val keyframes: List<GainKeyframe>,
+    ) : GainProcessor.GainProvider {
+        override fun getGainFactorAtSamplePosition(samplePosition: Long, sampleRate: Int): Float {
+            val timeUs = (samplePosition * 1_000_000L) / sampleRate.coerceAtLeast(1)
+            val timeMs = timeUs / 1000L
+
+            var kfGain = 1f
+            if (keyframes.isNotEmpty()) {
+                val first = keyframes.first()
+                val last = keyframes.last()
+                kfGain = when {
+                    timeMs <= first.timeMs -> first.gain
+                    timeMs >= last.timeMs -> last.gain
+                    else -> {
+                        var v = last.gain
+                        for (i in 0 until keyframes.size - 1) {
+                            val a = keyframes[i]
+                            val b = keyframes[i + 1]
+                            if (timeMs in a.timeMs..b.timeMs) {
+                                val span = (b.timeMs - a.timeMs).coerceAtLeast(1L).toFloat()
+                                val f = ((timeMs - a.timeMs).toFloat() / span).coerceIn(0f, 1f)
+                                v = a.gain + (b.gain - a.gain) * f
+                                break
+                            }
+                        }
+                        v
+                    }
+                }
+            }
+
+            var fade = 1f
+            if (fadeInUs > 0L && timeUs < fadeInUs) {
+                val t = (timeUs.coerceAtLeast(0L).toFloat() / fadeInUs.toFloat()).coerceIn(0f, 1f)
+                fade *= if (equalPower) kotlin.math.sin(t * (Math.PI / 2.0)).toFloat() else t
+            }
+            if (fadeOutUs > 0L && totalDurationUs > 0L) {
+                val fadeOutStart = (totalDurationUs - fadeOutUs).coerceAtLeast(0L)
+                if (timeUs >= fadeOutStart) {
+                    val t = ((totalDurationUs - timeUs).coerceAtLeast(0L).toFloat() / fadeOutUs.toFloat()).coerceIn(0f, 1f)
+                    fade *= if (equalPower) kotlin.math.sin(t * (Math.PI / 2.0)).toFloat() else t
+                }
+            }
+            return (baseGain * kfGain * fade).coerceIn(0f, 4f)
+        }
+
+        override fun isUnityUntil(samplePosition: Long, sampleRate: Int): Long = C.TIME_UNSET
+    }
+
+    private class StyledTextCanvasOverlay(
+        private val text: String,
+        private val sizePx: Float,
+        private val fgColor: Int,
+        private val strokeColor: Int?,
+        private val strokeWidth: Float,
+        private val bgColor: Int?,
+        private val cornerRadius: Float,
+        private val paddingPx: Int,
+        private val maxWidthPx: Int,
+        private val bold: Boolean,
+        private val italic: Boolean,
+        private val shadow: Boolean,
+        private val align: String,
+        private val visibleSettings: StaticOverlaySettings,
+        private val hiddenSettings: StaticOverlaySettings,
+        private val startUs: Long,
+        private val endUs: Long,
+        private val fadeInUs: Long,
+        private val fadeOutUs: Long,
+        private val keyframes: List<OverlayKeyframe>,
+    ) : CanvasOverlay(true) {
+
+        private val typeface = when {
+            bold && italic -> Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD_ITALIC)
+            bold -> Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            italic -> Typeface.create(Typeface.SANS_SERIF, Typeface.ITALIC)
+            else -> Typeface.SANS_SERIF
+        }
+        private val textPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            textSize = sizePx
+            color = fgColor
+            this.typeface = this@StyledTextCanvasOverlay.typeface
+            if (shadow) setShadowLayer(6f, 0f, 3f, Color.argb(180, 0, 0, 0))
+        }
+        private val strokePaint = strokeColor?.let { sc ->
+            TextPaint(textPaint).apply {
+                style = Paint.Style.STROKE
+                this.strokeWidth = this@StyledTextCanvasOverlay.strokeWidth
+                strokeJoin = Paint.Join.ROUND
+                color = sc
+                clearShadowLayer()
+            }
+        }
+        private val bgPaint = bgColor?.let { bc ->
+            Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.FILL
+                color = bc
+            }
+        }
+        private val alignment = when (align.trim().lowercase()) {
+            "left", "start" -> Layout.Alignment.ALIGN_NORMAL
+            "right", "end" -> Layout.Alignment.ALIGN_OPPOSITE
+            else -> Layout.Alignment.ALIGN_CENTER
+        }
+        private val layout: StaticLayout
+        private val canvasW: Int
+        private val canvasH: Int
+
+        init {
+            val measuredLineMax = text.lines().maxOfOrNull { textPaint.measureText(it) } ?: sizePx
+            val contentW = measuredLineMax.roundToInt().coerceIn(32, maxWidthPx)
+            layout = StaticLayout.Builder.obtain(text, 0, text.length, textPaint, contentW)
+                .setAlignment(alignment)
+                .setIncludePad(true)
+                .build()
+            val extraStroke = strokeWidth.roundToInt() * 2 + 8
+            canvasW = (layout.width + paddingPx * 2 + extraStroke).coerceIn(32, 3840)
+            canvasH = (layout.height + paddingPx * 2 + extraStroke).coerceIn(32, 2160)
+            setCanvasSize(canvasW, canvasH)
+        }
+
+        override fun onDraw(canvas: Canvas, presentationTimeUs: Long) {
+            canvas.drawColor(Color.TRANSPARENT, android.graphics.PorterDuff.Mode.CLEAR)
+            val inset = strokeWidth + 4f
+            if (bgPaint != null) {
+                val rect = RectF(inset, inset, canvasW - inset, canvasH - inset)
+                canvas.drawRoundRect(rect, cornerRadius, cornerRadius, bgPaint)
+            }
+            canvas.save()
+            canvas.translate(paddingPx + inset, paddingPx + inset)
+            if (strokePaint != null && strokeWidth > 0f) {
+                val strokeLayout = StaticLayout.Builder.obtain(text, 0, text.length, strokePaint, layout.width)
+                    .setAlignment(alignment)
+                    .setIncludePad(true)
+                    .build()
+                strokeLayout.draw(canvas)
+            }
+            layout.draw(canvas)
+            canvas.restore()
+        }
+
+        override fun getOverlaySettings(presentationTimeUs: Long): OverlaySettings =
+            evaluateDynamicOverlaySettings(
+                presentationTimeUs, visibleSettings, hiddenSettings,
+                startUs, endUs, fadeInUs, fadeOutUs, keyframes,
+            )
+    }
+
+    private class ProgressBarCanvasOverlay(
+        private val widthPx: Int,
+        private val heightPx: Int,
+        private val fgColor: Int,
+        private val bgColor: Int,
+        private val cornerRadius: Float,
+        private val totalDurationUs: Long,
+        private val visibleSettings: StaticOverlaySettings,
+        private val hiddenSettings: StaticOverlaySettings,
+        private val startUs: Long,
+        private val endUs: Long,
+        private val fadeInUs: Long,
+        private val fadeOutUs: Long,
+        private val keyframes: List<OverlayKeyframe>,
+    ) : CanvasOverlay(false) {
+        private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = bgColor }
+        private val fgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = fgColor }
+
+        init {
+            setCanvasSize(widthPx, heightPx)
+        }
+
+        override fun onDraw(canvas: Canvas, presentationTimeUs: Long) {
+            canvas.drawColor(Color.TRANSPARENT, android.graphics.PorterDuff.Mode.CLEAR)
+            val frac = (presentationTimeUs.toDouble() / totalDurationUs.coerceAtLeast(1L).toDouble())
+                .coerceIn(0.0, 1.0)
+                .toFloat()
+            val fullRect = RectF(0f, 0f, widthPx.toFloat(), heightPx.toFloat())
+            canvas.drawRoundRect(fullRect, cornerRadius, cornerRadius, bgPaint)
+            val fillW = (widthPx * frac).coerceAtLeast(0f)
+            if (fillW > 0.5f) {
+                canvas.drawRoundRect(RectF(0f, 0f, fillW, heightPx.toFloat()), cornerRadius, cornerRadius, fgPaint)
+            }
+        }
+
+        override fun getOverlaySettings(presentationTimeUs: Long): OverlaySettings =
+            evaluateDynamicOverlaySettings(
+                presentationTimeUs, visibleSettings, hiddenSettings,
+                startUs, endUs, fadeInUs, fadeOutUs, keyframes,
+            )
+    }
+
+    private class TimecodeCanvasOverlay(
+        private val sizePx: Float,
+        private val fgColor: Int,
+        private val bgColor: Int,
+        private val showCentis: Boolean,
+        private val prefix: String,
+        private val visibleSettings: StaticOverlaySettings,
+        private val hiddenSettings: StaticOverlaySettings,
+        private val startUs: Long,
+        private val endUs: Long,
+        private val fadeInUs: Long,
+        private val fadeOutUs: Long,
+        private val keyframes: List<OverlayKeyframe>,
+    ) : CanvasOverlay(false) {
+        private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            textSize = sizePx
+            color = fgColor
+            typeface = Typeface.MONOSPACE
+            isFakeBoldText = true
+        }
+        private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = bgColor }
+        private val padX = (sizePx * 0.45f).roundToInt().coerceAtLeast(10)
+        private val padY = (sizePx * 0.25f).roundToInt().coerceAtLeast(6)
+        private val sampleText = "${prefix}00:00:00${if (showCentis) ".00" else ""}"
+        private val canvasW = (paint.measureText(sampleText) + padX * 2 + 8).roundToInt().coerceIn(64, 1920)
+        private val fm = paint.fontMetrics
+        private val canvasH = ((fm.descent - fm.ascent) + padY * 2 + 4).roundToInt().coerceIn(28, 320)
+
+        init {
+            setCanvasSize(canvasW, canvasH)
+        }
+
+        override fun onDraw(canvas: Canvas, presentationTimeUs: Long) {
+            canvas.drawColor(Color.TRANSPARENT, android.graphics.PorterDuff.Mode.CLEAR)
+            val totalMs = (presentationTimeUs / 1000L).coerceAtLeast(0L)
+            val hours = totalMs / 3_600_000L
+            val mins = (totalMs % 3_600_000L) / 60_000L
+            val secs = (totalMs % 60_000L) / 1000L
+            val centis = (totalMs % 1000L) / 10L
+            val label = buildString {
+                if (prefix.isNotEmpty()) append(prefix)
+                if (hours > 0L) append(String.format("%02d:", hours))
+                append(String.format("%02d:%02d", mins, secs))
+                if (showCentis) append(String.format(".%02d", centis))
+            }
+            val radius = (canvasH * 0.28f).coerceAtMost(24f)
+            canvas.drawRoundRect(RectF(0f, 0f, canvasW.toFloat(), canvasH.toFloat()), radius, radius, bgPaint)
+            val textW = paint.measureText(label)
+            val baseline = (canvasH - (fm.ascent + fm.descent)) / 2f
+            canvas.drawText(label, (canvasW - textW) / 2f, baseline, paint)
+        }
+
+        override fun getOverlaySettings(presentationTimeUs: Long): OverlaySettings =
+            evaluateDynamicOverlaySettings(
+                presentationTimeUs, visibleSettings, hiddenSettings,
+                startUs, endUs, fadeInUs, fadeOutUs, keyframes,
+            )
+    }
+
     /**
      * Custom OpenGL ES fragment shader effect running zero-copy inside Media3 Transformer.
      */
     class CustomGlslEffect(
         private val fragmentShader: String,
-        private val uniforms: Map<String, FloatArray>,
+        private val floatUniforms: Map<String, FloatArray>,
+        private val intUniforms: Map<String, IntArray> = emptyMap(),
     ) : GlEffect {
         override fun toGlShaderProgram(context: Context, useHdr: Boolean): GlShaderProgram =
-            CustomGlslShaderProgram(useHdr, fragmentShader, uniforms)
+            CustomGlslShaderProgram(useHdr, fragmentShader, floatUniforms, intUniforms)
     }
 
     private class CustomGlslShaderProgram(
         useHdr: Boolean,
         fragmentShader: String,
-        uniforms: Map<String, FloatArray>,
+        floatUniforms: Map<String, FloatArray>,
+        intUniforms: Map<String, IntArray>,
     ) : BaseGlShaderProgram(useHdr, 1) {
 
         private val glProgram: GlProgram
+        private val hasTexSampler: Boolean
         private val timeUniform = FloatArray(1)
         private val resolutionUniform = FloatArray(2)
 
@@ -1171,13 +2075,23 @@ object VideoComposeEngine {
             }
             try {
                 glProgram = GlProgram(vertexShader, fragmentShader)
+                hasTexSampler = glProgram.getUniformLocation("uTexSampler") >= 0
                 glProgram.setBufferAttribute(
                     "aFramePosition",
                     GlUtil.getNormalizedCoordinateBounds(),
                     4,
                 )
-                for ((name, values) in uniforms) {
+                for ((name, values) in floatUniforms) {
                     glProgram.setFloatsUniformIfPresent(name, values)
+                }
+                for ((name, values) in intUniforms) {
+                    if (glProgram.getUniformLocation(name) >= 0 && !floatUniforms.containsKey(name)) {
+                        if (values.size == 1) {
+                            glProgram.setIntUniform(name, values[0])
+                        } else {
+                            glProgram.setIntsUniform(name, values)
+                        }
+                    }
                 }
             } catch (error: GlUtil.GlException) {
                 throw VideoFrameProcessingException("GLSL 编译失败：${error.message}", error)
@@ -1194,7 +2108,9 @@ object VideoComposeEngine {
         override fun drawFrame(inputTexId: Int, presentationTimeUs: Long) {
             try {
                 glProgram.use()
-                glProgram.setSamplerTexIdUniform("uTexSampler", inputTexId, 0)
+                if (hasTexSampler) {
+                    glProgram.setSamplerTexIdUniform("uTexSampler", inputTexId, 0)
+                }
                 timeUniform[0] = presentationTimeUs / 1_000_000f
                 glProgram.setFloatsUniformIfPresent("uTime", timeUniform)
                 glProgram.bindAttributesAndUniforms()
@@ -1230,171 +2146,6 @@ object VideoComposeEngine {
                   vTexSamplingCoord = vec2(aFramePosition.x * 0.5 + 0.5, aFramePosition.y * 0.5 + 0.5);
                 }
             """
-        }
-    }
-
-    /**
-     * Linear PCM fade-in & fade-out audio processor supporting both PCM-16 and PCM-Float,
-     * with a zero-loop pass-through fast path outside fade windows and safe tail-byte retention.
-     */
-    private class FadeAudioProcessor(
-        private val fadeInMs: Long,
-        private val fadeOutMs: Long = 0L,
-        private val totalDurationMs: Long = -1L,
-    ) : BaseAudioProcessor() {
-        private var totalFadeInFrames: Long = 0L
-        private var totalFrames: Long = -1L
-        private var totalFadeOutFrames: Long = 0L
-        private var fadeOutStartFrame: Long = Long.MAX_VALUE
-        private var processedFrames: Long = 0L
-        private var bytesPerSample: Int = 2
-        private var frameBytes: Int = 2
-        private var pendingTail: ByteArray = ByteArray(0)
-        private var pendingTailSize: Int = 0
-
-        override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
-            val isSupported = inputAudioFormat.encoding == C.ENCODING_PCM_16BIT ||
-                inputAudioFormat.encoding == C.ENCODING_PCM_FLOAT
-            val hasFadeIn = fadeInMs > 0L
-            val hasFadeOut = fadeOutMs > 0L && totalDurationMs > 0L
-            if (!isSupported || (!hasFadeIn && !hasFadeOut)) {
-                return AudioProcessor.AudioFormat.NOT_SET
-            }
-            bytesPerSample = if (inputAudioFormat.encoding == C.ENCODING_PCM_FLOAT) 4 else 2
-            val channels = inputAudioFormat.channelCount.coerceAtLeast(1)
-            frameBytes = channels * bytesPerSample
-            totalFadeInFrames = if (hasFadeIn) (inputAudioFormat.sampleRate.toLong() * fadeInMs) / 1000L else 0L
-            totalFrames = if (totalDurationMs > 0L) (inputAudioFormat.sampleRate.toLong() * totalDurationMs) / 1000L else -1L
-            totalFadeOutFrames = if (hasFadeOut && totalFrames > 0L) {
-                ((inputAudioFormat.sampleRate.toLong() * fadeOutMs) / 1000L).coerceAtMost(totalFrames)
-            } else {
-                0L
-            }
-            fadeOutStartFrame = if (totalFadeOutFrames > 0L) {
-                (totalFrames - totalFadeOutFrames).coerceAtLeast(0L)
-            } else {
-                Long.MAX_VALUE
-            }
-            processedFrames = 0L
-            pendingTail = ByteArray(frameBytes)
-            pendingTailSize = 0
-            return inputAudioFormat
-        }
-
-        override fun queueInput(inputBuffer: ByteBuffer) {
-            val remaining = inputBuffer.remaining()
-            if (remaining == 0) return
-
-            val totalAvailable = pendingTailSize + remaining
-            val fullFrames = totalAvailable / frameBytes
-            if (fullFrames == 0) {
-                inputBuffer.get(pendingTail, pendingTailSize, remaining)
-                pendingTailSize += remaining
-                return
-            }
-
-            val outputBytes = fullFrames * frameBytes
-            val inFadeWindow = processedFrames < totalFadeInFrames ||
-                (totalFadeOutFrames > 0L && processedFrames + fullFrames.toLong() > fadeOutStartFrame)
-
-            // Zero-loop pass-through fast path when outside both fade-in and fade-out windows.
-            if (!inFadeWindow && pendingTailSize == 0) {
-                val out = replaceOutputBuffer(outputBytes)
-                val origLimit = inputBuffer.limit()
-                val startPos = inputBuffer.position()
-                inputBuffer.limit(startPos + outputBytes)
-                out.put(inputBuffer)
-                inputBuffer.limit(origLimit)
-                val leftover = remaining - outputBytes
-                if (leftover > 0) {
-                    inputBuffer.get(pendingTail, 0, leftover)
-                    pendingTailSize = leftover
-                }
-                processedFrames += fullFrames.toLong()
-                out.flip()
-                return
-            }
-
-            val out = replaceOutputBuffer(outputBytes)
-            val channels = inputAudioFormat.channelCount.coerceAtLeast(1)
-            val isFloat = inputAudioFormat.encoding == C.ENCODING_PCM_FLOAT
-
-            // First, complete any partial frame carried over from the previous buffer.
-            if (pendingTailSize > 0) {
-                val needed = frameBytes - pendingTailSize
-                inputBuffer.get(pendingTail, pendingTailSize, needed)
-                pendingTailSize = 0
-                val factor = computeFadeFactor(processedFrames)
-                val singleFrame = ByteBuffer.wrap(pendingTail).order(inputBuffer.order())
-                writeScaledFrame(singleFrame, 0, out, channels, isFloat, factor)
-                processedFrames++
-            }
-
-            var offset = inputBuffer.position()
-            val limit = inputBuffer.limit()
-            while (offset + frameBytes <= limit) {
-                val factor = computeFadeFactor(processedFrames)
-                writeScaledFrame(inputBuffer, offset, out, channels, isFloat, factor)
-                offset += frameBytes
-                processedFrames++
-            }
-            inputBuffer.position(offset)
-
-            // Preserve any non-frame-aligned trailing bytes for the next call.
-            val leftover = limit - offset
-            if (leftover > 0) {
-                inputBuffer.get(pendingTail, 0, leftover)
-                pendingTailSize = leftover
-            }
-            out.flip()
-        }
-
-        private fun computeFadeFactor(frameIndex: Long): Float {
-            val inFactor = if (frameIndex < totalFadeInFrames && totalFadeInFrames > 0L) {
-                frameIndex.toFloat() / totalFadeInFrames.toFloat()
-            } else {
-                1f
-            }
-            val outFactor = if (totalFadeOutFrames > 0L && frameIndex >= fadeOutStartFrame) {
-                (totalFrames - frameIndex).coerceAtLeast(0L).toFloat() / totalFadeOutFrames.toFloat()
-            } else {
-                1f
-            }
-            return (inFactor * outFactor).coerceIn(0f, 1f)
-        }
-
-        private fun writeScaledFrame(
-            src: ByteBuffer,
-            offset: Int,
-            out: ByteBuffer,
-            channels: Int,
-            isFloat: Boolean,
-            factor: Float,
-        ) {
-            if (isFloat) {
-                for (ch in 0 until channels) {
-                    val sample = src.getFloat(offset + ch * 4)
-                    out.putFloat((sample * factor).coerceIn(-1f, 1f))
-                }
-            } else {
-                for (ch in 0 until channels) {
-                    val sample = src.getShort(offset + ch * 2)
-                    val scaled = (sample * factor).toInt()
-                        .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
-                        .toShort()
-                    out.putShort(scaled)
-                }
-            }
-        }
-
-        override fun onFlush(streamMetadata: AudioProcessor.StreamMetadata) {
-            processedFrames = 0L
-            pendingTailSize = 0
-        }
-
-        override fun onReset() {
-            processedFrames = 0L
-            pendingTailSize = 0
         }
     }
 }

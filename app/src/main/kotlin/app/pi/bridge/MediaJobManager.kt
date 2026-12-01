@@ -21,6 +21,15 @@ object MediaJobManager {
         CANCELLED("cancelled"),
     }
 
+    /** Lightweight summary of currently running/queued background jobs for foreground notification sync. */
+    data class ActiveJobSnapshot(
+        val activeCount: Int,
+        val primaryJobId: String,
+        val kind: String,
+        val stage: String,
+        val progress: Int,
+    )
+
     class JobHandle(
         val id: String,
         val kind: String,
@@ -44,8 +53,12 @@ object MediaJobManager {
             private set
         private val cancelledFlag = AtomicBoolean(false)
         private var cancelHook: (() -> Unit)? = null
+        private var lastNotifyMs: Long = 0L
+        private var lastNotifyProgress: Int = -1
+        private var lastNotifyStage: String = ""
 
         val isCancelled: Boolean get() = cancelledFlag.get()
+        val isActive: Boolean get() = finishedAtMs == null && !cancelledFlag.get()
 
         fun setCancelHook(hook: () -> Unit) {
             val shouldInvoke = synchronized(lock) {
@@ -58,16 +71,31 @@ object MediaJobManager {
         }
 
         fun updateProgress(percent: Int, stageLabel: String? = null) {
+            var shouldNotify = false
             synchronized(lock) {
                 if (finishedAtMs != null || cancelledFlag.get()) return
                 status = Status.RUNNING
-                progress = percent.coerceIn(0, 100)
+                val clamped = percent.coerceIn(0, 100)
+                progress = clamped
                 if (stageLabel != null) stage = stageLabel
-                updatedAtMs = System.currentTimeMillis()
+                val now = System.currentTimeMillis()
+                updatedAtMs = now
+                if (
+                    stage != lastNotifyStage ||
+                    kotlin.math.abs(clamped - lastNotifyProgress) >= 4 ||
+                    now - lastNotifyMs >= 250L
+                ) {
+                    lastNotifyMs = now
+                    lastNotifyProgress = clamped
+                    lastNotifyStage = stage
+                    shouldNotify = true
+                }
             }
+            if (shouldNotify) notifyObserver()
         }
 
         fun complete(result: JSONObject) {
+            var changed = false
             synchronized(lock) {
                 if (finishedAtMs != null || cancelledFlag.get()) return
                 status = Status.COMPLETED
@@ -77,10 +105,13 @@ object MediaJobManager {
                 val now = System.currentTimeMillis()
                 updatedAtMs = now
                 finishedAtMs = now
+                changed = true
             }
+            if (changed) notifyObserver()
         }
 
         fun fail(message: String) {
+            var changed = false
             synchronized(lock) {
                 if (finishedAtMs != null || cancelledFlag.get()) return
                 status = Status.FAILED
@@ -89,10 +120,13 @@ object MediaJobManager {
                 val now = System.currentTimeMillis()
                 updatedAtMs = now
                 finishedAtMs = now
+                changed = true
             }
+            if (changed) notifyObserver()
         }
 
         fun cancel(): Boolean {
+            var changed = false
             val hookToInvoke: (() -> Unit)? = synchronized(lock) {
                 if (status == Status.COMPLETED || status == Status.FAILED) return false
                 if (status == Status.CANCELLED) return true
@@ -102,11 +136,13 @@ object MediaJobManager {
                 val now = System.currentTimeMillis()
                 updatedAtMs = now
                 finishedAtMs = now
+                changed = true
                 cancelHook
             }
             if (hookToInvoke != null) {
                 runCatching { hookToInvoke.invoke() }
             }
+            if (changed) notifyObserver()
             return true
         }
 
@@ -127,16 +163,56 @@ object MediaJobManager {
     }
 
     private const val MAX_RETAINED_JOBS = 40
+    private const val MAX_ACTIVE_JOBS = 12
     private val jobs = ConcurrentHashMap<String, JobHandle>()
     private val pruneLock = Any()
+
+    @Volatile
+    private var observer: ((ActiveJobSnapshot?) -> Unit)? = null
+
+    fun setObserver(listener: ((ActiveJobSnapshot?) -> Unit)?) {
+        observer = listener
+    }
+
+    fun activeSnapshot(): ActiveJobSnapshot? {
+        val active = jobs.values
+            .filter { it.isActive }
+            .sortedBy { it.createdAtMs }
+        if (active.isEmpty()) return null
+        val primary = active.first()
+        return ActiveJobSnapshot(
+            activeCount = active.size,
+            primaryJobId = primary.id,
+            kind = primary.kind,
+            stage = primary.stage,
+            progress = primary.progress,
+        )
+    }
+
+    private fun notifyObserver() {
+        val cb = observer ?: return
+        runCatching { cb(activeSnapshot()) }
+    }
 
     fun create(kind: String): JobHandle {
         val id = "${kind}_${UUID.randomUUID().toString().replace("-", "").take(10)}"
         val handle = JobHandle(id = id, kind = kind)
         synchronized(pruneLock) {
+            val activeCount = jobs.values.count { it.isActive }
+            if (activeCount >= MAX_ACTIVE_JOBS) {
+                throw DeviceActionException(
+                    DeviceDenial(
+                        code = DeviceDenial.BUSY,
+                        reason = "当前并发后台任务数已达上限（$MAX_ACTIVE_JOBS）。",
+                        hint = "请等待部分任务完成或先取消不再需要的任务后再提交。",
+                        retryable = true,
+                    ),
+                )
+            }
             pruneIfNeeded()
             jobs[id] = handle
         }
+        notifyObserver()
         return handle
     }
 
@@ -156,6 +232,23 @@ object MediaJobManager {
             ?: throw DeviceActionException(DeviceDenial(DeviceDenial.NOT_FOUND, "找不到任务：$id"))
         val cancelled = job.cancel()
         return job.toJson().put("cancelled", cancelled)
+    }
+
+    /** Cancels all active (queued/running) background jobs; returns the number cancelled. */
+    fun cancelAllActive(): Int {
+        var count = 0
+        for (job in jobs.values.toList()) {
+            if (job.isActive && job.cancel()) {
+                count++
+            }
+        }
+        notifyObserver()
+        return count
+    }
+
+    internal fun clearForTests() {
+        jobs.clear()
+        observer = null
     }
 
     private fun pruneIfNeeded() {

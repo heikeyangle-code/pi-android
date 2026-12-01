@@ -12,7 +12,9 @@ import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
 import android.media.Image
 import android.media.ImageReader
+import android.os.Build
 import android.os.Handler
+import android.os.HandlerThread
 import android.os.Looper
 import android.view.View
 import android.view.ViewGroup
@@ -26,13 +28,18 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.webkit.Profile
+import androidx.webkit.ProfileStore
 import androidx.webkit.WebSettingsCompat
+import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
+import app.pi.PiActivityTracker
+import app.pi.ui.render.rich.svg.PiWebViewBootstrap
 import org.json.JSONArray
 import org.json.JSONObject
 import org.json.JSONTokener
 import java.io.BufferedOutputStream
-import java.io.File
+import java.io.ByteArrayInputStream
 import java.io.FileOutputStream
 import java.util.ArrayDeque
 import java.util.UUID
@@ -44,13 +51,16 @@ import java.util.concurrent.atomic.AtomicReference
 import java.util.concurrent.locks.ReentrantLock
 
 /**
- * Persistent headless Android WebView browser engine:
- *  - Multi-step sessions (`open` -> `eval` / `extract` / `screenshot` / `network` / `cookies` -> `close`)
- *  - Hardware-accelerated rendering via `VirtualDisplay` + `Presentation` (supports real WebGL / Three.js)
- *    with automatic fallback to offscreen `WebView` drawing if virtual display or presentation fails.
- *  - Real `shouldInterceptRequest` network request capture (URL, method, headers, mainFrame).
- *  - Full app-scoped `CookieManager` persistence (`set` / `get` / `clear`).
- *  - Optional `darkMode` via `androidx.webkit` `ALGORITHMIC_DARKENING` and `fullPage` tiled screenshots.
+ * Persistent headless Android WebView browser engine powered by official `androidx.webkit`:
+ *  - Multi-step sessions (`open` -> `eval` / `click` / `type` / `scroll` / `extract` /
+ *    `screenshot` / `pdf` / `network` / `cookies` -> `close`).
+ *  - Real hardware acceleration via Activity-hosted `VirtualDisplay` + `Presentation` (with
+ *    clean `WebView(appContext)` software fallback when no foreground Activity is available).
+ *  - Optional per-session isolated cookies & storage via official `ProfileStore` +
+ *    `WebViewCompat.setProfile` (`isolatedProfile: true`).
+ *  - Promise-aware `eval` & rAF frame sync via official `WebViewCompat.addWebMessageListener`.
+ *  - Request interception with `blockUrls` / `blockMedia` fast-scraping and header capture.
+ *  - Multi-page vector PDF export (`PdfDocument`) and PNG/JPG/WebP full-page tiled screenshots.
  */
 object HeadlessBrowserEngine {
 
@@ -61,29 +71,82 @@ object HeadlessBrowserEngine {
     private const val MAX_NETWORK_LOG = 500
     private const val MAX_CONSOLE_LOG = 100
     private const val OPEN_BUDGET_MS = 50_000L
-    private const val MAX_FULL_PAGE_HEIGHT = 4096
+    private const val DEFAULT_FULL_PAGE_MAX_HEIGHT = 8192
+    private const val HARD_FULL_PAGE_MAX_HEIGHT = 12288
     private const val FILE_BUFFER_BYTES = 64 * 1024
+    private const val WEB_MSG_BRIDGE_NAME = "__piBrowserMsg"
+
+    private val BLOCKABLE_MEDIA_EXTS = setOf(
+        "png", "jpg", "jpeg", "gif", "webp", "svg", "ico", "bmp", "avif",
+        "woff", "woff2", "ttf", "otf", "eot",
+        "mp4", "webm", "m4v", "mov", "mp3", "m4a", "ogg", "wav", "flac",
+    )
 
     private class NavWaiter(
         val generation: Long,
         val latch: CountDownLatch,
     )
 
+    private class MsgBridge(val secret: String) {
+        private val seq = AtomicLong(0L)
+        private val pending = ConcurrentHashMap<String, Pair<CountDownLatch, AtomicReference<String>>>()
+
+        fun register(): Triple<String, CountDownLatch, AtomicReference<String>> {
+            val token = "${secret}_${seq.incrementAndGet()}"
+            val latch = CountDownLatch(1)
+            val value = AtomicReference("null")
+            pending[token] = latch to value
+            return Triple(token, latch, value)
+        }
+
+        fun remove(token: String) {
+            pending.remove(token)
+        }
+
+        fun onMessage(raw: String?) {
+            if (raw.isNullOrEmpty()) return
+            val obj = runCatching { JSONObject(raw) }.getOrNull() ?: return
+            if (obj.optString("secret") != secret) return
+            val token = obj.optString("token")
+            val entry = pending.remove(token) ?: return
+            entry.second.set(obj.optString("payload", "null"))
+            entry.first.countDown()
+        }
+
+        fun cancelAll() {
+            val iter = pending.entries.iterator()
+            while (iter.hasNext()) {
+                val entry = iter.next()
+                entry.value.first.countDown()
+                iter.remove()
+            }
+        }
+    }
+
     private class BrowserSession(
         val id: String,
-        val width: Int,
-        val height: Int,
+        @Volatile var width: Int,
+        @Volatile var height: Int,
         val hardware: Boolean,
         val webView: WebView,
         val virtualDisplay: VirtualDisplay?,
         val presentation: Presentation?,
         val imageReader: ImageReader?,
+        val readerThread: HandlerThread?,
+        val lastHardwareFrame: AtomicReference<Bitmap?>,
+        val frameWaitLatch: AtomicReference<CountDownLatch?>,
+        val profileName: String?,
+        val profile: Profile?,
+        val msgBridge: MsgBridge,
+        val supportsWebMessageListener: Boolean,
         val networkLog: ArrayDeque<JSONObject>,
         val consoleLog: ArrayDeque<JSONObject>,
         val opLock: ReentrantLock = ReentrantLock(),
         val readerLock: Any = Any(),
         val navGeneration: AtomicLong = AtomicLong(0L),
         val activeNav: AtomicReference<NavWaiter?> = AtomicReference(null),
+        @Volatile var blockMedia: Boolean = false,
+        @Volatile var blockUrls: List<String> = emptyList(),
         @Volatile var currentUrl: String = "",
         @Volatile var lastUsedMs: Long = System.currentTimeMillis(),
         @Volatile var lastError: String? = null,
@@ -95,8 +158,12 @@ object HeadlessBrowserEngine {
             lastUsedMs = System.currentTimeMillis()
         }
 
+        fun cookieManager(): CookieManager = profile?.cookieManager ?: CookieManager.getInstance()
+
         fun cancelPendingNavigation() {
             activeNav.getAndSet(null)?.latch?.countDown()
+            msgBridge.cancelAll()
+            frameWaitLatch.getAndSet(null)?.countDown()
         }
     }
 
@@ -108,26 +175,39 @@ object HeadlessBrowserEngine {
         if (url.isNotEmpty() && !url.startsWith("http://", ignoreCase = true) && !url.startsWith("https://", ignoreCase = true)) {
             throw DeviceActionException(DeviceDenial(DeviceDenial.BAD_REQUEST, "url 必须以 http:// 或 https:// 开头。"))
         }
-        val existingId = spec.optString("sessionId").trim().takeIf { it.isNotEmpty() }
+        val rawSessionId = spec.optString("sessionId").trim()
+        val existingId = rawSessionId.takeIf { it.isNotEmpty() }
+            ?.let { MediaPathResolver.sanitizeFileToken(it, fallback = "br_default", maxLen = 40) }
         val width = spec.optInt("width", 1280).coerceIn(128, 3840)
         val height = spec.optInt("height", 800).coerceIn(128, 3840)
         val hardware = spec.optBoolean("hardware", true)
+        val isolatedProfile = spec.optBoolean("isolatedProfile", false)
         val darkMode: Boolean? = if (spec.has("darkMode")) spec.optBoolean("darkMode", false) else null
         val userAgent = spec.optString("userAgent").trim().takeIf { it.isNotEmpty() }
         val headers = parseHeaders(spec.optJSONObject("headers"))
         val waitMs = spec.optLong("waitMs", 400L).coerceIn(0L, 30_000L)
         val waitForSelector = spec.optString("waitForSelector").trim().takeIf { it.isNotEmpty() }
         val cookiesSpec = spec.optJSONObject("cookies")
+        val hasBlockMedia = spec.has("blockMedia")
+        val blockMedia = spec.optBoolean("blockMedia", false)
+        val hasBlockUrls = spec.has("blockUrls")
+        val blockUrls = parseStringList(spec.optJSONArray("blockUrls"))
 
-        // Reuse existing session atomically without TOCTOU NPE.
         val existing = existingId?.let { sessions[it] }?.takeUnless { it.destroyed || it.renderProcessGone }
         val session = if (existing != null) {
             withSessionLock(existing) {
                 existing.touch()
-                if (darkMode != null) {
-                    updateSessionDarkMode(existing, darkMode, openDeadlineMs)
-                }
-                applyCookies(cookiesSpec, url.ifEmpty { existing.currentUrl }, openDeadlineMs)
+                if (hasBlockMedia) existing.blockMedia = blockMedia
+                if (hasBlockUrls) existing.blockUrls = blockUrls
+                updateExistingSessionConfig(
+                    session = existing,
+                    darkMode = darkMode,
+                    userAgent = userAgent,
+                    newWidth = if (spec.has("width")) width else null,
+                    newHeight = if (spec.has("height")) height else null,
+                    deadlineMs = openDeadlineMs,
+                )
+                applyCookies(existing.cookieManager(), cookiesSpec, url.ifEmpty { existing.currentUrl }, openDeadlineMs)
                 if (url.isNotEmpty()) {
                     navigateSession(existing, url, headers, waitMs, waitForSelector, openDeadlineMs)
                 }
@@ -139,23 +219,26 @@ object HeadlessBrowserEngine {
                 if (oldest != null) destroySession(oldest.id)
             }
             val id = existingId ?: "br_${UUID.randomUUID().toString().replace("-", "").take(8)}"
-            applyCookies(cookiesSpec, url, openDeadlineMs)
             val created = createSession(
                 appContext = context.applicationContext,
                 id = id,
                 width = width,
                 height = height,
                 preferHardware = hardware,
+                isolatedProfile = isolatedProfile,
                 userAgent = userAgent,
                 darkMode = darkMode,
+                blockMedia = blockMedia,
+                blockUrls = blockUrls,
                 deadlineMs = openDeadlineMs,
             )
             val previous = sessions.put(id, created)
             if (previous != null && previous !== created) {
                 teardownSession(previous)
             }
-            if (url.isNotEmpty()) {
-                withSessionLock(created) {
+            withSessionLock(created) {
+                applyCookies(created.cookieManager(), cookiesSpec, url, openDeadlineMs)
+                if (url.isNotEmpty()) {
                     navigateSession(created, url, headers, waitMs, waitForSelector, openDeadlineMs)
                 }
             }
@@ -168,6 +251,7 @@ object HeadlessBrowserEngine {
         return JSONObject().apply {
             put("sessionId", session.id)
             put("hardware", session.hardware && session.virtualDisplay != null)
+            put("isolatedProfile", session.profileName != null)
             put("darkMode", session.darkMode)
             put("width", session.width)
             put("height", session.height)
@@ -185,9 +269,12 @@ object HeadlessBrowserEngine {
             throw DeviceActionException(DeviceDenial(DeviceDenial.BAD_REQUEST, "eval 需要 script 参数。"))
         }
         val waitMs = spec.optLong("waitMs", 0L).coerceIn(0L, 30_000L)
+        val timeoutMs = spec.optLong("timeoutMs", 15_000L).coerceIn(1_000L, 60_000L)
         return withSessionLock(session) {
-            val (rawResult, rawUrl) = evalWithUrlSync(session, script, timeoutMs = 15_000L)
+            val rawResult = evalJsAsyncAware(session, script, timeoutMs)
+            // Sleep BEFORE reading final location.href so post-click/SPA navigations are reflected accurately.
             if (waitMs > 0L) Thread.sleep(waitMs)
+            val rawUrl = evalJsSync(session, "location.href", 3_000L)
             val parsedResult = decodeJsValue(rawResult)
             val parsedUrl = (decodeJsValue(rawUrl) as? String)?.takeIf { it.isNotEmpty() } ?: session.currentUrl
             if (parsedUrl.isNotEmpty()) session.currentUrl = parsedUrl
@@ -197,6 +284,220 @@ object HeadlessBrowserEngine {
                 put("url", parsedUrl)
                 put("result", parsedResult)
             }
+        }
+    }
+
+    fun click(spec: JSONObject): JSONObject {
+        val session = requireSession(spec.optString("sessionId"))
+        val selector = spec.optString("selector").trim().takeIf { it.isNotEmpty() }
+        val hasCoords = spec.has("x") && spec.has("y")
+        if (selector == null && !hasCoords) {
+            throw DeviceActionException(DeviceDenial(DeviceDenial.BAD_REQUEST, "click 需要提供 selector 或 (x, y) 坐标。"))
+        }
+        val waitMs = spec.optLong("waitMs", 250L).coerceIn(0L, 30_000L)
+        val script = if (selector != null) {
+            val q = JSONObject.quote(selector)
+            """
+                (() => {
+                  const el = document.querySelector($q);
+                  if (!el) return JSON.stringify({ clicked: false, reason: 'selector_not_found' });
+                  el.scrollIntoView({ behavior: 'instant', block: 'center', inline: 'center' });
+                  const rect = el.getBoundingClientRect();
+                  const cx = rect.left + rect.width / 2;
+                  const cy = rect.top + rect.height / 2;
+                  if (typeof el.focus === 'function') el.focus();
+                  for (const evType of ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click']) {
+                    el.dispatchEvent(new MouseEvent(evType, { bubbles: true, cancelable: true, view: window, clientX: cx, clientY: cy }));
+                  }
+                  if (typeof el.click === 'function') el.click();
+                  return JSON.stringify({
+                    clicked: true,
+                    tagName: el.tagName || '',
+                    text: (el.innerText || el.value || '').trim().slice(0, 120)
+                  });
+                })()
+            """.trimIndent()
+        } else {
+            val x = spec.optDouble("x", 0.0)
+            val y = spec.optDouble("y", 0.0)
+            """
+                (() => {
+                  const el = document.elementFromPoint($x, $y);
+                  if (!el) return JSON.stringify({ clicked: false, reason: 'no_element_at_point' });
+                  if (typeof el.focus === 'function') el.focus();
+                  for (const evType of ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click']) {
+                    el.dispatchEvent(new MouseEvent(evType, { bubbles: true, cancelable: true, view: window, clientX: $x, clientY: $y }));
+                  }
+                  if (typeof el.click === 'function') el.click();
+                  return JSON.stringify({
+                    clicked: true,
+                    tagName: el.tagName || '',
+                    text: (el.innerText || el.value || '').trim().slice(0, 120)
+                  });
+                })()
+            """.trimIndent()
+        }
+        return withSessionLock(session) {
+            val res = parseJson(evalJsSync(session, script, 5_000L))
+            if (waitMs > 0L) Thread.sleep(waitMs)
+            val finalUrl = (decodeJsValue(evalJsSync(session, "location.href", 3_000L)) as? String)
+                ?.takeIf { it.isNotEmpty() } ?: session.currentUrl
+            if (finalUrl.isNotEmpty()) session.currentUrl = finalUrl
+            session.touch()
+            res.put("sessionId", session.id).put("url", finalUrl)
+        }
+    }
+
+    fun type(spec: JSONObject): JSONObject {
+        val session = requireSession(spec.optString("sessionId"))
+        val selector = spec.optString("selector").trim()
+        if (selector.isEmpty()) {
+            throw DeviceActionException(DeviceDenial(DeviceDenial.BAD_REQUEST, "type 需要 selector 参数。"))
+        }
+        val text = spec.optString("text", "")
+        val clear = spec.optBoolean("clear", true)
+        val submit = spec.optBoolean("submit", false)
+        val waitMs = spec.optLong("waitMs", 150L).coerceIn(0L, 30_000L)
+        val qSel = JSONObject.quote(selector)
+        val qText = JSONObject.quote(text)
+        val script = """
+            (() => {
+              const el = document.querySelector($qSel);
+              if (!el) return JSON.stringify({ typed: false, reason: 'selector_not_found' });
+              el.scrollIntoView({ behavior: 'instant', block: 'center' });
+              if (typeof el.focus === 'function') el.focus();
+              const nextVal = ${if (clear) qText else "((el.value || '') + $qText)"};
+              const proto = el instanceof HTMLTextAreaElement
+                ? HTMLTextAreaElement.prototype
+                : (el instanceof HTMLInputElement ? HTMLInputElement.prototype : null);
+              const setter = proto ? Object.getOwnPropertyDescriptor(proto, 'value')?.set : null;
+              if (setter) {
+                setter.call(el, nextVal);
+              } else if ('value' in el) {
+                el.value = nextVal;
+              } else if (el.isContentEditable) {
+                el.textContent = nextVal;
+              }
+              el.dispatchEvent(new Event('input', { bubbles: true }));
+              el.dispatchEvent(new Event('change', { bubbles: true }));
+              if (${if (submit) "true" else "false"}) {
+                el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true }));
+                el.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true }));
+                if (el.form && typeof el.form.requestSubmit === 'function') el.form.requestSubmit();
+                else if (el.form && typeof el.form.submit === 'function') el.form.submit();
+              }
+              return JSON.stringify({ typed: true, valueLength: String(nextVal).length });
+            })()
+        """.trimIndent()
+        return withSessionLock(session) {
+            val res = parseJson(evalJsSync(session, script, 5_000L))
+            if (waitMs > 0L) Thread.sleep(waitMs)
+            val finalUrl = (decodeJsValue(evalJsSync(session, "location.href", 3_000L)) as? String)
+                ?.takeIf { it.isNotEmpty() } ?: session.currentUrl
+            if (finalUrl.isNotEmpty()) session.currentUrl = finalUrl
+            session.touch()
+            res.put("sessionId", session.id).put("url", finalUrl)
+        }
+    }
+
+    fun scroll(spec: JSONObject): JSONObject {
+        val session = requireSession(spec.optString("sessionId"))
+        val selector = spec.optString("selector").trim().takeIf { it.isNotEmpty() }
+        val position = spec.optString("position").trim().lowercase()
+        val script = when {
+            selector != null -> {
+                val q = JSONObject.quote(selector)
+                """
+                    (() => {
+                      const el = document.querySelector($q);
+                      if (el) el.scrollIntoView({ behavior: 'instant', block: 'center' });
+                      return JSON.stringify({ found: Boolean(el), scrollX: window.scrollX||0, scrollY: window.scrollY||0, scrollHeight: Math.max(document.documentElement.scrollHeight||0, document.body?document.body.scrollHeight:0) });
+                    })()
+                """.trimIndent()
+            }
+            position == "bottom" -> {
+                """
+                    (() => {
+                      const h = Math.max(document.documentElement.scrollHeight||0, document.body?document.body.scrollHeight:0);
+                      window.scrollTo(0, h);
+                      return JSON.stringify({ scrollX: window.scrollX||0, scrollY: window.scrollY||0, scrollHeight: h });
+                    })()
+                """.trimIndent()
+            }
+            position == "top" -> {
+                """
+                    (() => {
+                      window.scrollTo(0, 0);
+                      return JSON.stringify({ scrollX: window.scrollX||0, scrollY: window.scrollY||0, scrollHeight: Math.max(document.documentElement.scrollHeight||0, document.body?document.body.scrollHeight:0) });
+                    })()
+                """.trimIndent()
+            }
+            spec.has("deltaX") || spec.has("deltaY") -> {
+                val dx = spec.optInt("deltaX", 0)
+                val dy = spec.optInt("deltaY", 0)
+                """
+                    (() => {
+                      window.scrollBy($dx, $dy);
+                      return JSON.stringify({ scrollX: window.scrollX||0, scrollY: window.scrollY||0, scrollHeight: Math.max(document.documentElement.scrollHeight||0, document.body?document.body.scrollHeight:0) });
+                    })()
+                """.trimIndent()
+            }
+            else -> {
+                val x = spec.optInt("x", 0)
+                val y = spec.optInt("y", 0)
+                """
+                    (() => {
+                      window.scrollTo($x, $y);
+                      return JSON.stringify({ scrollX: window.scrollX||0, scrollY: window.scrollY||0, scrollHeight: Math.max(document.documentElement.scrollHeight||0, document.body?document.body.scrollHeight:0) });
+                    })()
+                """.trimIndent()
+            }
+        }
+        return withSessionLock(session) {
+            val res = parseJson(evalJsSync(session, script, 5_000L))
+            waitRafSettle(session)
+            session.touch()
+            res.put("sessionId", session.id)
+        }
+    }
+
+    fun pdf(context: Context, spec: JSONObject): JSONObject {
+        val session = requireSession(spec.optString("sessionId"))
+        val outFile = MediaPathResolver.resolveOutputFile(
+            context,
+            spec.optString("outputPath").takeIf { it.isNotBlank() },
+            "browser_${session.id}_${System.currentTimeMillis()}.pdf",
+        )
+        val options = WebViewPdfExporter.parseOptions(spec)
+        val meta = withSessionLock(session) {
+            val metrics = parseJson(
+                evalJsSync(
+                    session,
+                    "JSON.stringify({ scrollH: Math.max(document.documentElement.scrollHeight||0, document.body?document.body.scrollHeight:0, window.innerHeight||${session.height}), viewH: window.innerHeight||${session.height} })",
+                    3_000L,
+                ),
+            )
+            val scrollH = metrics.optDouble("scrollH", session.height.toDouble())
+            val viewH = metrics.optDouble("viewH", session.height.toDouble()).coerceAtLeast(1.0)
+            val docHeightPx = Math.round(scrollH * (session.height.toDouble() / viewH)).toInt().coerceAtLeast(session.height)
+            WebViewPdfExporter.export(
+                webView = session.webView,
+                viewportWidthPx = session.width,
+                documentHeightPx = docHeightPx,
+                outFile = outFile,
+                options = options,
+            )
+        }
+        session.touch()
+        return JSONObject().apply {
+            put("sessionId", session.id)
+            put("path", MediaPathResolver.toGuestPath(context, outFile))
+            put("hostPath", outFile.absolutePath)
+            put("pages", meta.optInt("pages", 1))
+            put("pageWidthPt", meta.optInt("pageWidthPt"))
+            put("pageHeightPt", meta.optInt("pageHeightPt"))
+            put("truncated", meta.optBoolean("truncated", false))
+            put("bytes", outFile.length())
         }
     }
 
@@ -220,14 +521,38 @@ object HeadlessBrowserEngine {
         val session = requireSession(spec.optString("sessionId"))
         val format = spec.optString("format", "png").trim().lowercase()
         val fullPage = spec.optBoolean("fullPage", false)
-        val useJpeg = format == "jpg" || format == "jpeg"
+        val maxHeight = spec.optInt("maxHeight", DEFAULT_FULL_PAGE_MAX_HEIGHT)
+            .coerceIn(session.height, HARD_FULL_PAGE_MAX_HEIGHT)
+        val (ext, compressFmt, defaultQuality) = when (format) {
+            "jpg", "jpeg" -> Triple("jpg", Bitmap.CompressFormat.JPEG, 92)
+            "webp" -> {
+                val webpFmt = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    Bitmap.CompressFormat.WEBP_LOSSY
+                } else {
+                    @Suppress("DEPRECATION")
+                    Bitmap.CompressFormat.WEBP
+                }
+                Triple("webp", webpFmt, 90)
+            }
+            else -> Triple("png", Bitmap.CompressFormat.PNG, 100)
+        }
+        val quality = spec.optInt("quality", defaultQuality).coerceIn(1, 100)
         val outFile = MediaPathResolver.resolveOutputFile(
             context,
             spec.optString("outputPath").takeIf { it.isNotBlank() },
-            "browser_${session.id}_${System.currentTimeMillis()}.${if (useJpeg) "jpg" else "png"}",
+            "browser_${session.id}_${System.currentTimeMillis()}.$ext",
         )
+        var truncated = false
+        var fullScrollHeightPx = session.height
         val bmp = withSessionLock(session) {
-            if (fullPage) captureFullPageBitmap(session) else captureSessionBitmap(session)
+            if (fullPage) {
+                val res = captureFullPageBitmap(session, maxHeight)
+                truncated = res.truncated
+                fullScrollHeightPx = res.scrollHeightPx
+                res.bitmap
+            } else {
+                captureSessionBitmap(session)
+            }
         }
         val outWidth: Int
         val outHeight: Int
@@ -235,11 +560,7 @@ object HeadlessBrowserEngine {
             outWidth = bmp.width
             outHeight = bmp.height
             BufferedOutputStream(FileOutputStream(outFile), FILE_BUFFER_BYTES).use { stream ->
-                bmp.compress(
-                    if (useJpeg) Bitmap.CompressFormat.JPEG else Bitmap.CompressFormat.PNG,
-                    if (useJpeg) 92 else 100,
-                    stream,
-                )
+                bmp.compress(compressFmt, quality, stream)
             }
         } finally {
             bmp.recycle()
@@ -248,7 +569,12 @@ object HeadlessBrowserEngine {
         return JSONObject().apply {
             put("sessionId", session.id)
             put("hardware", session.hardware && session.virtualDisplay != null)
+            put("format", ext)
             put("fullPage", fullPage)
+            if (fullPage) {
+                put("truncated", truncated)
+                put("scrollHeightPx", fullScrollHeightPx)
+            }
             put("path", MediaPathResolver.toGuestPath(context, outFile))
             put("hostPath", outFile.absolutePath)
             put("width", outWidth)
@@ -283,16 +609,18 @@ object HeadlessBrowserEngine {
     fun cookies(spec: JSONObject): JSONObject {
         val url = spec.optString("url").trim()
         val sessionId = spec.optString("sessionId").trim()
-        val targetUrl = url.ifEmpty { sessions[sessionId]?.currentUrl ?: "" }
+        val session = if (sessionId.isNotEmpty()) sessions[sessionId] else null
+        val targetUrl = url.ifEmpty { session?.currentUrl ?: "" }
+        val cm = session?.cookieManager() ?: CookieManager.getInstance()
         val mergedSpec = mergeCookieSpec(spec)
         if (mergedSpec != null) {
-            applyCookies(mergedSpec, targetUrl, deadlineMs = null)
+            applyCookies(cm, mergedSpec, targetUrl, deadlineMs = null)
         }
-        val cm = CookieManager.getInstance()
         cm.flush()
         val value = if (targetUrl.isNotEmpty()) cm.getCookie(targetUrl) ?: "" else ""
         return JSONObject().apply {
             put("url", targetUrl)
+            put("isolatedProfile", session?.profileName != null)
             put("cookies", value)
         }
     }
@@ -307,9 +635,7 @@ object HeadlessBrowserEngine {
         return JSONObject().put("sessionId", id).put("closed", existed)
     }
 
-    /**
-     * Closes and releases all active headless browser sessions (e.g. on `session_shutdown`).
-     */
+    /** Closes and releases all active headless browser sessions. */
     fun closeAllSessions(): Int {
         val keys = sessions.keys.toList()
         var closed = 0
@@ -317,6 +643,15 @@ object HeadlessBrowserEngine {
             if (destroySession(key)) closed++
         }
         return closed
+    }
+
+    /** Memory pressure hook wired into [app.pi.ui.PiMemoryTrimmer]. */
+    fun trimMemory(aggressive: Boolean) {
+        if (aggressive) {
+            closeAllSessions()
+        } else {
+            pruneIdleSessions()
+        }
     }
 
     fun listSessions(): JSONObject {
@@ -331,7 +666,9 @@ object HeadlessBrowserEngine {
                     put("width", s.width)
                     put("height", s.height)
                     put("hardware", s.hardware && s.virtualDisplay != null)
+                    put("isolatedProfile", s.profileName != null)
                     put("darkMode", s.darkMode)
+                    put("blockMedia", s.blockMedia)
                     put("lastUsedMs", s.lastUsedMs)
                     s.lastError?.let { put("lastError", it) }
                 },
@@ -402,10 +739,30 @@ object HeadlessBrowserEngine {
         return false
     }
 
-    private fun updateSessionDarkMode(session: BrowserSession, enabled: Boolean, deadlineMs: Long?) {
-        val applyOnMain = {
+    private fun updateExistingSessionConfig(
+        session: BrowserSession,
+        darkMode: Boolean?,
+        userAgent: String?,
+        newWidth: Int?,
+        newHeight: Int?,
+        deadlineMs: Long?,
+    ) {
+        val needsResize = (!session.hardware) && (
+            (newWidth != null && newWidth != session.width) ||
+                (newHeight != null && newHeight != session.height)
+            )
+        if (darkMode == null && userAgent == null && !needsResize) return
+        val applyOnMain: () -> Unit = {
             if (!session.destroyed && !session.renderProcessGone) {
-                session.darkMode = applyDarkModeSetting(session.webView, enabled)
+                if (darkMode != null) session.darkMode = applyDarkModeSetting(session.webView, darkMode)
+                if (userAgent != null) session.webView.settings.userAgentString = userAgent
+                if (needsResize) {
+                    val w = newWidth ?: session.width
+                    val h = newHeight ?: session.height
+                    session.width = w
+                    session.height = h
+                    layoutOffscreenWebView(session.webView, w, h)
+                }
             }
         }
         if (isMainThread()) {
@@ -432,192 +789,282 @@ object HeadlessBrowserEngine {
         width: Int,
         height: Int,
         preferHardware: Boolean,
+        isolatedProfile: Boolean,
         userAgent: String?,
         darkMode: Boolean?,
+        blockMedia: Boolean,
+        blockUrls: List<String>,
         deadlineMs: Long?,
     ): BrowserSession {
         val buildOnMain: () -> BrowserSession = {
+            PiWebViewBootstrap.ensureWholeDocumentDraw()
             val netLog = ArrayDeque<JSONObject>(MAX_NETWORK_LOG)
             val conLog = ArrayDeque<JSONObject>(MAX_CONSOLE_LOG)
             var vDisplay: VirtualDisplay? = null
             var presentation: Presentation? = null
             var reader: ImageReader? = null
+            var readerThread: HandlerThread? = null
+            val readerLock = Any()
+            val lastHardwareFrame = AtomicReference<Bitmap?>(null)
+            val frameWaitLatch = AtomicReference<CountDownLatch?>(null)
             var wv: WebView? = null
+            var createdProfileName: String? = null
+            var createdProfile: Profile? = null
+            val msgBridge = MsgBridge(UUID.randomUUID().toString().replace("-", ""))
+            val supportsWebMsg = WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)
+            val activeActivity = PiActivityTracker.currentActivity()
             var hostContext: Context = appContext
 
             try {
-                if (preferHardware) {
+                if (preferHardware && activeActivity != null) {
                     var tmpReader: ImageReader? = null
+                    var tmpThread: HandlerThread? = null
                     var tmpDisplay: VirtualDisplay? = null
                     val hwOk = runCatching {
                         val dm = appContext.getSystemService(Context.DISPLAY_SERVICE) as DisplayManager
-                        tmpReader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 2)
+                        val imgReader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 3)
+                        tmpReader = imgReader
+                        val thread = HandlerThread("pi-browser-img-$id").apply { start() }
+                        tmpThread = thread
+                        imgReader.setOnImageAvailableListener({ r ->
+                            synchronized(readerLock) {
+                                val img = runCatching { r.acquireLatestImage() }.getOrNull() ?: return@synchronized
+                                try {
+                                    val bmp = imageToBitmap(img)
+                                    val prev = lastHardwareFrame.getAndSet(bmp)
+                                    if (prev != null && prev !== bmp && !prev.isRecycled) {
+                                        runCatching { prev.recycle() }
+                                    }
+                                } finally {
+                                    img.close()
+                                }
+                            }
+                            frameWaitLatch.getAndSet(null)?.countDown()
+                        }, Handler(thread.looper))
                         tmpDisplay = dm.createVirtualDisplay(
                             "pi-browser-$id",
                             width,
                             height,
                             appContext.resources.displayMetrics.densityDpi,
-                            tmpReader!!.surface,
+                            imgReader.surface,
                             DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY,
                         )
                         val vd = tmpDisplay ?: error("createVirtualDisplay returned null")
-                        hostContext = appContext.createDisplayContext(vd.display)
+                        hostContext = activeActivity.createDisplayContext(vd.display)
                     }.isSuccess
                     if (hwOk && tmpDisplay != null && tmpReader != null) {
                         vDisplay = tmpDisplay
                         reader = tmpReader
+                        readerThread = tmpThread
                     } else {
                         runCatching { tmpDisplay?.release() }
+                        runCatching { tmpReader?.setOnImageAvailableListener(null, null) }
                         runCatching { tmpReader?.close() }
+                        runCatching { tmpThread?.quitSafely() }
                         hostContext = appContext
                     }
                 }
 
-                val webView = WebView(hostContext)
-                wv = webView
-                CookieManager.getInstance().apply {
-                    setAcceptCookie(true)
-                    setAcceptThirdPartyCookies(webView, true)
-                }
-                if (vDisplay == null) {
-                    webView.setLayerType(View.LAYER_TYPE_SOFTWARE, null)
-                }
-                webView.setBackgroundColor(Color.WHITE)
-                webView.settings.apply {
-                    javaScriptEnabled = true
-                    domStorageEnabled = true
-                    allowFileAccess = false
-                    allowContentAccess = false
-                    mediaPlaybackRequiresUserGesture = false
-                    cacheMode = WebSettings.LOAD_DEFAULT
-                    useWideViewPort = true
-                    loadWithOverviewMode = true
-                    if (userAgent != null) userAgentString = userAgent
-                }
-                val appliedDarkMode = if (darkMode != null) {
-                    applyDarkModeSetting(webView, darkMode)
-                } else {
-                    false
-                }
-
                 val sessionHolder = AtomicReference<BrowserSession?>()
-                webView.webChromeClient = object : WebChromeClient() {
-                    override fun onConsoleMessage(msg: ConsoleMessage): Boolean {
-                        synchronized(conLog) {
-                            if (conLog.size >= MAX_CONSOLE_LOG) conLog.removeFirst()
-                            conLog.addLast(
-                                JSONObject()
-                                    .put("level", msg.messageLevel().name.lowercase())
-                                    .put("message", msg.message()),
-                            )
+
+                fun configureBrowserWebView(target: WebView, isSoftware: Boolean): Boolean {
+                    if (isolatedProfile && WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
+                        runCatching {
+                            val pName = "pi_br_$id"
+                            val store = ProfileStore.getInstance()
+                            val p = store.getOrCreateProfile(pName)
+                            WebViewCompat.setProfile(target, pName)
+                            createdProfileName = pName
+                            createdProfile = p
                         }
-                        return true
                     }
-                }
-                webView.webViewClient = object : WebViewClient() {
-                    override fun shouldOverrideUrlLoading(
-                        view: WebView,
-                        request: WebResourceRequest,
-                    ): Boolean {
-                        val scheme = request.url?.scheme?.lowercase().orEmpty()
-                        if (scheme == "file" || scheme == "content") {
+                    val cm = createdProfile?.cookieManager ?: CookieManager.getInstance()
+                    cm.setAcceptCookie(true)
+                    cm.setAcceptThirdPartyCookies(target, true)
+                    if (supportsWebMsg) {
+                        runCatching {
+                            WebViewCompat.addWebMessageListener(
+                                target,
+                                WEB_MSG_BRIDGE_NAME,
+                                setOf("*"),
+                            ) { _, message, _, _, _ ->
+                                msgBridge.onMessage(message.data)
+                            }
+                        }
+                    }
+                    if (WebViewFeature.isFeatureSupported(WebViewFeature.MUTE_AUDIO)) {
+                        runCatching { WebViewCompat.setAudioMuted(target, true) }
+                    }
+                    if (isSoftware) {
+                        target.setLayerType(View.LAYER_TYPE_SOFTWARE, null)
+                    }
+                    target.setBackgroundColor(Color.WHITE)
+                    target.settings.apply {
+                        javaScriptEnabled = true
+                        domStorageEnabled = true
+                        allowFileAccess = false
+                        allowContentAccess = false
+                        mediaPlaybackRequiresUserGesture = false
+                        cacheMode = WebSettings.LOAD_DEFAULT
+                        useWideViewPort = true
+                        loadWithOverviewMode = true
+                        if (userAgent != null) userAgentString = userAgent
+                    }
+                    val appliedDark = if (darkMode != null) applyDarkModeSetting(target, darkMode) else false
+                    target.webChromeClient = object : WebChromeClient() {
+                        override fun onConsoleMessage(msg: ConsoleMessage): Boolean {
+                            synchronized(conLog) {
+                                if (conLog.size >= MAX_CONSOLE_LOG) conLog.removeFirst()
+                                conLog.addLast(
+                                    JSONObject()
+                                        .put("level", msg.messageLevel().name.lowercase())
+                                        .put("message", msg.message()),
+                                )
+                            }
                             return true
                         }
-                        return false
                     }
-
-                    override fun shouldInterceptRequest(
-                        view: WebView,
-                        request: WebResourceRequest,
-                    ): WebResourceResponse? {
-                        synchronized(netLog) {
-                            if (netLog.size >= MAX_NETWORK_LOG) netLog.removeFirst()
-                            netLog.addLast(
-                                JSONObject().apply {
-                                    put("url", request.url.toString())
-                                    put("method", request.method)
-                                    put("isMainFrame", request.isForMainFrame)
-                                    put("ts", System.currentTimeMillis())
-                                },
-                            )
+                    target.webViewClient = object : WebViewClient() {
+                        override fun shouldOverrideUrlLoading(
+                            view: WebView,
+                            request: WebResourceRequest,
+                        ): Boolean {
+                            val scheme = request.url?.scheme?.lowercase().orEmpty()
+                            return scheme == "file" || scheme == "content"
                         }
-                        return super.shouldInterceptRequest(view, request)
-                    }
 
-                    override fun onPageFinished(view: WebView, finishedUrl: String?) {
-                        sessionHolder.get()?.let { s ->
-                            if (!finishedUrl.isNullOrEmpty()) s.currentUrl = finishedUrl
-                            val waiter = s.activeNav.get()
-                            if (waiter != null && waiter.generation == s.navGeneration.get()) {
-                                waiter.latch.countDown()
-                            }
-                        }
-                    }
-
-                    override fun onReceivedError(
-                        view: WebView,
-                        request: WebResourceRequest,
-                        error: WebResourceError,
-                    ) {
-                        if (request.isForMainFrame) {
-                            sessionHolder.get()?.let { s ->
-                                s.lastError = "Load error ${error.errorCode}: ${error.description} (${request.url})"
-                            }
-                        }
-                    }
-
-                    override fun onReceivedHttpError(
-                        view: WebView,
-                        request: WebResourceRequest,
-                        errorResponse: WebResourceResponse,
-                    ) {
-                        if (request.isForMainFrame) {
-                            sessionHolder.get()?.let { s ->
-                                val reason = errorResponse.reasonPhrase?.takeIf { it.isNotBlank() } ?: ""
-                                s.lastError = "HTTP ${errorResponse.statusCode} $reason (${request.url})".trim()
-                            }
-                        }
-                    }
-
-                    override fun onRenderProcessGone(
-                        view: WebView,
-                        detail: RenderProcessGoneDetail,
-                    ): Boolean {
-                        val s = sessionHolder.get()
-                        if (s != null) {
-                            s.renderProcessGone = true
-                            s.lastError = if (detail.didCrash()) {
-                                "WebView render process crashed"
+                        override fun shouldInterceptRequest(
+                            view: WebView,
+                            request: WebResourceRequest,
+                        ): WebResourceResponse? {
+                            val reqUrl = request.url.toString()
+                            val sess = sessionHolder.get()
+                            val blocked = if (!request.isForMainFrame && sess != null) {
+                                shouldBlockRequest(reqUrl, sess.blockMedia, sess.blockUrls)
                             } else {
-                                "WebView render process killed by system"
+                                false
                             }
-                            s.cancelPendingNavigation()
-                            destroySession(s.id)
-                        } else {
-                            runCatching { (view.parent as? ViewGroup)?.removeView(view) }
-                            runCatching { view.destroy() }
+                            val headerObj = JSONObject()
+                            request.requestHeaders?.forEach { (k, v) ->
+                                val lower = k.lowercase()
+                                val safeVal = if (lower == "authorization" || lower == "cookie") "<redacted>" else v.take(256)
+                                headerObj.put(k, safeVal)
+                            }
+                            synchronized(netLog) {
+                                if (netLog.size >= MAX_NETWORK_LOG) netLog.removeFirst()
+                                netLog.addLast(
+                                    JSONObject().apply {
+                                        put("url", reqUrl)
+                                        put("method", request.method)
+                                        put("isMainFrame", request.isForMainFrame)
+                                        put("blocked", blocked)
+                                        if (headerObj.length() > 0) put("headers", headerObj)
+                                        put("ts", System.currentTimeMillis())
+                                    },
+                                )
+                            }
+                            if (blocked) {
+                                return WebResourceResponse("text/plain", "UTF-8", 204, "Blocked", emptyMap(), ByteArrayInputStream(ByteArray(0)))
+                            }
+                            return super.shouldInterceptRequest(view, request)
                         }
-                        return true
+
+                        override fun onPageFinished(view: WebView, finishedUrl: String?) {
+                            sessionHolder.get()?.let { s ->
+                                if (!finishedUrl.isNullOrEmpty()) s.currentUrl = finishedUrl
+                                val waiter = s.activeNav.get()
+                                if (waiter != null && waiter.generation == s.navGeneration.get()) {
+                                    waiter.latch.countDown()
+                                }
+                            }
+                        }
+
+                        override fun onReceivedError(
+                            view: WebView,
+                            request: WebResourceRequest,
+                            error: WebResourceError,
+                        ) {
+                            if (request.isForMainFrame) {
+                                sessionHolder.get()?.let { s ->
+                                    s.lastError = "Load error ${error.errorCode}: ${error.description} (${request.url})"
+                                    // Unblock navigateSession immediately on main-frame network/DNS failures.
+                                    val waiter = s.activeNav.get()
+                                    if (waiter != null && waiter.generation == s.navGeneration.get()) {
+                                        waiter.latch.countDown()
+                                    }
+                                }
+                            }
+                        }
+
+                        override fun onReceivedHttpError(
+                            view: WebView,
+                            request: WebResourceRequest,
+                            errorResponse: WebResourceResponse,
+                        ) {
+                            if (request.isForMainFrame) {
+                                sessionHolder.get()?.let { s ->
+                                    val reason = errorResponse.reasonPhrase?.takeIf { it.isNotBlank() } ?: ""
+                                    s.lastError = "HTTP ${errorResponse.statusCode} $reason (${request.url})".trim()
+                                }
+                            }
+                        }
+
+                        override fun onRenderProcessGone(
+                            view: WebView,
+                            detail: RenderProcessGoneDetail,
+                        ): Boolean {
+                            val s = sessionHolder.get()
+                            if (s != null) {
+                                s.renderProcessGone = true
+                                s.lastError = if (detail.didCrash()) {
+                                    "WebView render process crashed"
+                                } else {
+                                    "WebView render process killed by system"
+                                }
+                                s.cancelPendingNavigation()
+                                destroySession(s.id)
+                            } else {
+                                runCatching { (view.parent as? ViewGroup)?.removeView(view) }
+                                runCatching { view.destroy() }
+                            }
+                            return true
+                        }
                     }
+                    return appliedDark
                 }
 
+                var webView = WebView(hostContext)
+                wv = webView
+                var appliedDarkMode = configureBrowserWebView(webView, isSoftware = vDisplay == null)
+
                 var useHardware = false
-                if (vDisplay != null) {
-                    val pres = object : Presentation(hostContext, vDisplay!!.display) {}
+                if (vDisplay != null && activeActivity != null) {
+                    val pres = object : Presentation(activeActivity, vDisplay!!.display) {}
                     pres.setContentView(webView)
                     val shown = runCatching { pres.show() }.isSuccess
                     if (shown) {
                         presentation = pres
                         useHardware = true
                     } else {
+                        // Destroy display-bound WebView and recreate a clean appContext WebView for software mode.
                         runCatching { pres.dismiss() }
                         runCatching { (webView.parent as? ViewGroup)?.removeView(webView) }
+                        runCatching { webView.destroy() }
                         runCatching { vDisplay?.release() }
-                        runCatching { reader?.close() }
+                        synchronized(readerLock) {
+                            runCatching { reader?.setOnImageAvailableListener(null, null) }
+                            runCatching { reader?.close() }
+                            lastHardwareFrame.getAndSet(null)?.let { runCatching { if (!it.isRecycled) it.recycle() } }
+                        }
+                        runCatching { readerThread?.quitSafely() }
                         vDisplay = null
                         reader = null
+                        readerThread = null
                         presentation = null
-                        webView.setLayerType(View.LAYER_TYPE_SOFTWARE, null)
+
+                        webView = WebView(appContext)
+                        wv = webView
+                        appliedDarkMode = configureBrowserWebView(webView, isSoftware = true)
                         layoutOffscreenWebView(webView, width, height)
                     }
                 } else {
@@ -633,8 +1080,18 @@ object HeadlessBrowserEngine {
                     virtualDisplay = vDisplay,
                     presentation = presentation,
                     imageReader = reader,
+                    readerThread = readerThread,
+                    lastHardwareFrame = lastHardwareFrame,
+                    frameWaitLatch = frameWaitLatch,
+                    profileName = createdProfileName,
+                    profile = createdProfile,
+                    msgBridge = msgBridge,
+                    supportsWebMessageListener = supportsWebMsg,
                     networkLog = netLog,
                     consoleLog = conLog,
+                    readerLock = readerLock,
+                    blockMedia = blockMedia,
+                    blockUrls = blockUrls,
                     darkMode = appliedDarkMode,
                 )
                 sessionHolder.set(s)
@@ -643,8 +1100,16 @@ object HeadlessBrowserEngine {
                 runCatching { (wv?.parent as? ViewGroup)?.removeView(wv) }
                 runCatching { presentation?.dismiss() }
                 runCatching { vDisplay?.release() }
-                runCatching { reader?.close() }
+                synchronized(readerLock) {
+                    runCatching { reader?.setOnImageAvailableListener(null, null) }
+                    runCatching { reader?.close() }
+                    lastHardwareFrame.getAndSet(null)?.let { runCatching { if (!it.isRecycled) it.recycle() } }
+                }
+                runCatching { readerThread?.quitSafely() }
                 runCatching { wv?.destroy() }
+                if (createdProfileName != null && WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
+                    runCatching { ProfileStore.getInstance().deleteProfile(createdProfileName!!) }
+                }
                 throw t
             }
         }
@@ -680,6 +1145,22 @@ object HeadlessBrowserEngine {
         }
         return resultRef.get()
             ?: throw DeviceActionException(DeviceDenial(DeviceDenial.ERROR, "创建无头浏览器超时。"))
+    }
+
+    internal fun shouldBlockRequest(url: String, blockMedia: Boolean, blockUrls: List<String>): Boolean {
+        val lower = url.lowercase()
+        for (pattern in blockUrls) {
+            if (pattern.isNotEmpty() && lower.contains(pattern)) return true
+        }
+        if (blockMedia) {
+            val cleanPath = lower.substringBefore('?').substringBefore('#')
+            val dot = cleanPath.lastIndexOf('.')
+            if (dot >= 0 && dot < cleanPath.length - 1) {
+                val ext = cleanPath.substring(dot + 1)
+                if (ext in BLOCKABLE_MEDIA_EXTS) return true
+            }
+        }
+        return false
     }
 
     private fun layoutOffscreenWebView(webView: WebView, width: Int, height: Int) {
@@ -772,7 +1253,13 @@ object HeadlessBrowserEngine {
         return parseJson(raw)
     }
 
-    private fun captureFullPageBitmap(session: BrowserSession): Bitmap {
+    private data class FullPageCapture(
+        val bitmap: Bitmap,
+        val truncated: Boolean,
+        val scrollHeightPx: Int,
+    )
+
+    private fun captureFullPageBitmap(session: BrowserSession, maxHeightPx: Int): FullPageCapture {
         requireBackgroundThread("captureFullPageBitmap")
         val metricsScript = """
             (() => {
@@ -795,9 +1282,11 @@ object HeadlessBrowserEngine {
         val viewH = metrics.optDouble("viewH", 0.0).coerceAtLeast(1.0)
         val origScrollY = metrics.optInt("scrollY", 0)
         val scale = session.height.toDouble() / viewH
-        val targetHeightPx = Math.round(scrollH * scale).toInt().coerceIn(session.height, MAX_FULL_PAGE_HEIGHT)
+        val fullScrollHeightPx = Math.round(scrollH * scale).toInt().coerceAtLeast(session.height)
+        val targetHeightPx = fullScrollHeightPx.coerceIn(session.height, maxHeightPx)
+        val truncated = fullScrollHeightPx > maxHeightPx
         if (targetHeightPx <= session.height) {
-            return captureSessionBitmap(session)
+            return FullPageCapture(captureSessionBitmap(session), truncated = false, scrollHeightPx = fullScrollHeightPx)
         }
 
         val fullBmp = Bitmap.createBitmap(session.width, targetHeightPx, Bitmap.Config.ARGB_8888)
@@ -807,25 +1296,22 @@ object HeadlessBrowserEngine {
         try {
             var yPx = 0
             var tiles = 0
-            val maxTiles = (MAX_FULL_PAGE_HEIGHT / session.height.coerceAtLeast(1)) + 2
+            val maxTiles = (maxHeightPx / session.height.coerceAtLeast(1)) + 3
             while (yPx < targetHeightPx && tiles < maxTiles && !session.destroyed && !session.renderProcessGone) {
                 val targetCssY = Math.round(yPx / scale).toInt()
-                evalJsSync(session, "window.scrollTo(0, $targetCssY); window.scrollY", 3_000L)
-                Thread.sleep(60L)
-                val tile = captureSessionBitmap(session)
+                val actualRaw = evalJsSync(session, "window.scrollTo(0, $targetCssY); window.scrollY", 3_000L)
+                val actualCssY = (decodeJsValue(actualRaw) as? Number)?.toDouble() ?: targetCssY.toDouble()
+                val actualYPx = Math.round(actualCssY * scale).toInt().coerceIn(0, (targetHeightPx - 1).coerceAtLeast(0))
+                waitRafSettle(session)
+                val tile = captureSessionBitmap(session, softwareScrollOffsetY = actualYPx)
                 try {
                     val remainingPx = targetHeightPx - yPx
                     val drawW = minOf(tile.width, session.width)
-                    val srcTop = if (yPx + tile.height > targetHeightPx) {
-                        (tile.height - remainingPx).coerceIn(0, tile.height)
-                    } else {
-                        0
-                    }
+                    // If browser clamped scrollY near bottom, slice only the uncaptured lower strip of the tile.
+                    val srcTop = (yPx - actualYPx).coerceIn(0, tile.height)
                     val drawH = minOf(remainingPx, tile.height - srcTop).coerceAtLeast(0)
                     if (drawW > 0 && drawH > 0) {
-                        val srcRect = Rect(0, srcTop, drawW, srcTop + drawH)
-                        val dstRect = Rect(0, yPx, drawW, yPx + drawH)
-                        fullCanvas.drawBitmap(tile, srcRect, dstRect, null)
+                        fullCanvas.drawBitmap(tile, Rect(0, srcTop, drawW, srcTop + drawH), Rect(0, yPx, drawW, yPx + drawH), null)
                     }
                 } finally {
                     tile.recycle()
@@ -834,45 +1320,85 @@ object HeadlessBrowserEngine {
                 tiles++
             }
             succeeded = true
-            return fullBmp
+            return FullPageCapture(fullBmp, truncated = truncated, scrollHeightPx = fullScrollHeightPx)
         } finally {
             runCatching { evalJsSync(session, "window.scrollTo(0, $origScrollY)", 2_000L) }
             if (!succeeded) fullBmp.recycle()
         }
     }
 
-    private fun captureSessionBitmap(session: BrowserSession): Bitmap {
-        val reader = session.imageReader
-        if (reader != null && session.hardware && session.virtualDisplay != null) {
-            requireBackgroundThread("captureSessionBitmap")
-            val redrawLatch = CountDownLatch(1)
+    private fun waitRafSettle(session: BrowserSession) {
+        if (session.destroyed || session.renderProcessGone) return
+        if (!session.supportsWebMessageListener) {
+            Thread.sleep(50L)
+            return
+        }
+        val (token, latch, _) = session.msgBridge.register()
+        val secretQ = JSONObject.quote(session.msgBridge.secret)
+        val tokenQ = JSONObject.quote(token)
+        val script = """
+            (() => {
+              const done = () => {
+                if (window.$WEB_MSG_BRIDGE_NAME && typeof window.$WEB_MSG_BRIDGE_NAME.postMessage === 'function') {
+                  window.$WEB_MSG_BRIDGE_NAME.postMessage(JSON.stringify({ secret: $secretQ, token: $tokenQ, payload: 'ok' }));
+                }
+              };
+              if (typeof requestAnimationFrame === 'function') requestAnimationFrame(() => requestAnimationFrame(done));
+              else setTimeout(done, 16);
+            })();
+        """.trimIndent()
+        try {
             mainHandler.post {
                 if (!session.destroyed && !session.renderProcessGone) {
-                    session.webView.invalidate()
+                    runCatching { session.webView.evaluateJavascript(script, null) }.onFailure { latch.countDown() }
+                } else {
+                    latch.countDown()
                 }
-                redrawLatch.countDown()
             }
-            redrawLatch.await(2, TimeUnit.SECONDS)
-            Thread.sleep(80L)
-            synchronized(session.readerLock) {
-                if (!session.destroyed && !session.renderProcessGone) {
-                    val img = runCatching { reader.acquireLatestImage() }.getOrNull()
-                    if (img != null) {
-                        try {
-                            return imageToBitmap(img)
-                        } finally {
-                            img.close()
-                        }
+            latch.await(500L, TimeUnit.MILLISECONDS)
+        } finally {
+            session.msgBridge.remove(token)
+        }
+    }
+
+    private fun captureSessionBitmap(session: BrowserSession, softwareScrollOffsetY: Int? = null): Bitmap {
+        if (session.hardware && session.virtualDisplay != null && session.imageReader != null) {
+            requireBackgroundThread("captureSessionBitmap")
+            val frameLatch = CountDownLatch(1)
+            session.frameWaitLatch.set(frameLatch)
+            try {
+                val redrawLatch = CountDownLatch(1)
+                mainHandler.post {
+                    if (!session.destroyed && !session.renderProcessGone) {
+                        session.webView.invalidate()
                     }
+                    redrawLatch.countDown()
+                }
+                redrawLatch.await(2, TimeUnit.SECONDS)
+                frameLatch.await(160L, TimeUnit.MILLISECONDS)
+            } finally {
+                session.frameWaitLatch.set(null)
+            }
+            synchronized(session.readerLock) {
+                val cached = session.lastHardwareFrame.get()
+                if (cached != null && !cached.isRecycled && !session.destroyed && !session.renderProcessGone) {
+                    val copy = Bitmap.createBitmap(session.width, session.height, Bitmap.Config.ARGB_8888)
+                    val c = Canvas(copy)
+                    c.drawBitmap(cached, Rect(0, 0, cached.width, cached.height), Rect(0, 0, session.width, session.height), null)
+                    return copy
                 }
             }
         }
         val bmp = Bitmap.createBitmap(session.width, session.height, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bmp)
-        val drawOnMain = {
+        val drawOnMain: () -> Unit = {
             bmp.eraseColor(if (session.darkMode) Color.BLACK else Color.WHITE)
             if (!session.destroyed && !session.renderProcessGone) {
+                canvas.save()
+                val offsetY = softwareScrollOffsetY ?: session.webView.scrollY
+                if (offsetY != 0) canvas.translate(0f, -offsetY.toFloat())
                 session.webView.draw(canvas)
+                canvas.restore()
             }
         }
         if (isMainThread()) {
@@ -895,6 +1421,7 @@ object HeadlessBrowserEngine {
         val imgWidth = img.width
         val imgHeight = img.height
         val plane = img.planes[0]
+        plane.buffer.rewind()
         val rowPadding = plane.rowStride - plane.pixelStride * imgWidth
         val paddedWidth = imgWidth + rowPadding / plane.pixelStride
         val padded = Bitmap.createBitmap(paddedWidth, imgHeight, Bitmap.Config.ARGB_8888)
@@ -930,7 +1457,7 @@ object HeadlessBrowserEngine {
         }
     }
 
-    private fun applyCookies(spec: JSONObject?, defaultUrl: String, deadlineMs: Long?) {
+    private fun applyCookies(cm: CookieManager, spec: JSONObject?, defaultUrl: String, deadlineMs: Long?) {
         if (spec == null) return
         requireBackgroundThread("applyCookies")
 
@@ -944,12 +1471,9 @@ object HeadlessBrowserEngine {
                 val clearLatch = CountDownLatch(1)
                 mainHandler.post {
                     runCatching {
-                        val cm = CookieManager.getInstance()
                         cm.setAcceptCookie(true)
                         cm.removeAllCookies { clearLatch.countDown() }
-                    }.onFailure {
-                        clearLatch.countDown()
-                    }
+                    }.onFailure { clearLatch.countDown() }
                 }
                 clearLatch.await(clearTimeoutMs, TimeUnit.MILLISECONDS)
             }
@@ -961,7 +1485,6 @@ object HeadlessBrowserEngine {
         val setLatch = CountDownLatch(1)
         mainHandler.post {
             try {
-                val cm = CookieManager.getInstance()
                 cm.setAcceptCookie(true)
                 if (setList != null) {
                     for (i in 0 until setList.length()) {
@@ -991,45 +1514,66 @@ object HeadlessBrowserEngine {
                 latch.countDown()
                 return@post
             }
-            session.webView.evaluateJavascript(script) { value ->
-                out.set(value ?: "null")
-                latch.countDown()
-            }
+            runCatching {
+                session.webView.evaluateJavascript(script) { value ->
+                    out.set(value ?: "null")
+                    latch.countDown()
+                }
+            }.onFailure { latch.countDown() }
         }
         latch.await(timeoutMs, TimeUnit.MILLISECONDS)
         return out.get()
     }
 
-    private fun evalWithUrlSync(session: BrowserSession, script: String, timeoutMs: Long): Pair<String, String> {
-        requireBackgroundThread("evalWithUrlSync")
-        if (timeoutMs <= 0L || session.destroyed || session.renderProcessGone) return "null" to "null"
-        val latch = CountDownLatch(2)
-        val outResult = AtomicReference("null")
-        val outUrl = AtomicReference("null")
-        mainHandler.post {
-            if (session.destroyed || session.renderProcessGone) {
-                latch.countDown()
-                latch.countDown()
-                return@post
-            }
-            session.webView.evaluateJavascript(script) { value ->
-                outResult.set(value ?: "null")
-                latch.countDown()
-            }
-            session.webView.evaluateJavascript("location.href") { urlValue ->
-                outUrl.set(urlValue ?: "null")
-                latch.countDown()
-            }
+    /** Evaluates JS expressions or statements AND awaits returned Promises via WebMessageListener. */
+    private fun evalJsAsyncAware(session: BrowserSession, script: String, timeoutMs: Long): String {
+        requireBackgroundThread("evalJsAsyncAware")
+        if (timeoutMs <= 0L || session.destroyed || session.renderProcessGone) return "null"
+        if (!session.supportsWebMessageListener) {
+            return evalJsSync(session, script, timeoutMs)
         }
-        latch.await(timeoutMs, TimeUnit.MILLISECONDS)
-        return outResult.get() to outUrl.get()
+        val (token, latch, valueRef) = session.msgBridge.register()
+        val secretQ = JSONObject.quote(session.msgBridge.secret)
+        val tokenQ = JSONObject.quote(token)
+        val wrapped = """
+            (async () => {
+              const __send = (val) => {
+                const payload = val === undefined ? 'null' : (typeof val === 'string' ? JSON.stringify(val) : JSON.stringify(val));
+                window.$WEB_MSG_BRIDGE_NAME.postMessage(JSON.stringify({ secret: $secretQ, token: $tokenQ, payload }));
+              };
+              try {
+                const __v = await (async () => { return (
+                  $script
+                ); })();
+                __send(__v);
+              } catch (__e1) {
+                try {
+                  const __v2 = await (async () => { $script })();
+                  __send(__v2);
+                } catch (__e2) {
+                  __send({ error: String(__e2 && __e2.message ? __e2.message : __e2) });
+                }
+              }
+            })();
+        """.trimIndent()
+        return try {
+            mainHandler.post {
+                if (session.destroyed || session.renderProcessGone) {
+                    latch.countDown()
+                    return@post
+                }
+                runCatching { session.webView.evaluateJavascript(wrapped, null) }.onFailure { latch.countDown() }
+            }
+            latch.await(timeoutMs, TimeUnit.MILLISECONDS)
+            valueRef.get()
+        } finally {
+            session.msgBridge.remove(token)
+        }
     }
 
     private fun decodeJsValue(raw: String): Any {
         val trimmed = raw.trim()
-        if (trimmed.isEmpty() || trimmed == "null" || trimmed == "undefined") {
-            return JSONObject.NULL
-        }
+        if (trimmed.isEmpty() || trimmed == "null" || trimmed == "undefined") return JSONObject.NULL
         return runCatching {
             JSONTokener(trimmed).nextValue() ?: JSONObject.NULL
         }.getOrElse { trimmed }
@@ -1056,6 +1600,16 @@ object HeadlessBrowserEngine {
         return out
     }
 
+    private fun parseStringList(arr: JSONArray?): List<String> {
+        if (arr == null || arr.length() == 0) return emptyList()
+        val out = ArrayList<String>(arr.length())
+        for (i in 0 until arr.length()) {
+            val s = arr.optString(i).trim().lowercase()
+            if (s.isNotEmpty()) out.add(s)
+        }
+        return out
+    }
+
     private fun destroySession(id: String): Boolean {
         val s = sessions.remove(id) ?: return false
         teardownSession(s)
@@ -1065,15 +1619,24 @@ object HeadlessBrowserEngine {
     private fun teardownSession(s: BrowserSession) {
         s.destroyed = true
         s.cancelPendingNavigation()
-        val releaseOnMain = {
+        val releaseOnMain: () -> Unit = {
             runCatching { s.webView.stopLoading() }
+            if (s.supportsWebMessageListener) {
+                runCatching { WebViewCompat.removeWebMessageListener(s.webView, WEB_MSG_BRIDGE_NAME) }
+            }
             runCatching { (s.webView.parent as? ViewGroup)?.removeView(s.webView) }
             runCatching { s.presentation?.dismiss() }
             runCatching { s.virtualDisplay?.release() }
             synchronized(s.readerLock) {
+                runCatching { s.imageReader?.setOnImageAvailableListener(null, null) }
                 runCatching { s.imageReader?.close() }
+                s.lastHardwareFrame.getAndSet(null)?.let { runCatching { if (!it.isRecycled) it.recycle() } }
             }
+            runCatching { s.readerThread?.quitSafely() }
             runCatching { s.webView.destroy() }
+            if (s.profileName != null && WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
+                runCatching { ProfileStore.getInstance().deleteProfile(s.profileName) }
+            }
         }
         if (isMainThread()) {
             releaseOnMain()

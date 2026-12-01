@@ -9,23 +9,30 @@ import android.os.DeadObjectException
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.ParcelFileDescriptor
 import android.os.RemoteException
+import app.pi.BuildConfig
 import org.json.JSONObject
 import rikka.shizuku.Shizuku
+import java.io.ByteArrayOutputStream
+import java.io.InputStream
 import java.util.Collections
 import java.util.UUID
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Client-side Shizuku manager & UserService bridge.
  *
  * Uses Shizuku's officially recommended [Shizuku.bindUserService] + AIDL
- * ([IShizukuExecService]) instead of the deprecated `IShizukuService.newProcess()`.
- * Runs any shell command directly once Shizuku is running and authorized, with
- * no command whitelist or approval interception.
+ * ([IShizukuExecService]) with OS [ParcelFileDescriptor] streaming pipes so
+ * command outputs bypass Binder's 1 MiB transaction ceiling cleanly, supports
+ * `stdin`, custom `env`, live streaming job progress, and structured queries
+ * (`packages`, `prop`), while strictly preventing duplicate execution of
+ * non-idempotent commands on mid-flight binder death.
  */
 object DeviceShizuku {
 
@@ -40,7 +47,6 @@ object DeviceShizuku {
 
     private const val PERMISSION_REQUEST_CODE = 0x7069
     private const val PROCESS_NAME_SUFFIX = "shizuku_exec"
-    private const val USER_SERVICE_VERSION = 1
     private const val DEFAULT_BIND_TIMEOUT_MS = 5_000L
 
     private const val MIN_TIMEOUT_MS = 500
@@ -49,8 +55,9 @@ object DeviceShizuku {
     private const val DEFAULT_ASYNC_TIMEOUT_MS = 300_000
     private const val MAX_ASYNC_TIMEOUT_MS = 3_600_000
     private const val MIN_OUTPUT_BYTES = 1024
-    private const val DEFAULT_MAX_OUTPUT_BYTES = 256 * 1024
-    private const val MAX_OUTPUT_BYTES = 384 * 1024
+    private const val DEFAULT_MAX_OUTPUT_BYTES = 512 * 1024
+    private const val MAX_OUTPUT_BYTES = 4 * 1024 * 1024
+    private const val PIPE_BUFFER_BYTES = 16 * 1024
 
     private val mainHandler: Handler by lazy { Handler(Looper.getMainLooper()) }
     private val listenersRegistered = AtomicBoolean(false)
@@ -130,11 +137,7 @@ object DeviceShizuku {
     /** Last permission grant result received from Shizuku, if any. */
     fun lastPermissionResult(): Int? = lastGrantResult
 
-    /**
-     * Requests Shizuku permission via Shizuku's own confirmation dialog.
-     *
-     * @return `true` when the request was dispatched to the Shizuku server.
-     */
+    /** Requests Shizuku permission via Shizuku's own confirmation dialog. */
     fun requestPermission(): Boolean {
         if (!binderAlive()) return false
         registerListeners()
@@ -148,6 +151,11 @@ object DeviceShizuku {
     fun addPermissionResultListener(listener: (Boolean) -> Unit) {
         registerListeners()
         permissionListeners.add(listener)
+    }
+
+    /** Removes a previously registered permission callback (prevents Composable leaks). */
+    fun removePermissionResultListener(listener: (Boolean) -> Unit) {
+        permissionListeners.remove(listener)
     }
 
     /** Returns a JSON status snapshot for health checks and settings UI. */
@@ -172,6 +180,7 @@ object DeviceShizuku {
             put("uid", id)
             put("version", version())
             put("managerPackage", installedPkg ?: MANAGER_PACKAGE)
+            put("userServiceVersion", BuildConfig.VERSION_CODE)
             put(
                 "note",
                 when {
@@ -196,55 +205,54 @@ object DeviceShizuku {
     }
 
     /**
-     * Synchronously executes [command] via Shizuku UserService (suitable for quick
-     * commands, default 30s timeout).
+     * Synchronously executes [command] via Shizuku UserService streaming pipes
+     * (default 30s timeout, up to 4 MiB output).
      */
     fun execSync(
         context: Context,
         command: String,
         cwd: String? = null,
+        stdin: String? = null,
+        env: JSONObject? = null,
         timeoutMs: Int = DEFAULT_SYNC_TIMEOUT_MS,
         maxOutputBytes: Int = DEFAULT_MAX_OUTPUT_BYTES,
     ): JSONObject {
         if (command.isBlank()) {
-            throw DeviceActionException(
-                DeviceDenial(
-                    code = DeviceDenial.BAD_REQUEST,
-                    reason = "command 不能为空。",
-                ),
-            )
+            throw DeviceActionException(DeviceDenial(DeviceDenial.BAD_REQUEST, "command 不能为空。"))
         }
         val effectiveTimeoutMs = timeoutMs.coerceIn(MIN_TIMEOUT_MS, MAX_SYNC_TIMEOUT_MS)
         val effectiveMaxBytes = maxOutputBytes.coerceIn(MIN_OUTPUT_BYTES, MAX_OUTPUT_BYTES)
         val execId = "sync_${UUID.randomUUID().toString().replace("-", "").take(10)}"
-        return executeOnUserService(
-            context = context.applicationContext,
+        val service = ensureFreshUserService(context.applicationContext)
+        return invokeExecStream(
+            service = service,
             execId = execId,
             command = command,
             cwd = cwd,
+            stdin = stdin,
+            env = env,
             timeoutMs = effectiveTimeoutMs,
             maxOutputBytes = effectiveMaxBytes,
+            onBytesStreamed = null,
         )
     }
 
     /**
      * Starts an asynchronous Shizuku command execution tracked by [MediaJobManager]
-     * (`kind = "shizuku_exec"`), supporting progress polling and remote cancellation.
+     * (`kind = "shizuku_exec"`), streaming output over OS pipes with live progress and
+     * full process-group cancellation.
      */
     fun startExecJob(
         context: Context,
         command: String,
         cwd: String? = null,
+        stdin: String? = null,
+        env: JSONObject? = null,
         timeoutMs: Int = DEFAULT_ASYNC_TIMEOUT_MS,
         maxOutputBytes: Int = DEFAULT_MAX_OUTPUT_BYTES,
     ): JSONObject {
         if (command.isBlank()) {
-            throw DeviceActionException(
-                DeviceDenial(
-                    code = DeviceDenial.BAD_REQUEST,
-                    reason = "command 不能为空。",
-                ),
-            )
+            throw DeviceActionException(DeviceDenial(DeviceDenial.BAD_REQUEST, "command 不能为空。"))
         }
         requireReady()
 
@@ -262,20 +270,28 @@ object DeviceShizuku {
         execPool.execute {
             if (job.isCancelled) return@execute
             try {
-                val service = ensureUserService(appContext)
+                val service = ensureFreshUserService(appContext)
                 if (job.isCancelled) {
                     cancelRemote(execId)
                     return@execute
                 }
                 job.updateProgress(10, "running")
-                val result = invokeExecWithReconnect(
-                    context = appContext,
-                    initialService = service,
+                val totalStreamed = AtomicLong(0L)
+                val result = invokeExecStream(
+                    service = service,
                     execId = execId,
                     command = command,
                     cwd = cwd,
+                    stdin = stdin,
+                    env = env,
                     timeoutMs = effectiveTimeoutMs,
                     maxOutputBytes = effectiveMaxBytes,
+                    onBytesStreamed = { delta ->
+                        val bytes = totalStreamed.addAndGet(delta.toLong())
+                        val kb = (bytes / 1024L).coerceAtLeast(1L)
+                        val pct = (10 + ((bytes * 80L) / effectiveMaxBytes.coerceAtLeast(1)).toInt()).coerceIn(10, 92)
+                        job.updateProgress(pct, "running (${kb} KiB)")
+                    },
                 )
                 if (job.isCancelled || result.optBoolean("cancelled", false)) {
                     job.cancel()
@@ -294,6 +310,52 @@ object DeviceShizuku {
         }
 
         return job.toJson()
+    }
+
+    /** Queries installed packages via privileged Shizuku UserService. */
+    fun queryPackages(
+        context: Context,
+        filter: String? = null,
+        includeSystem: Boolean = false,
+        limit: Int = 100,
+    ): JSONObject {
+        val service = ensureFreshUserService(context.applicationContext)
+        val raw = try {
+            service.queryPackages(filter ?: "", includeSystem, limit.coerceIn(1, 500))
+        } catch (error: RemoteException) {
+            synchronized(bindLock) { clearBindingStateLocked() }
+            throw DeviceActionException(
+                DeviceDenial(
+                    code = DeviceDenial.BRIDGE_DOWN,
+                    reason = "Shizuku 查询软件包失败：${error.message ?: "RemoteException"}",
+                    hint = "确认 Shizuku 正常运行后重试。",
+                    retryable = true,
+                ),
+            )
+        }
+        return JSONObject(raw)
+    }
+
+    /** Reads a system property via privileged Shizuku UserService. */
+    fun getSystemProp(context: Context, key: String): JSONObject {
+        if (key.isBlank()) {
+            throw DeviceActionException(DeviceDenial(DeviceDenial.BAD_REQUEST, "key 不能为空。"))
+        }
+        val service = ensureFreshUserService(context.applicationContext)
+        val raw = try {
+            service.getSystemProp(key.trim())
+        } catch (error: RemoteException) {
+            synchronized(bindLock) { clearBindingStateLocked() }
+            throw DeviceActionException(
+                DeviceDenial(
+                    code = DeviceDenial.BRIDGE_DOWN,
+                    reason = "Shizuku 读取系统属性失败：${error.message ?: "RemoteException"}",
+                    hint = "确认 Shizuku 正常运行后重试。",
+                    retryable = true,
+                ),
+            )
+        }
+        return JSONObject(raw)
     }
 
     /** Sends a cancel request for [execId] to the currently bound UserService, if alive. */
@@ -318,53 +380,82 @@ object DeviceShizuku {
         }
     }
 
-    private fun executeOnUserService(
-        context: Context,
-        execId: String,
-        command: String,
-        cwd: String?,
-        timeoutMs: Int,
-        maxOutputBytes: Int,
-    ): JSONObject {
-        val service = ensureUserService(context)
-        return invokeExecWithReconnect(
-            context = context,
-            initialService = service,
-            execId = execId,
-            command = command,
-            cwd = cwd,
-            timeoutMs = timeoutMs,
-            maxOutputBytes = maxOutputBytes,
-        )
+    /**
+     * Ensures a bound UserService whose remote binder actively responds to `pingBinder()`.
+     * If a stale cached binder fails `pingBinder()` BEFORE sending any command, cleanly
+     * rebinds once. Mid-flight `DeadObjectException` is NEVER silently retried because
+     * shell commands may be non-idempotent!
+     */
+    private fun ensureFreshUserService(context: Context): IShizukuExecService {
+        val existing = liveUserService()
+        if (existing != null) {
+            val alive = runCatching { existing.asBinder().pingBinder() }.getOrDefault(false)
+            if (alive) return existing
+            synchronized(bindLock) {
+                if (boundService === existing) clearBindingStateLocked()
+            }
+        }
+        return ensureUserService(context)
     }
 
-    private fun invokeExecWithReconnect(
-        context: Context,
-        initialService: IShizukuExecService,
+    private fun invokeExecStream(
+        service: IShizukuExecService,
         execId: String,
         command: String,
         cwd: String?,
+        stdin: String?,
+        env: JSONObject?,
         timeoutMs: Int,
         maxOutputBytes: Int,
+        onBytesStreamed: ((Int) -> Unit)?,
     ): JSONObject {
-        val rawJson = try {
-            initialService.exec(execId, command, cwd ?: "", timeoutMs, maxOutputBytes)
-        } catch (_: DeadObjectException) {
+        val stdoutPair = ParcelFileDescriptor.createPipe()
+        val stderrPair = ParcelFileDescriptor.createPipe()
+        val stdoutRead = stdoutPair[0]
+        val stdoutWrite = stdoutPair[1]
+        val stderrRead = stderrPair[0]
+        val stderrWrite = stderrPair[1]
+
+        var outCapture = PipeCapture(ByteArray(0), false)
+        var errCapture = PipeCapture(ByteArray(0), false)
+
+        val outReader = Thread({
+            outCapture = readPipeCapped(ParcelFileDescriptor.AutoCloseInputStream(stdoutRead), maxOutputBytes, onBytesStreamed)
+        }, "shizuku-client-out-$execId").apply {
+            isDaemon = true
+            start()
+        }
+        val errReader = Thread({
+            errCapture = readPipeCapped(ParcelFileDescriptor.AutoCloseInputStream(stderrRead), maxOutputBytes, onBytesStreamed)
+        }, "shizuku-client-err-$execId").apply {
+            isDaemon = true
+            start()
+        }
+
+        val rawMeta = try {
+            // Binder duplicates the write FDs into the remote process; once execStream starts
+            // we must close our local copies of the write ends in finally so readers see EOF.
+            service.execStream(
+                execId,
+                command,
+                cwd ?: "",
+                stdin ?: "",
+                env?.toString() ?: "",
+                timeoutMs,
+                stdoutWrite,
+                stderrWrite,
+            )
+        } catch (error: DeadObjectException) {
+            // Do NOT blindly re-execute a potentially non-idempotent command after mid-flight binder death.
             synchronized(bindLock) { clearBindingStateLocked() }
-            val rebound = ensureUserService(context)
-            try {
-                rebound.exec(execId, command, cwd ?: "", timeoutMs, maxOutputBytes)
-            } catch (retryError: RemoteException) {
-                synchronized(bindLock) { clearBindingStateLocked() }
-                throw DeviceActionException(
-                    DeviceDenial(
-                        code = DeviceDenial.BRIDGE_DOWN,
-                        reason = "Shizuku UserService 重连后执行失败：${retryError.message ?: "RemoteException"}",
-                        hint = "确认 Shizuku 仍在运行后重试。",
-                        retryable = true,
-                    ),
-                )
-            }
+            throw DeviceActionException(
+                DeviceDenial(
+                    code = DeviceDenial.BRIDGE_DOWN,
+                    reason = "Shizuku UserService 在命令执行期间断开连接（为避免非幂等命令重复执行未自动重试）。",
+                    hint = "请确认 Shizuku 仍在运行、检查前一次命令是否已生效后再决定是否重试。",
+                    retryable = true,
+                ),
+            )
         } catch (error: RemoteException) {
             synchronized(bindLock) { clearBindingStateLocked() }
             throw DeviceActionException(
@@ -375,12 +466,17 @@ object DeviceShizuku {
                     retryable = true,
                 ),
             )
+        } finally {
+            runCatching { stdoutWrite.close() }
+            runCatching { stderrWrite.close() }
+            outReader.join(5_000L)
+            errReader.join(5_000L)
+            runCatching { stdoutRead.close() }
+            runCatching { stderrRead.close() }
         }
 
-        return try {
-            JSONObject(rawJson).apply {
-                put("execId", execId)
-            }
+        val meta = try {
+            JSONObject(rawMeta)
         } catch (error: Throwable) {
             throw DeviceActionException(
                 DeviceDenial(
@@ -389,6 +485,91 @@ object DeviceShizuku {
                 ),
             )
         }
+
+        val stdout = decodeUtf8Safely(outCapture.bytes, outCapture.truncated)
+        val stderrFromPipe = decodeUtf8Safely(errCapture.bytes, errCapture.truncated)
+        val metaError = meta.optString("error", "")
+        val stderr = when {
+            stderrFromPipe.isNotEmpty() && metaError.isNotEmpty() -> "$stderrFromPipe\n$metaError"
+            stderrFromPipe.isNotEmpty() -> stderrFromPipe
+            else -> metaError
+        }
+        return JSONObject().apply {
+            put("execId", execId)
+            put("exitCode", meta.optInt("exitCode", -1))
+            put("timedOut", meta.optBoolean("timedOut", false))
+            put("cancelled", meta.optBoolean("cancelled", false))
+            put("stdout", stdout)
+            put("stderr", stderr)
+            put("truncated", outCapture.truncated || errCapture.truncated)
+            put("durationMs", meta.optLong("durationMs", 0L))
+            put("uid", meta.optInt("uid", -1))
+        }
+    }
+
+    private class PipeCapture(
+        val bytes: ByteArray,
+        val truncated: Boolean,
+    )
+
+    private fun readPipeCapped(
+        input: InputStream,
+        maxBytes: Int,
+        onBytesStreamed: ((Int) -> Unit)?,
+    ): PipeCapture {
+        val output = ByteArrayOutputStream(minOf(maxBytes, PIPE_BUFFER_BYTES))
+        val buffer = ByteArray(PIPE_BUFFER_BYTES)
+        var written = 0
+        var truncated = false
+        try {
+            input.use { src ->
+                while (true) {
+                    val count = src.read(buffer)
+                    if (count < 0) break
+                    if (count == 0) continue
+                    onBytesStreamed?.invoke(count)
+                    val remaining = maxBytes - written
+                    if (remaining > 0) {
+                        val toWrite = minOf(count, remaining)
+                        output.write(buffer, 0, toWrite)
+                        written += toWrite
+                        if (count > remaining) truncated = true
+                    } else {
+                        truncated = true
+                    }
+                }
+            }
+        } catch (_: Throwable) {
+            // Pipe closed.
+        }
+        return PipeCapture(output.toByteArray(), truncated)
+    }
+
+    private fun decodeUtf8Safely(bytes: ByteArray, truncated: Boolean): String {
+        if (bytes.isEmpty()) return ""
+        val end = if (truncated) trimIncompleteUtf8Tail(bytes) else bytes.size
+        if (end <= 0) return ""
+        return String(bytes, 0, end, Charsets.UTF_8)
+    }
+
+    private fun trimIncompleteUtf8Tail(bytes: ByteArray): Int {
+        val len = bytes.size
+        var i = len - 1
+        var continuations = 0
+        while (i >= 0 && continuations < 3 && (bytes[i].toInt() and 0xC0) == 0x80) {
+            i--
+            continuations++
+        }
+        if (i < 0) return len
+        val lead = bytes[i].toInt() and 0xFF
+        val expectedLen = when {
+            (lead and 0x80) == 0 -> 1
+            (lead and 0xE0) == 0xC0 -> 2
+            (lead and 0xF0) == 0xE0 -> 3
+            (lead and 0xF8) == 0xF0 -> 4
+            else -> return len
+        }
+        return if (len - i < expectedLen) i else len
     }
 
     private fun requireReady() {
@@ -423,8 +604,8 @@ object DeviceShizuku {
         )
             .daemon(false)
             .processNameSuffix(PROCESS_NAME_SUFFIX)
-            .debuggable(false)
-            .version(USER_SERVICE_VERSION)
+            .debuggable(BuildConfig.DEBUG)
+            .version(BuildConfig.VERSION_CODE)
 
     private fun ensureUserService(
         context: Context,
@@ -558,7 +739,6 @@ object DeviceShizuku {
         if (!listenersRegistered.compareAndSet(false, true)) return
         runCatching {
             Shizuku.addBinderReceivedListenerSticky {
-                // Binder re-established; next exec call will transparently rebind if needed.
                 if (liveUserService() == null) {
                     synchronized(bindLock) { clearBindingStateLocked() }
                 }

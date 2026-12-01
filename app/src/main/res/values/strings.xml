@@ -14,6 +14,10 @@
     <string name="engine_idle_text">Idle</string>
     <string name="action_stop">Stop</string>
     <string name="action_open">Open</string>
+    <string name="action_cancel_jobs">Cancel task</string>
+    <string name="media_job_title">PI Rendering Media</string>
+    <string name="media_job_text">%1$s · %2$d%%</string>
+    <string name="media_job_text_multi">%1$s · %2$d%% (+%3$d more)</string>
 
 
     <!-- Navigation & destinations -->

@@ -154,7 +154,7 @@
       许可证    Apache-2.0
       上游      https://github.com/Kotlin
 
-  AndroidX Media3（transformer / effect / common / inspector）
+  AndroidX Media3（transformer / effect / common / exoplayer / inspector / inspector-frame）
       版本      1.11.1
       许可证    Apache-2.0
       上游      https://github.com/androidx/media
