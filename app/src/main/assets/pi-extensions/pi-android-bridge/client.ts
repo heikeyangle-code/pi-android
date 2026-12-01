@@ -1,7 +1,7 @@
 /**
- * Thin authenticated HTTP client for the Android local media & GPU bridge (127.0.0.1:3175).
+ * Thin authenticated HTTP client for the Android local media, GPU & Shizuku bridge (127.0.0.1:3175).
  * Reads `device-bridge.json` (with 0-HTTP cold-start `usableCapabilities` snapshot) and
- * provides structured error mapping + async job polling with AbortSignal cancellation.
+ * provides structured error mapping + async job polling with real AbortSignal cancellation.
  */
 import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
@@ -29,6 +29,7 @@ export interface BridgeHealth {
 	sdkInt: number;
 	agslSupported: boolean;
 	mediaReadGranted: boolean;
+	mediaFullGranted?: boolean;
 	workspace: string;
 	capabilities: BridgeCapability[];
 }
@@ -48,8 +49,14 @@ export class BridgeError extends Error {
 		public readonly code: string,
 		message: string,
 		public readonly hint?: string,
+		public readonly retryable?: boolean,
 	) {
-		super(hint ? `[${code}] ${message}\nHint: ${hint}` : `[${code}] ${message}`);
+		const retrySuffix = retryable ? " (retryable)" : "";
+		super(
+			hint
+				? `[${code}]${retrySuffix} ${message}\nHint: ${hint}`
+				: `[${code}]${retrySuffix} ${message}`,
+		);
 		this.name = "BridgeError";
 	}
 }
@@ -99,19 +106,43 @@ export async function loadInitialUsableCapabilities(): Promise<Set<string> | und
 	return new Set(cfg.usableCapabilities);
 }
 
+function abortableSleep(ms: number, signal?: AbortSignal): Promise<void> {
+	if (signal?.aborted) return Promise.resolve();
+	return new Promise((resolve) => {
+		const onAbort = () => {
+			clearTimeout(timer);
+			resolve();
+		};
+		const timer = setTimeout(() => {
+			signal?.removeEventListener("abort", onAbort);
+			resolve();
+		}, ms);
+		signal?.addEventListener("abort", onAbort, { once: true });
+	});
+}
+
 export async function bridgeCall<T = Record<string, unknown>>(
 	endpoint: string,
 	body?: Record<string, unknown>,
 	signal?: AbortSignal,
 	timeoutMs = 30_000,
 ): Promise<T> {
+	if (signal?.aborted) {
+		throw new BridgeError("CANCELLED", `Request cancelled (${endpoint}).`);
+	}
 	const cfg = await readBridgeConfig();
 	if (!cfg) {
-		throw new BridgeError("BRIDGE_DOWN", "Android local bridge config not found.");
+		throw new BridgeError("BRIDGE_DOWN", "Android local bridge config not found.", undefined, true);
 	}
+
+	let timedOut = false;
 	const run = async (c: BridgeConfig): Promise<Response> => {
 		const controller = new AbortController();
-		const timer = setTimeout(() => controller.abort(), timeoutMs);
+		timedOut = false;
+		const timer = setTimeout(() => {
+			timedOut = true;
+			controller.abort();
+		}, timeoutMs);
 		const onAbort = () => controller.abort();
 		signal?.addEventListener("abort", onAbort, { once: true });
 		try {
@@ -140,8 +171,14 @@ export async function bridgeCall<T = Record<string, unknown>>(
 			}
 		}
 	} catch (error) {
+		if (signal?.aborted) {
+			throw new BridgeError("CANCELLED", `Request cancelled (${endpoint}).`);
+		}
+		if (timedOut) {
+			throw new BridgeError("TIMEOUT", `Android bridge request timed out after ${timeoutMs}ms (${endpoint}).`, undefined, true);
+		}
 		const msg = error instanceof Error ? error.message : String(error);
-		throw new BridgeError("BRIDGE_DOWN", `Failed to reach Android bridge (${endpoint}): ${msg}`);
+		throw new BridgeError("BRIDGE_DOWN", `Failed to reach Android bridge (${endpoint}): ${msg}`, undefined, true);
 	}
 
 	const text = await res.text();
@@ -156,7 +193,8 @@ export async function bridgeCall<T = Record<string, unknown>>(
 		const code = typeof data.code === "string" ? data.code : `HTTP_${res.status}`;
 		const reason = typeof data.reason === "string" ? data.reason : typeof data.error === "string" ? data.error : text;
 		const hint = typeof data.hint === "string" ? data.hint : undefined;
-		throw new BridgeError(code, reason || `Bridge error ${res.status}`, hint);
+		const retryable = typeof data.retryable === "boolean" ? data.retryable : undefined;
+		throw new BridgeError(code, reason || `Bridge error ${res.status}`, hint, retryable);
 	}
 	return data as T;
 }
@@ -182,12 +220,26 @@ export async function waitForJob(
 	const deadline = Date.now() + (options.maxWaitMs ?? 10 * 60 * 1000);
 	let lastReported = -1;
 
+	const cancelRemote = async (): Promise<void> => {
+		// Never pass the already-aborted caller signal to /app/jobs/cancel.
+		await bridgeCall("/app/jobs/cancel", { jobId }, undefined, 5_000).catch(() => {});
+	};
+
 	while (Date.now() < deadline) {
 		if (options.signal?.aborted) {
-			await bridgeCall("/app/jobs/cancel", { jobId }).catch(() => {});
+			await cancelRemote();
 			throw new BridgeError("CANCELLED", `Job ${jobId} cancelled.`);
 		}
-		const status = await bridgeCall<JobStatus>("/app/jobs/status", { jobId }, options.signal, 10_000);
+		let status: JobStatus;
+		try {
+			status = await bridgeCall<JobStatus>("/app/jobs/status", { jobId }, options.signal, 10_000);
+		} catch (error) {
+			if (options.signal?.aborted || (error instanceof BridgeError && error.code === "CANCELLED")) {
+				await cancelRemote();
+				throw new BridgeError("CANCELLED", `Job ${jobId} cancelled.`);
+			}
+			throw error;
+		}
 		if (status.progress !== lastReported) {
 			lastReported = status.progress;
 			options.onProgress?.(status);
@@ -199,8 +251,8 @@ export async function waitForJob(
 		if (status.status === "cancelled") {
 			throw new BridgeError("CANCELLED", `Job ${jobId} was cancelled.`);
 		}
-		await new Promise((resolve) => setTimeout(resolve, pollMs));
+		await abortableSleep(pollMs, options.signal);
 	}
-	await bridgeCall("/app/jobs/cancel", { jobId }).catch(() => {});
+	await cancelRemote();
 	throw new BridgeError("TIMEOUT", `Job ${jobId} timed out.`);
 }

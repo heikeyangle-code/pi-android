@@ -1,7 +1,7 @@
 package app.pi.bridge
 
 /**
- * The three native media & GPU capability groups in「设置 → 设备能力」.
+ * The four native device capability groups in「设置 → 设备能力」.
  *
  * Every group is an explicit user opt-in (`defaultEnabled = false`), so when all
  * groups are off, the Pi bridge extension injects zero device tools and consumes
@@ -16,21 +16,28 @@ enum class DeviceCapability(
     MediaLibrary(
         id = "media_library",
         title = "相册与素材库",
-        summary = "MediaStore 检索相册图片/视频/音频、Media3 Inspector 读元数据与抽关键帧、写入相册",
+        summary = "MediaStore 检索相册图片/视频/音频、轨道元数据探测、抽关键帧与写入相册",
         defaultEnabled = false,
     ),
 
     VideoEngine(
         id = "video_engine",
         title = "硬件视频剪辑",
-        summary = "Media3 Transformer 硬件裁剪拼接、静图转视频、叠字/贴纸、多轨混音与 GLSL GPU 滤镜",
+        summary = "Media3 Transformer 硬件裁剪拼接、静图转视频、叠字/贴纸、多轨混音淡入淡出与 GPU 滤镜",
         defaultEnabled = false,
     ),
 
     GpuRenderer(
         id = "gpu_renderer",
-        title = "GPU 画面渲染",
-        summary = "WebView + MediaCodec 确定性逐帧渲染 HTML/SVG/WebGL 动画，与 AGSL RuntimeShader 着色器出图/视频",
+        title = "GPU 与网页渲染",
+        summary = "持久化硬件 WebView 浏览器、HTML/SVG/WebGL 逐帧出图录视频与 AGSL 着色器渲染",
+        defaultEnabled = false,
+    ),
+
+    ShizukuShell(
+        id = "shizuku_shell",
+        title = "Shizuku 设备 Shell",
+        summary = "通过 Shizuku 官方 UserService（兼容 Sui）以 ADB（uid=2000）或 Root 身份执行系统命令",
         defaultEnabled = false,
     ),
 

@@ -26,88 +26,117 @@ object MediaJobManager {
         val kind: String,
         val createdAtMs: Long = System.currentTimeMillis(),
     ) {
+        private val lock = Any()
+
         @Volatile var status: Status = Status.QUEUED
+            private set
         @Volatile var progress: Int = 0
+            private set
         @Volatile var stage: String = "queued"
+            private set
         @Volatile var output: JSONObject? = null
+            private set
         @Volatile var error: String? = null
+            private set
         @Volatile var updatedAtMs: Long = createdAtMs
+            private set
         @Volatile var finishedAtMs: Long? = null
+            private set
         private val cancelledFlag = AtomicBoolean(false)
-        @Volatile private var cancelHook: (() -> Unit)? = null
+        private var cancelHook: (() -> Unit)? = null
 
         val isCancelled: Boolean get() = cancelledFlag.get()
 
         fun setCancelHook(hook: () -> Unit) {
-            cancelHook = hook
-            if (cancelledFlag.get()) {
+            val shouldInvoke = synchronized(lock) {
+                cancelHook = hook
+                cancelledFlag.get()
+            }
+            if (shouldInvoke) {
                 runCatching { hook() }
             }
         }
 
         fun updateProgress(percent: Int, stageLabel: String? = null) {
-            if (cancelledFlag.get()) return
-            status = Status.RUNNING
-            progress = percent.coerceIn(0, 100)
-            if (stageLabel != null) stage = stageLabel
-            updatedAtMs = System.currentTimeMillis()
+            synchronized(lock) {
+                if (finishedAtMs != null || cancelledFlag.get()) return
+                status = Status.RUNNING
+                progress = percent.coerceIn(0, 100)
+                if (stageLabel != null) stage = stageLabel
+                updatedAtMs = System.currentTimeMillis()
+            }
         }
 
         fun complete(result: JSONObject) {
-            if (cancelledFlag.get()) return
-            status = Status.COMPLETED
-            progress = 100
-            stage = "done"
-            output = result
-            val now = System.currentTimeMillis()
-            updatedAtMs = now
-            finishedAtMs = now
+            synchronized(lock) {
+                if (finishedAtMs != null || cancelledFlag.get()) return
+                status = Status.COMPLETED
+                progress = 100
+                stage = "done"
+                output = result
+                val now = System.currentTimeMillis()
+                updatedAtMs = now
+                finishedAtMs = now
+            }
         }
 
         fun fail(message: String) {
-            if (cancelledFlag.get()) return
-            status = Status.FAILED
-            stage = "failed"
-            error = message
-            val now = System.currentTimeMillis()
-            updatedAtMs = now
-            finishedAtMs = now
+            synchronized(lock) {
+                if (finishedAtMs != null || cancelledFlag.get()) return
+                status = Status.FAILED
+                stage = "failed"
+                error = message
+                val now = System.currentTimeMillis()
+                updatedAtMs = now
+                finishedAtMs = now
+            }
         }
 
         fun cancel(): Boolean {
-            if (status == Status.COMPLETED || status == Status.FAILED) return false
-            if (!cancelledFlag.compareAndSet(false, true)) return true
-            status = Status.CANCELLED
-            stage = "cancelled"
-            val now = System.currentTimeMillis()
-            updatedAtMs = now
-            finishedAtMs = now
-            runCatching { cancelHook?.invoke() }
+            val hookToInvoke: (() -> Unit)? = synchronized(lock) {
+                if (status == Status.COMPLETED || status == Status.FAILED) return false
+                if (status == Status.CANCELLED) return true
+                cancelledFlag.set(true)
+                status = Status.CANCELLED
+                stage = "cancelled"
+                val now = System.currentTimeMillis()
+                updatedAtMs = now
+                finishedAtMs = now
+                cancelHook
+            }
+            if (hookToInvoke != null) {
+                runCatching { hookToInvoke.invoke() }
+            }
             return true
         }
 
-        fun toJson(): JSONObject = JSONObject().apply {
-            put("jobId", id)
-            put("kind", kind)
-            put("status", status.wire)
-            put("progress", progress)
-            put("stage", stage)
-            put("createdAtMs", createdAtMs)
-            put("updatedAtMs", updatedAtMs)
-            finishedAtMs?.let { put("finishedAtMs", it) }
-            output?.let { put("output", it) }
-            error?.let { put("error", it) }
+        fun toJson(): JSONObject = synchronized(lock) {
+            JSONObject().apply {
+                put("jobId", id)
+                put("kind", kind)
+                put("status", status.wire)
+                put("progress", progress)
+                put("stage", stage)
+                put("createdAtMs", createdAtMs)
+                put("updatedAtMs", updatedAtMs)
+                finishedAtMs?.let { put("finishedAtMs", it) }
+                output?.let { put("output", it) }
+                error?.let { put("error", it) }
+            }
         }
     }
 
     private const val MAX_RETAINED_JOBS = 40
     private val jobs = ConcurrentHashMap<String, JobHandle>()
+    private val pruneLock = Any()
 
     fun create(kind: String): JobHandle {
-        pruneIfNeeded()
         val id = "${kind}_${UUID.randomUUID().toString().replace("-", "").take(10)}"
         val handle = JobHandle(id = id, kind = kind)
-        jobs[id] = handle
+        synchronized(pruneLock) {
+            pruneIfNeeded()
+            jobs[id] = handle
+        }
         return handle
     }
 
@@ -130,13 +159,15 @@ object MediaJobManager {
     }
 
     private fun pruneIfNeeded() {
-        if (jobs.size < MAX_RETAINED_JOBS) return
-        val finished = jobs.values
-            .filter { it.finishedAtMs != null }
-            .sortedBy { it.finishedAtMs }
-        val toDrop = (jobs.size - MAX_RETAINED_JOBS + 8).coerceAtLeast(1)
-        for (job in finished.take(toDrop)) {
-            jobs.remove(job.id)
+        synchronized(pruneLock) {
+            if (jobs.size < MAX_RETAINED_JOBS) return
+            val finished = jobs.values
+                .filter { it.finishedAtMs != null }
+                .sortedBy { it.finishedAtMs }
+            val toDrop = (jobs.size - MAX_RETAINED_JOBS + 8).coerceAtLeast(1)
+            for (job in finished.take(toDrop)) {
+                jobs.remove(job.id)
+            }
         }
     }
 }

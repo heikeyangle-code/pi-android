@@ -74,7 +74,7 @@ class BridgeHttpResponse(
                 DeviceDenial.DISABLED, DeviceDenial.BLOCKED_BY_POLICY -> 403
                 DeviceDenial.NO_PERMISSION -> 403
                 DeviceDenial.NOT_FOUND -> 404
-                DeviceDenial.BAD_REQUEST -> 400
+                DeviceDenial.BAD_REQUEST, DeviceDenial.UNSUPPORTED -> 400
                 // 409/503 are the two "same call, later" answers. They are distinct
                 // on purpose: 409 means another operation holds the channel (wait a
                 // second), 503 means a dependency is down (the a11y service is
@@ -127,7 +127,7 @@ class DeviceBridgeHttpServer(
 ) {
     private var serverSocket: ServerSocket? = null
     private val running = AtomicBoolean(false)
-    private val pool = Executors.newFixedThreadPool(4) { runnable ->
+    private val pool = Executors.newFixedThreadPool(8) { runnable ->
         Thread(runnable, "pi-device-bridge").apply { isDaemon = true }
     }
     private val requestCounter = AtomicInteger(0)
@@ -349,7 +349,8 @@ class DeviceBridgeHttpServer(
                     exitCode = null,
                 )
             }
-            val data = runCatching { JSONObject(response.body).optJSONObject("data") }.getOrNull()
+            val root = runCatching { JSONObject(response.body) }.getOrNull()
+            val data = root?.optJSONObject("data") ?: root
             return ResponseFacts(
                 note = "",
                 denialCode = null,

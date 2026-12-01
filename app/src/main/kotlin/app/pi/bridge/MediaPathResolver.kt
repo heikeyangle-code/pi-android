@@ -4,6 +4,8 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.ImageDecoder
+import android.graphics.Matrix
+import android.media.ExifInterface
 import android.net.Uri
 import android.os.Build
 import app.pi.runtime.GuestWorkspacePath
@@ -17,54 +19,150 @@ import java.io.File
  */
 object MediaPathResolver {
 
-    private fun roots(context: Context): GuestPathRoots {
-        val paths = PiPaths(
-            filesDir = context.filesDir,
-            nativeLibDir = File(context.applicationInfo.nativeLibraryDir),
-        )
+    private const val FALLBACK_OUT_SUBDIR = "pi-media-out"
+
+    private fun piPaths(context: Context): PiPaths = PiPaths(
+        filesDir = context.filesDir,
+        nativeLibDir = File(context.applicationInfo.nativeLibraryDir),
+    )
+
+    private fun defaultOutputBase(context: Context): File =
+        DeviceWorkspace.shellPath()?.let { File(it) }
+            ?: File(context.cacheDir, FALLBACK_OUT_SUBDIR)
+
+    private fun roots(context: Context, fallbackWorkspaceHost: String? = null): GuestPathRoots {
+        val paths = piPaths(context)
         return GuestPathRoots(
             rootfs = paths.rootfs.absolutePath,
             agentDir = paths.agentDir.absolutePath,
-            workspaceHost = DeviceWorkspace.shellPath(),
+            workspaceHost = DeviceWorkspace.shellPath() ?: fallbackWorkspaceHost,
             storage = "/storage/emulated/0",
         )
     }
 
-    /** True when [raw] is a `content://` or `file://` URI string. */
-    fun isContentUri(raw: String): Boolean = raw.trim().startsWith("content://", ignoreCase = true)
+    /** Strips surrounding whitespace and an optional leading `@` prefix (used by LLM tool calls). */
+    private fun normalizeRaw(raw: String): String =
+        raw.trim().removePrefix("@").trim()
+
+    private fun canonicalOf(file: File): File =
+        runCatching { file.canonicalFile }.getOrElse { file.absoluteFile }
+
+    private fun allowedRoots(context: Context): List<String> {
+        val paths = piPaths(context)
+        val candidates = ArrayList<File>(10).apply {
+            DeviceWorkspace.shellPath()?.let { add(File(it)) }
+            add(paths.rootfs)
+            add(File(context.cacheDir, FALLBACK_OUT_SUBDIR))
+            add(File(context.filesDir, FALLBACK_OUT_SUBDIR))
+            context.externalCacheDir?.let { add(it) }
+            context.getExternalFilesDir(null)?.let { add(it) }
+            add(File("/storage/emulated/0"))
+            add(File("/sdcard"))
+            add(File("/storage/self/primary"))
+        }
+        val out = LinkedHashSet<String>()
+        for (dir in candidates) {
+            val canonical = canonicalOf(dir).path.trimEnd('/')
+            if (canonical.isNotEmpty()) out.add(canonical)
+            val abs = dir.absolutePath.trimEnd('/')
+            if (abs.isNotEmpty()) out.add(abs)
+        }
+        return out.toList()
+    }
+
+    private fun isWithinAllowedRoots(canonicalPath: String, allowed: List<String>): Boolean {
+        val clean = canonicalPath.trimEnd('/')
+        if (clean.isEmpty()) return false
+        return allowed.any { root ->
+            clean == root || clean.startsWith("$root/")
+        }
+    }
+
+    private fun requireAllowedFile(context: Context, file: File, rawLabel: String): File {
+        val canonical = canonicalOf(file)
+        if (!isWithinAllowedRoots(canonical.path, allowedRoots(context))) {
+            throw DeviceActionException(
+                DeviceDenial(
+                    code = DeviceDenial.BLOCKED_BY_POLICY,
+                    reason = "路径超出允许的媒体读写目录：$rawLabel",
+                    hint = "仅允许访问工作区、guest rootfs、外部存储（/sdcard）或应用媒体输出子目录。",
+                ),
+            )
+        }
+        return canonical
+    }
+
+    /** True when [raw] is a `content://` URI string. */
+    fun isContentUri(raw: String): Boolean =
+        normalizeRaw(raw).startsWith("content://", ignoreCase = true)
 
     /** Resolves an existing input source to a [Uri] (either `content://` or `file://`). */
     fun resolveInputUri(context: Context, raw: String): Uri {
-        val trimmed = raw.trim()
-        if (trimmed.isEmpty()) {
+        val cleaned = normalizeRaw(raw)
+        if (cleaned.isEmpty()) {
             throw DeviceActionException(DeviceDenial(DeviceDenial.BAD_REQUEST, "缺少输入路径或 URI。"))
         }
-        if (isContentUri(trimmed)) return Uri.parse(trimmed)
-        if (trimmed.startsWith("file://", ignoreCase = true)) {
-            val file = File(Uri.parse(trimmed).path ?: "")
+        if (cleaned.startsWith("content://", ignoreCase = true)) return Uri.parse(cleaned)
+        if (cleaned.startsWith("file://", ignoreCase = true)) {
+            val parsedPath = Uri.parse(cleaned).path.orEmpty()
+            if (parsedPath.isEmpty()) {
+                throw DeviceActionException(DeviceDenial(DeviceDenial.BAD_REQUEST, "无效的 file:// URI：$cleaned"))
+            }
+            val file = requireAllowedFile(context, File(parsedPath), cleaned)
             if (file.isFile) return Uri.fromFile(file)
+            throw DeviceActionException(
+                DeviceDenial(
+                    code = DeviceDenial.NOT_FOUND,
+                    reason = "找不到文件：$cleaned",
+                    hint = "请确认文件存在且位于允许的目录内。",
+                ),
+            )
         }
-        val file = resolveExistingFile(context, trimmed)
+        val file = resolveExistingFile(context, cleaned)
         return Uri.fromFile(file)
     }
 
-    /** Resolves an existing input file on the Android host filesystem. */
+    /** Resolves an existing input file on the Android host filesystem within allowed boundaries. */
     fun resolveExistingFile(context: Context, raw: String): File {
-        val trimmed = raw.trim()
-        if (trimmed.isEmpty()) {
+        val cleaned = normalizeRaw(raw)
+        if (cleaned.isEmpty()) {
             throw DeviceActionException(DeviceDenial(DeviceDenial.BAD_REQUEST, "文件路径不能为空。"))
         }
-        val direct = File(trimmed)
-        if (direct.isFile) return direct
-        val candidates = GuestPathMapping.candidates(listOf(trimmed), roots(context))
+        val allowed = allowedRoots(context)
+        var blockedMatch = false
+
+        val direct = File(cleaned)
+        if (direct.isAbsolute && direct.isFile) {
+            val canonical = canonicalOf(direct)
+            if (isWithinAllowedRoots(canonical.path, allowed)) return canonical
+            blockedMatch = true
+        }
+
+        val candidates = GuestPathMapping.candidates(
+            listOf(cleaned),
+            roots(context, fallbackWorkspaceHost = File(context.cacheDir, FALLBACK_OUT_SUBDIR).absolutePath),
+        )
         for (candidate in candidates) {
             val f = File(candidate)
-            if (f.isFile) return f
+            if (!f.isFile) continue
+            val canonical = canonicalOf(f)
+            if (isWithinAllowedRoots(canonical.path, allowed)) return canonical
+            blockedMatch = true
+        }
+
+        if (blockedMatch) {
+            throw DeviceActionException(
+                DeviceDenial(
+                    code = DeviceDenial.BLOCKED_BY_POLICY,
+                    reason = "拒绝访问受保护路径：$cleaned",
+                    hint = "禁止读取应用私有目录或越界路径。",
+                ),
+            )
         }
         throw DeviceActionException(
             DeviceDenial(
                 code = DeviceDenial.NOT_FOUND,
-                reason = "找不到文件：$trimmed",
+                reason = "找不到文件：$cleaned",
                 hint = "请传入工作区内的相对路径、guest 绝对路径或 MediaStore content:// URI。",
             ),
         )
@@ -72,54 +170,79 @@ object MediaPathResolver {
 
     /**
      * Resolves an output file path (creating parent directories if needed).
-     * Relative paths resolve inside the active workspace; guest paths map to host paths.
+     * Relative paths resolve inside the active workspace (or `cacheDir/pi-media-out` when
+     * no workspace is active); guest paths map to host paths and are validated against
+     * allowed directory boundaries.
      */
     fun resolveOutputFile(context: Context, raw: String?, defaultName: String): File {
-        val trimmed = raw?.trim().orEmpty()
-        val target = if (trimmed.isEmpty()) {
-            val base = DeviceWorkspace.shellPath()?.let { File(it) }
-                ?: File(context.cacheDir, "pi-media-out")
-            File(base, defaultName)
+        val cleaned = raw?.let { normalizeRaw(it) }.orEmpty()
+        val fallbackBase = defaultOutputBase(context)
+        val rawTarget = if (cleaned.isEmpty()) {
+            File(fallbackBase, defaultName)
         } else {
-            val r = roots(context)
-            val mapped = GuestPathMapping.candidates(listOf(trimmed), r).firstOrNull()
-            if (mapped != null) File(mapped) else File(trimmed)
+            val r = roots(context, fallbackWorkspaceHost = fallbackBase.absolutePath)
+            val mapped = GuestPathMapping.candidates(listOf(cleaned), r).firstOrNull()
+            when {
+                mapped != null -> {
+                    val f = File(mapped)
+                    if (f.isAbsolute) f else File(fallbackBase, mapped)
+                }
+                cleaned.startsWith("/") -> File(cleaned)
+                else -> File(fallbackBase, cleaned)
+            }
         }
-        target.parentFile?.mkdirs()
+        val target = requireAllowedFile(context, rawTarget, cleaned.ifEmpty { defaultName })
+        val parent = target.parentFile
+        if (parent != null && !parent.exists() && !parent.mkdirs() && !parent.isDirectory) {
+            throw DeviceActionException(
+                DeviceDenial(DeviceDenial.ERROR, "无法创建输出目录：${parent.absolutePath}"),
+            )
+        }
         return target
     }
 
-    /** Resolves an output directory (creating it if needed). */
+    /** Resolves an output directory (creating it if needed) within allowed boundaries. */
     fun resolveOutputDir(context: Context, raw: String?, defaultSubdir: String): File {
-        val trimmed = raw?.trim().orEmpty()
-        val dir = if (trimmed.isEmpty()) {
-            val base = DeviceWorkspace.shellPath()?.let { File(it) }
-                ?: File(context.cacheDir, "pi-media-out")
-            File(base, defaultSubdir)
+        val cleaned = raw?.let { normalizeRaw(it) }.orEmpty()
+        val fallbackBase = defaultOutputBase(context)
+        val rawDir = if (cleaned.isEmpty()) {
+            File(fallbackBase, defaultSubdir)
         } else {
-            val mapped = GuestPathMapping.candidates(listOf(trimmed), roots(context)).firstOrNull()
-            if (mapped != null) File(mapped) else File(trimmed)
+            val r = roots(context, fallbackWorkspaceHost = fallbackBase.absolutePath)
+            val mapped = GuestPathMapping.candidates(listOf(cleaned), r).firstOrNull()
+            when {
+                mapped != null -> {
+                    val f = File(mapped)
+                    if (f.isAbsolute) f else File(fallbackBase, mapped)
+                }
+                cleaned.startsWith("/") -> File(cleaned)
+                else -> File(fallbackBase, cleaned)
+            }
         }
-        dir.mkdirs()
+        val dir = requireAllowedFile(context, rawDir, cleaned.ifEmpty { defaultSubdir })
+        if (dir.exists() && !dir.isDirectory) {
+            throw DeviceActionException(
+                DeviceDenial(DeviceDenial.BAD_REQUEST, "目标路径已存在且不是目录：${dir.absolutePath}"),
+            )
+        }
+        if (!dir.exists() && !dir.mkdirs() && !dir.isDirectory) {
+            throw DeviceActionException(
+                DeviceDenial(DeviceDenial.ERROR, "无法创建输出目录：${dir.absolutePath}"),
+            )
+        }
         return dir
     }
 
     /** Maps a host [File] back to the Linux guest path so the agent can read/inspect it directly. */
     fun toGuestPath(context: Context, hostFile: File): String {
-        val paths = PiPaths(
-            filesDir = context.filesDir,
-            nativeLibDir = File(context.applicationInfo.nativeLibraryDir),
-        )
-        return GuestWorkspacePath.hostToGuest(
-            paths.rootfs.absolutePath,
-            hostFile.absolutePath,
-        )
+        val paths = piPaths(context)
+        return GuestWorkspacePath.hostToGuest(paths.rootfs, hostFile)
     }
 
     /**
      * Decodes a workspace file path or MediaStore `content://` URI into a [Bitmap] using
      * Android 9+ [ImageDecoder] (auto-EXIF orientation, native HEIF/WebP/HDR support, single-pass
-     * target scaling) with a bounded [BitmapFactory] fallback for API 26–27.
+     * target scaling) with a bounded [BitmapFactory] + [ExifInterface] fallback for API 26–27.
      */
     fun decodeBitmap(
         context: Context,
@@ -129,47 +252,106 @@ object MediaPathResolver {
     ): Bitmap {
         val uri = resolveInputUri(context, rawSource)
         val limit = maxSide.coerceIn(64, 8192)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            val source = if (uri.scheme == "file") {
-                ImageDecoder.createSource(File(requireNotNull(uri.path)))
-            } else {
-                ImageDecoder.createSource(context.contentResolver, uri)
-            }
-            return ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
-                decoder.allocator = if (allowHardware) {
-                    ImageDecoder.ALLOCATOR_HARDWARE
+        return try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                val source = if (uri.scheme == "file") {
+                    ImageDecoder.createSource(File(requireNotNull(uri.path)))
                 } else {
-                    ImageDecoder.ALLOCATOR_SOFTWARE
+                    ImageDecoder.createSource(context.contentResolver, uri)
                 }
-                val srcW = info.size.width
-                val srcH = info.size.height
-                val longest = maxOf(srcW, srcH)
-                if (longest > limit && srcW > 0 && srcH > 0) {
-                    val scale = limit.toFloat() / longest.toFloat()
-                    decoder.setTargetSize(
-                        (srcW * scale).toInt().coerceAtLeast(1),
-                        (srcH * scale).toInt().coerceAtLeast(1),
-                    )
+                ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+                    decoder.allocator = if (allowHardware) {
+                        ImageDecoder.ALLOCATOR_HARDWARE
+                    } else {
+                        ImageDecoder.ALLOCATOR_SOFTWARE
+                    }
+                    val srcW = info.size.width
+                    val srcH = info.size.height
+                    val longest = maxOf(srcW, srcH)
+                    if (longest > limit && srcW > 0 && srcH > 0) {
+                        val scale = limit.toFloat() / longest.toFloat()
+                        decoder.setTargetSize(
+                            (srcW * scale).toInt().coerceAtLeast(1),
+                            (srcH * scale).toInt().coerceAtLeast(1),
+                        )
+                    }
                 }
+            } else {
+                decodeBitmapLegacy(context, uri, rawSource, limit)
             }
+        } catch (e: DeviceActionException) {
+            throw e
+        } catch (e: Exception) {
+            throw DeviceActionException(
+                DeviceDenial(
+                    code = DeviceDenial.BAD_REQUEST,
+                    reason = "无法解码图片：$rawSource（${e.message ?: e::class.java.simpleName}）",
+                ),
+            )
         }
+    }
 
-        // API 26–27 fallback: two-pass BitmapFactory with power-of-two subsampling.
+    private fun decodeBitmapLegacy(
+        context: Context,
+        uri: Uri,
+        rawSource: String,
+        limit: Int,
+    ): Bitmap {
         fun open() = if (uri.scheme == "file") {
             File(requireNotNull(uri.path)).inputStream()
         } else {
             context.contentResolver.openInputStream(uri)
                 ?: throw DeviceActionException(DeviceDenial(DeviceDenial.NOT_FOUND, "无法打开图片：$rawSource"))
         }
+
+        val orientation = runCatching {
+            open().use { stream ->
+                ExifInterface(stream).getAttributeInt(
+                    ExifInterface.TAG_ORIENTATION,
+                    ExifInterface.ORIENTATION_NORMAL,
+                )
+            }
+        }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
+
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         open().use { BitmapFactory.decodeStream(it, null, bounds) }
         var sample = 1
         val longest = maxOf(bounds.outWidth, bounds.outHeight)
-        while (longest / sample > limit) {
+        while (longest > 0 && longest / sample > limit) {
             sample *= 2
         }
         val opts = BitmapFactory.Options().apply { inSampleSize = sample }
-        return open().use { BitmapFactory.decodeStream(it, null, opts) }
+        val decoded = open().use { BitmapFactory.decodeStream(it, null, opts) }
             ?: throw DeviceActionException(DeviceDenial(DeviceDenial.BAD_REQUEST, "无法解码图片：$rawSource"))
+
+        return applyExifOrientation(decoded, orientation)
+    }
+
+    private fun applyExifOrientation(bitmap: Bitmap, orientation: Int): Bitmap {
+        val matrix = Matrix()
+        when (orientation) {
+            ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> matrix.setScale(-1f, 1f)
+            ExifInterface.ORIENTATION_ROTATE_180 -> matrix.setRotate(180f)
+            ExifInterface.ORIENTATION_FLIP_VERTICAL -> {
+                matrix.setRotate(180f)
+                matrix.postScale(-1f, 1f)
+            }
+            ExifInterface.ORIENTATION_TRANSPOSE -> {
+                matrix.setRotate(90f)
+                matrix.postScale(-1f, 1f)
+            }
+            ExifInterface.ORIENTATION_ROTATE_90 -> matrix.setRotate(90f)
+            ExifInterface.ORIENTATION_TRANSVERSE -> {
+                matrix.setRotate(-90f)
+                matrix.postScale(-1f, 1f)
+            }
+            ExifInterface.ORIENTATION_ROTATE_270 -> matrix.setRotate(270f)
+            else -> return bitmap
+        }
+        val transformed = Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
+        if (transformed !== bitmap) {
+            bitmap.recycle()
+        }
+        return transformed
     }
 }

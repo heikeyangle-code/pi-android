@@ -7,8 +7,6 @@
 -keep class app.pi.PiApplication { *; }
 -keep class app.pi.MainActivity { *; }
 -keep class app.pi.service.PiEngineService { *; }
--keep class app.pi.bridge.DeviceAccessibilityService { *; }
--keep class app.pi.bridge.PiNotificationListener { *; }
 
 # Termux native terminal-emulator JNI (libtermux.so) & terminal-view
 -keep class com.termux.terminal.** { *; }
@@ -17,6 +15,8 @@
 -dontwarn com.termux.view.**
 
 # Shizuku Binder / AIDL / ContentProvider
+-keep class app.pi.bridge.DeviceShizukuUserService { *; }
+-keep class app.pi.bridge.IShizukuExecService** { *; }
 -keep class rikka.shizuku.** { *; }
 -keep class moe.shizuku.** { *; }
 -dontwarn rikka.shizuku.**

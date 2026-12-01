@@ -101,6 +101,7 @@ android {
     buildFeatures {
         compose = true
         buildConfig = true
+        aidl = true
     }
 
     // ---------------------------------------------------------------------
@@ -247,14 +248,16 @@ dependencies {
     implementation(libs.termux.terminal.emulator)
     implementation(libs.termux.terminal.view)
 
-    // The elevated (uid=2000) shell backend. `api` is what ShizukuShellBackend
-    // compiles against; `provider` is required at runtime for the binder handoff
-    // (see the ShizukuProvider entry in AndroidManifest.xml). Both are MIT and
-    // neither pulls native code.
+    // Native Android media editing & inspection (Media3 1.11.1).
     implementation(libs.media3.transformer)
     implementation(libs.media3.effect)
     implementation(libs.media3.common)
     implementation(libs.media3.inspector)
+
+    // Elevated (uid=2000 / root) shell via official Shizuku UserService (AIDL)
+    // and ShizukuProvider (auto-initializes Sui as well). MIT, no native code.
+    implementation(libs.shizuku.api)
+    implementation(libs.shizuku.provider)
 
     testImplementation(libs.junit)
 }

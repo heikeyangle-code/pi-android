@@ -30,6 +30,7 @@ import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.MovieCreation
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -59,6 +60,7 @@ import app.pi.bridge.DeviceBridgeRouter
 import app.pi.bridge.DeviceCapability
 import app.pi.bridge.DeviceCapabilityState
 import app.pi.bridge.DeviceCapabilityStore
+import app.pi.bridge.DeviceShizuku
 import app.pi.i18n.tr
 import app.pi.ui.PiTopBar
 import app.pi.ui.components.PiSecondaryButton
@@ -79,7 +81,7 @@ import kotlinx.coroutines.withContext
 /**
  * 原生媒体与 GPU 渲染能力控制台：
  *  - 顶部状态概览：当前可用分组数、本地桥接状态与一键全部关闭
- *  - 3 组能力开关（相册与素材库 / 硬件视频剪辑 / GPU 画面渲染），清晰标注对应工具与系统支持情况
+ *  - 4 组能力开关（相册与素材库 / 硬件视频剪辑 / GPU 与网页渲染 / Shizuku 设备 Shell），清晰标注对应工具与系统支持情况
  *  - 底部可折叠桥接诊断与最近调用审计
  */
 @Composable
@@ -102,10 +104,18 @@ fun DeviceCapabilityScreen(
         mutableStateOf(
             CapabilitySnapshot(
                 mediaGranted = false,
+                mediaFullGranted = false,
+                missingMediaPerms = emptyList(),
                 agslSupported = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU,
+                shizukuInstalled = false,
+                shizukuBinderAlive = false,
+                shizukuPreV11 = false,
+                shizukuGranted = false,
+                shizukuUid = -1,
                 mediaLibrary = DeviceCapabilityState(DeviceCapability.MediaLibrary, false, true, false, null),
                 videoEngine = DeviceCapabilityState(DeviceCapability.VideoEngine, false, true, false, null),
                 gpuRenderer = DeviceCapabilityState(DeviceCapability.GpuRenderer, false, true, false, null),
+                shizukuShell = DeviceCapabilityState(DeviceCapability.ShizukuShell, false, true, false, null),
                 bridgeRunning = DeviceBridgeController.isRunning(),
                 bridgeReport = DeviceBridgeController.statusReport(),
                 tokenPresent = DeviceBridgeController.currentToken() != null,
@@ -118,16 +128,29 @@ fun DeviceCapabilityScreen(
         revision++
     }
 
+    LaunchedEffect(Unit) {
+        DeviceShizuku.addPermissionResultListener { refresh() }
+    }
+
     LaunchedEffect(revision, screenVisible, diagnosticsExpanded) {
         if (!screenVisible) return@LaunchedEffect
         withContext(Dispatchers.IO) {
             DeviceBridgeController.refreshTokenSnapshot(context)
+            val alive = DeviceShizuku.binderAlive()
             snapshot = CapabilitySnapshot(
                 mediaGranted = store.hasMediaReadPermission(),
+                mediaFullGranted = store.hasFullMediaReadPermission(),
+                missingMediaPerms = store.missingMediaPermissions(),
                 agslSupported = store.supportsAgsl(),
+                shizukuInstalled = DeviceShizuku.isInstalled(context),
+                shizukuBinderAlive = alive,
+                shizukuPreV11 = if (alive) DeviceShizuku.preV11() else false,
+                shizukuGranted = if (alive) DeviceShizuku.permissionGranted() else false,
+                shizukuUid = if (alive) DeviceShizuku.uid() else -1,
                 mediaLibrary = store.state(DeviceCapability.MediaLibrary),
                 videoEngine = store.state(DeviceCapability.VideoEngine),
                 gpuRenderer = store.state(DeviceCapability.GpuRenderer),
+                shizukuShell = store.state(DeviceCapability.ShizukuShell),
                 bridgeRunning = DeviceBridgeController.isRunning(),
                 bridgeReport = DeviceBridgeController.statusReport(),
                 tokenPresent = DeviceBridgeController.currentToken() != null,
@@ -144,7 +167,7 @@ fun DeviceCapabilityScreen(
 
     val listState = rememberLazyListState()
     val scrolled by remember(listState) { derivedStateOf { listState.canScrollBackward } }
-    val allStates = listOf(snapshot.mediaLibrary, snapshot.videoEngine, snapshot.gpuRenderer)
+    val allStates = listOf(snapshot.mediaLibrary, snapshot.videoEngine, snapshot.gpuRenderer, snapshot.shizukuShell)
     val usableCount = allStates.count { it.usable }
     val anyEnabled = allStates.any { it.enabled }
 
@@ -184,7 +207,7 @@ fun DeviceCapabilityScreen(
                                     text = if (usableCount == 0) {
                                         tr("全部关闭 · 0 Token 占用", "All off · 0 prompt tokens")
                                     } else {
-                                        tr("$usableCount/3 组能力就绪", "$usableCount/3 capability groups active")
+                                        tr("$usableCount/${allStates.size} 组能力就绪", "$usableCount/${allStates.size} capability groups active")
                                     },
                                     style = PiType.title,
                                     color = palette.text,
@@ -208,8 +231,8 @@ fun DeviceCapabilityScreen(
                         }
                         Text(
                             text = tr(
-                                "通过安卓原生 MediaStore、Jetpack Media3 硬件引擎与 WebView/AGSL GPU 管线提供媒体与画面渲染能力，不依赖无障碍模拟点击。",
-                                "Native Android MediaStore, Jetpack Media3 hardware editing, and WebView/AGSL GPU rendering — no accessibility screen tapping.",
+                                "通过安卓原生 MediaStore、Jetpack Media3、WebView/AGSL 渲染与 Shizuku UserService 提供设备能力，默认全关 0 Token。",
+                                "Native Android MediaStore, Jetpack Media3, WebView/AGSL rendering, and Shizuku UserService — all off by default (0 tokens).",
                             ),
                             style = MaterialTheme.typography.bodySmall,
                             color = palette.muted,
@@ -228,8 +251,12 @@ fun DeviceCapabilityScreen(
                     ),
                     tools = listOf("media_library"),
                     state = snapshot.mediaLibrary,
-                    badge = if (snapshot.mediaGranted) tr("媒体权限已授予", "Media granted") else tr("需要媒体读取权限", "Permission required"),
-                    badgeOk = snapshot.mediaGranted,
+                    badge = when {
+                        snapshot.mediaFullGranted -> tr("媒体权限已完整授予", "Full media access granted")
+                        snapshot.mediaGranted -> tr("部分媒体权限（可补授视频/音频）", "Partial media access")
+                        else -> tr("需要媒体读取权限", "Permission required")
+                    },
+                    badgeOk = snapshot.mediaFullGranted,
                     onToggle = { enabled ->
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         store.setEnabled(DeviceCapability.MediaLibrary, enabled)
@@ -239,9 +266,17 @@ fun DeviceCapabilityScreen(
                         store.setSessionDisabled(DeviceCapability.MediaLibrary, paused)
                         refresh()
                     },
-                    actionLabel = if (!snapshot.mediaGranted) tr("授予媒体读取权限", "Grant media permission") else null,
+                    actionLabel = when {
+                        !snapshot.mediaGranted -> tr("授予媒体读取权限", "Grant media permission")
+                        snapshot.missingMediaPerms.isNotEmpty() -> tr("补授剩余媒体权限", "Grant remaining media permissions")
+                        else -> null
+                    },
                     onAction = {
-                        val perms = store.mediaPermissionsToRequest()
+                        val perms = if (snapshot.missingMediaPerms.isNotEmpty()) {
+                            snapshot.missingMediaPerms
+                        } else {
+                            store.mediaPermissionsToRequest()
+                        }
                         if (perms.isNotEmpty()) {
                             mediaPermissionLauncher.launch(perms.toTypedArray())
                         }
@@ -276,10 +311,10 @@ fun DeviceCapabilityScreen(
             item(key = "cap-gpu-renderer") {
                 CapabilityGroupCard(
                     icon = Icons.Filled.AutoAwesome,
-                    title = tr("GPU 画面渲染", "GPU Renderer"),
+                    title = tr("GPU 与网页渲染", "GPU & Web Renderer"),
                     summary = tr(
-                        "WebView + MediaCodec 确定性逐帧渲染 HTML/SVG/Canvas/WebGL 动画；Android 13+ 支持 AGSL RuntimeShader 着色器。",
-                        "Deterministic WebView + MediaCodec rendering for HTML/SVG/WebGL; AGSL RuntimeShader on Android 13+.",
+                        "持久化硬件 WebView 浏览器（支持 Cookie/网络抓包/长截图）、HTML/WebGL 逐帧录视频与 Android 13+ AGSL 着色器。",
+                        "Persistent hardware WebView browser (cookies/network/full-page), HTML/WebGL video render, and Android 13+ AGSL shaders.",
                     ),
                     tools = listOf("web_browser (deferred)", "web_render (deferred)", "shader_render (deferred)"),
                     state = snapshot.gpuRenderer,
@@ -297,6 +332,67 @@ fun DeviceCapabilityScreen(
                     onSessionPause = { paused ->
                         store.setSessionDisabled(DeviceCapability.GpuRenderer, paused)
                         refresh()
+                    },
+                )
+            }
+
+            item(key = "cap-shizuku-shell") {
+                val shizukuReady = snapshot.shizukuBinderAlive && !snapshot.shizukuPreV11 && snapshot.shizukuGranted
+                val shizukuBadge = when {
+                    shizukuReady && snapshot.shizukuUid == 0 ->
+                        tr("已就绪 · Root (uid=0)", "Ready · Root (uid=0)")
+                    shizukuReady ->
+                        tr("已就绪 · ADB (uid=${snapshot.shizukuUid})", "Ready · ADB (uid=${snapshot.shizukuUid})")
+                    snapshot.shizukuBinderAlive && snapshot.shizukuPreV11 ->
+                        tr("Shizuku 版本过旧（需 v11+）", "Shizuku too old (needs v11+)")
+                    snapshot.shizukuBinderAlive ->
+                        tr("运行中 · 等待授权", "Running · Needs authorization")
+                    snapshot.shizukuInstalled ->
+                        tr("已安装 · 未启动", "Installed · Not running")
+                    else ->
+                        tr("未安装 Shizuku", "Shizuku not installed")
+                }
+                val shizukuActionLabel = when {
+                    shizukuReady -> null
+                    snapshot.shizukuBinderAlive && !snapshot.shizukuPreV11 ->
+                        tr("请求 Shizuku 授权", "Authorize Shizuku")
+                    snapshot.shizukuInstalled ->
+                        tr("打开 Shizuku", "Open Shizuku")
+                    else -> null
+                }
+                CapabilityGroupCard(
+                    icon = Icons.Filled.Terminal,
+                    title = tr("Shizuku 设备 Shell", "Shizuku Device Shell"),
+                    summary = tr(
+                        "通过官方 Shizuku UserService（自动兼容 Sui）以 ADB（uid=2000）或 Root 身份直接执行完整系统 Shell 命令。",
+                        "Run full Android shell commands via official Shizuku UserService (Sui-compatible) as ADB (uid=2000) or Root.",
+                    ),
+                    tools = listOf("android_shizuku"),
+                    state = snapshot.shizukuShell,
+                    badge = shizukuBadge,
+                    badgeOk = shizukuReady,
+                    onToggle = { enabled ->
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        store.setEnabled(DeviceCapability.ShizukuShell, enabled)
+                        refresh()
+                    },
+                    onSessionPause = { paused ->
+                        store.setSessionDisabled(DeviceCapability.ShizukuShell, paused)
+                        refresh()
+                    },
+                    actionLabel = shizukuActionLabel,
+                    onAction = {
+                        when {
+                            snapshot.shizukuBinderAlive && !snapshot.shizukuPreV11 -> {
+                                DeviceShizuku.requestPermission()
+                                refresh()
+                            }
+                            snapshot.shizukuInstalled -> {
+                                DeviceShizuku.launchManagerIntent(context)?.let { intent ->
+                                    runCatching { context.startActivity(intent) }
+                                }
+                            }
+                        }
                     },
                 )
             }
@@ -501,10 +597,18 @@ private fun CapabilityGroupCard(
 
 private data class CapabilitySnapshot(
     val mediaGranted: Boolean,
+    val mediaFullGranted: Boolean,
+    val missingMediaPerms: List<String>,
     val agslSupported: Boolean,
+    val shizukuInstalled: Boolean,
+    val shizukuBinderAlive: Boolean,
+    val shizukuPreV11: Boolean,
+    val shizukuGranted: Boolean,
+    val shizukuUid: Int,
     val mediaLibrary: DeviceCapabilityState,
     val videoEngine: DeviceCapabilityState,
     val gpuRenderer: DeviceCapabilityState,
+    val shizukuShell: DeviceCapabilityState,
     val bridgeRunning: Boolean,
     val bridgeReport: String,
     val tokenPresent: Boolean,

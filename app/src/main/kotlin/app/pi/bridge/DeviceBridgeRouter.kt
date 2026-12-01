@@ -63,6 +63,7 @@ class DeviceBridgeRouter(
                         maxWidth = params.optInt("maxWidth", 720),
                         outputDir = params.optString("outputDir").takeIf { it.isNotBlank() },
                         format = params.optString("format", "jpg"),
+                        quality = if (params.has("quality")) params.optInt("quality", 85) else null,
                     )
                 }
                 "/app/media/import" -> withCapability(DeviceCapability.MediaLibrary) {
@@ -119,6 +120,34 @@ class DeviceBridgeRouter(
                 "/app/browser/sessions" -> withCapability(DeviceCapability.GpuRenderer) {
                     HeadlessBrowserEngine.listSessions()
                 }
+                "/app/browser/close_all" -> {
+                    val closed = HeadlessBrowserEngine.closeAllSessions()
+                    BridgeHttpResponse.okRaw(JSONObject().put("closed", closed))
+                }
+
+                // --- Shizuku Official UserService (uid=2000 / root) ---
+                "/app/shizuku/status" -> BridgeHttpResponse.okRaw(DeviceShizuku.status(context))
+                "/app/shizuku/exec" -> withCapability(DeviceCapability.ShizukuShell) {
+                    val command = params.optString("command").trim()
+                    if (command.isEmpty()) {
+                        throw DeviceActionException(
+                            DeviceDenial(DeviceDenial.BAD_REQUEST, "shizuku/exec 缺少必填参数 command"),
+                        )
+                    }
+                    val cwd = params.optString("cwd").takeIf { it.isNotBlank() }
+                    val timeoutMs = params.optInt("timeoutMs", 30_000)
+                    val maxOutputBytes = params.optInt("maxOutputBytes", 256 * 1024)
+                    val async = params.optBoolean("async", false)
+                    if (async || timeoutMs > 30_000) {
+                        DeviceShizuku.startExecJob(context, command, cwd, timeoutMs, maxOutputBytes)
+                    } else {
+                        DeviceShizuku.execSync(context, command, cwd, timeoutMs, maxOutputBytes)
+                    }
+                }
+                "/app/shizuku/unbind" -> {
+                    DeviceShizuku.unbindIfBound(context)
+                    BridgeHttpResponse.okRaw(JSONObject().put("unbound", true))
+                }
 
                 // --- Async Job Tracking ---
                 "/app/jobs" -> BridgeHttpResponse.okRaw(
@@ -170,6 +199,8 @@ class DeviceBridgeRouter(
         put("sdkInt", Build.VERSION.SDK_INT)
         put("agslSupported", store.supportsAgsl())
         put("mediaReadGranted", store.hasMediaReadPermission())
+        put("mediaFullGranted", store.hasFullMediaReadPermission())
+        put("shizuku", DeviceShizuku.status(context))
         put("workspace", DeviceWorkspace.guestPath())
         put("capabilities", capabilityArray())
         DeviceBridgeController.lastUnpairedReport()?.let { put("lastUnpaired", it) }
@@ -221,6 +252,10 @@ class DeviceBridgeRouter(
             "/app/browser/cookies",
             "/app/browser/close",
             "/app/browser/sessions",
+            "/app/browser/close_all",
+            "/app/shizuku/status",
+            "/app/shizuku/exec",
+            "/app/shizuku/unbind",
             "/app/jobs",
             "/app/jobs/status",
             "/app/jobs/cancel",

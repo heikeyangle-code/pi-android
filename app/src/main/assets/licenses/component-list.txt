@@ -154,6 +154,11 @@
       许可证    Apache-2.0
       上游      https://github.com/Kotlin
 
+  AndroidX Media3（transformer / effect / common / inspector）
+      版本      1.11.1
+      许可证    Apache-2.0
+      上游      https://github.com/androidx/media
+
   Shizuku API
       版本      13.1.5
       许可证    MIT

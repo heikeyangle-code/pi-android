@@ -1,8 +1,5 @@
-# Built-in Android Extension (`builtin:pi-android-bridge`)
+# Bundled Pi Extensions
 
-Pre-compiled into `app/src/main/assets/guest/sdk-host/host.bundle.mjs` via `tools/sdk-host/build-bundle.mjs`.
+Extensions in this directory are copied into the guest's `$HOME/.pi/agent/extensions/` by `PiEngineHost` on startup so Pi 1.7.0 discovers them automatically.
 
-| File | Purpose |
-| :--- | :--- |
-| `pi-android-bridge/index.ts` | Registers 4 native Android media & GPU tools (`media_library`, `video_compose`, `web_render`, `shader_render`) under namespace `android_media` with 0-token idle overhead and `deferred` exposure for secondary GPU renderers |
-| `pi-android-bridge/client.ts` | Reads `device-bridge.json` (0-HTTP cold-start `usableCapabilities` snapshot), sends authenticated loopback HTTP calls to `127.0.0.1:3175`, and polls async render jobs with `AbortSignal` cancellation |
+- `pi-android-bridge/`: Registers 6 native Android tools across 4 opt-in capability groups (`media_library`, `video_compose`, `android_shizuku`, plus deferred `web_browser`, `web_render`, and `shader_render`) backed by the local loopback bridge (`127.0.0.1:3175`). Consumes 0 prompt tokens when all capability groups are off.

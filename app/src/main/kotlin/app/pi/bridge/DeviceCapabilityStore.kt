@@ -125,6 +125,18 @@ class DeviceCapabilityStore private constructor(context: Context) {
         // codecs/GPU directly; no extra runtime permission is required to start.
         DeviceCapability.VideoEngine -> null
         DeviceCapability.GpuRenderer -> null
+
+        DeviceCapability.ShizukuShell ->
+            if (DeviceShizuku.isReady()) {
+                null
+            } else {
+                val note = DeviceShizuku.status(appContext).optString("note", "Shizuku 不可用。")
+                DeviceDenial(
+                    code = DeviceDenial.NO_PERMISSION,
+                    reason = note,
+                    hint = "请在「设置 → 设备能力 → Shizuku 设备 Shell」安装、启动并授权 Shizuku。",
+                )
+            }
     }
 
     /**
@@ -146,6 +158,28 @@ class DeviceCapabilityStore private constructor(context: Context) {
             granted(Manifest.permission.READ_EXTERNAL_STORAGE)
         }
     }
+
+    /** True when every granular media permission (images, video, audio) or full storage access is granted. */
+    fun hasFullMediaReadPermission(): Boolean {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && Environment.isExternalStorageManager()) {
+            return true
+        }
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            granted(Manifest.permission.READ_MEDIA_IMAGES) &&
+                granted(Manifest.permission.READ_MEDIA_VIDEO) &&
+                granted(Manifest.permission.READ_MEDIA_AUDIO)
+        } else {
+            granted(Manifest.permission.READ_EXTERNAL_STORAGE)
+        }
+    }
+
+    /** Subset of [mediaPermissionsToRequest] not yet granted by the user. */
+    fun missingMediaPermissions(): List<String> =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && Environment.isExternalStorageManager()) {
+            emptyList()
+        } else {
+            mediaPermissionsToRequest().filterNot { granted(it) }
+        }
 
     /** Permissions to request when the user taps「授予媒体读取权限」. */
     fun mediaPermissionsToRequest(): List<String> = buildList {

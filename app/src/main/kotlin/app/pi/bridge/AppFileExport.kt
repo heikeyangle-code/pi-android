@@ -7,10 +7,16 @@ import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
+import android.util.Base64
+import android.util.Base64InputStream
 import android.webkit.MimeTypeMap
 import org.json.JSONObject
+import java.io.BufferedOutputStream
 import java.io.File
+import java.io.IOException
+import java.io.InputStream
 import java.io.OutputStream
+import java.io.OutputStreamWriter
 import java.util.Locale
 
 /**
@@ -35,6 +41,8 @@ object AppFileExport {
     )
 
     private const val MIME_SNIFF_BYTES = 512
+    private const val COPY_BUFFER_BYTES = 64 * 1024
+    private const val MAX_FILE_NAME_LEN = 120
 
     fun mimeTypeForFileName(name: String): String {
         val suffix = name.substringAfterLast('.', "").lowercase(Locale.US)
@@ -92,47 +100,87 @@ object AppFileExport {
         sourceFile: File? = null,
     ): JSONObject {
         val safeName = sanitizeName(name)
-        val memoryBytes: ByteArray? = when {
-            sourceFile != null -> null
-            base64 != null -> runCatching { android.util.Base64.decode(base64, android.util.Base64.DEFAULT) }
-                .getOrElse {
+        val effectiveMime = mimeType.trim().let {
+            if (it.isEmpty() || it == "*/*") "application/octet-stream" else it
+        }
+
+        when {
+            sourceFile != null -> {
+                runCatching { sourceFile.inputStream().close() }.onFailure { error ->
                     throw DeviceActionException(
-                        DeviceDenial(DeviceDenial.BAD_REQUEST, "base64 无法解码：${it.message}"),
+                        DeviceDenial(
+                            code = DeviceDenial.ERROR,
+                            reason = "读不到要导出的文件：${error.message}",
+                            hint = "文件可能已经被删掉或改名，重新打开一次再导出。",
+                        ),
                     )
                 }
-            text != null -> text.toByteArray(Charsets.UTF_8)
+                if (sourceFile.length() == 0L) {
+                    throw DeviceActionException(DeviceDenial(DeviceDenial.BAD_REQUEST, "导出内容为空。"))
+                }
+            }
+            base64 != null -> {
+                if (base64.isBlank()) {
+                    throw DeviceActionException(DeviceDenial(DeviceDenial.BAD_REQUEST, "导出内容为空。"))
+                }
+            }
+            text != null -> {
+                if (text.isEmpty()) {
+                    throw DeviceActionException(DeviceDenial(DeviceDenial.BAD_REQUEST, "导出内容为空。"))
+                }
+            }
             else -> throw DeviceActionException(
                 DeviceDenial(DeviceDenial.BAD_REQUEST, "导出需要 content、base64 或文件路径之一。"),
             )
         }
-        if (sourceFile != null) {
-            runCatching { sourceFile.inputStream().close() }.onFailure { error ->
-                throw DeviceActionException(
-                    DeviceDenial(
-                        code = DeviceDenial.ERROR,
-                        reason = "读不到要导出的文件：${error.message}",
-                        hint = "文件可能已经被删掉或改名，重新打开一次再导出。",
-                    ),
-                )
+
+        val writePayload: (OutputStream) -> Long = { rawStream ->
+            val counting = CountingOutputStream(rawStream)
+            when {
+                sourceFile != null -> {
+                    sourceFile.inputStream().use { input ->
+                        input.copyTo(counting, COPY_BUFFER_BYTES)
+                    }
+                }
+                base64 != null -> {
+                    try {
+                        Base64InputStream(CharSequenceAsciiInputStream(base64), Base64.DEFAULT).use { decoded ->
+                            decoded.copyTo(counting, COPY_BUFFER_BYTES)
+                        }
+                    } catch (error: IOException) {
+                        val msg = error.message.orEmpty()
+                        if (msg.contains("base-64", ignoreCase = true) || msg.contains("base64", ignoreCase = true)) {
+                            throw DeviceActionException(
+                                DeviceDenial(DeviceDenial.BAD_REQUEST, "base64 无法解码：${error.message}"),
+                            )
+                        }
+                        throw error
+                    } catch (error: IllegalArgumentException) {
+                        throw DeviceActionException(
+                            DeviceDenial(DeviceDenial.BAD_REQUEST, "base64 无法解码：${error.message}"),
+                        )
+                    }
+                }
+                else -> {
+                    val buffered = BufferedOutputStream(counting, COPY_BUFFER_BYTES)
+                    val writer = OutputStreamWriter(buffered, Charsets.UTF_8)
+                    writer.write(requireNotNull(text))
+                    writer.flush()
+                    buffered.flush()
+                }
             }
-        }
-        val byteCount: Long = sourceFile?.length() ?: memoryBytes?.size?.toLong() ?: 0L
-        if (byteCount == 0L) {
-            throw DeviceActionException(DeviceDenial(DeviceDenial.BAD_REQUEST, "导出内容为空。"))
-        }
-        val writePayload: (OutputStream) -> Unit = { stream ->
-            if (sourceFile != null) {
-                sourceFile.inputStream().use { input -> input.copyTo(stream) }
-            } else {
-                stream.write(requireNotNull(memoryBytes))
+            counting.flush()
+            if (counting.bytesWritten == 0L) {
+                throw DeviceActionException(DeviceDenial(DeviceDenial.BAD_REQUEST, "导出内容为空。"))
             }
+            counting.bytesWritten
         }
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val resolver = context.contentResolver
             val values = ContentValues().apply {
                 put(MediaStore.Downloads.DISPLAY_NAME, safeName)
-                put(MediaStore.Downloads.MIME_TYPE, mimeType)
+                put(MediaStore.Downloads.MIME_TYPE, effectiveMime)
                 put(MediaStore.Downloads.IS_PENDING, 1)
             }
             val collection = MediaStore.Downloads.EXTERNAL_CONTENT_URI
@@ -144,8 +192,9 @@ object AppFileExport {
                         hint = "请确认存储空间充足、不在受限工作资料中。",
                     ),
                 )
+            val writtenBytes: Long
             try {
-                resolver.openOutputStream(uri)?.use { stream -> writePayload(stream) }
+                writtenBytes = resolver.openOutputStream(uri)?.use { stream -> writePayload(stream) }
                     ?: throw DeviceActionException(DeviceDenial(DeviceDenial.ERROR, "无法打开输出流。"))
                 values.clear()
                 values.put(MediaStore.Downloads.IS_PENDING, 0)
@@ -161,41 +210,136 @@ object AppFileExport {
                 put("uri", uri.toString())
                 put("displayName", safeName)
                 put("location", "Download")
-                put("bytes", byteCount)
-                put("mimeType", mimeType)
+                put("bytes", writtenBytes)
+                put("mimeType", effectiveMime)
             }
         }
 
         @Suppress("DEPRECATION")
         val directory = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
-        val target = File(directory, safeName)
+        var target: File? = null
         return try {
             directory.mkdirs()
-            target.outputStream().use { stream -> writePayload(stream) }
+            val outFile = resolveUniqueFile(directory, safeName)
+            target = outFile
+            val writtenBytes = outFile.outputStream().use { stream -> writePayload(stream) }
             JSONObject().apply {
-                put("uri", Uri.fromFile(target).toString())
-                put("displayName", safeName)
+                put("uri", Uri.fromFile(outFile).toString())
+                put("displayName", outFile.name)
                 put("location", "Download")
-                put("bytes", byteCount)
-                put("mimeType", mimeType)
+                put("bytes", writtenBytes)
+                put("mimeType", effectiveMime)
                 put("legacyPath", true)
             }
-        } catch (_: Exception) {
+        } catch (error: DeviceActionException) {
+            runCatching { target?.delete() }
+            throw error
+        } catch (error: SecurityException) {
+            runCatching { target?.delete() }
             throw DeviceActionException(
                 DeviceDenial(
                     code = DeviceDenial.NO_PERMISSION,
-                    reason = "Android ${Build.VERSION.RELEASE} 写 Download 需存储权限。",
+                    reason = "Android ${Build.VERSION.RELEASE} 写 Download 需存储权限：${error.message}",
                     hint = "请在系统设置中授予存储权限后重试。",
                 ),
+            )
+        } catch (error: IOException) {
+            runCatching { target?.delete() }
+            throw DeviceActionException(
+                DeviceDenial(DeviceDenial.ERROR, "写入 Download 失败：${error.message}"),
+            )
+        } catch (error: Exception) {
+            runCatching { target?.delete() }
+            throw DeviceActionException(
+                DeviceDenial(DeviceDenial.ERROR, "写入 Download 失败：${error.message}"),
             )
         }
     }
 
     internal fun sanitizeName(name: String): String {
-        val cleaned = name.trim().replace('\\', '/').substringAfterLast('/')
+        val raw = name.trim().replace('\\', '/').substringAfterLast('/')
+        val sb = StringBuilder(raw.length)
+        for (ch in raw) {
+            if (ch.code < 0x20 || ch.code == 0x7F || ch in ":*?\"<>|") {
+                sb.append('_')
+            } else {
+                sb.append(ch)
+            }
+        }
+        val cleaned = sb.toString()
             .replace("..", "_")
             .trim()
-        val safe = if (cleaned.isEmpty() || cleaned.startsWith(".")) "pi-export-${System.currentTimeMillis()}.txt" else cleaned
-        return if (safe.length <= 120) safe else safe.take(120)
+        val safe = if (cleaned.isEmpty() || cleaned.startsWith(".")) {
+            "pi-export-${System.currentTimeMillis()}.txt"
+        } else {
+            cleaned
+        }
+        if (safe.length <= MAX_FILE_NAME_LEN) return safe
+        val dotIdx = safe.lastIndexOf('.')
+        if (dotIdx > 0 && dotIdx < safe.length - 1) {
+            val ext = safe.substring(dotIdx)
+            if (ext.length <= 24) {
+                val stemMax = (MAX_FILE_NAME_LEN - ext.length).coerceAtLeast(1)
+                val stem = safe.substring(0, stemMax).trimEnd('.', ' ').ifEmpty { "export" }
+                return stem + ext
+            }
+        }
+        return safe.take(MAX_FILE_NAME_LEN)
+    }
+
+    private fun resolveUniqueFile(dir: File, fileName: String): File {
+        val initial = File(dir, fileName)
+        if (!initial.exists()) return initial
+        val dotIdx = fileName.lastIndexOf('.')
+        val (stem, ext) = if (dotIdx > 0 && dotIdx < fileName.length - 1) {
+            fileName.substring(0, dotIdx) to fileName.substring(dotIdx)
+        } else {
+            fileName to ""
+        }
+        var index = 1
+        while (index < 10_000) {
+            val candidate = File(dir, "${stem}_$index$ext")
+            if (!candidate.exists()) return candidate
+            index++
+        }
+        return File(dir, "${stem}_${System.currentTimeMillis()}$ext")
+    }
+
+    private class CountingOutputStream(private val delegate: OutputStream) : OutputStream() {
+        var bytesWritten: Long = 0L
+            private set
+
+        override fun write(b: Int) {
+            delegate.write(b)
+            bytesWritten++
+        }
+
+        override fun write(b: ByteArray, off: Int, len: Int) {
+            delegate.write(b, off, len)
+            bytesWritten += len.toLong()
+        }
+
+        override fun flush() {
+            delegate.flush()
+        }
+    }
+
+    private class CharSequenceAsciiInputStream(private val seq: CharSequence) : InputStream() {
+        private var pos = 0
+
+        override fun read(): Int {
+            if (pos >= seq.length) return -1
+            return seq[pos++].code and 0xFF
+        }
+
+        override fun read(b: ByteArray, off: Int, len: Int): Int {
+            if (len == 0) return 0
+            if (pos >= seq.length) return -1
+            val count = minOf(len, seq.length - pos)
+            for (i in 0 until count) {
+                b[off + i] = (seq[pos++].code and 0xFF).toByte()
+            }
+            return count
+        }
     }
 }

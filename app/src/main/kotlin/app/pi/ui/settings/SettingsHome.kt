@@ -360,8 +360,8 @@ private fun buildCustomSearchEntries(): List<CustomSearchEntry> = listOf(
     CustomSearchEntry(
         routeKey = "hub:device",
         title = tr("设备能力", "Device Capabilities"),
-        subtitle = tr("无障碍屏幕自动化、通知监听、Shizuku 设备 Shell", "Accessibility automation, notification access, Shizuku device shell"),
-        keywords = "device capability accessibility shizuku notification bridge permission",
+        subtitle = tr("相册媒体库、Media3 视频剪辑、GPU/WebView 渲染、Shizuku Shell", "MediaStore library, Media3 video editing, GPU/WebView render, Shizuku shell"),
+        keywords = "device capability media library media3 video gpu agsl webview browser shizuku shell bridge permission",
     ),
     CustomSearchEntry(
         routeKey = "hub:terminal",

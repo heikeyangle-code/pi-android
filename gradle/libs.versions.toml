@@ -24,6 +24,7 @@ webkit = "1.13.0"
 # 1.11.1 declares minCompileSdk=36, minAndroidGradlePluginVersion=1.0.0, compatible
 # with AGP 8.13.2 and compileSdk 37.
 media3 = "1.11.1"
+shizuku = "13.1.5"
 
 # Rich rendering (Phase 2–5): AndroidSVG (Apache-2.0), jsoup (MIT), SnakeYAML (Apache-2.0).
 androidsvg = "1.4"
@@ -62,6 +63,8 @@ media3-transformer = { module = "androidx.media3:media3-transformer", version.re
 media3-effect = { module = "androidx.media3:media3-effect", version.ref = "media3" }
 media3-common = { module = "androidx.media3:media3-common", version.ref = "media3" }
 media3-inspector = { module = "androidx.media3:media3-inspector", version.ref = "media3" }
+shizuku-api = { module = "dev.rikka.shizuku:api", version.ref = "shizuku" }
+shizuku-provider = { module = "dev.rikka.shizuku:provider", version.ref = "shizuku" }
 
 # --- markdown ---
 # JetBrains CommonMark + GFM AST parser (pure JVM, zero Kotlin metadata conflicts).
