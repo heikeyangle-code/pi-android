@@ -136,4 +136,83 @@ class WorkspaceFilesOperationsTest {
         assertEquals(f1.length() + File(sub, "b.md").length(), dirProps.sizeBytes)
         assertFalse(dirProps.statsTruncated)
     }
+
+    @Test
+    fun `kindOf classifies PDF SVG Archive Media and known text files without sniffing`() = withTempDir { root ->
+        val pdf = File(root, "report.pdf").apply { writeBytes(byteArrayOf(0x25, 0x50, 0x44, 0x46)) }
+        val svg = File(root, "icon.svg").apply { writeText("<svg/>") }
+        val zip = File(root, "pkg.zip").apply { writeBytes(byteArrayOf(0x50, 0x4B, 0x03, 0x04)) }
+        val kt = File(root, "App.kt").apply { writeText("class App") }
+        val makefile = File(root, "Makefile").apply { writeText("all:\n\techo ok\n") }
+
+        assertEquals(WorkspaceEntryKind.Pdf, WorkspaceFiles.kindOf(pdf, sniffContent = false))
+        assertEquals(WorkspaceEntryKind.Svg, WorkspaceFiles.kindOf(svg, sniffContent = false))
+        assertEquals(WorkspaceEntryKind.Archive, WorkspaceFiles.kindOf(zip, sniffContent = false))
+        assertEquals(WorkspaceEntryKind.Text, WorkspaceFiles.kindOf(kt, sniffContent = false))
+        assertEquals(WorkspaceEntryKind.Text, WorkspaceFiles.kindOf(makefile, sniffContent = false))
+        assertTrue(WorkspaceFiles.editableAsText(WorkspaceEntryKind.Svg))
+        assertFalse(WorkspaceFiles.editableAsText(WorkspaceEntryKind.Pdf))
+    }
+
+    @Test
+    fun `detectTextCharset recognizes UTF-16 BOM and GB18030 while rejecting NUL binary`() {
+        val utf16Le = byteArrayOf(0xFF.toByte(), 0xFE.toByte(), 'A'.code.toByte(), 0x00, 'B'.code.toByte(), 0x00)
+        assertEquals(Charsets.UTF_16LE, WorkspaceFiles.detectTextCharset(utf16Le, utf16Le.size))
+
+        val gbBytes = "中文测试".toByteArray(java.nio.charset.Charset.forName("GB18030"))
+        val detectedGb = WorkspaceFiles.detectTextCharset(gbBytes, gbBytes.size)
+        assertNotNull("GB18030 Chinese bytes must not be misclassified as binary", detectedGb)
+
+        val nulBinary = byteArrayOf(0x7F, 'E'.code.toByte(), 'L'.code.toByte(), 'F'.code.toByte(), 0x00, 0x01)
+        assertEquals(null, WorkspaceFiles.detectTextCharset(nulBinary, nulBinary.size))
+    }
+
+    @Test
+    fun `openText streams chunked lines with hasMore and listArchiveEntries previews ZIP contents`() = withTempDir { root ->
+        val bigLog = File(root, "server.log").apply {
+            writeText((1..1200).joinToString("\n") { "log line #$it" })
+        }
+        val firstBatch = WorkspaceFiles.open(bigLog, WorkspaceEntryKind.Text, maxLines = 500) as WorkspaceOpen.Text
+        assertEquals(500, firstBatch.lines.size)
+        assertTrue(firstBatch.hasMore)
+        assertEquals(1200, firstBatch.totalLines)
+
+        val secondBatch = WorkspaceFiles.open(bigLog, WorkspaceEntryKind.Text, maxLines = 1500) as WorkspaceOpen.Text
+        assertEquals(1200, secondBatch.lines.size)
+        assertFalse(secondBatch.hasMore)
+
+        val zip = WorkspaceFiles.zipEntries(listOf(bigLog), root, "logs").getOrThrow()
+        val archive = WorkspaceFiles.open(zip, WorkspaceEntryKind.Archive) as WorkspaceOpen.Archive
+        assertTrue(archive.canExtract)
+        assertEquals(1, archive.totalEntries)
+        assertEquals("server.log", archive.entries.first().path)
+    }
+
+    @Test
+    fun `workspaceDisplayPathFast derives workspace-relative container and device paths without disk IO`() {
+        assertEquals(
+            "src/Main.kt",
+            workspaceDisplayPathFast(
+                workspaceCanonical = "/data/user/0/app.pi/files/pi/runtime/rootfs/root/workspace/proj",
+                rootfsCanonical = "/data/user/0/app.pi/files/pi/runtime/rootfs",
+                filePath = "/data/user/0/app.pi/files/pi/runtime/rootfs/root/workspace/proj/src/Main.kt",
+            ),
+        )
+        assertEquals(
+            "/tmp/out.mp4",
+            workspaceDisplayPathFast(
+                workspaceCanonical = "/data/user/0/app.pi/files/pi/runtime/rootfs/root/workspace/proj",
+                rootfsCanonical = "/data/user/0/app.pi/files/pi/runtime/rootfs",
+                filePath = "/data/user/0/app.pi/files/pi/runtime/rootfs/tmp/out.mp4",
+            ),
+        )
+        assertEquals(
+            "/storage/emulated/0/Download/demo.pdf",
+            workspaceDisplayPathFast(
+                workspaceCanonical = "/data/user/0/app.pi/files/pi/runtime/rootfs/root/workspace/proj",
+                rootfsCanonical = "/data/user/0/app.pi/files/pi/runtime/rootfs",
+                filePath = "/storage/emulated/0/Download/demo.pdf",
+            ),
+        )
+    }
 }

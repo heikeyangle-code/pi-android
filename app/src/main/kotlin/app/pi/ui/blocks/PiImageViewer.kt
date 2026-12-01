@@ -280,6 +280,7 @@ internal fun PiImageViewerSurface(
     image: PiImageViewerSource,
     onDismiss: () -> Unit,
     onMessage: (String) -> Unit,
+    showFloatingControls: Boolean = true,
 ) {
     val palette = PiTheme.palette
     val context = LocalContext.current
@@ -664,46 +665,48 @@ internal fun PiImageViewerSurface(
             }
         }
 
-        // ③ 右上角两颗毛玻璃悬浮圆钮（避让状态栏，亮/暗图上均清晰可见）。
-        Row(
-            modifier = Modifier
-                .align(Alignment.TopEnd)
-                .statusBarsPadding()
-                .padding(PiSpacing.pageHorizontal),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Surface(
-                onClick = { saveToDownloads() },
-                enabled = !saving,
-                modifier = Modifier.size(40.dp),
-                shape = CircleShape,
-                color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.88f),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        // ③ 右上角两颗毛玻璃悬浮圆钮（避让状态栏，亮/暗图上均清晰可见；嵌入 WorkspaceViewer 时隐藏防双顶栏）。
+        if (showFloatingControls) {
+            Row(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .statusBarsPadding()
+                    .padding(PiSpacing.pageHorizontal),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = Icons.Filled.Download,
-                        contentDescription = tr("保存到下载目录", "Save to Downloads"),
-                        tint = palette.text,
-                        modifier = Modifier.size(20.dp),
-                    )
+                Surface(
+                    onClick = { saveToDownloads() },
+                    enabled = !saving,
+                    modifier = Modifier.size(40.dp),
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.88f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Filled.Download,
+                            contentDescription = tr("保存到下载目录", "Save to Downloads"),
+                            tint = palette.text,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
                 }
-            }
-            Surface(
-                onClick = onDismiss,
-                modifier = Modifier.size(40.dp),
-                shape = CircleShape,
-                color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.88f),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = Icons.Filled.Close,
-                        contentDescription = tr("关闭", "Close"),
-                        tint = palette.text,
-                        modifier = Modifier.size(20.dp),
-                    )
+                Surface(
+                    onClick = onDismiss,
+                    modifier = Modifier.size(40.dp),
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.88f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Filled.Close,
+                            contentDescription = tr("关闭", "Close"),
+                            tint = palette.text,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
                 }
             }
         }

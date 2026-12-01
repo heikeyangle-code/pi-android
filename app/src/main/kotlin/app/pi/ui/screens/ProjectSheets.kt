@@ -53,7 +53,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -64,18 +66,19 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.pi.i18n.tr
+import app.pi.protocol.ToolDiff
+import app.pi.protocol.TranscriptItem
 import app.pi.runtime.WorkspaceChoice
 import app.pi.runtime.WorkspaceStore
+import app.pi.ui.blocks.DiffBlock
 import app.pi.ui.components.PiAutoFocus
 import app.pi.ui.components.PiDialog
 import app.pi.ui.components.PiDialogAction
@@ -329,17 +332,25 @@ internal data class WorkspaceMenuTarget(
     val modifiedAt: Long,
 )
 
-internal fun menuTargetFor(path: String, file: File, fromSession: Boolean): WorkspaceMenuTarget =
-    WorkspaceMenuTarget(
+internal fun menuTargetFor(
+    path: String,
+    file: File,
+    fromSession: Boolean,
+    knownKind: WorkspaceEntryKind? = null,
+    knownSize: Long? = null,
+    knownModifiedAt: Long? = null,
+): WorkspaceMenuTarget {
+    val isDir = knownKind == WorkspaceEntryKind.Directory || (knownKind == null && file.isDirectory)
+    return WorkspaceMenuTarget(
         path = path,
         file = file,
-        isDirectory = file.isDirectory,
-        // 与目录树/查看器同一个判据（`WorkspaceFiles.kindOf`），菜单据此决定给不给「编辑」。
-        kind = if (file.isDirectory) WorkspaceEntryKind.Directory else WorkspaceFiles.kindOf(file),
+        isDirectory = isDir,
+        kind = knownKind ?: if (isDir) WorkspaceEntryKind.Directory else WorkspaceFiles.kindOf(file, sniffContent = false),
         fromSession = fromSession,
-        sizeBytes = if (file.isFile) file.length() else 0L,
-        modifiedAt = file.lastModified(),
+        sizeBytes = knownSize ?: if (!isDir && file.isFile) file.length() else 0L,
+        modifiedAt = knownModifiedAt ?: file.lastModified(),
     )
+}
 
 @Composable
 internal fun WorkspaceMenuSheet(
@@ -744,24 +755,35 @@ internal fun WorkspaceNameDialog(
                 )
             }
         } else {
+        val dialogContext = LocalContext.current
         val trimmed = name.trim()
+        val conflictExists by produceState(initialValue = false, dialog, trimmed) {
+            value = when {
+                trimmed.isEmpty() -> false
+                dialog.kind == WorkspaceInputKind.NewWorkspace -> withContext(Dispatchers.IO) {
+                    File(WorkspaceStore.root(dialogContext), trimmed).exists()
+                }
+                dialog.kind == WorkspaceInputKind.NewFile ||
+                    dialog.kind == WorkspaceInputKind.NewDir ||
+                    (dialog.kind == WorkspaceInputKind.Rename && trimmed != dialog.initial) -> {
+                    val parent = dialog.absoluteParent
+                    if (parent == null) false
+                    else withContext(Dispatchers.IO) { File(parent, trimmed).exists() }
+                }
+                else -> false
+            }
+        }
         val problem = when (dialog.kind) {
             WorkspaceInputKind.RenameWorkspace -> if (trimmed.isEmpty()) tr("名字不能为空。", "Name cannot be empty.") else null
             WorkspaceInputKind.NewWorkspace ->
                 if (trimmed.isEmpty()) null
                 else WorkspaceChoice.nameProblem(trimmed)
-                    ?: if (File(WorkspaceStore.root(LocalContext.current), trimmed).exists()) tr("已经有叫「$trimmed」的项目了。", "A project named \"$trimmed\" already exists.") else null
+                    ?: if (conflictExists) tr("已经有叫「$trimmed」的项目了。", "A project named \"$trimmed\" already exists.") else null
             WorkspaceInputKind.CompressZip -> WorkspaceFiles.nameProblem(name)
-            else -> WorkspaceFiles.nameProblem(name) ?: run {
-                val parent = dialog.absoluteParent
-                if (parent != null && trimmed.isNotEmpty() &&
-                    !(dialog.kind == WorkspaceInputKind.Rename && trimmed == dialog.initial) &&
-                    File(parent, trimmed).exists()
-                ) {
-                    tr("这里已经有叫「$trimmed」的文件或文件夹了。", "A file or folder named \"$trimmed\" already exists here.")
-                } else {
-                    null
-                }
+            else -> WorkspaceFiles.nameProblem(name) ?: if (conflictExists) {
+                tr("这里已经有叫「$trimmed」的文件或文件夹了。", "A file or folder named \"$trimmed\" already exists here.")
+            } else {
+                null
             }
         }
         val canSubmit = trimmed.isNotEmpty() && problem == null
@@ -997,13 +1019,32 @@ internal fun relativeTime(epochMillis: Long): String {
 internal fun workspaceDisplayPath(workspace: File, file: File, guestRootfs: File? = null): String {
     val base = runCatching { workspace.canonicalPath }.getOrDefault(workspace.absolutePath).trimEnd('/')
     val created = runCatching { file.canonicalPath }.getOrDefault(file.absolutePath)
-    if (base.isNotEmpty() && created.startsWith("$base/")) {
-        return created.removePrefix("$base/")
+    return workspaceDisplayPathFast(
+        workspaceCanonical = base,
+        rootfsCanonical = guestRootfs?.let { runCatching { it.canonicalPath }.getOrDefault(it.absolutePath).trimEnd('/') },
+        filePath = created,
+    )
+}
+
+/** Pure-string display path derivation (zero disk I/O — safe inside LazyColumn composition). */
+internal fun workspaceDisplayPathFast(
+    workspaceCanonical: String,
+    rootfsCanonical: String?,
+    filePath: String,
+): String {
+    val cleanBase = workspaceCanonical.trimEnd('/')
+    val cleanFile = filePath.trimEnd('/')
+    if (cleanBase.isNotEmpty() && cleanFile.startsWith("$cleanBase/")) {
+        return cleanFile.removePrefix("$cleanBase/")
     }
-    if (guestRootfs != null) {
-        return app.pi.runtime.GuestWorkspacePath.hostToGuest(guestRootfs, file)
+    if (!rootfsCanonical.isNullOrEmpty()) {
+        val cleanRoot = rootfsCanonical.trimEnd('/')
+        if (cleanFile == cleanRoot) return "/"
+        if (cleanFile.startsWith("$cleanRoot/")) {
+            return "/" + cleanFile.removePrefix("$cleanRoot/")
+        }
     }
-    return created
+    return filePath
 }
 
 // ================================================================ 浮层：快速位置跳转
@@ -1016,13 +1057,6 @@ private data class QuickLocationItem(
     val onClick: () -> Unit,
 )
 
-/**
- * Studio location & ancestor jump sheet:
- * - Current real path copy card (`sheetCardBg`)
- * - 2×3 Studio quick-location grid (Current Project, Container `/`, Home `/root`,
- *   Pi Config `~/.pi/agent`, Temp `/tmp`, Phone Storage `/storage/emulated/0`)
- * - Full real ancestor chain with `当前项目` and `正在浏览` badges.
- */
 @Composable
 internal fun WorkspaceLocationSheet(
     currentPath: String,
@@ -1039,8 +1073,7 @@ internal fun WorkspaceLocationSheet(
 ) {
     val palette = PiTheme.palette
     val haptic = LocalHapticFeedback.current
-    @Suppress("DEPRECATION")
-    val clipboard = LocalClipboardManager.current
+    val context = LocalContext.current
     val prettyCurrent = remember(currentPath, browsingHostFs) {
         if (browsingHostFs) currentPath else app.pi.runtime.GuestWorkspacePath.shortenForDisplay(currentPath)
     }
@@ -1122,7 +1155,6 @@ internal fun WorkspaceLocationSheet(
         },
         maxBodyHeight = ROOT_SHEET_BODY_MAX,
     ) {
-        // Real path copy card
         val cardShape = RoundedCornerShape(12.dp)
         Row(
             modifier = Modifier
@@ -1159,7 +1191,7 @@ internal fun WorkspaceLocationSheet(
                     .background(PiSheetChromeMetrics.sheetControlBg)
                     .clickable {
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        clipboard.setText(AnnotatedString(currentPath))
+                        copyToClipboard(context, currentPath)
                         onCopyPath(prettyCurrent)
                     },
                 contentAlignment = Alignment.Center,
@@ -1600,7 +1632,9 @@ internal fun WorkspacePropertiesSheet(
         val kindText = when {
             p.isSymlink -> tr("符号链接", "Symbolic link")
             p.isDirectory -> tr("文件夹", "Folder")
-            WorkspaceFiles.isZipFile(file) -> tr("ZIP 压缩包", "ZIP archive")
+            p.kind == WorkspaceEntryKind.Pdf -> tr("PDF 文档", "PDF document")
+            p.kind == WorkspaceEntryKind.Svg -> tr("SVG 矢量图", "SVG graphic")
+            p.kind == WorkspaceEntryKind.Archive -> if (WorkspaceFiles.isZipFile(file)) tr("ZIP 压缩包", "ZIP archive") else WorkspaceFiles.binaryLabel(file)
             p.kind == WorkspaceEntryKind.Image -> tr("图片文件", "Image")
             p.kind == WorkspaceEntryKind.Media -> if (WorkspaceFiles.isAudioOnly(file)) tr("音频文件", "Audio") else tr("视频文件", "Video")
             p.kind == WorkspaceEntryKind.Html -> tr("HTML 网页", "HTML document")
@@ -1752,4 +1786,135 @@ private fun PropertyPathRow(
         }
     }
 }
+
+// ================================================================ 浮层：本会话改动
+
+/**
+ * On-demand bottom sheet listing files modified in the current session (plus any active pending write).
+ * Keeps directory browsing 100% clean across all folder depths while letting users open files or
+ * inspect inline diffs with one tap.
+ */
+@Composable
+internal fun SessionChangesSheet(
+    pendingWrite: WorkspacePendingWrite?,
+    changed: List<ProjectFile>,
+    transcript: List<TranscriptItem>,
+    guestWorkspace: String,
+    onClose: () -> Unit,
+    onOpenFile: (ProjectFile) -> Unit,
+    onMenuFile: (ProjectFile) -> Unit,
+) {
+    val palette = PiTheme.palette
+    val totalCount = changed.size + (if (pendingWrite != null && changed.none { it.path == pendingWrite.path }) 1 else 0)
+    WsSheet(
+        title = tr("本会话改动", "Changed This Session"),
+        onClose = onClose,
+        subtitle = tr("共 $totalCount 个文件 · 点击直接打开，点 diff 徽标查看改动", "$totalCount ${if (totalCount == 1) "file" else "files"} · tap to open, tap diff badge to inspect"),
+        maxBodyHeight = ROOT_SHEET_BODY_MAX,
+    ) {
+        if (pendingWrite != null) {
+            WsCard {
+                WsRow(
+                    title = pendingWrite.path.trimEnd('/').substringAfterLast('/').ifEmpty { pendingWrite.path },
+                    strong = true,
+                    lead = { EntryGlyph(WorkspaceEntryKind.Text, pendingWrite.path) },
+                    badge = { WsBadge(text = tr("写入中", "Writing"), tone = StateTone.Warning) },
+                    meta = buildString {
+                        val dir = pendingWrite.path.trimEnd('/').substringBeforeLast('/', "").ifEmpty { null }
+                        if (dir != null) append(dir).append(" · ")
+                        append(
+                            if (pendingWrite.action == ProjectFileAction.Edited) tr("正在编辑", "Editing")
+                            else tr("正在写入", "Writing"),
+                        )
+                        if (pendingWrite.receivedLines > 0) {
+                            append(" · ").append(pendingWrite.receivedLines).append(tr(" 行", " lines"))
+                        }
+                    },
+                )
+            }
+            if (changed.isNotEmpty()) Spacer(Modifier.height(10.dp))
+        }
+        val visible = remember(changed, pendingWrite) {
+            if (pendingWrite == null) changed else changed.filter { it.path != pendingWrite.path }
+        }
+        if (visible.isEmpty() && pendingWrite == null) {
+            WsCard {
+                WsRow(
+                    title = tr("本次会话暂无文件改动", "No files modified in this session"),
+                    meta = tr("Pi 或你编辑过的文件会自动出现在这里。", "Files written or edited by pi or you appear here."),
+                )
+            }
+        } else if (visible.isNotEmpty()) {
+            WsCard {
+                visible.forEachIndexed { index, file ->
+                    if (index > 0) WsHairline(startInset = WsIconHairlineStart)
+                    val diff: ToolDiff? = remember(transcript, file.path) { diffFor(transcript, file.path) }
+                    val durationMs = remember(transcript, file.path, guestWorkspace) {
+                        WorkspaceFiles.durationFor(transcript, file.path, guestWorkspace)
+                    }
+                    var diffOpen by rememberSaveable(file.path) { mutableStateOf(false) }
+                    val fileName = file.path.trimEnd('/').substringAfterLast('/').ifEmpty { file.path }
+                    val dirPrefix = file.path.trimEnd('/').substringBeforeLast('/', "").ifEmpty { null }
+                    Column(Modifier.fillMaxWidth()) {
+                        WsRow(
+                            title = fileName,
+                            lead = { EntryGlyph(WorkspaceEntryKind.Text, fileName) },
+                            meta = buildString {
+                                if (dirPrefix != null) append(dirPrefix).append(" · ")
+                                append(file.action.label)
+                                durationMs?.takeIf { it > 0 }?.let {
+                                    append(" · ").append(app.pi.ui.blocks.formatDuration(it))
+                                }
+                                append(" · ").append(relativeTime(file.at))
+                            },
+                            value = if (file.hasDiff) {
+                                {
+                                    Surface(
+                                        onClick = { if (diff != null) diffOpen = !diffOpen },
+                                        shape = RoundedCornerShape(8.dp),
+                                        color = if (diffOpen) palette.accent.copy(alpha = 0.14f) else PiSheetChromeMetrics.sheetControlBg,
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                        ) {
+                                            Text(
+                                                "+${file.added}",
+                                                style = PiTheme.text.monoSmall,
+                                                color = palette.toolDiffAdded,
+                                            )
+                                            if (file.removed > 0) {
+                                                Text(
+                                                    "−${file.removed}",
+                                                    style = PiTheme.text.monoSmall,
+                                                    color = palette.toolDiffRemoved,
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            } else {
+                                null
+                            },
+                            trail = { WsMoreButton(onClick = { onMenuFile(file) }) },
+                            onClick = { onOpenFile(file) },
+                        )
+                        if (diffOpen && diff != null) {
+                            DiffBlock(
+                                item = diff,
+                                modifier = Modifier.padding(
+                                    start = PiSettingsMetrics.rowPaddingHorizontal,
+                                    end = PiSettingsMetrics.rowPaddingHorizontal,
+                                    bottom = 10.dp,
+                                ),
+                                defaultExpanded = true,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 
