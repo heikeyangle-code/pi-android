@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -43,6 +44,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.onSizeChanged
@@ -796,13 +802,18 @@ internal fun ExtensionPanelCard(
                 .then(if (useInnerScroll) Modifier.heightIn(max = EXPANDED_MAX_HEIGHT) else Modifier)
             Column(modifier = if (useInnerScroll) body.verticalScroll(rememberScrollState()) else body) {
                 if (geometric) {
-                    GeometricAnsiLines(lines = shown, modifier = Modifier.fillMaxWidth())
-                } else if (expanded && wide) {
-                    Column(modifier = Modifier.horizontalScroll(rememberScrollState())) {
+                    GeometricAnsiLines(
+                        lines = shown,
+                        fadeColor = palette.cardBg,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                } else if (wide) {
+                    HorizontalScrollableBody(fadeColor = palette.cardBg) {
                         shown.forEach { line -> PanelLine(line, wrap = false, clipOverflow = true) }
                     }
                 } else {
-                    shown.forEach { line -> PanelLine(line, wrap = expanded && !isPreformatted(line)) }
+                    // 对齐官方 Pi `new Text(line, 1, 0)`：普通文本行自动换行，避免短面板无展开钮时被永久裁断。
+                    shown.forEach { line -> PanelLine(line, wrap = true) }
                 }
             }
         }
@@ -835,10 +846,14 @@ internal fun RenderedAnsiBlock(
     Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(1.dp)) {
         when {
             hasGeometric -> {
-                GeometricAnsiLines(lines = visible, modifier = Modifier.fillMaxWidth())
+                GeometricAnsiLines(
+                    lines = visible,
+                    fadeColor = palette.cardBg,
+                    modifier = Modifier.fillMaxWidth(),
+                )
             }
             hasWide -> {
-                Column(modifier = Modifier.horizontalScroll(rememberScrollState())) {
+                HorizontalScrollableBody(fadeColor = palette.cardBg) {
                     visible.forEach { line ->
                         PanelLine(line, wrap = false, clipOverflow = true)
                     }
@@ -865,9 +880,70 @@ internal fun RenderedAnsiBlock(
  * 像素级终端几何网格行组：不依赖 `BoxWithConstraints`（聊天 `LazyColumn` 行内 100% 安全），
  * 通过 `rememberTextMeasurer` 计算单格宽高并支持横向滑动，保证扩展输出的框线、表格与进度条笔直无缝。
  */
+/**
+ * 在横向可滚容器边缘绘制轻量渐隐提示（纯绘制阶段读取 ScrollState，零重组开销）：
+ * 右侧仍有溢出时给出柔和渐隐，提示用户可左滑查看完整内容；内容完全容纳时不绘制任何装饰。
+ */
+private fun Modifier.horizontalScrollEdgeFade(
+    scrollState: ScrollState,
+    fadeColor: Color,
+): Modifier = drawWithContent {
+    drawContent()
+    val maxScroll = scrollState.maxValue
+    if (maxScroll <= 0) return@drawWithContent
+    val fadePx = 18.dp.toPx().coerceAtMost(size.width * 0.22f)
+    if (fadePx <= 0f) return@drawWithContent
+    if (scrollState.value < maxScroll) {
+        drawRect(
+            brush = Brush.horizontalGradient(
+                colors = listOf(Color.Transparent, fadeColor.copy(alpha = 0.90f)),
+                startX = size.width - fadePx,
+                endX = size.width,
+            ),
+            topLeft = Offset(size.width - fadePx, 0f),
+            size = Size(fadePx, size.height),
+        )
+    }
+    if (scrollState.value > 0) {
+        val leftPx = fadePx * 0.65f
+        drawRect(
+            brush = Brush.horizontalGradient(
+                colors = listOf(fadeColor.copy(alpha = 0.80f), Color.Transparent),
+                startX = 0f,
+                endX = leftPx,
+            ),
+            topLeft = Offset.Zero,
+            size = Size(leftPx, size.height),
+        )
+    }
+}
+
+@Composable
+private fun HorizontalScrollableBody(
+    fadeColor: Color,
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit,
+) {
+    val scrollState = rememberScrollState()
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .horizontalScrollEdgeFade(scrollState, fadeColor),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(scrollState),
+        ) {
+            content()
+        }
+    }
+}
+
 @Composable
 private fun GeometricAnsiLines(
     lines: List<String>,
+    fadeColor: Color = PiTheme.palette.cardBg,
     modifier: Modifier = Modifier,
 ) {
     val density = LocalDensity.current
@@ -880,11 +956,7 @@ private fun GeometricAnsiLines(
         cw to ch
     }
     val maxCols = remember(lines) { lines.maxOfOrNull { visibleColumns(it) }?.coerceAtLeast(1) ?: 1 }
-    Column(
-        modifier = modifier
-            .fillMaxWidth()
-            .horizontalScroll(rememberScrollState()),
-    ) {
+    HorizontalScrollableBody(fadeColor = fadeColor, modifier = modifier) {
         lines.forEach { line ->
             TerminalGridRow(
                 line = line,

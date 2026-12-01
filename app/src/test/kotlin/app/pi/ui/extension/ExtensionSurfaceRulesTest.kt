@@ -165,4 +165,26 @@ class ExtensionSurfaceRulesTest {
         val cols = columnsForFloat(widthPx = 1080, chromePx = 112, charPx = 19.4f)
         assertTrue(terminalGridRowWidthPx(cols, 19.4f) <= 1080 - 112)
     }
+
+    @Test
+    fun `effectiveExtensionColumns keeps 80-col desktop floor on narrow phones and scales up on wide screens`() {
+        assertEquals(80, effectiveExtensionColumns(0))
+        assertEquals(80, effectiveExtensionColumns(-10))
+        assertEquals(80, effectiveExtensionColumns(44))
+        assertEquals(80, effectiveExtensionColumns(46))
+        assertEquals(80, effectiveExtensionColumns(79))
+        assertEquals(80, effectiveExtensionColumns(80))
+        assertEquals(104, effectiveExtensionColumns(104))
+        assertEquals(MAX_COLUMNS, effectiveExtensionColumns(300))
+    }
+
+    @Test
+    fun `surfaceSheetResizeColumns preserves logical width in 1-to-1 zoom mode`() {
+        // Fit mode follows viewport columns
+        assertEquals(80, surfaceSheetResizeColumns(fitWidth = true, viewportCols = 80, currentMeasuredCols = 80, targetCols = 80))
+        assertEquals(46, surfaceSheetResizeColumns(fitWidth = true, viewportCols = 46, currentMeasuredCols = 0, targetCols = 46))
+        // 1:1 mode zooms font without squeezing the extension down to narrow phone viewport width
+        assertEquals(80, surfaceSheetResizeColumns(fitWidth = false, viewportCols = 46, currentMeasuredCols = 80, targetCols = 80))
+        assertEquals(92, surfaceSheetResizeColumns(fitWidth = false, viewportCols = 46, currentMeasuredCols = 0, targetCols = 92))
+    }
 }

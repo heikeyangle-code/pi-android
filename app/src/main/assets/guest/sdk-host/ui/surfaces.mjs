@@ -794,13 +794,18 @@ export class Surfaces {
     return handled;
   }
 
-  /** App 旋转 / 改字号。若传入 surfaceId，仅更新该表面独立尺寸，避免聊天区 widget 栏宽度覆盖全屏 custom 表面。 */
-  resize(width, height, surfaceId = null) {
+  /** App 旋转 / 改字号。若传入 surfaceId，仅更新该表面独立尺寸；reset=true 时清空 override 并恢复跟随全局列宽。 */
+  resize(width, height, surfaceId = null, reset = false) {
     if (surfaceId) {
       const surface = this.byId.get(surfaceId);
       if (!surface || surface.closed) return;
-      if (Number.isFinite(width) && width > 0) surface.overrideWidth = Math.floor(width);
-      if (Number.isFinite(height) && height > 0) surface.overrideHeight = Math.floor(height);
+      if (reset) {
+        surface.overrideWidth = null;
+        surface.overrideHeight = null;
+      } else {
+        if (Number.isFinite(width) && width > 0) surface.overrideWidth = Math.floor(width);
+        if (Number.isFinite(height) && height > 0) surface.overrideHeight = Math.floor(height);
+      }
       surface.component?.invalidate?.();
       this.paint(surface);
       return;

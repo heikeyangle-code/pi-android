@@ -1,6 +1,7 @@
 package app.pi.models
 
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.boolean
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -226,5 +227,84 @@ class ProviderFormTest {
         assertEquals(3, arr.size)
         assertEquals("gpt-4o", arr[1].jsonObject["id"]!!.jsonPrimitive.content)
         assertEquals("128000", arr[1].jsonObject["contextWindow"]!!.jsonPrimitive.content)
+    }
+
+    @Test
+    fun thinkingLevelMapRoundTripToggleAndProbeImport() {
+        // Default 5 levels when map is empty
+        assertEquals(
+            listOf("off", "minimal", "low", "medium", "high"),
+            ProviderForm.effectiveThinkingLevels(emptyMap()),
+        )
+
+        // Enabling xhigh/max opts them in; toggling off/minimal hides via null; restoring converges back to empty
+        val withMax = ProviderForm.toggleThinkingLevel(emptyMap(), "max")
+        assertEquals(mapOf("max" to "max"), withMax)
+        assertEquals(
+            listOf("off", "minimal", "low", "medium", "high", "max"),
+            ProviderForm.effectiveThinkingLevels(withMax),
+        )
+        val withoutOff = ProviderForm.toggleThinkingLevel(withMax, "off")
+        assertTrue(withoutOff.containsKey("off") && withoutOff["off"] == null)
+        assertEquals("max", withoutOff["max"])
+        assertEquals(
+            listOf("minimal", "low", "medium", "high", "max"),
+            ProviderForm.effectiveThinkingLevels(withoutOff),
+        )
+        val restored = ProviderForm.toggleThinkingLevel(ProviderForm.toggleThinkingLevel(withoutOff, "off"), "max")
+        assertTrue(restored.isEmpty())
+
+        // Cannot disable the final remaining level
+        val onlyHigh = mapOf<String, String?>("off" to null, "minimal" to null, "low" to null, "medium" to null)
+        assertEquals(listOf("high"), ProviderForm.effectiveThinkingLevels(onlyHigh))
+        assertEquals(onlyHigh, ProviderForm.toggleThinkingLevel(onlyHigh, "high"))
+
+        // Round-trip through ProviderForm.toJson() and ProviderForm.from() preserves strings + nulls
+        val form = ProviderForm(
+            id = "gw-think",
+            baseUrl = "https://gw.example.com/v1",
+            api = "openai-completions",
+            models = listOf(
+                ProviderForm.fromProbedModel(
+                    id = "claude-opus-4-6",
+                    reasoning = true,
+                    thinkingLevelMap = mapOf("off" to "none", "high" to "deep", "max" to "max"),
+                ),
+                ProviderForm.ModelForm(
+                    id = "no-off-model",
+                    reasoning = true,
+                    thinkingLevelMap = mapOf("off" to null, "xhigh" to "xhigh"),
+                ),
+                ProviderForm.ModelForm(
+                    id = "non-reasoning-drops-map",
+                    reasoning = false,
+                    thinkingLevelMap = mapOf("max" to "max"),
+                ),
+            ),
+        )
+        val out = (form.toJson() as ProviderForm.Result.Ok).json
+        val modelsArr = out["models"]!!.jsonArray
+        val firstMap = modelsArr[0].jsonObject["thinkingLevelMap"]!!.jsonObject
+        assertEquals("none", firstMap["off"]!!.jsonPrimitive.content)
+        assertEquals("deep", firstMap["high"]!!.jsonPrimitive.content)
+        assertEquals("max", firstMap["max"]!!.jsonPrimitive.content)
+        val secondMap = modelsArr[1].jsonObject["thinkingLevelMap"]!!.jsonObject
+        assertTrue(secondMap["off"] is JsonNull)
+        assertEquals("xhigh", secondMap["xhigh"]!!.jsonPrimitive.content)
+        assertTrue(!modelsArr[2].jsonObject.containsKey("thinkingLevelMap"))
+
+        val reparsed = ProviderForm.from("gw-think", out)
+        assertEquals(mapOf<String, String?>("off" to "none", "high" to "deep", "max" to "max"), reparsed.models[0].thinkingLevelMap)
+        assertEquals(mapOf<String, String?>("off" to null, "xhigh" to "xhigh"), reparsed.models[1].thinkingLevelMap)
+        assertTrue(reparsed.models[2].thinkingLevelMap.isEmpty())
+
+        // fromProbedModel infers reasoning = true if reasoning is omitted but thinkingLevelMap has a non-null level
+        val inferred = ProviderForm.fromProbedModel(
+            id = "inferred-max",
+            reasoning = null,
+            thinkingLevelMap = mapOf("max" to "max"),
+        )
+        assertTrue(inferred.reasoning)
+        assertEquals(mapOf<String, String?>("max" to "max"), inferred.thinkingLevelMap)
     }
 }

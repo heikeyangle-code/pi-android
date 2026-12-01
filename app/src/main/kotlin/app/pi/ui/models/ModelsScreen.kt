@@ -666,7 +666,7 @@ fun ModelsScreen(
 
                         defaultThinkingSetting?.let { setting ->
                             ModelsDivider()
-                            val defaultLevels = remember { listOf("off", "minimal", "low", "medium", "high", "xhigh") }
+                            val defaultLevels = remember { listOf("off", "minimal", "low", "medium", "high", "xhigh", "max") }
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()

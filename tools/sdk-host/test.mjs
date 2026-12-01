@@ -555,6 +555,130 @@ try {
     probeSrv.close();
   }
 
+  // ---- 6d-thinking. 上游 reasoning_levels 解析 + thinkingLevelMap 端到端校验（对齐 Pi SDK 1.7.0） ----
+  {
+    const { parseProbedModels } = await import(
+      new URL("../../app/src/main/assets/guest/sdk-host/commands/modelconfig.mjs", import.meta.url).href
+    );
+    const { supportedThinkingLevelsOf } = await import(
+      new URL("../../app/src/main/assets/guest/sdk-host/commands/model.mjs", import.meta.url).href
+    );
+    const parsed = parseProbedModels({
+      data: [
+        { id: "claude-opus-4-6", reasoning_levels: ["high", "max"] },
+        { id: "gpt-5.4", supported_reasoning_levels: [{ effort: "medium" }, { effort: "high" }, { effort: "xhigh" }] },
+        { id: "gemini-3-pro", reasoning_levels: ["none", "low", "high", "max"] },
+        { id: "qwen-ultra", reasoning_levels: ["disabled", "high", "ultra"] },
+        { id: "custom-tiers", reasoning_levels: ["light", "balanced", "deep"] },
+        { id: "direct-map", thinkingLevelMap: { off: null, high: "deep", max: "max" } },
+      ],
+    });
+    const byId = Object.fromEntries(parsed.map((m) => [m.id, m]));
+    expect(
+      "parseProbedModels：reasoning_levels [high, max] 自动标记推理并生成 thinkingLevelMap.max",
+      byId["claude-opus-4-6"]?.reasoning === true &&
+        byId["claude-opus-4-6"]?.thinkingLevelMap?.max === "max" &&
+        JSON.stringify(byId["claude-opus-4-6"]?.thinkingLevels) === JSON.stringify(["off", "minimal", "low", "medium", "high", "max"]) &&
+        byId["claude-opus-4-6"]?.thinkingDegraded === null &&
+        byId["claude-opus-4-6"]?.thinkingUnmapped === null,
+      JSON.stringify(byId["claude-opus-4-6"]),
+    );
+    expect(
+      "parseProbedModels：supported_reasoning_levels [{effort}] 正确识别 xhigh",
+      byId["gpt-5.4"]?.reasoning === true &&
+        byId["gpt-5.4"]?.thinkingLevelMap?.xhigh === "xhigh" &&
+        byId["gpt-5.4"]?.thinkingLevels?.includes("xhigh"),
+      JSON.stringify(byId["gpt-5.4"]),
+    );
+    expect(
+      "parseProbedModels：none 映射为 off: none，同时保留 max",
+      byId["gemini-3-pro"]?.thinkingLevelMap?.off === "none" &&
+        byId["gemini-3-pro"]?.thinkingLevelMap?.max === "max",
+      JSON.stringify(byId["gemini-3-pro"]),
+    );
+    expect(
+      "parseProbedModels：disabled 视为 off 不报未映射；ultra 降级至 high 并记录 thinkingDegraded",
+      byId["qwen-ultra"]?.reasoning === true &&
+        byId["qwen-ultra"]?.thinkingLevelMap === null &&
+        JSON.stringify(byId["qwen-ultra"]?.thinkingDegraded) === JSON.stringify(["ultra→high"]) &&
+        byId["qwen-ultra"]?.thinkingUnmapped === null,
+      JSON.stringify(byId["qwen-ultra"]),
+    );
+    expect(
+      "parseProbedModels：light/balanced/deep 记入 thinkingUnmapped 并保留默认 5 档",
+      byId["custom-tiers"]?.reasoning === true &&
+        byId["custom-tiers"]?.thinkingLevelMap === null &&
+        JSON.stringify(byId["custom-tiers"]?.thinkingLevels) === JSON.stringify(["off", "minimal", "low", "medium", "high"]) &&
+        JSON.stringify(byId["custom-tiers"]?.thinkingUnmapped) === JSON.stringify(["light", "balanced", "deep"]),
+      JSON.stringify(byId["custom-tiers"]),
+    );
+    expect(
+      "parseProbedModels：直接透传上游 thinkingLevelMap（含 null 隐藏与自定义 wire 字符串）",
+      byId["direct-map"]?.reasoning === true &&
+        byId["direct-map"]?.thinkingLevelMap?.off === null &&
+        byId["direct-map"]?.thinkingLevelMap?.high === "deep" &&
+        byId["direct-map"]?.thinkingLevelMap?.max === "max" &&
+        JSON.stringify(byId["direct-map"]?.thinkingLevels) === JSON.stringify(["minimal", "low", "medium", "high", "max"]),
+      JSON.stringify(byId["direct-map"]),
+    );
+
+    // 验证 model.mjs 的 fallback 算法与真实 Pi SDK 1.7.0 getSupportedThinkingLevels 100% 等价
+    expect(
+      "supportedThinkingLevelsOf fallback：仅含 {max:max} 时保留完整 6 档（不丢 minimal..high）",
+      JSON.stringify(supportedThinkingLevelsOf({ reasoning: true, thinkingLevelMap: { max: "max" } }, null)) ===
+        JSON.stringify(["off", "minimal", "low", "medium", "high", "max"]),
+    );
+    expect(
+      "supportedThinkingLevelsOf fallback：null 正确隐藏对应档位，且非推理模型返回 []",
+      JSON.stringify(supportedThinkingLevelsOf({ reasoning: true, thinkingLevelMap: { off: null, minimal: null, xhigh: "xhigh", max: "max" } }, null)) ===
+        JSON.stringify(["low", "medium", "high", "xhigh", "max"]) &&
+        JSON.stringify(supportedThinkingLevelsOf({ reasoning: false, thinkingLevelMap: { max: "max" } }, null)) === "[]",
+    );
+
+    // 真实 Pi SDK 1.7.0 端到端：写入带 thinkingLevelMap.max 的自定义模型 → model.list 与 thinking.levels 均出现 max 且可切换
+    const setMax = await h.call("models.config.setProvider", {
+      id: "thinking-e2e",
+      provider: {
+        baseUrl: "http://127.0.0.1:1/v1",
+        api: "openai-completions",
+        apiKey: "dummy-k",
+        models: [
+          {
+            id: "max-model",
+            reasoning: true,
+            thinkingLevelMap: { max: "max", xhigh: "xhigh" },
+          },
+        ],
+      },
+    });
+    expect("models.config.setProvider 支持写入 thinkingLevelMap（Pi SDK 1.7.0 校验通过）", setMax.ok, JSON.stringify(setMax.error));
+    const listAfterMax = await h.call("model.list", { all: true, provider: "thinking-e2e" });
+    const maxEntry = listAfterMax.data?.models?.find((m) => m.id === "max-model");
+    expect(
+      "model.list 对带 thinkingLevelMap 的自定义模型返回完整 7 档（含 xhigh/max）",
+      JSON.stringify(maxEntry?.supportedThinkingLevels) === JSON.stringify(["off", "minimal", "low", "medium", "high", "xhigh", "max"]),
+      JSON.stringify(maxEntry),
+    );
+    const prevModel = (await h.call("state.get")).data?.state?.model;
+    const swMax = await h.call("model.set", { provider: "thinking-e2e", modelId: "max-model" });
+    const lvMax = await h.call("thinking.levels");
+    const setLvMax = await h.call("thinking.set", { level: "max" });
+    expect(
+      "切到自定义 max 模型后 thinking.levels 含 xhigh/max 且 thinking.set(max) 成功",
+      swMax.ok &&
+        lvMax.ok &&
+        lvMax.data?.levels?.includes("xhigh") &&
+        lvMax.data?.levels?.includes("max") &&
+        setLvMax.ok &&
+        setLvMax.data?.state?.thinkingLevel === "max",
+      JSON.stringify({ sw: swMax.error, lv: lvMax.data, set: setLvMax.data ?? setLvMax.error }),
+    );
+    if (prevModel?.provider && prevModel?.id) {
+      await h.call("model.set", { provider: prevModel.provider, modelId: prevModel.id });
+    }
+    await h.call("models.config.removeProvider", { id: "thinking-e2e" });
+  }
+
   // ---- 6d. 已加载资源与项目信任（对照 SDK：resource-loader / trust-manager / project-trust） ----
   mkdirSync(join(h.agentDir, "skills", "user-skill"), { recursive: true });
   writeFileSync(join(h.agentDir, "skills", "user-skill", "SKILL.md"), "---\nname: user-skill\ndescription: 用户级技能\n---\n正文\n");
@@ -988,6 +1112,14 @@ try {
     await new Promise((r) => setTimeout(r, 40));
     const clobbered = h.frames.slice(mTui).some(h.evt("ui.surface", (d) => d.surfaceId === sid && d.width === 42));
     expect("ui.resize(surfaceId) 独立生效且不被全局 widget 列宽覆盖", !!afterSurfResize && !clobbered, JSON.stringify({ resized: !!afterSurfResize, clobbered }));
+    // reset: true 清空独立 overrideWidth 并恢复按全局列宽重绘
+    const mReset = h.frames.length;
+    await h.call("ui.resize", { surfaceId: sid, reset: true });
+    const afterReset = await h.waitFor((f) => h.frames.indexOf(f) >= mReset && h.evt("ui.surface", (d) => d.surfaceId === sid && d.width === 42)(f), 5000).catch(() => null);
+    expect("ui.resize(surfaceId, reset: true) 清空独立列宽并恢复跟随全局宽度", !!afterReset, JSON.stringify({ afterReset: !!afterReset }));
+    // 恢复为 64 列供后续断言继续使用
+    await h.call("ui.resize", { surfaceId: sid, width: 64, height: 30 });
+    await h.call("ui.resize", { width: 80 });
 
     // 方向键走真实 KeybindingsManager（kb.matches(data, "tui.select.down")）
     await h.call("ui.input", { surfaceId: sid, data: "\x1b[B" });

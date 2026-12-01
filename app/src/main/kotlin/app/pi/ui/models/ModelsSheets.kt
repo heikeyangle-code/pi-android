@@ -848,7 +848,7 @@ internal fun ModelThinkingLevelsSheet(
         } else {
             val key = "${active.provider.orEmpty()}/${active.id}"
             val currentLvl = liveOverrides[key]
-            val levels = active.supportedThinkingLevels.ifEmpty { listOf("minimal", "low", "medium", "high") }
+            val levels = active.supportedThinkingLevels.ifEmpty { listOf("off", "minimal", "low", "medium", "high") }
 
             Column(
                 Modifier

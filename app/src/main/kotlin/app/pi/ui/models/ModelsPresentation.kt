@@ -404,7 +404,11 @@ val COMMON_THINKING_FORMATS: List<Pair<String, String>>
         "qwen" to "qwen",
         "zai" to "zai",
         "openrouter" to "openrouter",
+        "together" to "together",
+        "baseten" to "baseten",
         "chat-template" to "chat-template",
+        "qwen-chat-template" to "qwen-chat-template",
+        "string-thinking" to "string-thinking",
     )
 
 /** `compat.maxTokensField` 合法取值（对齐 `@earendil-works/pi-ai/providers/compat-schema`）。 */

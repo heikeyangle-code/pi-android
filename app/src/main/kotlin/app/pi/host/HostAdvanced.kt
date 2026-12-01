@@ -127,6 +127,10 @@ class HostAdvanced(private val commands: HostCommands) {
         val maxTokens: Int? = null,
         val reasoning: Boolean? = null,
         val acceptsImages: Boolean? = null,
+        val thinkingLevelMap: Map<String, String?>? = null,
+        val thinkingLevels: List<String>? = null,
+        val thinkingDegraded: List<String>? = null,
+        val thinkingUnmapped: List<String>? = null,
     )
 
     data class ProbeModelsResult(
@@ -159,6 +163,18 @@ class HostAdvanced(private val commands: HostCommands) {
         val models = rows(d["models"]).mapNotNull { row ->
             val id = str(row["id"])?.trim().orEmpty()
             if (id.isEmpty()) return@mapNotNull null
+            val rawThinkingMap = row["thinkingLevelMap"] as? JsonObject
+            val thinkingLevelMap = rawThinkingMap?.let { obj ->
+                LinkedHashMap<String, String?>().apply {
+                    for ((k, v) in obj) {
+                        when (v) {
+                            is JsonNull -> put(k, null)
+                            is JsonPrimitive -> if (v.isString && v.content.isNotBlank()) put(k, v.content.trim())
+                            else -> Unit
+                        }
+                    }
+                }.takeIf { it.isNotEmpty() }
+            }
             ProbedModel(
                 id = id,
                 name = str(row["name"])?.trim()?.takeIf { it.isNotEmpty() },
@@ -166,6 +182,10 @@ class HostAdvanced(private val commands: HostCommands) {
                 maxTokens = int(row["maxTokens"]),
                 reasoning = (row["reasoning"] as? JsonPrimitive)?.content?.toBooleanStrictOrNull(),
                 acceptsImages = (row["acceptsImages"] as? JsonPrimitive)?.content?.toBooleanStrictOrNull(),
+                thinkingLevelMap = thinkingLevelMap,
+                thinkingLevels = strings(row["thinkingLevels"]).takeIf { it.isNotEmpty() },
+                thinkingDegraded = strings(row["thinkingDegraded"]).takeIf { it.isNotEmpty() },
+                thinkingUnmapped = strings(row["thinkingUnmapped"]).takeIf { it.isNotEmpty() },
             )
         }
         return ProbeModelsResult(endpoint = str(d["endpoint"]).orEmpty(), models = models)

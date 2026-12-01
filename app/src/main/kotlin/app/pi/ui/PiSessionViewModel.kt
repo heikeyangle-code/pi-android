@@ -96,6 +96,7 @@ import app.pi.ui.extension.MessageRendererCache
 import app.pi.ui.extension.ToolRenderer
 import app.pi.ui.extension.ToolRendererCache
 import app.pi.ui.extension.chromeText
+import app.pi.ui.extension.effectiveExtensionColumns
 import app.pi.ui.extension.noticeToneOf
 import app.pi.ui.extension.trimNoticeQueue
 import app.pi.ui.settings.EngineDiagnostics
@@ -3566,24 +3567,27 @@ class PiSessionViewModel(app: Application) : AndroidViewModel(app) {
     private var panelColumns = 0
     private var panelResizeJob: Job? = null
 
+    private fun extensionRenderColumns(): Int = effectiveExtensionColumns(panelColumns)
+
     /**
      * 面板能放多少列等宽字符 → 宿主，让组件工厂按这个宽度重绘。布局抖动时防抖 100 ms；
-     * 引擎冷启动挂接（attach）或扩展绑定完成（ext.bound）时由 [syncPanelColumnsTo] 主动补发，
-     * 避免首帧测量早于引擎就绪导致宿主永久停留在桌面默认 80 列、右侧被裁断。
+     * 经过 [effectiveExtensionColumns] 保留官方 Pi 桌面 80 列下限（窄屏靠卡片横向滑动阅读，
+     * 不把桌面扩展压扁砍成 `...`；大屏/横屏 > 80 列仍按实测宽度自然铺开）。
+     * 引擎冷启动挂接（attach）或扩展绑定完成（ext.bound）时由 [syncPanelColumnsTo] 主动补发。
      */
     fun setPanelColumns(columns: Int) {
-        if (columns == panelColumns) return
-        panelColumns = columns
+        val target = effectiveExtensionColumns(columns)
+        if (target == panelColumns) return
+        panelColumns = target
         panelResizeJob?.cancel()
         panelResizeJob = viewModelScope.launch {
             delay(PANEL_RESIZE_DEBOUNCE_MS)
-            runCatching { session?.commands?.uiResize(columns) }
+            runCatching { session?.commands?.uiResize(target) }
         }
     }
 
     private fun syncPanelColumnsTo(engine: PiEngineSession) {
-        val cols = panelColumns
-        if (cols <= 0) return
+        val cols = extensionRenderColumns()
         viewModelScope.launch {
             if (session !== engine) return@launch
             runCatching { engine.commands.uiResize(cols) }
@@ -3718,7 +3722,7 @@ class PiSessionViewModel(app: Application) : AndroidViewModel(app) {
 
     /** 扩展自定义消息的渲染入口：没有渲染器 / 宿主不可达回 null，消息回落 markdown。 */
     val messageRenderer = MessageRenderer { item, expanded ->
-        val width = panelColumns.takeIf { it > 0 } ?: 80
+        val width = extensionRenderColumns()
         runCatching { messageRenderCache.render(item, expanded, width) }.getOrNull()
     }
 
@@ -3729,7 +3733,7 @@ class PiSessionViewModel(app: Application) : AndroidViewModel(app) {
 
     /** 扩展自定义会话条目的渲染入口（`registerEntryRenderer`）：没有渲染器 / 宿主不可达回 null。 */
     val entryRenderer = EntryRenderer { item, expanded ->
-        val width = panelColumns.takeIf { it > 0 } ?: 80
+        val width = extensionRenderColumns()
         runCatching { entryRenderCache.render(item, expanded, width) }.getOrNull()
     }
 
@@ -3745,7 +3749,7 @@ class PiSessionViewModel(app: Application) : AndroidViewModel(app) {
 
     /** 已完成消息的 markdown 经扩展 transformer 改写；没有 transformer / 宿主不可达就原样返回。 */
     val markdownTransform = MarkdownTransform { text, type, id ->
-        val width = panelColumns.takeIf { it > 0 } ?: 80
+        val width = extensionRenderColumns()
         runCatching { markdownTransformCache.transform(text, type, id, width) }.getOrDefault(text)
     }
 
@@ -3769,7 +3773,7 @@ class PiSessionViewModel(app: Application) : AndroidViewModel(app) {
                 .distinctBy { it.customType }
         }
         if (fresh.isEmpty()) return
-        val width = panelColumns.takeIf { it > 0 } ?: 80
+        val width = extensionRenderColumns()
         viewModelScope.launch {
             for (item in fresh) runCatching { entryRenderCache.render(item, false, width) }
             val newlyRenderable = fresh.map { it.customType }.filter(entryRenderCache::hasRenderer)
@@ -3781,7 +3785,7 @@ class PiSessionViewModel(app: Application) : AndroidViewModel(app) {
 
     /** 工具卡的扩展渲染入口：宿主不可达 / 没有渲染器都回 null，卡片回落通用样式。 */
     val toolRenderer = ToolRenderer { item, expanded ->
-        runCatching { toolRenderCache.render(item, expanded, panelColumns.takeIf { it > 0 } ?: 80) }.getOrNull()
+        runCatching { toolRenderCache.render(item, expanded, extensionRenderColumns()) }.getOrNull()
     }
 
 
@@ -3825,6 +3829,14 @@ class PiSessionViewModel(app: Application) : AndroidViewModel(app) {
         surfaceResizeJob = viewModelScope.launch {
             delay(PANEL_RESIZE_DEBOUNCE_MS)
             runCatching { session?.commands?.uiResize(columns, rows.takeIf { it > 0 }, surfaceId = surfaceId) }
+        }
+    }
+
+    /** 关闭持久化 widget 的交互表面弹窗时清空该表面的独立列宽覆写，恢复随全局面板宽度重绘。 */
+    fun resetSurfaceSize(surfaceId: String) {
+        surfaceResizeJob?.cancel()
+        viewModelScope.launch {
+            runCatching { session?.commands?.uiResetSurfaceSize(surfaceId) }
         }
     }
 

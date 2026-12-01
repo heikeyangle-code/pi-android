@@ -33,6 +33,34 @@ internal const val MAX_PANEL_ROWS = 200
 internal const val MIN_COLUMNS = 20
 internal const val MAX_COLUMNS = 200
 
+/**
+ * 官方 Pi 扩展（TUI 工厂面板、自定义工具/消息/条目渲染）均按桌面标准终端（≥ 80 列）设计。
+ * 竖屏手机若直接把 44–48 列回传给宿主，扩展会在内部提前截断为 `...`，同时令卡片横向滚动失去溢出空间；
+ * 因此对面板与块级渲染列宽保留 80 列桌面下限，大屏/横屏（> 80 列）仍按实测列宽自然铺开。
+ */
+internal const val EXTENSION_MIN_RENDER_COLUMNS = 80
+
+internal fun effectiveExtensionColumns(measuredColumns: Int): Int =
+    if (measuredColumns <= 0) EXTENSION_MIN_RENDER_COLUMNS
+    else measuredColumns.coerceIn(EXTENSION_MIN_RENDER_COLUMNS, MAX_COLUMNS)
+
+/**
+ * 交互式表面弹窗的列宽同步规则：
+ *  - 适配模式（`fitWidth = true`）：按当前缩放到视口的列数重绘；
+ *  - 原字号模式（`fitWidth = false`）：保持已有列宽（或目标内容列宽）不变，仅放大字号并由横向滚动浏览，
+ *    绝不向扩展回传窄列数导致内容被二次截断或「适配」按钮消失。
+ */
+internal fun surfaceSheetResizeColumns(
+    fitWidth: Boolean,
+    viewportCols: Int,
+    currentMeasuredCols: Int,
+    targetCols: Int,
+): Int {
+    val safeViewport = viewportCols.coerceIn(MIN_COLUMNS, MAX_COLUMNS)
+    if (fitWidth) return safeViewport
+    return maxOf(safeViewport, currentMeasuredCols, targetCols).coerceIn(MIN_COLUMNS, MAX_COLUMNS)
+}
+
 internal const val FOOTER_COLLAPSED_ROWS = 2
 internal const val HEADER_COLLAPSED_ROWS = 2
 internal const val PLACEMENT_BELOW = "belowEditor"
