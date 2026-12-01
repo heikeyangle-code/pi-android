@@ -76,14 +76,23 @@ object GpuRenderEngine {
             throw DeviceActionException(DeviceDenial(DeviceDenial.BAD_REQUEST, "shader_render 需要提供 agsl 着色器源码。"))
         }
         val mode = spec.optString("mode", "image").trim().lowercase()
-        val width = alignEven(spec.optInt("width", 1080).coerceIn(64, 3840))
-        val height = alignEven(spec.optInt("height", 1920).coerceIn(64, 3840))
-        val fps = spec.optInt("fps", 30).coerceIn(1, 60)
-        val durationMs = spec.optLong("durationMs", 3000L).coerceIn(100L, 120_000L)
+        val width = alignEven(spec.optInt("width", 1080).coerceIn(64, 4096))
+        val height = alignEven(spec.optInt("height", 1920).coerceIn(64, 4096))
+        val fps = spec.optInt("fps", 30).coerceIn(1, 120)
+        val durationMs = spec.optLong("durationMs", 3000L).coerceIn(100L, 1_800_000L)
         val timeSec = spec.optDouble("timeSec", 0.0).toFloat()
-        val bitrate = spec.optInt("bitrate", 8_000_000).coerceIn(500_000, 40_000_000)
+        val bitrate = spec.optInt("bitrate", 8_000_000).coerceIn(500_000, 80_000_000)
         val format = spec.optString("format", if (mode == "video") "mp4" else "png").trim().lowercase()
-        val inputImagePath = spec.optString("inputImage").trim().takeIf { it.isNotEmpty() }
+        val inputImagePaths = LinkedHashMap<String, String>()
+        spec.optString("inputImage").trim().takeIf { it.isNotEmpty() }?.let { inputImagePaths["uInput"] = it }
+        spec.optJSONObject("inputImages")?.let { obj ->
+            val keys = obj.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                val v = obj.optString(k).trim()
+                if (v.isNotEmpty()) inputImagePaths[k] = v
+            }
+        }
         val uniforms = parseUniforms(spec.optJSONObject("uniforms"))
         val saveToGallery = spec.optBoolean("saveToGallery", false)
         val album = spec.optString("album").takeIf { it.isNotBlank() }
@@ -101,9 +110,10 @@ object GpuRenderEngine {
         workerPool.execute {
             if (job.isCancelled) return@execute
             try {
-                val inputBitmap = inputImagePath?.let { path ->
+                val inputBitmaps = LinkedHashMap<String, Bitmap>()
+                for ((uniformName, path) in inputImagePaths) {
                     val f = MediaPathResolver.resolveExistingFile(context, path)
-                    BitmapFactory.decodeFile(f.absolutePath)
+                    inputBitmaps[uniformName] = BitmapFactory.decodeFile(f.absolutePath)
                         ?: throw IllegalArgumentException("无法解码输入图片：$path")
                 }
                 try {
@@ -117,7 +127,7 @@ object GpuRenderEngine {
                             fps = fps,
                             bitrate = bitrate,
                             uniforms = uniforms,
-                            inputBitmap = inputBitmap,
+                            inputBitmaps = inputBitmaps,
                             outFile = outFile,
                             job = job,
                         )
@@ -129,7 +139,7 @@ object GpuRenderEngine {
                             height = height,
                             timeSec = timeSec,
                             uniforms = uniforms,
-                            inputBitmap = inputBitmap,
+                            inputBitmaps = inputBitmaps,
                             outFile = outFile,
                             useJpeg = defaultExt == "jpg",
                             job = job,
@@ -147,7 +157,7 @@ object GpuRenderEngine {
                         job.complete(result)
                     }
                 } finally {
-                    inputBitmap?.recycle()
+                    inputBitmaps.values.forEach { it.recycle() }
                 }
             } catch (error: Exception) {
                 job.fail("AGSL 渲染失败：${error.message}")
@@ -163,15 +173,15 @@ object GpuRenderEngine {
         height: Int,
         timeSec: Float,
         uniforms: Map<String, FloatArray>,
-        inputBitmap: Bitmap?,
+        inputBitmaps: Map<String, Bitmap>,
     ): RuntimeShader {
         val shader = RuntimeShader(agsl)
         runCatching { shader.setFloatUniform("uResolution", width.toFloat(), height.toFloat()) }
         runCatching { shader.setFloatUniform("uTime", timeSec) }
-        if (inputBitmap != null) {
-            val bmpShader = BitmapShader(inputBitmap, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
-            runCatching { shader.setInputShader("uInput", bmpShader) }
-            runCatching { shader.setFloatUniform("uInputSize", inputBitmap.width.toFloat(), inputBitmap.height.toFloat()) }
+        for ((name, bmp) in inputBitmaps) {
+            val bmpShader = BitmapShader(bmp, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
+            runCatching { shader.setInputShader(name, bmpShader) }
+            runCatching { shader.setFloatUniform("${name}Size", bmp.width.toFloat(), bmp.height.toFloat()) }
         }
         for ((name, values) in uniforms) {
             runCatching {
@@ -195,13 +205,13 @@ object GpuRenderEngine {
         height: Int,
         timeSec: Float,
         uniforms: Map<String, FloatArray>,
-        inputBitmap: Bitmap?,
+        inputBitmaps: Map<String, Bitmap>,
         outFile: File,
         useJpeg: Boolean,
         job: MediaJobManager.JobHandle,
     ): JSONObject {
         job.updateProgress(25, "gpu_draw")
-        val shader = configureAgslShader(agsl, width, height, timeSec, uniforms, inputBitmap)
+        val shader = configureAgslShader(agsl, width, height, timeSec, uniforms, inputBitmaps)
         val imageReader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 2)
         val renderer = HardwareRenderer()
         val node = RenderNode("pi-agsl-frame")
@@ -260,12 +270,12 @@ object GpuRenderEngine {
         fps: Int,
         bitrate: Int,
         uniforms: Map<String, FloatArray>,
-        inputBitmap: Bitmap?,
+        inputBitmaps: Map<String, Bitmap>,
         outFile: File,
         job: MediaJobManager.JobHandle,
     ): JSONObject {
         val totalFrames = ((durationMs * fps) / 1000L).coerceAtLeast(1L).toInt()
-        val shader = configureAgslShader(agsl, width, height, 0f, uniforms, inputBitmap)
+        val shader = configureAgslShader(agsl, width, height, 0f, uniforms, inputBitmaps)
         val paint = Paint().apply { this.shader = shader }
 
         encodeSurfaceFrames(
@@ -319,10 +329,10 @@ object GpuRenderEngine {
 
         val defaultMode = if (url.isNotEmpty()) "extract" else "video"
         val mode = spec.optString("mode", defaultMode).trim().lowercase()
-        val width = alignEven(spec.optInt("width", if (mode == "extract") 1280 else 1080).coerceIn(64, 2160))
-        val height = alignEven(spec.optInt("height", if (mode == "extract") 800 else 1920).coerceIn(64, 2160))
-        val fps = spec.optInt("fps", 30).coerceIn(1, 60)
-        val durationMs = spec.optLong("durationMs", 3000L).coerceIn(100L, 120_000L)
+        val width = alignEven(spec.optInt("width", if (mode == "extract") 1280 else 1080).coerceIn(64, 3840))
+        val height = alignEven(spec.optInt("height", if (mode == "extract") 800 else 1920).coerceIn(64, 3840))
+        val fps = spec.optInt("fps", 30).coerceIn(1, 120)
+        val durationMs = spec.optLong("durationMs", 3000L).coerceIn(100L, 1_800_000L)
         val timeMs = spec.optLong("timeMs", 0L).coerceAtLeast(0L)
         val waitMs = spec.optLong("waitMs", if (url.isNotEmpty()) 500L else 120L).coerceIn(0L, 15_000L)
         val waitForSelector = spec.optString("waitForSelector").trim().takeIf { it.isNotEmpty() }
@@ -331,7 +341,7 @@ object GpuRenderEngine {
         val userAgent = spec.optString("userAgent").trim().takeIf { it.isNotEmpty() }
         val headers = parseStringMap(spec.optJSONObject("headers"))
         val cookiesSpec = spec.optJSONObject("cookies")
-        val bitrate = spec.optInt("bitrate", 8_000_000).coerceIn(500_000, 40_000_000)
+        val bitrate = spec.optInt("bitrate", 8_000_000).coerceIn(500_000, 80_000_000)
         val format = spec.optString("format", if (mode == "video") "mp4" else "png").trim().lowercase()
         val saveToGallery = spec.optBoolean("saveToGallery", false)
         val album = spec.optString("album").takeIf { it.isNotBlank() }

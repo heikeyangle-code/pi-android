@@ -35,7 +35,7 @@ object MediaLibraryEngine {
         offset: Int,
     ): JSONObject {
         val kind = type.trim().lowercase().ifEmpty { "all" }
-        val cap = limit.coerceIn(1, 200)
+        val cap = limit.coerceIn(1, 1000)
         val skip = offset.coerceAtLeast(0)
         val items = ArrayList<JSONObject>()
 
@@ -68,7 +68,7 @@ object MediaLibraryEngine {
                 items,
             )
             "all" -> {
-                val perType = (cap + skip).coerceAtMost(200)
+                val perType = (cap + skip).coerceAtMost(1000)
                 queryCollection(context, MediaStore.Video.Media.EXTERNAL_CONTENT_URI, "video", query, album, perType, items)
                 queryCollection(context, MediaStore.Images.Media.EXTERNAL_CONTENT_URI, "image", query, album, perType, items)
                 queryCollection(context, MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, "audio", query, album, perType, items)
@@ -250,13 +250,14 @@ object MediaLibraryEngine {
         context: Context,
         source: String,
         timestampsMs: List<Long>,
+        intervalMs: Long,
         maxWidth: Int,
         outputDir: String?,
         format: String,
     ): JSONObject {
         val uri = MediaPathResolver.resolveInputUri(context, source)
         val outDir = MediaPathResolver.resolveOutputDir(context, outputDir, "media-frames")
-        val targetMaxWidth = maxWidth.coerceIn(128, 1920)
+        val targetMaxWidth = maxWidth.coerceIn(128, 3840)
         val usePng = format.equals("png", ignoreCase = true)
         val ext = if (usePng) "png" else "jpg"
         val compressFormat = if (usePng) Bitmap.CompressFormat.PNG else Bitmap.CompressFormat.JPEG
@@ -266,12 +267,20 @@ object MediaLibraryEngine {
         return try {
             retriever.setDataSource(context, uri)
             val durationMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
-            val times = if (timestampsMs.isNotEmpty()) {
-                timestampsMs.take(16)
-            } else if (durationMs > 0L) {
-                listOf(0L, durationMs / 3, (durationMs * 2) / 3, (durationMs - 100L).coerceAtLeast(0L)).distinct()
-            } else {
-                listOf(0L)
+            val times = when {
+                timestampsMs.isNotEmpty() -> timestampsMs.take(120)
+                intervalMs > 0L && durationMs > 0L -> {
+                    val step = intervalMs.coerceAtLeast(100L)
+                    val list = ArrayList<Long>()
+                    var cur = 0L
+                    while (cur <= durationMs && list.size < 120) {
+                        list.add(cur)
+                        cur += step
+                    }
+                    list
+                }
+                durationMs > 0L -> listOf(0L, durationMs / 3, (durationMs * 2) / 3, (durationMs - 100L).coerceAtLeast(0L)).distinct()
+                else -> listOf(0L)
             }
 
             val frames = JSONArray()

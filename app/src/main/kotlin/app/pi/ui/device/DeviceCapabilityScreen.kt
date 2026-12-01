@@ -281,7 +281,7 @@ fun DeviceCapabilityScreen(
                         "WebView + MediaCodec 确定性逐帧渲染 HTML/SVG/Canvas/WebGL 动画；Android 13+ 支持 AGSL RuntimeShader 着色器。",
                         "Deterministic WebView + MediaCodec rendering for HTML/SVG/WebGL; AGSL RuntimeShader on Android 13+.",
                     ),
-                    tools = listOf("web_render (deferred)", "shader_render (deferred)"),
+                    tools = listOf("web_browser (deferred)", "web_render (deferred)", "shader_render (deferred)"),
                     state = snapshot.gpuRenderer,
                     badge = if (snapshot.agslSupported) {
                         tr("WebView + AGSL (API ${Build.VERSION.SDK_INT})", "WebView + AGSL (API ${Build.VERSION.SDK_INT})")

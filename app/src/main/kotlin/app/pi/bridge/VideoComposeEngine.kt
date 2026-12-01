@@ -19,6 +19,7 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.OverlaySettings
 import androidx.media3.common.SpeedParameters
+import androidx.media3.common.VideoCompositorSettings
 import androidx.media3.common.VideoFrameProcessingException
 import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.common.audio.ChannelMixingAudioProcessor
@@ -32,6 +33,7 @@ import androidx.media3.effect.BaseGlShaderProgram
 import androidx.media3.effect.BitmapOverlay
 import androidx.media3.effect.Contrast
 import androidx.media3.effect.Crop
+import androidx.media3.effect.FrameDropEffect
 import androidx.media3.effect.GlEffect
 import androidx.media3.effect.GlShaderProgram
 import androidx.media3.effect.HslAdjustment
@@ -98,7 +100,7 @@ object VideoComposeEngine {
         val bitrate = outputSpec.optInt("bitrate", 0)
         if (bitrate > 0) {
             val videoSettings = VideoEncoderSettings.Builder()
-                .setBitrate(bitrate.coerceIn(200_000, 60_000_000))
+                .setBitrate(bitrate.coerceIn(200_000, 80_000_000))
                 .build()
             val encoderFactory = DefaultEncoderFactory.Builder(context.applicationContext)
                 .setRequestedVideoEncoderSettings(videoSettings)
@@ -253,14 +255,71 @@ object VideoComposeEngine {
             }
         }
 
+        // Optional secondary video tracks for multi-track PiP / split-screen via VideoCompositorSettings.
+        val trackOverlayMap = LinkedHashMap<Int, OverlaySettings>()
+        val extraVideoTracks = spec.optJSONArray("videoTracks")
+        if (extraVideoTracks != null) {
+            for (i in 0 until extraVideoTracks.length()) {
+                val track = extraVideoTracks.optJSONObject(i) ?: continue
+                val trackClips = track.optJSONArray("clips")
+                val trackSeqBuilder = EditedMediaItemSequence.Builder(emptyList())
+                val trackGapMs = track.optLong("gapMs", 0L)
+                if (trackGapMs > 0L) trackSeqBuilder.addGap(trackGapMs * 1000L)
+                if (trackClips != null && trackClips.length() > 0) {
+                    for (j in 0 until trackClips.length()) {
+                        val c = trackClips.optJSONObject(j) ?: continue
+                        val g = c.optLong("gapMs", 0L)
+                        if (g > 0L) trackSeqBuilder.addGap(g * 1000L)
+                        trackSeqBuilder.addItem(buildClip(context, c))
+                    }
+                } else if (track.optString("source").isNotBlank()) {
+                    trackSeqBuilder.addItem(buildClip(context, track))
+                } else {
+                    continue
+                }
+                if (track.optBoolean("loop", false)) trackSeqBuilder.setIsLooping(true)
+                val inputId = sequences.size
+                sequences.add(trackSeqBuilder.build())
+                val settings = StaticOverlaySettings.Builder()
+                    .setBackgroundFrameAnchor(
+                        track.optDouble("x", 0.0).toFloat().coerceIn(-1f, 1f),
+                        track.optDouble("y", 0.0).toFloat().coerceIn(-1f, 1f),
+                    )
+                    .setOverlayFrameAnchor(0f, 0f)
+                    .setScale(
+                        track.optDouble("scale", 0.5).toFloat().coerceIn(0.05f, 4f),
+                        track.optDouble("scale", 0.5).toFloat().coerceIn(0.05f, 4f),
+                    )
+                    .setAlphaScale(track.optDouble("alpha", 1.0).toFloat().coerceIn(0f, 1f))
+                    .setRotationDegrees(track.optDouble("rotation", 0.0).toFloat())
+                    .build()
+                trackOverlayMap[inputId] = settings
+            }
+        }
+
         val compositionVideoEffects = ArrayList<Effect>()
         buildPresentation(outputSpec)?.let { compositionVideoEffects.add(it) }
+        val outputFps = outputSpec.optDouble("frameRate", 0.0).toFloat()
+        if (outputFps > 0f) {
+            compositionVideoEffects.add(FrameDropEffect.createDefaultFrameDropEffect(outputFps.coerceIn(1f, 120f)))
+        }
         buildOverlayEffect(context, spec.optJSONArray("overlays"))?.let { compositionVideoEffects.add(it) }
         spec.optJSONObject("glsl")?.let { glsl ->
             compositionVideoEffects.add(parseGlslEffect(glsl))
         }
 
         val compBuilder = Composition.Builder(sequences)
+        if (trackOverlayMap.isNotEmpty()) {
+            val defaultSettings = StaticOverlaySettings.Builder().build()
+            compBuilder.setVideoCompositorSettings(
+                object : VideoCompositorSettings {
+                    override fun getOutputSize(inputSizes: List<Size>): Size =
+                        inputSizes.firstOrNull() ?: Size(1080, 1920)
+                    override fun getOverlaySettings(inputId: Int, presentationTimeUs: Long): OverlaySettings =
+                        trackOverlayMap[inputId] ?: defaultSettings
+                },
+            )
+        }
         if (compositionVideoEffects.isNotEmpty()) {
             compBuilder.setEffects(Effects(emptyList(), compositionVideoEffects))
         }
@@ -513,6 +572,7 @@ object VideoComposeEngine {
 
     private fun normalizeAudioMime(raw: String?): String? = when (raw?.trim()?.lowercase()) {
         "aac", "audio/mp4a-latm" -> MimeTypes.AUDIO_AAC
+        "opus", "audio/opus" -> MimeTypes.AUDIO_OPUS
         else -> null
     }
 

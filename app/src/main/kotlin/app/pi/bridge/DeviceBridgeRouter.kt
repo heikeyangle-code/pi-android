@@ -58,6 +58,7 @@ class DeviceBridgeRouter(
                         context = context,
                         source = params.optString("source"),
                         timestampsMs = timestamps,
+                        intervalMs = params.optLong("intervalMs", 0L),
                         maxWidth = params.optInt("maxWidth", 720),
                         outputDir = params.optString("outputDir").takeIf { it.isNotBlank() },
                         format = params.optString("format", "jpg"),
@@ -90,6 +91,32 @@ class DeviceBridgeRouter(
                 }
                 "/app/render/shader" -> withCapability(DeviceCapability.GpuRenderer) {
                     GpuRenderEngine.startShaderRender(context, params)
+                }
+
+                // --- Headless Browser Sessions (WebView + VirtualDisplay + CookieManager) ---
+                "/app/browser/open" -> withCapability(DeviceCapability.GpuRenderer) {
+                    HeadlessBrowserEngine.open(context, params)
+                }
+                "/app/browser/eval" -> withCapability(DeviceCapability.GpuRenderer) {
+                    HeadlessBrowserEngine.eval(params)
+                }
+                "/app/browser/extract" -> withCapability(DeviceCapability.GpuRenderer) {
+                    HeadlessBrowserEngine.extract(params)
+                }
+                "/app/browser/screenshot" -> withCapability(DeviceCapability.GpuRenderer) {
+                    HeadlessBrowserEngine.screenshot(context, params)
+                }
+                "/app/browser/network" -> withCapability(DeviceCapability.GpuRenderer) {
+                    HeadlessBrowserEngine.network(params)
+                }
+                "/app/browser/cookies" -> withCapability(DeviceCapability.GpuRenderer) {
+                    HeadlessBrowserEngine.cookies(params)
+                }
+                "/app/browser/close" -> withCapability(DeviceCapability.GpuRenderer) {
+                    HeadlessBrowserEngine.close(params)
+                }
+                "/app/browser/sessions" -> withCapability(DeviceCapability.GpuRenderer) {
+                    HeadlessBrowserEngine.listSessions()
                 }
 
                 // --- Async Job Tracking ---
@@ -185,6 +212,14 @@ class DeviceBridgeRouter(
             "/app/video/compose",
             "/app/render/web",
             "/app/render/shader",
+            "/app/browser/open",
+            "/app/browser/eval",
+            "/app/browser/extract",
+            "/app/browser/screenshot",
+            "/app/browser/network",
+            "/app/browser/cookies",
+            "/app/browser/close",
+            "/app/browser/sessions",
             "/app/jobs",
             "/app/jobs/status",
             "/app/jobs/cancel",
