@@ -3,6 +3,7 @@ package app.pi.models
 import app.pi.i18n.tr
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
@@ -101,6 +102,13 @@ data class ProviderForm(
         /** 可选单模型地址覆盖（留空则沿用供应商 `baseUrl`）。 */
         val baseUrl: String = "",
         val reasoning: Boolean = false,
+        /**
+         * 思考档位映射（`thinkingLevelMap`，对齐 Pi SDK 1.7.0 `ThinkingLevelMapSchema`）：
+         * - 键限定为 `off | minimal | low | medium | high | xhigh | max`；
+         * - 值为非空字符串表示传给上游的档位值，`null` 表示隐藏该档位；
+         * - 留空表示沿用 Pi 默认 5 档（`off..high`），`xhigh` / `max` 需显式映射才会开放。
+         */
+        val thinkingLevelMap: Map<String, String?> = emptyMap(),
         val acceptsImages: Boolean = false,
         val contextWindow: String = "",
         val maxTokens: String = "",
@@ -124,12 +132,17 @@ data class ProviderForm(
             get() = listOf(costInput, costOutput, costCacheRead, costCacheWrite, costImageOutput).any { it.isNotBlank() }
 
         /** 是否是点击「添加模型」后尚未填写任何字段的纯空白占位行。 */
+        val hasCustomThinkingLevels: Boolean
+            get() = thinkingLevelMap.isNotEmpty()
+
+        /** 是否是点击「添加模型」后尚未填写任何字段的纯空白占位行。 */
         val isBlankPlaceholder: Boolean
             get() = id.isBlank() &&
                 name.isBlank() &&
                 api.isBlank() &&
                 baseUrl.isBlank() &&
                 !reasoning &&
+                thinkingLevelMap.isEmpty() &&
                 !acceptsImages &&
                 contextWindow.isBlank() &&
                 maxTokens.isBlank() &&
@@ -175,6 +188,16 @@ data class ProviderForm(
             put(o, "api", m.api)
             put(o, "baseUrl", m.baseUrl)
             if (m.reasoning) o["reasoning"] = JsonPrimitive(true) else o.remove("reasoning")
+            if (!m.extra.containsKey("thinkingLevelMap")) {
+                val cleanedMap = orderedThinkingLevelMap(m.thinkingLevelMap)
+                if (m.reasoning && cleanedMap.isNotEmpty()) {
+                    o["thinkingLevelMap"] = JsonObject(
+                        cleanedMap.mapValues { (_, v) -> if (v == null) JsonNull else JsonPrimitive(v) },
+                    )
+                } else {
+                    o.remove("thinkingLevelMap")
+                }
+            }
             // extra 里有 input = 它有表单表达不了的取值：整个原样留着，开关不再碰它。
             if (!m.extra.containsKey("input")) {
                 if (m.acceptsImages) o["input"] = JsonArray(listOf(JsonPrimitive("text"), JsonPrimitive("image"))) else o.remove("input")
@@ -248,6 +271,56 @@ data class ProviderForm(
     }
 
     companion object {
+        val MODEL_THINKING_LEVELS: List<String> = listOf("off", "minimal", "low", "medium", "high", "xhigh", "max")
+        private val MODEL_THINKING_LEVEL_SET: Set<String> = MODEL_THINKING_LEVELS.toSet()
+
+        /**
+         * 计算该 `thinkingLevelMap` 在 Pi SDK 1.7.0 下实际生效的思考档位（严格对齐 `pi-ai/dist/models.js`）：
+         * `off..high` 默认启用，仅在显式映射为 `null` 时隐藏；`xhigh` / `max` 仅在映射到非 null 字符串时启用。
+         */
+        fun effectiveThinkingLevels(map: Map<String, String?>): List<String> =
+            MODEL_THINKING_LEVELS.filter { level ->
+                val hasKey = map.containsKey(level)
+                val value = map[level]
+                when {
+                    hasKey && value == null -> false
+                    level == "xhigh" || level == "max" -> value != null
+                    else -> true
+                }
+            }
+
+        /**
+         * 切换单个思考档位：
+         * - 至少保留 1 个有效档位；
+         * - 保留其余档位已自定义的 wire 映射值；
+         * - 全部回到默认 5 档时收敛为空 Map。
+         */
+        fun toggleThinkingLevel(map: Map<String, String?>, level: String): Map<String, String?> {
+            if (level !in MODEL_THINKING_LEVEL_SET) return map
+            val effective = effectiveThinkingLevels(map)
+            val enabled = level in effective
+            if (enabled && effective.size <= 1) return map
+            val next = LinkedHashMap<String, String?>(map)
+            if (level == "xhigh" || level == "max") {
+                if (enabled) next.remove(level) else next[level] = level
+            } else {
+                if (enabled) next[level] = null else next.remove(level)
+            }
+            return orderedThinkingLevelMap(next)
+        }
+
+        private fun orderedThinkingLevelMap(raw: Map<String, String?>): Map<String, String?> {
+            if (raw.isEmpty()) return emptyMap()
+            val out = LinkedHashMap<String, String?>()
+            for (lvl in MODEL_THINKING_LEVELS) {
+                if (!raw.containsKey(lvl)) continue
+                val v = raw[lvl]
+                if (v == null) out[lvl] = null
+                else if (v.isNotBlank()) out[lvl] = v.trim()
+            }
+            return out
+        }
+
         /** 整数价格写成整数（`3` 而不是 `3.0`），其余按原值。 */
         private fun number(d: Double): JsonPrimitive =
             if (d == Math.floor(d) && Math.abs(d) < 1e15) JsonPrimitive(d.toLong()) else JsonPrimitive(d)
@@ -259,9 +332,27 @@ data class ProviderForm(
             val headers = (provider["headers"] as? JsonObject)?.entries
                 ?.joinToString("\n") { (k, v) -> "$k: ${(v as? JsonPrimitive)?.content ?: v}" }.orEmpty()
             val models = (provider["models"] as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }.map { m ->
-                val knownModel = setOf("id", "name", "api", "baseUrl", "reasoning", "input", "contextWindow", "maxTokens", "cost", "compat")
+                val knownModel = setOf("id", "name", "api", "baseUrl", "reasoning", "thinkingLevelMap", "input", "contextWindow", "maxTokens", "cost", "compat")
                 val costObj = m["cost"] as? JsonObject
                 val mCompatObj = m["compat"] as? JsonObject
+                val tMapObj = m["thinkingLevelMap"] as? JsonObject
+                val tMapIsPlain = tMapObj != null && tMapObj.entries.all { (k, v) ->
+                    k in MODEL_THINKING_LEVEL_SET &&
+                        (v is JsonNull || (v is JsonPrimitive && v.isString && v.content.isNotBlank()))
+                }
+                val parsedThinkingMap = if (tMapIsPlain && tMapObj != null) {
+                    orderedThinkingLevelMap(
+                        tMapObj.mapValues { (_, v) ->
+                            when (v) {
+                                is JsonNull -> null
+                                is JsonPrimitive -> v.content.trim()
+                                else -> null
+                            }
+                        },
+                    )
+                } else {
+                    emptyMap()
+                }
                 val costKeys = setOf("input", "output", "cacheRead", "cacheWrite", "imageOutput")
                 val input = (m["input"] as? JsonArray).orEmpty().mapNotNull { (it as? JsonPrimitive)?.content }
                 // input 里除了 text/image 还有别的值时，原样留在 extra，不被「只认图片」吞掉。
@@ -272,6 +363,7 @@ data class ProviderForm(
                     api = str(m["api"]),
                     baseUrl = str(m["baseUrl"]),
                     reasoning = (m["reasoning"] as? JsonPrimitive)?.content == "true",
+                    thinkingLevelMap = parsedThinkingMap,
                     acceptsImages = "image" in input,
                     contextWindow = str(m["contextWindow"]),
                     maxTokens = str(m["maxTokens"]),
@@ -287,7 +379,8 @@ data class ProviderForm(
                             it !in knownModel ||
                                 (it == "input" && !inputIsPlain) ||
                                 (it == "cost" && costObj == null) ||
-                                (it == "compat" && mCompatObj == null)
+                                (it == "compat" && mCompatObj == null) ||
+                                (it == "thinkingLevelMap" && !tMapIsPlain)
                         },
                     ),
                 )
@@ -401,15 +494,19 @@ data class ProviderForm(
             maxTokens: Int? = null,
             reasoning: Boolean? = null,
             acceptsImages: Boolean? = null,
+            thinkingLevelMap: Map<String, String?>? = null,
         ): ModelForm {
             val cleanId = id.trim()
             val cleanName = name?.trim()?.takeIf { it.isNotEmpty() && it != cleanId }.orEmpty()
+            val cleanedMap = orderedThinkingLevelMap(thinkingLevelMap.orEmpty())
+            val effectiveReasoning = reasoning ?: cleanedMap.values.any { it != null }
             return ModelForm(
                 id = cleanId,
                 name = cleanName,
                 contextWindow = contextWindow?.takeIf { it > 0 }?.toString().orEmpty(),
                 maxTokens = maxTokens?.takeIf { it > 0 }?.toString().orEmpty(),
-                reasoning = reasoning == true,
+                reasoning = effectiveReasoning,
+                thinkingLevelMap = if (effectiveReasoning) cleanedMap else emptyMap(),
                 acceptsImages = acceptsImages == true,
             )
         }

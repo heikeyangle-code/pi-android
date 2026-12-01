@@ -29,7 +29,7 @@ async function resolveSupportedThinkingLevelsFn(piDir) {
   return null;
 }
 
-function supportedThinkingLevelsOf(model, sdkFn) {
+export function supportedThinkingLevelsOf(model, sdkFn) {
   if (!model || !model.reasoning) return [];
   if (typeof sdkFn === "function") {
     try {
@@ -39,12 +39,15 @@ function supportedThinkingLevelsOf(model, sdkFn) {
       // fallback below
     }
   }
+  // 与 @earendil-works/pi-ai/dist/models.js#getSupportedThinkingLevels 保持 100% 一致：
+  // off~high 默认开启（除非显式映射为 null 隐藏）；xhigh / max 仅在映射到非 null 字符串时开启。
   const map = model.thinkingLevelMap;
-  if (map && typeof map === "object") {
-    const mapped = THINKING_ORDER.filter((lvl) => lvl === "off" || lvl in map);
-    if (mapped.length > 0) return mapped;
-  }
-  return ["off", "minimal", "low", "medium", "high"];
+  return THINKING_ORDER.filter((level) => {
+    const mapped = map && typeof map === "object" ? map[level] : undefined;
+    if (mapped === null) return false;
+    if (level === "xhigh" || level === "max") return mapped !== undefined;
+    return true;
+  });
 }
 
 export function register(reg, { controller }) {

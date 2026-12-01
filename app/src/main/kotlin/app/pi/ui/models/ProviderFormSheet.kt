@@ -51,6 +51,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.pi.host.HostAdvanced
 import app.pi.i18n.tr
+import app.pi.ui.chat.thinkingLabelOf
 import app.pi.models.ProviderForm
 import app.pi.ui.components.PiPrimaryButton
 import app.pi.ui.components.PiSecondaryButton
@@ -628,6 +629,17 @@ internal fun ProviderFormSheet(
                                     Text(m.id, style = PiTheme.text.monoSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
                                 }
                             }
+                            if (!expanded && m.reasoning) {
+                                val eff = ProviderForm.effectiveThinkingLevels(m.thinkingLevelMap)
+                                val hasXhigh = "xhigh" in eff
+                                val hasMax = "max" in eff
+                                when {
+                                    hasXhigh && hasMax -> TagPill("xhigh/max", tone = palette.accent)
+                                    hasMax -> TagPill("max", tone = palette.accent)
+                                    hasXhigh -> TagPill("xhigh", tone = palette.accent)
+                                    m.hasCustomThinkingLevels -> TagPill(tr("${eff.size} 档", "${eff.size} lvls"), tone = palette.accent)
+                                }
+                            }
                             if (hasModelAdvanced && !expanded) {
                                 TagPill(tr("已调优", "Tuned"), tone = palette.accent)
                             }
@@ -650,6 +662,87 @@ internal fun ProviderFormSheet(
                             }
                             ModelsDivider()
                             PiSettingsToggleRow(tr("支持深度思考（推理模型）", "Reasoning Model"), null, m.reasoning, { v -> updateModel(i) { it.copy(reasoning = v) } })
+                            if (m.reasoning) {
+                                ModelsDivider()
+                                val hasRawExtraThinking = m.extra.containsKey("thinkingLevelMap")
+                                val effectiveLevels = ProviderForm.effectiveThinkingLevels(m.thinkingLevelMap)
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = ModelsCardPadding, vertical = 10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                    ) {
+                                        Text(
+                                            tr("思考档位（thinkingLevelMap）", "Thinking Levels (thinkingLevelMap)"),
+                                            style = PiTheme.text.meta.copy(fontWeight = FontWeight.Medium),
+                                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.84f),
+                                        )
+                                        if (!hasRawExtraThinking && m.hasCustomThinkingLevels) {
+                                            Text(
+                                                tr("恢复默认", "Reset"),
+                                                style = PiTheme.text.meta.copy(fontWeight = FontWeight.Medium),
+                                                color = palette.accent,
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(6.dp))
+                                                    .clickable { updateModel(i) { it.copy(thinkingLevelMap = emptyMap()) } }
+                                                    .padding(horizontal = 6.dp, vertical = 2.dp),
+                                            )
+                                        }
+                                    }
+                                    if (hasRawExtraThinking) {
+                                        Text(
+                                            tr(
+                                                "该模型在 models.json 中含非标准 thinkingLevelMap，保存时将原样保留。",
+                                                "This model has a custom thinkingLevelMap in models.json that will be preserved as-is.",
+                                            ),
+                                            style = PiTheme.text.meta,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    } else {
+                                        Row(
+                                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        ) {
+                                            ProviderForm.MODEL_THINKING_LEVELS.forEach { lvl ->
+                                                PiSettingsChip(
+                                                    text = thinkingLabelOf(lvl),
+                                                    active = lvl in effectiveLevels,
+                                                    onClick = {
+                                                        updateModel(i) {
+                                                            it.copy(
+                                                                thinkingLevelMap = ProviderForm.toggleThinkingLevel(it.thinkingLevelMap, lvl),
+                                                            )
+                                                        }
+                                                    },
+                                                )
+                                            }
+                                        }
+                                        val wireOverrides = m.thinkingLevelMap.entries
+                                            .filter { (k, v) -> v != null && v != k }
+                                            .map { (k, v) -> "$k→$v" }
+                                        Text(
+                                            if (wireOverrides.isNotEmpty()) {
+                                                tr(
+                                                    "默认开启 off–high，点选 xhigh / max 可解锁扩展档位 · 映射：${wireOverrides.joinToString(", ")}",
+                                                    "off–high enabled by default; tap xhigh / max for extended tiers · Wire: ${wireOverrides.joinToString(", ")}",
+                                                )
+                                            } else {
+                                                tr(
+                                                    "默认开启 off–high，点选 xhigh / max 可解锁扩展档位",
+                                                    "off–high enabled by default; tap xhigh / max to unlock extended tiers",
+                                                )
+                                            },
+                                            style = PiTheme.text.meta,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                }
+                            }
                             ModelsDivider()
                             PiSettingsToggleRow(tr("支持视觉图片输入", "Accepts Images"), null, m.acceptsImages, { v -> updateModel(i) { it.copy(acceptsImages = v) } })
                             ModelsDivider()
@@ -858,11 +951,22 @@ internal fun ProviderFormSheet(
                         maxTokens = it.maxTokens,
                         reasoning = it.reasoning,
                         acceptsImages = it.acceptsImages,
+                        thinkingLevelMap = it.thinkingLevelMap,
                     )
                 }
                 val beforeIds = f.models.mapNotNull { it.id.trim().takeIf(String::isNotEmpty) }.toSet()
                 val merged = ProviderForm.mergeProbedModels(f.models, incoming)
-                val addedCount = merged.count { it.id.trim().isNotEmpty() && it.id.trim() !in beforeIds }
+                val addedModels = merged.filter { it.id.trim().isNotEmpty() && it.id.trim() !in beforeIds }
+                val addedIds = addedModels.map { it.id.trim() }.toSet()
+                val addedCount = addedModels.size
+                val extendedCount = addedModels.count { m ->
+                    val eff = ProviderForm.effectiveThinkingLevels(m.thinkingLevelMap)
+                    m.reasoning && ("xhigh" in eff || "max" in eff)
+                }
+                val adjustedCount = picked.count {
+                    it.id.trim() in addedIds &&
+                        (!it.thinkingDegraded.isNullOrEmpty() || !it.thinkingUnmapped.isNullOrEmpty())
+                }
                 f = f.copy(models = merged)
                 if (addedCount == 1) {
                     open = merged.lastIndex
@@ -870,9 +974,19 @@ internal fun ProviderFormSheet(
                 probeResult = null
                 if (addedCount > 0) {
                     probeError = null
+                    val extPart = if (extendedCount > 0) {
+                        tr("（其中 $extendedCount 个已自动保留 xhigh/max 思考档位）", " ($extendedCount with xhigh/max thinking levels)")
+                    } else {
+                        ""
+                    }
+                    val adjPart = if (adjustedCount > 0) {
+                        tr("；$adjustedCount 个模型的非标准上游档位已按降级/默认 5 档处理", "; $adjustedCount model(s) had non-standard upstream levels mapped/defaulted")
+                    } else {
+                        ""
+                    }
                     probeNotice = tr(
-                        "已导入 $addedCount 个模型，可点开任意模型微调参数，最后点「保存配置」生效。",
-                        "Imported $addedCount model(s). Tap any model to fine-tune settings, then tap Save.",
+                        "已导入 $addedCount 个模型$extPart$adjPart，可点开任意模型微调参数，最后点「保存配置」生效。",
+                        "Imported $addedCount model(s)$extPart$adjPart. Tap any model to fine-tune settings, then tap Save.",
                     )
                 }
             },
@@ -1342,19 +1456,40 @@ private fun ProbeModelRow(
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
+                val extendedLevels = model.thinkingLevels.orEmpty().filter { it == "xhigh" || it == "max" }
                 val tags = buildList {
-                    model.contextWindow?.takeIf { it > 0 }?.let { add(formatCompactTokens(it)) }
-                    model.maxTokens?.takeIf { it > 0 }?.let { add(tr("输出 ${formatCompactTokens(it)}", "Max ${formatCompactTokens(it)}")) }
-                    if (model.reasoning == true) add(tr("推理", "Reasoning"))
-                    if (model.acceptsImages == true) add(tr("视觉", "Vision"))
+                    model.contextWindow?.takeIf { it > 0 }?.let { add(formatCompactTokens(it) to false) }
+                    model.maxTokens?.takeIf { it > 0 }?.let { add(tr("输出 ${formatCompactTokens(it)}", "Max ${formatCompactTokens(it)}") to false) }
+                    if (model.reasoning == true) add(tr("推理", "Reasoning") to false)
+                    extendedLevels.forEach { add(it to true) }
+                    if (model.acceptsImages == true) add(tr("视觉", "Vision") to false)
                 }
                 if (tags.isNotEmpty()) {
                     Row(
                         modifier = Modifier.horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
-                        tags.forEach { TagPill(it) }
+                        tags.forEach { (label, accent) ->
+                            TagPill(label, tone = if (accent) palette.accent else palette.muted)
+                        }
                     }
+                }
+                val noteParts = buildList {
+                    model.thinkingDegraded?.takeIf { it.isNotEmpty() }?.let {
+                        add(tr("档位已降级：${it.joinToString(", ")}", "Mapped: ${it.joinToString(", ")}"))
+                    }
+                    model.thinkingUnmapped?.takeIf { it.isNotEmpty() }?.let {
+                        add(tr("未映射（用默认 5 档）：${it.joinToString(", ")}", "Unmapped (default 5): ${it.joinToString(", ")}"))
+                    }
+                }
+                if (noteParts.isNotEmpty()) {
+                    Text(
+                        noteParts.joinToString(" · "),
+                        style = PiTheme.text.meta,
+                        color = palette.warning,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
             }
 

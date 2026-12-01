@@ -196,7 +196,145 @@ function positiveInt(...candidates) {
   return null;
 }
 
-function detectReasoning(item) {
+const PI_THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+const PI_THINKING_LEVEL_SET = new Set(PI_THINKING_LEVELS);
+const OFF_THINKING_ALIASES = new Set(["none", "disabled", "false", "0"]);
+const DEGRADED_THINKING_ALIASES = { ultra: "high" };
+
+function resolveEffectiveThinkingLevels(map) {
+  return PI_THINKING_LEVELS.filter((level) => {
+    const mapped = map && typeof map === "object" ? map[level] : undefined;
+    if (mapped === null) return false;
+    if (level === "xhigh" || level === "max") return mapped !== undefined;
+    return true;
+  });
+}
+
+function extractLevelToken(entry) {
+  if (typeof entry === "string") return entry.trim();
+  if (entry && typeof entry === "object") {
+    for (const key of ["effort", "level", "id", "name", "value"]) {
+      if (typeof entry[key] === "string" && entry[key].trim()) return entry[key].trim();
+    }
+  }
+  return "";
+}
+
+/**
+ * 解析上游 `/models` 返回的推理档位元数据，生成符合 Pi SDK 1.7.0 `ThinkingLevelMapSchema` 的映射。
+ * 兼容：
+ * - 直接下发的 `thinkingLevelMap` / `thinking_level_map`（保留合法字符串值与 null 隐藏项）
+ * - `reasoning_levels` / `reasoningLevels` / `supported_reasoning_levels` / `thinking_levels`（字符串或 `{ effort }` 对象数组）
+ * - 别名与降级：`none` → `off: "none"`，`disabled` → 识别为 `off`，`ultra` → 降级至 `high` 并记入 `thinkingDegraded`，
+ *   其他私有档位名（如 `light` / `balanced` / `deep`）记入 `thinkingUnmapped` 并保留 Pi 默认 5 档。
+ */
+export function parseThinkingMetadata(item) {
+  const empty = {
+    hasThinkingMeta: false,
+    thinkingLevelMap: null,
+    thinkingLevels: null,
+    thinkingDegraded: null,
+    thinkingUnmapped: null,
+  };
+  if (!item || typeof item !== "object") return empty;
+
+  const rawMap =
+    (item.thinkingLevelMap && typeof item.thinkingLevelMap === "object" && !Array.isArray(item.thinkingLevelMap)
+      ? item.thinkingLevelMap
+      : null) ??
+    (item.thinking_level_map && typeof item.thinking_level_map === "object" && !Array.isArray(item.thinking_level_map)
+      ? item.thinking_level_map
+      : null);
+
+  if (rawMap) {
+    const cleaned = {};
+    let hasPositive = false;
+    for (const lvl of PI_THINKING_LEVELS) {
+      if (!(lvl in rawMap)) continue;
+      const v = rawMap[lvl];
+      if (v === null) {
+        cleaned[lvl] = null;
+      } else if (typeof v === "string" && v.trim()) {
+        cleaned[lvl] = v.trim();
+        hasPositive = true;
+      }
+    }
+    if (Object.keys(cleaned).length > 0) {
+      return {
+        hasThinkingMeta: hasPositive,
+        thinkingLevelMap: cleaned,
+        thinkingLevels: resolveEffectiveThinkingLevels(cleaned),
+        thinkingDegraded: null,
+        thinkingUnmapped: null,
+      };
+    }
+  }
+
+  const rawLists = [
+    item.reasoning_levels,
+    item.reasoningLevels,
+    item.supported_reasoning_levels,
+    item.supportedReasoningLevels,
+    item.thinking_levels,
+    item.thinkingLevels,
+    item.capabilities?.reasoning_levels,
+    item.capabilities?.supported_reasoning_levels,
+    item.capabilities?.thinking_levels,
+  ];
+  const rawList = rawLists.find((x) => Array.isArray(x) && x.length > 0);
+  if (!rawList) return empty;
+
+  const map = {};
+  const degraded = [];
+  const unmapped = [];
+  const seenDegraded = new Set();
+  const seenUnmapped = new Set();
+  let tokenCount = 0;
+
+  for (const entry of rawList) {
+    const raw = extractLevelToken(entry);
+    if (!raw) continue;
+    tokenCount++;
+    const lower = raw.toLowerCase();
+    if (PI_THINKING_LEVEL_SET.has(lower)) {
+      if (lower === "xhigh" || lower === "max") {
+        map[lower] = lower;
+      }
+      continue;
+    }
+    if (OFF_THINKING_ALIASES.has(lower)) {
+      if (lower === "none" && !("off" in map)) {
+        map.off = "none";
+      }
+      continue;
+    }
+    if (lower in DEGRADED_THINKING_ALIASES) {
+      const target = DEGRADED_THINKING_ALIASES[lower];
+      const tag = `${raw}→${target}`;
+      if (!seenDegraded.has(lower)) {
+        seenDegraded.add(lower);
+        degraded.push(tag);
+      }
+      continue;
+    }
+    if (!seenUnmapped.has(lower)) {
+      seenUnmapped.add(lower);
+      unmapped.push(raw);
+    }
+  }
+
+  if (tokenCount === 0) return empty;
+  const hasMapEntries = Object.keys(map).length > 0;
+  return {
+    hasThinkingMeta: true,
+    thinkingLevelMap: hasMapEntries ? map : null,
+    thinkingLevels: resolveEffectiveThinkingLevels(hasMapEntries ? map : null),
+    thinkingDegraded: degraded.length > 0 ? degraded : null,
+    thinkingUnmapped: unmapped.length > 0 ? unmapped : null,
+  };
+}
+
+function detectReasoning(item, hasThinkingMeta = false) {
   if (!item || typeof item !== "object") return null;
   if (item.reasoning === true || item.thinking === true) return true;
   if (item.capabilities?.reasoning === true || item.capabilities?.thinking === true) return true;
@@ -205,6 +343,7 @@ function detectReasoning(item) {
       return true;
     }
   }
+  if (hasThinkingMeta && item.reasoning !== false && item.thinking !== false) return true;
   return null;
 }
 
@@ -244,7 +383,18 @@ export function parseProbedModels(payload) {
       const id = item.trim().replace(/^models\//, "");
       if (!id || seen.has(id)) continue;
       seen.add(id);
-      out.push({ id, name: null, contextWindow: null, maxTokens: null, reasoning: null, acceptsImages: null });
+      out.push({
+        id,
+        name: null,
+        contextWindow: null,
+        maxTokens: null,
+        reasoning: null,
+        acceptsImages: null,
+        thinkingLevelMap: null,
+        thinkingLevels: null,
+        thinkingDegraded: null,
+        thinkingUnmapped: null,
+      });
       continue;
     }
     if (!item || typeof item !== "object") continue;
@@ -291,10 +441,22 @@ export function parseProbedModels(payload) {
       item.limits?.output,
       item.top_provider?.max_completion_tokens,
     );
-    const reasoning = detectReasoning(item);
+    const thinking = parseThinkingMetadata(item);
+    const reasoning = detectReasoning(item, thinking.hasThinkingMeta);
     const acceptsImages = detectImages(item);
 
-    out.push({ id, name, contextWindow, maxTokens, reasoning, acceptsImages });
+    out.push({
+      id,
+      name,
+      contextWindow,
+      maxTokens,
+      reasoning,
+      acceptsImages,
+      thinkingLevelMap: reasoning === true ? thinking.thinkingLevelMap : null,
+      thinkingLevels: reasoning === true ? thinking.thinkingLevels : null,
+      thinkingDegraded: thinking.thinkingDegraded,
+      thinkingUnmapped: thinking.thinkingUnmapped,
+    });
   }
   return out;
 }
