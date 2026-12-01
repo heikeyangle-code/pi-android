@@ -26,7 +26,7 @@
 - **只想好好聊天**：排版克制、不绑定厂商的原生聊天 App，支持离线公式图表、**系统分享直达聊天**（微信/相册/文件管理器一键把图片、视频、音频、PDF 或文字分享进来），历史对话纯本机 JSONL 保存。
 - **需要它动手写代码与管文件**：内置免配置 Ubuntu 24.04 ARM64 Linux 环境与多标签 PTY 终端；全新重构的工作区支持 O(1) 极速浏览、UTF-8 / UTF-16 / GB18030 自动识别、字级 Diff，以及原生 **PDF / SVG / ZIP / HTML / ExoPlayer 音视频预览**。
 - **想让 AI 在手机上剪视频、做代码动画或驱动真浏览器**：内置可选的**安卓原生硬件媒体、GPU 与浏览器引擎**，直接调用手机芯片硬编（**Jetpack Media3 1.11**）、**系统硬件 GPU WebView + VirtualDisplay**、**Android 13+ AGSL 着色器**、**MediaStore 相册**与**官方 Shizuku UserService**——默认全关，**0 Token 占用**。
-- **完整的 Pi 1.7.0 生态**：底层直调官方 `@earendil-works/pi-coding-agent` 1.7.0 SDK，桌面端扩展、技能、主题、MCP 服务器、Code Mode 与 `~/.pi` 配置无缝沿用到手机。
+- **遵循 Pi 极简设计哲学，完整兼容上游生态**：底层直调官方 `@earendil-works/pi-coding-agent` 1.7.0 SDK，克制不臃肿——**不内置**子代理、网络搜索等固定工作流；完整兼容上游 Pi 扩展、技能、主题、MCP 与 `~/.pi` 配置，需要什么能力，直接安装社区扩展或让 AI 在对话里自行帮你安装、编写。
 
 ## 好看、好读的聊天
 
@@ -79,9 +79,9 @@
 | **后台防杀与稳定性** | PRoot 后台任务极易被安卓限频或 LMK 强杀，无头 Chrome 常残留僵尸进程吃光内存 | 前台服务 + WakeLock + 实时进度通知（含 **Android 16 `ProgressStyle`**）+ 一键取消 + 统一内存裁剪 |
 | **生态上限（两全其美）** | 只有残缺 Linux，摸不到手机 GPU/硬编/相册 | **Linux + 安卓原生强强联合**：在 Linux 里跑 Python/Node/Git 生成数据、脚本、字幕或 Three.js 场景，再交给安卓硬件管线极速渲染成片 |
 
-## 完整的 Pi 生态
+## 极简核心，完整兼容 Pi 生态
 
-由于底层直接运行官方 Pi SDK，桌面端的扩展、技能、提示模板与配置目录可以沿用到手机上。你也可以配置 MCP（模型上下文协议）服务器，或用 Code Mode 在单次调用里编排多个工具。
+应用延续官方 Pi 的极简设计哲学：保持核心小巧干净，**不内置子代理、网络搜索等额外功能与固定工作流**，避免无关工具挤占上下文。由于底层直接运行官方 Pi SDK，100% 兼容上游扩展、技能、提示模板、MCP 服务器与 Code Mode——需要子代理、联网搜索或任何专属工作流时，安装上游社区扩展，或者直接让 AI 在聊天里帮你自动安装、现场编写即可。
 
 <picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/f4-ecosystem-zh-dark.webp" /><source media="(prefers-color-scheme: light)" srcset="docs/assets/f4-ecosystem-zh-light.webp" /><img src="docs/assets/f4-ecosystem-zh-light.webp" alt="官方 Pi 扩展与技能管理界面以及 MCP 工具服务器与 Code Mode 编排视图" width="100%" /></picture>
 
@@ -129,9 +129,9 @@
 </details>
 
 <details>
-<summary>3. 能联网搜索或操作真实动态网页吗？</summary>
+<summary>3. 为什么没有内置网络搜索、子代理等功能？</summary>
 
-你可以使用模型供应商自带的搜索能力、容器内命令行工具、外部搜索 MCP 服务器，或者开启内置的 **GPU 与网页渲染** 分组（`web_browser`），直接驱动手机自带的硬件加速 Chromium WebView 访问动态网页、执行 JS、抓网络包、截长图或导出矢量 PDF。
+应用遵循 Pi 的极简设计哲学，**不内置**子代理、网络搜索等额外功能与固定工作流，以保持核心克制、零冗余上下文。因为底层完整兼容官方 Pi 上游生态，需要联网搜索、子代理或其他任何扩展能力时，直接安装上游社区扩展 / 技能 / MCP，或者**直接在聊天里让 AI 自行帮你安装、编写即可**（需要访问动态网页时，也可按需开启内置的 `web_browser` 硬件浏览器）。
 
 </details>
 

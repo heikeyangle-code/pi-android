@@ -26,7 +26,7 @@
 - **For everyday chat**: A clean, vendor-neutral mobile chat app with your own model accounts or API keys, offline Markdown/math/diagram rendering, **Android System Share Target** (share photos, videos, audio, PDFs, or text straight from any app into chat), and local JSONL history.
 - **When you need code & files**: A bundled Ubuntu 24.04 ARM64 Linux environment with a multi-tab PTY terminal and a full-format native workspace (word-level diffs, O(1) directory browsing, smart UTF-8/UTF-16/GB18030 detection, and built-in **PDF / SVG / ZIP / HTML / ExoPlayer media viewers**).
 - **When you want AI to edit videos, render code animations, or drive a real browser**: An opt-in **Android-Native Media, GPU & Hardware Browser Engine** powered directly by your phone's SoC hardware codecs (**Jetpack Media3 1.11**), **System GPU WebView + VirtualDisplay**, **Android 13+ AGSL GPU shaders**, **MediaStore**, and **official Shizuku UserService** — off by default with **0 prompt tokens**.
-- **For the full Pi ecosystem**: Runs the official `@earendil-works/pi-coding-agent` 1.7.0 SDK directly, so desktop extensions, skills, themes, MCP servers, Code Mode, and `~/.pi` configs work natively on mobile.
+- **Pi's minimalist philosophy, full upstream compatibility**: Runs the official `@earendil-works/pi-coding-agent` 1.7.0 SDK directly — deliberately **does not bundle** opinionated workflows like sub-agents or built-in web search. Full compatibility with upstream Pi extensions, skills, themes, MCP, and `~/.pi` layouts: whenever you need extra capabilities, install a community package or simply ask the AI to install or build one for you.
 
 ## Clean, Offline Reading
 
@@ -79,9 +79,9 @@ Most mobile AI coding setups run everything inside a Linux container (`PRoot` + 
 | **Background stability** | Background PRoot jobs easily throttled or killed by Android LMK; lingering Chromium zombie processes | Foreground Service + WakeLock + live progress notification (**Android 16 `ProgressStyle`**) + clean job cancellation and memory trimming |
 | **Best of both worlds** | Linux only — trapped inside container limits | **Linux + Native Android together**: run Python/Node/Git in Linux to generate data, scripts, subtitles, or Three.js scenes, then hand off to Android hardware for fast GPU/codec rendering |
 
-## Full Pi Ecosystem
+## Minimalist Core, Full Pi Ecosystem
 
-Because the app runs the official Pi SDK directly, desktop extensions, skills, prompt templates, and `~/.pi` directory layouts carry over to mobile. You can connect MCP (Model Context Protocol) servers and use Code Mode to batch multiple tool calls in a single turn.
+Following Pi's minimalist design philosophy, the app keeps its core lean and **does not bundle sub-agents, built-in web search, or rigid default workflows**. Because it runs the official Pi SDK directly, it stays 100% compatible with upstream extensions, skills, prompt templates, MCP servers, and Code Mode — whenever you want sub-agents, web search, or any custom workflow, install an upstream package or simply ask the AI to install or build one for you.
 
 <picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/f4-ecosystem-en-dark.webp" /><source media="(prefers-color-scheme: light)" srcset="docs/assets/f4-ecosystem-en-light.webp" /><img src="docs/assets/f4-ecosystem-en-light.webp" alt="Extensions and skills management alongside MCP servers and Code Mode orchestration" width="100%" /></picture>
 
@@ -129,9 +129,9 @@ Yes. Pi registers as an Android System Share Target (`ACTION_SEND` / `ACTION_SEN
 </details>
 
 <details>
-<summary>3. Does it support web search or browsing live websites?</summary>
+<summary>3. Why aren't web search or sub-agents built in?</summary>
 
-You can use model-provider search, CLI tools inside Linux, external MCP servers, or enable the built-in **GPU & Web Renderer** group (`web_browser`) to drive a real, persistent hardware WebView browser with JavaScript execution, network capture, screenshots, and PDF export.
+Pi for Android follows Pi's minimalist design philosophy: it deliberately **does not bundle** sub-agents, built-in web search, or bloated default workflows, keeping the core lean with zero wasted context. Because it is 100% compatible with the upstream Pi ecosystem, whenever you need web search, sub-agents, or any custom capability, simply install an upstream Pi extension / skill / MCP — or **ask the AI right inside chat to find, install, or write one for you** (and if you need to inspect live JS-heavy web pages, you can also enable the opt-in `web_browser` hardware WebView).
 
 </details>
 
