@@ -3,7 +3,6 @@ package app.pi.bridge
 import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.graphics.BitmapShader
 import android.graphics.Canvas
 import android.graphics.Color
@@ -111,10 +110,13 @@ object GpuRenderEngine {
             if (job.isCancelled) return@execute
             try {
                 val inputBitmaps = LinkedHashMap<String, Bitmap>()
+                val decodeMaxSide = maxOf(width, height).coerceAtLeast(2048)
                 for ((uniformName, path) in inputImagePaths) {
-                    val f = MediaPathResolver.resolveExistingFile(context, path)
-                    inputBitmaps[uniformName] = BitmapFactory.decodeFile(f.absolutePath)
-                        ?: throw IllegalArgumentException("无法解码输入图片：$path")
+                    inputBitmaps[uniformName] = MediaPathResolver.decodeBitmap(
+                        context = context,
+                        rawSource = path,
+                        maxSide = decodeMaxSide,
+                    )
                 }
                 try {
                     val result = if (mode == "video") {

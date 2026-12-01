@@ -1,7 +1,11 @@
 package app.pi.bridge
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.ImageDecoder
 import android.net.Uri
+import android.os.Build
 import app.pi.runtime.GuestWorkspacePath
 import app.pi.runtime.PiPaths
 import java.io.File
@@ -110,5 +114,62 @@ object MediaPathResolver {
             paths.rootfs.absolutePath,
             hostFile.absolutePath,
         )
+    }
+
+    /**
+     * Decodes a workspace file path or MediaStore `content://` URI into a [Bitmap] using
+     * Android 9+ [ImageDecoder] (auto-EXIF orientation, native HEIF/WebP/HDR support, single-pass
+     * target scaling) with a bounded [BitmapFactory] fallback for API 26–27.
+     */
+    fun decodeBitmap(
+        context: Context,
+        rawSource: String,
+        maxSide: Int = 4096,
+        allowHardware: Boolean = false,
+    ): Bitmap {
+        val uri = resolveInputUri(context, rawSource)
+        val limit = maxSide.coerceIn(64, 8192)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val source = if (uri.scheme == "file") {
+                ImageDecoder.createSource(File(requireNotNull(uri.path)))
+            } else {
+                ImageDecoder.createSource(context.contentResolver, uri)
+            }
+            return ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+                decoder.allocator = if (allowHardware) {
+                    ImageDecoder.ALLOCATOR_HARDWARE
+                } else {
+                    ImageDecoder.ALLOCATOR_SOFTWARE
+                }
+                val srcW = info.size.width
+                val srcH = info.size.height
+                val longest = maxOf(srcW, srcH)
+                if (longest > limit && srcW > 0 && srcH > 0) {
+                    val scale = limit.toFloat() / longest.toFloat()
+                    decoder.setTargetSize(
+                        (srcW * scale).toInt().coerceAtLeast(1),
+                        (srcH * scale).toInt().coerceAtLeast(1),
+                    )
+                }
+            }
+        }
+
+        // API 26–27 fallback: two-pass BitmapFactory with power-of-two subsampling.
+        fun open() = if (uri.scheme == "file") {
+            File(requireNotNull(uri.path)).inputStream()
+        } else {
+            context.contentResolver.openInputStream(uri)
+                ?: throw DeviceActionException(DeviceDenial(DeviceDenial.NOT_FOUND, "无法打开图片：$rawSource"))
+        }
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        open().use { BitmapFactory.decodeStream(it, null, bounds) }
+        var sample = 1
+        val longest = maxOf(bounds.outWidth, bounds.outHeight)
+        while (longest / sample > limit) {
+            sample *= 2
+        }
+        val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+        return open().use { BitmapFactory.decodeStream(it, null, opts) }
+            ?: throw DeviceActionException(DeviceDenial(DeviceDenial.BAD_REQUEST, "无法解码图片：$rawSource"))
     }
 }

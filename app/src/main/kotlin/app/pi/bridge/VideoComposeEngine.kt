@@ -2,7 +2,6 @@ package app.pi.bridge
 
 import android.content.Context
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.opengl.GLES20
 import android.os.Handler
@@ -511,9 +510,11 @@ object VideoComposeEngine {
                 "image" -> {
                     val source = spec.optString("source").trim()
                     if (source.isEmpty()) continue
-                    val file = MediaPathResolver.resolveExistingFile(context, source)
-                    val bmp = BitmapFactory.decodeFile(file.absolutePath)
-                        ?: throw DeviceActionException(DeviceDenial(DeviceDenial.BAD_REQUEST, "无法解码贴图：$source"))
+                    val bmp = MediaPathResolver.decodeBitmap(
+                        context = context,
+                        rawSource = source,
+                        maxSide = 2048,
+                    )
                     if (!hasWindow) {
                         list.add(BitmapOverlay.createStaticBitmapOverlay(bmp, visibleSettings))
                     } else {
