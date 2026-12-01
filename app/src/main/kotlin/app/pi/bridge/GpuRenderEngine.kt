@@ -1,6 +1,7 @@
 package app.pi.bridge
 
 import android.annotation.SuppressLint
+import android.app.Presentation
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapShader
@@ -12,6 +13,8 @@ import android.graphics.PixelFormat
 import android.graphics.RenderNode
 import android.graphics.RuntimeShader
 import android.graphics.Shader
+import android.hardware.display.DisplayManager
+import android.hardware.display.VirtualDisplay
 import android.media.ImageReader
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
@@ -40,16 +43,15 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 
 /**
- * Offscreen GPU & headless WebView engine:
+ * Offscreen GPU & hardware-accelerated WebView rendering engine:
  *  1. **AGSL (`RuntimeShader` + `HardwareRenderer` + `RenderNode`, Android 13+)**:
- *     Renders procedural shaders or photo filters directly on GPU into PNG/JPEG or
- *     deterministic fixed-FPS MP4 via `MediaCodec.createInputSurface()` + `MediaMuxer`.
- *  2. **Headless `WebView` (`loadUrl` / local HTML + `CookieManager` + `MediaCodec`)**:
- *     - `extract` mode: loads a remote URL or local HTML, waits for SPA/selector settle,
- *       optionally runs custom JS (`evalJs`), extracts title/text/links/HTML, manages
- *       app-scoped `CookieManager` cookies, and optionally saves a screenshot.
- *     - `image` / `video` mode: renders HTML/SVG/Canvas/WebGL or remote pages into PNG/JPG
- *       or frame-accurate MP4 by stepping `window.__renderAt(timeMs)` into `MediaCodec`.
+ *     Renders multi-input GPU shaders directly into PNG/JPG or zero-readback hardware
+ *     `MediaCodec.createInputSurface()` MP4 (H.264 / HEVC) with exact frame timestamps.
+ *  2. **Hardware-accelerated `WebView` (`VirtualDisplay` + `Presentation` + `MediaCodec`)**:
+ *     Runs real GPU WebGL / Three.js / CSS 3D / SVG / Canvas scenes on a `VirtualDisplay`
+ *     (with automatic software fallback if an OEM ROM blocks virtual displays), synchronizes
+ *     each stepped `window.__renderAt(timeMs)` frame via `requestAnimationFrame`, and writes
+ *     frame-exact timestamps into `MediaCodec` + `MediaMuxer`.
  */
 object GpuRenderEngine {
 
@@ -80,7 +82,8 @@ object GpuRenderEngine {
         val fps = spec.optInt("fps", 30).coerceIn(1, 120)
         val durationMs = spec.optLong("durationMs", 3000L).coerceIn(100L, 1_800_000L)
         val timeSec = spec.optDouble("timeSec", 0.0).toFloat()
-        val bitrate = spec.optInt("bitrate", 8_000_000).coerceIn(500_000, 80_000_000)
+        val bitrate = spec.optInt("bitrate", 10_000_000).coerceIn(500_000, 80_000_000)
+        val videoMime = resolveCodecMime(spec.optString("codec"))
         val format = spec.optString("format", if (mode == "video") "mp4" else "png").trim().lowercase()
         val inputImagePaths = LinkedHashMap<String, String>()
         spec.optString("inputImage").trim().takeIf { it.isNotEmpty() }?.let { inputImagePaths["uInput"] = it }
@@ -128,6 +131,7 @@ object GpuRenderEngine {
                             durationMs = durationMs,
                             fps = fps,
                             bitrate = bitrate,
+                            videoMime = videoMime,
                             uniforms = uniforms,
                             inputBitmaps = inputBitmaps,
                             outFile = outFile,
@@ -271,6 +275,7 @@ object GpuRenderEngine {
         durationMs: Long,
         fps: Int,
         bitrate: Int,
+        videoMime: String,
         uniforms: Map<String, FloatArray>,
         inputBitmaps: Map<String, Bitmap>,
         outFile: File,
@@ -285,6 +290,7 @@ object GpuRenderEngine {
             height = height,
             fps = fps,
             bitrate = bitrate,
+            videoMime = videoMime,
             totalFrames = totalFrames,
             outFile = outFile,
             job = job,
@@ -301,6 +307,7 @@ object GpuRenderEngine {
 
         return JSONObject().apply {
             put("mode", "video")
+            put("codec", videoMime)
             put("path", MediaPathResolver.toGuestPath(context, outFile))
             put("hostPath", outFile.absolutePath)
             put("width", width)
@@ -312,7 +319,7 @@ object GpuRenderEngine {
         }
     }
 
-    // ------------------------------------------------------ Headless WebView ----
+    // ----------------------------------------- Hardware-Accelerated WebView ----
 
     fun startWebRender(context: Context, spec: JSONObject): JSONObject {
         val url = spec.optString("url").trim()
@@ -333,6 +340,7 @@ object GpuRenderEngine {
         val mode = spec.optString("mode", defaultMode).trim().lowercase()
         val width = alignEven(spec.optInt("width", if (mode == "extract") 1280 else 1080).coerceIn(64, 3840))
         val height = alignEven(spec.optInt("height", if (mode == "extract") 800 else 1920).coerceIn(64, 3840))
+        val hardware = spec.optBoolean("hardware", true)
         val fps = spec.optInt("fps", 30).coerceIn(1, 120)
         val durationMs = spec.optLong("durationMs", 3000L).coerceIn(100L, 1_800_000L)
         val timeMs = spec.optLong("timeMs", 0L).coerceAtLeast(0L)
@@ -343,7 +351,8 @@ object GpuRenderEngine {
         val userAgent = spec.optString("userAgent").trim().takeIf { it.isNotEmpty() }
         val headers = parseStringMap(spec.optJSONObject("headers"))
         val cookiesSpec = spec.optJSONObject("cookies")
-        val bitrate = spec.optInt("bitrate", 8_000_000).coerceIn(500_000, 80_000_000)
+        val bitrate = spec.optInt("bitrate", 10_000_000).coerceIn(500_000, 80_000_000)
+        val videoMime = resolveCodecMime(spec.optString("codec"))
         val format = spec.optString("format", if (mode == "video") "mp4" else "png").trim().lowercase()
         val saveToGallery = spec.optBoolean("saveToGallery", false)
         val album = spec.optString("album").takeIf { it.isNotBlank() }
@@ -375,6 +384,7 @@ object GpuRenderEngine {
                     mode = mode,
                     width = width,
                     height = height,
+                    preferHardware = hardware,
                     fps = fps,
                     durationMs = durationMs,
                     timeMs = timeMs,
@@ -386,6 +396,7 @@ object GpuRenderEngine {
                     headers = headers,
                     cookiesSpec = cookiesSpec,
                     bitrate = bitrate,
+                    videoMime = videoMime,
                     useJpeg = defaultExt == "jpg",
                     outFile = outFile,
                     job = job,
@@ -408,6 +419,15 @@ object GpuRenderEngine {
         return job.toJson()
     }
 
+    private class OffscreenWebHost(
+        val webView: WebView,
+        val virtualDisplay: VirtualDisplay?,
+        val presentation: Presentation?,
+        val imageReader: ImageReader?,
+    ) {
+        val isHardware: Boolean get() = virtualDisplay != null && imageReader != null
+    }
+
     @SuppressLint("SetJavaScriptEnabled")
     private fun runWebRenderPipeline(
         context: Context,
@@ -417,6 +437,7 @@ object GpuRenderEngine {
         mode: String,
         width: Int,
         height: Int,
+        preferHardware: Boolean,
         fps: Int,
         durationMs: Long,
         timeMs: Long,
@@ -428,45 +449,73 @@ object GpuRenderEngine {
         headers: Map<String, String>,
         cookiesSpec: JSONObject?,
         bitrate: Int,
+        videoMime: String,
         useJpeg: Boolean,
         outFile: File?,
         job: MediaJobManager.JobHandle,
     ): JSONObject {
-        val webViewRef = AtomicReference<WebView?>(null)
+        val hostRef = AtomicReference<OffscreenWebHost?>(null)
         val loadLatch = CountDownLatch(1)
         val loadError = AtomicReference<String?>(null)
         val consoleErrors = ArrayList<String>()
 
         mainHandler.post {
             try {
+                val appContext = context.applicationContext
                 val cookieManager = CookieManager.getInstance()
                 cookieManager.setAcceptCookie(true)
                 if (cookiesSpec != null) {
-                    if (cookiesSpec.optBoolean("clear", false)) {
-                        cookieManager.removeAllCookies(null)
-                    }
+                    if (cookiesSpec.optBoolean("clear", false)) cookieManager.removeAllCookies(null)
                     val setList = cookiesSpec.optJSONArray("set")
                     if (setList != null) {
                         for (i in 0 until setList.length()) {
                             val item = setList.optJSONObject(i) ?: continue
                             val cUrl = item.optString("url").trim().ifEmpty { url }
                             val cVal = item.optString("cookie").trim()
-                            if (cUrl.isNotEmpty() && cVal.isNotEmpty()) {
-                                cookieManager.setCookie(cUrl, cVal)
-                            }
+                            if (cUrl.isNotEmpty() && cVal.isNotEmpty()) cookieManager.setCookie(cUrl, cVal)
                         }
                     }
                     cookieManager.flush()
                 }
 
-                val wv = WebView(context.applicationContext)
+                var vDisplay: VirtualDisplay? = null
+                var presentation: Presentation? = null
+                var reader: ImageReader? = null
+                var displayCtx: Context = appContext
+
+                if (preferHardware) {
+                    runCatching {
+                        val dm = appContext.getSystemService(Context.DISPLAY_SERVICE) as DisplayManager
+                        val imgReader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 3)
+                        val vd = dm.createVirtualDisplay(
+                            "pi-webrender-${System.nanoTime()}",
+                            width,
+                            height,
+                            appContext.resources.displayMetrics.densityDpi,
+                            imgReader.surface,
+                            DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY,
+                        )
+                        if (vd != null) {
+                            vDisplay = vd
+                            reader = imgReader
+                            displayCtx = appContext.createDisplayContext(vd.display)
+                        } else {
+                            imgReader.close()
+                        }
+                    }
+                }
+
+                val wv = WebView(displayCtx)
                 cookieManager.setAcceptThirdPartyCookies(wv, true)
-                wv.setLayerType(View.LAYER_TYPE_SOFTWARE, null)
+                if (vDisplay == null) {
+                    wv.setLayerType(View.LAYER_TYPE_SOFTWARE, null)
+                }
                 wv.setBackgroundColor(if (mode == "extract") Color.WHITE else Color.TRANSPARENT)
                 wv.settings.apply {
                     javaScriptEnabled = true
                     domStorageEnabled = true
                     databaseEnabled = true
+                    mediaPlaybackRequiresUserGesture = false
                     allowFileAccess = sourceFile != null || htmlInline.isNotEmpty()
                     @Suppress("DEPRECATION")
                     allowFileAccessFromFileURLs = sourceFile != null || htmlInline.isNotEmpty()
@@ -481,7 +530,7 @@ object GpuRenderEngine {
                     override fun onConsoleMessage(msg: ConsoleMessage): Boolean {
                         if (msg.messageLevel() == ConsoleMessage.MessageLevel.ERROR) {
                             synchronized(consoleErrors) {
-                                if (consoleErrors.size < 10) consoleErrors.add(msg.message())
+                                if (consoleErrors.size < 100) consoleErrors.add(msg.message())
                             }
                         }
                         return true
@@ -492,11 +541,20 @@ object GpuRenderEngine {
                         loadLatch.countDown()
                     }
                 }
-                val wSpec = View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY)
-                val hSpec = View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY)
-                wv.measure(wSpec, hSpec)
-                wv.layout(0, 0, width, height)
-                webViewRef.set(wv)
+
+                if (vDisplay != null) {
+                    val pres = object : Presentation(displayCtx, vDisplay!!.display) {}
+                    pres.setContentView(wv)
+                    runCatching { pres.show() }
+                    presentation = pres
+                } else {
+                    val wSpec = View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY)
+                    val hSpec = View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY)
+                    wv.measure(wSpec, hSpec)
+                    wv.layout(0, 0, width, height)
+                }
+
+                hostRef.set(OffscreenWebHost(wv, vDisplay, presentation, reader))
 
                 when {
                     url.isNotEmpty() -> {
@@ -519,18 +577,19 @@ object GpuRenderEngine {
         }
 
         if (!loadLatch.await(20, TimeUnit.SECONDS)) {
-            destroyWebView(webViewRef.get())
+            destroyWebHost(hostRef.get())
             throw IllegalStateException("WebView 加载页面超时（20s）。")
         }
         loadError.get()?.let {
-            destroyWebView(webViewRef.get())
+            destroyWebHost(hostRef.get())
             throw IllegalStateException(it)
         }
-        val wv = webViewRef.get() ?: throw IllegalStateException("WebView 初始化失败。")
+        val host = hostRef.get() ?: throw IllegalStateException("WebView 初始化失败。")
+        val wv = host.webView
 
         if (waitMs > 0L) Thread.sleep(waitMs)
         if (waitForSelector != null) {
-            waitForDomSelector(wv, waitForSelector, timeoutMs = 8_000L)
+            waitForDomSelector(wv, waitForSelector, timeoutMs = 10_000L)
         }
 
         try {
@@ -539,8 +598,8 @@ object GpuRenderEngine {
                 val jsEvalOut = if (evalJs != null) evalJsSync(wv, evalJs) else null
                 val extractScript = """
                     (() => {
-                      const links = Array.from(document.querySelectorAll('a[href]')).slice(0, 80).map(a => ({
-                        text: (a.innerText || '').trim().slice(0, 120),
+                      const links = Array.from(document.querySelectorAll('a[href]')).slice(0, 200).map(a => ({
+                        text: (a.innerText || '').trim().slice(0, 160),
                         href: a.href
                       })).filter(x => x.href);
                       return JSON.stringify({
@@ -558,13 +617,12 @@ object GpuRenderEngine {
 
                 val out = JSONObject().apply {
                     put("mode", "extract")
+                    put("hardware", host.isHardware)
                     put("url", finalUrl)
                     put("title", parsed.optString("title"))
                     put("text", parsed.optString("text"))
                     put("links", parsed.optJSONArray("links") ?: JSONArray())
-                    if (includeHtml && !parsed.isNull("html")) {
-                        put("html", parsed.optString("html"))
-                    }
+                    if (includeHtml && !parsed.isNull("html")) put("html", parsed.optString("html"))
                     if (jsEvalOut != null) put("jsResult", jsEvalOut)
                     if (cookiesSpec?.optBoolean("get", false) == true && finalUrl.isNotEmpty()) {
                         val cm = CookieManager.getInstance()
@@ -576,7 +634,7 @@ object GpuRenderEngine {
 
                 if (outFile != null) {
                     job.updateProgress(85, "capturing_screenshot")
-                    val bmp = captureWebViewBitmap(wv, width, height)
+                    val bmp = captureHostBitmap(host, width, height)
                     try {
                         FileOutputStream(outFile).use { stream ->
                             bmp.compress(
@@ -599,7 +657,8 @@ object GpuRenderEngine {
                 job.updateProgress(40, "capturing_image")
                 if (evalJs != null) evalJsSync(wv, evalJs)
                 if (timeMs > 0L) stepWebClock(wv, timeMs)
-                val bmp = captureWebViewBitmap(wv, width, height)
+                waitNextAnimationFrame(wv)
+                val bmp = captureHostBitmap(host, width, height)
                 try {
                     FileOutputStream(targetFile).use { stream ->
                         bmp.compress(
@@ -613,6 +672,7 @@ object GpuRenderEngine {
                 }
                 return JSONObject().apply {
                     put("mode", "image")
+                    put("hardware", host.isHardware)
                     put("path", MediaPathResolver.toGuestPath(context, targetFile))
                     put("hostPath", targetFile.absolutePath)
                     put("width", width)
@@ -624,34 +684,52 @@ object GpuRenderEngine {
 
             if (evalJs != null) evalJsSync(wv, evalJs)
             val totalFrames = ((durationMs * fps) / 1000L).coerceAtLeast(1L).toInt()
-            val frameBmp = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-            val frameCanvas = Canvas(frameBmp)
+            val swBmp = if (host.isHardware) null else Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+            val swCanvas = swBmp?.let { Canvas(it) }
             try {
                 encodeSurfaceFrames(
                     width = width,
                     height = height,
                     fps = fps,
                     bitrate = bitrate,
+                    videoMime = videoMime,
                     totalFrames = totalFrames,
                     outFile = targetFile,
                     job = job,
                 ) { surface, _, presentationTimeUs ->
                     val tMs = presentationTimeUs / 1000L
                     stepWebClock(wv, tMs)
-                    drawWebViewIntoCanvas(wv, frameBmp, frameCanvas)
-                    val surfaceCanvas = surface.lockHardwareCanvas()
-                    try {
-                        surfaceCanvas.drawBitmap(frameBmp, 0f, 0f, null)
-                    } finally {
-                        surface.unlockCanvasAndPost(surfaceCanvas)
+                    if (host.isHardware) {
+                        waitNextAnimationFrame(wv)
+                        val frame = captureHostBitmap(host, width, height)
+                        try {
+                            val surfaceCanvas = surface.lockHardwareCanvas()
+                            try {
+                                surfaceCanvas.drawBitmap(frame, 0f, 0f, null)
+                            } finally {
+                                surface.unlockCanvasAndPost(surfaceCanvas)
+                            }
+                        } finally {
+                            frame.recycle()
+                        }
+                    } else {
+                        drawWebViewIntoCanvas(wv, requireNotNull(swBmp), requireNotNull(swCanvas))
+                        val surfaceCanvas = surface.lockHardwareCanvas()
+                        try {
+                            surfaceCanvas.drawBitmap(swBmp, 0f, 0f, null)
+                        } finally {
+                            surface.unlockCanvasAndPost(surfaceCanvas)
+                        }
                     }
                 }
             } finally {
-                frameBmp.recycle()
+                swBmp?.recycle()
             }
 
             return JSONObject().apply {
                 put("mode", "video")
+                put("hardware", host.isHardware)
+                put("codec", videoMime)
                 put("path", MediaPathResolver.toGuestPath(context, targetFile))
                 put("hostPath", targetFile.absolutePath)
                 put("width", width)
@@ -664,8 +742,45 @@ object GpuRenderEngine {
             }
         } finally {
             runCatching { CookieManager.getInstance().flush() }
-            destroyWebView(wv)
+            destroyWebHost(host)
         }
+    }
+
+    private fun captureHostBitmap(host: OffscreenWebHost, width: Int, height: Int): Bitmap {
+        val reader = host.imageReader
+        if (reader != null && host.virtualDisplay != null) {
+            val redrawLatch = CountDownLatch(1)
+            mainHandler.post {
+                host.webView.invalidate()
+                redrawLatch.countDown()
+            }
+            redrawLatch.await(2, TimeUnit.SECONDS)
+            // Poll briefly for the freshly composited GPU buffer.
+            for (attempt in 0 until 8) {
+                val img = reader.acquireLatestImage()
+                if (img != null) {
+                    return try {
+                        imageToBitmap(img, width, height)
+                    } finally {
+                        img.close()
+                    }
+                }
+                Thread.sleep(16L)
+            }
+        }
+        val bmp = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bmp)
+        drawWebViewIntoCanvas(host.webView, bmp, canvas)
+        return bmp
+    }
+
+    private fun waitNextAnimationFrame(wv: WebView) {
+        val latch = CountDownLatch(1)
+        val script = "new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => r(1))))"
+        mainHandler.post {
+            wv.evaluateJavascript(script) { latch.countDown() }
+        }
+        latch.await(1, TimeUnit.SECONDS)
     }
 
     private fun waitForDomSelector(wv: WebView, selector: String, timeoutMs: Long) {
@@ -680,7 +795,7 @@ object GpuRenderEngine {
 
     private fun evalJsSync(wv: WebView, script: String): String {
         val latch = CountDownLatch(1)
-        val resultRef = AtomicReference<String>("null")
+        val resultRef = AtomicReference("null")
         mainHandler.post {
             wv.evaluateJavascript(script) { value ->
                 resultRef.set(value ?: "null")
@@ -713,13 +828,6 @@ object GpuRenderEngine {
         latch.await(2, TimeUnit.SECONDS)
     }
 
-    private fun captureWebViewBitmap(wv: WebView, width: Int, height: Int): Bitmap {
-        val bmp = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(bmp)
-        drawWebViewIntoCanvas(wv, bmp, canvas)
-        return bmp
-    }
-
     private fun drawWebViewIntoCanvas(wv: WebView, bmp: Bitmap, canvas: Canvas) {
         val latch = CountDownLatch(1)
         mainHandler.post {
@@ -730,13 +838,14 @@ object GpuRenderEngine {
         latch.await(2, TimeUnit.SECONDS)
     }
 
-    private fun destroyWebView(wv: WebView?) {
-        if (wv == null) return
+    private fun destroyWebHost(host: OffscreenWebHost?) {
+        if (host == null) return
         mainHandler.post {
-            runCatching {
-                wv.stopLoading()
-                wv.destroy()
-            }
+            runCatching { host.webView.stopLoading() }
+            runCatching { host.presentation?.dismiss() }
+            runCatching { host.virtualDisplay?.release() }
+            runCatching { host.imageReader?.close() }
+            runCatching { host.webView.destroy() }
         }
     }
 
@@ -747,23 +856,30 @@ object GpuRenderEngine {
         height: Int,
         fps: Int,
         bitrate: Int,
+        videoMime: String,
         totalFrames: Int,
         outFile: File,
         job: MediaJobManager.JobHandle,
         renderFrame: (surface: Surface, frameIndex: Int, presentationTimeUs: Long) -> Unit,
     ) {
         if (outFile.exists()) outFile.delete()
-        val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height).apply {
+        val format = MediaFormat.createVideoFormat(videoMime, width, height).apply {
             setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
             setInteger(MediaFormat.KEY_BIT_RATE, bitrate)
             setInteger(MediaFormat.KEY_FRAME_RATE, fps)
             setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                // Disable B-frames so output order strictly matches input order for exact CFR timestamps.
+                setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0)
+            }
         }
-        val codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
+        val codec = MediaCodec.createEncoderByType(videoMime)
         val muxer = MediaMuxer(outFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
         var inputSurface: Surface? = null
         var muxerStarted = false
         var trackIndex = -1
+        var writtenFrames = 0L
+        val frameDurationUs = 1_000_000L / fps.toLong()
         val bufferInfo = MediaCodec.BufferInfo()
 
         fun drainEncoder(endOfStream: Boolean) {
@@ -786,6 +902,9 @@ object GpuRenderEngine {
                         val encoded: ByteBuffer? = codec.getOutputBuffer(outIndex)
                         if (encoded != null && (bufferInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0 && bufferInfo.size > 0) {
                             if (muxerStarted) {
+                                // Enforce mathematically exact constant-frame-rate timestamps independent of wall clock.
+                                bufferInfo.presentationTimeUs = writtenFrames * frameDurationUs
+                                writtenFrames++
                                 encoded.position(bufferInfo.offset)
                                 encoded.limit(bufferInfo.offset + bufferInfo.size)
                                 muxer.writeSampleData(trackIndex, encoded, bufferInfo)
@@ -803,7 +922,6 @@ object GpuRenderEngine {
             inputSurface = codec.createInputSurface()
             codec.start()
 
-            val frameDurationUs = 1_000_000L / fps.toLong()
             for (i in 0 until totalFrames) {
                 if (job.isCancelled) return
                 val ptsUs = i * frameDurationUs
@@ -820,6 +938,11 @@ object GpuRenderEngine {
             if (muxerStarted) runCatching { muxer.stop() }
             runCatching { muxer.release() }
         }
+    }
+
+    private fun resolveCodecMime(raw: String?): String = when (raw?.trim()?.lowercase()) {
+        "hevc", "h265", "video/hevc" -> MediaFormat.MIMETYPE_VIDEO_HEVC
+        else -> MediaFormat.MIMETYPE_VIDEO_AVC
     }
 
     private fun imageToBitmap(image: android.media.Image, width: Int, height: Int): Bitmap {

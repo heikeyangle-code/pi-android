@@ -52,6 +52,7 @@ const MediaLibraryParams = Type.Object({
 	source: Type.Optional(Type.String()),
 	timestampsMs: Type.Optional(Type.Array(Type.Number())),
 	intervalMs: Type.Optional(Type.Number({ description: "frames: auto-sample interval ms" })),
+	exact: Type.Optional(Type.Boolean({ description: "frames: frame-exact decode (slower than keyframe)" })),
 	maxWidth: Type.Optional(Type.Number()),
 	outputDir: Type.Optional(Type.String()),
 	format: Type.Optional(StringEnum(["jpg", "png"] as const)),
@@ -88,6 +89,7 @@ const ClipSpec = Type.Object({
 	grayscale: Type.Optional(Type.Boolean()),
 	invert: Type.Optional(Type.Boolean()),
 	gain: Type.Optional(Type.Number()),
+	fadeInMs: Type.Optional(Type.Number()),
 	glsl: Type.Optional(GlslSpec),
 });
 
@@ -110,6 +112,7 @@ const AudioTrackSpec = Type.Object({
 	gapMs: Type.Optional(Type.Number()),
 	loop: Type.Optional(Type.Boolean()),
 	gain: Type.Optional(Type.Number()),
+	fadeInMs: Type.Optional(Type.Number()),
 });
 
 const OverlaySpec = Type.Object({
@@ -195,6 +198,8 @@ const WebRenderParams = Type.Object({
 	waitMs: Type.Optional(Type.Number()),
 	waitForSelector: Type.Optional(Type.String()),
 	evalJs: Type.Optional(Type.String()),
+	hardware: Type.Optional(Type.Boolean({ description: "default true (VirtualDisplay GPU / WebGL)" })),
+	codec: Type.Optional(StringEnum(["h264", "hevc"] as const)),
 	bitrate: Type.Optional(Type.Number()),
 	format: Type.Optional(StringEnum(["mp4", "png", "jpg"] as const)),
 	outputPath: Type.Optional(Type.String()),
@@ -210,6 +215,7 @@ const ShaderRenderParams = Type.Object({
 	fps: Type.Optional(Type.Number()),
 	durationMs: Type.Optional(Type.Number()),
 	timeSec: Type.Optional(Type.Number()),
+	codec: Type.Optional(StringEnum(["h264", "hevc"] as const)),
 	bitrate: Type.Optional(Type.Number()),
 	format: Type.Optional(StringEnum(["png", "jpg", "mp4"] as const)),
 	inputImage: Type.Optional(Type.String()),

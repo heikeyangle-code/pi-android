@@ -251,6 +251,7 @@ object MediaLibraryEngine {
         source: String,
         timestampsMs: List<Long>,
         intervalMs: Long,
+        exact: Boolean,
         maxWidth: Int,
         outputDir: String?,
         format: String,
@@ -289,12 +290,12 @@ object MediaLibraryEngine {
                 val bmp = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
                     retriever.getScaledFrameAtTime(
                         us,
-                        MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
+                        if (exact) MediaMetadataRetriever.OPTION_CLOSEST else MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
                         targetMaxWidth,
                         targetMaxWidth,
                     )
                 } else {
-                    retriever.getFrameAtTime(us, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)?.let { raw ->
+                    retriever.getFrameAtTime(us, if (exact) MediaMetadataRetriever.OPTION_CLOSEST else MediaMetadataRetriever.OPTION_CLOSEST_SYNC)?.let { raw ->
                         scaleDown(raw, targetMaxWidth)
                     }
                 } ?: continue

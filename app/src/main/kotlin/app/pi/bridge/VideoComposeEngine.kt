@@ -21,6 +21,8 @@ import androidx.media3.common.SpeedParameters
 import androidx.media3.common.VideoCompositorSettings
 import androidx.media3.common.VideoFrameProcessingException
 import androidx.media3.common.audio.AudioProcessor
+import androidx.media3.common.audio.BaseAudioProcessor
+import java.nio.ByteBuffer
 import androidx.media3.common.audio.ChannelMixingAudioProcessor
 import androidx.media3.common.audio.ChannelMixingMatrix
 import androidx.media3.common.audio.SpeedProvider
@@ -239,6 +241,8 @@ object VideoComposeEngine {
                     mixer.putChannelMixingMatrix(ChannelMixingMatrix.createForConstantGain(2, 2).scaleBy(gain))
                     audioProcessors.add(mixer)
                 }
+                val trackFadeIn = track.optLong("fadeInMs", 0L)
+                if (trackFadeIn > 0L) audioProcessors.add(FadeInAudioProcessor(trackFadeIn))
                 val edited = EditedMediaItem.Builder(itemBuilder.build())
                     .setRemoveVideo(true)
                     .setEffects(Effects(audioProcessors, emptyList()))
@@ -407,6 +411,8 @@ object VideoComposeEngine {
             mixer.putChannelMixingMatrix(ChannelMixingMatrix.createForConstantGain(2, 2).scaleBy(gain))
             audioProcessors.add(mixer)
         }
+        val clipFadeIn = clip.optLong("fadeInMs", 0L)
+        if (clipFadeIn > 0L) audioProcessors.add(FadeInAudioProcessor(clipFadeIn))
 
         val editedBuilder = EditedMediaItem.Builder(itemBuilder.build())
             .setRemoveAudio(clip.optBoolean("removeAudio", false))
@@ -649,6 +655,51 @@ object VideoComposeEngine {
                   vTexSamplingCoord = vec2(aFramePosition.x * 0.5 + 0.5, aFramePosition.y * 0.5 + 0.5);
                 }
             """
+        }
+    }
+
+    /** Linear PCM-16 fade-in processor for smooth clip and BGM entry. */
+    private class FadeInAudioProcessor(private val fadeInMs: Long) : BaseAudioProcessor() {
+        private var totalFadeFrames: Long = 0L
+        private var processedFrames: Long = 0L
+
+        override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
+            if (inputAudioFormat.encoding != C.ENCODING_PCM_16BIT || fadeInMs <= 0L) {
+                return AudioProcessor.AudioFormat.NOT_SET
+            }
+            totalFadeFrames = (inputAudioFormat.sampleRate.toLong() * fadeInMs) / 1000L
+            processedFrames = 0L
+            return inputAudioFormat
+        }
+
+        override fun queueInput(inputBuffer: ByteBuffer) {
+            val remaining = inputBuffer.remaining()
+            if (remaining == 0) return
+            val out = replaceOutputBuffer(remaining)
+            val channels = inputAudioFormat.channelCount.coerceAtLeast(1)
+            val frameBytes = channels * 2
+            var offset = inputBuffer.position()
+            val limit = inputBuffer.limit()
+            while (offset + frameBytes <= limit) {
+                val factor = if (processedFrames < totalFadeFrames && totalFadeFrames > 0L) {
+                    processedFrames.toFloat() / totalFadeFrames.toFloat()
+                } else {
+                    1f
+                }
+                for (ch in 0 until channels) {
+                    val sample = inputBuffer.getShort(offset + ch * 2)
+                    val scaled = (sample * factor).toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
+                    out.putShort(scaled)
+                }
+                offset += frameBytes
+                processedFrames++
+            }
+            inputBuffer.position(limit)
+            out.flip()
+        }
+
+        override fun onFlush() {
+            processedFrames = 0L
         }
     }
 }

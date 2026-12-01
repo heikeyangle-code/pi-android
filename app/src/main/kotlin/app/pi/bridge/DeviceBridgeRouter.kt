@@ -59,6 +59,7 @@ class DeviceBridgeRouter(
                         source = params.optString("source"),
                         timestampsMs = timestamps,
                         intervalMs = params.optLong("intervalMs", 0L),
+                        exact = params.optBoolean("exact", false),
                         maxWidth = params.optInt("maxWidth", 720),
                         outputDir = params.optString("outputDir").takeIf { it.isNotBlank() },
                         format = params.optString("format", "jpg"),
