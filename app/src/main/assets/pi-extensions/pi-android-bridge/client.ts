@@ -4,6 +4,8 @@
  * provides structured error mapping + async job polling with AbortSignal cancellation.
  */
 import { readFile } from "node:fs/promises";
+import { homedir } from "node:os";
+import { join } from "node:path";
 
 export interface BridgeConfig {
 	port: number;
@@ -55,7 +57,13 @@ export class BridgeError extends Error {
 const CANDIDATE_PATHS = (): string[] => {
 	const paths: string[] = [];
 	if (process.env.PI_ANDROID_BRIDGE_FILE) paths.push(process.env.PI_ANDROID_BRIDGE_FILE);
-	paths.push("/root/.pi/device-bridge.json", "/root/.pi/agent/device-bridge.json");
+	if (process.env.PI_CODING_AGENT_DIR) paths.push(join(process.env.PI_CODING_AGENT_DIR, "device-bridge.json"));
+	paths.push(
+		join(homedir(), ".pi", "agent", "device-bridge.json"),
+		join(homedir(), ".pi", "device-bridge.json"),
+		"/root/.pi/device-bridge.json",
+		"/root/.pi/agent/device-bridge.json",
+	);
 	return paths;
 };
 

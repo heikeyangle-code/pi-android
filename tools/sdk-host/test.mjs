@@ -1669,7 +1669,7 @@ try {
           service: "pi-android-device-bridge",
           port: 1,
           token: "test-token",
-          usableCapabilities: ["basic", "accessibility"],
+          usableCapabilities: ["media_library", "video_engine"],
         }),
       );
       const bReady = await b.waitFor(b.evt("host.ready"), 5000);
@@ -1684,13 +1684,11 @@ try {
       expect("bundle ext.bound 成功送达", !!bBound && bBound.data?.ok === true, JSON.stringify(bBound?.data));
       const activeTools = bOpen.data?.state?.tools?.active ?? [];
       expect(
-        "bundle 从 device-bridge.json 快照零 HTTP 激活对应 android_* 工具（排除未授权 shell）",
-        activeTools.includes("android_status") &&
-          activeTools.includes("android_screen") &&
-          activeTools.includes("android_app") &&
-          activeTools.includes("android_device") &&
-          activeTools.includes("android_comm") &&
-          !activeTools.includes("android_shell"),
+        "bundle 从 device-bridge.json 快照零 HTTP 激活对应媒体工具（deferred 工具不常驻）",
+        activeTools.includes("media_library") &&
+          activeTools.includes("video_compose") &&
+          !activeTools.includes("web_render") &&
+          !activeTools.includes("shader_render"),
         JSON.stringify(activeTools),
       );
       const bLoaded = await b.call("resources.loaded", {}, 15000);
