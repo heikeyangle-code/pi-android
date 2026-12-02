@@ -323,12 +323,12 @@ class NativeMediaEngineTest {
 
     @Test
     fun `PiEngineService formats shader_render, web_render and stage labels cleanly`() {
-        assertEquals("渲染着色器", PiEngineService.formatMediaKindTitle("shader_render", isChinese = true))
-        assertEquals("Rendering shader", PiEngineService.formatMediaKindTitle("shader_render", isChinese = false))
-        assertEquals("渲染页面视频", PiEngineService.formatMediaKindTitle("web_render", isChinese = true))
-        assertEquals("Rendering web scene", PiEngineService.formatMediaKindTitle("web_render", isChinese = false))
-        assertEquals("渲染第 178/576 帧", PiEngineService.formatMediaStageLabel("rendering_frame_178/576", isChinese = true))
-        assertEquals("Rendering frame 178/576", PiEngineService.formatMediaStageLabel("rendering_frame_178/576", isChinese = false))
-        assertEquals("编码中", PiEngineService.formatMediaStageLabel("encoding", isChinese = true))
+        assertEquals("着色器渲染", PiEngineService.formatMediaKindTitle("shader_render", isZh = true))
+        assertEquals("Shader Render", PiEngineService.formatMediaKindTitle("shader_render", isZh = false))
+        assertEquals("网页渲染", PiEngineService.formatMediaKindTitle("web_render", isZh = true))
+        assertEquals("Web Render", PiEngineService.formatMediaKindTitle("web_render", isZh = false))
+        assertEquals("渲染第 178/576 帧", PiEngineService.formatMediaStageLabel("rendering_frame_178/576", "web_render", isZh = true))
+        assertEquals("Frame 178/576", PiEngineService.formatMediaStageLabel("rendering_frame_178/576", "web_render", isZh = false))
+        assertEquals("编码中", PiEngineService.formatMediaStageLabel("encoding", "video_compose", isZh = true))
     }
 }
