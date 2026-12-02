@@ -44,7 +44,6 @@ import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.annotation.RequiresApi
-import androidx.webkit.WebViewAssetLoader
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import app.pi.PiActivityTracker
@@ -52,7 +51,6 @@ import app.pi.ui.render.rich.svg.PiWebViewBootstrap
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
-import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.nio.ByteBuffer
 import java.util.UUID
@@ -72,19 +70,20 @@ import java.util.concurrent.atomic.AtomicReference
  *     (`raw`/`stretch`/`cover`/`contain`) and `DECAL` tile mode into PNG/JPG/WebP (transparent-safe
  *     via `setOpaque(false)`) or hardware MP4 (H.264 / HEVC) via `EglSurfaceBlitter` with exact
  *     `EGLExt.eglPresentationTimeANDROID` timestamps.
- *  2. **Hardware-accelerated `WebView` (`VirtualDisplay` + `Presentation` + `WebViewAssetLoader` +
+ *  2. **Hardware-accelerated `WebView` (`VirtualDisplay` + `Presentation` + `WebViewLocalMediaResponder` +
  *     `WebViewCompat.addWebMessageListener` + `EglSurfaceBlitter` + `PdfDocument`)**:
- *     Runs real GPU WebGL / Three.js / CSS 3D / SVG / Canvas scenes hosted on the active Activity's
- *     window token (with clean `WebView(appContext)` software fallback when backgrounded), serves
- *     local HTML over a secure HTTPS `WebViewAssetLoader` origin (no `allowFileAccessFromFileURLs`),
+ *     Runs real GPU WebGL / Three.js / CSS 3D / SVG / Canvas / HTML5 `<video>` scenes hosted on the
+ *     active Activity's window token (with clean `WebView(appContext)` software fallback when
+ *     backgrounded), serves local HTML & workspace/phone/MediaStore media over a secure HTTPS origin
+ *     with RFC 9110 HTTP `206 Partial Content` byte-range seeking (no `allowFileAccessFromFileURLs`),
  *     supports Promise-aware `evalJs`, `extract`, `image`, vector `pdf`, and frame-exact CFR `video`.
  */
 object GpuRenderEngine {
 
     private const val EOS_DRAIN_TIMEOUT_SECONDS = 10L
     private const val WEB_LOAD_TIMEOUT_MS = 20_000L
-    private const val LOCAL_ASSET_DOMAIN = "pi-local.androidplatform.net"
-    private const val LOCAL_ASSET_PREFIX = "/local/"
+    private const val LOCAL_ASSET_DOMAIN = WebViewLocalMediaResponder.LOCAL_ASSET_DOMAIN
+    private const val LOCAL_ASSET_PREFIX = WebViewLocalMediaResponder.LOCAL_ASSET_PREFIX
     private const val WEB_MSG_BRIDGE_NAME = "__piRenderMsg"
     private const val WEB_STEP_HELPER_FN = "__piStepFrame"
 
@@ -1008,23 +1007,6 @@ object GpuRenderEngine {
         }
     }
 
-    /** Secure `WebViewAssetLoader.PathHandler` serving only canonical files inside [baseDir]. */
-    private class SandboxedDirectoryPathHandler(private val baseDir: File) : WebViewAssetLoader.PathHandler {
-        private val canonicalBase: File = runCatching { baseDir.canonicalFile }.getOrElse { baseDir.absoluteFile }
-
-        override fun handle(path: String): WebResourceResponse? {
-            val clean = path.trimStart('/')
-            val target = runCatching { File(canonicalBase, clean).canonicalFile }.getOrNull() ?: return null
-            val basePath = canonicalBase.path.trimEnd('/')
-            if (target.path != basePath && !target.path.startsWith("$basePath/")) return null
-            if (!target.isFile || !target.canRead()) return null
-            val mime = AppFileExport.mimeTypeForFile(target)
-            return runCatching {
-                WebResourceResponse(mime, if (mime.startsWith("text/") || mime.contains("javascript") || mime.contains("json")) "UTF-8" else null, FileInputStream(target))
-            }.getOrNull()
-        }
-    }
-
     @SuppressLint("SetJavaScriptEnabled")
     private fun runWebRenderPipeline(
         context: Context,
@@ -1076,18 +1058,14 @@ object GpuRenderEngine {
             hostRef.get()?.cancelPending()
         }
 
-        // Build official WebViewAssetLoader when loading local HTML so ES modules & sibling assets work over HTTPS without file:// exposure.
+        // Serve local HTML, workspace files, phone storage media, and MediaStore content:// URIs over
+        // https://pi-local.androidplatform.net with HTTP 206 Range seeking (disabled for remote URLs).
         val isRemoteUrl = url.isNotEmpty()
+        val allowLocalMedia = !isRemoteUrl
         val localBaseDir: File? = when {
             isRemoteUrl -> null
             sourceFile != null -> sourceFile.parentFile
             else -> DeviceWorkspace.shellPath()?.let { File(it) }?.takeIf { it.isDirectory }
-        }
-        val assetLoader: WebViewAssetLoader? = localBaseDir?.let { dir ->
-            WebViewAssetLoader.Builder()
-                .setDomain(LOCAL_ASSET_DOMAIN)
-                .addPathHandler(LOCAL_ASSET_PREFIX, SandboxedDirectoryPathHandler(dir))
-                .build()
         }
 
         try {
@@ -1266,7 +1244,12 @@ object GpuRenderEngine {
                                 view: WebView,
                                 request: WebResourceRequest,
                             ): WebResourceResponse? {
-                                assetLoader?.shouldInterceptRequest(request.url)?.let { return it }
+                                WebViewLocalMediaResponder.intercept(
+                                    context = appContext,
+                                    request = request,
+                                    baseDir = localBaseDir,
+                                    allowLocalMedia = allowLocalMedia,
+                                )?.let { return it }
                                 return super.shouldInterceptRequest(view, request)
                             }
 
@@ -1388,7 +1371,7 @@ object GpuRenderEngine {
                             webView.loadDataWithBaseURL(baseUrl, localHtmlText.orEmpty(), "text/html", "UTF-8", null)
                         }
                         else -> {
-                            val baseUrl = if (assetLoader != null) {
+                            val baseUrl = if (localBaseDir != null) {
                                 "https://$LOCAL_ASSET_DOMAIN$LOCAL_ASSET_PREFIX"
                             } else {
                                 "https://$LOCAL_ASSET_DOMAIN/"
@@ -1879,7 +1862,7 @@ object GpuRenderEngine {
                     }
                 }.onFailure { latch.countDown() }
             }
-            val deadlineNs = System.nanoTime() + TimeUnit.SECONDS.toNanos(2L)
+            val deadlineNs = System.nanoTime() + TimeUnit.SECONDS.toNanos(4L)
             while (!job.isCancelled && !host.isDead) {
                 val remainingMs = TimeUnit.NANOSECONDS.toMillis(deadlineNs - System.nanoTime())
                 if (remainingMs <= 0L) break

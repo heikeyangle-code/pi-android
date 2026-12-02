@@ -626,4 +626,116 @@ class NativeMediaEngineTest {
         assertNull(VideoComposeEngine.computeImageDecodeMaxDimension(1280, 720, maxSourceZoom = 4f))
         assertNull(VideoComposeEngine.computeImageDecodeMaxDimension(0, 720))
     }
+
+    @Test
+    fun `WebViewLocalMediaResponder parseByteRange conforms to RFC 9110 for video seeking`() {
+        assertEquals(WebViewLocalMediaResponder.ByteRange.Full, WebViewLocalMediaResponder.parseByteRange(null, 1000L))
+        assertEquals(WebViewLocalMediaResponder.ByteRange.Full, WebViewLocalMediaResponder.parseByteRange("", 1000L))
+        assertEquals(WebViewLocalMediaResponder.ByteRange.Full, WebViewLocalMediaResponder.parseByteRange("items=0-10", 1000L))
+
+        // Open-ended probe (standard Chromium first <video> request)
+        val open = WebViewLocalMediaResponder.parseByteRange("bytes=0-", 1000L) as WebViewLocalMediaResponder.ByteRange.Partial
+        assertEquals(0L, open.start)
+        assertEquals(999L, open.endInclusive)
+        assertEquals(1000L, open.contentLength)
+
+        // Explicit middle slice
+        val mid = WebViewLocalMediaResponder.parseByteRange("bytes=100-199", 1000L) as WebViewLocalMediaResponder.ByteRange.Partial
+        assertEquals(100L, mid.start)
+        assertEquals(199L, mid.endInclusive)
+        assertEquals(100L, mid.contentLength)
+
+        // End past EOF clamps to totalSize - 1
+        val clamped = WebViewLocalMediaResponder.parseByteRange("bytes=500-9999", 1000L) as WebViewLocalMediaResponder.ByteRange.Partial
+        assertEquals(500L, clamped.start)
+        assertEquals(999L, clamped.endInclusive)
+        assertEquals(500L, clamped.contentLength)
+
+        // Suffix range (MP4 trailing moov atom probe)
+        val suffix = WebViewLocalMediaResponder.parseByteRange("bytes=-128", 1000L) as WebViewLocalMediaResponder.ByteRange.Partial
+        assertEquals(872L, suffix.start)
+        assertEquals(999L, suffix.endInclusive)
+        assertEquals(128L, suffix.contentLength)
+
+        val oversizedSuffix = WebViewLocalMediaResponder.parseByteRange("bytes=-5000", 1000L) as WebViewLocalMediaResponder.ByteRange.Partial
+        assertEquals(0L, oversizedSuffix.start)
+        assertEquals(999L, oversizedSuffix.endInclusive)
+
+        // Unsatisfiable ranges -> HTTP 416
+        assertEquals(WebViewLocalMediaResponder.ByteRange.Unsatisfiable(1000L), WebViewLocalMediaResponder.parseByteRange("bytes=1000-1005", 1000L))
+        assertEquals(WebViewLocalMediaResponder.ByteRange.Unsatisfiable(1000L), WebViewLocalMediaResponder.parseByteRange("bytes=1000-", 1000L))
+        assertEquals(WebViewLocalMediaResponder.ByteRange.Unsatisfiable(1000L), WebViewLocalMediaResponder.parseByteRange("bytes=-0", 1000L))
+        assertEquals(WebViewLocalMediaResponder.ByteRange.Unsatisfiable(0L), WebViewLocalMediaResponder.parseByteRange("bytes=0-", 0L))
+
+        // Malformed / reversed / multi-range -> safe fallback to HTTP 200 Full
+        assertEquals(WebViewLocalMediaResponder.ByteRange.Full, WebViewLocalMediaResponder.parseByteRange("bytes=500-400", 1000L))
+        assertEquals(WebViewLocalMediaResponder.ByteRange.Full, WebViewLocalMediaResponder.parseByteRange("bytes=0-10, 20-30", 1000L))
+        assertEquals(WebViewLocalMediaResponder.ByteRange.Full, WebViewLocalMediaResponder.parseByteRange("bytes=abc-def", 1000L))
+    }
+
+    @Test
+    fun `WebViewLocalMediaResponder routes workspace, phone storage, MediaStore URIs, and MIME types cleanly`() {
+        assertEquals(WebViewLocalMediaResponder.LocalRoute.Favicon, WebViewLocalMediaResponder.classifyLocalPath("/favicon.ico", null))
+        assertEquals(
+            WebViewLocalMediaResponder.LocalRoute.RelativeAsset("clips/demo.mp4"),
+            WebViewLocalMediaResponder.classifyLocalPath("/local/clips/demo.mp4", null),
+        )
+        assertEquals(
+            WebViewLocalMediaResponder.LocalRoute.MediaSource("/sdcard/DCIM/Camera/测试视频 1.mp4"),
+            WebViewLocalMediaResponder.classifyLocalPath("/sdcard/DCIM/Camera/测试视频 1.mp4", null),
+        )
+        assertEquals(
+            WebViewLocalMediaResponder.LocalRoute.MediaSource("/root/work/scene.mp4"),
+            WebViewLocalMediaResponder.classifyLocalPath("/root/work/scene.mp4", null),
+        )
+        assertEquals(
+            WebViewLocalMediaResponder.LocalRoute.MediaSource("content://media/external/video/media/42"),
+            WebViewLocalMediaResponder.classifyLocalPath("/media", "content://media/external/video/media/42"),
+        )
+        assertNull(WebViewLocalMediaResponder.classifyLocalPath("/media", ""))
+        assertNull(WebViewLocalMediaResponder.classifyLocalPath("/", null))
+
+        assertEquals("video/mp4", WebViewLocalMediaResponder.mimeTypeForFileName("clip.MP4"))
+        assertEquals("video/webm", WebViewLocalMediaResponder.mimeTypeForFileName("overlay.webm"))
+        assertEquals("audio/mp4", WebViewLocalMediaResponder.mimeTypeForFileName("bgm.m4a"))
+        assertEquals("application/javascript", WebViewLocalMediaResponder.mimeTypeForFileName("app.mjs"))
+        assertEquals("application/wasm", WebViewLocalMediaResponder.mimeTypeForFileName("core.wasm"))
+        assertNull(WebViewLocalMediaResponder.encodingForMime("video/mp4"))
+        assertNull(WebViewLocalMediaResponder.encodingForMime("image/png"))
+        assertEquals("UTF-8", WebViewLocalMediaResponder.encodingForMime("text/html"))
+        assertEquals("UTF-8", WebViewLocalMediaResponder.encodingForMime("application/javascript"))
+        assertEquals("bytes=0-1023", WebViewLocalMediaResponder.extractRangeHeader(mapOf("range" to "bytes=0-1023")))
+    }
+
+    @Test
+    fun `WebViewLocalMediaResponder BoundedFileInputStream slices unsigned bytes accurately and closes idempotently`() {
+        val temp = kotlin.io.path.createTempFile("pi-range-test-", ".bin").toFile()
+        try {
+            val payload = ByteArray(256) { it.toByte() }
+            temp.writeBytes(payload)
+
+            WebViewLocalMediaResponder.BoundedFileInputStream(temp, startOffset = 200L, length = 30L).use { stream ->
+                assertEquals(30, stream.available())
+                assertEquals(0, stream.read(ByteArray(4), 0, 0))
+                // Unsigned byte check (200 > 127)
+                assertEquals(200, stream.read())
+                assertEquals(201, stream.read())
+                assertEquals(8L, stream.skip(8L))
+                val buf = ByteArray(32)
+                val n = stream.read(buf, 0, buf.size)
+                assertEquals(20, n)
+                for (i in 0 until 20) {
+                    assertEquals((210 + i).toByte(), buf[i])
+                }
+                assertEquals(-1, stream.read())
+                assertEquals(-1, stream.read(buf, 0, 4))
+                assertEquals(0, stream.available())
+                stream.close()
+                stream.close()
+            }
+        } finally {
+            temp.delete()
+        }
+    }
 }
+

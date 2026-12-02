@@ -21,7 +21,6 @@ import android.view.View
 import android.view.ViewGroup
 import android.webkit.ConsoleMessage
 import android.webkit.CookieManager
-import android.webkit.MimeTypeMap
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
@@ -33,7 +32,6 @@ import android.webkit.WebViewClient
 import androidx.webkit.Profile
 import androidx.webkit.ProfileStore
 import androidx.webkit.WebSettingsCompat
-import androidx.webkit.WebViewAssetLoader
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import app.pi.PiActivityTracker
@@ -44,7 +42,6 @@ import org.json.JSONTokener
 import java.io.BufferedOutputStream
 import java.io.ByteArrayInputStream
 import java.io.File
-import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.util.ArrayDeque
 import java.util.UUID
@@ -61,8 +58,9 @@ import java.util.concurrent.locks.ReentrantLock
  *    `screenshot` / `pdf` / `network` / `cookies` -> `close`).
  *  - Defaults to a matching Desktop Chrome User-Agent (aligned with the 1280x800 viewport);
  *    pass `userAgent: "mobile"` to use stock Android WebView UA or any custom UA string.
- *  - Supports `http(s)://`, `data:`, `file://`, bare local HTML paths / `htmlPath` (served cleanly
- *    with sibling assets via official `WebViewAssetLoader`), and inline `html`.
+ *  - Supports `http(s)://`, `data:`, `file://`, bare local HTML paths / `htmlPath`, and inline
+ *    `html` served cleanly over `https://pi-local.androidplatform.net` with RFC 9110 HTTP `206`
+ *    byte-range seeking for local `<video>`/`<audio>` assets.
  *  - Blocks external app deep links (`baiduboxapp://`, `intent://`, `tel:`, etc.) so sites never
  *    pull external apps to the foreground over Pi.
  */
@@ -80,8 +78,8 @@ object HeadlessBrowserEngine {
     private const val HARD_FULL_PAGE_MAX_HEIGHT = 12288
     private const val FILE_BUFFER_BYTES = 64 * 1024
     private const val WEB_MSG_BRIDGE_NAME = "__piBrowserMsg"
-    private const val LOCAL_ASSET_DOMAIN = "pi-local.androidplatform.net"
-    private const val LOCAL_ASSET_PREFIX = "/local/"
+    private const val LOCAL_ASSET_DOMAIN = WebViewLocalMediaResponder.LOCAL_ASSET_DOMAIN
+    private const val LOCAL_ASSET_PREFIX = WebViewLocalMediaResponder.LOCAL_ASSET_PREFIX
 
     private val BLOCKABLE_MEDIA_EXTS = setOf(
         "png", "jpg", "jpeg", "gif", "webp", "svg", "ico", "bmp", "avif",
@@ -90,8 +88,17 @@ object HeadlessBrowserEngine {
     )
 
     private sealed class OpenTarget {
-        data class Url(val url: String, val assetLoader: WebViewAssetLoader? = null) : OpenTarget()
-        data class InlineHtml(val html: String, val baseUrl: String) : OpenTarget()
+        data class Url(
+            val url: String,
+            val localBaseDir: File? = null,
+            val allowLocalMedia: Boolean = false,
+        ) : OpenTarget()
+
+        data class InlineHtml(
+            val html: String,
+            val baseUrl: String,
+            val localBaseDir: File?,
+        ) : OpenTarget()
     }
 
     private class NavWaiter(
@@ -158,7 +165,8 @@ object HeadlessBrowserEngine {
         val readerLock: Any = Any(),
         val navGeneration: AtomicLong = AtomicLong(0L),
         val activeNav: AtomicReference<NavWaiter?> = AtomicReference(null),
-        @Volatile var localAssetLoader: WebViewAssetLoader? = null,
+        @Volatile var localMediaBaseDir: File? = null,
+        @Volatile var allowLocalMedia: Boolean = false,
         @Volatile var blockMedia: Boolean = false,
         @Volatile var blockUrls: List<String> = emptyList(),
         @Volatile var currentUrl: String = "",
@@ -775,30 +783,6 @@ object HeadlessBrowserEngine {
         }
     }
 
-    private class LocalDirectoryPathHandler(private val baseDir: File) : WebViewAssetLoader.PathHandler {
-        private val canonicalBase: File = baseDir.canonicalFile
-
-        override fun handle(path: String): WebResourceResponse? {
-            val clean = path.trimStart('/')
-            if (clean.isEmpty()) return null
-            val target = File(canonicalBase, clean).canonicalFile
-            if (!target.exists() || !target.isFile || !target.canRead()) return null
-            val ext = target.extension.lowercase()
-            val mime = when (ext) {
-                "html", "htm" -> "text/html"
-                "js", "mjs" -> "application/javascript"
-                "css" -> "text/css"
-                "json" -> "application/json"
-                "svg" -> "image/svg+xml"
-                "wasm" -> "application/wasm"
-                else -> MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: "application/octet-stream"
-            }
-            return runCatching {
-                WebResourceResponse(mime, "UTF-8", FileInputStream(target))
-            }.getOrNull()
-        }
-    }
-
     private fun resolveOpenTarget(
         context: Context,
         rawUrl: String,
@@ -811,7 +795,7 @@ object HeadlessBrowserEngine {
         if (rawUrl.isNotEmpty()) {
             val lower = rawUrl.lowercase()
             if (lower.startsWith("http://") || lower.startsWith("https://") || lower.startsWith("data:") || lower == "about:blank") {
-                return OpenTarget.Url(rawUrl)
+                return OpenTarget.Url(rawUrl, localBaseDir = null, allowLocalMedia = false)
             }
             if (lower.startsWith("file://")) {
                 val suffixIdx = rawUrl.indexOfAny(charArrayOf('?', '#'))
@@ -834,7 +818,13 @@ object HeadlessBrowserEngine {
             )
         }
         if (inlineHtml.isNotEmpty()) {
-            return OpenTarget.InlineHtml(inlineHtml, "https://$LOCAL_ASSET_DOMAIN/")
+            val workspaceDir = DeviceWorkspace.shellPath()?.let { File(it) }?.takeIf { it.isDirectory }
+            val baseUrl = if (workspaceDir != null) {
+                "https://$LOCAL_ASSET_DOMAIN$LOCAL_ASSET_PREFIX"
+            } else {
+                "https://$LOCAL_ASSET_DOMAIN/"
+            }
+            return OpenTarget.InlineHtml(inlineHtml, baseUrl, localBaseDir = workspaceDir)
         }
         return null
     }
@@ -842,14 +832,11 @@ object HeadlessBrowserEngine {
     private fun buildLocalFileTarget(context: Context, localPath: String, suffix: String): OpenTarget.Url {
         val file = MediaPathResolver.resolveExistingFile(context, localPath)
         val parentDir = file.parentFile ?: file
-        val loader = WebViewAssetLoader.Builder()
-            .setDomain(LOCAL_ASSET_DOMAIN)
-            .addPathHandler(LOCAL_ASSET_PREFIX, LocalDirectoryPathHandler(parentDir))
-            .build()
         val encodedName = Uri.encode(file.name)
         return OpenTarget.Url(
             url = "https://$LOCAL_ASSET_DOMAIN$LOCAL_ASSET_PREFIX$encodedName$suffix",
-            assetLoader = loader,
+            localBaseDir = parentDir,
+            allowLocalMedia = true,
         )
     }
 
@@ -1193,7 +1180,14 @@ object HeadlessBrowserEngine {
                             request: WebResourceRequest,
                         ): WebResourceResponse? {
                             val sess = sessionHolder.get()
-                            sess?.localAssetLoader?.shouldInterceptRequest(request.url)?.let { return it }
+                            if (sess != null && sess.allowLocalMedia) {
+                                WebViewLocalMediaResponder.intercept(
+                                    context = appContext,
+                                    request = request,
+                                    baseDir = sess.localMediaBaseDir,
+                                    allowLocalMedia = true,
+                                )?.let { return it }
+                            }
                             val reqUrl = request.url.toString()
                             val blocked = if (!request.isForMainFrame && sess != null) {
                                 shouldBlockRequest(reqUrl, sess.blockMedia, sess.blockUrls)
@@ -1223,6 +1217,16 @@ object HeadlessBrowserEngine {
                                 return WebResourceResponse("text/plain", "UTF-8", 204, "Blocked", emptyMap(), ByteArrayInputStream(ByteArray(0)))
                             }
                             return super.shouldInterceptRequest(view, request)
+                        }
+
+                        override fun onPageStarted(view: WebView, startedUrl: String?, favicon: Bitmap?) {
+                            val s = sessionHolder.get() ?: return
+                            val parsed = startedUrl?.let { runCatching { Uri.parse(it) }.getOrNull() }
+                            val scheme = parsed?.scheme?.lowercase()
+                            if ((scheme == "http" || scheme == "https") && !parsed.host.equals(LOCAL_ASSET_DOMAIN, ignoreCase = true)) {
+                                s.allowLocalMedia = false
+                                s.localMediaBaseDir = null
+                            }
                         }
 
                         override fun onPageFinished(view: WebView, finishedUrl: String?) {
@@ -1443,11 +1447,13 @@ object HeadlessBrowserEngine {
         session.lastError = null
         when (target) {
             is OpenTarget.Url -> {
-                session.localAssetLoader = target.assetLoader
+                session.localMediaBaseDir = target.localBaseDir
+                session.allowLocalMedia = target.allowLocalMedia
                 session.currentUrl = target.url
             }
             is OpenTarget.InlineHtml -> {
-                session.localAssetLoader = null
+                session.localMediaBaseDir = target.localBaseDir
+                session.allowLocalMedia = true
                 session.currentUrl = target.baseUrl
             }
         }

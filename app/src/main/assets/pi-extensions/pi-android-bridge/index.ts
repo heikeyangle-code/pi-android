@@ -992,10 +992,11 @@ export default async function (pi: ExtensionAPI) {
 		pi.registerTool({
 			name: "web_render",
 			label: "WebView Video/Image/PDF Render",
-			description: "Render HTML/SVG/Canvas/WebGL or URLs offscreen to frame-accurate MP4 video (via window.__renderAt(timeMs)), PNG/JPG/WebP image, DOM extract, or vector PDF.",
-			promptSnippet: "Render HTML/Canvas/WebGL or URLs to MP4, image, DOM extract, or PDF",
+			description: "Render HTML/SVG/Canvas/WebGL/local <video> or URLs offscreen to frame-accurate MP4 video (via window.__renderAt(timeMs)), PNG/JPG/WebP image, DOM extract, or vector PDF.",
+			promptSnippet: "Render HTML/Canvas/WebGL/local <video> or URLs to MP4, image, DOM extract, or PDF",
 			promptGuidelines: [
 				"For MP4 animation, define window.__renderAt(timeMs) to render that exact timestamp directly (do not run an independent requestAnimationFrame loop; return false on unchanged hold frames to reuse the previous GPU texture without waiting); set requireHardware=true for WebGL/Three.js scenes.",
+				"Local HTML (html/htmlPath) supports HTTP 206 Range seeking for workspace, phone (/sdcard/...), and MediaStore videos via relative paths, /sdcard/..., /root/..., or /media?src=<path-or-content-uri> (use muted playsinline and await seeked inside window.__renderAt).",
 			],
 			namespace: MEDIA_NAMESPACE,
 			exposure,

@@ -125,6 +125,10 @@ object MediaPathResolver {
         }
     }
 
+    /** True when [file] resolves inside any protected agent/bridge credential path. */
+    internal fun isSensitiveFile(context: Context, file: File): Boolean =
+        isPathBlocked(canonicalOf(file).path, blockedSensitivePaths(context))
+
     private fun isAllowedTarget(
         canonicalPath: String,
         allowed: List<String>,
