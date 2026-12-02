@@ -1798,15 +1798,13 @@ object VideoComposeEngine {
     /** Parses standard SubRip (.srt) and WebVTT (.vtt) subtitle files into sorted microsecond cues. */
     internal fun parseSubtitleCues(rawText: String): List<SubtitleCue> {
         val normalized = rawText
-            .removePrefix("﻿")
-            .replace("
-", "
-")
-            .replace('', '
-')
-        val blocks = normalized.split(Regex("\n\s*\n"))
+            .removePrefix("\uFEFF")
+            .replace("\r\n", "\n")
+            .replace('\r', '\n')
+        val blocks = normalized.split(Regex("\\n\\s*\\n"))
         val cues = ArrayList<SubtitleCue>()
-        val tagRegex = Regex("<[^>]+>")
+        val htmlTagRegex = Regex("<[^>]+>")
+        val assTagRegex = Regex("""\{\\[^}]*\}""")
         for (block in blocks) {
             val lines = block.lines().map { it.trimEnd() }.filter { it.isNotBlank() }
             if (lines.isEmpty()) continue
@@ -1819,12 +1817,11 @@ object VideoComposeEngine {
             val parts = lines[timingIdx].split("-->")
             if (parts.size < 2) continue
             val startUs = parseSubtitleTimestampUs(parts[0].trim()) ?: continue
-            val endToken = parts[1].trim().split(Regex("\s+")).firstOrNull() ?: continue
+            val endToken = parts[1].trim().split(Regex("\\s+")).firstOrNull() ?: continue
             val endUs = parseSubtitleTimestampUs(endToken) ?: continue
             if (endUs <= startUs) continue
             val body = lines.subList(timingIdx + 1, lines.size)
-                .joinToString("
-") { it.replace(tagRegex, "").trim() }
+                .joinToString("\n") { it.replace(htmlTagRegex, "").replace(assTagRegex, "").trim() }
                 .trim()
             if (body.isNotEmpty()) {
                 cues.add(SubtitleCue(startUs, endUs, body))
