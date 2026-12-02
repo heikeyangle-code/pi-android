@@ -558,7 +558,7 @@ object VideoComposeEngine {
                         builtTrackClips.add(g to buildClip(context, c, applyTransform = true, label = "videoTracks[$i].clips[$j]", trackedBitmaps = overlayBitmaps))
                     }
                 } else if (track.optString("source").isNotBlank()) {
-                    builtTrackClips.add(0L to buildClip(context, track, applyTransform = false, label = "videoTracks[$i]"))
+                    builtTrackClips.add(0L to buildClip(context, track, applyTransform = false, label = "videoTracks[$i]", trackedBitmaps = overlayBitmaps))
                 } else {
                     continue
                 }
@@ -1096,7 +1096,7 @@ object VideoComposeEngine {
                 bmp
             } else {
                 bmp.copy(Bitmap.Config.ARGB_8888, false)
-                    ?: throw DeviceActionException(DeviceDenial(DeviceDenial.INTERNAL, "LUT 图片转换为 ARGB_8888 失败。"))
+                    ?: throw DeviceActionException(DeviceDenial(DeviceDenial.ERROR, "LUT 图片转换为 ARGB_8888 失败。"))
             }
             // SingleColorLut.createFromBitmap retains the Bitmap until the GL thread uploads it during
             // Transformer execution; keep it alive in trackedBitmaps and recycle after export completes.

@@ -95,6 +95,7 @@ import app.pi.ui.components.PiSlider
 import app.pi.ui.components.piPressScale
 import app.pi.ui.theme.PiSpacing
 import app.pi.ui.theme.PiTheme
+import app.pi.ui.theme.contrastOn
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
