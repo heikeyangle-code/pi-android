@@ -209,8 +209,18 @@ fun ToolCallBlock(
         paramText.isNotEmpty() ||
         item.images.isNotEmpty() ||
         item.details != null
-    val mediaOutputFile = remember(item.details, state) {
-        if (state == ToolState.Success) extractToolOutputMediaFile(item.details) else null
+    val mediaOutputFile by androidx.compose.runtime.produceState<java.io.File?>(
+        initialValue = null,
+        key1 = item.details,
+        key2 = state,
+    ) {
+        value = if (state == ToolState.Success) {
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                extractToolOutputMediaFile(item.details)
+            }
+        } else {
+            null
+        }
     }
     ToolActionMenu(command = commandText, output = item.output, fullOutputPath = fullOutputPath) {
         BlockColumn(modifier) {

@@ -185,15 +185,20 @@ internal fun WsChip(
     } else {
         palette.borderMuted.copy(alpha = if (isDark) 0.55f else 0.72f)
     }
+    val interactionSource = remember { MutableInteractionSource() }
     Row(
         modifier = modifier
+            .then(if (onClick != null) Modifier.piPressScale(interactionSource, pressedScale = 0.95f) else Modifier)
             .height(if (solid) 30.dp else 28.dp)
             .clip(chipShape)
             .background(bgColor)
             .then(
                 if (!solid) Modifier.border(PiSpacing.hairlineThin, borderColor, chipShape) else Modifier,
             )
-            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
+            .then(
+                if (onClick != null) Modifier.clickable(interactionSource = interactionSource, indication = null, onClick = onClick)
+                else Modifier,
+            )
             .padding(horizontal = if (solid) 12.dp else 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(5.dp),

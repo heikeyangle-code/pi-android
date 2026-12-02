@@ -10,7 +10,17 @@ import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.app.ActivityCompat
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -31,13 +41,12 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.AutoAwesome
-import androidx.compose.material.icons.filled.ExpandLess
-import androidx.compose.material.icons.filled.ExpandMore
-import androidx.compose.material.icons.filled.MovieCreation
-import androidx.compose.material.icons.filled.PhotoLibrary
-import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Terminal
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.MovieCreation
+import androidx.compose.material.icons.rounded.PhotoLibrary
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -55,6 +64,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -72,6 +82,7 @@ import app.pi.bridge.DeviceShizuku
 import app.pi.i18n.tr
 import app.pi.ui.PiTopBar
 import app.pi.ui.components.PiSecondaryButton
+import app.pi.ui.components.piPressScale
 import app.pi.ui.components.PiType
 import app.pi.ui.rememberPiScreenVisible
 import app.pi.ui.settings.PiSettingsCard
@@ -271,7 +282,7 @@ fun DeviceCapabilityScreen(
 
             item(key = "cap-media-library") {
                 CapabilityGroupCard(
-                    icon = Icons.Filled.PhotoLibrary,
+                    icon = Icons.Rounded.PhotoLibrary,
                     title = tr("相册与素材库", "Media Library"),
                     summary = tr(
                         "MediaStore 检索相册图片/视频/音频、抽关键帧给模型看，以及将成片写入系统相册。",
@@ -314,7 +325,7 @@ fun DeviceCapabilityScreen(
 
             item(key = "cap-video-engine") {
                 CapabilityGroupCard(
-                    icon = Icons.Filled.MovieCreation,
+                    icon = Icons.Rounded.MovieCreation,
                     title = tr("硬件视频剪辑", "Hardware Video Engine"),
                     summary = tr(
                         "Jetpack Media3 Transformer 硬件裁剪拼接、静图转视频、叠字/贴纸、多轨混音与 GLSL GPU 滤镜。",
@@ -338,7 +349,7 @@ fun DeviceCapabilityScreen(
 
             item(key = "cap-gpu-renderer") {
                 CapabilityGroupCard(
-                    icon = Icons.Filled.AutoAwesome,
+                    icon = Icons.Rounded.AutoAwesome,
                     title = tr("GPU 与网页渲染", "GPU & Web Renderer"),
                     summary = tr(
                         "持久化硬件 WebView 浏览器（支持 Cookie/网络抓包/长截图）、HTML/WebGL 逐帧录视频与 Android 13+ AGSL 着色器。",
@@ -389,7 +400,7 @@ fun DeviceCapabilityScreen(
                     else -> null
                 }
                 CapabilityGroupCard(
-                    icon = Icons.Filled.Terminal,
+                    icon = Icons.Rounded.Terminal,
                     title = tr("Shizuku 设备 Shell", "Shizuku Device Shell"),
                     summary = tr(
                         "通过官方 Shizuku UserService（自动兼容 Sui）以 ADB（uid=2000）或 Root 身份直接执行完整系统 Shell 命令。",
@@ -454,46 +465,62 @@ fun DeviceCapabilityScreen(
                                     overflow = TextOverflow.Ellipsis,
                                 )
                             }
+                            val chevronRotation by animateFloatAsState(
+                                targetValue = if (diagnosticsExpanded) 180f else 0f,
+                                animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMedium),
+                                label = "diag-chevron",
+                            )
                             Icon(
-                                imageVector = if (diagnosticsExpanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
+                                imageVector = Icons.Rounded.ExpandMore,
                                 contentDescription = null,
                                 tint = palette.muted,
+                                modifier = Modifier.rotate(chevronRotation),
                             )
                         }
-                        if (diagnosticsExpanded) {
-                            PiSettingsHairline()
-                            Column(
-                                modifier = Modifier.fillMaxWidth().padding(16.dp),
-                                verticalArrangement = Arrangement.spacedBy(10.dp),
-                            ) {
-                                PiSecondaryButton(
-                                    label = if (restartingBridge) tr("正在重启…", "Restarting…") else tr("重启本地桥接", "Restart local bridge"),
-                                    leadingIcon = Icons.Filled.Refresh,
-                                    enabled = !restartingBridge,
-                                    onClick = {
-                                        restartingBridge = true
-                                        scope.launch {
-                                            withContext(Dispatchers.IO) { DeviceBridgeController.start(context) }
-                                            restartingBridge = false
-                                            refresh()
-                                        }
-                                    },
-                                )
-                                if (snapshot.auditTail.isNotEmpty()) {
-                                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                        Text(
-                                            text = tr("最近调用记录", "Recent bridge calls"),
-                                            style = MaterialTheme.typography.labelMedium,
-                                            color = palette.muted,
-                                        )
-                                        for (line in snapshot.auditTail) {
+                        AnimatedVisibility(
+                            visible = diagnosticsExpanded,
+                            enter = expandVertically(
+                                animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow),
+                            ) + fadeIn(tween(150)),
+                            exit = shrinkVertically(
+                                animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMedium),
+                            ) + fadeOut(tween(120)),
+                        ) {
+                            Column {
+                                PiSettingsHairline()
+                                Column(
+                                    modifier = Modifier.fillMaxWidth().padding(16.dp),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    PiSecondaryButton(
+                                        label = if (restartingBridge) tr("正在重启…", "Restarting…") else tr("重启本地桥接", "Restart local bridge"),
+                                        leadingIcon = Icons.Rounded.Refresh,
+                                        enabled = !restartingBridge,
+                                        onClick = {
+                                            restartingBridge = true
+                                            scope.launch {
+                                                withContext(Dispatchers.IO) { DeviceBridgeController.start(context) }
+                                                restartingBridge = false
+                                                refresh()
+                                            }
+                                        },
+                                    )
+                                    if (snapshot.auditTail.isNotEmpty()) {
+                                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                             Text(
-                                                text = line,
-                                                style = MaterialTheme.typography.labelSmall,
+                                                text = tr("最近调用记录", "Recent bridge calls"),
+                                                style = MaterialTheme.typography.labelMedium,
                                                 color = palette.muted,
-                                                maxLines = 2,
-                                                overflow = TextOverflow.Ellipsis,
                                             )
+                                            for (line in snapshot.auditTail) {
+                                                Text(
+                                                    text = line,
+                                                    style = PiTheme.text.monoSmall,
+                                                    color = palette.muted,
+                                                    maxLines = 2,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                            }
                                         }
                                     }
                                 }
@@ -574,20 +601,29 @@ private fun CapabilityGroupCard(
             ) {
                 for (tool in tools) {
                     Surface(
-                        shape = RoundedCornerShape(6.dp),
-                        color = palette.selectedBg,
-                        border = BorderStroke(0.5.dp, palette.border),
+                        shape = RoundedCornerShape(8.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f),
+                        border = BorderStroke(0.5.dp, palette.borderMuted.copy(alpha = 0.55f)),
                     ) {
                         Text(
                             text = tool,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = palette.text.copy(alpha = 0.85f),
+                            style = PiTheme.text.monoSmall,
+                            color = palette.text.copy(alpha = 0.86f),
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
                         )
                     }
                 }
             }
-            if (state.enabled) {
+            AnimatedVisibility(
+                visible = state.enabled,
+                enter = expandVertically(
+                    animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow),
+                ) + fadeIn(tween(150)),
+                exit = shrinkVertically(
+                    animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMedium),
+                ) + fadeOut(tween(120)),
+            ) {
+                val pauseInteraction = remember { MutableInteractionSource() }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -607,8 +643,11 @@ private fun CapabilityGroupCard(
                         style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
                         color = palette.accent,
                         modifier = Modifier
-                            .clip(RoundedCornerShape(6.dp))
-                            .clickable { onSessionPause(state.enabledForSession) }
+                            .piPressScale(pauseInteraction, pressedScale = 0.94f)
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable(interactionSource = pauseInteraction, indication = null) {
+                                onSessionPause(state.enabledForSession)
+                            }
                             .padding(horizontal = 8.dp, vertical = 4.dp),
                     )
                 }

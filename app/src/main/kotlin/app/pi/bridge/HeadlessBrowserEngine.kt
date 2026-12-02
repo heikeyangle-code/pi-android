@@ -306,10 +306,14 @@ object HeadlessBrowserEngine {
                   const cx = rect.left + rect.width / 2;
                   const cy = rect.top + rect.height / 2;
                   if (typeof el.focus === 'function') el.focus();
-                  for (const evType of ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click']) {
+                  for (const evType of ['pointerdown', 'mousedown', 'pointerup', 'mouseup']) {
                     el.dispatchEvent(new MouseEvent(evType, { bubbles: true, cancelable: true, view: window, clientX: cx, clientY: cy }));
                   }
-                  if (typeof el.click === 'function') el.click();
+                  if (typeof el.click === 'function') {
+                    el.click();
+                  } else {
+                    el.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, view: window, clientX: cx, clientY: cy }));
+                  }
                   return JSON.stringify({
                     clicked: true,
                     tagName: el.tagName || '',
@@ -325,10 +329,14 @@ object HeadlessBrowserEngine {
                   const el = document.elementFromPoint($x, $y);
                   if (!el) return JSON.stringify({ clicked: false, reason: 'no_element_at_point' });
                   if (typeof el.focus === 'function') el.focus();
-                  for (const evType of ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click']) {
+                  for (const evType of ['pointerdown', 'mousedown', 'pointerup', 'mouseup']) {
                     el.dispatchEvent(new MouseEvent(evType, { bubbles: true, cancelable: true, view: window, clientX: $x, clientY: $y }));
                   }
-                  if (typeof el.click === 'function') el.click();
+                  if (typeof el.click === 'function') {
+                    el.click();
+                  } else {
+                    el.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, view: window, clientX: $x, clientY: $y }));
+                  }
                   return JSON.stringify({
                     clicked: true,
                     tagName: el.tagName || '',
@@ -473,20 +481,32 @@ object HeadlessBrowserEngine {
             val metrics = parseJson(
                 evalJsSync(
                     session,
-                    "JSON.stringify({ scrollH: Math.max(document.documentElement.scrollHeight||0, document.body?document.body.scrollHeight:0, window.innerHeight||${session.height}), viewH: window.innerHeight||${session.height} })",
+                    "JSON.stringify({ scrollH: Math.max(document.documentElement.scrollHeight||0, document.body?document.body.scrollHeight:0, window.innerHeight||${session.height}), viewH: window.innerHeight||${session.height}, scrollY: window.scrollY||0 })",
                     3_000L,
                 ),
             )
             val scrollH = metrics.optDouble("scrollH", session.height.toDouble())
             val viewH = metrics.optDouble("viewH", session.height.toDouble()).coerceAtLeast(1.0)
-            val docHeightPx = Math.round(scrollH * (session.height.toDouble() / viewH)).toInt().coerceAtLeast(session.height)
-            WebViewPdfExporter.export(
-                webView = session.webView,
-                viewportWidthPx = session.width,
-                documentHeightPx = docHeightPx,
-                outFile = outFile,
-                options = options,
-            )
+            val origScrollCssY = metrics.optInt("scrollY", 0)
+            val pxPerCss = session.height.toDouble() / viewH
+            val docHeightPx = Math.round(scrollH * pxPerCss).toInt().coerceAtLeast(session.height)
+            try {
+                WebViewPdfExporter.export(
+                    webView = session.webView,
+                    viewportWidthPx = session.width,
+                    documentHeightPx = docHeightPx,
+                    outFile = outFile,
+                    options = options,
+                    viewportHeightPx = session.height,
+                    scrollToY = { targetYPx ->
+                        val targetCssY = Math.round(targetYPx / pxPerCss).toInt()
+                        evalJsSync(session, "window.scrollTo(0, $targetCssY)", 3_000L)
+                        waitRafSettle(session)
+                    },
+                )
+            } finally {
+                runCatching { evalJsSync(session, "window.scrollTo(0, $origScrollCssY)", 2_000L) }
+            }
         }
         session.touch()
         return JSONObject().apply {
@@ -1395,8 +1415,11 @@ object HeadlessBrowserEngine {
             bmp.eraseColor(if (session.darkMode) Color.BLACK else Color.WHITE)
             if (!session.destroyed && !session.renderProcessGone) {
                 canvas.save()
-                val offsetY = softwareScrollOffsetY ?: session.webView.scrollY
-                if (offsetY != 0) canvas.translate(0f, -offsetY.toFloat())
+                val offsetX = session.webView.scrollX
+                val offsetY = session.webView.scrollY.takeIf { it > 0 } ?: (softwareScrollOffsetY ?: 0)
+                if (offsetX != 0 || offsetY != 0) {
+                    canvas.translate(-offsetX.toFloat(), -offsetY.toFloat())
+                }
                 session.webView.draw(canvas)
                 canvas.restore()
             }

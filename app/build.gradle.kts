@@ -235,6 +235,7 @@ dependencies {
     implementation(libs.lifecycle.runtime.compose)
     implementation(libs.lifecycle.viewmodel.compose)
     implementation(libs.webkit)
+    implementation(libs.exifinterface)
     implementation(libs.kotlinx.coroutines.core)
     implementation(libs.jetbrains.markdown)
 

@@ -5,7 +5,16 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.media.MediaMetadataRetriever
 import android.net.Uri
+import android.os.Build
 import android.view.TextureView
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import android.view.ViewGroup
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -28,21 +37,19 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.VolumeOff
-import androidx.compose.material.icons.automirrored.filled.VolumeUp
-import androidx.compose.material.icons.filled.Audiotrack
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Download
-import androidx.compose.material.icons.filled.Fullscreen
-import androidx.compose.material.icons.filled.Movie
-import androidx.compose.material.icons.filled.Pause
-import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.automirrored.rounded.VolumeOff
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
+import androidx.compose.material.icons.rounded.Audiotrack
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Fullscreen
+import androidx.compose.material.icons.rounded.Movie
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -74,6 +81,8 @@ import androidx.core.content.FileProvider
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.media3.common.AudioAttributes
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.common.VideoSize
@@ -82,6 +91,8 @@ import app.pi.bridge.AppFileExport
 import app.pi.bridge.MediaLibraryEngine
 import app.pi.i18n.tr
 import app.pi.ui.components.ConfigurePiDialogWindow
+import app.pi.ui.components.PiSlider
+import app.pi.ui.components.piPressScale
 import app.pi.ui.theme.PiSpacing
 import app.pi.ui.theme.PiTheme
 import kotlinx.coroutines.Dispatchers
@@ -155,8 +166,27 @@ private fun formatFileBytes(bytes: Long): String = when {
     else -> String.format(Locale.US, "%.1f MB", bytes / (1024.0 * 1024.0))
 }
 
+private fun resolveShareableMediaFile(context: Context, file: File): File {
+    val authority = "${context.packageName}.fileprovider"
+    if (runCatching { FileProvider.getUriForFile(context, authority, file) }.isSuccess) {
+        return file
+    }
+    // Files in external user directories sit outside FileProvider's `<files>/pi/` root.
+    // Stage a temporary copy inside `<files>/pi/share-cache/` so ACTION_SEND succeeds cleanly.
+    val cacheDir = File(context.filesDir, "pi/share-cache").apply { mkdirs() }
+    val cutoffMs = System.currentTimeMillis() - 24L * 60L * 60L * 1000L
+    cacheDir.listFiles()?.forEach { stale ->
+        if (stale.isFile && stale.lastModified() < cutoffMs) runCatching { stale.delete() }
+    }
+    val safeName = AppFileExport.sanitizeName(file.name.ifBlank { "media" })
+    val staged = File(cacheDir, "${System.currentTimeMillis()}_$safeName")
+    file.copyTo(staged, overwrite = true)
+    return staged
+}
+
 internal fun shareLocalMediaFile(context: Context, file: File): Boolean = runCatching {
-    val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+    val shareFile = resolveShareableMediaFile(context, file)
+    val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", shareFile)
     val mime = AppFileExport.mimeTypeForFile(file)
     val intent = Intent(Intent.ACTION_SEND).apply {
         type = mime
@@ -180,6 +210,7 @@ internal fun PiInlineMediaCard(
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val haptic = LocalHapticFeedback.current
     val palette = PiTheme.palette
     val isAudio = remember(file.name) { isAudioOnlyMediaPath(file.name) }
@@ -196,7 +227,31 @@ internal fun PiInlineMediaCard(
                 retriever.setDataSource(file.absolutePath)
                 val dur = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
                 val bmp = if (!isAudio) {
-                    runCatching { retriever.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC) }.getOrNull()
+                    runCatching {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+                            retriever.getScaledFrameAtTime(
+                                0L,
+                                MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
+                                720,
+                                480,
+                            )
+                        } else {
+                            val raw = retriever.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                            if (raw != null && (raw.width > 720 || raw.height > 480)) {
+                                val scale = minOf(720f / raw.width.toFloat(), 480f / raw.height.toFloat())
+                                val scaled = Bitmap.createScaledBitmap(
+                                    raw,
+                                    (raw.width * scale).toInt().coerceAtLeast(1),
+                                    (raw.height * scale).toInt().coerceAtLeast(1),
+                                    true,
+                                )
+                                if (scaled !== raw) raw.recycle()
+                                scaled
+                            } else {
+                                raw
+                            }
+                        }
+                    }.getOrNull()
                 } else {
                     null
                 }
@@ -213,7 +268,7 @@ internal fun PiInlineMediaCard(
 
     DisposableEffect(file.absolutePath) {
         onDispose {
-            thumb?.let { runCatching { if (!it.isRecycled) it.recycle() } }
+            // Release reference without sync recycle() so RenderThread never draws a recycled Bitmap.
             thumb = null
         }
     }
@@ -258,7 +313,7 @@ internal fun PiInlineMediaCard(
                     )
                 } else {
                     Icon(
-                        imageVector = if (isAudio) Icons.Filled.Audiotrack else Icons.Filled.Movie,
+                        imageVector = if (isAudio) Icons.Rounded.Audiotrack else Icons.Rounded.Movie,
                         contentDescription = null,
                         tint = if (isAudio) palette.accent else Color.White.copy(alpha = 0.72f),
                         modifier = Modifier.size(24.dp),
@@ -272,7 +327,7 @@ internal fun PiInlineMediaCard(
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
-                        imageVector = Icons.Filled.PlayArrow,
+                        imageVector = Icons.Rounded.PlayArrow,
                         contentDescription = tr("播放", "Play"),
                         tint = Color.White,
                         modifier = Modifier.size(18.dp),
@@ -308,12 +363,15 @@ internal fun PiInlineMediaCard(
             IconButton(
                 onClick = {
                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    shareLocalMediaFile(context, file)
+                    scope.launch {
+                        val ready = withContext(Dispatchers.IO) { runCatching { resolveShareableMediaFile(context, file) }.getOrDefault(file) }
+                        shareLocalMediaFile(context, ready)
+                    }
                 },
                 modifier = Modifier.size(36.dp),
             ) {
                 Icon(
-                    imageVector = Icons.Filled.Share,
+                    imageVector = Icons.Rounded.Share,
                     contentDescription = tr("分享", "Share"),
                     tint = palette.muted,
                     modifier = Modifier.size(18.dp),
@@ -371,7 +429,7 @@ internal fun PiMediaPlayerDialog(
                 ) {
                     IconButton(onClick = onDismiss) {
                         Icon(
-                            imageVector = Icons.Filled.Close,
+                            imageVector = Icons.Rounded.Close,
                             contentDescription = tr("关闭", "Close"),
                             tint = MaterialTheme.colorScheme.onSurface,
                         )
@@ -400,14 +458,21 @@ internal fun PiMediaPlayerDialog(
                         },
                     ) {
                         Icon(
-                            imageVector = Icons.Filled.Download,
+                            imageVector = Icons.Rounded.Download,
                             contentDescription = tr("保存到相册", "Save to Gallery"),
                             tint = MaterialTheme.colorScheme.onSurface,
                         )
                     }
-                    IconButton(onClick = { shareLocalMediaFile(context, file) }) {
+                    IconButton(
+                        onClick = {
+                            scope.launch {
+                                val ready = withContext(Dispatchers.IO) { runCatching { resolveShareableMediaFile(context, file) }.getOrDefault(file) }
+                                shareLocalMediaFile(context, ready)
+                            }
+                        },
+                    ) {
                         Icon(
-                            imageVector = Icons.Filled.Share,
+                            imageVector = Icons.Rounded.Share,
                             contentDescription = tr("分享", "Share"),
                             tint = MaterialTheme.colorScheme.onSurface,
                         )
@@ -462,12 +527,20 @@ internal fun PiMediaPlayerSurface(
     var errorMessage by remember(file.absolutePath) { mutableStateOf<String?>(null) }
 
     val player = remember(file.absolutePath) {
-        ExoPlayer.Builder(context.applicationContext).build().apply {
-            setMediaItem(MediaItem.fromUri(Uri.fromFile(file)))
-            repeatMode = Player.REPEAT_MODE_OFF
-            playWhenReady = autoPlay
-            prepare()
-        }
+        val audioAttrs = AudioAttributes.Builder()
+            .setUsage(C.USAGE_MEDIA)
+            .setContentType(if (isAudioOnly) C.AUDIO_CONTENT_TYPE_MUSIC else C.AUDIO_CONTENT_TYPE_MOVIE)
+            .build()
+        ExoPlayer.Builder(context.applicationContext)
+            .setAudioAttributes(audioAttrs, true)
+            .setHandleAudioBecomingNoisy(true)
+            .build()
+            .apply {
+                setMediaItem(MediaItem.fromUri(Uri.fromFile(file)))
+                repeatMode = Player.REPEAT_MODE_OFF
+                playWhenReady = autoPlay
+                prepare()
+            }
     }
 
     DisposableEffect(player) {
@@ -578,7 +651,7 @@ internal fun PiMediaPlayerSurface(
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(
-                            imageVector = Icons.Filled.Audiotrack,
+                            imageVector = Icons.Rounded.Audiotrack,
                             contentDescription = null,
                             tint = palette.accent,
                             modifier = Modifier.size(32.dp),
@@ -628,13 +701,18 @@ internal fun PiMediaPlayerSurface(
                                     ViewGroup.LayoutParams.MATCH_PARENT,
                                     ViewGroup.LayoutParams.MATCH_PARENT,
                                 )
+                                tag = player
                                 player.setVideoTextureView(this)
                             }
                         },
                         update = { tv ->
-                            player.setVideoTextureView(tv)
+                            if (tv.tag !== player) {
+                                tv.tag = player
+                                player.setVideoTextureView(tv)
+                            }
                         },
                         onRelease = { tv ->
+                            tv.tag = null
                             runCatching { player.clearVideoTextureView(tv) }
                         },
                         modifier = Modifier.fillMaxSize(),
@@ -657,7 +735,7 @@ internal fun PiMediaPlayerSurface(
             modifier = Modifier.fillMaxWidth(),
         ) {
             Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
-                Slider(
+                PiSlider(
                     value = sliderValue,
                     onValueChange = { frac ->
                         isScrubbing = true
@@ -669,11 +747,10 @@ internal fun PiMediaPlayerSurface(
                         positionMs = target
                         isScrubbing = false
                     },
-                    colors = SliderDefaults.colors(
-                        thumbColor = palette.accent,
-                        activeTrackColor = palette.accent,
-                        inactiveTrackColor = MaterialTheme.colorScheme.outlineVariant,
-                    ),
+                    activeColor = palette.accent,
+                    thumbFillColor = palette.accent,
+                    trackHeight = 4.dp,
+                    thumbRadius = 7.dp,
                     modifier = Modifier.fillMaxWidth(),
                 )
                 Row(
@@ -699,12 +776,14 @@ internal fun PiMediaPlayerSurface(
                 ) {
                     // Speed chip
                     val speed = SPEED_STEPS[speedIndex]
+                    val speedInteraction = remember { MutableInteractionSource() }
                     Surface(
                         color = MaterialTheme.colorScheme.surfaceContainerHighest,
                         shape = RoundedCornerShape(8.dp),
                         modifier = Modifier
+                            .piPressScale(speedInteraction, pressedScale = 0.94f)
                             .clip(RoundedCornerShape(8.dp))
-                            .clickable {
+                            .clickable(interactionSource = speedInteraction, indication = null) {
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 speedIndex = (speedIndex + 1) % SPEED_STEPS.size
                                 player.setPlaybackSpeed(SPEED_STEPS[speedIndex])
@@ -719,13 +798,15 @@ internal fun PiMediaPlayerSurface(
                     }
 
                     // Primary Play/Pause button
+                    val playInteraction = remember { MutableInteractionSource() }
                     Surface(
                         color = palette.accent,
                         shape = CircleShape,
                         modifier = Modifier
+                            .piPressScale(playInteraction, pressedScale = 0.92f)
                             .size(48.dp)
                             .clip(CircleShape)
-                            .clickable {
+                            .clickable(interactionSource = playInteraction, indication = null) {
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 if (player.isPlaying) {
                                     player.pause()
@@ -736,12 +817,21 @@ internal fun PiMediaPlayerSurface(
                             },
                     ) {
                         Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                                contentDescription = if (isPlaying) tr("暂停", "Pause") else tr("播放", "Play"),
-                                tint = Color.White,
-                                modifier = Modifier.size(26.dp),
-                            )
+                            AnimatedContent(
+                                targetState = isPlaying,
+                                transitionSpec = {
+                                    (fadeIn(tween(120)) + scaleIn(initialScale = 0.8f, animationSpec = tween(120))) togetherWith
+                                        (fadeOut(tween(100)) + scaleOut(targetScale = 0.8f, animationSpec = tween(100)))
+                                },
+                                label = "media-play-pause",
+                            ) { playing ->
+                                Icon(
+                                    imageVector = if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                    contentDescription = if (playing) tr("暂停", "Pause") else tr("播放", "Play"),
+                                    tint = palette.contrastOn(palette.accent),
+                                    modifier = Modifier.size(26.dp),
+                                )
+                            }
                         }
                     }
 
@@ -757,7 +847,7 @@ internal fun PiMediaPlayerSurface(
                             modifier = Modifier.size(38.dp),
                         ) {
                             Icon(
-                                imageVector = if (muted) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
+                                imageVector = if (muted) Icons.AutoMirrored.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeUp,
                                 contentDescription = if (muted) tr("取消静音", "Unmute") else tr("静音", "Mute"),
                                 tint = MaterialTheme.colorScheme.onSurface,
                                 modifier = Modifier.size(20.dp),
@@ -766,7 +856,7 @@ internal fun PiMediaPlayerSurface(
                         if (onExport != null) {
                             IconButton(onClick = onExport, modifier = Modifier.size(38.dp)) {
                                 Icon(
-                                    imageVector = Icons.Filled.Download,
+                                    imageVector = Icons.Rounded.Download,
                                     contentDescription = tr("导出", "Export"),
                                     tint = MaterialTheme.colorScheme.onSurface,
                                     modifier = Modifier.size(20.dp),
@@ -776,7 +866,7 @@ internal fun PiMediaPlayerSurface(
                         if (onShare != null) {
                             IconButton(onClick = onShare, modifier = Modifier.size(38.dp)) {
                                 Icon(
-                                    imageVector = Icons.Filled.Share,
+                                    imageVector = Icons.Rounded.Share,
                                     contentDescription = tr("分享", "Share"),
                                     tint = MaterialTheme.colorScheme.onSurface,
                                     modifier = Modifier.size(20.dp),
@@ -786,7 +876,7 @@ internal fun PiMediaPlayerSurface(
                         if (onFullscreen != null && !isAudioOnly) {
                             IconButton(onClick = onFullscreen, modifier = Modifier.size(38.dp)) {
                                 Icon(
-                                    imageVector = Icons.Filled.Fullscreen,
+                                    imageVector = Icons.Rounded.Fullscreen,
                                     contentDescription = tr("全屏", "Fullscreen"),
                                     tint = MaterialTheme.colorScheme.onSurface,
                                     modifier = Modifier.size(20.dp),

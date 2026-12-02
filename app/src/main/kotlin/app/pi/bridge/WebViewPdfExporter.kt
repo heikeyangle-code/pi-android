@@ -10,6 +10,7 @@ import java.io.File
 import java.io.FileOutputStream
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.ceil
 import kotlin.math.roundToInt
@@ -56,6 +57,9 @@ internal object WebViewPdfExporter {
     /**
      * Renders [webView] into [outFile] as a paginated vector PDF.
      * Must be called from a background thread (marshals WebView draw calls to Main Looper).
+     *
+     * Scrolls the WebView strip-by-strip across each page so pages 2..N and tall pages
+     * render full vector content instead of clipping at the initial viewport height.
      */
     fun export(
         webView: WebView,
@@ -63,6 +67,8 @@ internal object WebViewPdfExporter {
         documentHeightPx: Int,
         outFile: File,
         options: PdfOptions,
+        viewportHeightPx: Int = 0,
+        scrollToY: ((Int) -> Unit)? = null,
     ): JSONObject {
         val printableW = (options.pageWidthPt - options.marginPt * 2).coerceAtLeast(72)
         val printableH = (options.pageHeightPt - options.marginPt * 2).coerceAtLeast(72)
@@ -75,43 +81,78 @@ internal object WebViewPdfExporter {
             .toInt()
             .coerceIn(1, options.maxPages)
 
+        val origScroll = IntArray(2)
+        val measuredViewH = IntArray(1)
+        runOnMainSync(timeoutSec = 5L) {
+            origScroll[0] = webView.scrollX
+            origScroll[1] = webView.scrollY
+            measuredViewH[0] = webView.height
+        }
+        val stripH = (viewportHeightPx.takeIf { it > 0 } ?: measuredViewH[0]).coerceAtLeast(64)
+        val maxScrollY = (safeDocH - stripH).coerceAtLeast(0)
+
         val pdf = PdfDocument()
         try {
-            val drawErr = AtomicReference<Throwable?>(null)
             for (pageIndex in 0 until totalPages) {
-                val offsetYPx = pageIndex * pageSlicePx
+                val pageTopPx = pageIndex * pageSlicePx
+                val pageBottomPx = minOf(safeDocH, pageTopPx + pageSlicePx)
                 val pageInfo = PdfDocument.PageInfo.Builder(
                     options.pageWidthPt,
                     options.pageHeightPt,
                     pageIndex + 1,
                 ).create()
                 val page = pdf.startPage(pageInfo)
-                val latch = CountDownLatch(1)
-                mainHandler.post {
-                    try {
-                        val canvas = page.canvas
-                        canvas.drawColor(options.backgroundColor)
-                        canvas.save()
-                        canvas.clipRect(
-                            options.marginPt.toFloat(),
-                            options.marginPt.toFloat(),
-                            (options.pageWidthPt - options.marginPt).toFloat(),
-                            (options.pageHeightPt - options.marginPt).toFloat(),
-                        )
-                        canvas.translate(options.marginPt.toFloat(), options.marginPt.toFloat())
-                        canvas.scale(scale, scale)
-                        canvas.translate(0f, -offsetYPx.toFloat())
-                        webView.draw(canvas)
-                        canvas.restore()
-                    } catch (t: Throwable) {
-                        drawErr.compareAndSet(null, t)
-                    } finally {
-                        latch.countDown()
+                val pageLock = Any()
+                val pageFinished = AtomicBoolean(false)
+                try {
+                    runPageDrawSync(pageLock, pageFinished, pageIndex) {
+                        page.canvas.drawColor(options.backgroundColor)
+                    }
+
+                    // Step through the page in viewport-sized strips so WebView renders content
+                    // beyond the initial viewport height (fixes blank lower halves & pages 2..N).
+                    var stripTop = pageTopPx
+                    while (stripTop < pageBottomPx) {
+                        val stripBottom = minOf(pageBottomPx, stripTop + stripH)
+                        val clampedScrollY = stripTop.coerceIn(0, maxScrollY)
+                        if (scrollToY != null) {
+                            scrollToY(clampedScrollY)
+                        } else {
+                            runOnMainSync(timeoutSec = 5L) {
+                                webView.scrollTo(0, clampedScrollY)
+                            }
+                        }
+
+                        val clipTopPt = options.marginPt + (stripTop - pageTopPx) * scale
+                        val clipBottomPt = options.marginPt + (stripBottom - pageTopPx) * scale
+                        runPageDrawSync(pageLock, pageFinished, pageIndex) {
+                            val canvas = page.canvas
+                            canvas.save()
+                            canvas.clipRect(
+                                options.marginPt.toFloat(),
+                                clipTopPt,
+                                (options.pageWidthPt - options.marginPt).toFloat(),
+                                clipBottomPt,
+                            )
+                            canvas.translate(options.marginPt.toFloat(), options.marginPt.toFloat())
+                            canvas.scale(scale, scale)
+                            // WebView.draw(canvas) paints the scrolled viewport at (scrollX, scrollY)
+                            // in canvas coordinates, so translating by (-scrollX, -pageTopPx) maps
+                            // document y in [pageTopPx, pageBottomPx) directly onto this page.
+                            canvas.translate(-webView.scrollX.toFloat(), -pageTopPx.toFloat())
+                            webView.draw(canvas)
+                            canvas.restore()
+                        }
+                        stripTop = stripBottom
+                    }
+                } finally {
+                    // Mark page finished under the same lock held during canvas drawing so a
+                    // timed-out Main-thread Runnable can never draw onto a closed PdfDocument page.
+                    synchronized(pageLock) {
+                        pageFinished.set(true)
+                        pdf.finishPage(page)
                     }
                 }
-                latch.await(5, TimeUnit.SECONDS)
-                pdf.finishPage(page)
-                drawErr.get()?.let { throw it }
             }
 
             FileOutputStream(outFile).use { stream ->
@@ -122,6 +163,11 @@ internal object WebViewPdfExporter {
             throw t
         } finally {
             runCatching { pdf.close() }
+            runCatching {
+                runOnMainSync(timeoutSec = 3L) {
+                    webView.scrollTo(origScroll[0], origScroll[1])
+                }
+            }
         }
 
         return JSONObject().apply {
@@ -130,6 +176,52 @@ internal object WebViewPdfExporter {
             put("pageHeightPt", options.pageHeightPt)
             put("bytes", outFile.length())
             put("truncated", totalPages * pageSlicePx < safeDocH)
+        }
+    }
+
+    private fun runOnMainSync(timeoutSec: Long, block: () -> Unit) {
+        val latch = CountDownLatch(1)
+        val err = AtomicReference<Throwable?>(null)
+        mainHandler.post {
+            try {
+                block()
+            } catch (t: Throwable) {
+                err.compareAndSet(null, t)
+            } finally {
+                latch.countDown()
+            }
+        }
+        val completed = latch.await(timeoutSec, TimeUnit.SECONDS)
+        err.get()?.let { throw it }
+        if (!completed) {
+            throw IllegalStateException("WebView 主线程操作超时（${timeoutSec}s）")
+        }
+    }
+
+    private fun runPageDrawSync(
+        pageLock: Any,
+        pageFinished: AtomicBoolean,
+        pageIndex: Int,
+        draw: () -> Unit,
+    ) {
+        val latch = CountDownLatch(1)
+        val err = AtomicReference<Throwable?>(null)
+        mainHandler.post {
+            try {
+                synchronized(pageLock) {
+                    if (pageFinished.get()) return@post
+                    draw()
+                }
+            } catch (t: Throwable) {
+                err.compareAndSet(null, t)
+            } finally {
+                latch.countDown()
+            }
+        }
+        val completed = latch.await(10, TimeUnit.SECONDS)
+        err.get()?.let { throw it }
+        if (!completed) {
+            throw IllegalStateException("WebView PDF 渲染第 ${pageIndex + 1} 页超时（10s）")
         }
     }
 }

@@ -17,6 +17,14 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -25,6 +33,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -52,7 +61,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -101,9 +109,11 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
@@ -126,8 +136,13 @@ import app.pi.ui.components.PiDialogActions
 import app.pi.ui.components.PiDialogBody
 import app.pi.ui.components.PiDialogTitle
 import app.pi.ui.components.PiType
+import app.pi.ui.components.piPressScale
 import app.pi.ui.render.PiCodeLanguage
-import app.pi.ui.render.rememberPiHighlightedCode
+import app.pi.ui.render.PiCodeSpan
+import app.pi.ui.render.PiFastCodeHighlighter
+import app.pi.ui.render.PiSyntaxToken
+import app.pi.ui.render.color
+import app.pi.ui.theme.PiPalette
 import app.pi.ui.render.rich.svg.PiWebViewBootstrap
 import app.pi.ui.settings.PiSettingsMetrics
 import app.pi.ui.theme.PiSpacing
@@ -137,7 +152,9 @@ import app.pi.ui.theme.StateTone
 import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.FileInputStream
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -901,20 +918,28 @@ private fun CodeBody(
         scope.launch { listState.animateScrollToItem((lineIdx - 2).coerceAtLeast(0)) }
     }
 
-    val code = remember(lines) { lines.joinToString("\n") }
-    val highlighted = key(path, lines.size) {
-        rememberPiHighlightedCode(code, remember(path) { PiCodeLanguage.forPath(path) })
-    }
-    val offsets = remember(lines) {
-        val out = IntArray(lines.size)
-        var cursor = 0
-        lines.forEachIndexed { index, line ->
-            out[index] = cursor
-            cursor += line.length + 1
+    val lang = remember(path) { PiCodeLanguage.forPath(path) }
+    val highlightedLines by produceState(
+        initialValue = HighlightedCodeLines(
+            lines = lines.map { AnnotatedString(it) },
+            languageKnown = lang != null && PiFastCodeHighlighter.supports(lang),
+        ),
+        key1 = path,
+        key2 = lines,
+        key3 = palette,
+    ) {
+        if (lang == null || lines.isEmpty() || !PiFastCodeHighlighter.supports(lang)) {
+            value = HighlightedCodeLines(
+                lines = lines.map { AnnotatedString(it) },
+                languageKnown = false,
+            )
+            return@produceState
         }
-        out
+        value = withContext(Dispatchers.Default) {
+            buildHighlightedCodeLines(lines, lang, palette)
+        }
     }
-    val baseColor = if (highlighted.languageKnown) palette.text else MaterialTheme.colorScheme.onSurface
+    val baseColor = if (highlightedLines.languageKnown) palette.text else MaterialTheme.colorScheme.onSurface
     val maxDigits = remember(lines.size) { lines.size.coerceAtLeast(1).toString().length }
     val gutterWidth = remember(maxDigits) { (maxOf(3, maxDigits) * 9 + 12).dp }
     val horizontalScroll = rememberScrollState()
@@ -975,131 +1000,168 @@ private fun CodeBody(
                 label = tr("复制", "Copy"),
                 active = false,
                 onClick = {
-                    val copied = copyToClipboard(context, code)
+                    val copied = copyToClipboard(context, lines.joinToString("\n"))
                     onMessage(if (copied) tr("已复制当前文本", "Copied loaded text") else tr("剪贴板不可用", "Clipboard unavailable"))
                 },
             )
         }
         HorizontalDivider(thickness = PiSpacing.hairlineThin, color = palette.borderMuted.copy(alpha = 0.4f))
 
-        if (searchOpen) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(MaterialTheme.colorScheme.surfaceContainer)
-                    .padding(horizontal = PiSettingsMetrics.pageHorizontal, vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                BasicTextField(
-                    value = searchQuery,
-                    onValueChange = { searchQuery = it },
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(36.dp)
-                        .wrapContentHeight(Alignment.CenterVertically),
-                    singleLine = true,
-                    textStyle = PiTheme.text.mono.copy(color = MaterialTheme.colorScheme.onSurface),
-                    cursorBrush = androidx.compose.ui.graphics.SolidColor(palette.accent),
-                    decorationBox = { inner ->
-                        Box(contentAlignment = Alignment.CenterStart) {
-                            if (searchQuery.isEmpty()) {
-                                Text(tr("在文件中查找…", "Find in file…"), style = PiTheme.text.mono, color = palette.muted)
-                            }
-                            inner()
-                        }
-                    },
-                )
-                if (searchQuery.isNotBlank()) {
-                    Text(
-                        text = if (matchingLineIndices.isEmpty()) tr("无命中", "0") else "${activeHitIdx + 1}/${matchingLineIndices.size}",
-                        style = PiTheme.text.monoSmall,
-                        color = palette.muted,
-                        maxLines = 1,
-                    )
-                }
-                Box(
-                    Modifier
-                        .size(32.dp)
-                        .clip(CircleShape)
-                        .clickable(enabled = matchingLineIndices.isNotEmpty()) { stepSearch(-1) },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(Icons.Rounded.KeyboardArrowUp, contentDescription = tr("上一处", "Previous"), modifier = Modifier.size(18.dp), tint = palette.muted)
-                }
-                Box(
-                    Modifier
-                        .size(32.dp)
-                        .clip(CircleShape)
-                        .clickable(enabled = matchingLineIndices.isNotEmpty()) { stepSearch(1) },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(Icons.Rounded.KeyboardArrowDown, contentDescription = tr("下一处", "Next"), modifier = Modifier.size(18.dp), tint = palette.muted)
-                }
-                Box(
-                    Modifier
-                        .size(32.dp)
-                        .clip(CircleShape)
-                        .clickable {
-                            searchOpen = false
-                            searchQuery = ""
-                        },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(Icons.Rounded.Close, contentDescription = tr("关闭查找", "Close find"), modifier = Modifier.size(16.dp), tint = palette.muted)
-                }
-            }
-            HorizontalDivider(thickness = PiSpacing.hairlineThin, color = palette.borderMuted.copy(alpha = 0.4f))
+        if (opened.longLinesClipped) {
+            WsNotice(
+                text = tr(
+                    "检测到超长单行（如压缩 JSON），已自动折叠超长部分以保证流畅浏览。",
+                    "Long lines (e.g. minified JSON) were clipped for smooth scrolling.",
+                ),
+                tone = StateTone.Muted,
+            )
         }
 
-        SelectionContainer(modifier = Modifier.fillMaxWidth().weight(1f)) {
-            LazyColumn(
-                state = listState,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .then(if (wrapLines) Modifier else Modifier.horizontalScroll(horizontalScroll)),
-                contentPadding = PaddingValues(
-                    start = PiSettingsMetrics.pageHorizontal,
-                    end = PiSettingsMetrics.pageHorizontal,
-                    top = PiSettingsMetrics.rowPaddingVertical,
-                    bottom = PiSpacing.scrollBottom,
-                ),
-            ) {
-                itemsIndexed(lines) { index, line ->
-                    val isInitialHighlight = initialLine != null && index == initialLine - 1
-                    val isSearchHighlight = activeMatchedLineIndex == index
-                    val rowHighlight = when {
-                        isSearchHighlight -> palette.accent.copy(alpha = 0.18f)
-                        isInitialHighlight -> palette.accent.copy(alpha = 0.12f)
-                        else -> Color.Transparent
-                    }
-                    Row(
+        AnimatedVisibility(
+            visible = searchOpen,
+            enter = expandVertically(
+                animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow),
+            ) + fadeIn(tween(150)),
+            exit = shrinkVertically(
+                animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMedium),
+            ) + fadeOut(tween(120)),
+        ) {
+            Column {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(MaterialTheme.colorScheme.surfaceContainer)
+                        .padding(horizontal = PiSettingsMetrics.pageHorizontal, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    BasicTextField(
+                        value = searchQuery,
+                        onValueChange = { searchQuery = it },
                         modifier = Modifier
-                            .then(if (wrapLines) Modifier.fillMaxWidth() else Modifier)
-                            .background(rowHighlight)
-                            .padding(vertical = 1.dp),
-                    ) {
+                            .weight(1f)
+                            .height(36.dp)
+                            .wrapContentHeight(Alignment.CenterVertically),
+                        singleLine = true,
+                        textStyle = PiTheme.text.mono.copy(color = MaterialTheme.colorScheme.onSurface),
+                        cursorBrush = androidx.compose.ui.graphics.SolidColor(palette.accent),
+                        decorationBox = { inner ->
+                            Box(contentAlignment = Alignment.CenterStart) {
+                                if (searchQuery.isEmpty()) {
+                                    Text(tr("在文件中查找…", "Find in file…"), style = PiTheme.text.mono, color = palette.muted)
+                                }
+                                inner()
+                            }
+                        },
+                    )
+                    if (searchQuery.isNotBlank()) {
                         Text(
-                            text = "${index + 1}",
-                            modifier = Modifier
-                                .width(gutterWidth)
-                                .padding(end = 10.dp),
+                            text = if (matchingLineIndices.isEmpty()) tr("无命中", "0") else "${activeHitIdx + 1}/${matchingLineIndices.size}",
                             style = PiTheme.text.monoSmall,
-                            color = if (isSearchHighlight || isInitialHighlight) palette.accent else palette.bodyOnTool,
-                            textAlign = TextAlign.End,
+                            color = palette.muted,
                             maxLines = 1,
                         )
-                        val start = offsets[index].coerceIn(0, highlighted.text.length)
-                        val end = (start + line.length).coerceIn(start, highlighted.text.length)
-                        Text(
-                            text = if (start < end) highlighted.text.subSequence(start, end) else AnnotatedString(line),
-                            modifier = if (wrapLines) Modifier.weight(1f) else Modifier,
-                            style = PiTheme.text.code,
-                            color = baseColor,
-                            softWrap = wrapLines,
-                        )
+                    }
+                    Box(
+                        Modifier
+                            .size(32.dp)
+                            .clip(CircleShape)
+                            .clickable(enabled = matchingLineIndices.isNotEmpty()) { stepSearch(-1) },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(Icons.Rounded.KeyboardArrowUp, contentDescription = tr("上一处", "Previous"), modifier = Modifier.size(18.dp), tint = palette.muted)
+                    }
+                    Box(
+                        Modifier
+                            .size(32.dp)
+                            .clip(CircleShape)
+                            .clickable(enabled = matchingLineIndices.isNotEmpty()) { stepSearch(1) },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(Icons.Rounded.KeyboardArrowDown, contentDescription = tr("下一处", "Next"), modifier = Modifier.size(18.dp), tint = palette.muted)
+                    }
+                    Box(
+                        Modifier
+                            .size(32.dp)
+                            .clip(CircleShape)
+                            .clickable {
+                                searchOpen = false
+                                searchQuery = ""
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(Icons.Rounded.Close, contentDescription = tr("关闭查找", "Close find"), modifier = Modifier.size(16.dp), tint = palette.muted)
                     }
                 }
+                HorizontalDivider(thickness = PiSpacing.hairlineThin, color = palette.borderMuted.copy(alpha = 0.4f))
+            }
+        }
+
+        // Never wrap LazyColumn in SelectionContainer or apply horizontalScroll to LazyColumn itself:
+        // both cause severe layout thrashing / ANRs on large JSON & source files.
+        LazyColumn(
+            state = listState,
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f),
+            contentPadding = PaddingValues(
+                start = PiSettingsMetrics.pageHorizontal,
+                end = PiSettingsMetrics.pageHorizontal,
+                top = PiSettingsMetrics.rowPaddingVertical,
+                bottom = PiSpacing.scrollBottom,
+            ),
+        ) {
+            itemsIndexed(lines, key = { index, _ -> index }) { index, line ->
+                val isInitialHighlight = initialLine != null && index == initialLine - 1
+                val isSearchHighlight = activeMatchedLineIndex == index
+                val rowHighlight = when {
+                    isSearchHighlight -> palette.accent.copy(alpha = 0.18f)
+                    isInitialHighlight -> palette.accent.copy(alpha = 0.12f)
+                    else -> Color.Transparent
+                }
+                val displayLine = highlightedLines.lines.getOrNull(index) ?: AnnotatedString(line)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(rowHighlight)
+                        .pointerInput(line) {
+                            detectTapGestures(
+                                onLongPress = {
+                                    val copied = copyToClipboard(context, line)
+                                    onMessage(
+                                        if (copied) tr("已复制第 ${index + 1} 行", "Copied line ${index + 1}")
+                                        else tr("剪贴板不可用", "Clipboard unavailable"),
+                                    )
+                                },
+                            )
+                        }
+                        .padding(vertical = 1.dp),
+                ) {
+                    Text(
+                        text = "${index + 1}",
+                        modifier = Modifier
+                            .width(gutterWidth)
+                            .padding(end = 10.dp),
+                        style = PiTheme.text.monoSmall,
+                        color = if (isSearchHighlight || isInitialHighlight) palette.accent else palette.bodyOnTool,
+                        textAlign = TextAlign.End,
+                        maxLines = 1,
+                    )
+                    Text(
+                        text = displayLine,
+                        modifier = if (wrapLines) {
+                            Modifier.weight(1f)
+                        } else {
+                            Modifier
+                                .weight(1f)
+                                .horizontalScroll(horizontalScroll)
+                        },
+                        style = PiTheme.text.code,
+                        color = baseColor,
+                        softWrap = wrapLines,
+                    )
+                }
+            }
                 if (opened.hasMore) {
                     item(key = "load-more-lines") {
                         Row(
@@ -1136,6 +1198,75 @@ private fun CodeBody(
             }
         }
     }
+
+private data class HighlightedCodeLines(
+    val lines: List<AnnotatedString>,
+    val languageKnown: Boolean,
+)
+
+/**
+ * Lexes [lines] once off the Main thread and slices syntax spans into per-line [AnnotatedString]s
+ * in a single O(lines + spans) sweep — avoiding the O(lines * totalSpans) cost of
+ * `AnnotatedString.subSequence()` that freezes large JSON/source files.
+ */
+private fun buildHighlightedCodeLines(
+    lines: List<String>,
+    language: String,
+    palette: PiPalette,
+): HighlightedCodeLines {
+    val code = lines.joinToString("\n")
+    val highlight = PiFastCodeHighlighter.highlight(code, language)
+    if (highlight.spans.isEmpty()) {
+        return HighlightedCodeLines(
+            lines = lines.map { AnnotatedString(it) },
+            languageKnown = highlight.languageKnown,
+        )
+    }
+    val spans = highlight.spans
+    val result = ArrayList<AnnotatedString>(lines.size)
+    var spanIdx = 0
+    var lineStart = 0
+    for (line in lines) {
+        val lineEnd = lineStart + line.length
+        while (spanIdx < spans.size && spans[spanIdx].end <= lineStart) {
+            spanIdx++
+        }
+        var probe = spanIdx
+        if (probe >= spans.size || spans[probe].start >= lineEnd) {
+            result.add(AnnotatedString(line))
+        } else {
+            val annotated = buildAnnotatedString {
+                append(line)
+                while (probe < spans.size) {
+                    val span = spans[probe]
+                    if (span.start >= lineEnd) break
+                    val localStart = (span.start - lineStart).coerceIn(0, line.length)
+                    val localEnd = (span.end - lineStart).coerceIn(localStart, line.length)
+                    if (localStart < localEnd) {
+                        addStyle(viewerSpanStyle(span, palette), localStart, localEnd)
+                    }
+                    if (span.end <= lineEnd) {
+                        probe++
+                    } else {
+                        break
+                    }
+                }
+            }
+            result.add(annotated)
+            spanIdx = probe
+        }
+        lineStart = lineEnd + 1
+    }
+    return HighlightedCodeLines(lines = result, languageKnown = highlight.languageKnown)
+}
+
+private fun viewerSpanStyle(span: PiCodeSpan, palette: PiPalette): SpanStyle = when (span.token) {
+    PiSyntaxToken.Emphasis -> SpanStyle(fontStyle = FontStyle.Italic)
+    PiSyntaxToken.Strong -> SpanStyle(fontWeight = FontWeight.Bold)
+    PiSyntaxToken.Link -> SpanStyle(color = palette.mdLink, textDecoration = TextDecoration.Underline)
+    PiSyntaxToken.Comment -> SpanStyle(color = palette.syntaxComment, fontStyle = FontStyle.Italic)
+    PiSyntaxToken.Keyword -> SpanStyle(color = palette.syntaxKeyword, fontWeight = FontWeight.Medium)
+    else -> span.token.color(palette)?.let { SpanStyle(color = it) } ?: SpanStyle()
 }
 
 @Composable
@@ -1146,11 +1277,13 @@ private fun ViewerStripButton(
     onClick: () -> Unit,
 ) {
     val palette = PiTheme.palette
+    val interactionSource = remember { MutableInteractionSource() }
     Row(
         modifier = Modifier
+            .piPressScale(interactionSource, pressedScale = 0.94f)
             .clip(RoundedCornerShape(8.dp))
             .background(if (active) palette.accent.copy(alpha = 0.14f) else Color.Transparent)
-            .clickable(onClick = onClick)
+            .clickable(interactionSource = interactionSource, indication = null, onClick = onClick)
             .padding(horizontal = 7.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -1222,11 +1355,24 @@ private class PdfSession(
     val renderer: PdfRenderer,
     val mutex: Mutex = Mutex(),
 ) {
-    val pageCount: Int get() = renderer.pageCount
+    val pageCount: Int = renderer.pageCount
 
-    fun close() {
-        runCatching { renderer.close() }
-        runCatching { pfd.close() }
+    @Volatile
+    var closed: Boolean = false
+        private set
+
+    /**
+     * Marks the session closed and waits for any in-flight [PdfRenderer.Page] render holding
+     * [mutex] to finish before closing the native [PdfRenderer] on [Dispatchers.IO].
+     */
+    suspend fun closeSafely() {
+        closed = true
+        withContext(Dispatchers.IO + NonCancellable) {
+            mutex.withLock {
+                runCatching { renderer.close() }
+                runCatching { pfd.close() }
+            }
+        }
     }
 }
 
@@ -1249,15 +1395,21 @@ private fun PdfPreviewBody(
 
     DisposableEffect(file.absolutePath) {
         onDispose {
-            session?.close()
+            val toClose = session
             session = null
+            if (toClose != null) {
+                CoroutineScope(Dispatchers.IO).launch {
+                    toClose.closeSafely()
+                }
+            }
         }
     }
 
     LaunchedEffect(file.absolutePath) {
         openError = null
-        session?.close()
+        val prev = session
         session = null
+        prev?.closeSafely()
         val openedRes = withContext(Dispatchers.IO) {
             runCatching {
                 val pfd = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
@@ -1363,7 +1515,8 @@ private fun PdfPageCard(
 
     DisposableEffect(session, pageIndex, targetWidthPx) {
         onDispose {
-            rendered?.recycle()
+            // Release reference without synchronous recycle(): RenderThread may still be drawing
+            // this Bitmap on the current frame; ART NativeAllocationRegistry frees it safely.
             rendered = null
         }
     }
@@ -1371,6 +1524,7 @@ private fun PdfPageCard(
     LaunchedEffect(session, pageIndex, targetWidthPx) {
         val result = withContext(Dispatchers.IO) {
             session.mutex.withLock {
+                if (session.closed) return@withLock null
                 runCatching {
                     session.renderer.openPage(pageIndex).use { page ->
                         val pw = page.width.coerceAtLeast(1)
@@ -2096,7 +2250,14 @@ private fun HtmlPreview(
                     val mime = htmlAssetMime(candidate)
                     val encoding = if (mime.startsWith("text/") || mime.contains("javascript") || mime.contains("json") || mime.contains("xml")) "utf-8" else null
                     runCatching {
-                        WebResourceResponse(mime, encoding, FileInputStream(candidate))
+                        WebResourceResponse(
+                            mime,
+                            encoding,
+                            200,
+                            "OK",
+                            mapOf("Cache-Control" to "no-store"),
+                            FileInputStream(candidate),
+                        )
                     }.getOrNull()
                 },
             )
@@ -2134,11 +2295,21 @@ private fun HtmlPreview(
             val surfaceArgb = MaterialTheme.colorScheme.surface.toArgb()
             key(file.absolutePath, webViewGeneration) {
                 val destroyed = remember { booleanArrayOf(false) }
+                var webViewRef by remember { mutableStateOf<WebView?>(null) }
+                LaunchedEffect(webViewRef, entryUrl, reloadTick) {
+                    val view = webViewRef ?: return@LaunchedEffect
+                    if (!destroyed[0] && lastLoaded != reloadTick) {
+                        lastLoaded = reloadTick
+                        state = HtmlState.Loading
+                        view.loadUrl(entryUrl)
+                    }
+                }
                 AndroidView(
                     modifier = Modifier.fillMaxWidth().weight(1f),
                     factory = { context ->
                         PiWebViewBootstrap.ensureWholeDocumentDraw()
                         WebView(context).apply {
+                            webViewRef = this
                             layoutParams = ViewGroup.LayoutParams(
                                 ViewGroup.LayoutParams.MATCH_PARENT,
                                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -2226,6 +2397,7 @@ private fun HtmlPreview(
                         }
                     },
                     onRelease = { view ->
+                        if (webViewRef === view) webViewRef = null
                         if (!destroyed[0]) {
                             destroyed[0] = true
                             runCatching {
@@ -2236,10 +2408,8 @@ private fun HtmlPreview(
                         }
                     },
                     update = { view ->
-                        if (!destroyed[0] && lastLoaded != reloadTick) {
-                            lastLoaded = reloadTick
-                            state = HtmlState.Loading
-                            view.loadUrl(entryUrl)
+                        if (webViewRef !== view && !destroyed[0]) {
+                            webViewRef = view
                         }
                     },
                 )

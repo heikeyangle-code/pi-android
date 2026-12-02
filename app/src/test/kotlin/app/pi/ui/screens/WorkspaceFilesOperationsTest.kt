@@ -215,4 +215,45 @@ class WorkspaceFilesOperationsTest {
             ),
         )
     }
+
+    @Test
+    fun `openText safely clips multi-hundred-KB minified JSON single lines without blocking`() = withTempDir { root ->
+        val minifiedJson = File(root, "huge.json").apply {
+            val payload = buildString(400_000) {
+                append("{\"items\":[")
+                repeat(15_000) { idx ->
+                    if (idx > 0) append(',')
+                    append("{\"id\":$idx,\"name\":\"item_$idx\"}")
+                }
+                append("]}")
+            }
+            writeText(payload)
+        }
+        val opened = WorkspaceFiles.open(minifiedJson, WorkspaceEntryKind.Text) as WorkspaceOpen.Text
+        assertEquals(1, opened.lines.size)
+        assertTrue(opened.longLinesClipped)
+        assertTrue(opened.truncated)
+        assertTrue(
+            "Clipped line length (${opened.lines.first().length}) must stay bounded",
+            opened.lines.first().length < WorkspaceFiles.MAX_LINE_DISPLAY_CHARS + 100,
+        )
+    }
+
+    @Test
+    fun `zipEntries rejects traversal archiveName and unzipTo blocks Zip-Slip entries`() = withTempDir { root ->
+        val sample = File(root, "note.txt").apply { writeText("hello") }
+        assertTrue(WorkspaceFiles.zipEntries(listOf(sample), root, "../escape").isFailure)
+        assertTrue(WorkspaceFiles.zipEntries(listOf(sample), root, "sub/escape").isFailure)
+
+        val maliciousZip = File(root, "evil.zip")
+        java.util.zip.ZipOutputStream(maliciousZip.outputStream()).use { zos ->
+            zos.putNextEntry(java.util.zip.ZipEntry("../../escaped.txt"))
+            zos.write("pwn".toByteArray())
+            zos.closeEntry()
+        }
+        val outDir = File(root, "out").apply { mkdirs() }
+        val unzipRes = WorkspaceFiles.unzipTo(maliciousZip, outDir)
+        assertTrue("Zip-Slip archive must be rejected", unzipRes.isFailure)
+        assertFalse(File(root.parentFile, "escaped.txt").exists())
+    }
 }

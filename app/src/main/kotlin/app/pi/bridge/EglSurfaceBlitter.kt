@@ -110,56 +110,77 @@ internal class EglSurfaceBlitter(
      */
     fun drawBitmap(bitmap: Bitmap, presentationTimeUs: Long) {
         check(!released) { "EglSurfaceBlitter already released" }
-        GLES20.glViewport(0, 0, width, height)
-        GLES20.glClearColor(0f, 0f, 0f, 1f)
-        GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
-        GLES20.glEnable(GLES20.GL_BLEND)
-        // Android ARGB_8888 Bitmaps are premultiplied alpha.
-        GLES20.glBlendFunc(GLES20.GL_ONE, GLES20.GL_ONE_MINUS_SRC_ALPHA)
-
-        GLES20.glUseProgram(programId)
-        GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
-        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, textureId)
-        if (!texInitialized || texW != bitmap.width || texH != bitmap.height) {
-            GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, bitmap, 0)
-            texInitialized = true
-            texW = bitmap.width
-            texH = bitmap.height
-        } else {
-            GLUtils.texSubImage2D(GLES20.GL_TEXTURE_2D, 0, 0, 0, bitmap)
+        check(EGL14.eglMakeCurrent(eglDisplay, eglSurface, eglSurface, eglContext)) {
+            "eglMakeCurrent failed in drawBitmap (err=0x${EGL14.eglGetError().toString(16)})"
         }
-        GLES20.glUniform1i(texUniform, 0)
+        val uploadBitmap = if (bitmap.config == Bitmap.Config.HARDWARE) {
+            bitmap.copy(Bitmap.Config.ARGB_8888, false)
+                ?: error("Failed to convert HARDWARE Bitmap for GL upload")
+        } else {
+            bitmap
+        }
+        try {
+            GLES20.glViewport(0, 0, width, height)
+            GLES20.glClearColor(0f, 0f, 0f, 1f)
+            GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
+            GLES20.glEnable(GLES20.GL_BLEND)
+            // Android ARGB_8888 Bitmaps are premultiplied alpha.
+            GLES20.glBlendFunc(GLES20.GL_ONE, GLES20.GL_ONE_MINUS_SRC_ALPHA)
 
-        vertexBuffer.position(0)
-        GLES20.glEnableVertexAttribArray(posAttr)
-        GLES20.glVertexAttribPointer(posAttr, 2, GLES20.GL_FLOAT, false, 16, vertexBuffer)
+            GLES20.glUseProgram(programId)
+            GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, textureId)
+            if (!texInitialized || texW != uploadBitmap.width || texH != uploadBitmap.height) {
+                GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, uploadBitmap, 0)
+                texInitialized = true
+                texW = uploadBitmap.width
+                texH = uploadBitmap.height
+            } else {
+                GLUtils.texSubImage2D(GLES20.GL_TEXTURE_2D, 0, 0, 0, uploadBitmap)
+            }
+            GLES20.glUniform1i(texUniform, 0)
 
-        vertexBuffer.position(2)
-        GLES20.glEnableVertexAttribArray(texAttr)
-        GLES20.glVertexAttribPointer(texAttr, 2, GLES20.GL_FLOAT, false, 16, vertexBuffer)
+            vertexBuffer.position(0)
+            GLES20.glEnableVertexAttribArray(posAttr)
+            GLES20.glVertexAttribPointer(posAttr, 2, GLES20.GL_FLOAT, false, 16, vertexBuffer)
 
-        GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+            vertexBuffer.position(2)
+            GLES20.glEnableVertexAttribArray(texAttr)
+            GLES20.glVertexAttribPointer(texAttr, 2, GLES20.GL_FLOAT, false, 16, vertexBuffer)
 
-        GLES20.glDisableVertexAttribArray(posAttr)
-        GLES20.glDisableVertexAttribArray(texAttr)
-        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, 0)
+            GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
 
-        EGLExt.eglPresentationTimeANDROID(eglDisplay, eglSurface, presentationTimeUs * 1000L)
-        EGL14.eglSwapBuffers(eglDisplay, eglSurface)
+            GLES20.glDisableVertexAttribArray(posAttr)
+            GLES20.glDisableVertexAttribArray(texAttr)
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, 0)
+
+            EGLExt.eglPresentationTimeANDROID(eglDisplay, eglSurface, presentationTimeUs * 1000L)
+            check(EGL14.eglSwapBuffers(eglDisplay, eglSurface)) {
+                "eglSwapBuffers failed (err=0x${EGL14.eglGetError().toString(16)})"
+            }
+        } finally {
+            if (uploadBitmap !== bitmap) {
+                uploadBitmap.recycle()
+            }
+        }
     }
 
     fun release() {
         if (released) return
         released = true
         if (eglDisplay != EGL14.EGL_NO_DISPLAY) {
-            runCatching { EGL14.eglMakeCurrent(eglDisplay, eglSurface, eglSurface, eglContext) }
-            if (textureId != 0) {
-                GLES20.glDeleteTextures(1, intArrayOf(textureId), 0)
-                textureId = 0
-            }
-            if (programId != 0) {
-                GLES20.glDeleteProgram(programId)
-                programId = 0
+            val madeCurrent = eglSurface != EGL14.EGL_NO_SURFACE &&
+                eglContext != EGL14.EGL_NO_CONTEXT &&
+                runCatching { EGL14.eglMakeCurrent(eglDisplay, eglSurface, eglSurface, eglContext) }.getOrDefault(false)
+            if (madeCurrent) {
+                if (textureId != 0) {
+                    GLES20.glDeleteTextures(1, intArrayOf(textureId), 0)
+                    textureId = 0
+                }
+                if (programId != 0) {
+                    GLES20.glDeleteProgram(programId)
+                    programId = 0
+                }
             }
             runCatching {
                 EGL14.eglMakeCurrent(
@@ -177,7 +198,8 @@ internal class EglSurfaceBlitter(
                 runCatching { EGL14.eglDestroyContext(eglDisplay, eglContext) }
                 eglContext = EGL14.EGL_NO_CONTEXT
             }
-            runCatching { EGL14.eglTerminate(eglDisplay) }
+            // Never call eglTerminate() on EGL_DEFAULT_DISPLAY: it is process-shared with
+            // Compose RenderThread, WebView, and Media3.
             eglDisplay = EGL14.EGL_NO_DISPLAY
         }
     }

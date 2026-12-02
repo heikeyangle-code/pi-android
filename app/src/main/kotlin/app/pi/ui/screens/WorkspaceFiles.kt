@@ -70,6 +70,7 @@ internal sealed interface WorkspaceOpen {
         val charsetName: String = "UTF-8",
         val hasMore: Boolean = false,
         val fileBytes: Long = 0L,
+        val longLinesClipped: Boolean = false,
     ) : WorkspaceOpen
 
     data object Image : WorkspaceOpen
@@ -97,6 +98,10 @@ internal object WorkspaceFiles {
     const val TEXT_CHUNK_STEP = 500
     const val LARGE_BYTES = 1_000_000L
     const val MAX_TEXT_LINES = 10_000
+    const val MAX_LINE_DISPLAY_CHARS = 2_000
+    private const val MAX_LINE_SKIP_SCAN = 256 * 1024
+    private const val INITIAL_TEXT_CHAR_BUDGET = 128 * 1024
+    private const val MAX_TEXT_CHAR_BUDGET = 512 * 1024
     const val EDIT_MAX_BYTES = 512_000L
     const val CHILD_COUNT_CAP = 500
 
@@ -326,7 +331,12 @@ internal object WorkspaceFiles {
         return runCatching {
             val charset = sniffFileCharset(file) ?: return@runCatching WorkspaceOpen.Binary(size, binaryLabel(file))
             val lines = ArrayList<String>(limit.coerceAtMost(512))
+            val charBudget = (limit.toLong() * 256L)
+                .coerceIn(INITIAL_TEXT_CHAR_BUDGET.toLong(), MAX_TEXT_CHAR_BUDGET.toLong())
+                .toInt()
+            var totalChars = 0
             var hasMore = false
+            var longLinesClipped = false
             BufferedInputStream(FileInputStream(file)).use { bis ->
                 // Skip UTF-8 / UTF-16 BOM if present so first line has no invisible U+FEFF character.
                 bis.mark(4)
@@ -342,18 +352,24 @@ internal object WorkspaceFiles {
                 bis.reset()
                 if (skip > 0) bis.skip(skip.toLong())
                 BufferedReader(InputStreamReader(bis, charset)).use { reader ->
-                    while (lines.size < limit) {
-                        val line = reader.readLine() ?: break
-                        lines.add(line)
+                    while (lines.size < limit && totalChars < charBudget) {
+                        val readRes = readBoundedLine(reader, MAX_LINE_DISPLAY_CHARS, MAX_LINE_SKIP_SCAN) ?: break
+                        lines.add(readRes.text)
+                        totalChars += readRes.text.length
+                        if (readRes.clipped) longLinesClipped = true
+                        if (readRes.hitScanLimit) {
+                            hasMore = true
+                            break
+                        }
                     }
-                    if (lines.size >= limit && reader.readLine() != null) {
+                    if (!hasMore && (lines.size >= limit || totalChars >= charBudget) && reader.read() != -1) {
                         hasMore = true
                     }
                 }
             }
             val totalLines = if (!hasMore) {
                 lines.size
-            } else if (size <= LARGE_BYTES * 8) {
+            } else if (size <= LARGE_BYTES * 8 && !longLinesClipped) {
                 countLines(file)
             } else {
                 null
@@ -361,10 +377,11 @@ internal object WorkspaceFiles {
             WorkspaceOpen.Text(
                 lines = lines,
                 totalLines = totalLines,
-                truncated = hasMore,
+                truncated = hasMore || longLinesClipped,
                 charsetName = charset.name(),
                 hasMore = hasMore,
                 fileBytes = size,
+                longLinesClipped = longLinesClipped,
             )
         }.getOrElse { error ->
             WorkspaceOpen.Failed(
@@ -372,6 +389,58 @@ internal object WorkspaceFiles {
                 detail = error.stackTraceToString(),
             )
         }
+    }
+
+    private data class BoundedLineResult(
+        val text: String,
+        val clipped: Boolean,
+        val hitScanLimit: Boolean,
+    )
+
+    /**
+     * Reads one line while bounding both retained characters ([maxChars]) and skipped tail characters
+     * ([maxSkipScan]), preventing OOM and main-thread layout ANRs on minified multi-MB JSON/JSONL files.
+     */
+    private fun readBoundedLine(
+        reader: BufferedReader,
+        maxChars: Int,
+        maxSkipScan: Int,
+    ): BoundedLineResult? {
+        val first = reader.read()
+        if (first == -1) return null
+        val sb = StringBuilder(256)
+        var clipped = false
+        var skipped = 0
+        var hitScanLimit = false
+        var ch = first
+        while (ch != -1 && ch != '\n'.code) {
+            if (ch == '\r'.code) {
+                reader.mark(1)
+                val next = reader.read()
+                if (next != '\n'.code && next != -1) reader.reset()
+                break
+            }
+            if (sb.length < maxChars) {
+                sb.append(ch.toChar())
+            } else {
+                clipped = true
+                skipped++
+                if (skipped >= maxSkipScan) {
+                    hitScanLimit = true
+                    break
+                }
+            }
+            ch = reader.read()
+        }
+        if (clipped) {
+            val suffix = if (hitScanLimit) {
+                tr(" …（超长单行已截断）", " … (long line truncated)")
+            } else {
+                tr(" …（已省略 $skipped 字符）", " … (+$skipped chars)")
+            }
+            sb.append(suffix)
+        }
+        return BoundedLineResult(text = sb.toString(), clipped = clipped, hitScanLimit = hitScanLimit)
     }
 
     /** Safely lists entries inside a ZIP / JAR / APK / AAR file without extracting anything to disk. */
@@ -556,6 +625,7 @@ internal object WorkspaceFiles {
         if (!destDir.isDirectory) throw java.io.IOException(tr("目标目录不可用。", "Destination directory is unavailable."))
         val baseClean = archiveName.trim().ifEmpty { "archive" }
         val fileName = if (baseClean.lowercase(Locale.US).endsWith(".zip")) baseClean else "$baseClean.zip"
+        nameProblem(fileName)?.let { throw java.io.IOException(it) }
         val outFile = uniqueImportTarget(destDir, fileName)
         val outCanonical = runCatching { outFile.canonicalPath }.getOrDefault(outFile.absolutePath)
         var entryCount = 0
@@ -616,7 +686,8 @@ internal object WorkspaceFiles {
         if (!destDir.isDirectory && !destDir.mkdirs()) {
             throw java.io.IOException(tr("无法创建解压目标目录。", "Unable to create destination directory."))
         }
-        val destCanonical = runCatching { destDir.canonicalPath }.getOrDefault(destDir.absolutePath).trimEnd('/')
+        // Fail closed on canonicalization errors — never fall back to raw absolutePath.
+        val destCanonical = destDir.canonicalPath.trimEnd('/')
         var extracted = 0
         var totalBytes = 0L
         val buffer = ByteArray(32 * 1024)
@@ -631,8 +702,11 @@ internal object WorkspaceFiles {
                     zis.closeEntry()
                     continue
                 }
+                if (name.split('/').any { it == ".." }) {
+                    throw java.io.IOException(tr("检测到不安全的压缩包路径（已拦截 Zip-Slip）：$name", "Blocked unsafe archive path (Zip-Slip): $name"))
+                }
                 val outFile = File(destDir, name)
-                val outCanonical = runCatching { outFile.canonicalPath }.getOrDefault(outFile.absolutePath)
+                val outCanonical = outFile.canonicalPath
                 if (outCanonical != destCanonical && !outCanonical.startsWith("$destCanonical/")) {
                     throw java.io.IOException(tr("检测到不安全的压缩包路径（已拦截 Zip-Slip）：$name", "Blocked unsafe archive path (Zip-Slip): $name"))
                 }

@@ -10,6 +10,7 @@ import android.graphics.Color
 import android.graphics.HardwareRenderer
 import android.graphics.Matrix
 import android.graphics.Paint
+import android.graphics.PorterDuffXfermode
 import android.graphics.PixelFormat
 import android.graphics.PorterDuff
 import android.graphics.Rect
@@ -1481,7 +1482,8 @@ object GpuRenderEngine {
                 )
                 val scrollH = docMetrics.optDouble("h", height.toDouble())
                 val viewH = docMetrics.optDouble("vh", height.toDouble()).coerceAtLeast(1.0)
-                val docHeightPx = Math.round(scrollH * (height.toDouble() / viewH)).toInt().coerceAtLeast(height)
+                val pxPerCss = height.toDouble() / viewH
+                val docHeightPx = Math.round(scrollH * pxPerCss).toInt().coerceAtLeast(height)
 
                 val pdfMeta = WebViewPdfExporter.export(
                     webView = host.webView,
@@ -1489,6 +1491,12 @@ object GpuRenderEngine {
                     documentHeightPx = docHeightPx,
                     outFile = targetFile,
                     options = pdfOptions,
+                    viewportHeightPx = height,
+                    scrollToY = { targetYPx ->
+                        val targetCssY = Math.round(targetYPx / pxPerCss).toInt()
+                        evalJsSync(host, "window.scrollTo(0, $targetCssY)")
+                        waitNextAnimationFrame(host, job)
+                    },
                 )
                 return JSONObject().apply {
                     put("mode", "pdf")
@@ -2231,8 +2239,10 @@ object GpuRenderEngine {
             raw.copyPixelsFromBuffer(buffer)
             if (canReuse) {
                 val target = requireNotNull(reusable)
+                target.eraseColor(Color.TRANSPARENT)
                 val canvas = Canvas(target)
-                canvas.drawBitmap(raw, Rect(0, 0, width, height), Rect(0, 0, width, height), null)
+                val srcPaint = Paint().apply { xfermode = PorterDuffXfermode(PorterDuff.Mode.SRC) }
+                canvas.drawBitmap(raw, Rect(0, 0, width, height), Rect(0, 0, width, height), srcPaint)
                 return target
             }
             return Bitmap.createBitmap(raw, 0, 0, width, height)

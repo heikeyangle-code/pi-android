@@ -405,6 +405,7 @@ fun PiSlider(
     trackBrush: Brush? = null,
     activeColor: Color = PiTheme.palette.accent,
     thumbFillColor: Color? = null,
+    onValueChangeFinished: (() -> Unit)? = null,
 ) {
     val palette = PiTheme.palette
     val isDark = PiTheme.isDark
@@ -418,6 +419,7 @@ fun PiSlider(
     var widthPx by remember { mutableFloatStateOf(0f) }
 
     val latestOnChange by rememberUpdatedState(onValueChange)
+    val latestOnFinished by rememberUpdatedState(onValueChangeFinished)
     val latestEnabled by rememberUpdatedState(enabled)
 
     fun mapOffsetToValue(x: Float): Float {
@@ -448,11 +450,17 @@ fun PiSlider(
             .onSizeChanged { widthPx = it.width.toFloat() }
             .pointerInput(start, end, steps) {
                 detectTapGestures { offset ->
-                    if (latestEnabled) latestOnChange(mapOffsetToValue(offset.x))
+                    if (latestEnabled) {
+                        latestOnChange(mapOffsetToValue(offset.x))
+                        latestOnFinished?.invoke()
+                    }
                 }
             }
             .pointerInput(start, end, steps) {
-                detectHorizontalDragGestures { change, _ ->
+                detectHorizontalDragGestures(
+                    onDragEnd = { if (latestEnabled) latestOnFinished?.invoke() },
+                    onDragCancel = { if (latestEnabled) latestOnFinished?.invoke() },
+                ) { change, _ ->
                     if (!latestEnabled) return@detectHorizontalDragGestures
                     change.consume()
                     latestOnChange(mapOffsetToValue(change.position.x))

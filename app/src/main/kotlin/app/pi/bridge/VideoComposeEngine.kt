@@ -8,7 +8,7 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.RectF
 import android.graphics.Typeface
-import android.media.ExifInterface
+import androidx.exifinterface.media.ExifInterface
 import android.media.MediaCodecInfo
 import android.media.MediaMetadataRetriever
 import android.net.Uri
@@ -468,7 +468,7 @@ object VideoComposeEngine {
             if (gapMs < 0L) {
                 throw DeviceActionException(DeviceDenial(DeviceDenial.BAD_REQUEST, "clips[$i].gapMs 不能为负数。"))
             }
-            val builtClip = buildClip(context, clip, applyTransform = true, label = "clips[$i]")
+            val builtClip = buildClip(context, clip, applyTransform = true, label = "clips[$i]", trackedBitmaps = overlayBitmaps)
             primaryClips.add(gapMs to builtClip)
             estimatedPrimaryDurationMs += gapMs + builtClip.estimatedDurationMs.coerceAtLeast(0L)
         }
@@ -555,7 +555,7 @@ object VideoComposeEngine {
                                 DeviceDenial(DeviceDenial.BAD_REQUEST, "videoTracks[$i].clips[$j].gapMs 不能为负数。"),
                             )
                         }
-                        builtTrackClips.add(g to buildClip(context, c, applyTransform = true, label = "videoTracks[$i].clips[$j]"))
+                        builtTrackClips.add(g to buildClip(context, c, applyTransform = true, label = "videoTracks[$i].clips[$j]", trackedBitmaps = overlayBitmaps))
                     }
                 } else if (track.optString("source").isNotBlank()) {
                     builtTrackClips.add(0L to buildClip(context, track, applyTransform = false, label = "videoTracks[$i]"))
@@ -604,7 +604,7 @@ object VideoComposeEngine {
             compositionVideoEffects.add(FrameDropEffect.createDefaultFrameDropEffect(outputFps.coerceIn(1f, 120f)))
         }
         spec.optString("lut").trim().takeIf { it.isNotEmpty() }?.let { lutPath ->
-            compositionVideoEffects.add(loadColorLutEffect(context, lutPath))
+            compositionVideoEffects.add(loadColorLutEffect(context, lutPath, overlayBitmaps))
         }
         buildOverlayEffect(
             context = context,
@@ -723,6 +723,7 @@ object VideoComposeEngine {
         clip: JSONObject,
         applyTransform: Boolean,
         label: String,
+        trackedBitmaps: MutableList<Bitmap>,
     ): ClipBuildResult {
         val source = clip.optString("source").trim()
         val uri = MediaPathResolver.resolveInputUri(context, source)
@@ -845,7 +846,7 @@ object VideoComposeEngine {
         }
 
         clip.optString("lut").trim().takeIf { it.isNotEmpty() }?.let { lutPath ->
-            videoEffects.add(loadColorLutEffect(context, lutPath))
+            videoEffects.add(loadColorLutEffect(context, lutPath, trackedBitmaps))
         }
 
         clip.optJSONObject("glsl")?.let { glsl ->
@@ -1068,14 +1069,19 @@ object VideoComposeEngine {
      * Loads a 3D Color LUT from either a standard Adobe `.cube` file or an `N x N^2` HaldCLUT PNG
      * image into Media3's official [SingleColorLut].
      */
-    private fun loadColorLutEffect(context: Context, rawPath: String): SingleColorLut {
+    private fun loadColorLutEffect(
+        context: Context,
+        rawPath: String,
+        trackedBitmaps: MutableList<Bitmap>,
+    ): SingleColorLut {
         val file = MediaPathResolver.resolveExistingFile(context, rawPath)
         if (file.extension.equals("cube", ignoreCase = true)) {
             val cube = parseCubeLut(file)
             return SingleColorLut.createFromCube(cube)
         }
         val bmp = MediaPathResolver.decodeBitmap(context, file.absolutePath, maxSide = 4096)
-        return try {
+        var handedOff = false
+        try {
             val w = bmp.width
             val h = bmp.height
             if (w <= 0 || w * w != h) {
@@ -1086,10 +1092,25 @@ object VideoComposeEngine {
                     ),
                 )
             }
-            val argb = if (bmp.config == Bitmap.Config.ARGB_8888) bmp else bmp.copy(Bitmap.Config.ARGB_8888, false)
-            SingleColorLut.createFromBitmap(argb)
+            val argb = if (bmp.config == Bitmap.Config.ARGB_8888) {
+                bmp
+            } else {
+                bmp.copy(Bitmap.Config.ARGB_8888, false)
+                    ?: throw DeviceActionException(DeviceDenial(DeviceDenial.INTERNAL, "LUT 图片转换为 ARGB_8888 失败。"))
+            }
+            // SingleColorLut.createFromBitmap retains the Bitmap until the GL thread uploads it during
+            // Transformer execution; keep it alive in trackedBitmaps and recycle after export completes.
+            val lut = SingleColorLut.createFromBitmap(argb)
+            synchronized(trackedBitmaps) { trackedBitmaps.add(argb) }
+            if (argb !== bmp) {
+                runCatching { if (!bmp.isRecycled) bmp.recycle() }
+            }
+            handedOff = true
+            return lut
         } finally {
-            runCatching { if (!bmp.isRecycled) bmp.recycle() }
+            if (!handedOff) {
+                runCatching { if (!bmp.isRecycled) bmp.recycle() }
+            }
         }
     }
 
@@ -1143,13 +1164,10 @@ object VideoComposeEngine {
                         val nr = ((r - domainMinR) / spanR).coerceIn(0f, 1f)
                         val ng = ((g - domainMinG) / spanG).coerceIn(0f, 1f)
                         val nb = ((b - domainMinB) / spanB).coerceIn(0f, 1f)
-                        triples.add(
-                            Color.rgb(
-                                (nr * 255f).roundToInt().coerceIn(0, 255),
-                                (ng * 255f).roundToInt().coerceIn(0, 255),
-                                (nb * 255f).roundToInt().coerceIn(0, 255),
-                            ),
-                        )
+                        val ri = (nr * 255f).roundToInt().coerceIn(0, 255)
+                        val gi = (ng * 255f).roundToInt().coerceIn(0, 255)
+                        val bi = (nb * 255f).roundToInt().coerceIn(0, 255)
+                        triples.add((0xFF shl 24) or (ri shl 16) or (gi shl 8) or bi)
                     }
                 }
             }
@@ -1163,15 +1181,18 @@ object VideoComposeEngine {
                 ),
             )
         }
-        // Standard Adobe .cube iterates R fastest, then G, then B slowest — matches SingleColorLut cube[b][g][r].
+        // Media3 SingleColorLut.createFromCube(lut) indexes lut[r][g][b], while standard
+        // Adobe .cube files iterate R fastest, G middle, and B slowest.
+        val cube = Array(size) { Array(size) { IntArray(size) } }
         var idx = 0
-        return Array(size) {
-            Array(size) {
-                IntArray(size) {
-                    triples[idx++]
+        for (b in 0 until size) {
+            for (g in 0 until size) {
+                for (r in 0 until size) {
+                    cube[r][g][b] = triples[idx++]
                 }
             }
         }
+        return cube
     }
 
     private fun validateAndApplyClipping(

@@ -16,14 +16,58 @@
  *  - Lightweight `renderCall` / `renderResult` (zero heavy imports -> 0ms cold start impact)
  *  - `/android-bridge` slash command + `ctx.ui.setStatus` live progress
  */
-import { StringEnum } from "@earendil-works/pi-ai";
 import {
 	DEFAULT_MAX_BYTES,
 	DEFAULT_MAX_LINES,
 	type ExtensionAPI,
 	truncateHead,
 } from "@earendil-works/pi-coding-agent";
-import { type Static, Type } from "typebox";
+
+// Zero-dependency JSON Schema 7 builder (TypeBox-compatible output without bundling ~200 KB of typebox into host.bundle.mjs).
+const OPTIONAL_SCHEMA = Symbol("pi.optional");
+type JsonSchemaNode = Record<string, unknown> & { [OPTIONAL_SCHEMA]?: boolean };
+type Static<_T> = Record<string, any>;
+
+const StringEnum = (values: readonly string[], opts?: Record<string, unknown>): JsonSchemaNode => ({
+	...(opts ?? {}),
+	type: "string",
+	enum: [...values],
+});
+
+const Type = {
+	String: (opts?: Record<string, unknown>): JsonSchemaNode => ({ ...(opts ?? {}), type: "string" }),
+	Number: (opts?: Record<string, unknown>): JsonSchemaNode => ({ ...(opts ?? {}), type: "number" }),
+	Boolean: (opts?: Record<string, unknown>): JsonSchemaNode => ({ ...(opts ?? {}), type: "boolean" }),
+	Any: (opts?: Record<string, unknown>): JsonSchemaNode => ({ ...(opts ?? {}) }),
+	Array: (items: JsonSchemaNode, opts?: Record<string, unknown>): JsonSchemaNode => ({
+		...(opts ?? {}),
+		type: "array",
+		items,
+	}),
+	Record: (_key: JsonSchemaNode, value: JsonSchemaNode, opts?: Record<string, unknown>): JsonSchemaNode => ({
+		...(opts ?? {}),
+		type: "object",
+		additionalProperties: value,
+	}),
+	Union: (anyOf: JsonSchemaNode[], opts?: Record<string, unknown>): JsonSchemaNode => ({
+		...(opts ?? {}),
+		anyOf,
+	}),
+	Optional: (schema: JsonSchemaNode): JsonSchemaNode => ({ ...schema, [OPTIONAL_SCHEMA]: true }),
+	Object: (props: Record<string, JsonSchemaNode>, opts?: Record<string, unknown>): JsonSchemaNode => {
+		const properties: Record<string, JsonSchemaNode> = {};
+		const required: string[] = [];
+		for (const [k, raw] of Object.entries(props)) {
+			if (!raw?.[OPTIONAL_SCHEMA]) required.push(k);
+			const clean: JsonSchemaNode = { ...raw };
+			delete clean[OPTIONAL_SCHEMA];
+			properties[k] = clean;
+		}
+		const out: JsonSchemaNode = { ...(opts ?? {}), type: "object", properties };
+		if (required.length > 0) out.required = required;
+		return out;
+	},
+};
 import {
 	bridgeCall,
 	bridgeHealth,

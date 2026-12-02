@@ -9,7 +9,7 @@ import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.ImageDecoder
-import android.media.ExifInterface
+import androidx.exifinterface.media.ExifInterface
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.media.MediaMetadataRetriever
@@ -322,7 +322,10 @@ object MediaLibraryEngine {
             args.add("%${escapeLike(q)}%")
         }
         val alb = album?.trim().orEmpty()
-        if (alb.isNotEmpty() && bucketColumn != null) {
+        if (alb.isNotEmpty()) {
+            // On API 26–28 audio MediaStore has no BUCKET_DISPLAY_NAME column; do not return
+            // unfiltered audio tracks when the caller explicitly requested an album filter.
+            if (bucketColumn == null) return
             selections.add("$bucketColumn LIKE ? ESCAPE '\\'")
             args.add("%${escapeLike(alb)}%")
         }
@@ -1418,10 +1421,9 @@ object MediaLibraryEngine {
                 putStr("copyright", ExifInterface.TAG_COPYRIGHT)
                 putStr("userComment", ExifInterface.TAG_USER_COMMENT)
                 putStr("description", ExifInterface.TAG_IMAGE_DESCRIPTION)
-                val latLong = FloatArray(2)
-                if (exif.getLatLong(latLong)) {
-                    obj.put("latitude", latLong[0].toDouble())
-                    obj.put("longitude", latLong[1].toDouble())
+                exif.latLong?.let { latLong ->
+                    obj.put("latitude", latLong[0])
+                    obj.put("longitude", latLong[1])
                 }
                 val alt = exif.getAltitude(Double.NaN)
                 if (!alt.isNaN()) obj.put("altitudeMeters", alt)

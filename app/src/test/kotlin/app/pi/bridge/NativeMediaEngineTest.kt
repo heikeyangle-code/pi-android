@@ -139,6 +139,12 @@ class NativeMediaEngineTest {
             assertEquals(2, parsed.size)
             assertEquals(2, parsed[0].size)
             assertEquals(2, parsed[0][0].size)
+            // Media3 SingleColorLut expects cube[r][g][b]; verify red and blue axes are not swapped.
+            assertEquals(0xFF000000.toInt(), parsed[0][0][0])
+            assertEquals(0xFFFF0000.toInt(), parsed[1][0][0])
+            assertEquals(0xFF00FF00.toInt(), parsed[0][1][0])
+            assertEquals(0xFF0000FF.toInt(), parsed[0][0][1])
+            assertEquals(0xFFFFFFFF.toInt(), parsed[1][1][1])
 
             val brokenCube = File(dir, "broken.cube").apply {
                 writeText("LUT_3D_SIZE 2\n0.0 0.0 0.0\n")

@@ -1,6 +1,9 @@
 package app.pi.ui.screens
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -48,6 +51,8 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -68,6 +73,7 @@ import app.pi.ui.components.PiMenu
 import app.pi.ui.components.PiMenuItem
 import app.pi.ui.components.PiMenuPlacement
 import app.pi.ui.components.PiType
+import app.pi.ui.components.piPressScale
 import app.pi.ui.settings.PiSettingsMetrics
 import app.pi.ui.theme.PiSpacing
 import app.pi.ui.theme.PiTheme
@@ -471,10 +477,20 @@ internal fun WorkspaceFilterField(
                 ) {
                     WorkspaceSearchScope.entries.forEach { scope ->
                         val active = scope == searchScope
+                        val tabBg by animateColorAsState(
+                            targetValue = if (active) activeBg else Color.Transparent,
+                            animationSpec = tween(140),
+                            label = "ws-scope-bg",
+                        )
+                        val tabText by animateColorAsState(
+                            targetValue = if (active) MaterialTheme.colorScheme.onSurface else palette.muted,
+                            animationSpec = tween(140),
+                            label = "ws-scope-fg",
+                        )
                         Surface(
                             modifier = Modifier.weight(1f),
                             shape = RoundedCornerShape(7.dp),
-                            color = if (active) activeBg else Color.Transparent,
+                            color = tabBg,
                             border = if (active) BorderStroke(PiSpacing.hairlineThin, activeBorder) else null,
                             onClick = {
                                 if (!active) {
@@ -492,7 +508,7 @@ internal fun WorkspaceFilterField(
                                     style = PiTheme.text.meta.copy(
                                         fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
                                     ),
-                                    color = if (active) MaterialTheme.colorScheme.onSurface else palette.muted,
+                                    color = tabText,
                                     maxLines = 1,
                                 )
                             }
@@ -523,10 +539,12 @@ internal fun ProjectTopBarSwitcher(
         else -> palette.warning
     }
     val scopePrefix = if (isExternal) tr("设备", "Device") else tr("沙盒", "Sandbox")
+    val interactionSource = remember { MutableInteractionSource() }
     Column(
         modifier = modifier
+            .piPressScale(interactionSource, pressedScale = 0.96f)
             .clip(RoundedCornerShape(10.dp))
-            .clickable(onClick = onSwitchProject)
+            .clickable(interactionSource = interactionSource, indication = null, onClick = onSwitchProject)
             .padding(horizontal = 4.dp, vertical = 4.dp),
         verticalArrangement = Arrangement.spacedBy(1.dp),
     ) {
@@ -766,12 +784,19 @@ private fun ToolbarIconButton(
     onClick: () -> Unit,
 ) {
     val palette = PiTheme.palette
+    val interactionSource = remember { MutableInteractionSource() }
+    val bgColor by animateColorAsState(
+        targetValue = if (active) palette.accent.copy(alpha = 0.12f) else Color.Transparent,
+        animationSpec = tween(140),
+        label = "ws-toolbar-bg",
+    )
     Box(
         modifier = Modifier
+            .piPressScale(interactionSource, pressedScale = 0.92f)
             .size(34.dp)
             .clip(RoundedCornerShape(9.dp))
-            .background(if (active) palette.accent.copy(alpha = 0.12f) else Color.Transparent)
-            .clickable(onClick = onClick),
+            .background(bgColor)
+            .clickable(interactionSource = interactionSource, indication = null, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
         Icon(
@@ -793,14 +818,16 @@ internal fun ProjectConfigQuickCard(
 ) {
     val palette = PiTheme.palette
     val shape = RoundedCornerShape(WsShape.medium)
+    val interactionSource = remember { MutableInteractionSource() }
     Surface(
-        modifier = modifier,
+        modifier = modifier.piPressScale(interactionSource, pressedScale = 0.97f),
         shape = shape,
         color = MaterialTheme.colorScheme.surfaceContainerLow,
         border = BorderStroke(
             PiSpacing.hairlineThin,
             palette.borderMuted.copy(alpha = 0.45f),
         ),
+        interactionSource = interactionSource,
         onClick = onClick,
     ) {
         Row(
