@@ -272,31 +272,40 @@ internal fun WorkspaceViewer(
 
     // Load file contents + fresh metadata off the UI thread.
     LaunchedEffect(fileKey, reloadTick, textLineLimit, richPreview, isHtml, isSvg) {
-        val meta = withContext(Dispatchers.IO) {
-            Triple(
-                if (target.file.isFile) target.file.length() else 0L,
-                target.file.lastModified(),
-                WorkspaceFiles.stampOf(target.file),
-            )
-        }
-        liveSizeBytes = meta.first
-        liveModifiedAt = meta.second
-        if (mode != ViewerMode.Edit) openedStamp = meta.third
-
-        if (isHtml && richPreview) {
-            opened = null
-            return@LaunchedEffect
-        }
-        val needSourceText = (isHtml || isSvg) && !richPreview
-        val loaded = withContext(Dispatchers.IO) {
-            if (needSourceText) {
-                WorkspaceFiles.openText(target.file, maxLines = textLineLimit)
-            } else {
-                WorkspaceFiles.open(target.file, target.kind, maxLines = textLineLimit)
+        try {
+            val meta = withContext(Dispatchers.IO) {
+                Triple(
+                    if (target.file.isFile) target.file.length() else 0L,
+                    target.file.lastModified(),
+                    WorkspaceFiles.stampOf(target.file),
+                )
             }
+            liveSizeBytes = meta.first
+            liveModifiedAt = meta.second
+            if (mode != ViewerMode.Edit) openedStamp = meta.third
+
+            if (isHtml && richPreview) {
+                opened = null
+                return@LaunchedEffect
+            }
+            val needSourceText = (isHtml || isSvg) && !richPreview
+            val loaded = withContext(Dispatchers.IO) {
+                if (needSourceText) {
+                    WorkspaceFiles.openText(target.file, maxLines = textLineLimit)
+                } else {
+                    WorkspaceFiles.open(target.file, target.kind, maxLines = textLineLimit)
+                }
+            }
+            opened = loaded
+        } catch (t: Throwable) {
+            if (t is kotlinx.coroutines.CancellationException) throw t
+            opened = WorkspaceOpen.Failed(
+                reason = tr("读不到这个文件：", "Unable to read this file: ") + (t.message ?: t::class.java.simpleName),
+                detail = t.stackTraceToString(),
+            )
+        } finally {
+            loadingMore = false
         }
-        opened = loaded
-        loadingMore = false
     }
 
     fun beginEdit() {
@@ -919,18 +928,20 @@ private fun CodeBody(
     }
 
     val lang = remember(path) { PiCodeLanguage.forPath(path) }
+    val plainLines = remember(lines) { lines.map { AnnotatedString(it) } }
+    val langSupported = remember(lang) { lang != null && PiFastCodeHighlighter.supports(lang) }
     val highlightedLines by produceState(
         initialValue = HighlightedCodeLines(
-            lines = lines.map { AnnotatedString(it) },
-            languageKnown = lang != null && PiFastCodeHighlighter.supports(lang),
+            lines = plainLines,
+            languageKnown = langSupported,
         ),
         key1 = path,
         key2 = lines,
         key3 = palette,
     ) {
-        if (lang == null || lines.isEmpty() || !PiFastCodeHighlighter.supports(lang)) {
+        if (lang == null || lines.isEmpty() || !langSupported) {
             value = HighlightedCodeLines(
-                lines = lines.map { AnnotatedString(it) },
+                lines = plainLines,
                 languageKnown = false,
             )
             return@produceState

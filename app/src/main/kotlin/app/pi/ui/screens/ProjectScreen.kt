@@ -69,6 +69,9 @@ import app.pi.ui.theme.StateTone
 import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -85,11 +88,19 @@ fun ProjectScreen(
     session: PiSessionViewModel,
     onBack: () -> Unit,
 ) {
-    val state by session.state.collectAsStateWithLifecycle()
+    val shellState by remember(session) {
+        session.state
+            .map { Pair(it.workspace, it.engine) }
+            .distinctUntilChanged()
+    }.collectAsStateWithLifecycle(
+        initialValue = Pair(session.state.value.workspace, session.state.value.engine),
+    )
+    val workspaceState = shellState.first
+    val engine = shellState.second
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    val workspace = remember(context, state.workspace.revision, state.workspace.name) {
+    val workspace = remember(context, workspaceState.revision, workspaceState.name) {
         PtyLauncher.workspaceHost(context)
     }
     val layout = remember(context, workspace) {
@@ -100,21 +111,20 @@ fun ProjectScreen(
     var refreshTick by remember { mutableIntStateOf(0) }
 
     var workspaceEntries by remember { mutableStateOf<List<WorkspaceStore.Entry>>(emptyList()) }
-    LaunchedEffect(refreshTick, state.workspace.revision) {
+    LaunchedEffect(refreshTick, workspaceState.revision) {
         workspaceEntries = withContext(Dispatchers.IO) { session.workspaceEntries() }
     }
     var projectTrust by remember { mutableStateOf<Map<String, Boolean?>>(emptyMap()) }
-    LaunchedEffect(workspaceEntries, state.workspace.revision) {
+    LaunchedEffect(workspaceEntries, workspaceState.revision) {
         val access = session.extensionsAccess()
         projectTrust = if (access == null) emptyMap() else access.resources.trustOf(workspaceEntries.map { it.guestPath })
     }
 
     val workspaceName = WorkspaceChoice.displayName(
-        name = state.workspace.name,
-        label = workspaceEntries.firstOrNull { it.name == state.workspace.name }?.label,
+        name = workspaceState.name,
+        label = workspaceEntries.firstOrNull { it.name == workspaceState.name }?.label,
     )
 
-    val engine = state.engine
     val engineDown = engine == null ||
         engine == PiEngineSession.EngineState.Stopped ||
         engine == PiEngineSession.EngineState.Failed
@@ -351,7 +361,7 @@ fun ProjectScreen(
     // Project trust metadata for `.pi Project Config` quick cards & top-bar trust dot.
     var trustLoaded by remember { mutableStateOf(false) }
     var trustTrusted by remember { mutableStateOf<Boolean?>(null) }
-    LaunchedEffect(refreshTick, state.workspace.revision) {
+    LaunchedEffect(refreshTick, workspaceState.revision) {
         val r = session.extensionsAccess()?.resources?.trustState()
         val parsed = (r as? app.pi.packages.PiResourceCatalog.Parsed.Ok)?.value
         trustLoaded = parsed != null
@@ -367,14 +377,57 @@ fun ProjectScreen(
         }
     }
 
-    // Session changes (surfaced cleanly via toolbar pill + on-demand bottom sheet, never sticky on folders).
-    val pendingWrite = remember(state.transcript) { WorkspaceFiles.pendingWrite(state.transcript) }
+    // Session changes projected off the main thread & deduplicated so active Chat text/thinking
+    // streaming never triggers ProjectScreen or WorkspaceViewer recomposition storms.
+    val transcriptSnapshot by remember(session) {
+        session.state
+            .map { s ->
+                val pendingPath = WorkspaceFiles.pendingWrite(s.transcript)?.path
+                val changedFromSession = WorkspaceFiles.changedFiles(s.transcript)
+                val diffs = LinkedHashMap<String, app.pi.protocol.ToolDiff>()
+                for (item in s.transcript) {
+                    if (item is app.pi.protocol.ToolDiff && item.path.isNotEmpty() && item.diffText.isNotBlank()) {
+                        diffs[item.path] = item
+                    }
+                }
+                Triple<String?, List<ProjectFile>, Map<String, app.pi.protocol.ToolDiff>>(
+                    pendingPath,
+                    changedFromSession,
+                    diffs,
+                )
+            }
+            .distinctUntilChanged()
+            .flowOn(Dispatchers.Default)
+    }.collectAsStateWithLifecycle(
+        initialValue = Triple<String?, List<ProjectFile>, Map<String, app.pi.protocol.ToolDiff>>(
+            null,
+            emptyList(),
+            emptyMap(),
+        ),
+    )
+    val pendingWritePath = transcriptSnapshot.first
+    val sessionChangedFiles = transcriptSnapshot.second
+    val diffsByPath = transcriptSnapshot.third
     var localEdits by remember { mutableStateOf<Set<String>>(emptySet()) }
-    val changed = remember(state.transcript, localEdits) {
-        WorkspaceFiles.changedFiles(state.transcript, localEdits)
+    val changed = remember(sessionChangedFiles, localEdits) {
+        if (localEdits.isEmpty()) {
+            sessionChangedFiles
+        } else {
+            val existing = sessionChangedFiles.mapTo(HashSet(sessionChangedFiles.size)) { it.path }
+            val extras = localEdits.filter { it !in existing }.map { path ->
+                ProjectFile(
+                    path = path,
+                    action = ProjectFileAction.Edited,
+                    at = System.currentTimeMillis(),
+                    added = 0,
+                    removed = 0,
+                )
+            }
+            if (extras.isEmpty()) sessionChangedFiles else (sessionChangedFiles + extras).sortedByDescending { it.at }
+        }
     }
     val sessionChangedCount = if (engineDown) 0 else {
-        changed.size + (if (pendingWrite != null && changed.none { it.path == pendingWrite.path }) 1 else 0)
+        changed.size + (if (pendingWritePath != null && changed.none { it.path == pendingWritePath }) 1 else 0)
     }
     val changedPaths = remember(changed, engineDown) {
         if (engineDown) emptyList() else changed.map { it.path }
@@ -693,10 +746,10 @@ fun ProjectScreen(
 
     Box(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize().settingsPageTopInset(contentPadding)) {
-            val currentEntry = remember(workspaceEntries, state.workspace.name) {
-                workspaceEntries.firstOrNull { it.name == state.workspace.name }
+            val currentEntry = remember(workspaceEntries, workspaceState.name) {
+                workspaceEntries.firstOrNull { it.name == workspaceState.name }
             }
-            val activeGuestPath = currentEntry?.guestPath ?: state.workspace.guestPath
+            val activeGuestPath = currentEntry?.guestPath ?: workspaceState.guestPath
             val prettyProjectPath = remember(activeGuestPath) {
                 GuestWorkspacePath.shortenForDisplay(activeGuestPath)
             }
@@ -707,7 +760,7 @@ fun ProjectScreen(
                     ProjectTopBarSwitcher(
                         workspaceName = workspaceName,
                         relativePath = prettyProjectPath,
-                        isExternal = currentEntry?.external == true || state.workspace.isExternal,
+                        isExternal = currentEntry?.external == true || workspaceState.isExternal,
                         trustLabel = trustMeta,
                         trustTrusted = trustTrusted,
                         onSwitchProject = { rootSheet = true },
@@ -819,7 +872,7 @@ fun ProjectScreen(
                         )
                     }
                 }
-                state.workspace.note?.let { note ->
+                workspaceState.note?.let { note ->
                     item(key = "workspace-note") { WsNotice(text = note, tone = StateTone.Warning, glyph = "!") }
                 }
 
@@ -1084,9 +1137,7 @@ fun ProjectScreen(
                                             WorkspaceFiles.sameFile(entryRelative, it, guestWorkspace)
                                         }
                                     }
-                                    val entryDiff = matched?.let { path ->
-                                        remember(state.transcript, path) { diffFor(state.transcript, path) }
-                                    }
+                                    val entryDiff = matched?.let { path -> diffsByPath[path] }
                                     val isSelected = entryFile.absolutePath in selectedPaths
                                     WsCardSlice(
                                         index = index,
@@ -1282,10 +1333,14 @@ fun ProjectScreen(
 
     // ------------------------------------------------------------ Sheet: Session Changes ----
     if (changesSheet) {
+        val liveTranscript by remember(session) {
+            session.state.map { it.transcript }.distinctUntilChanged()
+        }.collectAsStateWithLifecycle(initialValue = session.state.value.transcript)
+        val livePendingWrite = remember(liveTranscript) { WorkspaceFiles.pendingWrite(liveTranscript) }
         SessionChangesSheet(
-            pendingWrite = if (engineDown) null else pendingWrite,
+            pendingWrite = if (engineDown) null else livePendingWrite,
             changed = if (engineDown) emptyList() else changed,
-            transcript = state.transcript,
+            transcript = liveTranscript,
             guestWorkspace = guestWorkspace,
             onClose = { changesSheet = false },
             onOpenFile = { file ->
@@ -1608,10 +1663,10 @@ fun ProjectScreen(
     }
 
     if (locationSheet) {
-        val activeEntry = workspaceEntries.firstOrNull { it.name == state.workspace.name }
+        val activeEntry = workspaceEntries.firstOrNull { it.name == workspaceState.name }
         WorkspaceLocationSheet(
             currentPath = currentLogicalPath,
-            projectGuestPath = activeEntry?.guestPath ?: state.workspace.guestPath,
+            projectGuestPath = activeEntry?.guestPath ?: workspaceState.guestPath,
             projectInRootfs = workspaceInRootfs,
             browsingHostFs = browsingHostFs,
             crumbs = crumbs,
