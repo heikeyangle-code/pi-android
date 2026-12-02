@@ -510,7 +510,7 @@ internal fun PiMediaPlayerDialog(
                                         runCatching {
                                             MediaLibraryEngine.saveToGallery(
                                                 context = context,
-                                                source = file.absolutePath,
+                                                sourcePath = file.absolutePath,
                                                 displayName = file.name,
                                                 album = "Pi",
                                             )
@@ -851,7 +851,7 @@ internal fun PiMediaPlayerSurface(
                         )
                     }
 
-                    AnimatedVisibility(
+                    androidx.compose.animation.AnimatedVisibility(
                         visible = !isPlaying && !isBuffering,
                         enter = fadeIn(tween(150)) + scaleIn(initialScale = 0.86f, animationSpec = tween(150)),
                         exit = fadeOut(tween(120)) + scaleOut(targetScale = 0.9f, animationSpec = tween(120)),
