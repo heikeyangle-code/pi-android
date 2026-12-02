@@ -147,7 +147,6 @@ fun RuntimeEngineScreen(
 
     var selectedEngine by remember { mutableStateOf(GuestEngine.Proot) }
     var statuses by remember { mutableStateOf<Map<GuestEngine, RuntimeSelection.Status>>(emptyMap()) }
-    var keepAlive by remember { mutableStateOf(true) }
 
     var bannerText by remember { mutableStateOf<String?>(null) }
     var bannerIsWarning by remember { mutableStateOf(false) }
@@ -176,13 +175,11 @@ fun RuntimeEngineScreen(
             val fast = RuntimeFacts(paths).readFast()
             val sel = runtimeSelection.selectedEngine
             val map = GuestEngine.entries.associateWith { runtimeSelection.statusFor(it) }
-            val keep = (store.read("app.runtime.keepAlive") as? JsonPrimitive)?.booleanOrNull ?: true
-            FastLoadResult(fast, sel, map, keep)
+            FastLoadResult(fast, sel, map)
         }
         fastFacts = loaded.fast
         selectedEngine = loaded.selected
         statuses = loaded.statuses
-        keepAlive = loaded.keepAlive
     }
 
     // 2) 异步单遍硬链接去重磁盘统计：独立协程运行，仅更新「存储与环境占用」卡。
@@ -204,17 +201,6 @@ fun RuntimeEngineScreen(
     fun setNotice(text: String, warning: Boolean = false) {
         bannerText = text
         bannerIsWarning = warning
-    }
-
-    fun toggleKeepAlive(next: Boolean) {
-        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-        keepAlive = next
-        scope.launch {
-            withContext(Dispatchers.IO) {
-                store.write("app.runtime.keepAlive", JsonPrimitive(next))
-            }
-            onSettingWritten("app.runtime.keepAlive")
-        }
     }
 
     fun runRestart(allowInterrupt: Boolean) {
@@ -648,38 +634,6 @@ fun RuntimeEngineScreen(
             item(key = "process-card") {
                 ModelsCard {
                     Column(Modifier.fillMaxWidth()) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { toggleKeepAlive(!keepAlive) }
-                                .padding(horizontal = ModelsCardPadding, vertical = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        ) {
-                            Column(
-                                modifier = Modifier.weight(1f),
-                                verticalArrangement = Arrangement.spacedBy(2.dp),
-                            ) {
-                                Text(
-                                    tr("后台前台服务保活", "Background Keep-Alive Service"),
-                                    style = PiTheme.text.prose.copy(fontWeight = FontWeight.Medium),
-                                    color = palette.text,
-                                )
-                                Text(
-                                    tr(
-                                        "空闲时保留前台通知，降低切后台被系统查杀的概率；对话运行中始终自动保活。",
-                                        "Keeps a foreground notification while idle to prevent OS kills; active turns are always protected.",
-                                    ),
-                                    style = PiTheme.text.meta,
-                                    color = palette.muted,
-                                )
-                            }
-                            PiSettingsSwitch(
-                                checked = keepAlive,
-                                onCheckedChange = ::toggleKeepAlive,
-                            )
-                        }
-                        ModelsDivider()
                         InfoFactRow(
                             label = tr("应用版本", "App Version"),
                             value = "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
@@ -1133,7 +1087,6 @@ private data class FastLoadResult(
     val fast: RuntimeFacts.FastSnapshot,
     val selected: GuestEngine,
     val statuses: Map<GuestEngine, RuntimeSelection.Status>,
-    val keepAlive: Boolean,
 )
 
 @Composable

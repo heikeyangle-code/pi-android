@@ -149,7 +149,6 @@ internal fun PiSessionViewModel.readPrefs(): UiPrefs {
         hideThinkingBlock = bool("hideThinkingBlock", false),
         // Pi 1.6.1：`notices.compactionCosts` 控制压缩/分支摘要计费行（向后兼容旧键 `showCacheMissNotices`）。
         showCompactionCostNotices = bool("notices.compactionCosts", bool("showCacheMissNotices", false)),
-        keepAlive = bool("app.runtime.keepAlive", true),
     )
 }
 
@@ -179,6 +178,7 @@ internal fun PiSessionViewModel.onSettingWrittenImpl(key: String) {
     if (key == PiLocale.SETTING_KEY) {
         val lang = AppLanguage.fromWire(settingsStore.readString(key))
         PiLocale.setLanguage(getApplication<Application>(), lang)
+        app.pi.service.PiEngineService.refreshLocale()
         refreshCommands()
         return
     }
@@ -210,7 +210,6 @@ internal fun PiSessionViewModel.onSettingWrittenImpl(key: String) {
         key == "markdown.mermaid" ||
         key.startsWith("app.appearance.") ||
         key.startsWith("app.tools.") ||
-        key == "app.runtime.keepAlive" ||
         key.startsWith("notices.") ||
         key == "themes"
     ) {

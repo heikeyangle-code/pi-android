@@ -18,6 +18,12 @@
     <string name="media_job_title">PI Rendering Media</string>
     <string name="media_job_text">%1$s · %2$d%%</string>
     <string name="media_job_text_multi">%1$s · %2$d%% (+%3$d more)</string>
+    <string name="notif_status_booting">Starting PI…</string>
+    <string name="notif_status_thinking">PI is thinking…</string>
+    <string name="notif_status_replying">PI is replying…</string>
+    <string name="notif_status_running_tool">PI running · %1$s</string>
+    <string name="notif_status_busy_detail">PI · %1$s</string>
+    <string name="notif_status_working">PI is working…</string>
 
 
     <!-- Navigation & destinations -->

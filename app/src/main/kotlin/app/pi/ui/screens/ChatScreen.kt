@@ -2150,27 +2150,27 @@ internal fun ChatBody(
             }
             }
 
-            // 顶部柔光渐隐遮罩：状态栏区域纯色托底防止正文穿帮撞字，胶囊下方 24dp 平滑羽化融进画布。
-            val topFeather = PiSpacing.composerGradientFade + 6.dp
+            // 轻量顶部状态栏渐隐：仅紧贴状态栏与胶囊上沿做极短自然羽化，不遮挡或发白下方图片与正文。
+            val statusTopDp = with(density) { statusTopPx.toDp() }
+            val topFeather = 22.dp
+            val topScrimHeight = (statusTopDp + topFeather).coerceAtMost(topChromeHeightDp)
             Box(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .fillMaxWidth()
-                    .height(topChromeHeightDp + topFeather)
+                    .height(topScrimHeight)
                     .drawBehind {
                         val h = size.height
                         if (h <= 0f) return@drawBehind
-                        val featherPx = topFeather.toPx().coerceAtMost(h * 0.42f)
-                        val statusStop = (statusTopPx.toFloat() / h).coerceIn(0.18f, 0.48f)
-                        val capsuleBottomStop = (1f - featherPx / h).coerceIn(statusStop + 0.14f, 0.86f)
-                        val midFeatherStop = (capsuleBottomStop + (1f - capsuleBottomStop) * 0.52f)
-                            .coerceIn(capsuleBottomStop + 0.04f, 0.96f)
+                        val s = (statusTopPx.toFloat() / h).coerceIn(0.25f, 0.72f)
+                        val rem = 1f - s
                         drawRect(
                             brush = Brush.verticalGradient(
-                                0f to pageBackground,
-                                statusStop to pageBackground.copy(alpha = 0.98f),
-                                capsuleBottomStop to pageBackground.copy(alpha = 0.88f),
-                                midFeatherStop to pageBackground.copy(alpha = 0.34f),
+                                0f to pageBackground.copy(alpha = 0.96f),
+                                (s * 0.82f).coerceIn(0.15f, s) to pageBackground.copy(alpha = 0.88f),
+                                s to pageBackground.copy(alpha = 0.72f),
+                                (s + rem * 0.35f).coerceIn(s + 0.04f, 0.92f) to pageBackground.copy(alpha = 0.36f),
+                                (s + rem * 0.72f).coerceIn(s + 0.08f, 0.97f) to pageBackground.copy(alpha = 0.10f),
                                 1f to pageBackground.copy(alpha = 0f),
                             ),
                         )

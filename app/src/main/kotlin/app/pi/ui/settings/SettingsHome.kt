@@ -349,7 +349,7 @@ private fun buildCustomSearchEntries(): List<CustomSearchEntry> = listOf(
         routeKey = "hub:runtime",
         title = tr("引擎与运行环境", "Engine & Runtime"),
         subtitle = tr("proot / proroot / tawcroot、后台保活、自检与诊断报告", "proot / proroot / tawcroot, keep-alive, self-check & diagnostics"),
-        keywords = "proot proroot tawcroot runtime engine keepAlive app.runtime.keepAlive diagnostics report",
+        keywords = "proot proroot tawcroot runtime engine diagnostics report",
     ),
     CustomSearchEntry(
         routeKey = "hub:update",

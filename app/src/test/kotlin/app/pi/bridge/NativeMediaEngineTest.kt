@@ -13,6 +13,8 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import app.pi.service.PiEngineService
+import androidx.media3.common.C
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
@@ -260,5 +262,73 @@ class NativeMediaEngineTest {
         assertTrue(wrapped.contains("new __AF(__src)"))
         // Script must never be pasted raw inside a static try { return ($script) } block.
         assertFalse(wrapped.contains("return (\nconst a = 1"))
+    }
+
+    @Test
+    fun `VideoComposeEngine shouldKeepFrameForTargetFps paces 60-to-30, 30-to-24, jitter, and clip resets`() {
+        // 60fps -> 30fps keeps every other frame.
+        var lastKept = C.TIME_UNSET
+        var nextExpected = C.TIME_UNSET
+        var kept60to30 = 0
+        for (i in 0 until 60) {
+            val pts = (i * 1_000_000L) / 60L
+            val (keep, next) = VideoComposeEngine.shouldKeepFrameForTargetFps(nextExpected, lastKept, pts, 30f)
+            if (keep) {
+                kept60to30++
+                lastKept = pts
+                nextExpected = next
+            }
+        }
+        assertEquals(30, kept60to30)
+
+        // Native 30fps with MP4 33.0ms jitter keeps all 30 frames (no accidental halving).
+        lastKept = C.TIME_UNSET
+        nextExpected = C.TIME_UNSET
+        var kept30jitter = 0
+        for (i in 0 until 30) {
+            val pts = i * 33_000L
+            val (keep, next) = VideoComposeEngine.shouldKeepFrameForTargetFps(nextExpected, lastKept, pts, 30f)
+            if (keep) {
+                kept30jitter++
+                lastKept = pts
+                nextExpected = next
+            }
+        }
+        assertEquals(30, kept30jitter)
+
+        // 30fps -> 24fps keeps 24 out of 30 frames.
+        lastKept = C.TIME_UNSET
+        nextExpected = C.TIME_UNSET
+        var kept30to24 = 0
+        for (i in 0 until 30) {
+            val pts = (i * 1_000_000L) / 30L
+            val (keep, next) = VideoComposeEngine.shouldKeepFrameForTargetFps(nextExpected, lastKept, pts, 24f)
+            if (keep) {
+                kept30to24++
+                lastKept = pts
+                nextExpected = next
+            }
+        }
+        assertEquals(24, kept30to24)
+
+        // Stream timestamp reset at clip 2 boundary always keeps clip 2's first frame.
+        val (keepClip2First, _) = VideoComposeEngine.shouldKeepFrameForTargetFps(
+            nextExpectedUs = 1_033_333L,
+            lastKeptUs = 1_000_000L,
+            currentUs = 0L,
+            targetFps = 30f,
+        )
+        assertTrue(keepClip2First)
+    }
+
+    @Test
+    fun `PiEngineService formats shader_render, web_render and stage labels cleanly`() {
+        assertEquals("渲染着色器", PiEngineService.formatMediaKindTitle("shader_render", isChinese = true))
+        assertEquals("Rendering shader", PiEngineService.formatMediaKindTitle("shader_render", isChinese = false))
+        assertEquals("渲染页面视频", PiEngineService.formatMediaKindTitle("web_render", isChinese = true))
+        assertEquals("Rendering web scene", PiEngineService.formatMediaKindTitle("web_render", isChinese = false))
+        assertEquals("渲染第 178/576 帧", PiEngineService.formatMediaStageLabel("rendering_frame_178/576", isChinese = true))
+        assertEquals("Rendering frame 178/576", PiEngineService.formatMediaStageLabel("rendering_frame_178/576", isChinese = false))
+        assertEquals("编码中", PiEngineService.formatMediaStageLabel("encoding", isChinese = true))
     }
 }

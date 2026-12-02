@@ -386,12 +386,6 @@ data class UiPrefs(
     /** pi's `hideThinkingBlock`. */
     val hideThinkingBlock: Boolean = false,
     /**
-     * `app.runtime.keepAlive`: whether the foreground service is started at all
-     * (`PiEngineService` owns the wake lock, so this is the only honest meaning
-     * the switch can have).
-     */
-    val keepAlive: Boolean = true,
-    /**
      * Pi 1.6.1 `notices.compactionCosts` (migrated automatically from legacy `showCacheMissNotices`),
      * default `false`. Controls the compaction / branch-summary billed cost line.
      */

@@ -11,6 +11,7 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
+import android.os.SystemClock
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.ServiceCompat
@@ -19,25 +20,56 @@ import app.pi.MainActivity
 import app.pi.PiApplication
 import app.pi.R
 import app.pi.bridge.MediaJobManager
+import app.pi.i18n.PiLocale
 import app.pi.i18n.PiStrings
 
 /**
- * Keeps a running turn or background native media/GPU render job alive.
- *
- * Why this exists: a pi turn (or hardware Media3 / AGSL / WebView video export) is
- * CPU/GPU-bound. With the screen off, Android suspends background execution or reaps the
- * process tree. This foreground service acquires a WakeLock while work or media jobs are
- * active and renders a live progress notification (using Android 16 `Notification.ProgressStyle`
- * where supported) with one-tap Cancel / Stop controls.
+ * Always-on foreground keep-alive service with a zero-button, real-time minimalist status notification:
+ *  - Idle: clean single-line status (`PI 运行中` / `PI is running`)
+ *  - AI working: live phase (`正在启动` / `正在思考` / `正在回复` / `正在执行 · <tool>`)
+ *  - Native media / GPU jobs: real progress bar (`视频合成` / `网页渲染` / `着色器渲染` / `视频抽帧` / `系统命令`)
+ *    with trailing-edge throttling so SystemUI never drops rapid progress updates.
  */
 class PiEngineService : Service() {
 
+    enum class AgentPhase {
+        Idle,
+        Booting,
+        Thinking,
+        Replying,
+        RunningTool,
+        Busy,
+    }
+
+    data class AgentStatus(
+        val phase: AgentPhase = AgentPhase.Idle,
+        val detail: String? = null,
+    )
+
+    private data class RenderedNotif(
+        val key: String,
+        val title: String,
+        val text: String?,
+        val progress: Int,
+        val indeterminate: Boolean,
+        val showProgress: Boolean,
+        val urgentTransition: Boolean,
+    )
+
     @Volatile
     private var wakeLock: PowerManager.WakeLock? = null
+
     @Volatile
     private var foregroundStarted: Boolean = false
+
     private val wakeLockLock = Any()
+    private val notifyLock = Any()
     private val mainHandler = Handler(Looper.getMainLooper())
+
+    private var lastNotifyElapsedMs: Long = 0L
+    private var lastPostedKey: String? = null
+    private var lastPostedCategory: String? = null
+    private var pendingNotifyRunnable: Runnable? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -64,7 +96,7 @@ class PiEngineService : Service() {
                 if (!engineRequestsForeground && !desiredWorkActive && activeMediaJob == null) {
                     stopServiceOnlyInternal()
                 } else {
-                    applyCombinedState()
+                    applyCombinedState(immediate = true)
                 }
             }
             PiEngineLifecyclePolicy.StartCommand.MediaJobUpdate -> {
@@ -93,12 +125,21 @@ class PiEngineService : Service() {
         } else {
             0
         }
+        val rendered = renderCurrentState()
+        val notification = buildNotification(rendered)
         ServiceCompat.startForeground(
             this,
             NOTIFICATION_ID,
-            buildNotification(),
+            notification,
             type,
         )
+        synchronized(notifyLock) {
+            lastPostedKey = rendered.key
+            lastPostedCategory = rendered.categoryKey()
+            lastNotifyElapsedMs = SystemClock.elapsedRealtime()
+            pendingNotifyRunnable?.let { mainHandler.removeCallbacks(it) }
+            pendingNotifyRunnable = null
+        }
         foregroundStarted = true
     }
 
@@ -106,133 +147,223 @@ class PiEngineService : Service() {
         stopServiceOnlyInternal()
     }
 
-    private fun buildNotification(): Notification {
+    private fun RenderedNotif.categoryKey(): String = key.substringBefore('|')
+
+    private fun renderCurrentState(): RenderedNotif {
         val mediaJob = activeMediaJob
-        val open = PendingIntent.getActivity(
-            this,
-            0,
-            Intent(this, MainActivity::class.java),
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-        )
-        val stop = PendingIntent.getService(
-            this,
-            1,
-            Intent(this, PiEngineService::class.java).setAction(ACTION_STOP),
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-        )
         if (mediaJob != null) {
-            val cancelJobs = PendingIntent.getService(
-                this,
-                2,
-                Intent(this, PiEngineService::class.java).setAction(ACTION_CANCEL_MEDIA_JOBS),
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-            )
-            val title = PiStrings.get(R.string.media_job_title)
-            val stageLabel = formatMediaStageLabel(mediaJob)
+            val title = formatMediaKindTitle(mediaJob.kind)
+            val stageLabel = formatMediaStageLabel(mediaJob.stage, mediaJob.kind)
             val progress = mediaJob.progress.coerceIn(0, 100)
-            val indeterminate = progress <= 0 && mediaJob.stage == "queued"
+            val indeterminate = progress <= 0 && (mediaJob.stage == "queued" || mediaJob.stage == "preparing")
             val text = if (mediaJob.activeCount > 1) {
                 PiStrings.get(R.string.media_job_text_multi, stageLabel, progress, mediaJob.activeCount - 1)
             } else {
                 PiStrings.get(R.string.media_job_text, stageLabel, progress)
             }
+            val urgent = progress == 0 || progress >= 100
+            return RenderedNotif(
+                key = "media:${mediaJob.primaryJobId}|$title|$text|$progress|$indeterminate",
+                title = title,
+                text = text,
+                progress = progress,
+                indeterminate = indeterminate,
+                showProgress = true,
+                urgentTransition = urgent,
+            )
+        }
 
+        val status = currentAgentStatus
+        return when (status.phase) {
+            AgentPhase.Booting -> RenderedNotif(
+                key = "boot|starting",
+                title = PiStrings.get(R.string.notif_status_booting),
+                text = null,
+                progress = 0,
+                indeterminate = true,
+                showProgress = false,
+                urgentTransition = true,
+            )
+            AgentPhase.RunningTool -> {
+                val tool = status.detail?.trim().orEmpty().ifEmpty { "tool" }
+                val title = PiStrings.get(R.string.notif_status_running_tool, tool)
+                RenderedNotif(
+                    key = "tool|$tool",
+                    title = title,
+                    text = null,
+                    progress = 0,
+                    indeterminate = false,
+                    showProgress = false,
+                    urgentTransition = true,
+                )
+            }
+            AgentPhase.Thinking -> RenderedNotif(
+                key = "thinking|active",
+                title = PiStrings.get(R.string.notif_status_thinking),
+                text = null,
+                progress = 0,
+                indeterminate = false,
+                showProgress = false,
+                urgentTransition = true,
+            )
+            AgentPhase.Replying -> RenderedNotif(
+                key = "replying|active",
+                title = PiStrings.get(R.string.notif_status_replying),
+                text = null,
+                progress = 0,
+                indeterminate = false,
+                showProgress = false,
+                urgentTransition = true,
+            )
+            AgentPhase.Busy -> {
+                val detail = status.detail?.trim()?.takeIf { it.isNotEmpty() }
+                val title = if (detail != null) {
+                    PiStrings.get(R.string.notif_status_busy_detail, detail)
+                } else {
+                    PiStrings.get(R.string.notif_status_working)
+                }
+                RenderedNotif(
+                    key = "busy|${detail.orEmpty()}",
+                    title = title,
+                    text = null,
+                    progress = 0,
+                    indeterminate = false,
+                    showProgress = false,
+                    urgentTransition = true,
+                )
+            }
+            AgentPhase.Idle -> {
+                val title = if (desiredWorkActive) {
+                    PiStrings.get(R.string.notif_status_working)
+                } else {
+                    PiStrings.get(R.string.engine_running_title)
+                }
+                RenderedNotif(
+                    key = "idle|$desiredWorkActive",
+                    title = title,
+                    text = null,
+                    progress = 0,
+                    indeterminate = false,
+                    showProgress = false,
+                    urgentTransition = true,
+                )
+            }
+        }
+    }
+
+    private fun buildNotification(rendered: RenderedNotif): Notification {
+        val openIntent = Intent(this, MainActivity::class.java).apply {
+            addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+        }
+        val open = PendingIntent.getActivity(
+            this,
+            0,
+            openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+
+        if (rendered.showProgress) {
             if (Build.VERSION.SDK_INT >= 36) {
                 val style = Notification.ProgressStyle()
                     .addProgressSegment(Notification.ProgressStyle.Segment(100))
                     .setStyledByProgress(true)
-                if (indeterminate) {
+                if (rendered.indeterminate) {
                     style.setProgressIndeterminate(true)
                 } else {
-                    style.setProgress(progress)
+                    style.setProgress(rendered.progress)
                 }
-                val builder = Notification.Builder(this, PiApplication.CHANNEL_ENGINE)
+                return Notification.Builder(this, PiApplication.CHANNEL_ENGINE)
                     .setSmallIcon(R.drawable.ic_launcher_monochrome)
-                    .setContentTitle(title)
-                    .setContentText(text)
+                    .setContentTitle(rendered.title)
+                    .setContentText(rendered.text)
                     .setOngoing(true)
                     .setOnlyAlertOnce(true)
+                    .setVisibility(Notification.VISIBILITY_PUBLIC)
                     .setContentIntent(open)
                     .setStyle(style)
-                    .addAction(
-                        Notification.Action.Builder(
-                            null,
-                            PiStrings.get(R.string.action_cancel_jobs),
-                            cancelJobs,
-                        ).build(),
-                    )
                     .setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
-                if (engineRequestsForeground || desiredWorkActive) {
-                    builder.addAction(
-                        Notification.Action.Builder(
-                            null,
-                            PiStrings.get(R.string.action_stop),
-                            stop,
-                        ).build(),
-                    )
-                }
-                return builder.build()
+                    .build()
             }
-
-            val compat = NotificationCompat.Builder(this, PiApplication.CHANNEL_ENGINE)
+            return NotificationCompat.Builder(this, PiApplication.CHANNEL_ENGINE)
                 .setSmallIcon(R.drawable.ic_launcher_monochrome)
-                .setContentTitle(title)
-                .setContentText(text)
+                .setContentTitle(rendered.title)
+                .setContentText(rendered.text)
                 .setOngoing(true)
                 .setSilent(true)
                 .setOnlyAlertOnce(true)
+                .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
                 .setContentIntent(open)
-                .setProgress(100, progress, indeterminate)
-                .addAction(0, PiStrings.get(R.string.action_cancel_jobs), cancelJobs)
-                .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
-            if (engineRequestsForeground || desiredWorkActive) {
-                compat.addAction(0, PiStrings.get(R.string.action_stop), stop)
-            }
-            return compat.build()
+                .setProgress(100, rendered.progress, rendered.indeterminate)
+                .setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
+                .build()
         }
 
-        val runningTasks = if (desiredWorkActive) 1 else 0
-        return NotificationCompat.Builder(this, PiApplication.CHANNEL_ENGINE)
+        val builder = NotificationCompat.Builder(this, PiApplication.CHANNEL_ENGINE)
             .setSmallIcon(R.drawable.ic_launcher_monochrome)
-            .setContentTitle(PiStrings.get(R.string.engine_running_title))
-            .setContentText(PiStrings.get(R.string.engine_running_text, runningTasks))
+            .setContentTitle(rendered.title)
             .setOngoing(true)
             .setSilent(true)
             .setOnlyAlertOnce(true)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setContentIntent(open)
-            .addAction(0, PiStrings.get(R.string.action_stop), stop)
-            .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
-            .build()
+            .setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
+        if (!rendered.text.isNullOrBlank()) {
+            builder.setContentText(rendered.text)
+        }
+        return builder.build()
     }
 
-    private fun formatMediaStageLabel(snapshot: MediaJobManager.ActiveJobSnapshot): String {
-        val kindLabel = when (snapshot.kind) {
-            "video_compose" -> "Video"
-            "gpu_agsl_video" -> "AGSL"
-            "gpu_web_video" -> "WebGPU/Canvas"
-            "extract_frames" -> "Frames"
-            "shizuku_exec" -> "Shizuku"
-            else -> snapshot.kind
+    /** Schedules or immediately posts the notification with trailing-edge throttling (350ms for progress ticks). */
+    fun updateNotification(immediate: Boolean = false) {
+        val rendered = renderCurrentState()
+        val now = SystemClock.elapsedRealtime()
+        val delayMs: Long
+        synchronized(notifyLock) {
+            if (rendered.key == lastPostedKey) return
+            val categoryChanged = rendered.categoryKey() != lastPostedCategory
+            val elapsed = now - lastNotifyElapsedMs
+            if (immediate || categoryChanged || rendered.urgentTransition || elapsed >= NOTIFY_THROTTLE_MS) {
+                pendingNotifyRunnable?.let { mainHandler.removeCallbacks(it) }
+                pendingNotifyRunnable = null
+                lastPostedKey = rendered.key
+                lastPostedCategory = rendered.categoryKey()
+                lastNotifyElapsedMs = now
+                delayMs = 0L
+            } else {
+                if (pendingNotifyRunnable != null) return
+                delayMs = (NOTIFY_THROTTLE_MS - elapsed).coerceAtLeast(50L)
+                val flush = Runnable {
+                    val latest = renderCurrentState()
+                    synchronized(notifyLock) {
+                        pendingNotifyRunnable = null
+                        if (latest.key == lastPostedKey) return@Runnable
+                        lastPostedKey = latest.key
+                        lastPostedCategory = latest.categoryKey()
+                        lastNotifyElapsedMs = SystemClock.elapsedRealtime()
+                    }
+                    postNotificationSafely(latest)
+                }
+                pendingNotifyRunnable = flush
+                mainHandler.postDelayed(flush, delayMs)
+                return
+            }
         }
-        return if (snapshot.stage.isNotBlank() && snapshot.stage != snapshot.kind) {
-            "$kindLabel · ${snapshot.stage}"
-        } else {
-            kindLabel
+        if (delayMs == 0L) {
+            postNotificationSafely(rendered)
         }
     }
 
-    /** Re-post the current live notification. */
-    fun updateNotification() {
+    private fun postNotificationSafely(rendered: RenderedNotif) {
         runCatching {
             NotificationManagerCompat.from(this)
-                .notify(NOTIFICATION_ID, buildNotification())
+                .notify(NOTIFICATION_ID, buildNotification(rendered))
         }
     }
 
-    private fun applyCombinedState() {
+    private fun applyCombinedState(immediate: Boolean = false) {
         val active = desiredWorkActive || activeMediaJob != null
         if (active) acquireWakeLock() else releaseWakeLock()
-        updateNotification()
+        updateNotification(immediate = immediate)
     }
 
     private fun acquireWakeLock() {
@@ -249,6 +380,7 @@ class PiEngineService : Service() {
     private fun stopEngineAndSelf() {
         engineRequestsForeground = false
         desiredWorkActive = false
+        currentAgentStatus = AgentStatus()
         PiEngineController.stop()
         stopServiceOnlyInternal()
     }
@@ -256,6 +388,12 @@ class PiEngineService : Service() {
     /** Stop the foreground service and release WakeLock WITHOUT stopping the engine process. */
     private fun stopServiceOnlyInternal() {
         releaseWakeLock()
+        synchronized(notifyLock) {
+            pendingNotifyRunnable?.let { mainHandler.removeCallbacks(it) }
+            pendingNotifyRunnable = null
+            lastPostedKey = null
+            lastPostedCategory = null
+        }
         val stopBlock = {
             if (!foregroundStarted) {
                 runCatching { startForegroundWithNotification() }
@@ -278,6 +416,10 @@ class PiEngineService : Service() {
     }
 
     override fun onDestroy() {
+        synchronized(notifyLock) {
+            pendingNotifyRunnable?.let { mainHandler.removeCallbacks(it) }
+            pendingNotifyRunnable = null
+        }
         releaseWakeLock()
         instance = null
         super.onDestroy()
@@ -290,6 +432,7 @@ class PiEngineService : Service() {
 
         private const val NOTIFICATION_ID = 1001
         private const val WAKE_LOCK_TAG = "pi:engine"
+        private const val NOTIFY_THROTTLE_MS = 350L
         private val WAKE_LOCK_TIMEOUT_MS = 6 * 60 * 60 * 1000L
 
         @Volatile
@@ -299,7 +442,11 @@ class PiEngineService : Service() {
         @Volatile
         private var desiredWorkActive: Boolean = false
 
-        /** Whether the engine ViewModel currently requests foreground protection (keepAlive / turn / boot). */
+        /** Latest high-level AI activity state shown in the minimalist notification. */
+        @Volatile
+        private var currentAgentStatus: AgentStatus = AgentStatus()
+
+        /** Whether the engine ViewModel currently requests foreground protection (always on while alive). */
         @Volatile
         private var engineRequestsForeground: Boolean = false
 
@@ -310,22 +457,61 @@ class PiEngineService : Service() {
         /** Whether the service exists right now. */
         fun isRunning(): Boolean = instance != null
 
+        /** Ensures the foreground keep-alive service is started (idempotent). */
+        fun ensureRunning(context: Context) {
+            engineRequestsForeground = true
+            val live = instance
+            if (live != null) {
+                live.applyCombinedState(immediate = false)
+                return
+            }
+            val appCtx = context.applicationContext
+            runCatching {
+                ContextCompat.startForegroundService(
+                    appCtx,
+                    Intent(appCtx, PiEngineService::class.java),
+                )
+            }
+        }
+
         fun reportWork(active: Boolean) {
             desiredWorkActive = active
-            instance?.applyCombinedState()
+            instance?.applyCombinedState(immediate = true)
+        }
+
+        /** Updates WakeLock demand and high-level AI status together (change-gated by caller). */
+        fun reportAgentState(active: Boolean, status: AgentStatus) {
+            val changed = desiredWorkActive != active || currentAgentStatus != status
+            desiredWorkActive = active
+            currentAgentStatus = status
+            if (changed) {
+                instance?.applyCombinedState(immediate = true)
+            }
+        }
+
+        /** Re-renders the live notification immediately (e.g. after runtime language switch). */
+        fun refreshLocale() {
+            val live = instance ?: return
+            synchronized(live.notifyLock) {
+                live.lastPostedKey = null
+            }
+            live.updateNotification(immediate = true)
         }
 
         /**
          * Keeps the foreground service and WakeLock active whenever any native media/GPU render job
-         * is running, updating the notification progress bar in real time, and releasing protection
-         * automatically once the last job completes (if the engine itself is idle).
+         * is running, updating the notification progress bar in real time, and restoring normal
+         * agent status once the last job completes.
          */
         fun reportMediaJob(context: Context, snapshot: MediaJobManager.ActiveJobSnapshot?) {
+            val prevKind = activeMediaJob?.kind
+            val prevId = activeMediaJob?.primaryJobId
             activeMediaJob = snapshot
             val live = instance
             if (snapshot != null) {
                 if (live != null) {
-                    live.applyCombinedState()
+                    val immediate = prevId != snapshot.primaryJobId || prevKind != snapshot.kind || snapshot.progress >= 100
+                    live.applyCombinedState(immediate = immediate)
                 } else {
                     runCatching {
                         ContextCompat.startForegroundService(
@@ -339,7 +525,7 @@ class PiEngineService : Service() {
                 if (!engineRequestsForeground && !desiredWorkActive) {
                     live.stopServiceOnlyInternal()
                 } else {
-                    live.applyCombinedState()
+                    live.applyCombinedState(immediate = true)
                 }
             }
         }
@@ -348,10 +534,10 @@ class PiEngineService : Service() {
         fun stopServiceOnly() {
             engineRequestsForeground = false
             desiredWorkActive = false
+            currentAgentStatus = AgentStatus()
             val live = instance ?: return
             if (activeMediaJob != null) {
-                // Keep foreground protection alive until in-flight native media jobs finish.
-                live.applyCombinedState()
+                live.applyCombinedState(immediate = true)
             } else {
                 live.stopServiceOnlyInternal()
             }
@@ -361,9 +547,45 @@ class PiEngineService : Service() {
         fun stopIfRunning() {
             engineRequestsForeground = false
             desiredWorkActive = false
+            currentAgentStatus = AgentStatus()
             instance?.stopEngineAndSelf()
         }
 
         fun isWakeLockHeld(): Boolean = instance?.wakeLock?.isHeld == true
+
+        internal fun formatMediaKindTitle(kind: String, isZh: Boolean = PiLocale.isZh): String = when (kind) {
+            "video_compose" -> if (isZh) "视频合成" else "Video Compose"
+            "web_render", "gpu_web_video" -> if (isZh) "网页渲染" else "Web Render"
+            "shader_render", "gpu_agsl_video" -> if (isZh) "着色器渲染" else "Shader Render"
+            "extract_frames" -> if (isZh) "视频抽帧" else "Frame Extract"
+            "shizuku_exec" -> if (isZh) "系统命令" else "System Command"
+            else -> if (isZh) "后台任务" else "Background Task"
+        }
+
+        internal fun formatMediaStageLabel(stage: String, kind: String, isZh: Boolean = PiLocale.isZh): String {
+            val trimmed = stage.trim()
+            if (trimmed.isEmpty() || trimmed == kind) {
+                return if (isZh) "处理中" else "Processing"
+            }
+            if (trimmed.startsWith("rendering_frame_")) {
+                val frac = trimmed.removePrefix("rendering_frame_")
+                return if (isZh) "渲染第 $frac 帧" else "Frame $frac"
+            }
+            if (trimmed.startsWith("extracting_")) {
+                val frac = trimmed.removePrefix("extracting_")
+                return if (isZh) "抽帧 $frac" else "Extracting $frac"
+            }
+            return when (trimmed) {
+                "queued" -> if (isZh) "排队中" else "Queued"
+                "preparing" -> if (isZh) "准备中" else "Preparing"
+                "encoding" -> if (isZh) "编码中" else "Encoding"
+                "finalizing" -> if (isZh) "保存中" else "Finalizing"
+                "loading_page" -> if (isZh) "加载页面" else "Loading page"
+                "capturing_image" -> if (isZh) "截图中" else "Capturing"
+                "exporting_pdf" -> if (isZh) "导出 PDF" else "Exporting PDF"
+                "running" -> if (isZh) "执行中" else "Running"
+                else -> trimmed
+            }
+        }
     }
 }

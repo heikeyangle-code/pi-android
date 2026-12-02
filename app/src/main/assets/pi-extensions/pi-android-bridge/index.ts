@@ -87,8 +87,8 @@ const MEDIA_NAMESPACE = {
 		"Paths: workspace-relative paths, guest absolute paths (/root/...), or MediaStore content:// URIs all work (leading @ is stripped automatically).",
 		"media_library: actions=list|albums|inspect|exif|frames|import|save. Uses Media3 MetadataRetriever + FrameExtractor (supports thumbnail:true, async:true, inlineImage:true) and ExifInterface read/strip/write.",
 		"video_compose: Media3 1.11.1 Transformer with clips[], primaryLayout, videoTracks[] (PiP/split-screen), audioTracks[] (GainProcessor gain/fadeInMs/fadeOutMs/fadeCurve/gainKeyframes/skipSilence), lut (.cube/PNG), speedSegments[], overlays (text/styled_text/image/progress_bar/timecode/subtitles + keyframes), glsl, output (resampling:'lanczos', bitrateMode, iFrameIntervalSec, maxBFrames, audioBitrate, codecDbLite).",
-		"web_browser: persistent WebView sessions (open, eval [Promise-aware], click, type, scroll, extract, screenshot [png/jpg/webp, fullPage up to 12288px, inlineImage], pdf, network, cookies, sessions, close); supports isolatedProfile (ProfileStore), blockMedia, blockUrls, darkMode.",
-		"web_render: frame-accurate EGL MediaCodec MP4 (window.__renderAt(timeMs)), image (inlineImage:true), extract, or vector pdf; serves local HTML safely via WebViewAssetLoader.",
+		"web_browser: persistent WebView sessions (open, eval [Promise-aware], click, type, scroll, extract, screenshot [png/jpg/webp, fullPage up to 12288px, inlineImage], pdf, network, cookies, sessions, close); supports isolatedProfile (ProfileStore), blockMedia, blockUrls, darkMode, initScript.",
+		"web_render: frame-accurate EGL MediaCodec MP4 (window.__renderAt(timeMs)), image (inlineImage:true), extract, or vector pdf; serves local HTML safely via WebViewAssetLoader; supports initScript and requireHardware.",
 		"shader_render: Android 13+ AGSL RuntimeShader; supports single/multi-pass passes[], blurRadius, fitMode (raw/stretch/cover/contain), tileMode (clamp/repeat/mirror/decal), opaque, inlineImage:true, and EGL MediaCodec video.",
 		"android_shizuku: action='exec' (default, streaming pipes up to 4MiB, stdin, env), 'packages' (privileged package list), 'prop' (getprop), or 'status'.",
 	].join("\n"),
@@ -201,10 +201,16 @@ const VideoTrackSpec = Type.Object({
 	clips: Type.Optional(Type.Array(Type.Record(Type.String(), Type.Any()), { description: "optional clip objects (same shape as clips[])" })),
 	startMs: Type.Optional(Type.Number()),
 	endMs: Type.Optional(Type.Number()),
+	durationMs: Type.Optional(Type.Number()),
 	gapMs: Type.Optional(Type.Number()),
 	loop: Type.Optional(Type.Boolean()),
+	removeAudio: Type.Optional(Type.Boolean()),
+	removeVideo: Type.Optional(Type.Boolean()),
+	lut: Type.Optional(Type.String({ description: "optional .cube or HaldCLUT PNG for single-source track" })),
 	x: Type.Optional(Type.Number({ description: "PiP anchor x (-1..1)" })),
 	y: Type.Optional(Type.Number({ description: "PiP anchor y (-1..1)" })),
+	overlayAnchorX: Type.Optional(Type.Number({ description: "overlay anchor x (-1..1)" })),
+	overlayAnchorY: Type.Optional(Type.Number({ description: "overlay anchor y (-1..1)" })),
 	scale: Type.Optional(Type.Number({ description: "PiP scale (default 0.5)" })),
 	scaleX: Type.Optional(Type.Number()),
 	scaleY: Type.Optional(Type.Number()),
@@ -629,11 +635,17 @@ export default async function (pi: ExtensionAPI) {
 		outputSchema: GenericResultSchema,
 		prepareArguments(raw) {
 			if (!raw || typeof raw !== "object") return raw as Static<typeof MediaLibraryParams>;
-			const obj = normalizePathFields(raw as Record<string, unknown>, ["source", "path", "destPath", "outputPath", "outputDir"]);
+			const obj = normalizePathFields(raw as Record<string, unknown>, ["source", "uri", "path", "destPath", "outputPath", "outputDir"]);
 			if (obj.action === "list_albums") obj.action = "albums";
 			if (obj.action === "strip_exif" || obj.action === "stripExif") {
 				obj.action = "exif";
 				obj.stripAll = true;
+			}
+			if (obj.action === "import" && !obj.uri && typeof obj.source === "string") {
+				obj.uri = obj.source;
+			}
+			if (obj.action === "save" && !obj.path && typeof obj.source === "string") {
+				obj.path = obj.source;
 			}
 			return obj as Static<typeof MediaLibraryParams>;
 		},
@@ -734,7 +746,7 @@ export default async function (pi: ExtensionAPI) {
 			if (Array.isArray(obj.videoTracks)) {
 				obj.videoTracks = obj.videoTracks.map((vt) => {
 					if (!vt || typeof vt !== "object") return vt;
-					const nextVt = { ...(vt as Record<string, unknown>) };
+					const nextVt = normalizePathFields(vt as Record<string, unknown>, ["source", "lut"]);
 					if (Array.isArray(nextVt.clips)) {
 						nextVt.clips = nextVt.clips.map((c) =>
 							c && typeof c === "object" ? normalizePathFields(c as Record<string, unknown>, ["source", "lut"]) : c,
@@ -1013,7 +1025,27 @@ export default async function (pi: ExtensionAPI) {
 			outputSchema: GenericResultSchema,
 			prepareArguments(raw) {
 				if (!raw || typeof raw !== "object") return raw as Static<typeof ShaderRenderParams>;
-				return normalizePathFields(raw as Record<string, unknown>, ["inputImage", "outputPath"]) as Static<typeof ShaderRenderParams>;
+				const normalizePathMap = (mapVal: unknown): unknown => {
+					if (!mapVal || typeof mapVal !== "object" || Array.isArray(mapVal)) return mapVal;
+					const out: Record<string, unknown> = {};
+					for (const [k, v] of Object.entries(mapVal as Record<string, unknown>)) {
+						out[k] = stripAtPrefix(v);
+					}
+					return out;
+				};
+				const obj = normalizePathFields(raw as Record<string, unknown>, ["inputImage", "outputPath"]);
+				if ("inputImages" in obj) obj.inputImages = normalizePathMap(obj.inputImages);
+				if ("inputBuffers" in obj) obj.inputBuffers = normalizePathMap(obj.inputBuffers);
+				if (Array.isArray(obj.passes)) {
+					obj.passes = obj.passes.map((pass) => {
+						if (!pass || typeof pass !== "object") return pass;
+						const nextPass = normalizePathFields(pass as Record<string, unknown>, ["inputImage"]);
+						if ("inputImages" in nextPass) nextPass.inputImages = normalizePathMap(nextPass.inputImages);
+						if ("inputBuffers" in nextPass) nextPass.inputBuffers = normalizePathMap(nextPass.inputBuffers);
+						return nextPass;
+					});
+				}
+				return obj as Static<typeof ShaderRenderParams>;
 			},
 			renderCall(args, theme) {
 				const mode = typeof args?.mode === "string" ? args.mode : args?.format === "mp4" ? "video" : "image";

@@ -30,6 +30,11 @@ import app.pi.ui.theme.PiTheme
 
 class MainActivity : ComponentActivity() {
 
+    override fun onStart() {
+        super.onStart()
+        ViewModelProvider(this)[PiSessionViewModel::class.java].ensureKeepAliveRunning()
+    }
+
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
         PiMemoryTrimmer.onTrimMemory(level)

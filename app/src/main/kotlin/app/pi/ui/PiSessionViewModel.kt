@@ -39,6 +39,7 @@ import app.pi.protocol.ToolStatus
 import app.pi.protocol.TranscriptItem
 import app.pi.protocol.UserMessage
 import app.pi.protocol.AssistantText
+import app.pi.protocol.ThinkingBlock
 import app.pi.ui.chat.EntryText
 import app.pi.ui.chat.MessageEntryResolver
 import app.pi.ui.chat.MessageRole
@@ -1221,37 +1222,35 @@ class PiSessionViewModel(app: Application) : AndroidViewModel(app) {
      * less visible — which is why this does not block boot on asking.
      */
     private fun startEngineService() {
-        val context = getApplication<Application>()
-        runCatching {
-            ContextCompat.startForegroundService(
-                context,
-                Intent(context, PiEngineService::class.java),
-            )
+        PiEngineService.ensureRunning(getApplication<Application>())
+    }
+
+    /**
+     * Called when the activity enters foreground (`onStart`): always re-asserts
+     * foreground keep-alive whenever the engine is alive, booting, or active.
+     */
+    fun ensureKeepAliveRunning() {
+        val current = _state.value
+        val alive = session != null ||
+            engineTransition ||
+            current.boot is Boot.Working ||
+            turnRunning()
+        if (alive) {
+            startEngineService()
+            reportWakeLockNeed()
         }
     }
 
     /**
-     * Stop the foreground service when it has nothing left to protect.
-     *
-     * The service exists to keep *the engine's* process tree alive
-     * (`app.runtime.keepAlive`), so "there is no engine and none is coming" is the
-     * state in which it must not keep a notification saying 「PI 正在运行」 over
-     * nothing. The decision itself is [PiEngineLifecyclePolicy.shouldServiceRun] —
-     * a pure function, so the truth table lives in the bare-JVM harness instead of
-     * in this class.
-     *
-     * Never stops the service when the answer is "it should run": starting it is
-     * [startEngineService]'s job, called from [boot] and [attach] where the intent is
-     * unambiguous.
+     * Synchronize the always-on foreground keep-alive service with engine liveness.
+     * Foreground protection stays unconditionally active whenever the engine is alive,
+     * booting, or running a turn, and only stops once the engine is genuinely stopped.
      */
     internal fun syncEngineService(engineAttached: Boolean, bootInProgress: Boolean) {
-        val keepAlive = _state.value.prefs.keepAlive
-        // 回合进行中也算"需要保活"：长构建被系统回收是用户报的那一屏最常见的来源，
-        // 而 `app.runtime.keepAlive` 描述的是空闲时要不要继续挂着，不是"干活时要不要保护"。
-        if (PiEngineLifecyclePolicy.shouldServiceRun(keepAlive, engineAttached, bootInProgress, turnRunning())) {
+        if (PiEngineLifecyclePolicy.shouldServiceRun(true, engineAttached, bootInProgress, turnRunning())) {
+            startEngineService()
             return
         }
-        // Only dismiss the foreground service & WakeLock; do NOT tear down a live engine!
         PiEngineService.stopServiceOnly()
     }
 
@@ -1263,52 +1262,74 @@ class PiSessionViewModel(app: Application) : AndroidViewModel(app) {
             current.busy != null
     }
 
+    private fun deriveAgentStatus(current: UiState, booting: Boolean): PiEngineService.AgentStatus {
+        if (booting) return PiEngineService.AgentStatus(PiEngineService.AgentPhase.Booting)
+        // Scan backwards from the tail so finding an active tool is O(1) in practice.
+        val rows = current.transcript
+        for (i in rows.lastIndex downTo 0) {
+            val row = rows[i]
+            if (row is ToolCall && row.status == ToolStatus.Pending) {
+                return PiEngineService.AgentStatus(
+                    phase = PiEngineService.AgentPhase.RunningTool,
+                    detail = row.toolName,
+                )
+            }
+            if (row is UserMessage) break
+        }
+        current.busy?.takeIf { it.isNotBlank() }?.let { label ->
+            return PiEngineService.AgentStatus(PiEngineService.AgentPhase.Busy, label)
+        }
+        if (current.streaming) {
+            for (i in rows.lastIndex downTo 0) {
+                when (val row = rows[i]) {
+                    is AssistantText -> {
+                        if (row.streaming || row.text.isNotEmpty()) {
+                            return PiEngineService.AgentStatus(PiEngineService.AgentPhase.Replying)
+                        }
+                    }
+                    is ThinkingBlock -> {
+                        if (row.streaming) {
+                            return PiEngineService.AgentStatus(PiEngineService.AgentPhase.Thinking)
+                        }
+                    }
+                    is UserMessage -> break
+                    else -> Unit
+                }
+            }
+            return PiEngineService.AgentStatus(PiEngineService.AgentPhase.Replying)
+        }
+        if (current.engine == PiEngineSession.EngineState.Busy) {
+            return PiEngineService.AgentStatus(PiEngineService.AgentPhase.Thinking)
+        }
+        return PiEngineService.AgentStatus(PiEngineService.AgentPhase.Idle)
+    }
+
     /**
-     * Tell the service whether anything needs the CPU awake right now.
-     *
-     * Called at every engine-state transition and from [syncTranscript] (the only
-     * other place the answer can change), both change-gated by [reportedWork] — this
-     * is a decision that flips a few times per turn, not per streamed token. The
-     * inputs are the CPU-bound windows
-     * ([PiEngineLifecyclePolicy.shouldHoldWakeLock]): the engine starting (unpacking,
-     * node cold start: nothing on screen, all CPU) and a turn running — where "a turn"
-     * is the union of the three signals this class already tracks, because no single
-     * one of them covers every long operation:
-     *
-     *  - `engine == Busy` — pi's own `agent_start` … `agent_settled`;
-     *  - `streaming` — the reducer's flag, which also survives a state emission the
-     *    main dispatcher never got to see (`StateFlow` conflates: a `Busy` that came
-     *    and went between two frame-thread resumes is simply not delivered);
-     *  - `busy != null` — an in-flight long RPC call, which is what covers compaction
-     *    (`PiEngineSession.closeAfterSettling`'s own note, `PiEngineSession.kt:757-760`:
-     *    `agent_end` maps to `Ready` while "a compaction may still be running", so
-     *    the engine state alone under-reports it).
+     * Tell the foreground service whether anything needs the CPU awake and what
+     * high-level phase to show in the minimalist live notification. Strictly
+     * change-gated by [reportedWork] & [reportedAgentStatus] so streamed tokens
+     * never trigger notification churn.
      */
     internal fun reportWakeLockNeed() {
         val current = _state.value
+        val booting = engineTransition ||
+            current.boot is Boot.Working ||
+            current.engine == PiEngineSession.EngineState.Starting
         val active = PiEngineLifecyclePolicy.shouldHoldWakeLock(
-            // `engineTransition` counts as booting: while a restart is replacing the
-            // engine, the old one's `Stopped` would otherwise release the lock for the
-            // whole of the new engine's cold start — the one window where losing the
-            // CPU means the restart stalls until the screen comes back.
-            booting = engineTransition ||
-                current.boot is Boot.Working ||
-                current.engine == PiEngineSession.EngineState.Starting,
+            booting = booting,
             turnRunning = current.engine == PiEngineSession.EngineState.Busy ||
                 current.streaming ||
                 current.busy != null,
         )
-        if (reportedWork == active) return
+        val status = deriveAgentStatus(current, booting)
+        if (reportedWork == active && reportedAgentStatus == status) return
         reportedWork = active
-        PiEngineService.reportWork(active)
+        reportedAgentStatus = status
+        PiEngineService.reportAgentState(active, status)
     }
 
-    /**
-     * The last answer handed to [PiEngineService.reportWork], so the decision above
-     * can be evaluated on the publication path without posting a notification per
-     * streamed token. `null` means "nothing reported yet in this ViewModel's life".
-     */
     private var reportedWork: Boolean? = null
+    private var reportedAgentStatus: PiEngineService.AgentStatus? = null
 
     fun workspaceEntries(): List<WorkspaceStore.Entry> = workspaceEntriesImpl()
     fun createWorkspace(name: String? = null): WorkspaceStore.Create = createWorkspaceImpl(name)

@@ -109,14 +109,14 @@ class DeviceBridgeRouter(
                 "/app/media/import" -> withCapability(DeviceCapability.MediaLibrary) {
                     MediaLibraryEngine.importToWorkspace(
                         context = context,
-                        sourceUri = params.optString("uri"),
+                        sourceUri = params.optString("uri").ifBlank { params.optString("source") },
                         destPath = params.optString("destPath").takeIf { it.isNotBlank() },
                     )
                 }
                 "/app/media/save" -> withCapability(DeviceCapability.MediaLibrary) {
                     MediaLibraryEngine.saveToGallery(
                         context = context,
-                        sourcePath = params.optString("path"),
+                        sourcePath = params.optString("path").ifBlank { params.optString("source") },
                         displayName = params.optString("displayName").takeIf { it.isNotBlank() },
                         album = params.optString("album").takeIf { it.isNotBlank() },
                     )

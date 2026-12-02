@@ -29,6 +29,8 @@ import androidx.annotation.OptIn
 import androidx.media3.common.C
 import androidx.media3.common.ColorInfo
 import androidx.media3.common.Effect
+import androidx.media3.common.GlObjectsProvider
+import androidx.media3.common.GlTextureInfo
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.OverlaySettings
@@ -50,7 +52,7 @@ import androidx.media3.effect.Brightness
 import androidx.media3.effect.CanvasOverlay
 import androidx.media3.effect.Contrast
 import androidx.media3.effect.Crop
-import androidx.media3.effect.FrameDropEffect
+import androidx.media3.effect.PassthroughShaderProgram
 import androidx.media3.effect.GaussianBlur
 import androidx.media3.effect.GlEffect
 import androidx.media3.effect.GlShaderProgram
@@ -100,7 +102,7 @@ import kotlin.math.roundToInt
  *    keyframed BGM ducking) and `SilenceSkippingAudioProcessor`.
  *  - Video Effects: `Crop`, `ScaleAndRotateTransformation`, `AlphaScale`, `Contrast`, `Brightness`,
  *    `GaussianBlur`, `RgbAdjustment`, `HslAdjustment`, `RgbFilter`, `SingleColorLut` (`.cube` 3D LUT
- *    and HaldCLUT PNG), `LanczosResample`, `Presentation`, `FrameDropEffect`, `TimestampWrapper`,
+ *    and HaldCLUT PNG), `LanczosResample`, `Presentation`, `SafeFrameDropEffect`, `TimestampWrapper`,
  *    `OverlayEffect` (`TextOverlay`, `BitmapOverlay`, `CanvasOverlay` for styled text / progress bar /
  *    live timecode + animated keyframe `OverlaySettings`), and zero-copy custom GLSL shaders.
  *  - Speed: constant `speed` or piecewise `speedSegments` via official `SpeedParameters` (`maintainPitch`).
@@ -134,6 +136,12 @@ object VideoComposeEngine {
     }
 
     private val composeSemaphore = Semaphore(MAX_CONCURRENT_JOBS, true)
+
+    private data class ClipVideoProbe(
+        val width: Int,
+        val height: Int,
+        val isHdr: Boolean,
+    )
 
     private data class ClipBuildResult(
         val item: EditedMediaItem,
@@ -385,6 +393,15 @@ object VideoComposeEngine {
                                 val detail = buildString {
                                     append(exportException.errorCodeName)
                                     exportException.message?.let { append(": ").append(it) }
+                                    var cause: Throwable? = exportException.cause
+                                    var depth = 0
+                                    while (cause != null && depth < 4) {
+                                        val msg = cause.message?.takeIf { it.isNotBlank() }
+                                        append(" <- ").append(cause.javaClass.simpleName)
+                                        if (msg != null) append("(").append(msg).append(")")
+                                        cause = cause.cause
+                                        depth++
+                                    }
                                 }
                                 job.fail(detail)
                             }
@@ -541,6 +558,11 @@ object VideoComposeEngine {
             trackOverlayMap[0] = parseStaticOverlaySettings(primaryLayout, defaultScale = 1.0)
         }
 
+        val allVideoClips = ArrayList<ClipBuildResult>()
+        for ((_, clipRes) in primaryClips) {
+            if (!clipRes.removeVideo) allVideoClips.add(clipRes)
+        }
+
         val extraVideoTracks = spec.optJSONArray("videoTracks")
         if (extraVideoTracks != null) {
             for (i in 0 until extraVideoTracks.length()) {
@@ -580,6 +602,7 @@ object VideoComposeEngine {
                 for ((g, builtClip) in builtTrackClips) {
                     if (g > 0L) trackSeqBuilder.addGap(g * 1000L)
                     trackSeqBuilder.addItem(builtClip.item)
+                    if (!builtClip.removeVideo) allVideoClips.add(builtClip)
                 }
                 if (track.optBoolean("loop", false)) trackSeqBuilder.setIsLooping(true)
 
@@ -592,17 +615,38 @@ object VideoComposeEngine {
         val compositionVideoEffects = ArrayList<Effect>()
         val compositionAudioProcessors = ArrayList<AudioProcessor>()
 
-        val firstClipUri = primaryClips.first().second.uri
-        val targetOutSize = resolveTargetOutputSize(context, outputSpec, firstClipUri)
+        val transmuxVideo = outputSpec.optBoolean("transmuxVideo", false)
+        val transmuxAudio = outputSpec.optBoolean("transmuxAudio", false)
+
+        val firstVideoClip = allVideoClips.firstOrNull() ?: primaryClips.first().second
+        val firstClipUri = firstVideoClip.uri
+        val isMultiClipVideo = allVideoClips.size > 1 || trackOverlayMap.isNotEmpty()
+        val enforceUniformCanvas = isMultiClipVideo && !transmuxVideo && !allRemoveVideo
+
+        val targetOutSize = resolveTargetOutputSize(
+            context = context,
+            outputSpec = outputSpec,
+            firstClipUri = firstClipUri,
+            fallbackToSourceSize = enforceUniformCanvas,
+        )
         val resampling = outputSpec.optString("resampling").trim().lowercase()
         if (resampling == "lanczos" && targetOutSize != null) {
             compositionVideoEffects.add(LanczosResample.scaleToFit(targetOutSize.width, targetOutSize.height))
         }
-        buildPresentation(context, outputSpec, firstClipUri)?.let { compositionVideoEffects.add(it) }
+        buildPresentation(
+            context = context,
+            outputSpec = outputSpec,
+            firstClipUri = firstClipUri,
+            enforceUniformCanvas = enforceUniformCanvas,
+        )?.let { compositionVideoEffects.add(it) }
 
         val outputFps = outputSpec.optDouble("frameRate", 0.0).toFloat()
         if (outputFps > 0f) {
-            compositionVideoEffects.add(FrameDropEffect.createDefaultFrameDropEffect(outputFps.coerceIn(1f, 120f)))
+            // Use SafeFrameDropEffect (PassthroughShaderProgram, zero-FBO) instead of Media3's
+            // FrameDropEffect.createDefaultFrameDropEffect(), whose DefaultFrameDroppingShaderProgram
+            // deletes previousTexture in reset() between sequence clips without nulling it,
+            // causing GL_INVALID_FRAMEBUFFER_OPERATION (0x506) / VIDEO_FRAME_PROCESSING_FAILED on clip 2.
+            compositionVideoEffects.add(SafeFrameDropEffect(outputFps.coerceIn(1f, 120f)))
         }
         spec.optString("lut").trim().takeIf { it.isNotEmpty() }?.let { lutPath ->
             compositionVideoEffects.add(loadColorLutEffect(context, lutPath, overlayBitmaps))
@@ -634,9 +678,6 @@ object VideoComposeEngine {
                 ),
             )
         }
-
-        val transmuxVideo = outputSpec.optBoolean("transmuxVideo", false)
-        val transmuxAudio = outputSpec.optBoolean("transmuxAudio", false)
 
         val anyClipVideoEffect = primaryClips.any { it.second.hasVideoEffect }
         val anyClipAudioEffect = primaryClips.any { it.second.hasAudioEffect }
@@ -692,7 +733,23 @@ object VideoComposeEngine {
         if (transmuxVideo) compBuilder.setTransmuxVideo(true)
         if (transmuxAudio) compBuilder.setTransmuxAudio(true)
 
-        val hdrMode = resolveHdrMode(outputSpec.optString("hdrMode"))
+        val rawHdrMode = outputSpec.optString("hdrMode").trim()
+        val hasMixedHdrAndSdr = if (rawHdrMode.isEmpty() && allVideoClips.size > 1 && !transmuxVideo && !allRemoveVideo) {
+            var sawHdr = false
+            var sawSdr = false
+            for (clipRes in allVideoClips) {
+                val probe = probeClipVideoInfo(context, clipRes.uri, clipRes.isImage)
+                if (probe.isHdr) sawHdr = true else sawSdr = true
+                if (sawHdr && sawSdr) break
+            }
+            sawHdr && sawSdr
+        } else {
+            false
+        }
+        val hdrMode = resolveHdrMode(
+            raw = rawHdrMode,
+            autoToneMapMixedHdr = hasMixedHdrAndSdr,
+        )
         compBuilder.setHdrMode(hdrMode)
         if (outputSpec.optBoolean("retainUltraHdr", false)) {
             compBuilder.experimentalSetRetainHdrFromUltraHdrImage(true)
@@ -739,7 +796,13 @@ object VideoComposeEngine {
         }
 
         val itemBuilder = MediaItem.Builder().setUri(uri)
-        val (startMs, endMs) = validateAndApplyClipping(itemBuilder, clip, label, rejectForImage = isImage)
+        val (startMs, endMs) = validateAndApplyClipping(
+            itemBuilder = itemBuilder,
+            obj = clip,
+            label = label,
+            rejectForImage = isImage,
+            allowDurationAsEnd = !isImage,
+        )
         val hasClipping = startMs >= 0L || endMs > 0L
 
         if (isImage) {
@@ -871,6 +934,11 @@ object VideoComposeEngine {
             label = label,
         )
 
+        val clipVideoFps = clip.optDouble("frameRate", 0.0).toFloat()
+        if (!isImage && clipVideoFps > 0f) {
+            videoEffects.add(SafeFrameDropEffect(clipVideoFps.coerceIn(1f, 120f)))
+        }
+
         val editedBuilder = EditedMediaItem.Builder(itemBuilder.build())
             .setRemoveAudio(removeAudio)
             .setRemoveVideo(removeVideo)
@@ -890,17 +958,10 @@ object VideoComposeEngine {
             editedBuilder.setSpeed(SpeedParameters(provider, maintainPitch))
         }
 
-        val durationMs = clip.optLong("durationMs", -1L)
-        if (!isImage && durationMs > 0L) {
-            editedBuilder.setDurationUs(durationMs * 1000L)
-        }
-
         val frameRate = clip.optInt("frameRate", -1)
         if (isImage) {
             val targetFps = if (frameRate > 0) frameRate.coerceIn(1, 120) else DEFAULT_IMAGE_FRAME_RATE
             editedBuilder.setFrameRate(targetFps)
-        } else if (frameRate > 0) {
-            editedBuilder.setFrameRate(frameRate.coerceIn(1, 120))
         }
 
         val estDurMs = if (isImage) {
@@ -1201,11 +1262,18 @@ object VideoComposeEngine {
         obj: JSONObject,
         label: String,
         rejectForImage: Boolean = false,
+        allowDurationAsEnd: Boolean = false,
     ): Pair<Long, Long> {
         val hasStart = obj.has("startMs")
         val hasEnd = obj.has("endMs")
         val startMs = if (hasStart) obj.optLong("startMs", -1L) else -1L
-        val endMs = if (hasEnd) obj.optLong("endMs", -1L) else -1L
+        val rawEndMs = if (hasEnd) obj.optLong("endMs", -1L) else -1L
+        val durationMs = if (allowDurationAsEnd && !hasEnd) obj.optLong("durationMs", -1L) else -1L
+        val endMs = when {
+            hasEnd -> rawEndMs
+            durationMs > 0L -> startMs.coerceAtLeast(0L) + durationMs
+            else -> -1L
+        }
 
         if (rejectForImage && (hasStart || hasEnd)) {
             throw DeviceActionException(
@@ -1241,10 +1309,15 @@ object VideoComposeEngine {
         context: Context,
         outputSpec: JSONObject,
         firstClipUri: Uri,
+        fallbackToSourceSize: Boolean = false,
     ): Size? {
         val width = outputSpec.optInt("width", 0)
         val height = outputSpec.optInt("height", 0)
-        if (width <= 0 && height <= 0) return null
+        if (width <= 0 && height <= 0) {
+            if (!fallbackToSourceSize) return null
+            val (srcW, srcH) = probeMediaDimensions(context, firstClipUri)
+            return if (srcW > 0 && srcH > 0) Size(roundToEven(srcW), roundToEven(srcH)) else null
+        }
         return when {
             width > 0 && height > 0 -> Size(roundToEven(width), roundToEven(height))
             height > 0 -> {
@@ -1274,10 +1347,11 @@ object VideoComposeEngine {
         context: Context,
         outputSpec: JSONObject,
         firstClipUri: Uri,
+        enforceUniformCanvas: Boolean = false,
     ): Presentation? {
         val width = outputSpec.optInt("width", 0)
         val height = outputSpec.optInt("height", 0)
-        if (width <= 0 && height <= 0) return null
+        if (width <= 0 && height <= 0 && !enforceUniformCanvas) return null
         val layout = when (outputSpec.optString("layout").trim().lowercase()) {
             "crop", "scale_to_fit_with_crop" -> Presentation.LAYOUT_SCALE_TO_FIT_WITH_CROP
             "stretch", "stretch_to_fit" -> Presentation.LAYOUT_STRETCH_TO_FIT
@@ -1286,6 +1360,15 @@ object VideoComposeEngine {
         return when {
             width > 0 && height > 0 ->
                 Presentation.createForWidthAndHeight(roundToEven(width), roundToEven(height), layout)
+            enforceUniformCanvas -> {
+                val size = resolveTargetOutputSize(
+                    context = context,
+                    outputSpec = outputSpec,
+                    firstClipUri = firstClipUri,
+                    fallbackToSourceSize = true,
+                ) ?: return null
+                Presentation.createForWidthAndHeight(size.width, size.height, layout)
+            }
             height > 0 ->
                 Presentation.createForHeight(roundToEven(height))
             else -> {
@@ -1293,6 +1376,35 @@ object VideoComposeEngine {
                 Presentation.createForWidthAndHeight(size.width, size.height, layout)
             }
         }
+    }
+
+    private fun probeClipVideoInfo(context: Context, uri: Uri, isImage: Boolean): ClipVideoProbe {
+        if (!isImage) {
+            val retriever = MediaMetadataRetriever()
+            try {
+                retriever.setDataSource(context, uri)
+                val rawW = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
+                val rawH = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
+                val rot = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
+                val (w, h) = if (rot == 90 || rot == 270) rawH to rawW else rawW to rawH
+                val transfer = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_COLOR_TRANSFER)?.toIntOrNull()
+                } else {
+                    null
+                }
+                // MediaFormat.COLOR_TRANSFER_ST2084 = 6 (HDR10/PQ), COLOR_TRANSFER_HLG = 7.
+                val isHdr = transfer == 6 || transfer == 7
+                if (w > 0 && h > 0) {
+                    return ClipVideoProbe(width = w, height = h, isHdr = isHdr)
+                }
+            } catch (_: Exception) {
+                // Fall through to dimension probe.
+            } finally {
+                runCatching { retriever.release() }
+            }
+        }
+        val (w, h) = probeMediaDimensions(context, uri)
+        return ClipVideoProbe(width = w, height = h, isHdr = false)
     }
 
     internal fun roundToEven(value: Int): Int {
@@ -1389,7 +1501,7 @@ object VideoComposeEngine {
         return false
     }
 
-    private fun resolveHdrMode(raw: String?): Int = when (raw?.trim()?.lowercase()) {
+    private fun resolveHdrMode(raw: String?, autoToneMapMixedHdr: Boolean = false): Int = when (raw?.trim()?.lowercase()) {
         "mediacodec", "tone_map_mediacodec" -> when {
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.S ->
                 Composition.HDR_MODE_TONE_MAP_HDR_TO_SDR_USING_MEDIACODEC
@@ -1405,7 +1517,12 @@ object VideoComposeEngine {
             }
         "force_sdr", "interpret_as_sdr", "experimental_force_sdr" ->
             Composition.HDR_MODE_EXPERIMENTAL_FORCE_INTERPRET_HDR_AS_SDR
-        else -> Composition.HDR_MODE_KEEP_HDR
+        "keep_hdr", "hdr" -> Composition.HDR_MODE_KEEP_HDR
+        else -> if (autoToneMapMixedHdr && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            Composition.HDR_MODE_TONE_MAP_HDR_TO_SDR_USING_OPEN_GL
+        } else {
+            Composition.HDR_MODE_KEEP_HDR
+        }
     }
 
     private fun parseStaticOverlaySettings(spec: JSONObject, defaultScale: Double): StaticOverlaySettings {
@@ -2311,6 +2428,93 @@ object VideoComposeEngine {
                 presentationTimeUs, visibleSettings, hiddenSettings,
                 startUs, endUs, fadeInUs, fadeOutUs, keyframes,
             )
+    }
+
+    /**
+     * Pure frame-pacer decision used by [SafeFrameDropEffect].
+     *
+     * Returns `(keep, nextExpectedTimestampUs)`. Uses a 10% jitter tolerance so native-rate clips
+     * (e.g. 30fps MP4 with 33.0ms/33.3ms PTS jitter) are never accidentally half-dropped, while
+     * higher-rate inputs (60->30, 30->24) are cleanly thinned to the exact target frame rate.
+     */
+    internal fun shouldKeepFrameForTargetFps(
+        nextExpectedUs: Long,
+        lastKeptUs: Long,
+        currentUs: Long,
+        targetFps: Float,
+    ): Pair<Boolean, Long> {
+        if (targetFps <= 0f) return true to C.TIME_UNSET
+        val intervalUs = (1_000_000.0 / targetFps.toDouble()).toLong().coerceAtLeast(1L)
+        if (lastKeptUs == C.TIME_UNSET || nextExpectedUs == C.TIME_UNSET || currentUs < lastKeptUs) {
+            return true to (currentUs + intervalUs)
+        }
+        val toleranceUs = (intervalUs * 0.10).toLong()
+        return if (currentUs + toleranceUs >= nextExpectedUs) {
+            val next = if (currentUs - nextExpectedUs > intervalUs) {
+                currentUs + intervalUs
+            } else {
+                nextExpectedUs + intervalUs
+            }
+            true to next
+        } else {
+            false to nextExpectedUs
+        }
+    }
+
+    /**
+     * Zero-FBO, sequence-safe frame-rate cap effect extending official [PassthroughShaderProgram].
+     *
+     * Avoids the upstream Media3 bug in `FrameDropEffect.createDefaultFrameDropEffect()` where
+     * `DefaultFrameDroppingShaderProgram.reset()` releases `previousTexture` between clips without
+     * nulling the reference, triggering `GL_INVALID_FRAMEBUFFER_OPERATION (0x506)` on clip 2.
+     */
+    class SafeFrameDropEffect(
+        private val targetFrameRate: Float,
+    ) : GlEffect {
+        override fun toGlShaderProgram(context: Context, useHdr: Boolean): GlShaderProgram =
+            SafeFrameDropShaderProgram(targetFrameRate)
+
+        override fun isNoOp(inputWidth: Int, inputHeight: Int): Boolean = false
+    }
+
+    private class SafeFrameDropShaderProgram(
+        private val targetFrameRate: Float,
+    ) : PassthroughShaderProgram() {
+        private var lastKeptTimestampUs: Long = C.TIME_UNSET
+        private var nextExpectedTimestampUs: Long = C.TIME_UNSET
+
+        override fun queueInputFrame(
+            glObjectsProvider: GlObjectsProvider,
+            inputTexture: GlTextureInfo,
+            presentationTimeUs: Long,
+        ) {
+            val (keep, nextExpected) = shouldKeepFrameForTargetFps(
+                nextExpectedUs = nextExpectedTimestampUs,
+                lastKeptUs = lastKeptTimestampUs,
+                currentUs = presentationTimeUs,
+                targetFps = targetFrameRate,
+            )
+            if (keep) {
+                lastKeptTimestampUs = presentationTimeUs
+                nextExpectedTimestampUs = nextExpected
+                super.queueInputFrame(glObjectsProvider, inputTexture, presentationTimeUs)
+            } else {
+                getInputListener().onInputFrameProcessed(inputTexture)
+                getInputListener().onReadyToAcceptInputFrame()
+            }
+        }
+
+        override fun signalEndOfCurrentInputStream() {
+            lastKeptTimestampUs = C.TIME_UNSET
+            nextExpectedTimestampUs = C.TIME_UNSET
+            super.signalEndOfCurrentInputStream()
+        }
+
+        override fun flush() {
+            lastKeptTimestampUs = C.TIME_UNSET
+            nextExpectedTimestampUs = C.TIME_UNSET
+            super.flush()
+        }
     }
 
     /**

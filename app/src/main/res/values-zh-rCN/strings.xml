@@ -18,6 +18,12 @@
     <string name="media_job_title">PI 正在后台渲染</string>
     <string name="media_job_text">%1$s · %2$d%%</string>
     <string name="media_job_text_multi">%1$s · %2$d%%（另有 %3$d 项）</string>
+    <string name="notif_status_booting">PI 正在启动…</string>
+    <string name="notif_status_thinking">PI 正在思考…</string>
+    <string name="notif_status_replying">PI 正在回复…</string>
+    <string name="notif_status_running_tool">PI 正在执行 · %1$s</string>
+    <string name="notif_status_busy_detail">PI · %1$s</string>
+    <string name="notif_status_working">PI 处理中…</string>
 
 
     <!-- Navigation & destinations -->
