@@ -1,5 +1,6 @@
 package app.pi.ui.chat
 
+import app.pi.ui.theme.PiHaptics
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -45,7 +46,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.lerp
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -112,11 +112,14 @@ fun ModelPickerSheet(
                 )
                 Box(
                     modifier = Modifier
-                        .size(32.dp)
-                        .clip(RoundedCornerShape(8.dp))
+                        .size(36.dp)
+                        .clip(RoundedCornerShape(9.dp))
                         .background(PiSheetChromeMetrics.sheetControlBg)
-                        .border(0.5.dp, palette.borderMuted.copy(alpha = 0.55f), RoundedCornerShape(8.dp))
-                        .clickable(enabled = !busy, onClickLabel = tr("刷新模型目录", "Refresh models"), onClick = onRefresh),
+                        .border(0.5.dp, palette.borderMuted.copy(alpha = 0.55f), RoundedCornerShape(9.dp))
+                        .clickable(enabled = !busy, onClickLabel = tr("刷新模型目录", "Refresh models")) {
+                            app.pi.ui.theme.PiHaptics.tap(haptic)
+                            onRefresh()
+                        },
                     contentAlignment = Alignment.Center,
                 ) {
                     if (busy) {
@@ -137,8 +140,9 @@ fun ModelPickerSheet(
                 PersistTogglePill(
                     persistAsDefault = persistAsDefault,
                     onToggle = {
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        persistAsDefault = !persistAsDefault
+                        val next = !persistAsDefault
+                        app.pi.ui.theme.PiHaptics.toggle(haptic, next)
+                        persistAsDefault = next
                     },
                 )
             }
@@ -190,18 +194,28 @@ fun ModelPickerSheet(
                 if (filter.isNotEmpty()) {
                     Box(
                         modifier = Modifier
-                            .size(22.dp)
+                            .size(34.dp)
                             .clip(CircleShape)
-                            .background(PiSheetChromeMetrics.sheetControlBg)
-                            .clickable { filter = "" },
+                            .clickable(onClickLabel = tr("清空", "Clear")) {
+                                app.pi.ui.theme.PiHaptics.tap(haptic)
+                                filter = ""
+                            },
                         contentAlignment = Alignment.Center,
                     ) {
-                        Icon(
-                            imageVector = Icons.Filled.Close,
-                            contentDescription = tr("清空", "Clear"),
-                            tint = palette.muted,
-                            modifier = Modifier.size(13.dp),
-                        )
+                        Box(
+                            modifier = Modifier
+                                .size(22.dp)
+                                .clip(CircleShape)
+                                .background(PiSheetChromeMetrics.sheetControlBg),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Close,
+                                contentDescription = tr("清空", "Clear"),
+                                tint = palette.muted,
+                                modifier = Modifier.size(13.dp),
+                            )
+                        }
                     }
                 }
             }
@@ -288,7 +302,7 @@ fun ModelPickerSheet(
                                 model = model,
                                 selected = model.id == current?.id && model.provider == current.provider,
                                 onClick = {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    PiHaptics.tap(haptic)
                                     onPick(model, persistAsDefault)
                                 },
                             )
@@ -473,7 +487,7 @@ fun ThinkingPickerSheet(
                 PersistTogglePill(
                     persistAsDefault = persistAsDefault,
                     onToggle = {
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        PiHaptics.tap(haptic)
                         persistAsDefault = !persistAsDefault
                     },
                 )
@@ -509,7 +523,7 @@ fun ThinkingPickerSheet(
                     }
                     Surface(
                         onClick = {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            PiHaptics.tap(haptic)
                             onPick(level, persistAsDefault)
                             onDismiss()
                         },

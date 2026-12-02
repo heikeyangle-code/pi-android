@@ -43,11 +43,11 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
@@ -63,7 +63,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
@@ -75,19 +74,22 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogWindowProvider
+import app.pi.ui.theme.PiHaptics
+import app.pi.ui.theme.PiMotion
 import app.pi.ui.theme.PiSpacing
+import app.pi.ui.theme.PiTactileIndication
 import app.pi.ui.theme.PiTheme
 import app.pi.ui.theme.contrastOn
 import kotlin.math.roundToInt
 
 /**
  * Canonical Studio UI primitives — flat tonal geometry, 10dp buttons, 0.5dp hairlines,
- * theme-contrast ink, and haptic feedback. Replaces all stock Material 3 buttons & sliders.
+ * theme-contrast ink, bespoke tactile press sheen, and semantic haptic feedback.
  */
 
 private val STUDIO_BUTTON_SHAPE = RoundedCornerShape(10.dp)
-private val STUDIO_BUTTON_HEIGHT = 40.dp
-private val STUDIO_BUTTON_HEIGHT_COMPACT = 34.dp
+private val STUDIO_BUTTON_HEIGHT = 42.dp
+private val STUDIO_BUTTON_HEIGHT_COMPACT = 36.dp
 
 /**
  * Tactile spring press scale read strictly inside `graphicsLayer` (zero child recomposition,
@@ -99,15 +101,12 @@ fun Modifier.piPressScale(
     pressedScale: Float = 0.96f,
     enabled: Boolean = true,
 ): Modifier {
-    val animEnabled = remember { ValueAnimator.areAnimatorsEnabled() }
+    val animEnabled = ValueAnimator.areAnimatorsEnabled()
     if (!animEnabled || !enabled) return this
     val pressed by interactionSource.collectIsPressedAsState()
     val scaleState = animateFloatAsState(
         targetValue = if (pressed) pressedScale else 1f,
-        animationSpec = spring(
-            dampingRatio = Spring.DampingRatioNoBouncy,
-            stiffness = Spring.StiffnessHigh,
-        ),
+        animationSpec = PiMotion.spatialFast(),
         label = "pi-press-scale",
     )
     return this.graphicsLayer {
@@ -132,6 +131,7 @@ fun PiPrimaryButton(
     val interactionSource = remember { MutableInteractionSource() }
     val fill = tone ?: palette.accent
     val fg = palette.contrastOn(fill)
+    val pressIndication = remember(fg) { PiTactileIndication(color = fg, veilAlpha = 0.11f, glowAlpha = 0.10f) }
     Row(
         modifier = modifier
             .piPressScale(interactionSource, pressedScale = 0.965f, enabled = enabled)
@@ -141,11 +141,11 @@ fun PiPrimaryButton(
             .background(fill)
             .clickable(
                 interactionSource = interactionSource,
-                indication = ripple(color = fg),
+                indication = pressIndication,
                 enabled = enabled,
                 role = Role.Button,
             ) {
-                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                PiHaptics.tap(haptic)
                 onClick()
             }
             .padding(horizontal = if (compact) 12.dp else 16.dp),
@@ -181,6 +181,7 @@ fun PiSecondaryButton(
     val interactionSource = remember { MutableInteractionSource() }
     val fg = tone ?: MaterialTheme.colorScheme.onSurface
     val borderColor = if (tone != null) tone.copy(alpha = 0.42f) else palette.borderMuted.copy(alpha = 0.65f)
+    val pressIndication = remember(fg) { PiTactileIndication(color = fg) }
     Row(
         modifier = modifier
             .piPressScale(interactionSource, pressedScale = 0.965f, enabled = enabled)
@@ -191,11 +192,11 @@ fun PiSecondaryButton(
             .border(PiSpacing.hairlineThin, borderColor, STUDIO_BUTTON_SHAPE)
             .clickable(
                 interactionSource = interactionSource,
-                indication = ripple(color = fg),
+                indication = pressIndication,
                 enabled = enabled,
                 role = Role.Button,
             ) {
-                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                PiHaptics.tap(haptic)
                 onClick()
             }
             .padding(horizontal = if (compact) 12.dp else 15.dp),
@@ -240,13 +241,25 @@ fun PiTextAction(
     tone: Color? = null,
     leadingIcon: ImageVector? = null,
 ) {
+    val haptic = LocalHapticFeedback.current
+    val interactionSource = remember { MutableInteractionSource() }
     val fg = tone ?: PiTheme.palette.accent
+    val pressIndication = remember(fg) { PiTactileIndication(color = fg) }
     Row(
         modifier = modifier
-            .height(36.dp)
+            .piPressScale(interactionSource, pressedScale = 0.96f, enabled = enabled)
+            .height(40.dp)
             .alpha(if (enabled) 1f else 0.42f)
             .clip(RoundedCornerShape(8.dp))
-            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = pressIndication,
+                enabled = enabled,
+                role = Role.Button,
+            ) {
+                PiHaptics.tap(haptic)
+                onClick()
+            }
             .padding(horizontal = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally),
@@ -274,11 +287,13 @@ fun PiIconSquareButton(
     tint: Color = MaterialTheme.colorScheme.onSurfaceVariant,
     containerColor: Color = Color.Transparent,
     borderColor: Color? = null,
-    size: Dp = 36.dp,
+    size: Dp = 38.dp,
     iconSize: Dp = 18.dp,
 ) {
+    val haptic = LocalHapticFeedback.current
     val shape = RoundedCornerShape(10.dp)
     val interactionSource = remember { MutableInteractionSource() }
+    val pressIndication = remember(tint) { PiTactileIndication(color = tint) }
     Box(
         modifier = modifier
             .piPressScale(interactionSource, pressedScale = 0.92f, enabled = enabled)
@@ -292,12 +307,14 @@ fun PiIconSquareButton(
             )
             .clickable(
                 interactionSource = interactionSource,
-                indication = ripple(color = tint),
+                indication = pressIndication,
                 enabled = enabled,
                 role = Role.Button,
                 onClickLabel = contentDescription,
-                onClick = onClick,
-            ),
+            ) {
+                PiHaptics.tap(haptic)
+                onClick()
+            },
         contentAlignment = Alignment.Center,
     ) {
         Icon(
@@ -323,7 +340,8 @@ fun PiSheetActionBar(
 }
 
 /**
- * Single canonical Studio switch (`38x22dp`, spring-animated knob, subtle haptic).
+ * Single canonical Studio switch (`38x22dp` visual pill inside a generous `44x36dp` touch target,
+ * spring-animated knob with press bloom, and semantic `ToggleOn` / `ToggleOff` haptic feedback).
  */
 @Composable
 fun PiSwitch(
@@ -334,32 +352,38 @@ fun PiSwitch(
 ) {
     val haptic = LocalHapticFeedback.current
     val accent = PiTheme.palette.accent
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
     val track by animateColorAsState(
         targetValue = if (checked) accent else MaterialTheme.colorScheme.surfaceContainerHighest,
-        animationSpec = tween(160),
+        animationSpec = PiMotion.effectsFast(),
         label = "piSwitchTrack",
     )
     val border by animateColorAsState(
         targetValue = if (checked) accent else PiTheme.palette.borderMuted.copy(alpha = 0.72f),
-        animationSpec = tween(160),
+        animationSpec = PiMotion.effectsFast(),
         label = "piSwitchBorder",
     )
     val knobOffset by animateDpAsState(
         targetValue = if (checked) 18.dp else 0.dp,
-        animationSpec = spring(
-            dampingRatio = Spring.DampingRatioNoBouncy,
-            stiffness = Spring.StiffnessMediumLow,
-        ),
+        animationSpec = PiMotion.spatialFast(),
         label = "piSwitchKnob",
+    )
+    val knobScale by animateFloatAsState(
+        targetValue = if (pressed && enabled) 1.12f else 1f,
+        animationSpec = PiMotion.spatialFast(),
+        label = "piSwitchKnobScale",
     )
     val knobColor = if (checked) PiTheme.palette.contrastOn(accent) else PiTheme.palette.muted
     val interactive = if (onCheckedChange != null) {
         Modifier.toggleable(
             value = checked,
+            interactionSource = interactionSource,
+            indication = null,
             enabled = enabled,
             role = Role.Switch,
             onValueChange = { next ->
-                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                PiHaptics.toggle(haptic, next)
                 onCheckedChange(next)
             },
         )
@@ -368,29 +392,39 @@ fun PiSwitch(
     }
     Box(
         modifier = modifier
-            .alpha(if (enabled) 1f else 0.45f)
-            .size(width = 38.dp, height = 22.dp)
-            .clip(CircleShape)
-            .background(track)
-            .border(PiSpacing.hairlineThin, border, CircleShape)
-            .then(interactive)
-            .padding(2.dp),
-        contentAlignment = Alignment.CenterStart,
+            .size(width = 44.dp, height = 36.dp)
+            .then(interactive),
+        contentAlignment = Alignment.Center,
     ) {
         Box(
-            Modifier
-                .offset(x = knobOffset)
-                .size(16.dp)
+            modifier = Modifier
+                .alpha(if (enabled) 1f else 0.45f)
+                .size(width = 38.dp, height = 22.dp)
                 .clip(CircleShape)
-                .background(knobColor),
-        )
+                .background(track)
+                .border(PiSpacing.hairlineThin, border, CircleShape)
+                .padding(2.dp),
+            contentAlignment = Alignment.CenterStart,
+        ) {
+            Box(
+                Modifier
+                    .offset(x = knobOffset)
+                    .size(16.dp)
+                    .graphicsLayer {
+                        scaleX = knobScale
+                        scaleY = knobScale
+                    }
+                    .clip(CircleShape)
+                    .background(knobColor),
+            )
+        }
     }
 }
 
 /**
  * Bespoke Studio slim-track slider (zero Material 3 `Slider`).
- * Supports both linear value tracks (`trackBrush == null`) and full-spectrum gradient tracks
- * (`trackBrush != null`).
+ * Supports linear and full-spectrum gradient tracks, spring thumb bloom while dragging,
+ * and semantic `SegmentFrequentTick` haptic detents on discrete steps and endpoints.
  */
 @Composable
 fun PiSlider(
@@ -409,6 +443,7 @@ fun PiSlider(
 ) {
     val palette = PiTheme.palette
     val isDark = PiTheme.isDark
+    val haptic = LocalHapticFeedback.current
     val density = LocalDensity.current
     val thumbPx = with(density) { thumbRadius.toPx() }
     val trackHeightPx = with(density) { trackHeight.toPx() }
@@ -417,6 +452,14 @@ fun PiSlider(
     val span = (end - start).coerceAtLeast(1e-6f)
     val fraction = ((value - start) / span).coerceIn(0f, 1f)
     var widthPx by remember { mutableFloatStateOf(0f) }
+    var dragging by remember { mutableStateOf(false) }
+    var lastDetent by remember(steps) { mutableFloatStateOf(Float.NaN) }
+
+    val thumbScale by animateFloatAsState(
+        targetValue = if (dragging && enabled) 1.18f else 1f,
+        animationSpec = PiMotion.spatialFast(),
+        label = "piSliderThumbScale",
+    )
 
     val latestOnChange by rememberUpdatedState(onValueChange)
     val latestOnFinished by rememberUpdatedState(onValueChangeFinished)
@@ -434,6 +477,24 @@ fun PiSlider(
         return (start + snappedFrac * span).coerceIn(start, end)
     }
 
+    fun emitValueWithDetent(next: Float) {
+        if (steps > 0) {
+            if (next != lastDetent) {
+                lastDetent = next
+                PiHaptics.tick(haptic)
+            }
+        } else {
+            val atEdge = next <= start + 1e-4f || next >= end - 1e-4f
+            if (atEdge && next != lastDetent) {
+                lastDetent = next
+                PiHaptics.tick(haptic)
+            } else if (!atEdge) {
+                lastDetent = Float.NaN
+            }
+        }
+        latestOnChange(next)
+    }
+
     val inactiveTrackColor = MaterialTheme.colorScheme.outline.copy(alpha = if (isDark) 0.55f else 0.45f)
     val resolvedThumbFill = thumbFillColor ?: if (trackBrush != null) Color.White else MaterialTheme.colorScheme.onSurface
     val thumbRingColor = if (trackBrush != null) {
@@ -445,25 +506,34 @@ fun PiSlider(
     Canvas(
         modifier = modifier
             .fillMaxWidth()
-            .height(36.dp)
+            .height(44.dp)
             .alpha(if (enabled) 1f else 0.42f)
             .onSizeChanged { widthPx = it.width.toFloat() }
             .pointerInput(start, end, steps) {
                 detectTapGestures { offset ->
                     if (latestEnabled) {
-                        latestOnChange(mapOffsetToValue(offset.x))
+                        emitValueWithDetent(mapOffsetToValue(offset.x))
                         latestOnFinished?.invoke()
                     }
                 }
             }
             .pointerInput(start, end, steps) {
                 detectHorizontalDragGestures(
-                    onDragEnd = { if (latestEnabled) latestOnFinished?.invoke() },
-                    onDragCancel = { if (latestEnabled) latestOnFinished?.invoke() },
+                    onDragStart = {
+                        if (latestEnabled) dragging = true
+                    },
+                    onDragEnd = {
+                        dragging = false
+                        if (latestEnabled) latestOnFinished?.invoke()
+                    },
+                    onDragCancel = {
+                        dragging = false
+                        if (latestEnabled) latestOnFinished?.invoke()
+                    },
                 ) { change, _ ->
                     if (!latestEnabled) return@detectHorizontalDragGestures
                     change.consume()
-                    latestOnChange(mapOffsetToValue(change.position.x))
+                    emitValueWithDetent(mapOffsetToValue(change.position.x))
                 }
             },
     ) {
@@ -507,14 +577,15 @@ fun PiSlider(
         }
 
         val cx = left + trackW * fraction
+        val drawnRadius = thumbPx * thumbScale
         drawCircle(
             color = resolvedThumbFill,
-            radius = thumbPx,
+            radius = drawnRadius,
             center = Offset(cx, cy),
         )
         drawCircle(
             color = thumbRingColor,
-            radius = thumbPx,
+            radius = drawnRadius,
             center = Offset(cx, cy),
             style = Stroke(width = 1.5.dp.toPx()),
         )
@@ -540,7 +611,7 @@ fun PiDivider(
  *  - Clears platform `FLAG_DIM_BEHIND` so custom scrims never double-stack or flash;
  *  - Keeps system status/navigation bars truly transparent with matching icon polarity and
  *    disables Android 10+ navigation-bar contrast enforcement (no white bottom strip on HyperOS);
- *  - Ensures `SOFT_INPUT_ADJUST_RESIZE` so `WindowInsets.ime` reports reliably across API 26–36.
+ *  - On pre-API-30 devices ensures `SOFT_INPUT_ADJUST_RESIZE` so `WindowInsets.ime` reports reliably.
  */
 private const val DIALOG_BLUR_BEHIND_RADIUS_PX = 20
 
@@ -569,19 +640,23 @@ fun ConfigurePiDialogWindow(isDark: Boolean, blurBehind: Boolean = false) {
         if ((w.attributes.flags and WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS) == 0) {
             w.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS)
         }
-        val adjustMode = w.attributes.softInputMode and WindowManager.LayoutParams.SOFT_INPUT_MASK_ADJUST
-        if (adjustMode != WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE) {
-            val stateMode = w.attributes.softInputMode and WindowManager.LayoutParams.SOFT_INPUT_MASK_STATE
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+            val adjustMode = w.attributes.softInputMode and WindowManager.LayoutParams.SOFT_INPUT_MASK_ADJUST
             @Suppress("DEPRECATION")
-            w.setSoftInputMode(stateMode or WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+            if (adjustMode != WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE) {
+                val stateMode = w.attributes.softInputMode and WindowManager.LayoutParams.SOFT_INPUT_MASK_STATE
+                w.setSoftInputMode(stateMode or WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+            }
         }
-        @Suppress("DEPRECATION")
-        if (w.statusBarColor != AndroidColor.TRANSPARENT) {
-            w.statusBarColor = AndroidColor.TRANSPARENT
-        }
-        @Suppress("DEPRECATION")
-        if (w.navigationBarColor != AndroidColor.TRANSPARENT) {
-            w.navigationBarColor = AndroidColor.TRANSPARENT
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.VANILLA_ICE_CREAM) {
+            @Suppress("DEPRECATION")
+            if (w.statusBarColor != AndroidColor.TRANSPARENT) {
+                w.statusBarColor = AndroidColor.TRANSPARENT
+            }
+            @Suppress("DEPRECATION")
+            if (w.navigationBarColor != AndroidColor.TRANSPARENT) {
+                w.navigationBarColor = AndroidColor.TRANSPARENT
+            }
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             w.isNavigationBarContrastEnforced = false

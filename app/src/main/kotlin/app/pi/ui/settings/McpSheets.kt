@@ -1,5 +1,6 @@
 package app.pi.ui.settings
 
+import app.pi.ui.theme.PiHaptics
 import android.content.ClipboardManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -42,7 +43,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
@@ -170,7 +170,7 @@ private fun McpInlinePasteChip(onPaste: (String) -> Unit) {
             val cm = context.getSystemService(ClipboardManager::class.java)
             val clip = cm?.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(context)?.toString()?.trim().orEmpty()
             if (clip.isNotEmpty()) {
-                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                PiHaptics.tap(haptic)
                 onPaste(clip)
             }
         },
@@ -612,7 +612,7 @@ internal fun McpEditSheet(
                                 }
                                 Surface(
                                     onClick = {
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        PiHaptics.tap(haptic)
                                         draft = draft.copy(exposure = option)
                                     },
                                     modifier = Modifier.weight(1f),
@@ -1044,7 +1044,7 @@ internal fun McpImportSheet(
                         val cm = context.getSystemService(ClipboardManager::class.java)
                         val clip = cm?.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(context)?.toString()
                         if (!clip.isNullOrBlank()) {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            PiHaptics.tap(haptic)
                             text = clip
                             readError = null
                         }
@@ -1062,7 +1062,7 @@ internal fun McpImportSheet(
                             val el = Json.parseToJsonElement(text.trim())
                             text = mcpPrettyJson.encodeToString(JsonElement.serializer(), el)
                             readError = null
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            PiHaptics.tap(haptic)
                         }.onFailure {
                             readError = tr("JSON 语法有误，无法格式化", "Invalid JSON syntax; cannot format")
                         }

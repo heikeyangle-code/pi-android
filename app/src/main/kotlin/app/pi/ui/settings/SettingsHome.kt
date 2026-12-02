@@ -90,12 +90,16 @@ fun SettingsHome(
     val scrolled by remember(listState) {
         androidx.compose.runtime.derivedStateOf { listState.canScrollBackward }
     }
+    val screenWidthDp = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp.dp
+    val wideExtraPad = ((screenWidthDp - PiSpacing.maxReadableWidth) / 2).coerceAtLeast(0.dp)
     Column(Modifier.fillMaxSize().settingsPageTopInset(contentPadding)) {
         PiTopBar(title = tr("设置", "Settings"), onBack = onBack, scrolled = scrolled)
         LazyColumn(
             state = listState,
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(
+                start = wideExtraPad,
+                end = wideExtraPad,
                 top = 8.dp,
                 bottom = contentPadding.calculateBottomPadding() + PiSpacing.scrollBottom,
             ),

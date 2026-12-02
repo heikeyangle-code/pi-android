@@ -406,6 +406,8 @@ internal fun WsRow(
         )
         onClick != null -> Modifier.clickable(onClick = onClick)
         onLongClick != null -> Modifier.combinedClickable(
+            interactionSource = androidx.compose.runtime.remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
+            indication = null,
             onClick = {},
             onLongClick = onLongClick,
         )

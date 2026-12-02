@@ -1,5 +1,6 @@
 package app.pi.ui.settings
 
+import app.pi.ui.theme.PiHaptics
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -210,7 +211,7 @@ internal fun PiThemeStudioSheet(
                                 active = isDark,
                                 onClick = {
                                     if (!isDark) {
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        PiHaptics.tap(haptic)
                                         isDark = true
                                         val p = activePreset
                                         if (p != null) {
@@ -228,7 +229,7 @@ internal fun PiThemeStudioSheet(
                                 active = !isDark,
                                 onClick = {
                                     if (isDark) {
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        PiHaptics.tap(haptic)
                                         isDark = false
                                         val p = activePreset
                                         if (p != null) {
@@ -255,7 +256,7 @@ internal fun PiThemeStudioSheet(
                             val pDot = PiThemeStudio.presetDotColor(preset, isDark)
                             Surface(
                                 onClick = {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    PiHaptics.tap(haptic)
                                     applyMasterPreset(preset, dark = isDark)
                                 },
                                 shape = RoundedCornerShape(10.dp),
@@ -322,7 +323,7 @@ internal fun PiThemeStudioSheet(
                             val active = canvas.id == selectedCanvas.id
                             Surface(
                                 onClick = {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    PiHaptics.tap(haptic)
                                     activePreset = null
                                     selectedCanvas = canvas
                                     syncAutoName(canvas, selectedAccent, accentHue)
@@ -417,7 +418,7 @@ internal fun PiThemeStudioSheet(
                                             shape = CircleShape,
                                         )
                                         .clickable {
-                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            PiHaptics.tap(haptic)
                                             activePreset = null
                                             selectedAccent = swatch
                                             accentHue = swatch.hue
@@ -479,7 +480,7 @@ internal fun PiThemeStudioSheet(
                             val active = option == mood
                             Surface(
                                 onClick = {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    PiHaptics.tap(haptic)
                                     mood = option
                                 },
                                 modifier = Modifier.weight(1f),
@@ -535,7 +536,7 @@ internal fun PiThemeStudioSheet(
                     }
                     Surface(
                         onClick = {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            PiHaptics.tap(haptic)
                             saveDualPair = !saveDualPair
                         },
                         modifier = Modifier.fillMaxWidth(),
@@ -571,7 +572,7 @@ internal fun PiThemeStudioSheet(
                             PiSettingsSwitch(
                                 checked = saveDualPair,
                                 onCheckedChange = {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    PiHaptics.tap(haptic)
                                     saveDualPair = it
                                 },
                             )

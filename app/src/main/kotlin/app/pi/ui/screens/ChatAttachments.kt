@@ -1,5 +1,6 @@
 package app.pi.ui.screens
 
+import app.pi.ui.theme.PiHaptics
 import androidx.compose.ui.semantics.contentDescription
 import app.pi.ui.blocks.PiImageCache
 import app.pi.ui.blocks.decodePiImage
@@ -394,7 +395,7 @@ internal fun AttachmentThumb(
         }
         Surface(
             onClick = {
-                haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
+                PiHaptics.tap(haptic)
                 onRemove()
             },
             modifier = Modifier
@@ -937,7 +938,7 @@ private fun AttachmentSourceTile(
     val shape = RoundedCornerShape(14.dp)
     Surface(
         onClick = {
-            haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
+            PiHaptics.tap(haptic)
             onClick()
         },
         modifier = modifier,

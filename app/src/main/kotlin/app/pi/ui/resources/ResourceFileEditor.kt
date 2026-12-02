@@ -1,6 +1,6 @@
 package app.pi.ui.resources
 
-import androidx.activity.compose.BackHandler
+import app.pi.ui.theme.piPredictiveBackPreview
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -140,7 +140,16 @@ internal fun ResourceFileEditor(
             onClose()
         }
     }
-    BackHandler(enabled = true) { leave() }
+    val backProgress = remember { androidx.compose.animation.core.Animatable(0f) }
+    androidx.activity.compose.PredictiveBackHandler(enabled = true) { progress ->
+        try {
+            progress.collect { backProgress.snapTo(it.progress) }
+            leave()
+            backProgress.snapTo(0f)
+        } catch (_: kotlinx.coroutines.CancellationException) {
+            scope.launch { backProgress.animateTo(0f, app.pi.ui.theme.PiMotion.spatialFast()) }
+        }
+    }
 
     fun save() {
         val cur = d ?: return
@@ -167,7 +176,7 @@ internal fun ResourceFileEditor(
 
     val editorScroll = rememberScrollState()
     // PiRoot 已经在非对话目的地挂载了 imePadding()，这里不重复加，避免软键盘弹起时双倍抬升。
-    Column(Modifier.fillMaxSize()) {
+    Column(Modifier.fillMaxSize().piPredictiveBackPreview { backProgress.value }) {
         PiTopBar(
             title = d?.rel?.substringAfterLast('/') ?: tr("编辑文件", "Edit File"),
             subtitle = d?.let { listOfNotNull(it.scope.label.ifEmpty { null }, it.kind.label).joinToString(" · ") },

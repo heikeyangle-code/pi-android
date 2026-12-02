@@ -258,15 +258,21 @@ fun PiTopBar(
 ) {
     val palette = PiTheme.palette
     val hairlineColor = palette.borderMuted.copy(alpha = 0.55f)
+    val hairlineAlpha = androidx.compose.animation.core.animateFloatAsState(
+        targetValue = if (scrolled) 1f else 0f,
+        animationSpec = app.pi.ui.theme.PiMotion.effectsFast(),
+        label = "topbar-hairline-alpha",
+    )
     Column(
         modifier
             .fillMaxWidth()
             .background(palette.pageBg)
             .drawBehind {
-                if (scrolled) {
+                val a = hairlineAlpha.value
+                if (a > 0.01f) {
                     val strokePx = PiSpacing.hairlineThin.toPx()
                     drawLine(
-                        color = hairlineColor,
+                        color = hairlineColor.copy(alpha = hairlineColor.alpha * a),
                         start = Offset(0f, size.height - strokePx / 2f),
                         end = Offset(size.width, size.height - strokePx / 2f),
                         strokeWidth = strokePx,
@@ -346,9 +352,10 @@ fun PiTopBarIcon(
     highlighted: Boolean = false,
 ) {
     val accent = PiTheme.palette.accent
+    val haptic = LocalHapticFeedback.current
     val bg by animateColorAsState(
         targetValue = if (highlighted) accent.copy(alpha = 0.14f) else Color.Transparent,
-        animationSpec = tween(150),
+        animationSpec = app.pi.ui.theme.PiMotion.effectsFast(),
         label = "topbar-icon-bg",
     )
     val iconInteraction = remember { MutableInteractionSource() }
@@ -362,7 +369,10 @@ fun PiTopBarIcon(
                 interactionSource = iconInteraction,
                 indication = LocalIndication.current,
                 onClickLabel = contentDescription,
-                onClick = onClick,
+                onClick = {
+                    app.pi.ui.theme.PiHaptics.tap(haptic)
+                    onClick()
+                },
             ),
         contentAlignment = Alignment.Center,
     ) {
@@ -389,7 +399,7 @@ fun PiSeg(
 ) {
     val haptic = LocalHapticFeedback.current
     val isDark = PiTheme.isDark
-    val segSpring = spring<Color>(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMedium)
+    val segSpring = app.pi.ui.theme.PiMotion.effectsFast<Color>()
     val trackBg = if (isDark) {
         MaterialTheme.colorScheme.surfaceContainerLow
     } else {
@@ -448,7 +458,7 @@ fun PiSeg(
                     )
                     .clickable(enabled = enabled) {
                         if (!selected) {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            app.pi.ui.theme.PiHaptics.tick(haptic)
                             onSelect(index)
                         }
                     }
@@ -972,10 +982,7 @@ fun PiRoot() {
                     overlayScope.launch {
                         overlayBackProgress.animateTo(
                             targetValue = 0f,
-                            animationSpec = spring(
-                                dampingRatio = Spring.DampingRatioNoBouncy,
-                                stiffness = Spring.StiffnessMedium,
-                            ),
+                            animationSpec = app.pi.ui.theme.PiMotion.spatialFast(),
                         )
                     }
                 }

@@ -1,8 +1,9 @@
 package app.pi.ui.screens
 
-import androidx.activity.compose.BackHandler
+import androidx.activity.compose.PredictiveBackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import app.pi.ui.theme.piPredictiveBackPreview
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -259,19 +260,26 @@ fun ProjectScreen(
     var clipboard by remember { mutableStateOf<WorkspaceClipboard?>(null) }
 
     // Predictable gesture Back: multi-select -> search -> step up folder -> home -> exit to Chat.
-    BackHandler(enabled = true) {
-        when {
-            selectionMode -> {
-                selectionMode = false
-                selectedPaths = emptySet()
+    val backProgress = remember { androidx.compose.animation.core.Animatable(0f) }
+    PredictiveBackHandler(enabled = true) { progress ->
+        try {
+            progress.collect { backProgress.snapTo(it.progress) }
+            when {
+                selectionMode -> {
+                    selectionMode = false
+                    selectedPaths = emptySet()
+                }
+                filterOpen -> {
+                    filterOpen = false
+                    filterText = ""
+                }
+                atProjectRoot -> onBack()
+                crumbs.isNotEmpty() -> navigateTo(browsingHostFs, crumbs.dropLast(1))
+                else -> goHome()
             }
-            filterOpen -> {
-                filterOpen = false
-                filterText = ""
-            }
-            atProjectRoot -> onBack()
-            crumbs.isNotEmpty() -> navigateTo(browsingHostFs, crumbs.dropLast(1))
-            else -> goHome()
+            backProgress.snapTo(0f)
+        } catch (_: kotlinx.coroutines.CancellationException) {
+            scope.launch { backProgress.animateTo(0f, app.pi.ui.theme.PiMotion.spatialFast()) }
         }
     }
 
@@ -744,7 +752,7 @@ fun ProjectScreen(
         derivedStateOf { listState.canScrollBackward }
     }
 
-    Box(Modifier.fillMaxSize()) {
+    Box(Modifier.fillMaxSize().piPredictiveBackPreview { backProgress.value }) {
         Column(Modifier.fillMaxSize().settingsPageTopInset(contentPadding)) {
             val currentEntry = remember(workspaceEntries, workspaceState.name) {
                 workspaceEntries.firstOrNull { it.name == workspaceState.name }

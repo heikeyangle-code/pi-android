@@ -567,7 +567,7 @@ internal object PiMathRenderEngine : PiSvgEngine {
                     // 以及后台档位 BACKGROUND(40)/MODERATE(60)/COMPLETE(80)。
                     // **跳过 UI_HIDDEN(20)**：它只表示"App 切到后台"，几乎每次切应用都发，
                     // 在那里拆宿主会让用户切回来时看到一次"源码"闪一下，而当时并不缺内存。
-                    val pressured = level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW &&
+                    val pressured = level >= 10 &&
                         level != android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN
                     if (pressured) {
                         cache.clear()
@@ -577,6 +577,7 @@ internal object PiMathRenderEngine : PiSvgEngine {
 
                 override fun onConfigurationChanged(newConfig: android.content.res.Configuration) = Unit
 
+                @Deprecated("Deprecated in Android 14")
                 override fun onLowMemory() {
                     cache.clear()
                     disposeHost("系统内存不足（onLowMemory）")

@@ -1,5 +1,7 @@
 package app.pi.ui.extension
 
+import app.pi.ui.theme.PiHaptics
+import app.pi.ui.components.readPlainText
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -49,8 +51,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
@@ -330,7 +331,7 @@ private fun SelectOptionRow(
             .fillMaxWidth()
             .heightIn(min = SelectOptionMinHeight)
             .clickable(role = Role.Button) {
-                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                PiHaptics.tap(haptic)
                 onAnswer(dialogId, ExtensionAnswer.Value(option))
             }
             .padding(horizontal = 14.dp, vertical = 11.dp),
@@ -397,7 +398,7 @@ private fun EditorSheetContent(
     onAnswer: (String, ExtensionAnswer) -> Unit,
 ) {
     val lines = remember(draft) { if (draft.isEmpty()) 0 else draft.count { it == '\n' } + 1 }
-    val clipboard = LocalClipboardManager.current
+    val clipboard = LocalClipboard.current
     val haptic = LocalHapticFeedback.current
 
     Column(
@@ -444,8 +445,8 @@ private fun EditorSheetContent(
                         .clip(CircleShape)
                         .background(PiTheme.palette.accent.copy(alpha = 0.12f))
                         .clickable(role = Role.Button) {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            val clip = clipboard.getText()?.text
+                            PiHaptics.tap(haptic)
+                            val clip = clipboard.readPlainText()
                             if (!clip.isNullOrEmpty()) onDraftChange(if (draft.isEmpty()) clip else draft + clip)
                         }
                         .padding(horizontal = 11.dp, vertical = 6.dp),
@@ -471,7 +472,7 @@ private fun EditorSheetContent(
                             .clip(CircleShape)
                             .background(PiSheetChromeMetrics.sheetControlBg)
                             .clickable(role = Role.Button) {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                PiHaptics.tap(haptic)
                                 onDraftChange("")
                             }
                             .padding(horizontal = 11.dp, vertical = 6.dp),

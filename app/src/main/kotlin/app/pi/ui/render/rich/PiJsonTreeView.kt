@@ -1,5 +1,6 @@
 package app.pi.ui.render.rich
 
+import app.pi.ui.components.copyText
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -17,8 +18,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalClipboardManager
-import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.unit.dp
 import app.pi.i18n.tr
 import app.pi.ui.theme.PiTheme
@@ -75,7 +75,7 @@ fun PiJsonTreeView(
     val tree = result as? JsonTreeResult.Tree
     var mode by rememberSaveable(source, initialMode) { mutableStateOf(initialMode) }
 
-    val clipboard = LocalClipboardManager.current
+    val clipboard = LocalClipboard.current
     var feedback by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(feedback) {
         if (feedback != null) {
@@ -107,7 +107,7 @@ fun PiJsonTreeView(
             PiJsonTreeBody(
                 root = tree.root,
                 onCopy = { text, label ->
-                    clipboard.setText(AnnotatedString(text))
+                    clipboard.copyText(text)
                     feedback = tr("已复制$label", "Copied $label")
                 },
             )

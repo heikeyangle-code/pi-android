@@ -1,5 +1,6 @@
 package app.pi.ui.settings
 
+import app.pi.ui.components.piPressScale
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
@@ -29,6 +30,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -310,13 +312,14 @@ internal fun PiSettingsChip(
     val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
     val palette = PiTheme.palette
     val chipShape = RoundedCornerShape(8.dp)
+    val chipInteraction = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
     val bg by animateColorAsState(
         targetValue = if (active) {
             palette.accent.copy(alpha = 0.14f)
         } else {
             palette.cardBg
         },
-        animationSpec = tween(140),
+        animationSpec = app.pi.ui.theme.PiMotion.effectsFast(),
         label = "chipBg",
     )
     val borderColor by animateColorAsState(
@@ -325,19 +328,27 @@ internal fun PiSettingsChip(
         } else {
             palette.borderMuted.copy(alpha = 0.70f)
         },
-        animationSpec = tween(140),
+        animationSpec = app.pi.ui.theme.PiMotion.effectsFast(),
         label = "chipBorder",
     )
     val fg = if (active) palette.accent else palette.text.copy(alpha = 0.82f)
     Row(
         modifier = modifier
+            .then(
+                if (enabled) Modifier.piPressScale(chipInteraction, pressedScale = 0.96f)
+                else Modifier,
+            )
             .alpha(if (enabled) 1f else 0.45f)
-            .height(32.dp)
+            .height(34.dp)
             .clip(chipShape)
             .background(bg)
             .border(if (active) 1.dp else PiSpacing.hairlineThin, borderColor, chipShape)
-            .clickable(enabled = enabled) {
-                haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
+            .clickable(
+                interactionSource = chipInteraction,
+                indication = androidx.compose.foundation.LocalIndication.current,
+                enabled = enabled,
+            ) {
+                app.pi.ui.theme.PiHaptics.tap(haptic)
                 onClick()
             }
             .padding(horizontal = 11.dp),

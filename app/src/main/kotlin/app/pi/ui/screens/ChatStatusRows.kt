@@ -1,5 +1,6 @@
 package app.pi.ui.screens
 
+import app.pi.ui.theme.PiHaptics
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -32,7 +33,6 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.lerp
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -91,7 +91,7 @@ internal fun StatusActionRow(text: String, actionLabel: String, onAction: () -> 
                     .background(lerp(palette.pageBg, palette.cardBg, 0.35f))
                     .border(0.5.dp, palette.borderMuted.copy(alpha = 0.60f), btnShape)
                     .clickable(onClickLabel = actionLabel) {
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        PiHaptics.tap(haptic)
                         onAction()
                     }
                     .padding(horizontal = 10.dp, vertical = 4.dp),
@@ -188,7 +188,7 @@ internal fun QueueRow(
                             .background(lerp(palette.pageBg, palette.cardBg, 0.35f))
                             .border(0.5.dp, palette.borderMuted.copy(alpha = 0.50f), tagShape)
                             .clickable(onClickLabel = tr("切换队列投递方式", "Configure queue delivery mode")) {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                PiHaptics.tap(haptic)
                                 onOpenQueuePolicy()
                             }
                             .padding(horizontal = 6.dp, vertical = 1.5.dp),
@@ -206,7 +206,7 @@ internal fun QueueRow(
                     modifier = Modifier
                         .clip(RoundedCornerShape(7.dp))
                         .clickable(onClickLabel = tr("收回排队消息到输入框编辑", "Restore queued messages to composer")) {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            PiHaptics.tap(haptic)
                             onRestore()
                         }
                         .padding(horizontal = 6.dp, vertical = 3.dp),

@@ -3,9 +3,7 @@ package app.pi.ui.components
 import android.animation.ValueAnimator
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutLinearInEasing
-import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animate
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.Orientation
@@ -44,6 +42,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
@@ -51,10 +50,14 @@ import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import app.pi.ui.theme.PiHaptics
+import app.pi.ui.theme.PiMotion
+import app.pi.ui.theme.PiRubberBand
 import app.pi.ui.theme.PiTheme
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -73,9 +76,9 @@ import kotlinx.coroutines.launch
  * 本实现基于原生全屏 `Dialog` + [PiSheetChromeFrame]，具备三项硬保障：
  *  1. **零幽灵窗口保证**：面板始终位于正常布局位，首帧即非零可见（不依赖 `Hidden -> Expanded`
  *     异步状态机），入场动画在 `finally` 中强制对齐 `1f`，即使被打断也不会滞留透明层；
- *  2. **双路径跟手下拉 + 自愈防卡**：顶部把手区直拖（兼容终端画布等吞滚动内容）与列表区
- *     `NestedScrollConnection` 到达顶后下拉关闭协同工作；松手触发关闭后若调用方拦截未卸载，
- *     180ms 后自动弹回 `0f`，绝不滞留屏外；
+ *  2. **双路径跟手下拉 + 过拉阻尼回弹 + 自愈防卡**：顶部把手区直拖（含越过关闭阈值触感提示与
+ *     上拉弹性阻尼）与列表区 `NestedScrollConnection` 到达顶后下拉关闭协同工作；松手触发关闭后
+ *     若调用方拦截未卸载，180ms 后自动弹回 `0f`，绝不滞留屏外；
  *  3. **Edge-to-Edge 与软键盘一次到位**：[ConfigurePiDialogWindow] 铺满状态栏与手势条（消除
  *     HyperOS 浅色底部白条与首帧双暗幕），底部统一通过 `navigationBars.union(ime)` +
  *     `consumeWindowInsets` 避让手势条与软键盘，内部调用方叠加 `imePadding()` 也不会双倍留白。
@@ -100,7 +103,7 @@ fun PiSheet(
     val isDark = PiTheme.isDark
     val palette = PiTheme.palette
     val topEdgeColor = remember(palette.borderMuted, isDark) {
-        palette.borderMuted.copy(alpha = if (isDark) 0.72f else 0.48f)
+        if (isDark) Color.White.copy(alpha = 0.14f) else palette.borderMuted.copy(alpha = 0.48f)
     }
     var dismissTrigger by remember { mutableStateOf<(() -> Unit)?>(null) }
 
@@ -118,26 +121,43 @@ fun PiSheet(
         val animEnabled = remember { ValueAnimator.areAnimatorsEnabled() }
         val scope = rememberCoroutineScope()
         val density = LocalDensity.current
+        val haptic = LocalHapticFeedback.current
         // 首帧即从 0.15f 起步（非 0f），杜绝任何极端情况下出现 0 透明度全屏吃触控窗口。
         val enter = remember { Animatable(if (animEnabled) 0.15f else 1f) }
         var dragOffsetPx by remember { mutableFloatStateOf(0f) }
         var sheetHeightPx by remember { mutableFloatStateOf(0f) }
         var dismissing by remember { mutableStateOf(false) }
+        var crossedDismissThreshold by remember { mutableStateOf(false) }
         var settleJob by remember { mutableStateOf<Job?>(null) }
 
         val enterSlidePx = with(density) { PiSheetEnterSlide.toPx() }
         val dismissThresholdMaxPx = with(density) { PiSheetDismissThresholdMax.toPx() }
         val flingVelocityThresholdPx = with(density) { PiSheetDismissFlingVelocity.toPx() }
+        val maxUpOverscrollPx = with(density) { PiSheetUpOverscrollMax.toPx() }
+
+        fun currentDismissThreshold(): Float = if (sheetHeightPx > 0f) {
+            minOf(sheetHeightPx * 0.28f, dismissThresholdMaxPx)
+        } else {
+            dismissThresholdMaxPx
+        }
+
+        fun updateDragOffset(next: Float) {
+            dragOffsetPx = next
+            val threshold = currentDismissThreshold()
+            if (next >= threshold && !crossedDismissThreshold) {
+                crossedDismissThreshold = true
+                PiHaptics.threshold(haptic)
+            } else if (next < threshold * 0.85f && crossedDismissThreshold) {
+                crossedDismissThreshold = false
+            }
+        }
 
         LaunchedEffect(Unit) {
             if (animEnabled) {
                 try {
                     enter.animateTo(
                         targetValue = 1f,
-                        animationSpec = spring(
-                            dampingRatio = 0.88f,
-                            stiffness = 520f,
-                        ),
+                        animationSpec = PiMotion.spatialDefault(),
                     )
                 } finally {
                     enter.snapTo(1f)
@@ -149,19 +169,21 @@ fun PiSheet(
             settleJob?.cancel()
             settleJob = null
             dismissing = false
+            crossedDismissThreshold = false
             dragOffsetPx = 0f
         }
 
         fun runDismissAnimation() {
             if (dismissing) return
             settleJob?.cancel()
+            crossedDismissThreshold = false
             settleJob = scope.launch {
                 dismissing = true
                 try {
                     if (animEnabled) {
                         val target = if (sheetHeightPx > 0f) sheetHeightPx else enterSlidePx * 2.5f
                         animate(
-                            initialValue = dragOffsetPx,
+                            initialValue = dragOffsetPx.coerceAtLeast(0f),
                             targetValue = target,
                             animationSpec = tween(
                                 durationMillis = 120,
@@ -178,10 +200,7 @@ fun PiSheet(
                     animate(
                         initialValue = dragOffsetPx,
                         targetValue = 0f,
-                        animationSpec = spring(
-                            dampingRatio = Spring.DampingRatioNoBouncy,
-                            stiffness = Spring.StiffnessMediumLow,
-                        ),
+                        animationSpec = PiMotion.spatialFast(),
                     ) { value, _ ->
                         dragOffsetPx = value
                     }
@@ -199,13 +218,11 @@ fun PiSheet(
 
         fun settleDrag(velocityY: Float) {
             if (dismissing) return
-            if (dragOffsetPx <= 0f && velocityY <= 0f) return
-            val threshold = if (sheetHeightPx > 0f) {
-                minOf(sheetHeightPx * 0.28f, dismissThresholdMaxPx)
-            } else {
-                dismissThresholdMaxPx
-            }
-            val shouldDismiss = velocityY > flingVelocityThresholdPx || dragOffsetPx > threshold
+            crossedDismissThreshold = false
+            if (dragOffsetPx == 0f && velocityY <= 0f) return
+            val threshold = currentDismissThreshold()
+            val shouldDismiss = dragOffsetPx >= 0f &&
+                (velocityY > flingVelocityThresholdPx || dragOffsetPx > threshold)
             if (shouldDismiss) {
                 runDismissAnimation()
             } else {
@@ -214,10 +231,7 @@ fun PiSheet(
                     animate(
                         initialValue = dragOffsetPx,
                         targetValue = 0f,
-                        animationSpec = spring(
-                            dampingRatio = Spring.DampingRatioNoBouncy,
-                            stiffness = Spring.StiffnessMediumLow,
-                        ),
+                        animationSpec = PiMotion.spatialFast(),
                     ) { value, _ ->
                         dragOffsetPx = value
                     }
@@ -234,7 +248,7 @@ fun PiSheet(
                         settleJob?.cancel()
                         val next = (dragOffsetPx + dy).coerceAtLeast(0f)
                         val consumedY = next - dragOffsetPx
-                        dragOffsetPx = next
+                        updateDragOffset(next)
                         return Offset(0f, consumedY)
                     }
                     return Offset.Zero
@@ -248,7 +262,7 @@ fun PiSheet(
                     if (dismissing) return Offset.Zero
                     if (source == NestedScrollSource.UserInput && available.y > 0f) {
                         settleJob?.cancel()
-                        dragOffsetPx = (dragOffsetPx + available.y).coerceAtLeast(0f)
+                        updateDragOffset((dragOffsetPx + available.y).coerceAtLeast(0f))
                         return Offset(0f, available.y)
                     }
                     return Offset.Zero
@@ -263,7 +277,7 @@ fun PiSheet(
                 }
 
                 override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
-                    if (dragOffsetPx > 0f && !dismissing && settleJob?.isActive != true) {
+                    if (dragOffsetPx != 0f && !dismissing && settleJob?.isActive != true) {
                         settleDrag(available.y)
                         return available
                     }
@@ -288,7 +302,7 @@ fun PiSheet(
                 modifier = Modifier
                     .matchParentSize()
                     .drawBehind {
-                        val dragFraction = if (sheetHeightPx > 0f) {
+                        val dragFraction = if (sheetHeightPx > 0f && dragOffsetPx > 0f) {
                             (1f - dragOffsetPx / sheetHeightPx).coerceIn(0f, 1f)
                         } else {
                             1f
@@ -313,7 +327,12 @@ fun PiSheet(
                     .onSizeChanged { sheetHeightPx = it.height.toFloat() }
                     .graphicsLayer {
                         val entrySlide = enterSlidePx * (1f - enter.value)
-                        translationY = (entrySlide + dragOffsetPx).coerceAtLeast(0f)
+                        val dragShift = if (dragOffsetPx >= 0f) {
+                            dragOffsetPx
+                        } else {
+                            PiRubberBand.damp(dragOffsetPx, maxUpOverscrollPx)
+                        }
+                        translationY = entrySlide + dragShift
                         alpha = (0.45f + 0.55f * enter.value).coerceIn(0f, 1f)
                     }
                     .nestedScroll(sheetNestedScroll)
@@ -321,9 +340,8 @@ fun PiSheet(
                         orientation = Orientation.Vertical,
                         state = rememberDraggableState { delta ->
                             if (dismissing) return@rememberDraggableState
-                            if (dragOffsetPx <= 0f && delta < 0f) return@rememberDraggableState
                             settleJob?.cancel()
-                            dragOffsetPx = (dragOffsetPx + delta).coerceAtLeast(0f)
+                            updateDragOffset(dragOffsetPx + delta)
                         },
                         onDragStopped = { velocity -> settleDrag(velocity) },
                     )
@@ -357,3 +375,4 @@ private val PiSheetTopClearance = 12.dp
 private val PiSheetEnterSlide = 52.dp
 private val PiSheetDismissThresholdMax = 116.dp
 private val PiSheetDismissFlingVelocity = 880.dp
+private val PiSheetUpOverscrollMax = 14.dp

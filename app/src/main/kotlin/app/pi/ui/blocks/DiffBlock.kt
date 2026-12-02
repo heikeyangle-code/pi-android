@@ -118,11 +118,15 @@ fun DiffBlock(
     // 长按复制差异正文（与工具卡同一个 `ToolActionMenu`）。只加交互，不改任何绘制。
     ToolActionMenu(command = null, output = item.diffText, fullOutputPath = null) {
         BlockColumn(modifier) {
-            val chevronAngle = animateFloatAsState(if (expanded) 90f else 0f, label = "diff-chevron")
+            val chevronAngle = animateFloatAsState(
+                targetValue = if (expanded) 90f else 0f,
+                animationSpec = app.pi.ui.theme.PiMotion.spatialFast(),
+                label = "diff-chevron",
+            )
             ToolRailFrame {
                 BlockCard(
                     color = palette.toolSuccessBg,
-                    modifier = Modifier.toggleContent(expanded, { expanded = !expanded }),
+                    innerModifier = Modifier.toggleContent(expanded, { expanded = !expanded }),
                     borderColor = null,
                     padding = ToolCardRowPadding,
                     shape = TOOL_CARD_SHAPE,

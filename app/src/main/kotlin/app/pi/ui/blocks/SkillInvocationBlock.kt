@@ -1,6 +1,6 @@
 package app.pi.ui.blocks
 
-import androidx.compose.animation.core.tween
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -61,10 +61,11 @@ fun SkillInvocationBlock(
             // `light.json:19,87`).
             color = palette.customMessageBg,
             borderColor = palette.customMessageLabel.copy(alpha = 0.20f),
+            innerModifier = Modifier.toggleContent(expanded, { expanded = !expanded }),
         ) {
-            // F28: pi's only toggle is the content region (see `ToggleContent`);
+            // F28: pi's only toggle is the content region (see `Modifier.toggleContent`);
             // the header row is not a separate hit target.
-            ToggleContent(expanded = expanded, onToggle = { expanded = !expanded }) {
+            Column(Modifier.fillMaxWidth()) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,

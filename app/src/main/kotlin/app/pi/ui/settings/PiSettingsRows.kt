@@ -1,5 +1,6 @@
 package app.pi.ui.settings
 
+import app.pi.ui.theme.PiHaptics
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -28,7 +29,6 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextAlign
@@ -70,7 +70,7 @@ fun PiSettingRow(
                         enabled = enabled,
                         role = Role.Switch,
                         onValueChange = { next ->
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            PiHaptics.tap(haptic)
                             onToggle(next)
                         },
                     ),
@@ -163,7 +163,7 @@ internal fun PiSettingsToggleRow(
                 enabled = enabled,
                 role = Role.Switch,
                 onValueChange = { next ->
-                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    PiHaptics.tap(haptic)
                     onCheckedChange(next)
                 },
             ),

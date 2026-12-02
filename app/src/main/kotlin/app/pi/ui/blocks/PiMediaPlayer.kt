@@ -1,5 +1,6 @@
 package app.pi.ui.blocks
 
+import app.pi.ui.theme.PiHaptics
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
@@ -75,7 +76,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -321,7 +321,7 @@ internal fun PiInlineMediaCard(
             .clip(shape)
             .border(PiSpacing.hairlineThin, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f), shape)
             .clickable(interactionSource = cardInteraction, indication = null) {
-                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                PiHaptics.tap(haptic)
                 openPlayer = true
             },
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -416,7 +416,7 @@ internal fun PiInlineMediaCard(
 
             IconButton(
                 onClick = {
-                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    PiHaptics.tap(haptic)
                     scope.launch {
                         val ready = withContext(Dispatchers.IO) {
                             runCatching { resolveShareableMediaFile(context, file) }.getOrDefault(file)
@@ -531,7 +531,7 @@ internal fun PiMediaPlayerDialog(
                             contentDescription = tr("保存到相册", "Save to Gallery"),
                             tint = fg,
                             onClick = {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                PiHaptics.tap(haptic)
                                 scope.launch {
                                     val res = withContext(Dispatchers.IO) {
                                         runCatching {
@@ -555,7 +555,7 @@ internal fun PiMediaPlayerDialog(
                             contentDescription = tr("分享", "Share"),
                             tint = fg,
                             onClick = {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                PiHaptics.tap(haptic)
                                 scope.launch {
                                     val ready = withContext(Dispatchers.IO) {
                                         runCatching { resolveShareableMediaFile(context, file) }.getOrDefault(file)
@@ -745,7 +745,7 @@ internal fun PiMediaPlayerSurface(
     }
 
     fun togglePlayback() {
-        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        PiHaptics.tap(haptic)
         if (player.isPlaying) {
             player.pause()
         } else {
@@ -755,7 +755,7 @@ internal fun PiMediaPlayerSurface(
     }
 
     fun seekBy(deltaMs: Long) {
-        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        PiHaptics.tap(haptic)
         val dur = player.duration.coerceAtLeast(durationMs).coerceAtLeast(0L)
         val target = (player.currentPosition + deltaMs).coerceIn(0L, if (dur > 0L) dur else Long.MAX_VALUE)
         player.seekTo(target)
@@ -1017,7 +1017,7 @@ internal fun PiMediaPlayerSurface(
                             .piPressScale(speedInteraction, pressedScale = 0.93f)
                             .clip(RoundedCornerShape(8.dp))
                             .clickable(interactionSource = speedInteraction, indication = null) {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                PiHaptics.tap(haptic)
                                 speedIndex = (speedIndex + 1) % SPEED_STEPS.size
                                 player.setPlaybackSpeed(SPEED_STEPS[speedIndex])
                             },
@@ -1102,7 +1102,7 @@ internal fun PiMediaPlayerSurface(
                                 contentDescription = if (ccEnabled) tr("关闭字幕", "Hide Subtitles") else tr("开启字幕", "Show Subtitles"),
                                 tint = if (ccEnabled) palette.accent else primaryFg.copy(alpha = 0.65f),
                                 onClick = {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    PiHaptics.tap(haptic)
                                     val next = !ccEnabled
                                     ccEnabled = next
                                     if (!next) activeSubtitleText = ""
@@ -1118,7 +1118,7 @@ internal fun PiMediaPlayerSurface(
                             contentDescription = if (muted) tr("取消静音", "Unmute") else tr("静音", "Mute"),
                             tint = if (muted) palette.warning else primaryFg.copy(alpha = 0.85f),
                             onClick = {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                PiHaptics.tap(haptic)
                                 muted = !muted
                                 player.volume = if (muted) 0f else 1f
                             },

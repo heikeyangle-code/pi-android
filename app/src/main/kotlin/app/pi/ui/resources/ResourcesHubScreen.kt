@@ -1,7 +1,8 @@
 package app.pi.ui.resources
 
-import androidx.activity.compose.BackHandler
 import androidx.compose.animation.togetherWith
+import app.pi.ui.theme.PiMotion
+import app.pi.ui.theme.piPredictiveBackPreview
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -108,10 +109,18 @@ internal fun ResourcesHubScreen(
     var editReturn by rememberSaveable { mutableStateOf("hub") }
     var showFlagsSheet by remember { mutableStateOf(false) }
     val edit: (String) -> Unit = { path -> editReturn = page; editPath = path; page = "edit" }
-    BackHandler(enabled = page != "hub" && page != "edit") { page = "hub" }
-
     val host = access()
     val scope = rememberCoroutineScope()
+    val backProgress = remember { androidx.compose.animation.core.Animatable(0f) }
+    androidx.activity.compose.PredictiveBackHandler(enabled = page != "hub" && page != "edit") { progress ->
+        try {
+            progress.collect { backProgress.snapTo(it.progress) }
+            page = "hub"
+            backProgress.snapTo(0f)
+        } catch (_: kotlinx.coroutines.CancellationException) {
+            scope.launch { backProgress.animateTo(0f, app.pi.ui.theme.PiMotion.spatialFast()) }
+        }
+    }
     val model = remember(host) { host?.let { ResourcesModel(it, scope) } }
     LaunchedEffect(model) {
         // 从项目页进来：直接落在项目层（项目没被信任时 effectiveLayer 仍回全局，页面照常说明原因）。
@@ -121,7 +130,12 @@ internal fun ResourcesHubScreen(
     // 回到枢纽（例如从包页回来）时数字可能变了：重读一次。
     DisposableEffect(page) { onDispose { if (page != "hub") model?.refresh() } }
 
-    Column(Modifier.fillMaxSize().settingsPageTopInset(contentPadding)) {
+    Column(
+        Modifier
+            .fillMaxSize()
+            .settingsPageTopInset(contentPadding)
+            .piPredictiveBackPreview { backProgress.value },
+    ) {
         if (host == null || model == null) {
             PiTopBar(title = tr("扩展与资源", "Extensions & Resources"), onBack = onBack)
             PiInfoNote(tr("引擎还没起来。资源由引擎里的 pi 加载与管理，起来之后这里才有内容。", "Engine is not running yet. Resources are loaded and managed by pi once the engine starts."))
@@ -131,20 +145,19 @@ internal fun ResourcesHubScreen(
             targetState = page,
             transitionSpec = {
                 val toChild = targetState != "hub" && (initialState == "hub" || targetState == "edit")
-                val ease = androidx.compose.animation.core.FastOutSlowInEasing
                 if (toChild) {
-                    (androidx.compose.animation.slideInHorizontally(androidx.compose.animation.core.tween(190, easing = ease)) { it / 6 } +
-                        androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(170)))
+                    (androidx.compose.animation.slideInHorizontally(PiMotion.spatialDefault()) { it / 6 } +
+                        androidx.compose.animation.fadeIn(PiMotion.effectsFast()))
                         .togetherWith(
-                            androidx.compose.animation.slideOutHorizontally(androidx.compose.animation.core.tween(160, easing = ease)) { -it / 12 } +
-                                androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(120)),
+                            androidx.compose.animation.slideOutHorizontally(PiMotion.spatialDefault()) { -it / 12 } +
+                                androidx.compose.animation.fadeOut(PiMotion.effectsFast()),
                         )
                 } else {
-                    (androidx.compose.animation.slideInHorizontally(androidx.compose.animation.core.tween(190, easing = ease)) { -it / 12 } +
-                        androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(170)))
+                    (androidx.compose.animation.slideInHorizontally(PiMotion.spatialDefault()) { -it / 12 } +
+                        androidx.compose.animation.fadeIn(PiMotion.effectsFast()))
                         .togetherWith(
-                            androidx.compose.animation.slideOutHorizontally(androidx.compose.animation.core.tween(160, easing = ease)) { it / 5 } +
-                                androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(120)),
+                            androidx.compose.animation.slideOutHorizontally(PiMotion.spatialDefault()) { it / 5 } +
+                                androidx.compose.animation.fadeOut(PiMotion.effectsFast()),
                         )
                 }
             },

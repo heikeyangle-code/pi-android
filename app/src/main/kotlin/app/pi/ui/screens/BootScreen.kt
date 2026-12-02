@@ -1,5 +1,6 @@
 package app.pi.ui.screens
 
+import app.pi.ui.theme.PiHaptics
 import android.animation.ValueAnimator
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -137,7 +138,7 @@ fun BootScreen(
                     BootButton(
                         label = tr("开始准备", "Get started"),
                         onClick = {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            PiHaptics.tap(haptic)
                             onRetry()
                         },
                         icon = Icons.AutoMirrored.Filled.ArrowForward,
@@ -177,7 +178,7 @@ fun BootScreen(
                         BootButton(
                             label = tr("重试启动", "Retry"),
                             onClick = {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                PiHaptics.tap(haptic)
                                 onRetry()
                             },
                             modifier = Modifier.weight(1f),
@@ -652,7 +653,7 @@ private fun BootErrorCard(message: String, detail: String?) {
                         .clip(RoundedCornerShape(999.dp))
                         .background(palette.error.copy(alpha = 0.12f))
                         .clickable {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            PiHaptics.tap(haptic)
                             val dump = buildString {
                                 append(message)
                                 if (!detail.isNullOrBlank()) {

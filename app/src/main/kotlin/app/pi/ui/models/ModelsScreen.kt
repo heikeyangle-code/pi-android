@@ -1,5 +1,6 @@
 package app.pi.ui.models
 
+import app.pi.ui.theme.PiHaptics
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -40,7 +41,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -476,7 +476,7 @@ fun ModelsScreen(
                         trailing = {
                             Surface(
                                 onClick = {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    PiHaptics.tap(haptic)
                                     form = FormRequest(ProviderForm(api = "openai-completions"), isNew = true)
                                 },
                                 shape = RoundedCornerShape(8.dp),
@@ -601,7 +601,7 @@ fun ModelsScreen(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clickable {
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        PiHaptics.tap(haptic)
                                         showAllProviders = !showAllProviders
                                     }
                                     .padding(horizontal = ModelsCardPadding, vertical = 11.dp),

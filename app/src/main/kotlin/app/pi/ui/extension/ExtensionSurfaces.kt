@@ -1,5 +1,7 @@
 package app.pi.ui.extension
 
+import app.pi.ui.theme.PiHaptics
+import app.pi.ui.components.copyText
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -81,7 +83,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
@@ -89,12 +90,11 @@ import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -572,7 +572,7 @@ private fun SurfaceSheetBody(
     val palette = PiTheme.palette
     val density = LocalDensity.current
     val haptic = LocalHapticFeedback.current
-    val clipboard = LocalClipboardManager.current
+    val clipboard = LocalClipboard.current
     val measurer = rememberTextMeasurer()
 
     var fitWidth by remember(surfaceId) { mutableStateOf(true) }
@@ -861,8 +861,8 @@ private fun SurfaceSheetBody(
                         active = copiedFlash,
                         leadingIcon = if (copiedFlash) Icons.Filled.Check else Icons.Filled.ContentCopy,
                         onClick = {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            clipboard.setText(AnnotatedString(trimEmptyEdgeLines(rows).joinToString("\n") { chromeText(it) }))
+                            PiHaptics.tap(haptic)
+                            clipboard.copyText(trimEmptyEdgeLines(rows).joinToString("\n") { chromeText(it) })
                             copiedFlash = true
                         },
                     )
@@ -940,13 +940,13 @@ private fun SurfaceSheetBody(
                                     val key = if (accX > 0f) SurfaceKeys.RIGHT else SurfaceKeys.LEFT
                                     accX += if (accX > 0f) -swipeStepPx else swipeStepPx
                                     accY *= 0.35f
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    PiHaptics.tap(haptic)
                                     latestOnInput(surfaceId, key)
                                 } else {
                                     val key = if (accY > 0f) SurfaceKeys.DOWN else SurfaceKeys.UP
                                     accY += if (accY > 0f) -swipeStepPx else swipeStepPx
                                     accX *= 0.35f
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    PiHaptics.tap(haptic)
                                     latestOnInput(surfaceId, key)
                                 }
                             }
@@ -1052,7 +1052,7 @@ private fun SurfaceSheetBody(
                     QuickLegendChip(
                         shortcut = sc,
                         onClick = {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            PiHaptics.tap(haptic)
                             onInput(surfaceId, sc.sendData)
                         },
                     )
@@ -1584,7 +1584,7 @@ private fun RepeatableKeySurface(
                 awaitEachGesture {
                     awaitFirstDown(requireUnconsumed = false)
                     pressed = true
-                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    PiHaptics.tap(haptic)
                     latestTrigger()
                     val repeatJob = if (repeatable) {
                         scope.launch {
@@ -1657,7 +1657,7 @@ private fun GamepadActionButton(
                 awaitEachGesture {
                     awaitFirstDown(requireUnconsumed = false)
                     pressed = true
-                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    PiHaptics.tap(haptic)
                     latestClick()
                     val repeatJob = if (repeatable) {
                         scope.launch {
@@ -1704,7 +1704,7 @@ private fun CompactRepeatKey(icon: ImageVector, label: String, onClick: () -> Un
                 awaitEachGesture {
                     awaitFirstDown(requireUnconsumed = false)
                     pressed = true
-                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    PiHaptics.tap(haptic)
                     latestClick()
                     val repeatJob = scope.launch {
                         delay(KEY_REPEAT_INITIAL_MS)
@@ -1774,7 +1774,7 @@ private fun DockActionButton(
             .background(bg)
             .border(PiSpacing.hairlineThin, border, shape)
             .clickable(role = Role.Button) {
-                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                PiHaptics.tap(haptic)
                 onClick()
             }
             .padding(horizontal = 9.dp),
@@ -1813,7 +1813,7 @@ private fun SecondaryKeyChip(label: String, danger: Boolean = false, onClick: ()
                 shape,
             )
             .clickable(role = Role.Button) {
-                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                PiHaptics.tap(haptic)
                 onClick()
             }
             .padding(horizontal = 10.dp, vertical = 6.dp),

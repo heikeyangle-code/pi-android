@@ -1,5 +1,6 @@
 package app.pi.ui.settings
 
+import app.pi.ui.theme.PiHaptics
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -26,7 +27,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -187,7 +187,7 @@ internal fun PiInlineSegmentRow(
                                 shape = RoundedCornerShape(7.dp),
                             )
                             .clickable(enabled = enabled) {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                PiHaptics.tap(haptic)
                                 onSelect(wire)
                             }
                             .padding(vertical = 8.dp, horizontal = 4.dp),
@@ -319,7 +319,7 @@ internal fun <T> PiInlinePresetRow(
                 val active = selected == value
                 Surface(
                     onClick = {
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        PiHaptics.tap(haptic)
                         onSelect(value)
                     },
                     enabled = enabled,

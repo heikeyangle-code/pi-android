@@ -1,5 +1,6 @@
 package app.pi.ui.render.rich
 
+import app.pi.ui.components.copyText
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -25,8 +26,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.platform.LocalClipboardManager
-import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.text.style.TextOverflow
@@ -113,7 +113,7 @@ fun PiStackTraceCard(
 ) {
     val palette = PiTheme.palette
     val shape = RoundedCornerShape(12.dp)
-    val clipboard = LocalClipboardManager.current
+    val clipboard = LocalClipboard.current
     var copied by remember(source) { mutableStateOf(false) }
     LaunchedEffect(copied) {
         if (copied) {
@@ -144,7 +144,7 @@ fun PiStackTraceCard(
             palette = palette,
             copied = copied,
             onCopy = {
-                clipboard.setText(AnnotatedString(source))
+                clipboard.copyText(source)
                 copied = true
             },
         )

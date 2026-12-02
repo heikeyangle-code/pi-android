@@ -16,6 +16,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
 import app.pi.i18n.PiLocale
 import app.pi.i18n.tr
 import app.pi.ui.PiTopBar
@@ -169,6 +170,8 @@ fun SettingsGroupScreen(
             listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0
         }
     }
+    val screenWidthDp = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp.dp
+    val wideExtraPad = ((screenWidthDp - app.pi.ui.theme.PiSpacing.maxReadableWidth) / 2).coerceAtLeast(0.dp)
     val showSectionHeaders = sections.size > 1
     Column(Modifier.fillMaxSize().settingsPageTopInset(contentPadding)) {
         PiTopBar(
@@ -180,6 +183,8 @@ fun SettingsGroupScreen(
             modifier = Modifier.fillMaxSize(),
             state = listState,
             contentPadding = PaddingValues(
+                start = wideExtraPad,
+                end = wideExtraPad,
                 top = PiSettingsMetrics.groupGap,
                 bottom = contentPadding.calculateBottomPadding() + app.pi.ui.theme.PiSpacing.scrollBottom,
             ),

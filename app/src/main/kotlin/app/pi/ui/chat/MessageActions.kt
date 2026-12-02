@@ -1,5 +1,7 @@
 package app.pi.ui.chat
 
+import app.pi.ui.theme.PiHaptics
+import app.pi.ui.components.copyText
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -42,11 +44,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -91,12 +91,14 @@ fun MessageActionTarget(
     val actions = LocalMessageActions.current
     Box(
         modifier.combinedClickable(
+            interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
+            indication = null,
             onClickLabel = null,
             onLongClickLabel = tr("消息操作", "Message actions"),
             onLongClick = {
                 focusManager.clearFocus(force = true)
                 keyboard?.hide()
-                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                app.pi.ui.theme.PiHaptics.longPress(haptic)
                 open = true
             },
             onClick = {},
@@ -150,7 +152,7 @@ private fun MessageActionSheet(
     onDismiss: () -> Unit,
 ) {
     val actions = LocalMessageActions.current
-    val clipboard = LocalClipboardManager.current
+    val clipboard = LocalClipboard.current
     val haptic = LocalHapticFeedback.current
     val palette = PiTheme.palette
     var mode by remember { mutableStateOf(Mode.Menu) }
@@ -194,8 +196,8 @@ private fun MessageActionSheet(
                             tint = palette.accent,
                             modifier = Modifier.weight(1f),
                         ) {
-                            clipboard.setText(AnnotatedString(text))
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            clipboard.copyText(text)
+                            PiHaptics.tap(haptic)
                             onDismiss()
                         }
                         MessageQuickTile(
@@ -212,7 +214,7 @@ private fun MessageActionSheet(
                                 modifier = Modifier.weight(1f),
                             ) {
                                 actions.quote(quoted(text))
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                PiHaptics.tap(haptic)
                                 onDismiss()
                             }
                         }

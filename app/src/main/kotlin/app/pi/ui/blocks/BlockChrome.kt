@@ -223,10 +223,12 @@ internal fun BlockActionMenu(
     val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
     Box(
         modifier.combinedClickable(
+            interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
+            indication = null,
             onClickLabel = null,
             onLongClickLabel = tr("更多操作", "More actions"),
             onLongClick = {
-                haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
+                app.pi.ui.theme.PiHaptics.longPress(haptic)
                 open = true
             },
             onClick = {},
@@ -265,6 +267,7 @@ internal fun BlockActionMenu(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clickable {
+                                        app.pi.ui.theme.PiHaptics.tap(haptic)
                                         open = false
                                         action.onSelect()
                                     }
@@ -301,9 +304,10 @@ internal val BlockCardShape = RoundedCornerShape(14.dp)
  * hook messages, skills, the path list — gets selection from this one place, which
  * is also why the scope is here and not in [MonoText]/[ProseText]: one card must
  * stay one scope, or a drag that starts on the command line could not reach the
- * body below it. The card's own tap gesture (`Modifier.toggleContent`) is on the
- * `Surface` *outside* the scope and is unaffected — a tap is not consumed by a
- * selection, only a long press is.
+ * body below it. The card's own tap gesture (`Modifier.toggleContent`) is passed via
+ * [innerModifier] inside `Surface`'s shape clip and outside [SelectableContent], so
+ * press feedback is strictly clipped to the rounded corners and never intercepts text
+ * long-press selection.
  *
  * @param shape the container's corner radius. Defaults to [BlockCardShape] (`06 §2`'s
  *   10 dp); the tool card passes its own 8 dp because v2 tightens *that* card, and the
@@ -314,6 +318,7 @@ internal val BlockCardShape = RoundedCornerShape(14.dp)
 internal fun BlockCard(
     color: Color,
     modifier: Modifier = Modifier,
+    innerModifier: Modifier = Modifier,
     borderColor: Color? = null,
     /**
      * The card's interior padding. The default is `06 §2`「卡片内 12px」; the tool
@@ -331,12 +336,16 @@ internal fun BlockCard(
         color = color,
         border = borderColor?.let { BorderStroke(PiSpacing.hairline, it) },
     ) {
-        SelectableContent {
-            Column(
-                modifier = Modifier.padding(padding),
-                verticalArrangement = Arrangement.spacedBy(PiSpacing.gutter),
-                content = content,
-            )
+        Box(modifier = Modifier.fillMaxWidth().then(innerModifier)) {
+            SelectableContent {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(padding),
+                    verticalArrangement = Arrangement.spacedBy(PiSpacing.gutter),
+                    content = content,
+                )
+            }
         }
     }
 }
@@ -635,9 +644,16 @@ internal fun Modifier.toggleContent(
 ): Modifier {
     val anchor = LocalTranscriptRowAnchor.current
     val nestedInRow = LocalInActivitySpine.current
+    val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
+    val interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
     return then(
         if (enabled) {
-            Modifier.clickable(onClickLabel = if (expanded) tr("收起", "Collapse") else tr("展开", "Expand")) {
+            Modifier.clickable(
+                interactionSource = interactionSource,
+                indication = app.pi.ui.theme.PiTactileIndication.Subtle,
+                onClickLabel = if (expanded) tr("收起", "Collapse") else tr("展开", "Expand"),
+            ) {
+                app.pi.ui.theme.PiHaptics.tap(haptic)
                 if (nestedInRow) {
                     anchor?.onBeforeNestedToggle()
                 } else {

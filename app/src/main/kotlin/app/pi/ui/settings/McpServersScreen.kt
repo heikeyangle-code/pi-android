@@ -1,5 +1,6 @@
 package app.pi.ui.settings
 
+import app.pi.ui.theme.PiHaptics
 import android.content.ClipData
 import android.content.ClipboardManager
 import androidx.compose.foundation.BorderStroke
@@ -50,7 +51,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
@@ -1095,7 +1095,7 @@ internal fun McpSegmentedTrack(
                             shape = RoundedCornerShape(7.dp),
                         )
                         .clickable {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            PiHaptics.tap(haptic)
                             onSelect(idx)
                         }
                         .padding(vertical = 8.dp, horizontal = 6.dp),
@@ -1290,7 +1290,7 @@ private fun InheritedServerRow(
         }
         Surface(
             onClick = {
-                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                PiHaptics.tap(haptic)
                 onCycleExposure()
             },
             shape = RoundedCornerShape(8.dp),
@@ -1569,7 +1569,7 @@ private fun McpOAuthSheet(
                                     onClick = {
                                         val cm = context.getSystemService(ClipboardManager::class.java)
                                         cm?.setPrimaryClip(ClipData.newPlainText("MCP OAuth URL", ui.url))
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        PiHaptics.tap(haptic)
                                         copied = true
                                     },
                                 )
@@ -1604,7 +1604,7 @@ private fun McpOAuthSheet(
                                         val clip = cm?.primaryClip?.takeIf { it.itemCount > 0 }
                                             ?.getItemAt(0)?.coerceToText(context)?.toString()?.trim().orEmpty()
                                         if (clip.isNotEmpty()) {
-                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            PiHaptics.tap(haptic)
                                             pasted = clip
                                         }
                                     },

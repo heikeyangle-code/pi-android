@@ -1,5 +1,6 @@
 package app.pi.ui.blocks
 
+import app.pi.ui.components.copyText
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -33,9 +34,8 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.lerp
-import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -63,7 +63,7 @@ fun NoticeBlock(
     showTimestamps: Boolean = false,
 ) {
     val palette = PiTheme.palette
-    val clipboard = LocalClipboardManager.current
+    val clipboard = LocalClipboard.current
     val displayRaw = item.text.ifEmpty { tr("（无内容）", "(Empty)") }
     val spans = remember(displayRaw) { chromeSpans(displayRaw) }
     val plainText = remember(item.text) { chromeText(item.text) }
@@ -83,7 +83,7 @@ fun NoticeBlock(
 
     val copyPlainText: () -> Unit = {
         if (plainText.isNotEmpty()) {
-            clipboard.setText(AnnotatedString(plainText))
+            clipboard.copyText(plainText)
             copied = true
         }
     }

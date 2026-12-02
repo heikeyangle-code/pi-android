@@ -1,6 +1,10 @@
 package app.pi.ui.components
 
+import app.pi.ui.theme.PiHaptics
+import app.pi.ui.theme.piSpecularBorder
 import android.animation.ValueAnimator
+import android.content.ClipData
+import androidx.compose.ui.platform.Clipboard
 
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
@@ -80,6 +84,18 @@ import java.util.Locale
  * `formatTokens` (that one prints `3k` where pi prints `3.2k` for 3 200). The
  * summarization billing line uses pi's, because its text is pi's verbatim.
  */
+/** Modern non-deprecated plain-text copy helper for Compose `LocalClipboard`. */
+fun Clipboard.copyText(text: CharSequence, label: String = "Pi") {
+    nativeClipboard.setPrimaryClip(ClipData.newPlainText(label, text))
+}
+
+/** Modern non-deprecated plain-text read helper for Compose `LocalClipboard`. */
+fun Clipboard.readPlainText(): String? {
+    val clip = nativeClipboard.primaryClip ?: return null
+    if (clip.itemCount <= 0) return null
+    return clip.getItemAt(0)?.text?.toString()
+}
+
 fun piFormatTokens(count: Long): String = when {
     count < 1_000L -> count.toString()
     count < 10_000L -> String.format(Locale.US, "%.1fk", count / 1_000.0)
@@ -290,13 +306,14 @@ fun PiMenu(
         properties = PopupProperties(focusable = true),
     ) {
         val animEnabled = remember { ValueAnimator.areAnimatorsEnabled() }
+        val isDark = PiTheme.isDark
         // Start visibly above 0f and snap to 1f in finally so a focusable Popup window
         // can never stay invisible while trapping taps or focus.
         val enterAlpha = remember { androidx.compose.animation.core.Animatable(if (animEnabled) 0.2f else 1f) }
         androidx.compose.runtime.LaunchedEffect(Unit) {
             if (animEnabled) {
                 try {
-                    enterAlpha.animateTo(1f, tween(110))
+                    enterAlpha.animateTo(1f, app.pi.ui.theme.PiMotion.spatialFast())
                 } finally {
                     enterAlpha.snapTo(1f)
                 }
@@ -305,8 +322,9 @@ fun PiMenu(
         Column(
             modifier = modifier
                 .graphicsLayer {
-                    alpha = enterAlpha.value
-                    val scale = 0.96f + 0.04f * enterAlpha.value
+                    val p = enterAlpha.value
+                    alpha = p.coerceIn(0f, 1f)
+                    val scale = 0.95f + 0.05f * p
                     scaleX = scale
                     scaleY = scale
                 }
@@ -315,10 +333,10 @@ fun PiMenu(
                 .heightIn(max = maxHeight)
                 .clip(menuShape)
                 .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-                .border(
-                    width = PiSpacing.hairlineThin,
-                    color = PiTheme.palette.borderMuted.copy(alpha = 0.65f),
-                    shape = RoundedCornerShape(PI_MENU_RADIUS),
+                .piSpecularBorder(
+                    shape = menuShape,
+                    isDark = isDark,
+                    borderColor = PiTheme.palette.borderMuted,
                 )
                 .verticalScroll(rememberScrollState())
                 .padding(vertical = PI_MENU_VERTICAL_PADDING),
@@ -340,26 +358,20 @@ fun PiMenu(
 @Composable
 private fun PiMenuRow(item: PiMenuItem, showSymbolSlot: Boolean, onDismiss: () -> Unit) {
     val palette = PiTheme.palette
+    val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
     val interaction = remember { MutableInteractionSource() }
-    val pressed by interaction.collectIsPressedAsState()
     val spoken = item.a11yLabel ?: item.note?.let { tr("${item.label}，$it", "${item.label}, $it") } ?: item.label
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .alpha(if (item.enabled) 1f else 0.45f)
-            .background(
-                if (pressed && item.enabled) {
-                    MaterialTheme.colorScheme.surfaceContainerHighest
-                } else {
-                    Color.Transparent
-                },
-            )
             .clickable(
                 enabled = item.enabled,
                 interactionSource = interaction,
-                indication = null,
+                indication = androidx.compose.foundation.LocalIndication.current,
                 onClickLabel = spoken,
             ) {
+                app.pi.ui.theme.PiHaptics.tap(haptic)
                 onDismiss()
                 item.onSelect()
             }
@@ -567,7 +579,7 @@ fun PiSwitchRow(
                 enabled = enabled,
                 role = androidx.compose.ui.semantics.Role.Switch,
                 onValueChange = { next ->
-                    haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
+                    PiHaptics.tap(haptic)
                     onCheckedChange(next)
                 },
             )

@@ -1,5 +1,6 @@
 package app.pi.ui.render.rich
 
+import app.pi.ui.components.copyText
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -38,9 +39,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -88,7 +88,7 @@ fun PiLinkCardView(
     val palette = PiTheme.palette
     val shape = RoundedCornerShape(14.dp)
     val iconShape = RoundedCornerShape(10.dp)
-    val clipboard = LocalClipboardManager.current
+    val clipboard = LocalClipboard.current
     var copied by remember { mutableStateOf(false) }
     LaunchedEffect(copied) {
         if (copied) {
@@ -130,7 +130,7 @@ fun PiLinkCardView(
                 onClick = { onOpen(info.url) },
                 onLongClickLabel = tr("复制链接", "Copy link"),
                 onLongClick = {
-                    clipboard.setText(AnnotatedString(info.url))
+                    clipboard.copyText(info.url)
                     copied = true
                 },
             )
@@ -209,7 +209,7 @@ fun PiLinkCardView(
                         role = Role.Button,
                         onClickLabel = tr("复制链接", "Copy link"),
                     ) {
-                        clipboard.setText(AnnotatedString(info.url))
+                        clipboard.copyText(info.url)
                         copied = true
                     },
                 contentAlignment = Alignment.Center,

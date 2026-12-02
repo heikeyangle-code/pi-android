@@ -1,5 +1,6 @@
 package app.pi.ui.render
 
+import app.pi.ui.components.copyText
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -53,7 +54,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextAlign
@@ -122,7 +123,7 @@ internal fun PiRichCodeBlock(
         if (!isDiff) shownHighlighted else piDiffTinted(shownHighlighted, palette)
     }
 
-    val clipboard = LocalClipboardManager.current
+    val clipboard = LocalClipboard.current
     LaunchedEffect(copied) {
         if (copied) {
             delay(1200)
@@ -155,7 +156,7 @@ internal fun PiRichCodeBlock(
                 palette = palette,
                 copied = copied,
                 onCopy = {
-                    clipboard.setText(AnnotatedString(code))
+                    clipboard.copyText(code)
                     copied = true
                 },
                 status = if (lineCount > 1) tr("$lineCount 行", "$lineCount lines") else null,
@@ -386,7 +387,7 @@ internal fun PiRichCardFrame(
     menu: List<PiCardMenuItem> = emptyList(),
     content: @Composable () -> Unit,
 ) {
-    val clipboard = LocalClipboardManager.current
+    val clipboard = LocalClipboard.current
     var copied by remember { mutableStateOf(false) }
     LaunchedEffect(copied) {
         if (copied) {
@@ -412,7 +413,7 @@ internal fun PiRichCardFrame(
                 palette = palette,
                 copied = copied,
                 onCopy = {
-                    clipboard.setText(AnnotatedString(code))
+                    clipboard.copyText(code)
                     copied = true
                 },
                 status = shownStatus,
