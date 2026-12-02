@@ -82,15 +82,10 @@ import {
 const MEDIA_NAMESPACE = {
 	name: "android_media",
 	aliases: ["media", "android"],
-	description: "Native Android MediaStore, Media3 Inspector/Transformer, headless WebView browser, AGSL/WebView GPU rendering, and Shizuku UserService.",
+	description: "On-device Android gallery, video editing, GPU rendering, headless browser, and Shizuku tools.",
 	instructions: [
-		"Paths: workspace-relative paths, guest absolute paths (/root/...), or MediaStore content:// URIs all work (leading @ is stripped automatically).",
-		"media_library: actions=list|albums|inspect|exif|frames|import|save. Uses Media3 MetadataRetriever + FrameExtractor (supports thumbnail:true, async:true, inlineImage:true) and ExifInterface read/strip/write.",
-		"video_compose: Media3 1.11.1 Transformer with clips[], primaryLayout, videoTracks[] (PiP/split-screen), audioTracks[] (GainProcessor gain/fadeInMs/fadeOutMs/fadeCurve/gainKeyframes/skipSilence), lut (.cube/PNG), speedSegments[], overlays (text/styled_text/image/progress_bar/timecode/subtitles + keyframes), glsl, output (resampling:'lanczos', bitrateMode, iFrameIntervalSec, maxBFrames, audioBitrate, codecDbLite).",
-		"web_browser: persistent WebView sessions (open, eval [Promise-aware], click, type, scroll, extract, screenshot [png/jpg/webp, fullPage up to 12288px, inlineImage], pdf, network, cookies, sessions, close); supports isolatedProfile (ProfileStore), blockMedia, blockUrls, darkMode, initScript.",
-		"web_render: frame-accurate EGL MediaCodec MP4 (window.__renderAt(timeMs)), image (inlineImage:true), extract, or vector pdf; serves local HTML safely via WebViewAssetLoader; supports initScript and requireHardware.",
-		"shader_render: Android 13+ AGSL RuntimeShader; supports single/multi-pass passes[], blurRadius, fitMode (raw/stretch/cover/contain), tileMode (clamp/repeat/mirror/decal), opaque, inlineImage:true, and EGL MediaCodec video.",
-		"android_shizuku: action='exec' (default, streaming pipes up to 4MiB, stdin, env), 'packages' (privileged package list), 'prop' (getprop), or 'status'.",
+		"Paths: workspace-relative paths, /root/... paths, and MediaStore content:// URIs all work (leading @ is stripped automatically).",
+		"Deferred tools discoverable via tool_search: web_browser, web_render, shader_render.",
 	].join("\n"),
 };
 
@@ -591,22 +586,6 @@ const DEFERRED_TOOLS: ManagedTool[] = [
 const DIRECT_NAMES = new Set(DIRECT_TOOLS.map((t) => t.name));
 const DEFERRED_NAMES = new Set(DEFERRED_TOOLS.map((t) => t.name));
 
-function buildGuidance(usable: Set<string>): string {
-	const lines: string[] = [];
-	if (usable.has("media_library")) {
-		lines.push("- `media_library`: MediaStore list/albums, Media3 Inspector + EXIF/UltraHDR inspect, EXIF edit/strip, Media3 FrameExtractor keyframes/thumbnail (`inlineImage: true`), import/save.");
-	}
-	if (usable.has("video_engine")) {
-		lines.push("- `video_compose`: Media3 1.11.1 Transformer (clips, primaryLayout/videoTracks PiP/split-screen, SingleColorLut `.cube`, LanczosResample, GainProcessor/ducking, SilenceSkipping, CanvasOverlay styled text/progress/timecode, piecewise speed, GLSL).");
-	}
-	if (usable.has("gpu_renderer")) {
-		lines.push("- Deferred `android_media` tools (discover via `tool_search`): `web_browser` (persistent hardware WebView: open/eval/click/type/scroll/extract/screenshot/pdf/network/cookies + ProfileStore isolation & blockMedia), `web_render` (HTML/WebGL -> EGL MP4/PNG/WebP/PDF), `shader_render` (Android 13+ AGSL single/multi-pass RenderEffect + EGL MP4).");
-	}
-	if (usable.has("shizuku_shell")) {
-		lines.push("- `android_shizuku`: Shizuku UserService (ADB uid=2000 or root) with OS-pipe streaming (`stdin`, `env`), `packages`, `prop`, and `status`.");
-	}
-	return lines.join("\n");
-}
 
 async function usableCapabilitySet(): Promise<Set<string> | null> {
 	const health = await bridgeHealth();
@@ -622,10 +601,10 @@ export default async function (pi: ExtensionAPI) {
 	pi.registerTool({
 		name: "media_library",
 		label: "Media Library",
-		description: "Android MediaStore + Media3 Inspector/FrameExtractor + ExifInterface: list media/albums, inspect tracks/HDR/EXIF/UltraHDR, edit/strip EXIF, extract keyframes or smart thumbnail, import to workspace, or save to Gallery.",
-		promptSnippet: "Query Android MediaStore/albums, inspect tracks/EXIF, extract video keyframes/thumbnails, edit EXIF, or save to Gallery",
+		description: "Browse device gallery and albums, inspect media tracks/HDR/EXIF, edit or strip EXIF, extract video frames or smart thumbnails, import into workspace, or save to gallery.",
+		promptSnippet: "Browse gallery, inspect media/EXIF, extract video frames, import to workspace, or save to gallery",
 		promptGuidelines: [
-			"Use media_library(action=\"frames\", inlineImage=true) or thumbnail=true to view video frames directly in one turn.",
+			"Pass inlineImage=true with action=\"frames\" (or thumbnail=true) to view video frames directly.",
 		],
 		namespace: MEDIA_NAMESPACE,
 		exposure: "direct",
@@ -723,10 +702,10 @@ export default async function (pi: ExtensionAPI) {
 	pi.registerTool({
 		name: "video_compose",
 		label: "Video Compose",
-		description: "Android Media3 1.11.1 Transformer hardware editor: clips, primaryLayout + videoTracks PiP/split-screen, audioTracks (GainProcessor/ducking/fadeCurve/skipSilence), SingleColorLut (.cube), LanczosResample, CanvasOverlay (styled_text/progress_bar/timecode/subtitles + keyframes), piecewise speedSegments, GLSL, and MP4 export.",
-		promptSnippet: "Compose, filter, mix audio, and hardware-encode MP4 videos with Media3 1.11.1 Transformer",
+		description: "Hardware video editor and MP4 encoder: trim/concat clips, PiP/split-screen tracks, audio mixing/ducking/fades, color LUTs (.cube/PNG), speed ramps, text/image/subtitle overlays, and custom GLSL filters.",
+		promptSnippet: "Edit, filter, mix audio, and hardware-encode MP4 videos",
 		promptGuidelines: [
-			"Use video_compose for hardware video editing, LUTs, styled overlays, BGM ducking, and GLSL filters instead of CPU ffmpeg.",
+			"Prefer video_compose over CPU ffmpeg for video editing, concatenation, overlays, LUTs, and audio mixing.",
 		],
 		namespace: MEDIA_NAMESPACE,
 		exposure: "direct",
@@ -811,10 +790,10 @@ export default async function (pi: ExtensionAPI) {
 	pi.registerTool({
 		name: "android_shizuku",
 		label: "Shizuku Shell",
-		description: "Run Android system shell commands via official Shizuku UserService (ADB uid=2000 or root; OS-pipe streaming with stdin & env), query installed packages, or read system properties.",
-		promptSnippet: "Run Android system shell commands (streaming pipes/stdin/env), query packages, or read system properties via Shizuku UserService",
+		description: "Run privileged Android shell commands (ADB/root) via Shizuku, list installed packages, or read system properties.",
+		promptSnippet: "Run privileged Android shell commands, list packages, or read system properties via Shizuku",
 		promptGuidelines: [
-			"Use android_shizuku for Android OS commands requiring ADB/root privileges (pm, am, dumpsys, settings, input, screencap, logcat); use action='packages' or 'prop' for fast structured queries.",
+			"Use android_shizuku only for Android OS commands needing ADB/root privileges (pm, am, dumpsys, settings, input, logcat); prefer action=\"packages\" or \"prop\" for structured queries.",
 		],
 		namespace: MEDIA_NAMESPACE,
 		exposure: "direct",
@@ -895,10 +874,10 @@ export default async function (pi: ExtensionAPI) {
 		pi.registerTool({
 			name: "web_browser",
 			label: "Headless WebView Browser",
-			description: "Persistent hardware-accelerated Android WebView browser: open (with ProfileStore isolation & blockMedia/blockUrls), Promise-aware eval, click, type, scroll, extract DOM, screenshot (PNG/JPG/WebP, fullPage, inlineImage), vector PDF export, network log, cookies, close.",
-			promptSnippet: "Control persistent headless Android WebView sessions (click/type/scroll/eval/extract/screenshot/pdf/network/cookies)",
+			description: "Control persistent headless WebView browser sessions: open URLs, run JS, click/type/scroll, extract DOM, capture screenshots (or fullPage), export PDF, inspect network/cookies, and close.",
+			promptSnippet: "Control persistent headless WebView browser sessions",
 			promptGuidelines: [
-				"Use web_browser(action=\"open\") then click/type/scroll/eval/extract/screenshot(inlineImage=true)/pdf, and call web_browser(action=\"close\") when done.",
+				"Start with web_browser(action=\"open\"), reuse the returned sessionId, and call action=\"close\" when finished.",
 			],
 			namespace: MEDIA_NAMESPACE,
 			exposure,
@@ -955,10 +934,10 @@ export default async function (pi: ExtensionAPI) {
 		pi.registerTool({
 			name: "web_render",
 			label: "WebView Video/Image/PDF Render",
-			description: "Deterministic offscreen WebView + WebViewAssetLoader + EGL MediaCodec renderer for HTML/SVG/Canvas/WebGL or URL to MP4/PNG/JPG/WebP/PDF (stepped via window.__renderAt(timeMs)).",
-			promptSnippet: "Render HTML/SVG/Canvas/WebGL scenes to frame-accurate MP4, image, extract, or vector PDF via WebView + EGL MediaCodec",
+			description: "Render HTML/SVG/Canvas/WebGL or URLs offscreen to frame-accurate MP4 video (via window.__renderAt(timeMs)), PNG/JPG/WebP image, DOM extract, or vector PDF.",
+			promptSnippet: "Render HTML/Canvas/WebGL or URLs to MP4, image, DOM extract, or PDF",
 			promptGuidelines: [
-				"For animated MP4 output, define window.__renderAt(timeMs) in your HTML; pass inlineImage=true in image mode to view the result immediately.",
+				"For MP4 animation, define window.__renderAt(timeMs) in your HTML; set requireHardware=true for WebGL/Three.js scenes.",
 			],
 			namespace: MEDIA_NAMESPACE,
 			exposure,
@@ -1012,10 +991,10 @@ export default async function (pi: ExtensionAPI) {
 		pi.registerTool({
 			name: "shader_render",
 			label: "AGSL Shader Render",
-			description: "Android 13+ AGSL RuntimeShader + multi-pass RenderEffect GPU renderer to transparent/opaque PNG/JPG/WebP or EGL MediaCodec MP4; supports fitMode (raw/stretch/cover/contain), tileMode (clamp/repeat/mirror/decal), blurRadius, passes[], and float/int/bool/color uniforms.",
-			promptSnippet: "Render GPU images or videos from single/multi-pass AGSL RuntimeShader code (Android 13+)",
+			description: "Render GPU images (PNG/JPG/WebP) or MP4 video from single- or multi-pass AGSL shaders (Android 13+) with uniform inputs, textures, and blur.",
+			promptSnippet: "Render GPU images or MP4 video with AGSL shaders (Android 13+)",
 			promptGuidelines: [
-				"Write standard AGSL with half4 main(float2 fragCoord); uResolution and uTime are auto-bound. Pass inlineImage=true in image mode to inspect output immediately.",
+				"Write standard AGSL with half4 main(float2 fragCoord); uResolution and uTime are bound automatically.",
 			],
 			namespace: MEDIA_NAMESPACE,
 			exposure,
@@ -1188,21 +1167,13 @@ export default async function (pi: ExtensionAPI) {
 
 	pi.on("before_agent_start", async (event) => {
 		const live = await usableCapabilitySet();
-		const usable = live ?? new Set<string>();
-		const hasAny = syncActiveTools(usable);
+		syncActiveTools(live ?? new Set<string>());
+		// Pi already renders active tools' promptSnippet / promptGuidelines and deferred namespace
+		// instructions automatically; keep systemPromptOptions free of duplicate tool summaries.
 		const sections = (event as { systemPromptOptions?: { sections?: Record<string, string> } })
 			.systemPromptOptions?.sections;
-		if (!hasAny || live === null) {
-			if (sections && "android_media" in sections) delete sections.android_media;
-			return undefined;
-		}
-		const guidance = buildGuidance(usable);
-		if (sections) {
-			sections.android_media = guidance;
-			return undefined;
-		}
-		if (event.systemPrompt.includes("## Android Media Engine")) return undefined;
-		return { systemPrompt: `${event.systemPrompt}\n\n## Android Media Engine\n${guidance}` };
+		if (sections && "android_media" in sections) delete sections.android_media;
+		return undefined;
 	});
 
 	pi.on("session_shutdown", async () => {

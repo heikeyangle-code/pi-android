@@ -1126,17 +1126,28 @@ internal object WorkspaceFiles {
 
     // --------------------------------------------------- Session Changes ----
 
-    fun changedFiles(items: List<TranscriptItem>, extraPaths: Set<String> = emptySet()): List<ProjectFile> {
+    fun changedFiles(
+        items: List<TranscriptItem>,
+        extraPaths: Set<String> = emptySet(),
+        guestWorkspace: String = "",
+    ): List<ProjectFile> {
         val byPath = LinkedHashMap<String, ProjectFile>()
+        fun findKey(candidate: String): String {
+            if (candidate in byPath) return candidate
+            return byPath.keys.firstOrNull { existing ->
+                sameFile(existing, candidate, guestWorkspace)
+            } ?: candidate
+        }
         for (item in items) {
             when (item) {
                 is ToolCall -> {
                     val path = argString(item.args, "file_path", "path") ?: continue
                     val action = ProjectFileAction.of(item.toolName) ?: continue
                     if (action == ProjectFileAction.Read) continue
-                    val previous = byPath[path]
-                    byPath[path] = ProjectFile(
-                        path = path,
+                    val key = findKey(path)
+                    val previous = byPath[key]
+                    byPath[key] = ProjectFile(
+                        path = key,
                         action = action,
                         at = maxOf(item.ts, previous?.at ?: 0L),
                         added = previous?.added ?: 0,
@@ -1146,9 +1157,10 @@ internal object WorkspaceFiles {
 
                 is app.pi.protocol.ToolDiff -> {
                     if (item.path.isEmpty()) continue
-                    val previous = byPath[item.path]
-                    byPath[item.path] = ProjectFile(
-                        path = item.path,
+                    val key = findKey(item.path)
+                    val previous = byPath[key]
+                    byPath[key] = ProjectFile(
+                        path = key,
                         action = previous?.action ?: ProjectFileAction.Edited,
                         at = maxOf(item.ts, previous?.at ?: 0L),
                         added = item.added,
@@ -1160,9 +1172,10 @@ internal object WorkspaceFiles {
             }
         }
         extraPaths.forEach { path ->
-            if (byPath[path] == null) {
-                byPath[path] = ProjectFile(
-                    path = path,
+            val key = findKey(path)
+            if (byPath[key] == null) {
+                byPath[key] = ProjectFile(
+                    path = key,
                     action = ProjectFileAction.Edited,
                     at = System.currentTimeMillis(),
                     added = 0,

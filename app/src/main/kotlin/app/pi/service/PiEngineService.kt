@@ -333,6 +333,7 @@ class PiEngineService : Service() {
                 if (pendingNotifyRunnable != null) return
                 delayMs = (NOTIFY_THROTTLE_MS - elapsed).coerceAtLeast(50L)
                 val flush = Runnable {
+                    if (instance !== this@PiEngineService || !foregroundStarted) return@Runnable
                     val latest = renderCurrentState()
                     synchronized(notifyLock) {
                         pendingNotifyRunnable = null
@@ -354,6 +355,7 @@ class PiEngineService : Service() {
     }
 
     private fun postNotificationSafely(rendered: RenderedNotif) {
+        if (!foregroundStarted || instance !== this) return
         runCatching {
             NotificationManagerCompat.from(this)
                 .notify(NOTIFICATION_ID, buildNotification(rendered))

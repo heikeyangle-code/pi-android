@@ -98,8 +98,16 @@ internal val WS_EMPTY_DIR_INSET = 16.dp
 internal val WS_EMPTY_DIR_BUTTON_GAP = 14.dp
 internal val WS_EMPTY_DIR_HINT_GAP = 10.dp
 
-internal fun diffFor(items: List<TranscriptItem>, path: String): ToolDiff? =
-    items.filterIsInstance<ToolDiff>().lastOrNull { it.path == path && it.diffText.isNotBlank() }
+internal fun diffFor(
+    items: List<TranscriptItem>,
+    path: String,
+    guestWorkspace: String = "",
+): ToolDiff? = items.filterIsInstance<ToolDiff>().lastOrNull { item ->
+    item.diffText.isNotBlank() && (
+        item.path == path ||
+            (item.path.isNotEmpty() && WorkspaceFiles.sameFile(item.path, path, guestWorkspace))
+        )
+}
 
 internal class WorkspaceSessionFile(val file: File, val displayPath: String)
 

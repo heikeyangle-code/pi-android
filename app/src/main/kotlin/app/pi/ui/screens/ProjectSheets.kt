@@ -37,6 +37,8 @@ import androidx.compose.material.icons.rounded.FolderSpecial
 import androidx.compose.material.icons.rounded.FolderZip
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.PhoneAndroid
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Share
@@ -138,8 +140,6 @@ internal fun WorkspaceRootSheet(
     WsSheet(
         title = tr("切换项目", "Switch Project"),
         onClose = onClose,
-        subtitle = tr("项目就是一个目录：App 私有目录和设备目录里的都可以。", "A project is just a directory — either app-private or on your device."),
-        footer = tr("换项目会新建一个 pi 会话，当前会话不会被删除。项目信任按目录记在 pi 的信任库里。", "Switching starts a new pi session without deleting the current one. Project trust is tracked per directory in pi's trust store."),
         maxBodyHeight = ROOT_SHEET_BODY_MAX,
     ) {
         var projectQuery by remember { mutableStateOf("") }
@@ -1616,7 +1616,6 @@ internal fun WorkspacePropertiesSheet(
     WsSheet(
         title = WorkspaceFiles.middleEllipsis(file.name.ifEmpty { "/" }, MENU_TITLE_MAX_CHARS),
         onClose = onClose,
-        subtitle = tr("文件与目录属性", "File & folder properties"),
         maxBodyHeight = ROOT_SHEET_BODY_MAX,
     ) {
         val p = props
@@ -1809,7 +1808,7 @@ internal fun SessionChangesSheet(
     WsSheet(
         title = tr("本会话改动", "Changed This Session"),
         onClose = onClose,
-        subtitle = tr("共 $totalCount 个文件 · 点击直接打开，点 diff 徽标查看改动", "$totalCount ${if (totalCount == 1) "file" else "files"} · tap to open, tap diff badge to inspect"),
+        subtitle = if (totalCount > 0) tr("共 $totalCount 个文件", "$totalCount ${if (totalCount == 1) "file" else "files"}") else null,
         maxBodyHeight = ROOT_SHEET_BODY_MAX,
     ) {
         if (pendingWrite != null) {
@@ -1841,20 +1840,23 @@ internal fun SessionChangesSheet(
             WsCard {
                 WsRow(
                     title = tr("本次会话暂无文件改动", "No files modified in this session"),
-                    meta = tr("Pi 或你编辑过的文件会自动出现在这里。", "Files written or edited by pi or you appear here."),
                 )
             }
         } else if (visible.isNotEmpty()) {
             WsCard {
                 visible.forEachIndexed { index, file ->
                     if (index > 0) WsHairline(startInset = WsIconHairlineStart)
-                    val diff: ToolDiff? = remember(transcript, file.path) { diffFor(transcript, file.path) }
+                    val diff: ToolDiff? = remember(transcript, file.path, guestWorkspace) {
+                        diffFor(transcript, file.path, guestWorkspace)
+                    }
                     val durationMs = remember(transcript, file.path, guestWorkspace) {
                         WorkspaceFiles.durationFor(transcript, file.path, guestWorkspace)
                     }
                     var diffOpen by rememberSaveable(file.path) { mutableStateOf(false) }
                     val fileName = file.path.trimEnd('/').substringAfterLast('/').ifEmpty { file.path }
                     val dirPrefix = file.path.trimEnd('/').substringBeforeLast('/', "").ifEmpty { null }
+                    val addedCount = diff?.added ?: file.added
+                    val removedCount = diff?.removed ?: file.removed
                     Column(Modifier.fillMaxWidth()) {
                         WsRow(
                             title = fileName,
@@ -1867,29 +1869,50 @@ internal fun SessionChangesSheet(
                                 }
                                 append(" · ").append(relativeTime(file.at))
                             },
-                            value = if (file.hasDiff) {
+                            value = if (diff != null) {
                                 {
                                     Surface(
-                                        onClick = { if (diff != null) diffOpen = !diffOpen },
-                                        shape = RoundedCornerShape(8.dp),
+                                        onClick = { diffOpen = !diffOpen },
+                                        shape = RoundedCornerShape(10.dp),
                                         color = if (diffOpen) palette.accent.copy(alpha = 0.14f) else PiSheetChromeMetrics.sheetControlBg,
+                                        border = BorderStroke(
+                                            PiSpacing.hairlineThin,
+                                            if (diffOpen) palette.accent.copy(alpha = 0.45f) else palette.borderMuted.copy(alpha = 0.5f),
+                                        ),
                                     ) {
                                         Row(
-                                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+                                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 7.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
                                             horizontalArrangement = Arrangement.spacedBy(4.dp),
                                         ) {
-                                            Text(
-                                                "+${file.added}",
-                                                style = PiTheme.text.monoSmall,
-                                                color = palette.toolDiffAdded,
-                                            )
-                                            if (file.removed > 0) {
+                                            if (addedCount > 0 || removedCount > 0) {
+                                                if (addedCount > 0) {
+                                                    Text(
+                                                        "+$addedCount",
+                                                        style = PiTheme.text.monoSmall,
+                                                        color = palette.toolDiffAdded,
+                                                    )
+                                                }
+                                                if (removedCount > 0) {
+                                                    Text(
+                                                        "−$removedCount",
+                                                        style = PiTheme.text.monoSmall,
+                                                        color = palette.toolDiffRemoved,
+                                                    )
+                                                }
+                                            } else {
                                                 Text(
-                                                    "−${file.removed}",
+                                                    "Diff",
                                                     style = PiTheme.text.monoSmall,
-                                                    color = palette.toolDiffRemoved,
+                                                    color = palette.accent,
                                                 )
                                             }
+                                            Icon(
+                                                imageVector = if (diffOpen) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(14.dp),
+                                                tint = if (diffOpen) palette.accent else palette.muted,
+                                            )
                                         }
                                     }
                                 }

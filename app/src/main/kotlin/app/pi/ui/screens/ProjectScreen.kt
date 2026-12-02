@@ -379,11 +379,11 @@ fun ProjectScreen(
 
     // Session changes projected off the main thread & deduplicated so active Chat text/thinking
     // streaming never triggers ProjectScreen or WorkspaceViewer recomposition storms.
-    val transcriptSnapshot by remember(session) {
+    val transcriptSnapshot by remember(session, guestWorkspace) {
         session.state
             .map { s ->
                 val pendingPath = WorkspaceFiles.pendingWrite(s.transcript)?.path
-                val changedFromSession = WorkspaceFiles.changedFiles(s.transcript)
+                val changedFromSession = WorkspaceFiles.changedFiles(s.transcript, guestWorkspace = guestWorkspace)
                 val diffs = LinkedHashMap<String, app.pi.protocol.ToolDiff>()
                 for (item in s.transcript) {
                     if (item is app.pi.protocol.ToolDiff && item.path.isNotEmpty() && item.diffText.isNotBlank()) {
@@ -1137,7 +1137,11 @@ fun ProjectScreen(
                                             WorkspaceFiles.sameFile(entryRelative, it, guestWorkspace)
                                         }
                                     }
-                                    val entryDiff = matched?.let { path -> diffsByPath[path] }
+                                    val entryDiff = matched?.let { path ->
+                                        diffsByPath[path] ?: diffsByPath.entries.lastOrNull { (k, _) ->
+                                            WorkspaceFiles.sameFile(k, path, guestWorkspace)
+                                        }?.value
+                                    }
                                     val isSelected = entryFile.absolutePath in selectedPaths
                                     WsCardSlice(
                                         index = index,

@@ -479,21 +479,6 @@ internal fun MessageTextSelectDialog(
                             .padding(top = 4.dp, bottom = 24.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        if (!hasActiveSelection) {
-                            Text(
-                                text = tr(
-                                    "双击或长按任意词语即可拖动水滴选区；若要整段或代码块复制，点上方「按段点选」更省事。",
-                                    "Double-tap or long-press any word to drag selection handles, or switch to Pick blocks for 1-tap paragraphs & code.",
-                                ),
-                                style = PiTheme.text.meta,
-                                color = palette.muted,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(MaterialTheme.colorScheme.surfaceContainerLow)
-                                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                            )
-                        }
                         CompositionLocalProvider(LocalTextSelectionColors provides selectionColors) {
                             BasicTextField(
                                 value = tfv,
@@ -571,14 +556,14 @@ internal fun MessageTextSelectDialog(
                         selectTab == 0 && hasActiveSelection ->
                             tr("已选 ${freeSelectedText.length} 字", "${freeSelectedText.length} chars selected")
                         selectTab == 0 ->
-                            tr("共 ${displayText.length} 字 · 未选区时可直接复制全部", "${displayText.length} chars · copies all if none selected")
+                            tr("共 ${displayText.length} 字", "${displayText.length} chars")
                         selectedBlockIndices.isNotEmpty() ->
                             tr(
                                 "已选 ${selectedBlockIndices.size} / ${blocks.size} 段 · ${blocksSelectedText.length} 字",
                                 "${selectedBlockIndices.size} / ${blocks.size} blocks · ${blocksSelectedText.length} chars",
                             )
                         else ->
-                            tr("轻点卡片勾选段落或代码块，也可点右上角单段复制", "Tap cards to pick blocks, or tap copy on any single card")
+                            tr("共 ${blocks.size} 段", "${blocks.size} blocks")
                     }
                     Text(
                         text = statusLine,

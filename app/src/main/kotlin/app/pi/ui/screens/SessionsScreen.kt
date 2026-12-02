@@ -542,7 +542,7 @@ fun SessionsScreen(
                             uniqueRows.isEmpty() && list.failed -> SessionsEmpty(
                                 icon = Icons.Rounded.Warning,
                                 title = tr("读不到会话列表", "Failed to load sessions"),
-                                body = tr("这一次读取失败了，不是没有会话。可以再试一次。", "Loading failed this time — it does not mean there are no sessions. Please try again."),
+                                body = "",
                                 actionLabel = tr("重试", "Retry"),
                                 actionIcon = Icons.Rounded.Refresh,
                                 onAction = { session.refreshSessions() },
@@ -550,7 +550,7 @@ fun SessionsScreen(
                             uniqueRows.isEmpty() && list.queryError != null -> SessionsEmpty(
                                 icon = Icons.Rounded.Warning,
                                 title = tr("搜索写法有误", "Invalid search syntax"),
-                                body = tr("请调整上方搜索表达式，或清空搜索查看全部会话。", "Adjust the search pattern above or clear search to view all sessions."),
+                                body = "",
                                 actionLabel = tr("清空搜索", "Clear search"),
                                 actionIcon = Icons.Rounded.Close,
                                 onAction = { session.setSessionQuery("") },
@@ -558,14 +558,14 @@ fun SessionsScreen(
                             uniqueRows.isEmpty() && noQuery && list.query.namedOnly -> SessionsEmpty(
                                 icon = Icons.Rounded.BookmarkBorder,
                                 title = tr("没有已命名的会话", "No named sessions"),
-                                body = tr("长按任意会话并重命名后，会出现在这里。", "Rename any session to see it under Named."),
+                                body = "",
                                 actionLabel = tr("显示全部会话", "Show all sessions"),
                                 onAction = { session.setSessionNamedOnly(false) },
                             )
                             uniqueRows.isEmpty() && noQuery -> SessionsEmpty(
                                 icon = Icons.Rounded.Forum,
                                 title = tr("还没有会话", "No sessions yet"),
-                                body = tr("发出第一条消息后，会话就会出现在这里。", "Your sessions will appear here after you send your first message."),
+                                body = "",
                                 actionLabel = tr("新建会话", "New Session"),
                                 actionIcon = Icons.Rounded.Add,
                                 onAction = {
@@ -576,11 +576,7 @@ fun SessionsScreen(
                             searching && rows.isEmpty() -> SessionsEmpty(
                                 icon = Icons.Rounded.Search,
                                 title = tr("没有匹配的会话", "No matching sessions"),
-                                body = if (currentProjectOnly) {
-                                    tr("当前项目下没有匹配项，可切换到「全部项目」或清空筛选。", "No matches in current project. Switch to All projects or clear filters.")
-                                } else {
-                                    tr("换一个关键词，或清空筛选条件。", "Try a different keyword or reset filters.")
-                                },
+                                body = "",
                                 actionLabel = if (currentProjectOnly) tr("查看全部项目", "Show all projects") else tr("清空筛选", "Clear filters"),
                                 actionIcon = if (currentProjectOnly) Icons.Rounded.FolderOpen else Icons.Rounded.Close,
                                 onAction = {
@@ -594,8 +590,8 @@ fun SessionsScreen(
                             )
                             noQuery && visibleGroups.isEmpty() -> SessionsEmpty(
                                 icon = Icons.Rounded.FolderOpen,
-                                title = tr("当前项目没有符合条件的会话", "No matching sessions in this project"),
-                                body = tr("可以切换到「全部项目」查看其他工作区的历史会话。", "Switch to \"All projects\" to browse sessions from other workspaces."),
+                                title = tr("当前项目暂无会话", "No sessions in this project"),
+                                body = "",
                                 actionLabel = tr("查看全部项目", "Show all projects"),
                                 onAction = { currentProjectOnly = false },
                             )
