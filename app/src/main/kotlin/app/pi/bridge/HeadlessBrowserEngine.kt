@@ -12,6 +12,7 @@ import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
 import android.media.Image
 import android.media.ImageReader
+import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
@@ -20,6 +21,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.webkit.ConsoleMessage
 import android.webkit.CookieManager
+import android.webkit.MimeTypeMap
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
@@ -31,6 +33,7 @@ import android.webkit.WebViewClient
 import androidx.webkit.Profile
 import androidx.webkit.ProfileStore
 import androidx.webkit.WebSettingsCompat
+import androidx.webkit.WebViewAssetLoader
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import app.pi.PiActivityTracker
@@ -40,6 +43,8 @@ import org.json.JSONObject
 import org.json.JSONTokener
 import java.io.BufferedOutputStream
 import java.io.ByteArrayInputStream
+import java.io.File
+import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.util.ArrayDeque
 import java.util.UUID
@@ -54,18 +59,18 @@ import java.util.concurrent.locks.ReentrantLock
  * Persistent headless Android WebView browser engine powered by official `androidx.webkit`:
  *  - Multi-step sessions (`open` -> `eval` / `click` / `type` / `scroll` / `extract` /
  *    `screenshot` / `pdf` / `network` / `cookies` -> `close`).
- *  - Real hardware acceleration via Activity-hosted `VirtualDisplay` + `Presentation` (with
- *    clean `WebView(appContext)` software fallback when no foreground Activity is available).
- *  - Optional per-session isolated cookies & storage via official `ProfileStore` +
- *    `WebViewCompat.setProfile` (`isolatedProfile: true`).
- *  - Promise-aware `eval` & rAF frame sync via official `WebViewCompat.addWebMessageListener`.
- *  - Request interception with `blockUrls` / `blockMedia` fast-scraping and header capture.
- *  - Multi-page vector PDF export (`PdfDocument`) and PNG/JPG/WebP full-page tiled screenshots.
+ *  - Defaults to a matching Desktop Chrome User-Agent (aligned with the 1280x800 viewport);
+ *    pass `userAgent: "mobile"` to use stock Android WebView UA or any custom UA string.
+ *  - Supports `http(s)://`, `data:`, `file://`, bare local HTML paths / `htmlPath` (served cleanly
+ *    with sibling assets via official `WebViewAssetLoader`), and inline `html`.
+ *  - Blocks external app deep links (`baiduboxapp://`, `intent://`, `tel:`, etc.) so sites never
+ *    pull external apps to the foreground over Pi.
  */
 object HeadlessBrowserEngine {
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val sessions = ConcurrentHashMap<String, BrowserSession>()
+    @Volatile private var lastActiveSessionId: String? = null
     private const val MAX_SESSIONS = 6
     private const val IDLE_TTL_MS = 15 * 60 * 1000L
     private const val MAX_NETWORK_LOG = 500
@@ -75,12 +80,19 @@ object HeadlessBrowserEngine {
     private const val HARD_FULL_PAGE_MAX_HEIGHT = 12288
     private const val FILE_BUFFER_BYTES = 64 * 1024
     private const val WEB_MSG_BRIDGE_NAME = "__piBrowserMsg"
+    private const val LOCAL_ASSET_DOMAIN = "pi-local.androidplatform.net"
+    private const val LOCAL_ASSET_PREFIX = "/local/"
 
     private val BLOCKABLE_MEDIA_EXTS = setOf(
         "png", "jpg", "jpeg", "gif", "webp", "svg", "ico", "bmp", "avif",
         "woff", "woff2", "ttf", "otf", "eot",
         "mp4", "webm", "m4v", "mov", "mp3", "m4a", "ogg", "wav", "flac",
     )
+
+    private sealed class OpenTarget {
+        data class Url(val url: String, val assetLoader: WebViewAssetLoader? = null) : OpenTarget()
+        data class InlineHtml(val html: String, val baseUrl: String) : OpenTarget()
+    }
 
     private class NavWaiter(
         val generation: Long,
@@ -146,6 +158,7 @@ object HeadlessBrowserEngine {
         val readerLock: Any = Any(),
         val navGeneration: AtomicLong = AtomicLong(0L),
         val activeNav: AtomicReference<NavWaiter?> = AtomicReference(null),
+        @Volatile var localAssetLoader: WebViewAssetLoader? = null,
         @Volatile var blockMedia: Boolean = false,
         @Volatile var blockUrls: List<String> = emptyList(),
         @Volatile var currentUrl: String = "",
@@ -173,9 +186,14 @@ object HeadlessBrowserEngine {
     fun open(context: Context, spec: JSONObject): JSONObject {
         pruneIdleSessions()
         val openDeadlineMs = System.currentTimeMillis() + OPEN_BUDGET_MS
-        val url = spec.optString("url").trim()
-        if (url.isNotEmpty() && !url.startsWith("http://", ignoreCase = true) && !url.startsWith("https://", ignoreCase = true)) {
-            throw DeviceActionException(DeviceDenial(DeviceDenial.BAD_REQUEST, "url 必须以 http:// 或 https:// 开头。"))
+        val rawUrl = spec.optString("url").trim()
+        val htmlPath = spec.optString("htmlPath").trim()
+        val inlineHtml = if (spec.has("html") && !spec.isNull("html")) spec.optString("html") else ""
+        val openTarget = resolveOpenTarget(context, rawUrl, htmlPath, inlineHtml)
+        val effectiveCookieUrl = when (openTarget) {
+            is OpenTarget.Url -> openTarget.url.takeIf { it.startsWith("http://", true) || it.startsWith("https://", true) }.orEmpty()
+            is OpenTarget.InlineHtml -> openTarget.baseUrl
+            null -> ""
         }
         val rawSessionId = spec.optString("sessionId").trim()
         val existingId = rawSessionId.takeIf { it.isNotEmpty() }
@@ -203,6 +221,7 @@ object HeadlessBrowserEngine {
                 if (hasBlockMedia) existing.blockMedia = blockMedia
                 if (hasBlockUrls) existing.blockUrls = blockUrls
                 updateExistingSessionConfig(
+                    appContext = context.applicationContext,
                     session = existing,
                     darkMode = darkMode,
                     userAgent = userAgent,
@@ -211,9 +230,9 @@ object HeadlessBrowserEngine {
                     newHeight = if (spec.has("height")) height else null,
                     deadlineMs = openDeadlineMs,
                 )
-                applyCookies(existing.cookieManager(), cookiesSpec, url.ifEmpty { existing.currentUrl }, openDeadlineMs)
-                if (url.isNotEmpty()) {
-                    navigateSession(existing, url, headers, waitMs, waitForSelector, openDeadlineMs)
+                applyCookies(existing.cookieManager(), cookiesSpec, effectiveCookieUrl.ifEmpty { existing.currentUrl }, openDeadlineMs)
+                if (openTarget != null) {
+                    navigateToTarget(existing, openTarget, headers, waitMs, waitForSelector, openDeadlineMs)
                 }
             }
             existing
@@ -242,14 +261,15 @@ object HeadlessBrowserEngine {
                 teardownSession(previous)
             }
             withSessionLock(created) {
-                applyCookies(created.cookieManager(), cookiesSpec, url, openDeadlineMs)
-                if (url.isNotEmpty()) {
-                    navigateSession(created, url, headers, waitMs, waitForSelector, openDeadlineMs)
+                applyCookies(created.cookieManager(), cookiesSpec, effectiveCookieUrl, openDeadlineMs)
+                if (openTarget != null) {
+                    navigateToTarget(created, openTarget, headers, waitMs, waitForSelector, openDeadlineMs)
                 }
             }
             created
         }
 
+        lastActiveSessionId = session.id
         val info = withSessionLock(session) {
             extractDom(session, includeHtml = false, maxLinks = 50, selector = null, deadlineMs = openDeadlineMs)
         }
@@ -634,7 +654,7 @@ object HeadlessBrowserEngine {
     fun cookies(spec: JSONObject): JSONObject {
         val url = spec.optString("url").trim()
         val sessionId = spec.optString("sessionId").trim()
-        val session = if (sessionId.isNotEmpty()) sessions[sessionId] else null
+        val session = if (sessionId.isNotEmpty()) sessions[sessionId] else resolveActiveSessionOrNull()
         val targetUrl = url.ifEmpty { session?.currentUrl ?: "" }
         val cm = session?.cookieManager() ?: CookieManager.getInstance()
         val mergedSpec = mergeCookieSpec(spec)
@@ -644,6 +664,7 @@ object HeadlessBrowserEngine {
         cm.flush()
         val value = if (targetUrl.isNotEmpty()) cm.getCookie(targetUrl) ?: "" else ""
         return JSONObject().apply {
+            session?.let { put("sessionId", it.id) }
             put("url", targetUrl)
             put("isolatedProfile", session?.profileName != null)
             put("cookies", value)
@@ -667,6 +688,7 @@ object HeadlessBrowserEngine {
         for (key in keys) {
             if (destroySession(key)) closed++
         }
+        lastActiveSessionId = null
         return closed
     }
 
@@ -700,6 +722,144 @@ object HeadlessBrowserEngine {
             )
         }
         return JSONObject().put("count", arr.length()).put("sessions", arr)
+    }
+
+    /**
+     * Derives a clean Desktop Chrome User-Agent matching this device's real Chromium WebView
+     * version so sites serve full desktop pages (matching the 1280x800 viewport) instead of
+     * crippled mobile H5 views with "Open in App" overlays.
+     */
+    internal fun buildDesktopUserAgent(defaultAndroidUa: String?): String {
+        val chromeVer = defaultAndroidUa?.let {
+            Regex("""Chrome/(\d+\.\d+\.\d+\.\d+)""").find(it)?.groupValues?.getOrNull(1)
+        } ?: "131.0.0.0"
+        return "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/$chromeVer Safari/537.36"
+    }
+
+    /**
+     * Resolves the effective User-Agent string:
+     * - blank / `"desktop"` -> Desktop Chrome UA (default)
+     * - `"mobile"` / `"default"` -> `null` (keeps stock Android WebView mobile UA)
+     * - any other string -> exact custom UA
+     */
+    internal fun resolveUserAgent(requested: String?, defaultAndroidUa: String?): String? {
+        val trimmed = requested?.trim().orEmpty()
+        return when {
+            trimmed.isEmpty() || trimmed.equals("desktop", ignoreCase = true) ->
+                buildDesktopUserAgent(defaultAndroidUa)
+            trimmed.equals("mobile", ignoreCase = true) || trimmed.equals("default", ignoreCase = true) ->
+                null
+            else -> trimmed
+        }
+    }
+
+    /**
+     * Navigation allowlist for offscreen WebViews:
+     * - Always allows `http://`, `https://`, `about:blank`, `data:`, and `blob:`.
+     * - When [allowLocalSchemes] is true (`web_browser`), also allows `file://`.
+     * - Always blocks external app deep-link schemes (`baiduboxapp://`, `intent://`, `market://`,
+     *   `tel:`, `alipays://`, `weixin://`, etc.) so websites never hijack Android Intents or pull
+     *   external apps to the foreground over Pi.
+     */
+    internal fun shouldBlockNavigationUrl(rawUrl: String?, allowLocalSchemes: Boolean = true): Boolean {
+        val trimmed = rawUrl?.trim().orEmpty()
+        if (trimmed.isEmpty()) return true
+        if (trimmed.equals("about:blank", ignoreCase = true)) return false
+        val colon = trimmed.indexOf(':')
+        if (colon <= 0) return true
+        val scheme = trimmed.substring(0, colon).lowercase()
+        return when (scheme) {
+            "http", "https", "data", "blob" -> false
+            "file" -> !allowLocalSchemes
+            else -> true
+        }
+    }
+
+    private class LocalDirectoryPathHandler(private val baseDir: File) : WebViewAssetLoader.PathHandler {
+        private val canonicalBase: File = baseDir.canonicalFile
+
+        override fun handle(path: String): WebResourceResponse? {
+            val clean = path.trimStart('/')
+            if (clean.isEmpty()) return null
+            val target = File(canonicalBase, clean).canonicalFile
+            if (!target.exists() || !target.isFile || !target.canRead()) return null
+            val ext = target.extension.lowercase()
+            val mime = when (ext) {
+                "html", "htm" -> "text/html"
+                "js", "mjs" -> "application/javascript"
+                "css" -> "text/css"
+                "json" -> "application/json"
+                "svg" -> "image/svg+xml"
+                "wasm" -> "application/wasm"
+                else -> MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: "application/octet-stream"
+            }
+            return runCatching {
+                WebResourceResponse(mime, "UTF-8", FileInputStream(target))
+            }.getOrNull()
+        }
+    }
+
+    private fun resolveOpenTarget(
+        context: Context,
+        rawUrl: String,
+        htmlPath: String,
+        inlineHtml: String,
+    ): OpenTarget? {
+        if (htmlPath.isNotEmpty()) {
+            return buildLocalFileTarget(context, htmlPath, suffix = "")
+        }
+        if (rawUrl.isNotEmpty()) {
+            val lower = rawUrl.lowercase()
+            if (lower.startsWith("http://") || lower.startsWith("https://") || lower.startsWith("data:") || lower == "about:blank") {
+                return OpenTarget.Url(rawUrl)
+            }
+            if (lower.startsWith("file://")) {
+                val suffixIdx = rawUrl.indexOfAny(charArrayOf('?', '#'))
+                val pathPart = if (suffixIdx >= 0) rawUrl.substring(0, suffixIdx) else rawUrl
+                val suffix = if (suffixIdx >= 0) rawUrl.substring(suffixIdx) else ""
+                val localPath = Uri.decode(pathPart.removePrefix("file://"))
+                return buildLocalFileTarget(context, localPath, suffix)
+            }
+            if (!rawUrl.contains("://")) {
+                val suffixIdx = rawUrl.indexOfAny(charArrayOf('?', '#'))
+                val pathPart = if (suffixIdx >= 0) rawUrl.substring(0, suffixIdx) else rawUrl
+                val suffix = if (suffixIdx >= 0) rawUrl.substring(suffixIdx) else ""
+                return buildLocalFileTarget(context, pathPart, suffix)
+            }
+            throw DeviceActionException(
+                DeviceDenial(
+                    DeviceDenial.BAD_REQUEST,
+                    "不支持的 URL 协议：$rawUrl（支持 http://、https://、data:、file:// 或本地文件路径）。",
+                ),
+            )
+        }
+        if (inlineHtml.isNotEmpty()) {
+            return OpenTarget.InlineHtml(inlineHtml, "https://$LOCAL_ASSET_DOMAIN/")
+        }
+        return null
+    }
+
+    private fun buildLocalFileTarget(context: Context, localPath: String, suffix: String): OpenTarget.Url {
+        val file = MediaPathResolver.resolveExistingFile(context, localPath)
+        val parentDir = file.parentFile ?: file
+        val loader = WebViewAssetLoader.Builder()
+            .setDomain(LOCAL_ASSET_DOMAIN)
+            .addPathHandler(LOCAL_ASSET_PREFIX, LocalDirectoryPathHandler(parentDir))
+            .build()
+        val encodedName = Uri.encode(file.name)
+        return OpenTarget.Url(
+            url = "https://$LOCAL_ASSET_DOMAIN$LOCAL_ASSET_PREFIX$encodedName$suffix",
+            assetLoader = loader,
+        )
+    }
+
+    private fun resolveActiveSessionOrNull(): BrowserSession? {
+        val preferred = lastActiveSessionId?.let { sessions[it] }
+            ?.takeUnless { it.destroyed || it.renderProcessGone }
+        if (preferred != null) return preferred
+        return sessions.values
+            .filter { !it.destroyed && !it.renderProcessGone }
+            .maxByOrNull { it.lastUsedMs }
     }
 
     // -------------------------------------------------------------- Internals ----
@@ -737,16 +897,21 @@ object HeadlessBrowserEngine {
 
     private fun requireSession(id: String): BrowserSession {
         val clean = id.trim()
-        val s = sessions[clean]
+        val s = if (clean.isNotEmpty()) {
+            sessions[clean]
+        } else {
+            resolveActiveSessionOrNull()
+        }
         if (s == null || s.destroyed || s.renderProcessGone) {
             throw DeviceActionException(
                 DeviceDenial(
                     DeviceDenial.NOT_FOUND,
-                    "浏览器会话不存在或已关闭：$clean",
+                    if (clean.isNotEmpty()) "浏览器会话不存在或已关闭：$clean" else "当前没有活动的浏览器会话。",
                     hint = "先调用 web_browser(action=\"open\", url=...) 创建会话。",
                 ),
             )
         }
+        lastActiveSessionId = s.id
         return s
     }
 
@@ -765,6 +930,7 @@ object HeadlessBrowserEngine {
     }
 
     private fun updateExistingSessionConfig(
+        appContext: Context,
         session: BrowserSession,
         darkMode: Boolean?,
         userAgent: String?,
@@ -779,7 +945,10 @@ object HeadlessBrowserEngine {
         val applyOnMain: () -> Unit = {
             if (!session.destroyed && !session.renderProcessGone) {
                 if (darkMode != null) session.darkMode = applyDarkModeSetting(session.webView, darkMode)
-                if (userAgent != null) session.webView.settings.userAgentString = userAgent
+                if (userAgent != null) {
+                    val defaultUa = runCatching { WebSettings.getDefaultUserAgent(appContext) }.getOrNull()
+                    session.webView.settings.userAgentString = resolveUserAgent(userAgent, defaultUa) ?: defaultUa
+                }
                 if (initScript != null && WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
                     if (runCatching { WebViewCompat.addDocumentStartJavaScript(session.webView, initScript, setOf("*")) }.isSuccess) {
                         session.initScriptApplied = true
@@ -972,13 +1141,18 @@ object HeadlessBrowserEngine {
                     target.settings.apply {
                         javaScriptEnabled = true
                         domStorageEnabled = true
-                        allowFileAccess = false
-                        allowContentAccess = false
+                        allowFileAccess = true
+                        allowContentAccess = true
+                        @Suppress("DEPRECATION")
+                        allowFileAccessFromFileURLs = true
+                        @Suppress("DEPRECATION")
+                        allowUniversalAccessFromFileURLs = true
                         mediaPlaybackRequiresUserGesture = false
                         cacheMode = WebSettings.LOAD_DEFAULT
                         useWideViewPort = true
                         loadWithOverviewMode = true
-                        if (userAgent != null) userAgentString = userAgent
+                        val resolvedUa = resolveUserAgent(userAgent, userAgentString)
+                        if (resolvedUa != null) userAgentString = resolvedUa
                     }
                     val appliedDark = if (darkMode != null) applyDarkModeSetting(target, darkMode) else false
                     target.webChromeClient = object : WebChromeClient() {
@@ -999,16 +1173,28 @@ object HeadlessBrowserEngine {
                             view: WebView,
                             request: WebResourceRequest,
                         ): Boolean {
-                            val scheme = request.url?.scheme?.lowercase().orEmpty()
-                            return scheme == "file" || scheme == "content"
+                            val reqUrl = request.url?.toString()
+                            if (shouldBlockNavigationUrl(reqUrl, allowLocalSchemes = true)) {
+                                synchronized(conLog) {
+                                    if (conLog.size >= MAX_CONSOLE_LOG) conLog.removeFirst()
+                                    conLog.addLast(
+                                        JSONObject()
+                                            .put("level", "warning")
+                                            .put("message", "Blocked external app link: ${reqUrl.orEmpty().take(160)}"),
+                                    )
+                                }
+                                return true
+                            }
+                            return false
                         }
 
                         override fun shouldInterceptRequest(
                             view: WebView,
                             request: WebResourceRequest,
                         ): WebResourceResponse? {
-                            val reqUrl = request.url.toString()
                             val sess = sessionHolder.get()
+                            sess?.localAssetLoader?.shouldInterceptRequest(request.url)?.let { return it }
+                            val reqUrl = request.url.toString()
                             val blocked = if (!request.isForMainFrame && sess != null) {
                                 shouldBlockRequest(reqUrl, sess.blockMedia, sess.blockUrls)
                             } else {
@@ -1242,20 +1428,29 @@ object HeadlessBrowserEngine {
         webView.layout(0, 0, width, height)
     }
 
-    private fun navigateSession(
+    private fun navigateToTarget(
         session: BrowserSession,
-        url: String,
+        target: OpenTarget,
         headers: Map<String, String>,
         waitMs: Long,
         waitForSelector: String?,
         deadlineMs: Long?,
     ) {
-        requireBackgroundThread("navigateSession")
+        requireBackgroundThread("navigateToTarget")
         val gen = session.navGeneration.incrementAndGet()
         val waiter = NavWaiter(gen, CountDownLatch(1))
         session.activeNav.getAndSet(waiter)?.latch?.countDown()
         session.lastError = null
-        session.currentUrl = url
+        when (target) {
+            is OpenTarget.Url -> {
+                session.localAssetLoader = target.assetLoader
+                session.currentUrl = target.url
+            }
+            is OpenTarget.InlineHtml -> {
+                session.localAssetLoader = null
+                session.currentUrl = target.baseUrl
+            }
+        }
 
         try {
             mainHandler.post {
@@ -1263,8 +1458,18 @@ object HeadlessBrowserEngine {
                     waiter.latch.countDown()
                     return@post
                 }
-                if (headers.isNotEmpty()) session.webView.loadUrl(url, headers)
-                else session.webView.loadUrl(url)
+                when (target) {
+                    is OpenTarget.Url -> {
+                        if (headers.isNotEmpty() && (target.url.startsWith("http://", true) || target.url.startsWith("https://", true))) {
+                            session.webView.loadUrl(target.url, headers)
+                        } else {
+                            session.webView.loadUrl(target.url)
+                        }
+                    }
+                    is OpenTarget.InlineHtml -> {
+                        session.webView.loadDataWithBaseURL(target.baseUrl, target.html, "text/html", "UTF-8", null)
+                    }
+                }
             }
             val loadBudgetMs = remainingBudgetMs(deadlineMs, 25_000L)
             if (loadBudgetMs > 0L) {

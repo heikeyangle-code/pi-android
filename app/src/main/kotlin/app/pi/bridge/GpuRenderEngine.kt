@@ -86,6 +86,7 @@ object GpuRenderEngine {
     private const val LOCAL_ASSET_DOMAIN = "pi-local.androidplatform.net"
     private const val LOCAL_ASSET_PREFIX = "/local/"
     private const val WEB_MSG_BRIDGE_NAME = "__piRenderMsg"
+    private const val WEB_STEP_HELPER_FN = "__piStepFrame"
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val lightPool = Executors.newFixedThreadPool(2) { r ->
@@ -719,6 +720,15 @@ object GpuRenderEngine {
         var curW = -1
         var curH = -1
 
+        val detachRenderer = {
+            runCatching { node?.discardDisplayList() }
+            runCatching { renderer?.setSurface(null) }
+            runCatching { renderer?.destroy() }
+            node = null
+            renderer = null
+            extInput = null
+        }
+
         val encodeResult = try {
             encodeSurfaceFrames(
                 width = width,
@@ -731,6 +741,7 @@ object GpuRenderEngine {
                 totalFrames = totalFrames,
                 outFile = outFile,
                 job = job,
+                onBeforeBlitterRelease = detachRenderer,
             ) { blitter, _, presentationTimeUs, encWidth, encHeight ->
                 if (encWidth != curW || encHeight != curH) {
                     runCatching { node?.discardDisplayList() }
@@ -765,10 +776,7 @@ object GpuRenderEngine {
                 blitter.drawExternalTexture(activeInput, presentationTimeUs)
             }
         } finally {
-            runCatching { node?.discardDisplayList() }
-            runCatching { renderer?.setSurface(null) }
-            runCatching { renderer?.destroy() }
-            runCatching { extInput?.release() }
+            detachRenderer()
         }
 
         return JSONObject().apply {
@@ -1246,6 +1254,14 @@ object GpuRenderEngine {
                             }
                         }
                         target.webViewClient = object : WebViewClient() {
+                            override fun shouldOverrideUrlLoading(
+                                view: WebView,
+                                request: WebResourceRequest,
+                            ): Boolean = HeadlessBrowserEngine.shouldBlockNavigationUrl(
+                                rawUrl = request.url?.toString(),
+                                allowLocalSchemes = false,
+                            )
+
                             override fun shouldInterceptRequest(
                                 view: WebView,
                                 request: WebResourceRequest,
@@ -1546,7 +1562,7 @@ object GpuRenderEngine {
                 if (evalJs != null) evalJsAsyncAware(host, evalJs, timeoutMs = 10_000L)
                 val seqBefore = host.frameSeq.get()
                 if (timeMs > 0L) {
-                    stepWebClockAndWaitFrame(host, timeMs, job)
+                    stepWebClockAndWaitFrame(host, timeMs, job, waitForRaf = true)
                 } else {
                     waitNextAnimationFrame(host, job)
                 }
@@ -1593,10 +1609,27 @@ object GpuRenderEngine {
             if (job.isCancelled) return JSONObject()
             ensureWebHostAlive(host, loadError)
 
+            // Inject reusable JS frame-step helper ONCE per render instead of recompiling a closure every frame.
+            val stepHelperScript = if (host.supportsWebMessageListener) {
+                buildWebStepHelperScript(WEB_MSG_BRIDGE_NAME, host.msgBridge.secret).also { helper ->
+                    evalJsSync(host, "$helper;1;")
+                }
+            } else {
+                null
+            }
+            if (job.isCancelled) return JSONObject()
+            ensureWebHostAlive(host, loadError)
+
             val totalFrames = ((durationMs * fps) / 1000L).coerceAtLeast(1L).toInt()
             val swFrameBmp = if (host.isHardware) null else Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
             val swCanvas = swFrameBmp?.let { Canvas(it) }
             var webExtInput: EglSurfaceBlitter.ExternalSurfaceInput? = null
+            val detachWebSurface = {
+                if (webExtInput != null) {
+                    runCatching { host.virtualDisplay?.setSurface(host.imageReader?.surface) }
+                    webExtInput = null
+                }
+            }
             val encodeResult = try {
                 encodeSurfaceFrames(
                     width = width,
@@ -1609,7 +1642,8 @@ object GpuRenderEngine {
                     totalFrames = totalFrames,
                     outFile = targetFile,
                     job = job,
-                ) { blitter, _, presentationTimeUs, _, _ ->
+                    onBeforeBlitterRelease = detachWebSurface,
+                ) { blitter, frameIndex, presentationTimeUs, _, _ ->
                     ensureWebHostAlive(host, loadError)
                     val tMs = presentationTimeUs / 1000L
                     if (host.isHardware) {
@@ -1620,29 +1654,57 @@ object GpuRenderEngine {
                             host.virtualDisplay?.setSurface(created.surface)
                         }
                         // Arm frame waiter BEFORE stepping JS clock so fast compositor commits wake immediately (0ms blind sleep).
-                        val (prevSeq, frameLatch) = ext.armWaiter()
-                        stepWebClockAndWaitFrame(host, tMs, job)
-                        if (job.isCancelled) return@encodeSurfaceFrames
+                        val (prevSeq, firstLatch) = ext.armWaiter()
+                        val unchanged = stepWebClockAndWaitFrame(
+                            host = host,
+                            timeMs = tMs,
+                            job = job,
+                            stepHelperScript = stepHelperScript,
+                            waitForRaf = false,
+                        )
+                        if (job.isCancelled) {
+                            ext.disarmWaiter(firstLatch)
+                            return@encodeSurfaceFrames
+                        }
                         ensureWebHostAlive(host, loadError)
-                        if (!ext.awaitFrame(prevSeq, frameLatch, 45L)) {
-                            // Static frame or compositor hasn't committed yet: trigger one invalidate + short wait.
-                            mainHandler.post { if (!host.isDead) runCatching { host.webView.invalidate() } }
-                            ext.awaitFrame(prevSeq, frameLatch, 45L)
+                        // Only skip waiting when __renderAt explicitly returned false AND at least one real frame
+                        // has already been latched into SurfaceTexture (prevSeq > 0L guarantees frame 0 is never empty).
+                        if (unchanged && prevSeq > 0L) {
+                            ext.disarmWaiter(firstLatch)
+                        } else {
+                            val schedule = webFrameWaitScheduleMs(hasReceivedAnyFrame = prevSeq > 0L)
+                            var arrived = ext.awaitFrame(prevSeq, firstLatch, schedule[0])
+                            var attempt = 1
+                            while (!arrived && attempt < schedule.size && !job.isCancelled && !host.isDead) {
+                                // Re-arm a fresh waiter BEFORE invalidating so onFrameAvailable wakes immediately
+                                // rather than sleeping on the detached latch from the prior timeout.
+                                val retryLatch = ext.armRetryWaiter()
+                                mainHandler.post { if (!host.isDead) runCatching { host.webView.invalidate() } }
+                                arrived = ext.awaitFrame(prevSeq, retryLatch, schedule[attempt])
+                                attempt++
+                            }
                         }
                         blitter.drawExternalTexture(ext, presentationTimeUs)
                     } else {
-                        stepWebClock(host, tMs)
+                        val unchanged = stepWebClockAndWaitFrame(
+                            host = host,
+                            timeMs = tMs,
+                            job = job,
+                            stepHelperScript = stepHelperScript,
+                            waitForRaf = false,
+                        )
+                        if (job.isCancelled) return@encodeSurfaceFrames
+                        ensureWebHostAlive(host, loadError)
                         val bmp = requireNotNull(swFrameBmp)
-                        drawWebViewIntoCanvas(host, bmp, requireNotNull(swCanvas))
+                        if (!unchanged || frameIndex == 0) {
+                            drawWebViewIntoCanvas(host, bmp, requireNotNull(swCanvas))
+                        }
                         blitter.drawBitmap(bmp, presentationTimeUs)
                     }
                 }
             } finally {
-                // Restore ImageReader surface before releasing blitter's SurfaceTexture so destroyWebHost stays clean.
-                if (webExtInput != null) {
-                    runCatching { host.virtualDisplay?.setSurface(host.imageReader?.surface) }
-                    runCatching { webExtInput?.release() }
-                }
+                // Defensive cleanup in case encodeSurfaceFrames exited before invoking onBeforeBlitterRelease.
+                detachWebSurface()
                 swFrameBmp?.recycle()
             }
 
@@ -1753,46 +1815,69 @@ object GpuRenderEngine {
     }
 
     /**
-     * Single-round-trip frame step: invokes `window.__renderAt(timeMs)` (awaiting Promises if any)
-     * and waits for ONE `requestAnimationFrame` commit before signaling back via WebMessageListener.
+     * Builds the reusable per-render JavaScript frame-stepping helper (`window.__piStepFrame`).
+     * Injected once after page load so V8 does not re-parse a closure on every frame, awaits
+     * Promises returned by `window.__renderAt(timeMs)`, signals `'unchanged'` on strict `false`,
+     * and posts immediately without an extra `requestAnimationFrame` VSync round-trip.
      */
-    private fun stepWebClockAndWaitFrame(host: OffscreenWebHost, timeMs: Long, job: MediaJobManager.JobHandle) {
-        if (job.isCancelled || host.isDead) return
-        if (!host.supportsWebMessageListener) {
-            stepWebClock(host, timeMs)
-            sleepCancellable(16L, job, host)
-            return
-        }
-        val (token, latch, _) = host.msgBridge.register()
-        val secretJson = JSONObject.quote(host.msgBridge.secret)
-        val tokenJson = JSONObject.quote(token)
-        val script = """
-            (async () => {
-              const done = () => {
-                if (window.$WEB_MSG_BRIDGE_NAME && typeof window.$WEB_MSG_BRIDGE_NAME.postMessage === 'function') {
-                  window.$WEB_MSG_BRIDGE_NAME.postMessage(JSON.stringify({ secret: $secretJson, token: $tokenJson, payload: 'ok' }));
-                }
-              };
+    internal fun buildWebStepHelperScript(bridgeName: String, secret: String): String {
+        val secretJson = JSONObject.quote(secret)
+        return """
+            window.$WEB_STEP_HELPER_FN = async function(tMs, token) {
+              let unchanged = false;
               try {
                 if (typeof window.__renderAt === 'function') {
-                  const res = window.__renderAt($timeMs);
-                  if (res && typeof res.then === 'function') await res;
+                  const r = window.__renderAt(tMs);
+                  const v = (r && typeof r.then === 'function') ? await r : r;
+                  if (v === false) unchanged = true;
                 }
               } catch (_) {}
-              if (typeof requestAnimationFrame === 'function') {
-                requestAnimationFrame(done);
-              } else {
-                setTimeout(done, 16);
+              if (window.$bridgeName && typeof window.$bridgeName.postMessage === 'function') {
+                window.$bridgeName.postMessage(JSON.stringify({ secret: $secretJson, token: token, payload: unchanged ? 'unchanged' : 'ok' }));
               }
-            })();
+            };
         """.trimIndent()
+    }
+
+    /**
+     * Steps `window.__renderAt(timeMs)` (awaiting Promises if any) via the pre-injected helper and
+     * returns `true` when the page explicitly returned `false` (indicating no visual change from the
+     * previous frame). When [waitForRaf] is false (video loop), skips the extra `requestAnimationFrame`
+     * hop so `SurfaceTexture.onFrameAvailable` serves as the single authoritative frame-commit signal.
+     */
+    private fun stepWebClockAndWaitFrame(
+        host: OffscreenWebHost,
+        timeMs: Long,
+        job: MediaJobManager.JobHandle,
+        stepHelperScript: String? = null,
+        waitForRaf: Boolean = false,
+    ): Boolean {
+        if (job.isCancelled || host.isDead) return false
+        if (!host.supportsWebMessageListener) {
+            val unchanged = stepWebClock(host, timeMs)
+            if (!unchanged) sleepCancellable(16L, job, host)
+            return unchanged
+        }
+        val (token, latch, valueRef) = host.msgBridge.register()
+        val tokenJson = JSONObject.quote(token)
+        val helper = stepHelperScript ?: buildWebStepHelperScript(WEB_MSG_BRIDGE_NAME, host.msgBridge.secret)
+        val invokeShort = "typeof window.$WEB_STEP_HELPER_FN==='function'?(window.$WEB_STEP_HELPER_FN($timeMs,$tokenJson),1):0"
+        val reinjectAndInvoke = "$helper\nwindow.$WEB_STEP_HELPER_FN($timeMs,$tokenJson);"
         try {
             mainHandler.post {
                 if (host.isDead || job.isCancelled) {
                     latch.countDown()
                     return@post
                 }
-                runCatching { host.webView.evaluateJavascript(script, null) }.onFailure { latch.countDown() }
+                runCatching {
+                    host.webView.evaluateJavascript(invokeShort) { res ->
+                        if (res != "1" && !host.isDead && !job.isCancelled) {
+                            // First invocation (image mode) or page navigated/reloaded mid-render: inject and run.
+                            runCatching { host.webView.evaluateJavascript(reinjectAndInvoke, null) }
+                                .onFailure { latch.countDown() }
+                        }
+                    }
+                }.onFailure { latch.countDown() }
             }
             val deadlineNs = System.nanoTime() + TimeUnit.SECONDS.toNanos(2L)
             while (!job.isCancelled && !host.isDead) {
@@ -1803,6 +1888,11 @@ object GpuRenderEngine {
         } finally {
             host.msgBridge.remove(token)
         }
+        val unchanged = valueRef.get() == "unchanged"
+        if (waitForRaf && !unchanged && !job.isCancelled && !host.isDead) {
+            waitNextAnimationFrame(host, job)
+        }
+        return unchanged
     }
 
     private fun waitNextAnimationFrame(host: OffscreenWebHost, job: MediaJobManager.JobHandle) {
@@ -1962,19 +2052,25 @@ object GpuRenderEngine {
         }.getOrDefault(JSONObject())
     }
 
-    private fun stepWebClock(host: OffscreenWebHost, timeMs: Long) {
-        if (host.isDead) return
+    private fun stepWebClock(host: OffscreenWebHost, timeMs: Long): Boolean {
+        if (host.isDead) return false
         val latch = CountDownLatch(1)
-        val script = "if (typeof window.__renderAt === 'function') { window.__renderAt($timeMs); } true;"
+        val unchanged = AtomicBoolean(false)
+        val script = "typeof window.__renderAt === 'function' ? (window.__renderAt($timeMs) === false) : false;"
         mainHandler.post {
             if (host.isDead) {
                 latch.countDown()
                 return@post
             }
-            runCatching { host.webView.evaluateJavascript(script) { latch.countDown() } }
-                .onFailure { latch.countDown() }
+            runCatching {
+                host.webView.evaluateJavascript(script) { value ->
+                    if (value == "true") unchanged.set(true)
+                    latch.countDown()
+                }
+            }.onFailure { latch.countDown() }
         }
         latch.await(2, TimeUnit.SECONDS)
+        return unchanged.get()
     }
 
     private fun drawWebViewIntoCanvas(host: OffscreenWebHost, bmp: Bitmap, canvas: Canvas) {
@@ -2131,6 +2227,18 @@ object GpuRenderEngine {
         return false
     }
 
+    /**
+     * Wait schedule (ms per attempt) for zero-copy WebView VirtualDisplay commits.
+     * - First frame (`hasReceivedAnyFrame == false`): generous 1000ms budget for WebGL/Three.js
+     *   shader compilation before any buffer is latched into SurfaceTexture.
+     * - Steady state (`hasReceivedAnyFrame == true`): 65ms + 55ms (120ms total). Because
+     *   `stepWebClockAndWaitFrame` no longer waits for a redundant `requestAnimationFrame` hop,
+     *   the first 65ms covers up to one 16.7ms VSync phase plus ~48ms of paint/GPU rasterization
+     *   without penalizing legacy templates that do not return `false` on unchanged frames.
+     */
+    internal fun webFrameWaitScheduleMs(hasReceivedAnyFrame: Boolean): LongArray =
+        if (hasReceivedAnyFrame) longArrayOf(65L, 55L) else longArrayOf(250L, 350L, 400L)
+
     private fun encodeSurfaceFrames(
         width: Int,
         height: Int,
@@ -2142,6 +2250,7 @@ object GpuRenderEngine {
         totalFrames: Int,
         outFile: File,
         job: MediaJobManager.JobHandle,
+        onBeforeBlitterRelease: (() -> Unit)? = null,
         renderFrame: (blitter: EglSurfaceBlitter, frameIndex: Int, presentationTimeUs: Long, encWidth: Int, encHeight: Int) -> Unit,
     ): EncodeResult {
         if (!acquireVideoEncodeSlot(job)) {
@@ -2250,6 +2359,9 @@ object GpuRenderEngine {
             }
             return EncodeResult(actualMime, actualWidth, actualHeight, writtenFrames.toInt())
         } finally {
+            // Detach external GPU producers (HardwareRenderer / VirtualDisplay) BEFORE releasing
+            // SurfaceTexture/Surface inside blitter.release() to prevent abandoned BufferQueue warnings.
+            runCatching { onBeforeBlitterRelease?.invoke() }
             runCatching { blitter?.release() }
             if (codecStarted) runCatching { codec?.stop() }
             runCatching { codec?.release() }

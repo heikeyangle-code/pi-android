@@ -50,12 +50,12 @@ class DeviceBridgeRouter(
                     )
                 }
                 "/app/media/inspect" -> withCapability(DeviceCapability.MediaLibrary) {
-                    MediaLibraryEngine.inspect(context, params.optString("source"))
+                    MediaLibraryEngine.inspect(context, resolveMediaSourceParam(params))
                 }
                 "/app/media/exif" -> withCapability(DeviceCapability.MediaLibrary) {
                     MediaLibraryEngine.editExif(
                         context = context,
-                        source = params.optString("source"),
+                        source = resolveMediaSourceParam(params),
                         stripAll = params.optBoolean("stripAll", false),
                         tags = params.optJSONObject("tags"),
                         outputPath = params.optString("outputPath").takeIf { it.isNotBlank() },
@@ -69,7 +69,7 @@ class DeviceBridgeRouter(
                             timestamps.add(tsJson.optLong(i, 0L))
                         }
                     }
-                    val source = params.optString("source")
+                    val source = resolveMediaSourceParam(params)
                     val intervalMs = params.optLong("intervalMs", 0L)
                     val exact = params.optBoolean("exact", false)
                     val maxWidth = params.optInt("maxWidth", 720)
@@ -109,14 +109,14 @@ class DeviceBridgeRouter(
                 "/app/media/import" -> withCapability(DeviceCapability.MediaLibrary) {
                     MediaLibraryEngine.importToWorkspace(
                         context = context,
-                        sourceUri = params.optString("uri").ifBlank { params.optString("source") },
+                        sourceUri = resolveMediaSourceParam(params),
                         destPath = params.optString("destPath").takeIf { it.isNotBlank() },
                     )
                 }
                 "/app/media/save" -> withCapability(DeviceCapability.MediaLibrary) {
                     MediaLibraryEngine.saveToGallery(
                         context = context,
-                        sourcePath = params.optString("path").ifBlank { params.optString("source") },
+                        sourcePath = resolveMediaSourceParam(params),
                         displayName = params.optString("displayName").takeIf { it.isNotBlank() },
                         album = params.optString("album").takeIf { it.isNotBlank() },
                     )
@@ -339,5 +339,21 @@ class DeviceBridgeRouter(
             "/app/jobs/status",
             "/app/jobs/cancel",
         )
+
+        /**
+         * Unified input locator resolution across all `media_library` actions (`inspect`, `exif`,
+         * `frames`, `import`, `save`), accepting `source`, `path`, or `uri` interchangeably.
+         */
+        internal fun resolveMediaSourceParam(params: JSONObject): String =
+            resolveMediaSource(
+                source = params.optString("source"),
+                path = params.optString("path"),
+                uri = params.optString("uri"),
+            )
+
+        internal fun resolveMediaSource(source: String?, path: String?, uri: String?): String =
+            source?.trim().orEmpty()
+                .ifEmpty { path?.trim().orEmpty() }
+                .ifEmpty { uri?.trim().orEmpty() }
     }
 }

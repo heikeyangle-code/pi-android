@@ -403,4 +403,227 @@ class NativeMediaEngineTest {
         assertEquals(0f, leftOnly[1].getMixingCoefficient(1, 0), 1e-5f)
         assertEquals(0f, leftOnly[1].getMixingCoefficient(1, 1), 1e-5f)
     }
+
+    @Test
+    fun `VideoComposeEngine decodeSubtitleBytes handles UTF-8, UTF-16 BOM, and GB18030`() {
+        val sample = "1\n00:00:00,500 --> 00:00:02,000\n你好，字幕测试\n"
+        assertEquals(sample, VideoComposeEngine.decodeSubtitleBytes(sample.toByteArray(Charsets.UTF_8)))
+
+        val utf8Bom = byteArrayOf(0xEF.toByte(), 0xBB.toByte(), 0xBF.toByte()) + sample.toByteArray(Charsets.UTF_8)
+        assertEquals(sample, VideoComposeEngine.decodeSubtitleBytes(utf8Bom))
+
+        val utf16Le = byteArrayOf(0xFF.toByte(), 0xFE.toByte()) + sample.toByteArray(Charsets.UTF_16LE)
+        assertEquals(sample, VideoComposeEngine.decodeSubtitleBytes(utf16Le))
+
+        val utf16Be = byteArrayOf(0xFE.toByte(), 0xFF.toByte()) + sample.toByteArray(Charsets.UTF_16BE)
+        assertEquals(sample, VideoComposeEngine.decodeSubtitleBytes(utf16Be))
+
+        val gbBytes = sample.toByteArray(java.nio.charset.Charset.forName("GB18030"))
+        val decodedGb = VideoComposeEngine.decodeSubtitleBytes(gbBytes)
+        assertEquals(sample, decodedGb)
+        assertEquals("你好，字幕测试", VideoComposeEngine.parseSubtitleCues(decodedGb).single().text)
+    }
+
+    @Test
+    fun `VideoComposeEngine computeSubtitleCanvasHeight scales dynamically and respects caps`() {
+        // Compact 1-line cue stays lean; 5-line bilingual cue grows beyond the old 720px cap without clipping.
+        val singleLine = VideoComposeEngine.computeSubtitleCanvasHeight(maxLayoutHeightPx = 55, paddingPx = 14, extraStrokePx = 18)
+        assertEquals(113, singleLine)
+        val fiveLines = VideoComposeEngine.computeSubtitleCanvasHeight(maxLayoutHeightPx = 900, paddingPx = 14, extraStrokePx = 18)
+        assertEquals(958, fiveLines)
+        val extreme = VideoComposeEngine.computeSubtitleCanvasHeight(maxLayoutHeightPx = 4000, paddingPx = 20, extraStrokePx = 20)
+        assertEquals(1440, extreme)
+    }
+
+    @Test
+    fun `GpuRenderEngine webFrameWaitScheduleMs grants first-frame WebGL grace and zero-rAF steady cadence`() {
+        val first = GpuRenderEngine.webFrameWaitScheduleMs(hasReceivedAnyFrame = false)
+        assertTrue(first.size >= 3)
+        assertTrue(first.sum() >= 900L)
+
+        val steady = GpuRenderEngine.webFrameWaitScheduleMs(hasReceivedAnyFrame = true)
+        assertEquals(2, steady.size)
+        assertEquals(65L, steady[0])
+        assertEquals(55L, steady[1])
+    }
+
+    @Test
+    fun `GpuRenderEngine buildWebStepHelperScript awaits promises, detects unchanged false, and skips extra rAF`() {
+        val helper = GpuRenderEngine.buildWebStepHelperScript("__piRenderMsg", "sec-xyz")
+        assertTrue(helper.contains("window.__piStepFrame = async function(tMs, token)"))
+        assertTrue(helper.contains("typeof r.then === 'function'"))
+        assertTrue(helper.contains("if (v === false) unchanged = true"))
+        assertTrue(helper.contains("payload: unchanged ? 'unchanged' : 'ok'"))
+        assertTrue(helper.contains("window.__piRenderMsg.postMessage"))
+        assertFalse(helper.contains("requestAnimationFrame"))
+    }
+
+    @Test
+    fun `HeadlessBrowserEngine shouldBlockNavigationUrl blocks external app deep links while allowing web and local schemes`() {
+        assertFalse(HeadlessBrowserEngine.shouldBlockNavigationUrl("https://www.baidu.com/s?wd=pi"))
+        assertFalse(HeadlessBrowserEngine.shouldBlockNavigationUrl("http://127.0.0.1:8080/index.html"))
+        assertFalse(HeadlessBrowserEngine.shouldBlockNavigationUrl("about:blank"))
+        assertFalse(HeadlessBrowserEngine.shouldBlockNavigationUrl("data:text/html,<h1>Hi</h1>"))
+        assertFalse(HeadlessBrowserEngine.shouldBlockNavigationUrl("blob:https://example.com/1234"))
+        assertFalse(HeadlessBrowserEngine.shouldBlockNavigationUrl("file:///root/test.html", allowLocalSchemes = true))
+        assertTrue(HeadlessBrowserEngine.shouldBlockNavigationUrl("file:///root/test.html", allowLocalSchemes = false))
+
+        assertTrue(HeadlessBrowserEngine.shouldBlockNavigationUrl("baiduboxapp://v1/easybrowse/open?url=https%3A%2F%2Fbaidu.com"))
+        assertTrue(HeadlessBrowserEngine.shouldBlockNavigationUrl("intent://scan/#Intent;scheme=zxing;end"))
+        assertTrue(HeadlessBrowserEngine.shouldBlockNavigationUrl("market://details?id=com.example"))
+        assertTrue(HeadlessBrowserEngine.shouldBlockNavigationUrl("tel:10086"))
+        assertTrue(HeadlessBrowserEngine.shouldBlockNavigationUrl("weixin://dl/business/?t=abc"))
+        assertTrue(HeadlessBrowserEngine.shouldBlockNavigationUrl("content://media/external/images/media/1"))
+        assertTrue(HeadlessBrowserEngine.shouldBlockNavigationUrl("javascript:alert(1)"))
+        assertTrue(HeadlessBrowserEngine.shouldBlockNavigationUrl(""))
+        assertTrue(HeadlessBrowserEngine.shouldBlockNavigationUrl(null))
+    }
+
+    @Test
+    fun `HeadlessBrowserEngine resolves Desktop Chrome UA by default and supports mobile opt-in`() {
+        val stockAndroidUa = "Mozilla/5.0 (Linux; Android 15; Pixel 9 Build/AP3A; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/133.0.6943.49 Mobile Safari/537.36"
+        val desktop = HeadlessBrowserEngine.resolveUserAgent(null, stockAndroidUa)
+        assertNotNull(desktop)
+        assertTrue(desktop!!.contains("X11; Linux x86_64"))
+        assertTrue(desktop.contains("Chrome/133.0.6943.49"))
+        assertFalse(desktop.contains("Mobile"))
+        assertFalse(desktop.contains("Android"))
+        assertFalse(desktop.contains("; wv"))
+
+        assertEquals(desktop, HeadlessBrowserEngine.resolveUserAgent("desktop", stockAndroidUa))
+        assertNull(HeadlessBrowserEngine.resolveUserAgent("mobile", stockAndroidUa))
+        assertEquals("CustomAgent/1.0", HeadlessBrowserEngine.resolveUserAgent("CustomAgent/1.0", stockAndroidUa))
+    }
+
+    @Test
+    fun `VideoComposeEngine selectVertexShaderForFragment places version directive at column 0 for GLSL ES 300 and 100`() {
+        val frag300 = "\n  #version 300 es\nprecision mediump float;\nin vec2 vTexSamplingCoord;\nout vec4 outColor;\nvoid main(){ outColor = vec4(1.0); }"
+        val vert300 = VideoComposeEngine.selectVertexShaderForFragment(frag300)
+        assertTrue("GLSL ES 3.00 vertex shader must start strictly with #version 300 es on line 1", vert300.startsWith("#version 300 es\n"))
+        assertTrue(vert300.contains("in vec4 aFramePosition;"))
+        assertTrue(vert300.contains("out vec2 vTexSamplingCoord;"))
+
+        val frag100 = "precision mediump float;\nvarying vec2 vTexSamplingCoord;\nvoid main(){ gl_FragColor = vec4(1.0); }"
+        val vert100 = VideoComposeEngine.selectVertexShaderForFragment(frag100)
+        assertTrue(vert100.startsWith("#version 100\n"))
+        assertTrue(vert100.contains("attribute vec4 aFramePosition;"))
+    }
+
+    @Test
+    fun `VideoComposeEngine normalizeBitrateMode allows only vbr and cbr and rejects cq cleanly`() {
+        assertNull(VideoComposeEngine.normalizeBitrateMode(null))
+        assertNull(VideoComposeEngine.normalizeBitrateMode(""))
+        assertEquals(android.media.MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR, VideoComposeEngine.normalizeBitrateMode("vbr"))
+        assertEquals(android.media.MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR, VideoComposeEngine.normalizeBitrateMode("CBR"))
+
+        var threwCq = false
+        try {
+            VideoComposeEngine.normalizeBitrateMode("cq")
+        } catch (err: DeviceActionException) {
+            threwCq = err.denial.code == DeviceDenial.BAD_REQUEST
+        }
+        assertTrue("bitrateMode='cq' must throw DeviceActionException(BAD_REQUEST)", threwCq)
+    }
+
+    @Test
+    fun `VideoComposeEngine defaultOverlayMaxWidthPx and defaultSubtitleFontSizePx adapt to output resolution`() {
+        assertEquals(634, VideoComposeEngine.defaultOverlayMaxWidthPx(720))
+        assertEquals(1126, VideoComposeEngine.defaultOverlayMaxWidthPx(1280))
+        assertEquals(950, VideoComposeEngine.defaultOverlayMaxWidthPx(1080))
+        assertEquals(960, VideoComposeEngine.defaultOverlayMaxWidthPx(null))
+        assertEquals(15, VideoComposeEngine.MAX_OVERLAYS_PER_EFFECT)
+
+        assertEquals(18, VideoComposeEngine.defaultSubtitleFontSizePx(640, 360))
+        assertEquals(33, VideoComposeEngine.defaultSubtitleFontSizePx(1280, 720))
+        assertEquals(50, VideoComposeEngine.defaultSubtitleFontSizePx(1080, 1920))
+        assertEquals(44, VideoComposeEngine.defaultSubtitleFontSizePx(null, null))
+    }
+
+    @Test
+    fun `DeviceBridgeRouter resolveMediaSource unifies source, path, and uri aliases`() {
+        assertEquals("/workspace/a.mp4", DeviceBridgeRouter.resolveMediaSource("/workspace/a.mp4", "/workspace/b.mp4", null))
+        assertEquals("/workspace/b.mp4", DeviceBridgeRouter.resolveMediaSource("  ", "/workspace/b.mp4", "content://media/1"))
+        assertEquals("content://media/1", DeviceBridgeRouter.resolveMediaSource(null, "", "content://media/1"))
+        assertEquals("", DeviceBridgeRouter.resolveMediaSource(null, "", "   "))
+    }
+
+    @Test
+    fun `VideoComposeEngine computePreBlurShortSide downscales 12MP and 4K before blur without upscaling`() {
+        // 12MP landscape photo (4000x3000) scaled 1.25x -> 5000x3750 into 1280x720 fit: shrink to 720p short side.
+        assertEquals(
+            720,
+            VideoComposeEngine.computePreBlurShortSide(
+                inputWidth = 5000,
+                inputHeight = 3750,
+                targetOutWidth = 1280,
+                targetOutHeight = 720,
+                coverOutput = false,
+            ),
+        )
+        // 12MP portrait photo (3000x4000) into 1280x720 fit -> displayed 540x720 (short side 540).
+        assertEquals(
+            540,
+            VideoComposeEngine.computePreBlurShortSide(
+                inputWidth = 3000,
+                inputHeight = 4000,
+                targetOutWidth = 1280,
+                targetOutHeight = 720,
+                coverOutput = false,
+            ),
+        )
+        // 12MP portrait photo (3000x4000) into 1280x720 crop -> must cover 1280 width (short side 1280, zero upscale later).
+        assertEquals(
+            1280,
+            VideoComposeEngine.computePreBlurShortSide(
+                inputWidth = 3000,
+                inputHeight = 4000,
+                targetOutWidth = 1280,
+                targetOutHeight = 720,
+                coverOutput = true,
+            ),
+        )
+        // blurBackground + 1.3x post-blur Ken Burns motion keeps crisp headroom.
+        assertEquals(
+            936,
+            VideoComposeEngine.computePreBlurShortSide(
+                inputWidth = 4000,
+                inputHeight = 3000,
+                targetOutWidth = 1280,
+                targetOutHeight = 720,
+                coverOutput = false,
+                postBlurZoom = 1.3f,
+            ),
+        )
+        // Small 480p source into 1080p must never upscale.
+        assertNull(
+            VideoComposeEngine.computePreBlurShortSide(
+                inputWidth = 854,
+                inputHeight = 480,
+                targetOutWidth = 1920,
+                targetOutHeight = 1080,
+            ),
+        )
+        // Native 720p source into 720p output skips redundant pre-blur Presentation.
+        assertNull(
+            VideoComposeEngine.computePreBlurShortSide(
+                inputWidth = 1280,
+                inputHeight = 720,
+                targetOutWidth = 1280,
+                targetOutHeight = 720,
+            ),
+        )
+    }
+
+    @Test
+    fun `VideoComposeEngine computeImageDecodeMaxDimension caps 720p and 1080p photos and keeps 4K stock`() {
+        assertEquals(1600, VideoComposeEngine.computeImageDecodeMaxDimension(1280, 720, maxSourceZoom = 1f))
+        assertEquals(2000, VideoComposeEngine.computeImageDecodeMaxDimension(1280, 720, maxSourceZoom = 1.25f))
+        assertEquals(2400, VideoComposeEngine.computeImageDecodeMaxDimension(1920, 1080, maxSourceZoom = 1f))
+        // Cover-crop into 16:9 720p preserves headroom for vertical photos.
+        assertEquals(2844, VideoComposeEngine.computeImageDecodeMaxDimension(1280, 720, maxSourceZoom = 1f, coverOutput = true))
+        // 4K output or heavy 4x crop keeps Media3's default 4096px cap.
+        assertNull(VideoComposeEngine.computeImageDecodeMaxDimension(3840, 2160, maxSourceZoom = 1f))
+        assertNull(VideoComposeEngine.computeImageDecodeMaxDimension(1280, 720, maxSourceZoom = 4f))
+        assertNull(VideoComposeEngine.computeImageDecodeMaxDimension(0, 720))
+    }
 }

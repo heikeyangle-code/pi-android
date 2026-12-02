@@ -72,6 +72,21 @@ internal class EglSurfaceBlitter(
             return seq to latch
         }
 
+        /**
+         * Arms a fresh one-shot waiter for a retry without advancing the baseline sequence,
+         * preventing retries from sleeping blindly on a latch that was detached by a prior timeout.
+         */
+        fun armRetryWaiter(): CountDownLatch {
+            val latch = CountDownLatch(1)
+            frameWaitLatch.set(latch)
+            return latch
+        }
+
+        /** Detaches an armed waiter when a static frame skips waiting for onFrameAvailable. */
+        fun disarmWaiter(latch: CountDownLatch) {
+            frameWaitLatch.compareAndSet(latch, null)
+        }
+
         fun awaitFrame(prevSeq: Long, latch: CountDownLatch, timeoutMs: Long): Boolean {
             if (frameSeq.get() > prevSeq) {
                 frameWaitLatch.compareAndSet(latch, null)
@@ -99,8 +114,15 @@ internal class EglSurfaceBlitter(
     private var eglContext: EGLContext = EGL14.EGL_NO_CONTEXT
     private var eglSurface: EGLSurface = EGL14.EGL_NO_SURFACE
     private var program2dId: Int = 0
+    private var tex2dLoc: Int = -1
+    private var pos2dLoc: Int = -1
+    private var uv2dLoc: Int = -1
     private var texture2dId: Int = 0
     private var programOesId: Int = 0
+    private var oesTexLoc: Int = -1
+    private var oesMatLoc: Int = -1
+    private var oesPosLoc: Int = -1
+    private var oesUvLoc: Int = -1
     private var tex2dWidth: Int = 0
     private var tex2dHeight: Int = 0
     private val quadBuffer: FloatBuffer
@@ -159,6 +181,9 @@ internal class EglSurfaceBlitter(
             makeCurrent()
 
             program2dId = buildProgram(VERTEX_SHADER_2D, FRAGMENT_SHADER_2D)
+            tex2dLoc = GLES20.glGetUniformLocation(program2dId, "uTexture")
+            pos2dLoc = GLES20.glGetAttribLocation(program2dId, "aPosition")
+            uv2dLoc = GLES20.glGetAttribLocation(program2dId, "aTexCoord")
             val textures = IntArray(1)
             GLES20.glGenTextures(1, textures, 0)
             texture2dId = textures[0]
@@ -188,6 +213,10 @@ internal class EglSurfaceBlitter(
         makeCurrent()
         if (programOesId == 0) {
             programOesId = buildProgram(VERTEX_SHADER_OES, FRAGMENT_SHADER_OES)
+            oesTexLoc = GLES20.glGetUniformLocation(programOesId, "uTexture")
+            oesMatLoc = GLES20.glGetUniformLocation(programOesId, "uTexMatrix")
+            oesPosLoc = GLES20.glGetAttribLocation(programOesId, "aPosition")
+            oesUvLoc = GLES20.glGetAttribLocation(programOesId, "aTexCoord")
         }
         val textures = IntArray(1)
         GLES20.glGenTextures(1, textures, 0)
@@ -227,26 +256,21 @@ internal class EglSurfaceBlitter(
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
         GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, input.textureId)
 
-        val texLoc = GLES20.glGetUniformLocation(programOesId, "uTexture")
-        val matLoc = GLES20.glGetUniformLocation(programOesId, "uTexMatrix")
-        val posLoc = GLES20.glGetAttribLocation(programOesId, "aPosition")
-        val uvLoc = GLES20.glGetAttribLocation(programOesId, "aTexCoord")
-
-        GLES20.glUniform1i(texLoc, 0)
-        GLES20.glUniformMatrix4fv(matLoc, 1, false, stMatrix, 0)
+        GLES20.glUniform1i(oesTexLoc, 0)
+        GLES20.glUniformMatrix4fv(oesMatLoc, 1, false, stMatrix, 0)
 
         oesQuadBuffer.position(0)
-        GLES20.glEnableVertexAttribArray(posLoc)
-        GLES20.glVertexAttribPointer(posLoc, 2, GLES20.GL_FLOAT, false, 16, oesQuadBuffer)
+        GLES20.glEnableVertexAttribArray(oesPosLoc)
+        GLES20.glVertexAttribPointer(oesPosLoc, 2, GLES20.GL_FLOAT, false, 16, oesQuadBuffer)
 
         oesQuadBuffer.position(2)
-        GLES20.glEnableVertexAttribArray(uvLoc)
-        GLES20.glVertexAttribPointer(uvLoc, 2, GLES20.GL_FLOAT, false, 16, oesQuadBuffer)
+        GLES20.glEnableVertexAttribArray(oesUvLoc)
+        GLES20.glVertexAttribPointer(oesUvLoc, 2, GLES20.GL_FLOAT, false, 16, oesQuadBuffer)
 
         GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
 
-        GLES20.glDisableVertexAttribArray(posLoc)
-        GLES20.glDisableVertexAttribArray(uvLoc)
+        GLES20.glDisableVertexAttribArray(oesPosLoc)
+        GLES20.glDisableVertexAttribArray(oesUvLoc)
         GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, 0)
 
         EGLExt.eglPresentationTimeANDROID(eglDisplay, eglSurface, presentationTimeUs * 1000L)
@@ -285,24 +309,20 @@ internal class EglSurfaceBlitter(
                 GLUtils.texSubImage2D(GLES20.GL_TEXTURE_2D, 0, 0, 0, uploadBitmap)
             }
 
-            val texLoc = GLES20.glGetUniformLocation(program2dId, "uTexture")
-            GLES20.glUniform1i(texLoc, 0)
-
-            val posLoc = GLES20.glGetAttribLocation(program2dId, "aPosition")
-            val uvLoc = GLES20.glGetAttribLocation(program2dId, "aTexCoord")
+            GLES20.glUniform1i(tex2dLoc, 0)
 
             quadBuffer.position(0)
-            GLES20.glEnableVertexAttribArray(posLoc)
-            GLES20.glVertexAttribPointer(posLoc, 2, GLES20.GL_FLOAT, false, 16, quadBuffer)
+            GLES20.glEnableVertexAttribArray(pos2dLoc)
+            GLES20.glVertexAttribPointer(pos2dLoc, 2, GLES20.GL_FLOAT, false, 16, quadBuffer)
 
             quadBuffer.position(2)
-            GLES20.glEnableVertexAttribArray(uvLoc)
-            GLES20.glVertexAttribPointer(uvLoc, 2, GLES20.GL_FLOAT, false, 16, quadBuffer)
+            GLES20.glEnableVertexAttribArray(uv2dLoc)
+            GLES20.glVertexAttribPointer(uv2dLoc, 2, GLES20.GL_FLOAT, false, 16, quadBuffer)
 
             GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
 
-            GLES20.glDisableVertexAttribArray(posLoc)
-            GLES20.glDisableVertexAttribArray(uvLoc)
+            GLES20.glDisableVertexAttribArray(pos2dLoc)
+            GLES20.glDisableVertexAttribArray(uv2dLoc)
 
             EGLExt.eglPresentationTimeANDROID(eglDisplay, eglSurface, presentationTimeUs * 1000L)
             check(EGL14.eglSwapBuffers(eglDisplay, eglSurface)) {

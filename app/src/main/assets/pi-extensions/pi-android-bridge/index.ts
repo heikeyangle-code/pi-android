@@ -103,7 +103,7 @@ const MediaLibraryParams = Type.Object({
 	album: Type.Optional(Type.String()),
 	limit: Type.Optional(Type.Number()),
 	offset: Type.Optional(Type.Number()),
-	source: Type.Optional(Type.String()),
+	source: Type.Optional(Type.String({ description: "unified input path or content:// URI for inspect/exif/frames/import/save (path/uri also accepted as aliases)" })),
 	stripAll: Type.Optional(Type.Boolean({ description: "exif: strip GPS/device/privacy EXIF tags" })),
 	tags: Type.Optional(Type.Record(Type.String(), Type.Any(), { description: "exif: tags to write (artist, copyright, description, userComment, dateTime, make, model, orientation)" })),
 	outputPath: Type.Optional(Type.String({ description: "exif: optional output file path" })),
@@ -117,14 +117,14 @@ const MediaLibraryParams = Type.Object({
 	format: Type.Optional(StringEnum(["jpg", "png", "webp"] as const)),
 	quality: Type.Optional(Type.Number({ description: "1..100 for jpg/webp" })),
 	inlineImage: Type.Optional(Type.Boolean({ description: "frames: attach up to 4 extracted frames directly as ImageContent" })),
-	uri: Type.Optional(Type.String()),
+	uri: Type.Optional(Type.String({ description: "alias of source (content:// URI or file path)" })),
 	destPath: Type.Optional(Type.String()),
-	path: Type.Optional(Type.String()),
+	path: Type.Optional(Type.String({ description: "alias of source (file path)" })),
 	displayName: Type.Optional(Type.String()),
 });
 
 const GlslSpec = Type.Object({
-	fragment: Type.String({ description: "GLSL ES 1.00 or 3.00 es fragment shader (uTexSampler, uTime, uResolution, vTexSamplingCoord)" }),
+	fragment: Type.String({ description: "GLSL ES 1.00 or #version 300 es fragment shader (uTexSampler, uTime, uResolution, vTexSamplingCoord)" }),
 	uniforms: Type.Optional(Type.Record(Type.String(), Type.Any())),
 	startMs: Type.Optional(Type.Number({ description: "optional TimestampWrapper start ms" })),
 	endMs: Type.Optional(Type.Number({ description: "optional TimestampWrapper end ms" })),
@@ -211,8 +211,8 @@ const ClipSpec = Type.Object({
 
 const OverlayKeyframeSpec = Type.Object({
 	timeMs: Type.Number(),
-	x: Type.Optional(Type.Number()),
-	y: Type.Optional(Type.Number()),
+	x: Type.Optional(Type.Number({ description: "NDC [-1..1]: -1=left, 0=center, +1=right" })),
+	y: Type.Optional(Type.Number({ description: "NDC [-1..1]: -1=bottom, 0=center, +1=top" })),
 	scale: Type.Optional(Type.Number()),
 	scaleX: Type.Optional(Type.Number()),
 	scaleY: Type.Optional(Type.Number()),
@@ -294,10 +294,10 @@ const OverlaySpec = Type.Object({
 	fontPath: Type.Optional(Type.String({ description: "custom .ttf/.otf font file path for text/styled_text/subtitles/timecode" })),
 	speed: Type.Optional(Type.Number({ description: "lottie playback speed multiplier (default 1.0)" })),
 	cues: Type.Optional(Type.Array(SubtitleCueSpec, { description: "subtitles: inline cue list [{startMs, endMs, text}]" })),
-	x: Type.Optional(Type.Number()),
-	y: Type.Optional(Type.Number()),
-	overlayAnchorX: Type.Optional(Type.Number()),
-	overlayAnchorY: Type.Optional(Type.Number()),
+	x: Type.Optional(Type.Number({ description: "Media3 NDC horizontal anchor [-1..1]: -1=left edge, 0=center, +1=right edge (default 0)" })),
+	y: Type.Optional(Type.Number({ description: "Media3 NDC vertical anchor [-1..1]: -1=bottom edge, 0=center, +1=top edge (default 0; subtitles default -0.78)" })),
+	overlayAnchorX: Type.Optional(Type.Number({ description: "overlay self-anchor X [-1..1]: -1=left edge of overlay, 0=center, +1=right edge (pair with x=±1 to stay inside frame)" })),
+	overlayAnchorY: Type.Optional(Type.Number({ description: "overlay self-anchor Y [-1..1]: -1=bottom edge of overlay, 0=center, +1=top edge (pair with y=±1 to stay inside frame)" })),
 	scale: Type.Optional(Type.Number()),
 	scaleX: Type.Optional(Type.Number()),
 	scaleY: Type.Optional(Type.Number()),
@@ -310,12 +310,12 @@ const OverlaySpec = Type.Object({
 	background: Type.Optional(Type.String()),
 	cornerRadius: Type.Optional(Type.Number()),
 	paddingPx: Type.Optional(Type.Number()),
-	maxWidthPx: Type.Optional(Type.Number()),
+	maxWidthPx: Type.Optional(Type.Number({ description: "wrap width in px (defaults to 88% of output width when omitted)" })),
 	bold: Type.Optional(Type.Boolean()),
 	italic: Type.Optional(Type.Boolean()),
 	shadow: Type.Optional(Type.Boolean()),
 	align: Type.Optional(StringEnum(["left", "center", "right"] as const)),
-	sizePx: Type.Optional(Type.Number()),
+	sizePx: Type.Optional(Type.Number({ description: "font size in pixels (14..180 for subtitles/timecode, 12..240 for text/styled_text)" })),
 	widthPx: Type.Optional(Type.Number({ description: "progress_bar width" })),
 	heightPx: Type.Optional(Type.Number({ description: "progress_bar height" })),
 	totalDurationMs: Type.Optional(Type.Number({ description: "progress_bar total duration" })),
@@ -360,7 +360,7 @@ const VideoComposeParams = Type.Object({
 			resampling: Type.Optional(StringEnum(["default", "lanczos"] as const)),
 			frameRate: Type.Optional(Type.Number()),
 			bitrate: Type.Optional(Type.Number()),
-			bitrateMode: Type.Optional(StringEnum(["vbr", "cbr", "cq"] as const)),
+			bitrateMode: Type.Optional(StringEnum(["vbr", "cbr"] as const)),
 			iFrameIntervalSec: Type.Optional(Type.Number()),
 			maxBFrames: Type.Optional(Type.Number()),
 			audioBitrate: Type.Optional(Type.Number()),
@@ -411,8 +411,10 @@ const WebBrowserParams = Type.Object({
 		"close",
 		"sessions",
 	] as const),
-	sessionId: Type.Optional(Type.String()),
-	url: Type.Optional(Type.String()),
+	sessionId: Type.Optional(Type.String({ description: "optional after open (defaults to the most recently active session)" })),
+	url: Type.Optional(Type.String({ description: "open: http(s):// URL, data: URI, file:// URL, or local HTML file path" })),
+	html: Type.Optional(Type.String({ description: "open: inline HTML content to load directly without a server" })),
+	htmlPath: Type.Optional(Type.String({ description: "open: local HTML file path (served cleanly with sibling assets via WebViewAssetLoader)" })),
 	script: Type.Optional(Type.String({ description: "eval: JS expression/statements (Promises are awaited automatically)" })),
 	selector: Type.Optional(Type.String({ description: "extract/click/type/scroll: CSS selector" })),
 	text: Type.Optional(Type.String({ description: "type: text to enter" })),
@@ -436,7 +438,7 @@ const WebBrowserParams = Type.Object({
 	fullPage: Type.Optional(Type.Boolean({ description: "screenshot: capture stitched full-page scroll" })),
 	maxHeight: Type.Optional(Type.Number({ description: "screenshot: fullPage height cap (default 8192, max 12288)" })),
 	headers: Type.Optional(Type.Record(Type.String(), Type.String())),
-	userAgent: Type.Optional(Type.String()),
+	userAgent: Type.Optional(Type.String({ description: "defaults to Desktop Chrome UA; pass 'mobile' for stock Android UA or any custom UA string" })),
 	includeHtml: Type.Optional(Type.Boolean()),
 	maxLinks: Type.Optional(Type.Number()),
 	filter: Type.Optional(Type.String({ description: "network: URL substring filter" })),
@@ -672,11 +674,15 @@ export default async function (pi: ExtensionAPI) {
 				obj.action = "exif";
 				obj.stripAll = true;
 			}
-			if (obj.action === "import" && !obj.uri && typeof obj.source === "string") {
-				obj.uri = obj.source;
-			}
-			if (obj.action === "save" && !obj.path && typeof obj.source === "string") {
-				obj.path = obj.source;
+			const unifiedSource =
+				(typeof obj.source === "string" && obj.source.trim()) ||
+				(typeof obj.path === "string" && obj.path.trim()) ||
+				(typeof obj.uri === "string" && obj.uri.trim()) ||
+				"";
+			if (unifiedSource) {
+				if (!obj.source) obj.source = unifiedSource;
+				if (obj.action === "import" && !obj.uri) obj.uri = unifiedSource;
+				if (obj.action === "save" && !obj.path) obj.path = unifiedSource;
 			}
 			return obj as Static<typeof MediaLibraryParams>;
 		},
@@ -929,7 +935,7 @@ export default async function (pi: ExtensionAPI) {
 			description: "Control persistent headless WebView browser sessions: open URLs, run JS, click/type/scroll, extract DOM, capture screenshots (or fullPage), export PDF, inspect network/cookies, and close.",
 			promptSnippet: "Control persistent headless WebView browser sessions",
 			promptGuidelines: [
-				"Start with web_browser(action=\"open\"), reuse the returned sessionId, and call action=\"close\" when finished.",
+				"Start with web_browser(action=\"open\", url=...); subsequent actions default to the most recently active session when sessionId is omitted, and call action=\"close\" when finished.",
 			],
 			namespace: MEDIA_NAMESPACE,
 			exposure,
@@ -939,7 +945,7 @@ export default async function (pi: ExtensionAPI) {
 			outputSchema: GenericResultSchema,
 			prepareArguments(raw) {
 				if (!raw || typeof raw !== "object") return raw as Static<typeof WebBrowserParams>;
-				return normalizePathFields(raw as Record<string, unknown>, ["outputPath"]) as Static<typeof WebBrowserParams>;
+				return normalizePathFields(raw as Record<string, unknown>, ["outputPath", "htmlPath"]) as Static<typeof WebBrowserParams>;
 			},
 			renderCall(args, theme) {
 				const action = typeof args?.action === "string" ? args.action : "…";
@@ -989,7 +995,7 @@ export default async function (pi: ExtensionAPI) {
 			description: "Render HTML/SVG/Canvas/WebGL or URLs offscreen to frame-accurate MP4 video (via window.__renderAt(timeMs)), PNG/JPG/WebP image, DOM extract, or vector PDF.",
 			promptSnippet: "Render HTML/Canvas/WebGL or URLs to MP4, image, DOM extract, or PDF",
 			promptGuidelines: [
-				"For MP4 animation, define window.__renderAt(timeMs) in your HTML; set requireHardware=true for WebGL/Three.js scenes.",
+				"For MP4 animation, define window.__renderAt(timeMs) to render that exact timestamp directly (do not run an independent requestAnimationFrame loop; return false on unchanged hold frames to reuse the previous GPU texture without waiting); set requireHardware=true for WebGL/Three.js scenes.",
 			],
 			namespace: MEDIA_NAMESPACE,
 			exposure,
