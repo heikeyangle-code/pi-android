@@ -281,12 +281,12 @@ class NativeMediaEngineTest {
         }
         assertEquals(30, kept60to30)
 
-        // Native 30fps with MP4 33.0ms jitter keeps all 30 frames (no accidental halving).
+        // Native 30fps with +/-400us MP4 timescale jitter keeps all 30 frames (no accidental halving).
         lastKept = C.TIME_UNSET
         nextExpected = C.TIME_UNSET
         var kept30jitter = 0
         for (i in 0 until 30) {
-            val pts = i * 33_000L
+            val pts = (i * 1_000_000L) / 30L - if (i % 2 == 1) 400L else 0L
             val (keep, next) = VideoComposeEngine.shouldKeepFrameForTargetFps(nextExpected, lastKept, pts, 30f)
             if (keep) {
                 kept30jitter++
