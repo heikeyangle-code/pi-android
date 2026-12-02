@@ -141,6 +141,31 @@ const SpeedSegmentSpec = Type.Object({
 	speed: Type.Number({ description: "0.1..16" }),
 });
 
+const BlurBackgroundSpec = Type.Union([
+	Type.Boolean(),
+	Type.Object({
+		sigma: Type.Optional(Type.Number({ description: "GaussianBlurWithFrameOverlaid sigma > 0 (default 16)" })),
+		numStandardDeviations: Type.Optional(Type.Number()),
+		scaleSharpX: Type.Optional(Type.Number({ description: "sharp frame width ratio 0.05..1 (default 0.85)" })),
+		scaleSharpY: Type.Optional(Type.Number({ description: "sharp frame height ratio 0.05..1 (default 0.85)" })),
+	}),
+]);
+
+const ClipMotionSpec = Type.Object({
+	fromScale: Type.Optional(Type.Number()),
+	toScale: Type.Optional(Type.Number()),
+	fromX: Type.Optional(Type.Number({ description: "NDC -1..1" })),
+	toX: Type.Optional(Type.Number({ description: "NDC -1..1" })),
+	fromY: Type.Optional(Type.Number({ description: "NDC -1..1" })),
+	toY: Type.Optional(Type.Number({ description: "NDC -1..1" })),
+	fromRotation: Type.Optional(Type.Number()),
+	toRotation: Type.Optional(Type.Number()),
+	durationMs: Type.Optional(Type.Number({ description: "defaults to clip duration" })),
+	easing: Type.Optional(StringEnum(["linear", "ease_in", "ease_out", "ease_in_out"] as const)),
+});
+
+const AudioChannelsMode = StringEnum(["mono", "stereo", "swap", "left_only", "right_only"] as const);
+
 const ClipSpec = Type.Object({
 	source: Type.String(),
 	isImage: Type.Optional(Type.Boolean()),
@@ -162,6 +187,8 @@ const ClipSpec = Type.Object({
 	contrast: Type.Optional(Type.Number()),
 	brightness: Type.Optional(Type.Number({ description: "-1..1" })),
 	blur: Type.Optional(Type.Number({ description: "GaussianBlur sigma > 0" })),
+	blurBackground: Type.Optional(BlurBackgroundSpec),
+	motion: Type.Optional(ClipMotionSpec),
 	rgb: Type.Optional(Type.Object({ r: Type.Optional(Type.Number()), g: Type.Optional(Type.Number()), b: Type.Optional(Type.Number()) })),
 	hue: Type.Optional(Type.Number()),
 	saturation: Type.Optional(Type.Number()),
@@ -175,7 +202,22 @@ const ClipSpec = Type.Object({
 	fadeCurve: Type.Optional(StringEnum(["linear", "equal_power"] as const)),
 	gainKeyframes: Type.Optional(Type.Array(GainKeyframeSpec, { description: "keyframed audio gain / BGM ducking" })),
 	skipSilence: Type.Optional(Type.Boolean({ description: "Media3 SilenceSkippingAudioProcessor" })),
+	pitch: Type.Optional(Type.Number({ description: "SonicAudioProcessor pitch multiplier 0.25..4.0" })),
+	sampleRate: Type.Optional(Type.Number({ description: "SonicAudioProcessor output sample rate Hz (8000..192000)" })),
+	channels: Type.Optional(AudioChannelsMode),
+	channelBalance: Type.Optional(Type.Number({ description: "stereo pan -1 (left) .. 1 (right)" })),
 	glsl: Type.Optional(GlslSpec),
+});
+
+const OverlayKeyframeSpec = Type.Object({
+	timeMs: Type.Number(),
+	x: Type.Optional(Type.Number()),
+	y: Type.Optional(Type.Number()),
+	scale: Type.Optional(Type.Number()),
+	scaleX: Type.Optional(Type.Number()),
+	scaleY: Type.Optional(Type.Number()),
+	alpha: Type.Optional(Type.Number()),
+	rotation: Type.Optional(Type.Number()),
 });
 
 const LayoutSpec = Type.Object({
@@ -188,6 +230,11 @@ const LayoutSpec = Type.Object({
 	scaleY: Type.Optional(Type.Number()),
 	alpha: Type.Optional(Type.Number({ description: "0..1" })),
 	rotation: Type.Optional(Type.Number()),
+	startMs: Type.Optional(Type.Number()),
+	endMs: Type.Optional(Type.Number()),
+	fadeInMs: Type.Optional(Type.Number()),
+	fadeOutMs: Type.Optional(Type.Number()),
+	keyframes: Type.Optional(Type.Array(OverlayKeyframeSpec)),
 });
 
 const VideoTrackSpec = Type.Object({
@@ -211,6 +258,9 @@ const VideoTrackSpec = Type.Object({
 	scaleY: Type.Optional(Type.Number()),
 	alpha: Type.Optional(Type.Number({ description: "0..1" })),
 	rotation: Type.Optional(Type.Number()),
+	fadeInMs: Type.Optional(Type.Number()),
+	fadeOutMs: Type.Optional(Type.Number()),
+	keyframes: Type.Optional(Type.Array(OverlayKeyframeSpec)),
 });
 
 const AudioTrackSpec = Type.Object({
@@ -225,17 +275,10 @@ const AudioTrackSpec = Type.Object({
 	fadeCurve: Type.Optional(StringEnum(["linear", "equal_power"] as const)),
 	gainKeyframes: Type.Optional(Type.Array(GainKeyframeSpec)),
 	skipSilence: Type.Optional(Type.Boolean()),
-});
-
-const OverlayKeyframeSpec = Type.Object({
-	timeMs: Type.Number(),
-	x: Type.Optional(Type.Number()),
-	y: Type.Optional(Type.Number()),
-	scale: Type.Optional(Type.Number()),
-	scaleX: Type.Optional(Type.Number()),
-	scaleY: Type.Optional(Type.Number()),
-	alpha: Type.Optional(Type.Number()),
-	rotation: Type.Optional(Type.Number()),
+	pitch: Type.Optional(Type.Number()),
+	sampleRate: Type.Optional(Type.Number()),
+	channels: Type.Optional(AudioChannelsMode),
+	channelBalance: Type.Optional(Type.Number()),
 });
 
 const SubtitleCueSpec = Type.Object({
@@ -245,9 +288,11 @@ const SubtitleCueSpec = Type.Object({
 });
 
 const OverlaySpec = Type.Object({
-	type: StringEnum(["text", "styled_text", "image", "progress_bar", "timecode", "subtitles"] as const),
+	type: StringEnum(["text", "styled_text", "image", "lottie", "progress_bar", "timecode", "subtitles"] as const),
 	text: Type.Optional(Type.String({ description: "text/styled_text content, or inline SRT/WebVTT for type=subtitles" })),
-	source: Type.Optional(Type.String({ description: "image path for type=image, or .srt/.vtt file path for type=subtitles" })),
+	source: Type.Optional(Type.String({ description: "path for type=image, type=lottie (.json/.lottie), or type=subtitles (.srt/.vtt)" })),
+	fontPath: Type.Optional(Type.String({ description: "custom .ttf/.otf font file path for text/styled_text/subtitles/timecode" })),
+	speed: Type.Optional(Type.Number({ description: "lottie playback speed multiplier (default 1.0)" })),
 	cues: Type.Optional(Type.Array(SubtitleCueSpec, { description: "subtitles: inline cue list [{startMs, endMs, text}]" })),
 	x: Type.Optional(Type.Number()),
 	y: Type.Optional(Type.Number()),
@@ -296,9 +341,14 @@ const VideoComposeParams = Type.Object({
 			fadeCurve: Type.Optional(StringEnum(["linear", "equal_power"] as const)),
 			gainKeyframes: Type.Optional(Type.Array(GainKeyframeSpec)),
 			skipSilence: Type.Optional(Type.Boolean()),
+			pitch: Type.Optional(Type.Number()),
+			sampleRate: Type.Optional(Type.Number()),
+			channels: Type.Optional(AudioChannelsMode),
+			channelBalance: Type.Optional(Type.Number()),
 		}),
 	),
 	overlays: Type.Optional(Type.Array(OverlaySpec)),
+	blurBackground: Type.Optional(BlurBackgroundSpec),
 	lut: Type.Optional(Type.String({ description: "composition-level .cube 3D LUT or HaldCLUT PNG" })),
 	glsl: Type.Optional(GlslSpec),
 	output: Type.Optional(
@@ -321,6 +371,8 @@ const VideoComposeParams = Type.Object({
 			retainUltraHdr: Type.Optional(Type.Boolean()),
 			transmuxVideo: Type.Optional(Type.Boolean()),
 			transmuxAudio: Type.Optional(Type.Boolean()),
+			mp4EditListTrim: Type.Optional(Type.Boolean({ description: "zero-reencode MP4 edit-list trim (single-clip pure trim only)" })),
+			portraitEncoding: Type.Optional(Type.Boolean({ description: "encode portrait video natively without 90° rotation metadata" })),
 			saveToGallery: Type.Optional(Type.Boolean()),
 			album: Type.Optional(Type.String()),
 		}),
@@ -702,7 +754,7 @@ export default async function (pi: ExtensionAPI) {
 	pi.registerTool({
 		name: "video_compose",
 		label: "Video Compose",
-		description: "Hardware video editor and MP4 encoder: trim/concat clips, PiP/split-screen tracks, audio mixing/ducking/fades, color LUTs (.cube/PNG), speed ramps, text/image/subtitle overlays, and custom GLSL filters.",
+		description: "Hardware video editor and MP4 encoder: trim/concat clips, keyframed PiP/split-screen tracks, Ken Burns motion, blur background, audio mixing/ducking/pitch/channels, color LUTs (.cube/PNG), speed ramps, text/custom-font/image/Lottie/subtitle overlays, and custom GLSL filters.",
 		promptSnippet: "Edit, filter, mix audio, and hardware-encode MP4 videos",
 		promptGuidelines: [
 			"Prefer video_compose over CPU ffmpeg for video editing, concatenation, overlays, LUTs, and audio mixing.",
@@ -736,7 +788,7 @@ export default async function (pi: ExtensionAPI) {
 			}
 			if (Array.isArray(obj.overlays)) {
 				obj.overlays = obj.overlays.map((ov) =>
-					ov && typeof ov === "object" ? normalizePathFields(ov as Record<string, unknown>, ["source"]) : ov,
+					ov && typeof ov === "object" ? normalizePathFields(ov as Record<string, unknown>, ["source", "fontPath"]) : ov,
 				);
 			}
 			if (Array.isArray(obj.audioTracks)) {

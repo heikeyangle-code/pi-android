@@ -331,4 +331,76 @@ class NativeMediaEngineTest {
         assertEquals("Frame 178/576", PiEngineService.formatMediaStageLabel("rendering_frame_178/576", "web_render", isZh = false))
         assertEquals("编码中", PiEngineService.formatMediaStageLabel("encoding", "video_compose", isZh = true))
     }
+
+    @Test
+    fun `VideoComposeEngine evaluateMotionParams interpolates scale, pan, rotation and easing`() {
+        val spec = VideoComposeEngine.ClipMotionSpec(
+            fromScale = 1.0f,
+            toScale = 1.2f,
+            fromX = -0.1f,
+            toX = 0.1f,
+            fromY = 0.0f,
+            toY = 0.2f,
+            fromRotation = 0f,
+            toRotation = 10f,
+            durationUs = 4_000_000L,
+            easing = "linear",
+        )
+        val start = VideoComposeEngine.evaluateMotionParams(0L, spec)
+        assertEquals(1.0f, start.scale, 1e-5f)
+        assertEquals(-0.1f, start.tx, 1e-5f)
+        assertEquals(0.0f, start.ty, 1e-5f)
+        assertEquals(0f, start.rotationDeg, 1e-5f)
+
+        val mid = VideoComposeEngine.evaluateMotionParams(2_000_000L, spec)
+        assertEquals(1.1f, mid.scale, 1e-5f)
+        assertEquals(0.0f, mid.tx, 1e-5f)
+        assertEquals(0.1f, mid.ty, 1e-5f)
+        assertEquals(5f, mid.rotationDeg, 1e-5f)
+
+        val end = VideoComposeEngine.evaluateMotionParams(5_000_000L, spec)
+        assertEquals(1.2f, end.scale, 1e-5f)
+        assertEquals(0.1f, end.tx, 1e-5f)
+        assertEquals(0.2f, end.ty, 1e-5f)
+        assertEquals(10f, end.rotationDeg, 1e-5f)
+
+        // Ease-in is slower than linear at t=0.25, ease-out is faster than linear at t=0.25.
+        val fIn = VideoComposeEngine.evaluateMotionFraction(1_000_000L, 4_000_000L, "ease_in")
+        val fOut = VideoComposeEngine.evaluateMotionFraction(1_000_000L, 4_000_000L, "ease_out")
+        val fInOut = VideoComposeEngine.evaluateMotionFraction(2_000_000L, 4_000_000L, "ease_in_out")
+        assertTrue(fIn < 0.25f)
+        assertTrue(fOut > 0.25f)
+        assertEquals(0.5f, fInOut, 1e-5f)
+    }
+
+    @Test
+    fun `VideoComposeEngine buildChannelMixingMatrices covers all 1 to 6 input channels`() {
+        val mono = VideoComposeEngine.buildChannelMixingMatrices("mono", null)
+        assertEquals(6, mono.size)
+        for (i in 1..6) {
+            assertEquals(i, mono[i - 1].inputChannelCount)
+            assertEquals(1, mono[i - 1].outputChannelCount)
+        }
+
+        val swap = VideoComposeEngine.buildChannelMixingMatrices("swap", 0f)
+        assertEquals(6, swap.size)
+        val swapStereo = swap[1] // 2ch -> 2ch
+        assertEquals(0f, swapStereo.getMixingCoefficient(0, 0), 1e-5f)
+        assertEquals(1f, swapStereo.getMixingCoefficient(0, 1), 1e-5f)
+        assertEquals(1f, swapStereo.getMixingCoefficient(1, 0), 1e-5f)
+        assertEquals(0f, swapStereo.getMixingCoefficient(1, 1), 1e-5f)
+
+        val panRight = VideoComposeEngine.buildChannelMixingMatrices(null, 0.6f)
+        assertEquals(6, panRight.size)
+        val stereoPan = panRight[1]
+        assertEquals(0.4f, stereoPan.getMixingCoefficient(0, 0), 1e-5f)
+        assertEquals(1.0f, stereoPan.getMixingCoefficient(1, 1), 1e-5f)
+
+        val leftOnly = VideoComposeEngine.buildChannelMixingMatrices("left_only", 0f)
+        assertEquals(6, leftOnly.size)
+        assertEquals(1f, leftOnly[1].getMixingCoefficient(0, 0), 1e-5f)
+        assertEquals(1f, leftOnly[1].getMixingCoefficient(0, 1), 1e-5f)
+        assertEquals(0f, leftOnly[1].getMixingCoefficient(1, 0), 1e-5f)
+        assertEquals(0f, leftOnly[1].getMixingCoefficient(1, 1), 1e-5f)
+    }
 }
