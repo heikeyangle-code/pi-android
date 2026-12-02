@@ -659,6 +659,7 @@ internal object PiMermaidRenderEngine : PiSvgEngine {
                 override fun onConfigurationChanged(newConfig: android.content.res.Configuration) = Unit
 
                 @Deprecated("Deprecated in Android 14")
+                @Suppress("OVERRIDE_DEPRECATION")
                 override fun onLowMemory() {
                     rasterCache.clear()
                     disposeHost("系统内存不足（onLowMemory）")

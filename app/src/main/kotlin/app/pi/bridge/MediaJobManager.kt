@@ -5,6 +5,7 @@ import org.json.JSONObject
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Tracks asynchronous hardware media & GPU render jobs submitted over the local bridge.
@@ -34,6 +35,7 @@ object MediaJobManager {
         val id: String,
         val kind: String,
         val createdAtMs: Long = System.currentTimeMillis(),
+        val seq: Long = nextSeq.incrementAndGet(),
     ) {
         private val lock = Any()
 
@@ -164,6 +166,7 @@ object MediaJobManager {
 
     private const val MAX_RETAINED_JOBS = 40
     private const val MAX_ACTIVE_JOBS = 12
+    private val nextSeq = AtomicLong(0L)
     private val jobs = ConcurrentHashMap<String, JobHandle>()
     private val pruneLock = Any()
 
@@ -177,7 +180,7 @@ object MediaJobManager {
     fun activeSnapshot(): ActiveJobSnapshot? {
         val active = jobs.values
             .filter { it.isActive }
-            .sortedBy { it.createdAtMs }
+            .sortedBy { it.seq }
         if (active.isEmpty()) return null
         val primary = active.first()
         return ActiveJobSnapshot(
