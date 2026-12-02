@@ -819,7 +819,7 @@ object MediaLibraryEngine {
             )
         } catch (err: Throwable) {
             // Never mask user cancellation, permission denials, or missing files by silently falling back.
-            if (job.isCancelled || err is DeviceActionException || err is SecurityException || err is java.io.FileNotFoundException) {
+            if (job?.isCancelled == true || err is DeviceActionException || err is SecurityException || err is java.io.FileNotFoundException) {
                 throw err
             }
             media3FailureReason = err.message ?: err.javaClass.simpleName
@@ -828,7 +828,7 @@ object MediaLibraryEngine {
         if (media3Frames != null) {
             return media3Frames
         }
-        if (job.isCancelled) {
+        if (job?.isCancelled == true) {
             return JSONObject()
         }
 

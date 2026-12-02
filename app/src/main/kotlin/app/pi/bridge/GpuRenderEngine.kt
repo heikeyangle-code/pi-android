@@ -1537,7 +1537,7 @@ object GpuRenderEngine {
                 if (requireHardware && !host.isHardware) {
                     throw DeviceActionException(
                         DeviceDenial(
-                            DeviceDenial.UNAVAILABLE,
+                            DeviceDenial.UNSUPPORTED,
                             "web_render 要求硬件加速渲染，但当前无法创建硬件 VirtualDisplay（原因：${host.fallbackReason ?: "unknown"}）。请保持应用在前台后重试。",
                         ),
                     )
@@ -1584,7 +1584,7 @@ object GpuRenderEngine {
             if (requireHardware && !host.isHardware) {
                 throw DeviceActionException(
                     DeviceDenial(
-                        DeviceDenial.UNAVAILABLE,
+                        DeviceDenial.UNSUPPORTED,
                         "web_render 要求硬件加速渲染，但当前无法创建硬件 VirtualDisplay（原因：${host.fallbackReason ?: "unknown"}）。请保持应用在前台后重试。",
                     ),
                 )
