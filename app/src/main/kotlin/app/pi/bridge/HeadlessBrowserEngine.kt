@@ -131,8 +131,9 @@ object HeadlessBrowserEngine {
         val webView: WebView,
         val virtualDisplay: VirtualDisplay?,
         val presentation: Presentation?,
-        val imageReader: ImageReader?,
+        @Volatile var imageReader: ImageReader?,
         val readerThread: HandlerThread?,
+        val densityDpi: Int,
         val lastHardwareFrame: AtomicReference<Bitmap?>,
         val frameWaitLatch: AtomicReference<CountDownLatch?>,
         val profileName: String?,
@@ -151,6 +152,7 @@ object HeadlessBrowserEngine {
         @Volatile var lastUsedMs: Long = System.currentTimeMillis(),
         @Volatile var lastError: String? = null,
         @Volatile var darkMode: Boolean = false,
+        @Volatile var initScriptApplied: Boolean = false,
         @Volatile var destroyed: Boolean = false,
         @Volatile var renderProcessGone: Boolean = false,
     ) {
@@ -184,6 +186,7 @@ object HeadlessBrowserEngine {
         val isolatedProfile = spec.optBoolean("isolatedProfile", false)
         val darkMode: Boolean? = if (spec.has("darkMode")) spec.optBoolean("darkMode", false) else null
         val userAgent = spec.optString("userAgent").trim().takeIf { it.isNotEmpty() }
+        val initScript = spec.optString("initScript").trim().takeIf { it.isNotEmpty() }
         val headers = parseHeaders(spec.optJSONObject("headers"))
         val waitMs = spec.optLong("waitMs", 400L).coerceIn(0L, 30_000L)
         val waitForSelector = spec.optString("waitForSelector").trim().takeIf { it.isNotEmpty() }
@@ -203,6 +206,7 @@ object HeadlessBrowserEngine {
                     session = existing,
                     darkMode = darkMode,
                     userAgent = userAgent,
+                    initScript = initScript,
                     newWidth = if (spec.has("width")) width else null,
                     newHeight = if (spec.has("height")) height else null,
                     deadlineMs = openDeadlineMs,
@@ -228,6 +232,7 @@ object HeadlessBrowserEngine {
                 isolatedProfile = isolatedProfile,
                 userAgent = userAgent,
                 darkMode = darkMode,
+                initScript = initScript,
                 blockMedia = blockMedia,
                 blockUrls = blockUrls,
                 deadlineMs = openDeadlineMs,
@@ -763,25 +768,62 @@ object HeadlessBrowserEngine {
         session: BrowserSession,
         darkMode: Boolean?,
         userAgent: String?,
+        initScript: String?,
         newWidth: Int?,
         newHeight: Int?,
         deadlineMs: Long?,
     ) {
-        val needsResize = (!session.hardware) && (
-            (newWidth != null && newWidth != session.width) ||
-                (newHeight != null && newHeight != session.height)
-            )
-        if (darkMode == null && userAgent == null && !needsResize) return
+        val needsResize = (newWidth != null && newWidth != session.width) ||
+            (newHeight != null && newHeight != session.height)
+        if (darkMode == null && userAgent == null && initScript == null && !needsResize) return
         val applyOnMain: () -> Unit = {
             if (!session.destroyed && !session.renderProcessGone) {
                 if (darkMode != null) session.darkMode = applyDarkModeSetting(session.webView, darkMode)
                 if (userAgent != null) session.webView.settings.userAgentString = userAgent
+                if (initScript != null && WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+                    if (runCatching { WebViewCompat.addDocumentStartJavaScript(session.webView, initScript, setOf("*")) }.isSuccess) {
+                        session.initScriptApplied = true
+                    }
+                }
                 if (needsResize) {
                     val w = newWidth ?: session.width
                     val h = newHeight ?: session.height
-                    session.width = w
-                    session.height = h
-                    layoutOffscreenWebView(session.webView, w, h)
+                    if (session.hardware && session.virtualDisplay != null && session.readerThread != null) {
+                        runCatching {
+                            val newReader = ImageReader.newInstance(w, h, PixelFormat.RGBA_8888, 3)
+                            newReader.setOnImageAvailableListener({ r ->
+                                synchronized(session.readerLock) {
+                                    val img = runCatching { r.acquireLatestImage() }.getOrNull() ?: return@synchronized
+                                    try {
+                                        val bmp = imageToBitmap(img)
+                                        val prev = session.lastHardwareFrame.getAndSet(bmp)
+                                        if (prev != null && prev !== bmp && !prev.isRecycled) {
+                                            runCatching { prev.recycle() }
+                                        }
+                                    } finally {
+                                        img.close()
+                                    }
+                                }
+                                session.frameWaitLatch.getAndSet(null)?.countDown()
+                            }, Handler(session.readerThread.looper))
+                            session.virtualDisplay.resize(w, h, session.densityDpi)
+                            session.virtualDisplay.setSurface(newReader.surface)
+                            val oldReader = session.imageReader
+                            session.imageReader = newReader
+                            session.width = w
+                            session.height = h
+                            session.webView.layoutParams = ViewGroup.LayoutParams(w, h)
+                            session.webView.requestLayout()
+                            synchronized(session.readerLock) {
+                                runCatching { oldReader?.setOnImageAvailableListener(null, null) }
+                                runCatching { oldReader?.close() }
+                            }
+                        }
+                    } else {
+                        session.width = w
+                        session.height = h
+                        layoutOffscreenWebView(session.webView, w, h)
+                    }
                 }
             }
         }
@@ -812,6 +854,7 @@ object HeadlessBrowserEngine {
         isolatedProfile: Boolean,
         userAgent: String?,
         darkMode: Boolean?,
+        initScript: String?,
         blockMedia: Boolean,
         blockUrls: List<String>,
         deadlineMs: Long?,
@@ -830,6 +873,8 @@ object HeadlessBrowserEngine {
             var wv: WebView? = null
             var createdProfileName: String? = null
             var createdProfile: Profile? = null
+            var initScriptAppliedFlag = false
+            val densityDpi = appContext.resources.displayMetrics.densityDpi
             val msgBridge = MsgBridge(UUID.randomUUID().toString().replace("-", ""))
             val supportsWebMsg = WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)
             val activeActivity = PiActivityTracker.currentActivity()
@@ -914,6 +959,11 @@ object HeadlessBrowserEngine {
                     }
                     if (WebViewFeature.isFeatureSupported(WebViewFeature.MUTE_AUDIO)) {
                         runCatching { WebViewCompat.setAudioMuted(target, true) }
+                    }
+                    if (initScript != null && WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+                        if (runCatching { WebViewCompat.addDocumentStartJavaScript(target, initScript, setOf("*")) }.isSuccess) {
+                            initScriptAppliedFlag = true
+                        }
                     }
                     if (isSoftware) {
                         target.setLayerType(View.LAYER_TYPE_SOFTWARE, null)
@@ -1101,6 +1151,7 @@ object HeadlessBrowserEngine {
                     presentation = presentation,
                     imageReader = reader,
                     readerThread = readerThread,
+                    densityDpi = densityDpi,
                     lastHardwareFrame = lastHardwareFrame,
                     frameWaitLatch = frameWaitLatch,
                     profileName = createdProfileName,
@@ -1113,6 +1164,7 @@ object HeadlessBrowserEngine {
                     blockMedia = blockMedia,
                     blockUrls = blockUrls,
                     darkMode = appliedDarkMode,
+                    initScriptApplied = initScriptAppliedFlag,
                 )
                 sessionHolder.set(s)
                 s
@@ -1556,29 +1608,12 @@ object HeadlessBrowserEngine {
             return evalJsSync(session, script, timeoutMs)
         }
         val (token, latch, valueRef) = session.msgBridge.register()
-        val secretQ = JSONObject.quote(session.msgBridge.secret)
-        val tokenQ = JSONObject.quote(token)
-        val wrapped = """
-            (async () => {
-              const __send = (val) => {
-                const payload = val === undefined ? 'null' : (typeof val === 'string' ? JSON.stringify(val) : JSON.stringify(val));
-                window.$WEB_MSG_BRIDGE_NAME.postMessage(JSON.stringify({ secret: $secretQ, token: $tokenQ, payload }));
-              };
-              try {
-                const __v = await (async () => { return (
-                  $script
-                ); })();
-                __send(__v);
-              } catch (__e1) {
-                try {
-                  const __v2 = await (async () => { $script })();
-                  __send(__v2);
-                } catch (__e2) {
-                  __send({ error: String(__e2 && __e2.message ? __e2.message : __e2) });
-                }
-              }
-            })();
-        """.trimIndent()
+        val wrapped = GpuRenderEngine.buildAsyncEvalWrapper(
+            bridgeName = WEB_MSG_BRIDGE_NAME,
+            secret = session.msgBridge.secret,
+            token = token,
+            script = script,
+        )
         return try {
             mainHandler.post {
                 if (session.destroyed || session.renderProcessGone) {

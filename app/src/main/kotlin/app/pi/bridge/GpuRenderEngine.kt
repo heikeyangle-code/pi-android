@@ -713,10 +713,9 @@ object GpuRenderEngine {
             warnings = warnings,
         )
 
-        var frameReader: ImageReader? = null
+        var extInput: EglSurfaceBlitter.ExternalSurfaceInput? = null
         var renderer: HardwareRenderer? = null
         var node: RenderNode? = null
-        var reusableBmp: Bitmap? = null
         var curW = -1
         var curH = -1
 
@@ -737,47 +736,39 @@ object GpuRenderEngine {
                     runCatching { node?.discardDisplayList() }
                     runCatching { renderer?.setSurface(null) }
                     runCatching { renderer?.destroy() }
-                    runCatching { frameReader?.close() }
-                    runCatching { reusableBmp?.recycle() }
+                    runCatching { extInput?.release() }
 
                     curW = encWidth
                     curH = encHeight
-                    frameReader = ImageReader.newInstance(encWidth, encHeight, PixelFormat.RGBA_8888, 2)
+                    // True GPU zero-copy: HardwareRenderer draws directly into SurfaceTexture (GL_TEXTURE_EXTERNAL_OES),
+                    // which EglSurfaceBlitter samples directly onto MediaCodec's input Surface with zero CPU readback.
+                    val newInput = blitter.createExternalInputSurface(encWidth, encHeight)
+                    extInput = newInput
                     renderer = HardwareRenderer().apply {
                         setOpaque(true)
-                        setSurface(frameReader!!.surface)
+                        setSurface(newInput.surface)
                     }
                     node = RenderNode("pi-agsl-video-frame")
                     renderer!!.setContentRoot(node!!)
-                    reusableBmp = Bitmap.createBitmap(encWidth, encHeight, Bitmap.Config.ARGB_8888)
                 }
 
+                val activeInput = requireNotNull(extInput)
                 val timeSec = presentationTimeUs / 1_000_000f
                 pipeline.updateTimeAndResolution(timeSec, encWidth, encHeight)
                 pipeline.recordToNode(requireNotNull(node), encWidth, encHeight, opaque = true)
+                val (prevSeq, frameLatch) = activeInput.armWaiter()
                 val syncResult = requireNotNull(renderer).createRenderRequest().setWaitForPresent(true).syncAndDraw()
                 if (syncResult != HardwareRenderer.SYNC_OK && syncResult != HardwareRenderer.SYNC_REDRAW_REQUESTED) {
                     throw IllegalStateException("HardwareRenderer frame sync 失败：$syncResult")
                 }
-                val img = requireNotNull(frameReader).acquireLatestImage()
-                    ?: throw IllegalStateException("HardwareRenderer 未产出视频帧。")
-                val frame = try {
-                    imageToBitmap(img, encWidth, encHeight, reusableBmp)
-                } finally {
-                    img.close()
-                }
-                try {
-                    blitter.drawBitmap(frame, presentationTimeUs)
-                } finally {
-                    if (frame !== reusableBmp) frame.recycle()
-                }
+                activeInput.awaitFrame(prevSeq, frameLatch, 500L)
+                blitter.drawExternalTexture(activeInput, presentationTimeUs)
             }
         } finally {
             runCatching { node?.discardDisplayList() }
             runCatching { renderer?.setSurface(null) }
             runCatching { renderer?.destroy() }
-            runCatching { frameReader?.close() }
-            runCatching { reusableBmp?.recycle() }
+            runCatching { extInput?.release() }
         }
 
         return JSONObject().apply {
@@ -837,6 +828,8 @@ object GpuRenderEngine {
         val width = alignEven(spec.optInt("width", if (mode == "extract" || mode == "pdf") 1280 else 1080).coerceIn(64, 3840))
         val height = alignEven(spec.optInt("height", if (mode == "extract" || mode == "pdf") 800 else 1920).coerceIn(64, 3840))
         val hardware = spec.optBoolean("hardware", mode != "pdf")
+        val requireHardware = spec.optBoolean("requireHardware", false)
+        val initScript = spec.optString("initScript").trim().takeIf { it.isNotEmpty() }
         val fps = spec.optInt("fps", 30).coerceIn(1, 120)
         val durationMs = spec.optLong("durationMs", 3000L).coerceIn(100L, 1_800_000L)
         val timeMs = spec.optLong("timeMs", 0L).coerceAtLeast(0L)
@@ -889,6 +882,8 @@ object GpuRenderEngine {
                     width = width,
                     height = height,
                     preferHardware = hardware,
+                    requireHardware = requireHardware,
+                    initScript = initScript,
                     fps = fps,
                     durationMs = durationMs,
                     timeMs = timeMs,
@@ -981,6 +976,9 @@ object GpuRenderEngine {
         val readerLock: Any,
         val lastHardwareFrame: AtomicReference<Bitmap?>,
         val imageWaitLatch: AtomicReference<CountDownLatch?>,
+        val frameSeq: java.util.concurrent.atomic.AtomicLong,
+        val fallbackReason: String?,
+        val initScriptApplied: Boolean,
         val msgBridge: WebMsgBridge,
         val supportsWebMessageListener: Boolean,
     ) {
@@ -1030,6 +1028,8 @@ object GpuRenderEngine {
         width: Int,
         height: Int,
         preferHardware: Boolean,
+        requireHardware: Boolean,
+        initScript: String?,
         fps: Int,
         durationMs: Long,
         timeMs: Long,
@@ -1109,6 +1109,9 @@ object GpuRenderEngine {
                 val lastHardwareFrame = AtomicReference<Bitmap?>(null)
                 var wv: WebView? = null
                 val imageWaitLatch = AtomicReference<CountDownLatch?>(null)
+                val frameSeq = java.util.concurrent.atomic.AtomicLong(0L)
+                var fallbackReason: String? = null
+                var initScriptApplied = false
                 val msgBridge = WebMsgBridge(UUID.randomUUID().toString().replace("-", ""))
                 val supportsWebMsg = WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)
                 try {
@@ -1135,6 +1138,9 @@ object GpuRenderEngine {
 
                     val activeActivity = PiActivityTracker.currentActivity()
                     var displayCtx: Context = appContext
+                    if (preferHardware && activeActivity == null) {
+                        fallbackReason = "activity_backgrounded"
+                    }
 
                     if (preferHardware && activeActivity != null) {
                         runCatching {
@@ -1155,6 +1161,7 @@ object GpuRenderEngine {
                                         img.close()
                                     }
                                 }
+                                frameSeq.incrementAndGet()
                                 imageWaitLatch.getAndSet(null)?.countDown()
                             }, threadHandler)
                             val vd = dm.createVirtualDisplay(
@@ -1176,6 +1183,7 @@ object GpuRenderEngine {
                                 runCatching { thread.quitSafely() }
                             }
                         }.onFailure {
+                            fallbackReason = "virtual_display_failed"
                             runCatching { reader?.setOnImageAvailableListener(null, null) }
                             runCatching { reader?.close() }
                             runCatching { readerThread?.quitSafely() }
@@ -1202,6 +1210,12 @@ object GpuRenderEngine {
                         }
                         if (WebViewFeature.isFeatureSupported(WebViewFeature.MUTE_AUDIO)) {
                             runCatching { WebViewCompat.setAudioMuted(target, true) }
+                        }
+                        if (initScript != null && WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+                            val ok = runCatching {
+                                WebViewCompat.addDocumentStartJavaScript(target, initScript, setOf("*"))
+                            }.isSuccess
+                            if (ok) initScriptApplied = true
                         }
                         if (isSoftware) {
                             target.setLayerType(View.LAYER_TYPE_SOFTWARE, null)
@@ -1311,6 +1325,7 @@ object GpuRenderEngine {
                                 lastHardwareFrame.getAndSet(null)?.let { runCatching { if (!it.isRecycled) it.recycle() } }
                             }
                             runCatching { readerThread?.quitSafely() }
+                            fallbackReason = "presentation_failed"
                             vDisplay = null
                             reader = null
                             readerThread = null
@@ -1334,6 +1349,9 @@ object GpuRenderEngine {
                         readerLock = readerLock,
                         lastHardwareFrame = lastHardwareFrame,
                         imageWaitLatch = imageWaitLatch,
+                        frameSeq = frameSeq,
+                        fallbackReason = fallbackReason,
+                        initScriptApplied = initScriptApplied,
                         msgBridge = msgBridge,
                         supportsWebMessageListener = supportsWebMsg,
                     )
@@ -1516,14 +1534,26 @@ object GpuRenderEngine {
             }
 
             if (mode != "video") {
+                if (requireHardware && !host.isHardware) {
+                    throw DeviceActionException(
+                        DeviceDenial(
+                            DeviceDenial.UNAVAILABLE,
+                            "web_render 要求硬件加速渲染，但当前无法创建硬件 VirtualDisplay（原因：${host.fallbackReason ?: "unknown"}）。请保持应用在前台后重试。",
+                        ),
+                    )
+                }
                 job.updateProgress(40, "capturing_image")
                 if (evalJs != null) evalJsAsyncAware(host, evalJs, timeoutMs = 10_000L)
-                if (timeMs > 0L) stepWebClock(host, timeMs)
-                waitNextAnimationFrame(host, job)
+                val seqBefore = host.frameSeq.get()
+                if (timeMs > 0L) {
+                    stepWebClockAndWaitFrame(host, timeMs, job)
+                } else {
+                    waitNextAnimationFrame(host, job)
+                }
                 if (job.isCancelled) return JSONObject()
                 ensureWebHostAlive(host, loadError)
 
-                val bmp = captureHostBitmap(host, width, height, reusable = null, job = job)
+                val bmp = captureHostBitmap(host, width, height, reusable = null, minFrameSeq = seqBefore, job = job)
                 try {
                     writeCompressedBitmap(bmp, targetFile, imageFormat, quality)
                 } finally {
@@ -1533,6 +1563,12 @@ object GpuRenderEngine {
                     put("mode", "image")
                     put("format", normalizeImageFormat(imageFormat))
                     put("hardware", host.isHardware)
+                    put("renderer", if (host.isHardware) "hardware" else if (preferHardware) "software_fallback" else "software")
+                    if (host.fallbackReason != null) {
+                        put("fallbackReason", host.fallbackReason)
+                        put("warning", "硬件渲染不可用（${host.fallbackReason}），已降级为 CPU 软件渲染；WebGL / Three.js 场景可能黑屏。")
+                    }
+                    if (initScript != null) put("initScriptApplied", host.initScriptApplied)
                     put("path", MediaPathResolver.toGuestPath(context, targetFile))
                     put("hostPath", targetFile.absolutePath)
                     put("width", width)
@@ -1545,13 +1581,22 @@ object GpuRenderEngine {
                 }
             }
 
+            if (requireHardware && !host.isHardware) {
+                throw DeviceActionException(
+                    DeviceDenial(
+                        DeviceDenial.UNAVAILABLE,
+                        "web_render 要求硬件加速渲染，但当前无法创建硬件 VirtualDisplay（原因：${host.fallbackReason ?: "unknown"}）。请保持应用在前台后重试。",
+                    ),
+                )
+            }
             if (evalJs != null) evalJsAsyncAware(host, evalJs, timeoutMs = 10_000L)
             if (job.isCancelled) return JSONObject()
             ensureWebHostAlive(host, loadError)
 
             val totalFrames = ((durationMs * fps) / 1000L).coerceAtLeast(1L).toInt()
-            val frameBmp = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-            val swCanvas = if (host.isHardware) null else Canvas(frameBmp)
+            val swFrameBmp = if (host.isHardware) null else Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+            val swCanvas = swFrameBmp?.let { Canvas(it) }
+            var webExtInput: EglSurfaceBlitter.ExternalSurfaceInput? = null
             val encodeResult = try {
                 encodeSurfaceFrames(
                     width = width,
@@ -1567,29 +1612,49 @@ object GpuRenderEngine {
                 ) { blitter, _, presentationTimeUs, _, _ ->
                     ensureWebHostAlive(host, loadError)
                     val tMs = presentationTimeUs / 1000L
-                    stepWebClock(host, tMs)
                     if (host.isHardware) {
-                        waitNextAnimationFrame(host, job)
+                        // Zero-copy GPU pipeline: redirect VirtualDisplay directly onto SurfaceTexture
+                        // (GL_TEXTURE_EXTERNAL_OES), avoiding ImageReader -> CPU Bitmap -> texSubImage2D.
+                        val ext = webExtInput ?: blitter.createExternalInputSurface(width, height).also { created ->
+                            webExtInput = created
+                            host.virtualDisplay?.setSurface(created.surface)
+                        }
+                        // Arm frame waiter BEFORE stepping JS clock so fast compositor commits wake immediately (0ms blind sleep).
+                        val (prevSeq, frameLatch) = ext.armWaiter()
+                        stepWebClockAndWaitFrame(host, tMs, job)
                         if (job.isCancelled) return@encodeSurfaceFrames
                         ensureWebHostAlive(host, loadError)
-                        val frame = captureHostBitmap(host, width, height, reusable = frameBmp, job = job)
-                        try {
-                            blitter.drawBitmap(frame, presentationTimeUs)
-                        } finally {
-                            if (frame !== frameBmp) frame.recycle()
+                        if (!ext.awaitFrame(prevSeq, frameLatch, 45L)) {
+                            // Static frame or compositor hasn't committed yet: trigger one invalidate + short wait.
+                            mainHandler.post { if (!host.isDead) runCatching { host.webView.invalidate() } }
+                            ext.awaitFrame(prevSeq, frameLatch, 45L)
                         }
+                        blitter.drawExternalTexture(ext, presentationTimeUs)
                     } else {
-                        drawWebViewIntoCanvas(host, frameBmp, requireNotNull(swCanvas))
-                        blitter.drawBitmap(frameBmp, presentationTimeUs)
+                        stepWebClock(host, tMs)
+                        val bmp = requireNotNull(swFrameBmp)
+                        drawWebViewIntoCanvas(host, bmp, requireNotNull(swCanvas))
+                        blitter.drawBitmap(bmp, presentationTimeUs)
                     }
                 }
             } finally {
-                frameBmp.recycle()
+                // Restore ImageReader surface before releasing blitter's SurfaceTexture so destroyWebHost stays clean.
+                if (webExtInput != null) {
+                    runCatching { host.virtualDisplay?.setSurface(host.imageReader?.surface) }
+                    runCatching { webExtInput?.release() }
+                }
+                swFrameBmp?.recycle()
             }
 
             return JSONObject().apply {
                 put("mode", "video")
                 put("hardware", host.isHardware)
+                put("renderer", if (host.isHardware) "hardware_zero_copy" else if (preferHardware) "software_fallback" else "software")
+                if (host.fallbackReason != null) {
+                    put("fallbackReason", host.fallbackReason)
+                    put("warning", "硬件渲染不可用（${host.fallbackReason}），已降级为 CPU 软件渲染；WebGL / Three.js 场景可能黑屏，请保持应用在前台。")
+                }
+                if (initScript != null) put("initScriptApplied", host.initScriptApplied)
                 put("codec", encodeResult.mime)
                 put("path", MediaPathResolver.toGuestPath(context, targetFile))
                 put("hostPath", targetFile.absolutePath)
@@ -1641,22 +1706,24 @@ object GpuRenderEngine {
         width: Int,
         height: Int,
         reusable: Bitmap?,
+        minFrameSeq: Long = -1L,
         job: MediaJobManager.JobHandle,
     ): Bitmap {
         if (host.isHardware && !host.isDead) {
-            val imgLatch = CountDownLatch(1)
-            host.imageWaitLatch.set(imgLatch)
-            try {
-                val redrawLatch = CountDownLatch(1)
-                mainHandler.post {
-                    if (!host.isDead) runCatching { host.webView.invalidate() }
-                    redrawLatch.countDown()
+            // Only wait if a new compositor frame hasn't already landed since minFrameSeq.
+            if (minFrameSeq < 0L || host.frameSeq.get() <= minFrameSeq) {
+                val imgLatch = CountDownLatch(1)
+                host.imageWaitLatch.set(imgLatch)
+                try {
+                    if (minFrameSeq < 0L || host.frameSeq.get() <= minFrameSeq) {
+                        mainHandler.post {
+                            if (!host.isDead) runCatching { host.webView.invalidate() }
+                        }
+                        imgLatch.await(80L, TimeUnit.MILLISECONDS)
+                    }
+                } finally {
+                    host.imageWaitLatch.compareAndSet(imgLatch, null)
                 }
-                redrawLatch.await(2, TimeUnit.SECONDS)
-                // Wait briefly for a fresh frame from the compositor; fall back to cached lastHardwareFrame if static.
-                imgLatch.await(160L, TimeUnit.MILLISECONDS)
-            } finally {
-                host.imageWaitLatch.set(null)
             }
 
             synchronized(host.readerLock) {
@@ -1685,10 +1752,63 @@ object GpuRenderEngine {
         return bmp
     }
 
+    /**
+     * Single-round-trip frame step: invokes `window.__renderAt(timeMs)` (awaiting Promises if any)
+     * and waits for ONE `requestAnimationFrame` commit before signaling back via WebMessageListener.
+     */
+    private fun stepWebClockAndWaitFrame(host: OffscreenWebHost, timeMs: Long, job: MediaJobManager.JobHandle) {
+        if (job.isCancelled || host.isDead) return
+        if (!host.supportsWebMessageListener) {
+            stepWebClock(host, timeMs)
+            sleepCancellable(16L, job, host)
+            return
+        }
+        val (token, latch, _) = host.msgBridge.register()
+        val secretJson = JSONObject.quote(host.msgBridge.secret)
+        val tokenJson = JSONObject.quote(token)
+        val script = """
+            (async () => {
+              const done = () => {
+                if (window.$WEB_MSG_BRIDGE_NAME && typeof window.$WEB_MSG_BRIDGE_NAME.postMessage === 'function') {
+                  window.$WEB_MSG_BRIDGE_NAME.postMessage(JSON.stringify({ secret: $secretJson, token: $tokenJson, payload: 'ok' }));
+                }
+              };
+              try {
+                if (typeof window.__renderAt === 'function') {
+                  const res = window.__renderAt($timeMs);
+                  if (res && typeof res.then === 'function') await res;
+                }
+              } catch (_) {}
+              if (typeof requestAnimationFrame === 'function') {
+                requestAnimationFrame(done);
+              } else {
+                setTimeout(done, 16);
+              }
+            })();
+        """.trimIndent()
+        try {
+            mainHandler.post {
+                if (host.isDead || job.isCancelled) {
+                    latch.countDown()
+                    return@post
+                }
+                runCatching { host.webView.evaluateJavascript(script, null) }.onFailure { latch.countDown() }
+            }
+            val deadlineNs = System.nanoTime() + TimeUnit.SECONDS.toNanos(2L)
+            while (!job.isCancelled && !host.isDead) {
+                val remainingMs = TimeUnit.NANOSECONDS.toMillis(deadlineNs - System.nanoTime())
+                if (remainingMs <= 0L) break
+                if (latch.await(remainingMs.coerceAtMost(100L), TimeUnit.MILLISECONDS)) break
+            }
+        } finally {
+            host.msgBridge.remove(token)
+        }
+    }
+
     private fun waitNextAnimationFrame(host: OffscreenWebHost, job: MediaJobManager.JobHandle) {
         if (job.isCancelled || host.isDead) return
         if (!host.supportsWebMessageListener) {
-            sleepCancellable(34L, job, host)
+            sleepCancellable(18L, job, host)
             return
         }
         val (token, latch, _) = host.msgBridge.register()
@@ -1702,7 +1822,7 @@ object GpuRenderEngine {
                 }
               };
               if (typeof requestAnimationFrame === 'function') {
-                requestAnimationFrame(() => requestAnimationFrame(done));
+                requestAnimationFrame(done);
               } else {
                 setTimeout(done, 16);
               }
@@ -1727,6 +1847,50 @@ object GpuRenderEngine {
         }
     }
 
+    /**
+     * Builds an async-aware JavaScript wrapper that compiles [script] via `AsyncFunction` BEFORE
+     * executing it: avoids compile-time SyntaxError hangs on multi-statement scripts and prevents
+     * non-idempotent expressions from executing twice on runtime errors.
+     */
+    internal fun buildAsyncEvalWrapper(
+        bridgeName: String,
+        secret: String,
+        token: String,
+        script: String,
+    ): String {
+        val secretJson = JSONObject.quote(secret)
+        val tokenJson = JSONObject.quote(token)
+        val scriptJson = JSONObject.quote(script)
+        return """
+            (async () => {
+              const __send = (payload) => {
+                if (window.$bridgeName && typeof window.$bridgeName.postMessage === 'function') {
+                  window.$bridgeName.postMessage(JSON.stringify({ secret: $secretJson, token: $tokenJson, payload }));
+                }
+              };
+              const __src = $scriptJson;
+              const __AF = Object.getPrototypeOf(async function () {}).constructor;
+              let __fn;
+              try {
+                __fn = new __AF('return (\n' + __src + '\n);');
+              } catch (__syntaxErr) {
+                try {
+                  __fn = new __AF(__src);
+                } catch (__syntaxErr2) {
+                  __send(JSON.stringify({ error: 'SyntaxError: ' + String(__syntaxErr2 && __syntaxErr2.message ? __syntaxErr2.message : __syntaxErr2) }));
+                  return;
+                }
+              }
+              try {
+                const __v = await __fn();
+                __send(__v === undefined ? 'null' : JSON.stringify(__v));
+              } catch (__runErr) {
+                __send(JSON.stringify({ error: String(__runErr && __runErr.message ? __runErr.message : __runErr) }));
+              }
+            })();
+        """.trimIndent()
+    }
+
     /** Evaluates JavaScript with full Promise/async-await support via WebMessageListener when available. */
     private fun evalJsAsyncAware(host: OffscreenWebHost, script: String, timeoutMs: Long): String {
         if (host.isDead) return "null"
@@ -1734,27 +1898,7 @@ object GpuRenderEngine {
             return evalJsSync(host, script)
         }
         val (token, latch, valueRef) = host.msgBridge.register()
-        val secretJson = JSONObject.quote(host.msgBridge.secret)
-        val tokenJson = JSONObject.quote(token)
-        val wrapped = """
-            (async () => {
-              try {
-                const __v = await (async () => { return (
-                  $script
-                ); })();
-                const __out = __v === undefined ? 'null' : JSON.stringify(__v);
-                window.$WEB_MSG_BRIDGE_NAME.postMessage(JSON.stringify({ secret: $secretJson, token: $tokenJson, payload: __out }));
-              } catch (__e) {
-                try {
-                  const __v2 = await (async () => { $script })();
-                  const __out2 = __v2 === undefined ? 'null' : JSON.stringify(__v2);
-                  window.$WEB_MSG_BRIDGE_NAME.postMessage(JSON.stringify({ secret: $secretJson, token: $tokenJson, payload: __out2 }));
-                } catch (__e2) {
-                  window.$WEB_MSG_BRIDGE_NAME.postMessage(JSON.stringify({ secret: $secretJson, token: $tokenJson, payload: JSON.stringify({ error: String(__e2 && __e2.message ? __e2.message : __e2) }) }));
-                }
-              }
-            })();
-        """.trimIndent()
+        val wrapped = buildAsyncEvalWrapper(WEB_MSG_BRIDGE_NAME, host.msgBridge.secret, token, script)
         return try {
             mainHandler.post {
                 if (host.isDead) {

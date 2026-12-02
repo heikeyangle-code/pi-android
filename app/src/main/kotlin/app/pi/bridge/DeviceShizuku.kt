@@ -416,17 +416,17 @@ object DeviceShizuku {
         val stderrRead = stderrPair[0]
         val stderrWrite = stderrPair[1]
 
-        var outCapture = PipeCapture(ByteArray(0), false)
-        var errCapture = PipeCapture(ByteArray(0), false)
+        val outAccumulator = PipeAccumulator(maxOutputBytes)
+        val errAccumulator = PipeAccumulator(maxOutputBytes)
 
         val outReader = Thread({
-            outCapture = readPipeCapped(ParcelFileDescriptor.AutoCloseInputStream(stdoutRead), maxOutputBytes, onBytesStreamed)
+            readPipeInto(ParcelFileDescriptor.AutoCloseInputStream(stdoutRead), outAccumulator, onBytesStreamed)
         }, "shizuku-client-out-$execId").apply {
             isDaemon = true
             start()
         }
         val errReader = Thread({
-            errCapture = readPipeCapped(ParcelFileDescriptor.AutoCloseInputStream(stderrRead), maxOutputBytes, onBytesStreamed)
+            readPipeInto(ParcelFileDescriptor.AutoCloseInputStream(stderrRead), errAccumulator, onBytesStreamed)
         }, "shizuku-client-err-$execId").apply {
             isDaemon = true
             start()
@@ -486,6 +486,8 @@ object DeviceShizuku {
             )
         }
 
+        val outCapture = outAccumulator.snapshot()
+        val errCapture = errAccumulator.snapshot()
         val stdout = decodeUtf8Safely(outCapture.bytes, outCapture.truncated)
         val stderrFromPipe = decodeUtf8Safely(errCapture.bytes, errCapture.truncated)
         val metaError = meta.optString("error", "")
@@ -512,15 +514,39 @@ object DeviceShizuku {
         val truncated: Boolean,
     )
 
-    private fun readPipeCapped(
+    /**
+     * Thread-safe bounded byte accumulator so even if a background child keeps the remote pipe
+     * open past `join(5_000L)`, the caller safely reads all already-streamed bytes without a
+     * Java Memory Model visibility race.
+     */
+    private class PipeAccumulator(private val maxBytes: Int) {
+        private val output = ByteArrayOutputStream(minOf(maxBytes, PIPE_BUFFER_BYTES))
+        private var written = 0
+        private var truncated = false
+
+        @Synchronized
+        fun append(buffer: ByteArray, count: Int) {
+            val remaining = maxBytes - written
+            if (remaining > 0) {
+                val toWrite = minOf(count, remaining)
+                output.write(buffer, 0, toWrite)
+                written += toWrite
+                if (count > remaining) truncated = true
+            } else {
+                truncated = true
+            }
+        }
+
+        @Synchronized
+        fun snapshot(): PipeCapture = PipeCapture(output.toByteArray(), truncated)
+    }
+
+    private fun readPipeInto(
         input: InputStream,
-        maxBytes: Int,
+        accumulator: PipeAccumulator,
         onBytesStreamed: ((Int) -> Unit)?,
-    ): PipeCapture {
-        val output = ByteArrayOutputStream(minOf(maxBytes, PIPE_BUFFER_BYTES))
+    ) {
         val buffer = ByteArray(PIPE_BUFFER_BYTES)
-        var written = 0
-        var truncated = false
         try {
             input.use { src ->
                 while (true) {
@@ -528,21 +554,12 @@ object DeviceShizuku {
                     if (count < 0) break
                     if (count == 0) continue
                     onBytesStreamed?.invoke(count)
-                    val remaining = maxBytes - written
-                    if (remaining > 0) {
-                        val toWrite = minOf(count, remaining)
-                        output.write(buffer, 0, toWrite)
-                        written += toWrite
-                        if (count > remaining) truncated = true
-                    } else {
-                        truncated = true
-                    }
+                    accumulator.append(buffer, count)
                 }
             }
         } catch (_: Throwable) {
             // Pipe closed.
         }
-        return PipeCapture(output.toByteArray(), truncated)
     }
 
     private fun decodeUtf8Safely(bytes: ByteArray, truncated: Boolean): String {

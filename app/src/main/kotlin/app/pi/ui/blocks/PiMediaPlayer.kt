@@ -41,6 +41,8 @@ import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.Audiotrack
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ClosedCaption
+import androidx.compose.material.icons.rounded.ClosedCaptionDisabled
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Forward10
 import androidx.compose.material.icons.rounded.Fullscreen
@@ -78,6 +80,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -90,6 +93,9 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
+import androidx.media3.common.MimeTypes
+import androidx.media3.common.Tracks
+import androidx.media3.common.text.CueGroup
 import androidx.media3.common.Player
 import androidx.media3.common.VideoSize
 import androidx.media3.exoplayer.ExoPlayer
@@ -127,6 +133,27 @@ private val CINEMA_MUTED = Color(0xFF9CA3AF)
 internal fun isPlayableMediaPath(path: String): Boolean {
     val ext = path.substringAfterLast('.', "").lowercase(Locale.US)
     return ext in PLAYABLE_VIDEO_EXTS || ext in PLAYABLE_AUDIO_EXTS
+}
+
+private val SIDECAR_SUBTITLE_EXTS = listOf(
+    "vtt" to MimeTypes.TEXT_VTT,
+    "srt" to MimeTypes.APPLICATION_SUBRIP,
+    "ass" to MimeTypes.TEXT_SSA,
+    "ssa" to MimeTypes.TEXT_SSA,
+    "ttml" to MimeTypes.APPLICATION_TTML,
+)
+
+private fun findSidecarSubtitle(videoFile: File): Pair<File, String>? {
+    val parent = videoFile.parentFile ?: return null
+    val base = videoFile.nameWithoutExtension
+    if (base.isEmpty()) return null
+    for ((ext, mime) in SIDECAR_SUBTITLE_EXTS) {
+        val candidate = File(parent, "$base.$ext")
+        if (candidate.isFile && candidate.length() > 0L) {
+            return candidate to mime
+        }
+    }
+    return null
 }
 
 internal fun isAudioOnlyMediaPath(path: String): Boolean {
@@ -607,6 +634,9 @@ internal fun PiMediaPlayerSurface(
     var speedIndex by remember(file.absolutePath) { mutableIntStateOf(1) } // 1.0x
     var videoAspect by remember(file.absolutePath) { mutableFloatStateOf(16f / 9f) }
     var errorMessage by remember(file.absolutePath) { mutableStateOf<String?>(null) }
+    var activeSubtitleText by remember(file.absolutePath) { mutableStateOf("") }
+    var hasSubtitles by remember(file.absolutePath) { mutableStateOf(false) }
+    var ccEnabled by remember(file.absolutePath) { mutableStateOf(true) }
 
     val player = remember(file.absolutePath) {
         val audioAttrs = AudioAttributes.Builder()
@@ -623,6 +653,25 @@ internal fun PiMediaPlayerSurface(
                 playWhenReady = autoPlay
                 prepare()
             }
+    }
+
+    LaunchedEffect(file.absolutePath, player) {
+        if (isAudioOnly) return@LaunchedEffect
+        val sidecar = withContext(Dispatchers.IO) { findSidecarSubtitle(file) } ?: return@LaunchedEffect
+        val subConfig = MediaItem.SubtitleConfiguration.Builder(Uri.fromFile(sidecar.first))
+            .setMimeType(sidecar.second)
+            .setSelectionFlags(C.SELECTION_FLAG_DEFAULT)
+            .build()
+        val itemWithSub = MediaItem.Builder()
+            .setUri(Uri.fromFile(file))
+            .setSubtitleConfigurations(listOf(subConfig))
+            .build()
+        val resumePos = player.currentPosition.coerceAtLeast(0L)
+        val wasPlaying = player.playWhenReady
+        player.setMediaItem(itemWithSub, resumePos)
+        player.playWhenReady = wasPlaying
+        player.prepare()
+        hasSubtitles = true
     }
 
     DisposableEffect(player) {
@@ -649,6 +698,16 @@ internal fun PiMediaPlayerSurface(
                         videoAspect = ratio.coerceIn(0.4f, 2.5f)
                     }
                 }
+            }
+
+            override fun onCues(cueGroup: CueGroup) {
+                activeSubtitleText = cueGroup.cues
+                    .mapNotNull { it.text?.toString()?.trim()?.takeIf { t -> t.isNotEmpty() } }
+                    .joinToString("\n")
+            }
+
+            override fun onTracksChanged(tracks: Tracks) {
+                hasSubtitles = tracks.groups.any { it.type == C.TRACK_TYPE_TEXT && it.length > 0 }
             }
 
             override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
@@ -843,6 +902,21 @@ internal fun PiMediaPlayerSurface(
                         modifier = Modifier.fillMaxSize(),
                     )
 
+                    if (ccEnabled && activeSubtitleText.isNotEmpty()) {
+                        Text(
+                            text = activeSubtitleText,
+                            style = PiTheme.text.prose.copy(fontWeight = FontWeight.Medium),
+                            color = Color.White,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .padding(horizontal = 12.dp, vertical = 10.dp)
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(Color.Black.copy(alpha = 0.72f))
+                                .padding(horizontal = 10.dp, vertical = 5.dp),
+                        )
+                    }
+
                     if (isBuffering) {
                         CircularProgressIndicator(
                             modifier = Modifier.size(34.dp),
@@ -1022,6 +1096,23 @@ internal fun PiMediaPlayerSurface(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(0.dp),
                     ) {
+                        if (hasSubtitles && !isAudioOnly) {
+                            MediaChromeIconButton(
+                                icon = if (ccEnabled) Icons.Rounded.ClosedCaption else Icons.Rounded.ClosedCaptionDisabled,
+                                contentDescription = if (ccEnabled) tr("关闭字幕", "Hide Subtitles") else tr("开启字幕", "Show Subtitles"),
+                                tint = if (ccEnabled) palette.accent else primaryFg.copy(alpha = 0.65f),
+                                onClick = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    val next = !ccEnabled
+                                    ccEnabled = next
+                                    if (!next) activeSubtitleText = ""
+                                    player.trackSelectionParameters = player.trackSelectionParameters
+                                        .buildUpon()
+                                        .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, !next)
+                                        .build()
+                                },
+                            )
+                        }
                         MediaChromeIconButton(
                             icon = if (muted) Icons.AutoMirrored.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeUp,
                             contentDescription = if (muted) tr("取消静音", "Unmute") else tr("静音", "Mute"),

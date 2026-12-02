@@ -82,6 +82,7 @@ import androidx.media3.transformer.VideoEncoderSettings
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.util.Locale
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.Semaphore
@@ -1402,6 +1403,8 @@ object VideoComposeEngine {
             } else {
                 Composition.HDR_MODE_KEEP_HDR
             }
+        "force_sdr", "interpret_as_sdr", "experimental_force_sdr" ->
+            Composition.HDR_MODE_EXPERIMENTAL_FORCE_INTERPRET_HDR_AS_SDR
         else -> Composition.HDR_MODE_KEEP_HDR
     }
 
@@ -1690,11 +1693,53 @@ object VideoComposeEngine {
                     }
                 }
 
+                "subtitles", "subtitle" -> {
+                    val cues = resolveSubtitleCues(context, spec, i)
+                    if (cues.isEmpty()) continue
+                    val defaultSubSettings = if (spec.has("y")) {
+                        visibleSettings
+                    } else {
+                        StaticOverlaySettings.Builder()
+                            .setBackgroundFrameAnchor(
+                                spec.optDouble("x", 0.0).toFloat().coerceIn(-1f, 1f),
+                                -0.78f,
+                            )
+                            .setOverlayFrameAnchor(0f, -1f)
+                            .setScale(
+                                spec.optDouble("scale", 1.0).toFloat().coerceIn(0.1f, 4f),
+                                spec.optDouble("scale", 1.0).toFloat().coerceIn(0.1f, 4f),
+                            )
+                            .setAlphaScale(spec.optDouble("alpha", 1.0).toFloat().coerceIn(0f, 1f))
+                            .build()
+                    }
+                    list.add(
+                        SubtitleCanvasOverlay(
+                            cues = cues,
+                            sizePx = spec.optInt("sizePx", 44).coerceIn(14, 180).toFloat(),
+                            fgColor = parseColorOrDefault(spec.optString("color"), Color.WHITE),
+                            strokeColor = parseColorOrNull(spec.optString("strokeColor")) ?: Color.argb(210, 0, 0, 0),
+                            strokeWidth = spec.optDouble("strokeWidth", 5.0).toFloat().coerceIn(0f, 24f),
+                            bgColor = parseColorOrNull(spec.optString("background")) ?: Color.argb(155, 0, 0, 0),
+                            cornerRadius = spec.optDouble("cornerRadius", 12.0).toFloat().coerceIn(0f, 48f),
+                            paddingPx = spec.optInt("paddingPx", 14).coerceIn(4, 60),
+                            maxWidthPx = spec.optInt("maxWidthPx", 960).coerceIn(160, 3600),
+                            bold = spec.optBoolean("bold", true),
+                            visibleSettings = defaultSubSettings,
+                            hiddenSettings = hiddenSettings,
+                            startUs = startUs,
+                            endUs = endUs,
+                            fadeInUs = fadeInUs,
+                            fadeOutUs = fadeOutUs,
+                            keyframes = keyframes,
+                        ),
+                    )
+                }
+
                 else -> {
                     throw DeviceActionException(
                         DeviceDenial(
                             DeviceDenial.BAD_REQUEST,
-                            "overlays[$i].type 不支持：'$overlayType'（支持 text / styled_text / image / progress_bar / timecode）。",
+                            "overlays[$i].type 不支持：'$overlayType'（支持 text / styled_text / image / progress_bar / timecode / subtitles）。",
                         ),
                     )
                 }
@@ -1712,6 +1757,210 @@ object VideoComposeEngine {
             }
             bitmaps.clear()
         }
+    }
+
+
+    internal data class SubtitleCue(
+        val startUs: Long,
+        val endUs: Long,
+        val text: String,
+    )
+
+    private fun resolveSubtitleCues(context: Context, spec: JSONObject, index: Int): List<SubtitleCue> {
+        val inline = spec.optJSONArray("cues")
+        if (inline != null && inline.length() > 0) {
+            val out = ArrayList<SubtitleCue>(inline.length())
+            for (j in 0 until inline.length()) {
+                val item = inline.optJSONObject(j) ?: continue
+                val text = item.optString("text").trim()
+                if (text.isEmpty()) continue
+                val sMs = item.optLong("startMs", -1L)
+                val eMs = item.optLong("endMs", -1L)
+                if (sMs >= 0L && eMs > sMs) {
+                    out.add(SubtitleCue(sMs * 1000L, eMs * 1000L, text))
+                }
+            }
+            return out.sortedBy { it.startUs }
+        }
+        val rawSource = spec.optString("source").trim().ifEmpty { spec.optString("path").trim() }
+        if (rawSource.isEmpty()) {
+            throw DeviceActionException(
+                DeviceDenial(
+                    DeviceDenial.BAD_REQUEST,
+                    "overlays[$index] (subtitles) 需要提供 source（.srt/.vtt 路径）或 cues 数组。",
+                ),
+            )
+        }
+        val file = MediaPathResolver.resolveExistingFile(context, rawSource)
+        return parseSubtitleCues(file.readText(Charsets.UTF_8))
+    }
+
+    /** Parses standard SubRip (.srt) and WebVTT (.vtt) subtitle files into sorted microsecond cues. */
+    internal fun parseSubtitleCues(rawText: String): List<SubtitleCue> {
+        val normalized = rawText
+            .removePrefix("﻿")
+            .replace("
+", "
+")
+            .replace('', '
+')
+        val blocks = normalized.split(Regex("\n\s*\n"))
+        val cues = ArrayList<SubtitleCue>()
+        val tagRegex = Regex("<[^>]+>")
+        for (block in blocks) {
+            val lines = block.lines().map { it.trimEnd() }.filter { it.isNotBlank() }
+            if (lines.isEmpty()) continue
+            val firstUpper = lines[0].trim().uppercase(Locale.US)
+            if (firstUpper.startsWith("WEBVTT") || firstUpper.startsWith("NOTE") || firstUpper.startsWith("STYLE")) {
+                continue
+            }
+            val timingIdx = lines.indexOfFirst { it.contains("-->") }
+            if (timingIdx < 0 || timingIdx + 1 >= lines.size) continue
+            val parts = lines[timingIdx].split("-->")
+            if (parts.size < 2) continue
+            val startUs = parseSubtitleTimestampUs(parts[0].trim()) ?: continue
+            val endToken = parts[1].trim().split(Regex("\s+")).firstOrNull() ?: continue
+            val endUs = parseSubtitleTimestampUs(endToken) ?: continue
+            if (endUs <= startUs) continue
+            val body = lines.subList(timingIdx + 1, lines.size)
+                .joinToString("
+") { it.replace(tagRegex, "").trim() }
+                .trim()
+            if (body.isNotEmpty()) {
+                cues.add(SubtitleCue(startUs, endUs, body))
+            }
+        }
+        return cues.sortedBy { it.startUs }
+    }
+
+    private fun parseSubtitleTimestampUs(raw: String): Long? {
+        val clean = raw.trim().replace(',', '.')
+        val parts = clean.split(':')
+        return when (parts.size) {
+            3 -> {
+                val h = parts[0].toLongOrNull() ?: return null
+                val m = parts[1].toLongOrNull() ?: return null
+                val sec = parts[2].toDoubleOrNull() ?: return null
+                if (h < 0 || m < 0 || sec < 0.0) null else ((h * 3600L + m * 60L) * 1_000_000L + (sec * 1_000_000.0).toLong())
+            }
+            2 -> {
+                val m = parts[0].toLongOrNull() ?: return null
+                val sec = parts[1].toDoubleOrNull() ?: return null
+                if (m < 0 || sec < 0.0) null else (m * 60L * 1_000_000L + (sec * 1_000_000.0).toLong())
+            }
+            else -> null
+        }
+    }
+
+    private class SubtitleCanvasOverlay(
+        private val cues: List<SubtitleCue>,
+        sizePx: Float,
+        fgColor: Int,
+        strokeColor: Int,
+        private val strokeWidth: Float,
+        bgColor: Int,
+        private val cornerRadius: Float,
+        private val paddingPx: Int,
+        maxWidthPx: Int,
+        bold: Boolean,
+        private val visibleSettings: StaticOverlaySettings,
+        private val hiddenSettings: StaticOverlaySettings,
+        private val startUs: Long,
+        private val endUs: Long,
+        private val fadeInUs: Long,
+        private val fadeOutUs: Long,
+        private val keyframes: List<OverlayKeyframe>,
+    ) : CanvasOverlay(false) {
+        private val textPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            textSize = sizePx
+            color = fgColor
+            isFakeBoldText = bold
+        }
+        private val strokePaint = if (strokeWidth > 0f) {
+            TextPaint(textPaint).apply {
+                style = Paint.Style.STROKE
+                this.strokeWidth = this@SubtitleCanvasOverlay.strokeWidth
+                strokeJoin = Paint.Join.ROUND
+                color = strokeColor
+            }
+        } else {
+            null
+        }
+        private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = bgColor }
+        private val contentMaxW = maxWidthPx.coerceIn(160, 3600)
+        private val extraStroke = strokeWidth.roundToInt() * 2 + 8
+        private val canvasW = (contentMaxW + paddingPx * 2 + extraStroke).coerceIn(160, 3840)
+        private val fm = textPaint.fontMetrics
+        private val lineHeight = ((fm.descent - fm.ascent) * 1.25f).roundToInt().coerceAtLeast(24)
+        private val canvasH = (lineHeight * 3 + paddingPx * 2 + extraStroke + 12).coerceIn(64, 720)
+
+        private var lastCueIndex = -1
+        private var cachedTextLayout: StaticLayout? = null
+        private var cachedStrokeLayout: StaticLayout? = null
+        private var cachedTextWidth = 0f
+
+        init {
+            setCanvasSize(canvasW, canvasH)
+        }
+
+        private fun findCueIndex(presentationTimeUs: Long): Int {
+            // Fast path: check current or next cue sequentially (monotonic timestamps during Transformer export).
+            if (lastCueIndex in cues.indices) {
+                val cur = cues[lastCueIndex]
+                if (presentationTimeUs in cur.startUs..cur.endUs) return lastCueIndex
+                val next = lastCueIndex + 1
+                if (next in cues.indices && presentationTimeUs in cues[next].startUs..cues[next].endUs) {
+                    return next
+                }
+            }
+            for (idx in cues.indices) {
+                val c = cues[idx]
+                if (presentationTimeUs < c.startUs) break
+                if (presentationTimeUs <= c.endUs) return idx
+            }
+            return -1
+        }
+
+        override fun onDraw(canvas: Canvas, presentationTimeUs: Long) {
+            canvas.drawColor(Color.TRANSPARENT, android.graphics.PorterDuff.Mode.CLEAR)
+            val idx = findCueIndex(presentationTimeUs)
+            if (idx < 0) return
+            if (idx != lastCueIndex || cachedTextLayout == null) {
+                val text = cues[idx].text
+                val measured = text.lines().maxOfOrNull { textPaint.measureText(it) } ?: 64f
+                val w = measured.roundToInt().coerceIn(32, contentMaxW)
+                cachedTextWidth = w.toFloat()
+                cachedTextLayout = StaticLayout.Builder.obtain(text, 0, text.length, textPaint, w)
+                    .setAlignment(Layout.Alignment.ALIGN_CENTER)
+                    .setIncludePad(true)
+                    .build()
+                cachedStrokeLayout = strokePaint?.let { sp ->
+                    StaticLayout.Builder.obtain(text, 0, text.length, sp, w)
+                        .setAlignment(Layout.Alignment.ALIGN_CENTER)
+                        .setIncludePad(true)
+                        .build()
+                }
+                lastCueIndex = idx
+            }
+            val layout = cachedTextLayout ?: return
+            val inset = strokeWidth + 4f
+            val boxW = (cachedTextWidth + paddingPx * 2f + inset * 2f).coerceAtMost(canvasW.toFloat())
+            val boxH = (layout.height + paddingPx * 2f + inset * 2f).coerceAtMost(canvasH.toFloat())
+            val left = (canvasW - boxW) / 2f
+            val top = (canvasH - boxH)
+            canvas.drawRoundRect(RectF(left, top, left + boxW, top + boxH), cornerRadius, cornerRadius, bgPaint)
+            canvas.save()
+            canvas.translate(left + paddingPx + inset, top + paddingPx + inset)
+            cachedStrokeLayout?.draw(canvas)
+            layout.draw(canvas)
+            canvas.restore()
+        }
+
+        override fun getOverlaySettings(presentationTimeUs: Long): OverlaySettings =
+            evaluateDynamicOverlaySettings(
+                presentationTimeUs, visibleSettings, hiddenSettings,
+                startUs, endUs, fadeInUs, fadeOutUs, keyframes,
+            )
     }
 
     private fun parseGlslEffect(glsl: JSONObject): CustomGlslEffect {
@@ -1920,6 +2169,7 @@ object VideoComposeEngine {
             else -> Layout.Alignment.ALIGN_CENTER
         }
         private val layout: StaticLayout
+        private val strokeLayout: StaticLayout?
         private val canvasW: Int
         private val canvasH: Int
 
@@ -1930,6 +2180,14 @@ object VideoComposeEngine {
                 .setAlignment(alignment)
                 .setIncludePad(true)
                 .build()
+            strokeLayout = if (strokePaint != null && strokeWidth > 0f) {
+                StaticLayout.Builder.obtain(text, 0, text.length, strokePaint, layout.width)
+                    .setAlignment(alignment)
+                    .setIncludePad(true)
+                    .build()
+            } else {
+                null
+            }
             val extraStroke = strokeWidth.roundToInt() * 2 + 8
             canvasW = (layout.width + paddingPx * 2 + extraStroke).coerceIn(32, 3840)
             canvasH = (layout.height + paddingPx * 2 + extraStroke).coerceIn(32, 2160)
@@ -1945,13 +2203,7 @@ object VideoComposeEngine {
             }
             canvas.save()
             canvas.translate(paddingPx + inset, paddingPx + inset)
-            if (strokePaint != null && strokeWidth > 0f) {
-                val strokeLayout = StaticLayout.Builder.obtain(text, 0, text.length, strokePaint, layout.width)
-                    .setAlignment(alignment)
-                    .setIncludePad(true)
-                    .build()
-                strokeLayout.draw(canvas)
-            }
+            strokeLayout?.draw(canvas)
             layout.draw(canvas)
             canvas.restore()
         }
@@ -2046,9 +2298,9 @@ object VideoComposeEngine {
             val centis = (totalMs % 1000L) / 10L
             val label = buildString {
                 if (prefix.isNotEmpty()) append(prefix)
-                if (hours > 0L) append(String.format("%02d:", hours))
-                append(String.format("%02d:%02d", mins, secs))
-                if (showCentis) append(String.format(".%02d", centis))
+                if (hours > 0L) append(String.format(Locale.US, "%02d:", hours))
+                append(String.format(Locale.US, "%02d:%02d", mins, secs))
+                if (showCentis) append(String.format(Locale.US, ".%02d", centis))
             }
             val radius = (canvasH * 0.28f).coerceAtMost(24f)
             canvas.drawRoundRect(RectF(0f, 0f, canvasW.toFloat(), canvasH.toFloat()), radius, radius, bgPaint)

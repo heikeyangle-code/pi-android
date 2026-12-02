@@ -9,6 +9,8 @@ import android.graphics.Color as AndroidColor
 import android.graphics.pdf.PdfRenderer
 import android.net.Uri
 import android.os.ParcelFileDescriptor
+import android.print.PrintAttributes
+import android.print.PrintManager
 import android.view.ViewGroup
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebResourceError
@@ -73,6 +75,8 @@ import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.PictureAsPdf
+import androidx.compose.material.icons.rounded.Print
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Unarchive
 import androidx.compose.material3.CircularProgressIndicator
@@ -436,6 +440,7 @@ internal fun WorkspaceViewer(
                             relativePath = target.relativePath,
                             reloadTick = htmlReload,
                             onRetry = { htmlReload++ },
+                            onMessage = onMessage,
                         )
 
                         mode == ViewerMode.Edit -> Column(Modifier.fillMaxSize()) {
@@ -2216,7 +2221,9 @@ private fun HtmlPreview(
     relativePath: String,
     reloadTick: Int,
     onRetry: () -> Unit,
+    onMessage: (String) -> Unit,
 ) {
+    val context = LocalContext.current
     var state by remember(file.absolutePath) { mutableStateOf<HtmlState>(HtmlState.Loading) }
     var webViewGeneration by remember(file.absolutePath) { mutableIntStateOf(0) }
     var renderProcessGone by remember(file.absolutePath) { mutableStateOf(false) }
@@ -2280,7 +2287,56 @@ private fun HtmlPreview(
         "https://$WORKSPACE_ASSET_HOST$WORKSPACE_ASSET_PREFIX$encodedPath"
     }
 
+    var activeWebView by remember(file.absolutePath, webViewGeneration) { mutableStateOf<WebView?>(null) }
+
     Column(Modifier.fillMaxSize()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                .padding(horizontal = PiSettingsMetrics.pageHorizontal, vertical = 5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                text = tr("HTML 实时预览", "Live HTML Preview"),
+                style = PiTheme.text.monoSmall,
+                color = PiTheme.palette.muted,
+                modifier = Modifier.weight(1f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            ViewerStripButton(
+                icon = Icons.Rounded.Refresh,
+                label = tr("刷新", "Reload"),
+                active = false,
+                onClick = { onRetry() },
+            )
+            ViewerStripButton(
+                icon = Icons.Rounded.Print,
+                label = tr("打印 / PDF", "Print / PDF"),
+                active = false,
+                onClick = {
+                    val wvInstance = activeWebView
+                    val printManager = context.getSystemService(Context.PRINT_SERVICE) as? PrintManager
+                    if (wvInstance == null || printManager == null) {
+                        onMessage(tr("当前页面尚未就绪，暂无法打印", "Page not ready for printing yet"))
+                    } else {
+                        runCatching {
+                            val jobName = file.nameWithoutExtension.ifBlank { "pi-document" }
+                            val adapter = wvInstance.createPrintDocumentAdapter(jobName)
+                            printManager.print(jobName, adapter, PrintAttributes.Builder().build())
+                        }.onFailure { err ->
+                            onMessage(tr("系统打印调起失败：", "Print failed: ") + (err.message ?: err::class.java.simpleName))
+                        }
+                    }
+                },
+            )
+        }
+        HorizontalDivider(
+            thickness = PiSpacing.hairlineThin,
+            color = PiTheme.palette.borderMuted.copy(alpha = 0.45f),
+        )
         when (val current = state) {
             is HtmlState.Loading -> WsNotice(
                 text = tr("正在渲染 HTML 页面…", "Rendering HTML page…"),
@@ -2321,6 +2377,7 @@ private fun HtmlPreview(
                         PiWebViewBootstrap.ensureWholeDocumentDraw()
                         WebView(context).apply {
                             webViewRef = this
+                            activeWebView = this
                             layoutParams = ViewGroup.LayoutParams(
                                 ViewGroup.LayoutParams.MATCH_PARENT,
                                 ViewGroup.LayoutParams.MATCH_PARENT,

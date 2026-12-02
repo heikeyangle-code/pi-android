@@ -248,13 +248,13 @@ export async function bridgeHealth(signal?: AbortSignal): Promise<BridgeHealth |
 	}
 }
 
-/** Scales job wait deadline proportionally with requested video durationMs so long exports never time out prematurely. */
+/** Computes stall timeout budget for media/render jobs; active progress extends the deadline up to hardCapMs. */
 export function computeRenderMaxWaitMs(durationMs?: number): number {
 	const base = 10 * 60 * 1000;
 	if (typeof durationMs !== "number" || !Number.isFinite(durationMs) || durationMs <= 0) {
 		return base;
 	}
-	return Math.min(45 * 60 * 1000, Math.max(base, Math.round(durationMs * 6 + 120_000)));
+	return Math.min(30 * 60 * 1000, Math.max(base, Math.round(durationMs * 2 + 120_000)));
 }
 
 export async function waitForJob(
@@ -263,19 +263,27 @@ export async function waitForJob(
 		signal?: AbortSignal;
 		onProgress?: (status: JobStatus) => void;
 		pollMs?: number;
+		/** Maximum time allowed without any progress/stage advance before treating the job as stalled. */
 		maxWaitMs?: number;
+		/** Absolute upper bound even if progress keeps advancing (default 2 hours). */
+		hardCapMs?: number;
 	} = {},
 ): Promise<JobStatus> {
 	const pollMs = options.pollMs ?? 300;
-	const deadline = Date.now() + (options.maxWaitMs ?? 10 * 60 * 1000);
+	const stallTimeoutMs = options.maxWaitMs ?? 10 * 60 * 1000;
+	const hardCapMs = options.hardCapMs ?? Math.max(2 * 60 * 60 * 1000, stallTimeoutMs * 2);
+	const startNow = Date.now();
+	const hardDeadline = startNow + hardCapMs;
+	let stallDeadline = Math.min(hardDeadline, startNow + stallTimeoutMs);
 	let lastProgress = -1;
 	let lastStage = "";
+	let lastUpdatedAtMs = -1;
 
 	const cancelRemote = async (): Promise<void> => {
 		await bridgeCall("/app/jobs/cancel", { jobId }, undefined, 5_000).catch(() => {});
 	};
 
-	while (Date.now() < deadline) {
+	while (Date.now() < stallDeadline) {
 		if (options.signal?.aborted) {
 			await cancelRemote();
 			throw new BridgeError("CANCELLED", `Job ${jobId} cancelled.`);
@@ -289,6 +297,15 @@ export async function waitForJob(
 				throw new BridgeError("CANCELLED", `Job ${jobId} cancelled.`);
 			}
 			throw error;
+		}
+		const updatedAtMs = typeof status.updatedAtMs === "number" ? status.updatedAtMs : -1;
+		const advanced =
+			status.progress !== lastProgress ||
+			status.stage !== lastStage ||
+			(updatedAtMs > 0 && updatedAtMs !== lastUpdatedAtMs);
+		if (advanced) {
+			stallDeadline = Math.min(hardDeadline, Date.now() + stallTimeoutMs);
+			lastUpdatedAtMs = updatedAtMs;
 		}
 		if (status.progress !== lastProgress || status.stage !== lastStage) {
 			lastProgress = status.progress;
@@ -305,5 +322,11 @@ export async function waitForJob(
 		await abortableSleep(pollMs, options.signal);
 	}
 	await cancelRemote();
-	throw new BridgeError("TIMEOUT", `Job ${jobId} timed out.`);
+	const stalled = Date.now() < hardDeadline;
+	throw new BridgeError(
+		"TIMEOUT",
+		stalled
+			? `Job ${jobId} stalled with no progress for ${Math.round(stallTimeoutMs / 1000)}s.`
+			: `Job ${jobId} exceeded hard limit of ${Math.round(hardCapMs / 60000)} minutes.`,
+	);
 }

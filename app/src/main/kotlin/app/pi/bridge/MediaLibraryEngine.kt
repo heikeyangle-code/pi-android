@@ -798,7 +798,8 @@ object MediaLibraryEngine {
         }
 
         // Try official Media3 FrameExtractor first (hardware GPU + HDR->SDR + getThumbnail).
-        val media3Frames = runCatching {
+        var media3FailureReason: String? = null
+        val media3Frames = try {
             extractWithMedia3FrameExtractor(
                 context = context,
                 uri = uri,
@@ -816,9 +817,19 @@ object MediaLibraryEngine {
                 compressQuality = compressQuality,
                 job = job,
             )
-        }.getOrNull()
+        } catch (err: Throwable) {
+            // Never mask user cancellation, permission denials, or missing files by silently falling back.
+            if (job.isCancelled || err is DeviceActionException || err is SecurityException || err is java.io.FileNotFoundException) {
+                throw err
+            }
+            media3FailureReason = err.message ?: err.javaClass.simpleName
+            null
+        }
         if (media3Frames != null) {
             return media3Frames
+        }
+        if (job.isCancelled) {
+            return JSONObject()
         }
 
         // Fallback to platform MediaMetadataRetriever (with API 28+ BitmapParams ARGB_8888).
@@ -838,7 +849,11 @@ object MediaLibraryEngine {
             compressFormat = compressFormat,
             compressQuality = compressQuality,
             job = job,
-        )
+        ).apply {
+            if (media3FailureReason != null) {
+                put("fallbackReason", media3FailureReason)
+            }
+        }
     }
 
     /** Asynchronous batch frame extraction tracked by [MediaJobManager] (`kind = "extract_frames"`). */
@@ -1182,9 +1197,21 @@ object MediaLibraryEngine {
                 if (error is DeviceActionException) throw error
                 throw DeviceActionException(DeviceDenial(DeviceDenial.ERROR, "写入系统相册失败：${error.message}"))
             }
+            // Query back actual DISPLAY_NAME because MediaStore auto-renames collisions (e.g. "clip (1).mp4").
+            val actualDisplayName = runCatching {
+                resolver.query(
+                    uri,
+                    arrayOf(MediaStore.MediaColumns.DISPLAY_NAME),
+                    null,
+                    null,
+                    null,
+                )?.use { cursor ->
+                    if (cursor.moveToFirst()) cursor.getString(0)?.takeIf { it.isNotBlank() } else null
+                }
+            }.getOrNull() ?: safeName
             return JSONObject().apply {
                 put("uri", uri.toString())
-                put("displayName", safeName)
+                put("displayName", actualDisplayName)
                 put("mimeType", mime)
                 put("location", "$baseDir/$albumName")
                 put("bytes", file.length())

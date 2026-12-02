@@ -86,7 +86,7 @@ const MEDIA_NAMESPACE = {
 	instructions: [
 		"Paths: workspace-relative paths, guest absolute paths (/root/...), or MediaStore content:// URIs all work (leading @ is stripped automatically).",
 		"media_library: actions=list|albums|inspect|exif|frames|import|save. Uses Media3 MetadataRetriever + FrameExtractor (supports thumbnail:true, async:true, inlineImage:true) and ExifInterface read/strip/write.",
-		"video_compose: Media3 1.11.1 Transformer with clips[], primaryLayout, videoTracks[] (PiP/split-screen), audioTracks[] (GainProcessor gain/fadeInMs/fadeOutMs/fadeCurve/gainKeyframes/skipSilence), lut (.cube/PNG), speedSegments[], overlays (text/styled_text/image/progress_bar/timecode + keyframes), glsl, output (resampling:'lanczos', bitrateMode, iFrameIntervalSec, maxBFrames, audioBitrate, codecDbLite).",
+		"video_compose: Media3 1.11.1 Transformer with clips[], primaryLayout, videoTracks[] (PiP/split-screen), audioTracks[] (GainProcessor gain/fadeInMs/fadeOutMs/fadeCurve/gainKeyframes/skipSilence), lut (.cube/PNG), speedSegments[], overlays (text/styled_text/image/progress_bar/timecode/subtitles + keyframes), glsl, output (resampling:'lanczos', bitrateMode, iFrameIntervalSec, maxBFrames, audioBitrate, codecDbLite).",
 		"web_browser: persistent WebView sessions (open, eval [Promise-aware], click, type, scroll, extract, screenshot [png/jpg/webp, fullPage up to 12288px, inlineImage], pdf, network, cookies, sessions, close); supports isolatedProfile (ProfileStore), blockMedia, blockUrls, darkMode.",
 		"web_render: frame-accurate EGL MediaCodec MP4 (window.__renderAt(timeMs)), image (inlineImage:true), extract, or vector pdf; serves local HTML safely via WebViewAssetLoader.",
 		"shader_render: Android 13+ AGSL RuntimeShader; supports single/multi-pass passes[], blurRadius, fitMode (raw/stretch/cover/contain), tileMode (clamp/repeat/mirror/decal), opaque, inlineImage:true, and EGL MediaCodec video.",
@@ -237,10 +237,17 @@ const OverlayKeyframeSpec = Type.Object({
 	rotation: Type.Optional(Type.Number()),
 });
 
+const SubtitleCueSpec = Type.Object({
+	startMs: Type.Number(),
+	endMs: Type.Number(),
+	text: Type.String(),
+});
+
 const OverlaySpec = Type.Object({
-	type: StringEnum(["text", "styled_text", "image", "progress_bar", "timecode"] as const),
-	text: Type.Optional(Type.String()),
-	source: Type.Optional(Type.String()),
+	type: StringEnum(["text", "styled_text", "image", "progress_bar", "timecode", "subtitles"] as const),
+	text: Type.Optional(Type.String({ description: "text/styled_text content, or inline SRT/WebVTT for type=subtitles" })),
+	source: Type.Optional(Type.String({ description: "image path for type=image, or .srt/.vtt file path for type=subtitles" })),
+	cues: Type.Optional(Type.Array(SubtitleCueSpec, { description: "subtitles: inline cue list [{startMs, endMs, text}]" })),
 	x: Type.Optional(Type.Number()),
 	y: Type.Optional(Type.Number()),
 	overlayAnchorX: Type.Optional(Type.Number()),
@@ -309,7 +316,7 @@ const VideoComposeParams = Type.Object({
 			codecDbLite: Type.Optional(Type.Boolean()),
 			videoMime: Type.Optional(StringEnum(["h264", "hevc", "av1"] as const)),
 			audioMime: Type.Optional(StringEnum(["aac", "opus"] as const)),
-			hdrMode: Type.Optional(StringEnum(["keep", "tone_map_sdr", "tone_map_mediacodec"] as const)),
+			hdrMode: Type.Optional(StringEnum(["keep", "tone_map_sdr", "tone_map_mediacodec", "force_sdr"] as const)),
 			retainUltraHdr: Type.Optional(Type.Boolean()),
 			transmuxVideo: Type.Optional(Type.Boolean()),
 			transmuxAudio: Type.Optional(Type.Boolean()),
@@ -372,6 +379,7 @@ const WebBrowserParams = Type.Object({
 	blockMedia: Type.Optional(Type.Boolean({ description: "open: block images/fonts/video/audio for fast scraping" })),
 	blockUrls: Type.Optional(Type.Array(Type.String(), { description: "open: URL substrings to block with HTTP 204" })),
 	darkMode: Type.Optional(Type.Boolean({ description: "enable WebSettingsCompat algorithmic darkening" })),
+	initScript: Type.Optional(Type.String({ description: "open: JS injected before page scripts via official WebViewCompat.addDocumentStartJavaScript" })),
 	fullPage: Type.Optional(Type.Boolean({ description: "screenshot: capture stitched full-page scroll" })),
 	maxHeight: Type.Optional(Type.Number({ description: "screenshot: fullPage height cap (default 8192, max 12288)" })),
 	headers: Type.Optional(Type.Record(Type.String(), Type.String())),
@@ -422,6 +430,8 @@ const WebRenderParams = Type.Object({
 		}),
 	),
 	hardware: Type.Optional(Type.Boolean({ description: "default true (Activity-hosted VirtualDisplay GPU / WebGL)" })),
+	requireHardware: Type.Optional(Type.Boolean({ description: "fail fast instead of falling back to software WebView when Activity is backgrounded (use for WebGL/Three.js)" })),
+	initScript: Type.Optional(Type.String({ description: "JS injected before page scripts via official WebViewCompat.addDocumentStartJavaScript" })),
 	codec: Type.Optional(StringEnum(["h264", "hevc"] as const)),
 	bitrate: Type.Optional(Type.Number()),
 	bitrateMode: Type.Optional(StringEnum(["vbr", "cbr", "cq"] as const)),
@@ -701,7 +711,7 @@ export default async function (pi: ExtensionAPI) {
 	pi.registerTool({
 		name: "video_compose",
 		label: "Video Compose",
-		description: "Android Media3 1.11.1 Transformer hardware editor: clips, primaryLayout + videoTracks PiP/split-screen, audioTracks (GainProcessor/ducking/fadeCurve/skipSilence), SingleColorLut (.cube), LanczosResample, CanvasOverlay (styled_text/progress_bar/timecode + keyframes), piecewise speedSegments, GLSL, and MP4 export.",
+		description: "Android Media3 1.11.1 Transformer hardware editor: clips, primaryLayout + videoTracks PiP/split-screen, audioTracks (GainProcessor/ducking/fadeCurve/skipSilence), SingleColorLut (.cube), LanczosResample, CanvasOverlay (styled_text/progress_bar/timecode/subtitles + keyframes), piecewise speedSegments, GLSL, and MP4 export.",
 		promptSnippet: "Compose, filter, mix audio, and hardware-encode MP4 videos with Media3 1.11.1 Transformer",
 		promptGuidelines: [
 			"Use video_compose for hardware video editing, LUTs, styled overlays, BGM ducking, and GLSL filters instead of CPU ffmpeg.",

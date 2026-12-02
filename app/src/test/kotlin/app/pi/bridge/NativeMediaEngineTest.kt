@@ -210,4 +210,55 @@ class NativeMediaEngineTest {
             dir.deleteRecursively()
         }
     }
+
+    @Test
+    fun `VideoComposeEngine parseSubtitleCues parses SRT and WebVTT and strips markup`() {
+        val srt = """
+            1
+            00:00:01,500 --> 00:00:03,250
+            Hello <b>World</b>
+            Second line
+
+            2
+            00:00:04,000 --> 00:00:06,100
+            {\an8}Top subtitle
+        """.trimIndent()
+        val srtCues = VideoComposeEngine.parseSubtitleCues(srt)
+        assertEquals(2, srtCues.size)
+        assertEquals(1_500_000L, srtCues[0].startUs)
+        assertEquals(3_250_000L, srtCues[0].endUs)
+        assertEquals("Hello World\nSecond line", srtCues[0].text)
+        assertEquals(4_000_000L, srtCues[1].startUs)
+        assertEquals("Top subtitle", srtCues[1].text)
+
+        val vtt = """
+            WEBVTT
+
+            NOTE comment block ignored
+
+            01:02.500 --> 01:05.000 align:center
+            <c.yellow>WebVTT cue</c>
+        """.trimIndent()
+        val vttCues = VideoComposeEngine.parseSubtitleCues(vtt)
+        assertEquals(1, vttCues.size)
+        assertEquals(62_500_000L, vttCues[0].startUs)
+        assertEquals(65_000_000L, vttCues[0].endUs)
+        assertEquals("WebVTT cue", vttCues[0].text)
+    }
+
+    @Test
+    fun `GpuRenderEngine buildAsyncEvalWrapper quotes script and compiles via AsyncFunction`() {
+        val multiStmt = "const a = 1; const b = 2; return a + b;"
+        val wrapped = GpuRenderEngine.buildAsyncEvalWrapper(
+            bridgeName = "__piTestBridge",
+            secret = "sec-123",
+            token = "tok-456",
+            script = multiStmt,
+        )
+        assertTrue(wrapped.contains("Object.getPrototypeOf(async function () {}).constructor"))
+        assertTrue(wrapped.contains("new __AF('return (\\n' + __src + '\\n);')"))
+        assertTrue(wrapped.contains("new __AF(__src)"))
+        // Script must never be pasted raw inside a static try { return ($script) } block.
+        assertFalse(wrapped.contains("return (\nconst a = 1"))
+    }
 }
