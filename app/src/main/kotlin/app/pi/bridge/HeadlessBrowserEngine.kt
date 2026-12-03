@@ -1128,12 +1128,15 @@ object HeadlessBrowserEngine {
                     target.settings.apply {
                         javaScriptEnabled = true
                         domStorageEnabled = true
-                        allowFileAccess = true
-                        allowContentAccess = true
+                        // Local files & media are served strictly via WebViewLocalMediaResponder
+                        // on https://appassets.androidplatform.net/ (with sensitive-path filtering),
+                        // so raw file:// / content:// WebView access stays locked down.
+                        allowFileAccess = false
+                        allowContentAccess = false
                         @Suppress("DEPRECATION")
-                        allowFileAccessFromFileURLs = true
+                        allowFileAccessFromFileURLs = false
                         @Suppress("DEPRECATION")
-                        allowUniversalAccessFromFileURLs = true
+                        allowUniversalAccessFromFileURLs = false
                         mediaPlaybackRequiresUserGesture = false
                         cacheMode = WebSettings.LOAD_DEFAULT
                         useWideViewPort = true
