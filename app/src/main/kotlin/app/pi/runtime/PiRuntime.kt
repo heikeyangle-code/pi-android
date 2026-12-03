@@ -410,6 +410,11 @@ class PiPaths(private val filesDir: File, private val nativeLibDir: File) {
 
     fun clearTawcrootProbeCache(): Boolean = tawcrootProbeCache().delete()
 
+    /** chroot (Root) 探针结论缓存，与 [tawcrootProbeCache] 同在易失树里。 */
+    fun chrootProbeCache(): File = File(runtime, ".chroot-probe")
+
+    fun clearChrootProbeCache(): Boolean = chrootProbeCache().delete()
+
     /**
      * Throw the cached verdict away so the next proroot launch re-runs the gate.
      *

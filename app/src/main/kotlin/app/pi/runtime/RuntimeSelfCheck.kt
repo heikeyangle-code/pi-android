@@ -74,19 +74,31 @@ class RuntimeSelfCheck(private val paths: PiPaths) {
         val ok: Boolean get() = status == Status.Ok
     }
 
-    suspend fun run(storage: File? = null): Outcome = withContext(Dispatchers.IO) {
-        if (!paths.rootfs.isDirectory || !paths.prootBinary().exists()) {
+    suspend fun run(
+        storage: File? = null,
+        preferredEngine: GuestEngine = RuntimeSelection.of(paths).selectedEngine,
+    ): Outcome = withContext(Dispatchers.IO) {
+        if (!paths.rootfs.isDirectory) {
             return@withContext Outcome(
                 Status.NotProvisioned,
-                "运行时尚未安装：缺少 ${paths.rootfs.path} 或 proot 二进制",
+                "运行时尚未安装：缺少 ${paths.rootfs.path}",
             )
         }
-        if (!paths.prootLoader().exists()) {
-            return@withContext Outcome(
-                Status.ProotFailed,
-                "缺少 proot loader（${paths.prootLoader().name}）——jniLibs 里没有它，" +
-                    "targetSdk >= 29 时 proot 无法启动",
-            )
+        val activeEngine = resolveSelfCheckEngine(preferredEngine)
+        if (activeEngine == GuestEngine.Proot) {
+            if (!paths.prootBinary().exists()) {
+                return@withContext Outcome(
+                    Status.NotProvisioned,
+                    "运行时尚未安装：缺少 proot 二进制",
+                )
+            }
+            if (!paths.prootLoader().exists()) {
+                return@withContext Outcome(
+                    Status.ProotFailed,
+                    "缺少 proot loader（${paths.prootLoader().name}）——jniLibs 里没有它，" +
+                        "targetSdk >= 29 时 proot 无法启动",
+                )
+            }
         }
 
         // A pass at this exact unpacked revision is as good as a fresh probe.
@@ -103,7 +115,7 @@ class RuntimeSelfCheck(private val paths: PiPaths) {
         // failure is never cached, and `RuntimeProvisioner.wipe()` removes the stamp
         // together with the tree it describes.
         val revision = paths.stampRevision()
-        val checkKey = selfCheckKey(revision)
+        val checkKey = selfCheckKey(revision, activeEngine)
         if (!checkKey.isNullOrEmpty() && passedAtKey(checkKey)) {
             return@withContext Outcome(
                 Status.Ok,
@@ -146,18 +158,54 @@ class RuntimeSelfCheck(private val paths: PiPaths) {
         // itself optional would make a proroot problem look like a broken device.
         // The stop path stays proot's own (`--kill-on-exit`), so no reaper is needed.
         val marker = "pi-runtime-ok"
+        val primaryOutcome = runProbeOnce(activeEngine, marker, storage)
+        val outcome = if (primaryOutcome.ok || activeEngine == GuestEngine.Proot) {
+            primaryOutcome
+        } else if (paths.prootBinary().exists() && paths.prootLoader().exists()) {
+            // Selected engine failed self-check (e.g. OEM seccomp restriction or revoked root):
+            // verify the built-in Proot safety net so boot never bricks the device.
+            val fallbackOutcome = runProbeOnce(GuestEngine.Proot, marker, storage)
+            if (fallbackOutcome.ok) {
+                fallbackOutcome.copy(
+                    detail = "${activeEngine.name.lowercase()} 自检未通过，已验证 proot 应急回退可用",
+                )
+            } else {
+                fallbackOutcome
+            }
+        } else {
+            primaryOutcome
+        }
+        if (outcome.ok && !checkKey.isNullOrEmpty()) {
+            writeStampAtomically(paths.selfCheckStamp(), checkKey + "\n")
+        }
+        outcome
+    }
+
+    private fun resolveSelfCheckEngine(preferred: GuestEngine): GuestEngine = when (preferred) {
+        GuestEngine.Proot -> GuestEngine.Proot
+        GuestEngine.Tawcroot ->
+            if (paths.missingTawcrootComponents().isEmpty()) GuestEngine.Tawcroot else GuestEngine.Proot
+        GuestEngine.Proroot ->
+            if (paths.missingProrootComponents().isEmpty()) GuestEngine.Proroot else GuestEngine.Proot
+        GuestEngine.Chroot ->
+            if (ChrootCommand.isRootAvailable()) GuestEngine.Chroot else GuestEngine.Proot
+    }
+
+    private fun runProbeOnce(engine: GuestEngine, marker: String, storage: File?): Outcome {
+        val engineLabel = engine.name.lowercase()
         val argv = GuestCommandLine.build(
             paths = paths,
-            engine = GuestEngine.Proot,
+            engine = engine,
             guestCommand = "echo $marker",
             cwd = "/",
             storage = storage,
         )
-        val env = GuestCommandLine.environment(paths, GuestEngine.Proot)
+        val env = GuestCommandLine.environment(paths, engine)
+        val hostDir = GuestCommandLine.hostCwd(paths, engine)
 
-        val outcome = runCatching {
+        return runCatching {
             val process = ProcessBuilder(argv)
-                .directory(paths.runtime)
+                .directory(hostDir)
                 // stderr merged, and **wait before reading**. Both halves matter and both
                 // were wrong here before: reading stdout to EOF first, then stderr, then
                 // waiting means a guest that writes more than a pipe buffer to stderr
@@ -194,8 +242,7 @@ class RuntimeSelfCheck(private val paths: PiPaths) {
                 runCatching { process.outputStream.close() }
                 return@runCatching Outcome(
                     Status.ProotFailed,
-                    "proot 启动后 60 秒没有返回——通常是 ptrace 被 SELinux 拦下，" +
-                        "或 loader 无法执行",
+                    "$engineLabel 启动后 60 秒没有返回——通常是内核策略限制或 loader 无法执行",
                     stderr = text.take(2000),
                 )
             }
@@ -212,7 +259,7 @@ class RuntimeSelfCheck(private val paths: PiPaths) {
             when {
                 stdout.contains(marker) -> Outcome(
                     Status.Ok,
-                    "运行时可用（guest 已执行并返回）",
+                    "运行时可用（$engineLabel 已执行 guest 并返回）",
                     exitCode = process.exitValue(),
                     stdout = stdout.trim(),
                     stderr = stderr.take(2000),
@@ -232,7 +279,7 @@ class RuntimeSelfCheck(private val paths: PiPaths) {
 
                 else -> Outcome(
                     Status.ProotFailed,
-                    "proot 返回了非预期结果（exit ${process.exitValue()}）",
+                    "$engineLabel 返回了非预期结果（exit ${process.exitValue()}）",
                     exitCode = process.exitValue(),
                     stdout = stdout.take(2000),
                     stderr = stderr.take(2000),
@@ -241,38 +288,38 @@ class RuntimeSelfCheck(private val paths: PiPaths) {
         }.getOrElse { error ->
             Outcome(
                 Status.ProotFailed,
-                "无法启动 proot：${error::class.java.simpleName}: ${error.message}",
+                "无法启动 $engineLabel：${error::class.java.simpleName}: ${error.message}",
             )
         }
-        // Only a pass is remembered. A failure has to be re-reported at the next
-        // boot with its own diagnostic text — that text is the only thing that makes
-        // "the runtime cannot run here" actionable.
-        //
-        // Written atomically for the same reason the provisioning stamp is
-        // ([writeStampAtomically]): this file is compared for equality, and a kill
-        // mid-write would leave a short one — which reads as "no pass", so the next
-        // boot spends a whole proot probe re-learning a result that had already been
-        // established. A failure here is silent by design: the cost is one probe.
-        if (outcome.ok && !checkKey.isNullOrEmpty()) {
-            writeStampAtomically(paths.selfCheckStamp(), checkKey + "\n")
-        }
-        outcome
     }
 
     /**
-     * Key `.selfcheck` by the components that actually determine whether proot can execute a
-     * guest binary (`ubuntu-base` digest + `libproot.so` / `libproot-loader.so` size+mtime),
+     * Key `.selfcheck` by active engine + `ubuntu-base` digest + engine binary metadata,
      * falling back to `revision`. Upgrading only `pi-engine.tgz` or `rg`/`fd` therefore does
-     * not pay 0.3–3 s to re-verify proot W^X execution.
+     * not pay 0.3–3 s to re-verify container execution.
      */
-    private fun selfCheckKey(revision: String?): String? {
+    private fun selfCheckKey(revision: String?, engine: GuestEngine): String? {
         val ubuntuDigest = runCatching {
             File(paths.payloadStateDir(), "ubuntu-base.digest").takeIf { it.isFile }?.readText()?.trim()
         }.getOrNull()?.takeIf { it.isNotEmpty() }
-        if (ubuntuDigest == null) return revision
-        val proot = paths.prootBinary()
-        val loader = paths.prootLoader()
-        return "v2:$ubuntuDigest:${proot.length()}:${proot.lastModified()}:${loader.length()}:${loader.lastModified()}"
+        if (ubuntuDigest == null) return revision?.let { "${engine.name}:$it" }
+        val binMeta = when (engine) {
+            GuestEngine.Proot -> {
+                val proot = paths.prootBinary()
+                val loader = paths.prootLoader()
+                "${proot.length()}:${proot.lastModified()}:${loader.length()}:${loader.lastModified()}"
+            }
+            GuestEngine.Tawcroot -> {
+                val bin = paths.tawcrootBinary()
+                "${bin.length()}:${bin.lastModified()}"
+            }
+            GuestEngine.Proroot -> {
+                val bin = paths.prorootLauncher()
+                "${bin.length()}:${bin.lastModified()}"
+            }
+            GuestEngine.Chroot -> ChrootProbe.digestOf()
+        }
+        return "v3:${engine.name}:$ubuntuDigest:$binMeta"
     }
 
     /** Has a probe already passed at this key? */

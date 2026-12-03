@@ -2,6 +2,7 @@ package app.pi.runtime
 
 import android.content.Context
 import app.pi.PiApplication
+import app.pi.runtime.termux.GuestSystem
 
 /**
  * The app's own standing decision about the container runtime, and the failure
@@ -42,13 +43,29 @@ class RuntimePreferences private constructor(context: Context) {
     private val prefs = context.applicationContext
         .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
-    /** 用户选的运行时（三选一）。proot 是默认，也是任何一关不过时的回退。 */
+    /**
+     * User-selected container runtime (4-way: Tawcroot [default] / Proot / Proroot / Chroot).
+     * Whichever engine is selected drives all normal execution paths; `Proot` remains the
+     * automatic emergency safety fallback if the selected engine fails its probe or loses root.
+     */
     val selectedEngine: GuestEngine
         get() {
             val stored = prefs.getString(KEY_ENGINE, null)
                 ?.let { name -> GuestEngine.entries.firstOrNull { it.name.equals(name, ignoreCase = true) } }
-            return stored ?: GuestEngine.Proot
+            return stored ?: RuntimeChoice.DEFAULT_ENGINE
         }
+
+    /** Active top-level system environment: Linux (Debian rootfs) or built-in Termux. */
+    val selectedSystem: GuestSystem
+        get() {
+            val stored = prefs.getString(KEY_SYSTEM, null)
+                ?.let { name -> GuestSystem.entries.firstOrNull { it.name.equals(name, ignoreCase = true) } }
+            return stored ?: GuestSystem.Linux
+        }
+
+    fun setSelectedSystem(system: GuestSystem) {
+        prefs.edit().putString(KEY_SYSTEM, system.name).apply()
+    }
 
     /** Consecutive proroot launches that failed before doing any work. */
     val prorootFailures: Int get() = prefs.getInt(KEY_FAILURES, 0)
@@ -69,8 +86,11 @@ class RuntimePreferences private constructor(context: Context) {
         /** Private to the app; named after the decision, not the binary. */
         const val PREFS_NAME = "pi-runtime-choice"
 
-        /** 三选一的引擎键，值是 [GuestEngine.name]。 */
+        /** 四选一的引擎键，值是 [GuestEngine.name]。 */
         const val KEY_ENGINE = "runtime.engine"
+
+        /** 双系统环境键（Linux / Termux），值是 [GuestSystem.name]。 */
+        const val KEY_SYSTEM = "runtime.system"
 
         /** The consecutive-failure counter's key inside [PREFS_NAME]. */
         const val KEY_FAILURES = "proroot.failures"

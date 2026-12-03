@@ -81,17 +81,24 @@ object RuntimeSwitchAction {
 
         /** 现在把引擎重启到 tawcroot。 */
         RestartingToTawcroot(true),
+
+        /** 现在把引擎重启到 chroot（Root）。 */
+        RestartingToChroot(true),
     }
 
     /**
-     * 三选一的目标。名字与 `GuestEngine` 逐个相同（调用点用 `Target.valueOf(engine.name)`
+     * 四选一的目标。名字与 `GuestEngine` 逐个相同（调用点用 `Target.valueOf(engine.name)`
      * 映射），这里不 import 它：这个对象要在裸 JVM 上只带自己编译。
      */
-    enum class Target { Proot, Proroot, Tawcroot }
+    enum class Target { Proot, Proroot, Tawcroot, Chroot }
 
     /** 往 tawcroot 重启时状态行的值。 */
     val RESTART_TO_TAWCROOT_STATUS: String
         get() = tr("正在把引擎重启到 tawcroot…", "Restarting engine onto tawcroot…")
+
+    /** 往 chroot 重启时状态行的值。 */
+    val RESTART_TO_CHROOT_STATUS: String
+        get() = tr("正在把引擎重启到 chroot…", "Restarting engine onto chroot…")
 
     /** 选了 [target] 之后第一步：proot 无需测量，直接重启；另两个先测门禁。 */
     fun onWrite(target: Target): Step =
@@ -112,6 +119,7 @@ object RuntimeSwitchAction {
         Target.Proot -> Step.RestartingToProot
         Target.Proroot -> Step.RestartingToProroot
         Target.Tawcroot -> Step.RestartingToTawcroot
+        Target.Chroot -> Step.RestartingToChroot
     }
 
     /**
@@ -132,6 +140,7 @@ object RuntimeSwitchAction {
         Target.Proot -> PROBING_STATUS
         Target.Proroot -> PROBING_STATUS
         Target.Tawcroot -> tr("正在测 tawcroot 探针（最长约 60 秒）…", "Probing tawcroot (up to ~60s)…")
+        Target.Chroot -> tr("正在测 Root / chroot 探针（最长约 60 秒）…", "Probing Root / chroot (up to ~60s)…")
     }
 
     /** [statusLine] 的按目标版本；Probing 说的是被测的那个运行时。 */
@@ -250,5 +259,6 @@ object RuntimeSwitchAction {
         Step.RestartingToProot -> RESTART_TO_PROOT_STATUS
         Step.RestartingToProroot -> RESTART_TO_PROROOT_STATUS
         Step.RestartingToTawcroot -> RESTART_TO_TAWCROOT_STATUS
+        Step.RestartingToChroot -> RESTART_TO_CHROOT_STATUS
     }
 }

@@ -17,6 +17,13 @@ enum class GuestEngine {
      * 三个运行时里唯一可审计的非 proot 选项。机制与取舍见 `docs/runtime-engines.md`。
      */
     Tawcroot,
+
+    /**
+     * Native Linux `chroot(2)` via root (`su` from Magisk / KernelSU / APatch).
+     * Zero syscall translation or ptrace overhead; uses a private mount namespace (`unshare -m`)
+     * whenever supported so virtual-FS and storage mounts vanish automatically on process exit.
+     */
+    Chroot,
 }
 
 /**
@@ -43,8 +50,11 @@ enum class EngineFallback {
     /** The gate has not run yet at this revision; the first real launch will run it. */
     ProbeNotRun,
 
-    /** Three consecutive proroot launch failures: forced back to proot. */
+    /** Three consecutive launch failures: forced back to proot. */
     FailureStreak,
+
+    /** `Chroot` was selected, but root (`su`) or `chroot` binary is unavailable on this device. */
+    RootUnavailable,
 
     /**
      * This call site is on the install/maintenance path, which is **always** proot
@@ -301,6 +311,9 @@ object RuntimeChoice {
      * 各自要过同一串关卡——文件在、没耗尽失败预算、探针通过——任何一关不过都回到 proot，
      * 并带上原因。判定本身与 [decide] 是同一条规则，只是「开着」从布尔变成了「选了谁」。
      */
+    /** Default container runtime engine for fresh installs: tawcroot (single-process seccomp, open-source). */
+    val DEFAULT_ENGINE: GuestEngine = GuestEngine.Tawcroot
+
     fun decideFor(
         selected: GuestEngine,
         filesPresent: Boolean,
@@ -308,6 +321,8 @@ object RuntimeChoice {
         consecutiveFailures: Int,
     ): EngineDecision = when {
         selected == GuestEngine.Proot -> EngineDecision(GuestEngine.Proot, EngineFallback.SwitchOff)
+        !filesPresent && selected == GuestEngine.Chroot ->
+            EngineDecision(GuestEngine.Proot, EngineFallback.RootUnavailable)
         !filesPresent -> EngineDecision(GuestEngine.Proot, EngineFallback.RuntimeFilesMissing)
         consecutiveFailures >= MAX_CONSECUTIVE_FAILURES ->
             EngineDecision(GuestEngine.Proot, EngineFallback.FailureStreak)
@@ -395,18 +410,20 @@ object RuntimeChoice {
      * 这句）、或上一次探测没能留下结论。它就说这一件事，不猜下一步。
      */
     fun describe(fallback: EngineFallback, engine: GuestEngine): String = when (fallback) {
-        EngineFallback.None -> if (engine == GuestEngine.Tawcroot) {
-            "tawcroot（seccomp 陷阱 + 进程内模拟，开源）"
-        } else {
-            "proroot（${PROROOT_SECCOMP.disclosure}）"
+        EngineFallback.None -> when (engine) {
+            GuestEngine.Tawcroot -> "tawcroot（seccomp 陷阱 + 进程内模拟，开源默认）"
+            GuestEngine.Chroot -> "chroot（内核原生挂载隔离，需要 Root）"
+            GuestEngine.Proroot -> "proroot（${PROROOT_SECCOMP.disclosure}）"
+            GuestEngine.Proot -> "proot"
         }
         EngineFallback.SwitchOff -> "proot"
         EngineFallback.RuntimeFilesMissing -> "proot（运行时文件缺失）"
+        EngineFallback.RootUnavailable -> "proot（未检测到 Root / su 权限或缺少 chroot）"
         EngineFallback.ProbeNotPassed -> "proot（探针未通过）"
         EngineFallback.ProbeNotRun -> "proot（探针尚未运行）"
         EngineFallback.FailureStreak ->
             "proot（连续 $MAX_CONSECUTIVE_FAILURES 次启动失败，重新选择该运行时可清零重试）"
 
-        EngineFallback.InstallPath -> "proot（装机与维护路径不参与 proroot）"
+        EngineFallback.InstallPath -> "proot（维护/应急回退路径）"
     }
 }

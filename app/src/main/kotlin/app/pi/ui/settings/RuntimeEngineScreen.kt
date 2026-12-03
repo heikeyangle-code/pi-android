@@ -146,7 +146,7 @@ fun RuntimeEngineScreen(
     var storage by remember { mutableStateOf<RuntimeFacts.StorageBreakdown?>(null) }
     var storageScanning by remember { mutableStateOf(true) }
 
-    var selectedEngine by remember { mutableStateOf(GuestEngine.Proot) }
+    var selectedEngine by remember { mutableStateOf(RuntimeChoice.DEFAULT_ENGINE) }
     var statuses by remember { mutableStateOf<Map<GuestEngine, RuntimeSelection.Status>>(emptyMap()) }
 
     var bannerText by remember { mutableStateOf<String?>(null) }
@@ -554,6 +554,7 @@ fun RuntimeEngineScreen(
                         RuntimeSwitchAction.Step.RestartingToProot -> RuntimeSwitchAction.Target.Proot
                         RuntimeSwitchAction.Step.RestartingToProroot -> RuntimeSwitchAction.Target.Proroot
                         RuntimeSwitchAction.Step.RestartingToTawcroot -> RuntimeSwitchAction.Target.Tawcroot
+                        RuntimeSwitchAction.Step.RestartingToChroot -> RuntimeSwitchAction.Target.Chroot
                         else -> runCatching { RuntimeSwitchAction.Target.valueOf(selectedEngine.name) }
                             .getOrDefault(RuntimeSwitchAction.Target.Proot)
                     }
@@ -590,7 +591,8 @@ fun RuntimeEngineScreen(
             item(key = "runtime-cards") {
                 ModelsCard {
                     Column(Modifier.fillMaxWidth()) {
-                        GuestEngine.entries.forEachIndexed { index, engine ->
+                        val orderedEngines = listOf(GuestEngine.Tawcroot, GuestEngine.Proot, GuestEngine.Proroot, GuestEngine.Chroot)
+                        orderedEngines.forEachIndexed { index, engine ->
                             if (index > 0) ModelsDivider()
                             val st = statuses[engine]
                             val isSelected = selectedEngine == engine
@@ -1526,17 +1528,21 @@ private fun RuntimeEngineOptionRow(
     val palette = PiTheme.palette
     val title = engine.name.lowercase()
     val subtitle = when (engine) {
+        GuestEngine.Tawcroot -> tr(
+            "默认推荐 · 单进程 seccomp 陷阱，无 ptrace 开销，开源可审计。",
+            "Recommended default · Single-process seccomp trap, zero ptrace overhead, open-source.",
+        )
         GuestEngine.Proot -> tr(
-            "默认稳定 · 全机型兼容，兼容性最高。",
-            "Stable default · Highest compatibility across all devices.",
+            "兼容兜底 · 全机型兼容，其他引擎探针失败时自动回退。",
+            "Compatibility fallback · Highest compatibility; automatic safety net.",
         )
         GuestEngine.Proroot -> tr(
             "进程内路径翻译 · 启动与文件 I/O 更快。",
             "In-process path hook · Faster startup and file I/O.",
         )
-        GuestEngine.Tawcroot -> tr(
-            "单进程 seccomp 陷阱 · 无 ptrace 开销，适合高频命令与终端。",
-            "Single-process seccomp trap · Zero ptrace overhead for fast commands.",
+        GuestEngine.Chroot -> tr(
+            "内核原生 chroot · 零转译开销，需要 Root（su）权限与私有挂载隔离。",
+            "Native kernel chroot · Zero translation overhead; requires Root (su) with mount isolation.",
         )
     }
 
@@ -1544,6 +1550,8 @@ private fun RuntimeEngineOptionRow(
         live -> tr("运行中", "Live") to palette.success
         engine == GuestEngine.Proot -> tr("内置可用", "Built-in") to palette.muted
         status == null -> tr("读取中", "Loading") to palette.muted
+        engine == GuestEngine.Chroot && status.missingComponents.isNotEmpty() ->
+            tr("需要 Root", "Needs Root") to palette.warning
         status.missingComponents.isNotEmpty() -> tr("缺组件", "Missing") to palette.error
         RuntimeChoice.exhausted(status.failures) -> tr("连续失败", "Tripped") to palette.error
         status.probePassed == false -> tr("探针未过", "Probe Failed") to palette.warning

@@ -790,6 +790,18 @@ class RuntimeProvisioner(
      * delete is not.
      */
     private fun wipe() {
+        // Safety guard for Chroot: NEVER delete `<files>/pi/runtime/rootfs` while any
+        // live mountpoint (`/dev`, `/proc`, `/sys`, `/sdcard`) is attached underneath it.
+        if (ChrootCommand.hasActiveMounts(paths)) {
+            val cleaned = ChrootCommand.unmountAll(paths)
+            if (!cleaned) {
+                val active = ChrootCommand.activeMountsUnder(paths.rootfs).joinToString("、")
+                throw ProvisioningException(
+                    "拒绝重建运行时：rootfs 下仍有活跃的 chroot 挂载点（$active）。" +
+                        "为防止误删挂载目录（如 /sdcard），已中止清理；请先退出终端或卸载后再试。",
+                )
+            }
+        }
         // Only the volatile tree, never `paths.home`. [deleteTreeInsideVolatile] is the
         // structural half of that sentence: it refuses any target outside `paths.runtime`,
         // so a future edit that repoints this call fails loudly instead of deleting a
