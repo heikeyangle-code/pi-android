@@ -34,6 +34,8 @@ import androidx.webkit.ProfileStore
 import androidx.webkit.WebSettingsCompat
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
+import androidx.webkit.WebViewRenderProcess
+import androidx.webkit.WebViewRenderProcessClient
 import app.pi.PiActivityTracker
 import app.pi.ui.render.rich.svg.PiWebViewBootstrap
 import org.json.JSONArray
@@ -1145,6 +1147,30 @@ object HeadlessBrowserEngine {
                         if (resolvedUa != null) userAgentString = resolvedUa
                     }
                     val appliedDark = if (darkMode != null) applyDarkModeSetting(target, darkMode) else false
+                    if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_VIEW_RENDERER_CLIENT_BASIC_USAGE)) {
+                        runCatching {
+                            WebViewCompat.setWebViewRenderProcessClient(
+                                target,
+                                object : WebViewRenderProcessClient() {
+                                    override fun onRenderProcessUnresponsive(
+                                        view: WebView,
+                                        renderer: WebViewRenderProcess?,
+                                    ) {
+                                        sessionHolder.get()?.let { s ->
+                                            s.lastError = "WebView 渲染进程无响应，已自动终止以防止死锁。"
+                                            s.activeNav.get()?.latch?.countDown()
+                                        }
+                                        runCatching { renderer?.terminate() }
+                                    }
+
+                                    override fun onRenderProcessResponsive(
+                                        view: WebView,
+                                        renderer: WebViewRenderProcess?,
+                                    ) = Unit
+                                },
+                            )
+                        }
+                    }
                     target.webChromeClient = object : WebChromeClient() {
                         override fun onConsoleMessage(msg: ConsoleMessage): Boolean {
                             synchronized(conLog) {

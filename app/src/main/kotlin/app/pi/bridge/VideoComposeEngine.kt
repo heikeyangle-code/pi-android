@@ -94,6 +94,15 @@ import androidx.media3.transformer.ProgressHolder
 import androidx.media3.transformer.TransformationRequest
 import androidx.media3.transformer.Transformer
 import androidx.media3.transformer.VideoEncoderSettings
+import app.pi.bridge.media.AudioDspMath
+import app.pi.bridge.media.AudioMasteringChainBuilder
+import app.pi.bridge.media.CompositionDraftStore
+import app.pi.bridge.media.DynamicEqDuckingAudioProcessor
+import app.pi.bridge.media.LookaheadTruePeakLimiterProcessor
+import app.pi.bridge.media.MediaAnalyzerEngine
+import app.pi.bridge.media.PiGlEffects
+import app.pi.bridge.media.PiMuxerFactory
+import app.pi.bridge.media.TransitionTimelinePlanner
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -178,8 +187,17 @@ object VideoComposeEngine {
 
     private data class CompositionBuildResult(
         val composition: Composition,
+        val sequences: List<EditedMediaItemSequence>,
+        val compositionAudioProcessors: List<AudioProcessor>,
         val canTrimOptimize: Boolean,
         val imageDecodeMaxDim: Int? = null,
+        val estimatedDurationMs: Long = 0L,
+        val outputWidth: Int = 1080,
+        val outputHeight: Int = 1920,
+        val isAudioOnly: Boolean = false,
+        val primarySpeechRanges: List<AudioDspMath.TimeIntervalMs> = emptyList(),
+        val measuredInputLufs: Double? = null,
+        val appliedLufsGainDb: Double? = null,
     )
 
     private data class GainKeyframe(val timeMs: Long, val gain: Float)
@@ -192,7 +210,42 @@ object VideoComposeEngine {
         val scaleY: Float,
         val alpha: Float,
         val rotation: Float,
+        val easing: String = "linear",
     )
+
+    /**
+     * Builds an official Media3 [Composition] directly from a saved `.pi-comp.json` draft so
+     * [androidx.media3.transformer.CompositionPlayer] plays multi-track transitions, LUTs,
+     * color grading, audio mastering, and subtitles in real time without pre-encoding.
+     */
+    internal fun buildPreviewComposition(
+        context: Context,
+        spec: JSONObject,
+        overlayBitmaps: MutableList<Bitmap>,
+    ): CompositionDraftStore.PreviewCompositionHandle {
+        val clipsJson = spec.optJSONArray("clips")
+            ?: throw DeviceActionException(DeviceDenial(DeviceDenial.BAD_REQUEST, "草稿缺少 clips 片段。"))
+        val outputSpec = spec.optJSONObject("output") ?: JSONObject()
+        val built = buildComposition(
+            context = context.applicationContext,
+            spec = spec,
+            clipsJson = clipsJson,
+            outputSpec = outputSpec,
+            overlayBitmaps = overlayBitmaps,
+            forceRemoveVideo = false,
+            detectedPrimarySpeech = emptyList(),
+            lufsGainDb = null,
+            lufsTruePeakDb = null,
+        )
+        return CompositionDraftStore.PreviewCompositionHandle(
+            composition = built.composition,
+            spec = spec,
+            estimatedDurationMs = built.estimatedDurationMs,
+            width = built.outputWidth,
+            height = built.outputHeight,
+            overlayBitmaps = overlayBitmaps,
+        )
+    }
 
     fun startCompose(context: Context, spec: JSONObject): JSONObject {
         val appContext = context.applicationContext
@@ -203,88 +256,113 @@ object VideoComposeEngine {
             )
         }
 
+        val outputSpec = spec.optJSONObject("output") ?: JSONObject()
+        val previewOnly = outputSpec.optBoolean("previewOnly", false)
+        if (previewOnly) {
+            val previewBitmaps = ArrayList<Bitmap>()
+            return try {
+                val built = buildComposition(
+                    context = appContext,
+                    spec = spec,
+                    clipsJson = clipsJson,
+                    outputSpec = outputSpec,
+                    overlayBitmaps = previewBitmaps,
+                )
+                val defaultDraftName = "compose_draft_${System.currentTimeMillis()}${CompositionDraftStore.DRAFT_SUFFIX}"
+                val rawOut = outputSpec.optString("path").trim().takeIf { it.isNotEmpty() }?.let { p ->
+                    if (CompositionDraftStore.isCompositionDraftFile(p)) p else "$p${CompositionDraftStore.DRAFT_SUFFIX}"
+                }
+                val draftFile = MediaPathResolver.resolveOutputFile(appContext, rawOut, defaultDraftName)
+                CompositionDraftStore.writeDraft(draftFile, spec)
+                JSONObject().apply {
+                    put("previewOnly", true)
+                    put("status", "completed")
+                    put("path", MediaPathResolver.toGuestPath(appContext, draftFile))
+                    put("hostPath", draftFile.absolutePath)
+                    put("bytes", draftFile.length())
+                    put("durationMs", built.estimatedDurationMs)
+                    put("width", built.outputWidth)
+                    put("height", built.outputHeight)
+                }
+            } finally {
+                recycleBitmaps(previewBitmaps)
+            }
+        }
+
+        val container = PiMuxerFactory.resolveContainer(
+            rawContainer = outputSpec.optString("container").takeIf { it.isNotBlank() },
+            outputPath = outputSpec.optString("path").takeIf { it.isNotBlank() },
+        )
+        val requestedVideoMime = normalizeVideoMime(outputSpec.optString("videoMime"))
+        val requestedAudioMime = normalizeAudioMime(outputSpec.optString("audioMime"))
+        val (effectiveVideoMime, effectiveAudioMime) = PiMuxerFactory.resolveEffectiveMimes(
+            container = container,
+            requestedVideoMime = requestedVideoMime,
+            requestedAudioMime = requestedAudioMime,
+        )
+
+        val resumeFromRaw = outputSpec.optString("resumeFromPath").trim().takeIf { it.isNotEmpty() }
+        val resumeFile = resumeFromRaw?.let { raw ->
+            if (!container.supportsResume) {
+                throw DeviceActionException(
+                    DeviceDenial(DeviceDenial.BAD_REQUEST, "output.resumeFromPath 仅支持 mp4 容器（当前为 ${container.id}）。"),
+                )
+            }
+            MediaPathResolver.resolveExistingFile(appContext, raw)
+        }
+
+        val needsAutoDuck = hasAnyAutoDuckRequest(spec)
+        val masterAudioObj = spec.optJSONObject("audio")
+        val targetNormalizeLufs = masterAudioObj?.takeIf { it.has("normalizeLufs") }
+            ?.optDouble("normalizeLufs", Double.NaN)
+            ?.takeIf { !it.isNaN() && !it.isInfinite() }
+            ?.coerceIn(-36.0, -5.0)
+        val targetTruePeakDb = masterAudioObj?.optDouble("truePeakLimitDb", -1.0)?.coerceIn(-6.0, -0.1) ?: -1.0
+
         val job = MediaJobManager.create("video_compose")
         val overlayBitmaps = ArrayList<Bitmap>()
 
-        val outputSpec = spec.optJSONObject("output") ?: JSONObject()
         val outFile: File
-        val built: CompositionBuildResult
-        val transformerBuilder: Transformer.Builder
+        val initialBuilt: CompositionBuildResult
         try {
             outFile = MediaPathResolver.resolveOutputFile(
                 appContext,
                 outputSpec.optString("path").takeIf { it.isNotBlank() },
-                "compose_${job.id}.mp4",
+                "compose_${job.id}.${container.extension}",
             )
-            if (outFile.exists()) outFile.delete()
-
-            built = buildComposition(appContext, spec, clipsJson, outputSpec, overlayBitmaps)
-
-            transformerBuilder = Transformer.Builder(appContext)
-                .setLooper(transformerThread.looper)
-
-            built.imageDecodeMaxDim?.let { maxDim ->
-                val bitmapOptions = BitmapFactory.Options().apply {
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                        inPreferredColorSpace = ColorSpace.get(ColorSpace.Named.SRGB)
-                    }
-                }
-                val bitmapLoader = DataSourceBitmapLoader.Builder(appContext)
-                    .setBitmapFactoryOptions(bitmapOptions)
-                    .setMaximumOutputDimension(maxDim)
-                    .build()
-                transformerBuilder.setAssetLoaderFactory(
-                    DefaultAssetLoaderFactory(appContext, bitmapLoader),
-                )
+            if (outFile.exists() && (resumeFile == null || outFile.canonicalPath != resumeFile.canonicalPath)) {
+                outFile.delete()
             }
 
-            val videoMime = normalizeVideoMime(outputSpec.optString("videoMime"))
-            if (videoMime != null) transformerBuilder.setVideoMimeType(videoMime)
-            val audioMime = normalizeAudioMime(outputSpec.optString("audioMime"))
-            if (audioMime != null) transformerBuilder.setAudioMimeType(audioMime)
-
-            val bitrate = outputSpec.optInt("bitrate", 0)
-            val bitrateMode = normalizeBitrateMode(outputSpec.optString("bitrateMode"))
-            val iFrameIntervalSec = outputSpec.optDouble("iFrameIntervalSec", -1.0).toFloat()
-            val maxBFrames = outputSpec.optInt("maxBFrames", -1)
-            val audioBitrate = outputSpec.optInt("audioBitrate", 0)
-            val useCodecDbLite = outputSpec.optBoolean("codecDbLite", true)
-
-            val hasCustomVideoEncoder = bitrate > 0 || bitrateMode != null || iFrameIntervalSec > 0f || maxBFrames >= 0
-            val hasCustomAudioEncoder = audioBitrate > 0
-            if (hasCustomVideoEncoder || hasCustomAudioEncoder || useCodecDbLite) {
-                val encBuilder = DefaultEncoderFactory.Builder(appContext)
-                    .setEnableFallback(true)
-                    .setEnableCodecDbLite(useCodecDbLite)
-                if (hasCustomVideoEncoder) {
-                    val vBuilder = VideoEncoderSettings.Builder()
-                    if (bitrate > 0) vBuilder.setBitrate(bitrate.coerceIn(200_000, 100_000_000))
-                    if (bitrateMode != null) vBuilder.setBitrateMode(bitrateMode)
-                    if (iFrameIntervalSec > 0f) vBuilder.setiFrameIntervalSeconds(iFrameIntervalSec.coerceIn(0.25f, 30f))
-                    if (maxBFrames >= 0) vBuilder.setMaxBFrames(maxBFrames.coerceIn(0, 8))
-                    encBuilder.setRequestedVideoEncoderSettings(vBuilder.build())
-                }
-                if (hasCustomAudioEncoder) {
-                    val aSettings = AudioEncoderSettings.Builder()
-                        .setBitrate(audioBitrate.coerceIn(32_000, 512_000))
-                        .build()
-                    encBuilder.setRequestedAudioEncoderSettings(aSettings)
-                }
-                transformerBuilder.setEncoderFactory(encBuilder.build())
-            }
-
-            val portraitEncoding = outputSpec.optBoolean("portraitEncoding", false)
-            if (portraitEncoding) {
-                transformerBuilder.setPortraitEncodingEnabled(true)
-            }
+            // Always validate the full spec synchronously before returning jobId!
+            initialBuilt = buildComposition(
+                context = appContext,
+                spec = spec,
+                clipsJson = clipsJson,
+                outputSpec = outputSpec,
+                overlayBitmaps = overlayBitmaps,
+                forceRemoveVideo = container.isAudioOnly,
+            )
+            // Validate encoder/muxer parameters upfront so bad input fails fast synchronously.
+            normalizeBitrateMode(outputSpec.optString("bitrateMode"))
             val mp4EditListTrim = outputSpec.optBoolean("mp4EditListTrim", false)
-            val canFastTrim = built.canTrimOptimize &&
-                videoMime == null &&
-                audioMime == null &&
-                !hasCustomVideoEncoder &&
-                !hasCustomAudioEncoder &&
-                !portraitEncoding
             if (mp4EditListTrim) {
+                val bitrate = outputSpec.optInt("bitrate", 0)
+                val iFrameIntervalSec = outputSpec.optDouble("iFrameIntervalSec", -1.0).toFloat()
+                val maxBFrames = outputSpec.optInt("maxBFrames", -1)
+                val audioBitrate = outputSpec.optInt("audioBitrate", 0)
+                val portraitEncoding = outputSpec.optBoolean("portraitEncoding", false)
+                val hasCustomVideoEncoder = bitrate > 0 || outputSpec.has("bitrateMode") || iFrameIntervalSec > 0f || maxBFrames >= 0
+                val hasCustomAudioEncoder = audioBitrate > 0
+                val canFastTrim = initialBuilt.canTrimOptimize &&
+                    container == PiMuxerFactory.OutputContainer.MP4 &&
+                    effectiveVideoMime == null &&
+                    effectiveAudioMime == null &&
+                    !hasCustomVideoEncoder &&
+                    !hasCustomAudioEncoder &&
+                    !portraitEncoding &&
+                    !needsAutoDuck &&
+                    targetNormalizeLufs == null
                 if (!canFastTrim) {
                     throw DeviceActionException(
                         DeviceDenial(
@@ -293,9 +371,6 @@ object VideoComposeEngine {
                         ),
                     )
                 }
-                transformerBuilder.experimentalSetMp4EditListTrimEnabled(true)
-            } else if (canFastTrim) {
-                transformerBuilder.experimentalSetTrimOptimizationEnabled(true)
             }
         } catch (error: Throwable) {
             recycleBitmaps(overlayBitmaps)
@@ -324,7 +399,6 @@ object VideoComposeEngine {
             if (safeToRecycleBitmaps) {
                 recycleBitmaps(overlayBitmaps)
             } else {
-                // On cancel, Transformer's GL thread may still be tearing down textures; drop strong refs safely.
                 synchronized(overlayBitmaps) { overlayBitmaps.clear() }
             }
             if (deleteOutput && !exportFinished.get()) {
@@ -363,11 +437,138 @@ object VideoComposeEngine {
                 return@execute
             }
 
-            job.updateProgress(0, "preparing")
+            // Optional 2-pass official Media3 ExperimentalAnalyzerModeFactory audio pre-analysis
+            // for Track-0 Auto-Ducking and/or exact ITU-R BS.1770-4 Loudness Normalization!
+            var activeBuilt = initialBuilt
+            var measuredLufs: Double? = null
+            var appliedLufsGainDb: Double? = null
+            var speechRanges: List<AudioDspMath.TimeIntervalMs> = emptyList()
+
+            if (needsAutoDuck || targetNormalizeLufs != null) {
+                job.updateProgress(1, "analyzing_audio")
+                try {
+                    if (needsAutoDuck) {
+                        val primaryAudioSeq = buildPrimaryAudioOnlySequenceForAnalysis(appContext, clipsJson)
+                        if (primaryAudioSeq != null) {
+                            val duckCfg = findFirstAutoDuckConfig(spec)
+                            val speechReport = MediaAnalyzerEngine.analyzeAudioSequences(
+                                context = appContext,
+                                sequences = listOf(primaryAudioSeq),
+                                extraAudioProcessors = emptyList(),
+                                silenceThresholdDb = duckCfg.optDouble("thresholdDb", -36.0),
+                                minSilenceMs = duckCfg.optLong("minSilenceMs", 300L),
+                                paddingMs = duckCfg.optLong("paddingMs", 80L),
+                                computeBeats = false,
+                            )
+                            speechRanges = speechReport.speechRanges
+                        }
+                    }
+
+                    if (targetNormalizeLufs != null) {
+                        val prePassBitmaps = ArrayList<Bitmap>()
+                        try {
+                            val preBuilt = buildComposition(
+                                context = appContext,
+                                spec = spec,
+                                clipsJson = clipsJson,
+                                outputSpec = outputSpec,
+                                overlayBitmaps = prePassBitmaps,
+                                forceRemoveVideo = true,
+                                detectedPrimarySpeech = speechRanges,
+                            )
+                            val report = MediaAnalyzerEngine.analyzeAudioSequences(
+                                context = appContext,
+                                sequences = preBuilt.sequences,
+                                extraAudioProcessors = preBuilt.compositionAudioProcessors,
+                                computeBeats = false,
+                            )
+                            if (report.integratedLufs > AudioDspMath.MIN_DB + 1.0) {
+                                measuredLufs = report.integratedLufs
+                                appliedLufsGainDb = (targetNormalizeLufs - report.integratedLufs).coerceIn(-24.0, 24.0)
+                            }
+                        } finally {
+                            recycleBitmaps(prePassBitmaps)
+                        }
+                    }
+
+                    if (job.isCancelled) {
+                        cleanupResources(deleteOutput = true, safeToRecycleBitmaps = true)
+                        return@execute
+                    }
+
+                    // Rebuild final composition cleanly with detected speech ranges & exact LUFS gain
+                    recycleBitmaps(overlayBitmaps)
+                    activeBuilt = buildComposition(
+                        context = appContext,
+                        spec = spec,
+                        clipsJson = clipsJson,
+                        outputSpec = outputSpec,
+                        overlayBitmaps = overlayBitmaps,
+                        forceRemoveVideo = container.isAudioOnly,
+                        detectedPrimarySpeech = speechRanges,
+                        lufsGainDb = appliedLufsGainDb,
+                        lufsTruePeakDb = if (targetNormalizeLufs != null) targetTruePeakDb else null,
+                    )
+                } catch (err: Throwable) {
+                    cleanupResources(deleteOutput = true, safeToRecycleBitmaps = true)
+                    job.fail("音频预分析失败：${err.message ?: err::class.java.simpleName}")
+                    return@execute
+                }
+            }
+
+            // Lossless WAV export via official ExperimentalAnalyzerModeFactory + WavSinkAudioProcessor + WavMuxer
+            if (container == PiMuxerFactory.OutputContainer.WAV) {
+                job.updateProgress(2, "encoding")
+                try {
+                    val wavDurMs = MediaAnalyzerEngine.exportCompositionToWav(
+                        context = appContext,
+                        sequences = activeBuilt.sequences,
+                        compositionAudioProcessors = activeBuilt.compositionAudioProcessors,
+                        outputFile = outFile,
+                        job = job,
+                    )
+                    exportFinished.set(true)
+                    cleanupResources(deleteOutput = false, safeToRecycleBitmaps = true)
+                    val result = JSONObject().apply {
+                        put("path", MediaPathResolver.toGuestPath(appContext, outFile))
+                        put("hostPath", outFile.absolutePath)
+                        put("container", "wav")
+                        put("bytes", outFile.length())
+                        put("durationMs", wavDurMs)
+                        put("audioEncoder", "pcm_s16le")
+                        measuredLufs?.let { put("measuredInputLufs", (it * 100.0).roundToInt() / 100.0) }
+                        appliedLufsGainDb?.let { put("appliedLufsGainDb", (it * 100.0).roundToInt() / 100.0) }
+                    }
+                    job.complete(result)
+                } catch (err: Throwable) {
+                    cleanupResources(deleteOutput = true, safeToRecycleBitmaps = true)
+                    if (!job.isCancelled) job.fail(err.message ?: "WAV 导出失败")
+                }
+                return@execute
+            }
+
+            job.updateProgress(2, "preparing")
 
             transformerHandler.post {
                 if (job.isCancelled) {
                     cleanupResources(deleteOutput = true, safeToRecycleBitmaps = true)
+                    return@post
+                }
+
+                val built = activeBuilt
+                val transformerBuilder = try {
+                    buildTransformerBuilder(
+                        appContext = appContext,
+                        outputSpec = outputSpec,
+                        built = built,
+                        container = container,
+                        effectiveVideoMime = effectiveVideoMime,
+                        effectiveAudioMime = effectiveAudioMime,
+                        hasTwoPassAudio = needsAutoDuck || targetNormalizeLufs != null,
+                    )
+                } catch (err: Throwable) {
+                    cleanupResources(deleteOutput = true, safeToRecycleBitmaps = true)
+                    job.fail("Transformer 配置失败：${err.message ?: err::class.java.simpleName}")
                     return@post
                 }
 
@@ -391,6 +592,7 @@ object VideoComposeEngine {
                                 val result = JSONObject().apply {
                                     put("path", MediaPathResolver.toGuestPath(appContext, outFile))
                                     put("hostPath", outFile.absolutePath)
+                                    put("container", container.id)
                                     put("bytes", outFile.length())
                                     put("durationMs", safeDurationMs)
                                     put("width", exportResult.width)
@@ -407,11 +609,19 @@ object VideoComposeEngine {
                                     put("isHdrOutput", ColorInfo.isTransferHdr(exportResult.colorInfo))
                                     exportResult.videoEncoderName?.let { put("videoEncoder", it) }
                                     exportResult.audioEncoderName?.let { put("audioEncoder", it) }
+                                    measuredLufs?.let { put("measuredInputLufs", (it * 100.0).roundToInt() / 100.0) }
+                                    appliedLufsGainDb?.let { put("appliedLufsGainDb", (it * 100.0).roundToInt() / 100.0) }
+                                    if (speechRanges.isNotEmpty()) {
+                                        put("autoDuckSpeechSegments", speechRanges.size)
+                                    }
+                                    if (resumeFile != null) {
+                                        put("resumedFrom", MediaPathResolver.toGuestPath(appContext, resumeFile))
+                                    }
                                     if (fallbacks.length() > 0) {
                                         put("fallbacks", fallbacks)
                                     }
                                 }
-                                if (saveToGallery) {
+                                if (saveToGallery && !container.isAudioOnly) {
                                     job.updateProgress(99, "saving_to_gallery")
                                     ioExecutor.execute {
                                         if (job.isCancelled) return@execute
@@ -490,8 +700,12 @@ object VideoComposeEngine {
                 }
 
                 try {
-                    job.updateProgress(1, "encoding")
-                    transformer.start(built.composition, outFile.absolutePath)
+                    job.updateProgress(3, "encoding")
+                    if (resumeFile != null && resumeFile.exists() && resumeFile.length() > 0L) {
+                        transformer.resume(built.composition, outFile.absolutePath, resumeFile.absolutePath)
+                    } else {
+                        transformer.start(built.composition, outFile.absolutePath)
+                    }
                     val holder = ProgressHolder()
                     val poll = object : Runnable {
                         override fun run() {
@@ -520,53 +734,239 @@ object VideoComposeEngine {
         return job.toJson()
     }
 
+    private fun buildTransformerBuilder(
+        appContext: Context,
+        outputSpec: JSONObject,
+        built: CompositionBuildResult,
+        container: PiMuxerFactory.OutputContainer,
+        effectiveVideoMime: String?,
+        effectiveAudioMime: String?,
+        hasTwoPassAudio: Boolean,
+    ): Transformer.Builder {
+        val transformerBuilder = Transformer.Builder(appContext)
+            .setLooper(transformerThread.looper)
+            .setMuxerFactory(PiMuxerFactory.createTransformerMuxerFactory(container))
+
+        built.imageDecodeMaxDim?.let { maxDim ->
+            val bitmapOptions = BitmapFactory.Options().apply {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    inPreferredColorSpace = ColorSpace.get(ColorSpace.Named.SRGB)
+                }
+            }
+            val bitmapLoader = DataSourceBitmapLoader.Builder(appContext)
+                .setBitmapFactoryOptions(bitmapOptions)
+                .setMaximumOutputDimension(maxDim)
+                .build()
+            transformerBuilder.setAssetLoaderFactory(
+                DefaultAssetLoaderFactory(appContext, bitmapLoader),
+            )
+        }
+
+        if (effectiveVideoMime != null && !container.isAudioOnly) {
+            transformerBuilder.setVideoMimeType(effectiveVideoMime)
+        }
+        if (effectiveAudioMime != null) {
+            transformerBuilder.setAudioMimeType(effectiveAudioMime)
+        }
+
+        val bitrate = outputSpec.optInt("bitrate", 0)
+        val bitrateMode = normalizeBitrateMode(outputSpec.optString("bitrateMode"))
+        val iFrameIntervalSec = outputSpec.optDouble("iFrameIntervalSec", -1.0).toFloat()
+        val maxBFrames = outputSpec.optInt("maxBFrames", -1)
+        val audioBitrate = outputSpec.optInt("audioBitrate", 0)
+        val useCodecDbLite = outputSpec.optBoolean("codecDbLite", true)
+
+        val hasCustomVideoEncoder = !container.isAudioOnly &&
+            (bitrate > 0 || bitrateMode != null || iFrameIntervalSec > 0f || maxBFrames >= 0)
+        val hasCustomAudioEncoder = audioBitrate > 0
+        if (hasCustomVideoEncoder || hasCustomAudioEncoder || useCodecDbLite) {
+            val encBuilder = DefaultEncoderFactory.Builder(appContext)
+                .setEnableFallback(true)
+                .setEnableCodecDbLite(useCodecDbLite)
+            if (hasCustomVideoEncoder) {
+                val vBuilder = VideoEncoderSettings.Builder()
+                if (bitrate > 0) vBuilder.setBitrate(bitrate.coerceIn(200_000, 100_000_000))
+                if (bitrateMode != null) vBuilder.setBitrateMode(bitrateMode)
+                if (iFrameIntervalSec > 0f) vBuilder.setiFrameIntervalSeconds(iFrameIntervalSec.coerceIn(0.25f, 30f))
+                if (maxBFrames >= 0) vBuilder.setMaxBFrames(maxBFrames.coerceIn(0, 8))
+                encBuilder.setRequestedVideoEncoderSettings(vBuilder.build())
+            }
+            if (hasCustomAudioEncoder) {
+                val aSettings = AudioEncoderSettings.Builder()
+                    .setBitrate(audioBitrate.coerceIn(32_000, 512_000))
+                    .build()
+                encBuilder.setRequestedAudioEncoderSettings(aSettings)
+            }
+            transformerBuilder.setEncoderFactory(encBuilder.build())
+        }
+
+        val portraitEncoding = outputSpec.optBoolean("portraitEncoding", false)
+        if (portraitEncoding && !container.isAudioOnly) {
+            transformerBuilder.setPortraitEncodingEnabled(true)
+        }
+        val mp4EditListTrim = outputSpec.optBoolean("mp4EditListTrim", false)
+        val canFastTrim = built.canTrimOptimize &&
+            container == PiMuxerFactory.OutputContainer.MP4 &&
+            effectiveVideoMime == null &&
+            effectiveAudioMime == null &&
+            !hasCustomVideoEncoder &&
+            !hasCustomAudioEncoder &&
+            !portraitEncoding &&
+            !hasTwoPassAudio
+        if (mp4EditListTrim && canFastTrim) {
+            transformerBuilder.experimentalSetMp4EditListTrimEnabled(true)
+        } else if (canFastTrim) {
+            transformerBuilder.experimentalSetTrimOptimizationEnabled(true)
+        }
+        return transformerBuilder
+    }
+
+    private fun hasAnyAutoDuckRequest(spec: JSONObject): Boolean {
+        val tracks = spec.optJSONArray("audioTracks") ?: return false
+        for (i in 0 until tracks.length()) {
+            val t = tracks.optJSONObject(i) ?: continue
+            val raw = t.opt("autoDuck")
+            if (raw is Boolean && raw) return true
+            if (raw is JSONObject) return true
+            if (raw is String && raw.trim().isNotEmpty() && !raw.equals("false", true) && !raw.equals("none", true)) return true
+        }
+        return false
+    }
+
+    private fun findFirstAutoDuckConfig(spec: JSONObject): JSONObject {
+        val tracks = spec.optJSONArray("audioTracks") ?: return JSONObject()
+        for (i in 0 until tracks.length()) {
+            val t = tracks.optJSONObject(i) ?: continue
+            t.optJSONObject("autoDuck")?.let { return it }
+        }
+        return JSONObject()
+    }
+
+    private fun buildPrimaryAudioOnlySequenceForAnalysis(context: Context, clipsJson: JSONArray): EditedMediaItemSequence? {
+        val seqBuilder = EditedMediaItemSequence.Builder(setOf(C.TRACK_TYPE_AUDIO))
+        var added = 0
+        for (i in 0 until clipsJson.length()) {
+            val clip = clipsJson.optJSONObject(i) ?: continue
+            val source = clip.optString("source").trim()
+            if (source.isEmpty()) continue
+            val uri = MediaPathResolver.resolveInputUri(context, source)
+            val isImage = isImageSource(context, uri, source, clip)
+            val removeAudio = clip.optBoolean("removeAudio", false)
+            val gapMs = clip.optLong("gapMs", 0L).coerceAtLeast(0L)
+            if (isImage || removeAudio) {
+                val dur = clip.optLong("durationMs", DEFAULT_IMAGE_DURATION_MS).coerceAtLeast(100L)
+                seqBuilder.addGap((gapMs + dur) * 1000L)
+                continue
+            }
+            if (gapMs > 0L) seqBuilder.addGap(gapMs * 1000L)
+            val itemBuilder = MediaItem.Builder().setUri(uri)
+            validateAndApplyClipping(itemBuilder, clip, "clips[$i]", rejectForImage = false, allowDurationAsEnd = true)
+            val edited = EditedMediaItem.Builder(itemBuilder.build())
+                .setRemoveVideo(true)
+                .build()
+            seqBuilder.addItem(edited)
+            added++
+        }
+        return if (added > 0) seqBuilder.build() else null
+    }
+
     private fun buildComposition(
         context: Context,
         spec: JSONObject,
         clipsJson: JSONArray,
         outputSpec: JSONObject,
         overlayBitmaps: MutableList<Bitmap>,
+        forceRemoveVideo: Boolean = false,
+        detectedPrimarySpeech: List<AudioDspMath.TimeIntervalMs> = emptyList(),
+        lufsGainDb: Double? = null,
+        lufsTruePeakDb: Double? = null,
     ): CompositionBuildResult {
         val explicitOutW = outputSpec.optInt("width", 0)
         val explicitOutH = outputSpec.optInt("height", 0)
         val coverOutputLayout = isCoverOutputLayout(outputSpec)
-        val extraVideoTracks = spec.optJSONArray("videoTracks")
+        val extraVideoTracks = if (forceRemoveVideo) null else spec.optJSONArray("videoTracks")
         val hasValidExtraVideoTrack = extraVideoTracks != null && (0 until extraVideoTracks.length()).any { idx ->
             val t = extraVideoTracks.optJSONObject(idx) ?: return@any false
             val tc = t.optJSONArray("clips")
             (tc != null && tc.length() > 0) || t.optString("source").isNotBlank()
         }
-        // DefaultVideoCompositor sizes each input track proportionally to (inputSize / outputSize),
-        // so only pre-downscale single-track compositions where Presentation normalizes by aspect ratio.
-        val hasMultiTrackVideoCompositor = spec.optJSONObject("primaryLayout") != null || hasValidExtraVideoTrack
-        val explicitTargetOutSize: Size? = when {
-            explicitOutW > 0 && explicitOutH > 0 -> Size(roundToEven(explicitOutW), roundToEven(explicitOutH))
-            explicitOutW > 0 || explicitOutH > 0 -> {
-                val firstSource = clipsJson.optJSONObject(0)?.optString("source")?.trim().orEmpty()
-                val firstUri = firstSource.takeIf { it.isNotEmpty() }?.let {
-                    runCatching { MediaPathResolver.resolveInputUri(context, it) }.getOrNull()
-                }
-                firstUri?.let {
-                    resolveTargetOutputSize(
-                        context = context,
-                        outputSpec = outputSpec,
-                        firstClipUri = it,
-                        fallbackToSourceSize = false,
-                    )
-                }
-            }
-            else -> null
-        }
-        val clipPreBlurTargetSize = if (!hasMultiTrackVideoCompositor) explicitTargetOutSize else null
 
-        val primaryClips = ArrayList<Pair<Long, ClipBuildResult>>(clipsJson.length())
-        var estimatedPrimaryDurationMs = 0L
+        // Parse optional clip-to-clip transitions (supports `clips[i].transition` or `clips[i-1].transitionOut`)
+        val clipTimingInputs = ArrayList<TransitionTimelinePlanner.ClipTimingInput>(clipsJson.length())
         for (i in 0 until clipsJson.length()) {
             val clip = clipsJson.optJSONObject(i)
                 ?: throw DeviceActionException(DeviceDenial(DeviceDenial.BAD_REQUEST, "clips[$i] 必须是对象。"))
             val gapMs = clip.optLong("gapMs", 0L)
             if (gapMs < 0L) {
                 throw DeviceActionException(DeviceDenial(DeviceDenial.BAD_REQUEST, "clips[$i].gapMs 不能为负数。"))
+            }
+            val transSpec = if (i > 0 && !forceRemoveVideo) {
+                val prevClip = clipsJson.optJSONObject(i - 1)
+                TransitionTimelinePlanner.parseTransition(clip.opt("transition"), "clips[$i].transition")
+                    ?: TransitionTimelinePlanner.parseTransition(prevClip?.opt("transitionOut"), "clips[${i - 1}].transitionOut")
+            } else {
+                null
+            }
+            val source = clip.optString("source").trim()
+            val uri = MediaPathResolver.resolveInputUri(context, source)
+            val isImage = isImageSource(context, uri, source, clip) || clip.has("freezeAtMs")
+            val speed = clip.optDouble("speed", 1.0).toFloat().takeIf { !it.isNaN() && it > 0f } ?: 1f
+            val estDurMs = if (isImage) {
+                clip.optLong("durationMs", DEFAULT_IMAGE_DURATION_MS).coerceAtLeast(100L)
+            } else {
+                val sMs = if (clip.has("startMs")) clip.optLong("startMs", -1L) else -1L
+                val eMs = when {
+                    clip.has("endMs") -> clip.optLong("endMs", -1L)
+                    clip.has("durationMs") -> (if (sMs >= 0L) sMs else 0L) + clip.optLong("durationMs", 0L)
+                    else -> -1L
+                }
+                resolveEffectiveDurationMs(context, uri, clip, sMs, eMs, speed).coerceAtLeast(100L)
+            }
+            clipTimingInputs.add(TransitionTimelinePlanner.ClipTimingInput(i, estDurMs, gapMs, transSpec))
+        }
+        val timelinePlan = TransitionTimelinePlanner.plan(clipTimingInputs)
+
+        val hasMultiTrackVideoCompositor =
+            !forceRemoveVideo && (spec.optJSONObject("primaryLayout") != null || hasValidExtraVideoTrack || timelinePlan.usesDualLane)
+        val explicitTargetOutSize: Size? = if (forceRemoveVideo) {
+            null
+        } else {
+            when {
+                explicitOutW > 0 && explicitOutH > 0 -> Size(roundToEven(explicitOutW), roundToEven(explicitOutH))
+                explicitOutW > 0 || explicitOutH > 0 -> {
+                    val firstSource = clipsJson.optJSONObject(0)?.optString("source")?.trim().orEmpty()
+                    val firstUri = firstSource.takeIf { it.isNotEmpty() }?.let {
+                        runCatching { MediaPathResolver.resolveInputUri(context, it) }.getOrNull()
+                    }
+                    firstUri?.let {
+                        resolveTargetOutputSize(
+                            context = context,
+                            outputSpec = outputSpec,
+                            firstClipUri = it,
+                            fallbackToSourceSize = false,
+                        )
+                    }
+                }
+                else -> null
+            }
+        }
+        val clipPreBlurTargetSize = if (!hasMultiTrackVideoCompositor) explicitTargetOutSize else null
+
+        val primaryClips = ArrayList<Pair<Long, ClipBuildResult>>(clipsJson.length())
+        for (i in 0 until clipsJson.length()) {
+            val clip = clipsJson.optJSONObject(i)!!
+            val slot = timelinePlan.slots[i]
+            val transitionVideoEffects = slot.shaderAttachments.map { att ->
+                val glEffect = PiGlEffects.TransitionMaskGlEffect(
+                    kind = att.kind,
+                    startUs = att.localStartUs,
+                    endUs = att.localEndUs,
+                    easing = att.easing,
+                    feather = att.feather,
+                    isOutgoing = att.isOutgoing,
+                    customFragment = att.customFragment,
+                )
+                TimestampWrapper(glEffect, att.localStartUs, att.localEndUs)
             }
             val builtClip = buildClip(
                 context = context,
@@ -576,26 +976,58 @@ object VideoComposeEngine {
                 trackedBitmaps = overlayBitmaps,
                 preBlurTargetOutSize = clipPreBlurTargetSize,
                 coverOutputLayout = coverOutputLayout,
+                forceRemoveVideo = forceRemoveVideo,
+                extraVideoEffects = transitionVideoEffects,
+                extraAudioFadeInMs = slot.audioFadeInMs,
+                extraAudioFadeOutMs = slot.audioFadeOutMs,
+                forceEqualPowerFade = slot.audioFadeInMs > 0L || slot.audioFadeOutMs > 0L,
             )
-            primaryClips.add(gapMs to builtClip)
-            estimatedPrimaryDurationMs += gapMs + builtClip.estimatedDurationMs.coerceAtLeast(0L)
+            primaryClips.add(slot.leadingGapMs to builtClip)
         }
+        val estimatedPrimaryDurationMs = timelinePlan.totalDurationMs
 
-        val allRemoveVideo = primaryClips.all { it.second.removeVideo }
+        val allRemoveVideo = forceRemoveVideo || primaryClips.all { it.second.removeVideo }
         val allRemoveAudio = primaryClips.all { it.second.removeAudio || it.second.isImage }
-        val primaryTrackTypes = when {
-            allRemoveVideo -> setOf(C.TRACK_TYPE_AUDIO)
-            allRemoveAudio -> setOf(C.TRACK_TYPE_VIDEO)
-            else -> setOf(C.TRACK_TYPE_VIDEO, C.TRACK_TYPE_AUDIO)
-        }
-        val primarySeqBuilder = EditedMediaItemSequence.Builder(primaryTrackTypes)
-        for ((gapMs, builtClip) in primaryClips) {
-            if (gapMs > 0L) primarySeqBuilder.addGap(gapMs * 1000L)
-            primarySeqBuilder.addItem(builtClip.item)
-        }
-
         val sequences = ArrayList<EditedMediaItemSequence>()
-        sequences.add(primarySeqBuilder.build())
+
+        if (timelinePlan.usesDualLane && !allRemoveVideo) {
+            val lane0Slots = timelinePlan.slots.filter { it.lane == 0 }
+            val lane1Slots = timelinePlan.slots.filter { it.lane == 1 }
+            val lane0Types = if (lane0Slots.all { primaryClips[it.clipIndex].second.removeAudio || primaryClips[it.clipIndex].second.isImage }) {
+                setOf(C.TRACK_TYPE_VIDEO)
+            } else {
+                setOf(C.TRACK_TYPE_VIDEO, C.TRACK_TYPE_AUDIO)
+            }
+            val lane1Types = if (lane1Slots.all { primaryClips[it.clipIndex].second.removeAudio || primaryClips[it.clipIndex].second.isImage }) {
+                setOf(C.TRACK_TYPE_VIDEO)
+            } else {
+                setOf(C.TRACK_TYPE_VIDEO, C.TRACK_TYPE_AUDIO)
+            }
+            val seq0 = EditedMediaItemSequence.Builder(lane0Types)
+            for (slot in lane0Slots) {
+                if (slot.leadingGapMs > 0L) seq0.addGap(slot.leadingGapMs * 1000L)
+                seq0.addItem(primaryClips[slot.clipIndex].second.item)
+            }
+            val seq1 = EditedMediaItemSequence.Builder(lane1Types)
+            for (slot in lane1Slots) {
+                if (slot.leadingGapMs > 0L) seq1.addGap(slot.leadingGapMs * 1000L)
+                seq1.addItem(primaryClips[slot.clipIndex].second.item)
+            }
+            sequences.add(seq0.build())
+            sequences.add(seq1.build())
+        } else {
+            val primaryTrackTypes = when {
+                allRemoveVideo -> setOf(C.TRACK_TYPE_AUDIO)
+                allRemoveAudio -> setOf(C.TRACK_TYPE_VIDEO)
+                else -> setOf(C.TRACK_TYPE_VIDEO, C.TRACK_TYPE_AUDIO)
+            }
+            val primarySeqBuilder = EditedMediaItemSequence.Builder(primaryTrackTypes)
+            for ((gapMs, builtClip) in primaryClips) {
+                if (gapMs > 0L) primarySeqBuilder.addGap(gapMs * 1000L)
+                primarySeqBuilder.addItem(builtClip.item)
+            }
+            sequences.add(primarySeqBuilder.build())
+        }
 
         var hasExtraAudioTracks = false
         var hasAudioTrackEffects = false
@@ -608,6 +1040,51 @@ object VideoComposeEngine {
                 val uri = MediaPathResolver.resolveInputUri(context, source)
                 val itemBuilder = MediaItem.Builder().setUri(uri)
                 val (startMs, endMs) = validateAndApplyClipping(itemBuilder, track, "audioTracks[$i]")
+                val gapMs = track.optLong("gapMs", 0L)
+                if (gapMs < 0L) {
+                    throw DeviceActionException(DeviceDenial(DeviceDenial.BAD_REQUEST, "audioTracks[$i].gapMs 不能为负数。"))
+                }
+
+                // Parse optional autoDuck (broadband GainProcessor keyframes or pro Dynamic EQ mid-carve)
+                var autoDuckGainKfs: List<GainKeyframe> = emptyList()
+                var dynamicEqDuckProcessor: AudioProcessor? = null
+                val rawDuck = track.opt("autoDuck")
+                val duckEnabled = when (rawDuck) {
+                    is Boolean -> rawDuck
+                    is JSONObject -> true
+                    is String -> rawDuck.trim().isNotEmpty() && !rawDuck.equals("false", true) && !rawDuck.equals("none", true)
+                    else -> false
+                }
+                if (duckEnabled && detectedPrimarySpeech.isNotEmpty()) {
+                    val duckObj = rawDuck as? JSONObject ?: JSONObject()
+                    val duckMode = when {
+                        rawDuck is String -> rawDuck.trim().lowercase(Locale.US)
+                        else -> duckObj.optString("mode", "dynamic_eq").trim().lowercase(Locale.US)
+                    }
+                    when (duckMode) {
+                        "gain", "broadband", "true" -> {
+                            val pairs = AudioMasteringChainBuilder.buildAutoDuckGainKeyframes(
+                                speechRanges = detectedPrimarySpeech,
+                                duckDb = duckObj.optDouble("duckDb", -12.0),
+                                attackMs = duckObj.optLong("attackMs", 80L),
+                                releaseMs = duckObj.optLong("releaseMs", 320L),
+                                trackOffsetMs = gapMs,
+                            )
+                            autoDuckGainKfs = pairs.map { GainKeyframe(it.first, it.second) }
+                        }
+                        else -> {
+                            dynamicEqDuckProcessor = DynamicEqDuckingAudioProcessor(
+                                speechRanges = detectedPrimarySpeech,
+                                duckDb = duckObj.optDouble("duckDb", -6.5),
+                                centerFreqHz = duckObj.optDouble("centerFreqHz", 1200.0),
+                                q = duckObj.optDouble("q", 0.72),
+                                attackMs = duckObj.optDouble("attackMs", 40.0),
+                                releaseMs = duckObj.optDouble("releaseMs", 280.0),
+                                trackOffsetMs = gapMs,
+                            )
+                        }
+                    }
+                }
 
                 val audioProcessors = buildAudioProcessors(
                     context = context,
@@ -617,7 +1094,9 @@ object VideoComposeEngine {
                     endMs = endMs,
                     speed = 1f,
                     label = "audioTracks[$i]",
+                    extraGainKeyframes = autoDuckGainKfs,
                 )
+                dynamicEqDuckProcessor?.let { audioProcessors.add(it) }
                 if (audioProcessors.isNotEmpty()) hasAudioTrackEffects = true
 
                 val edited = EditedMediaItem.Builder(itemBuilder.build())
@@ -625,10 +1104,6 @@ object VideoComposeEngine {
                     .setEffects(Effects(audioProcessors, emptyList()))
                     .build()
                 val seqBuilder = EditedMediaItemSequence.Builder(setOf(C.TRACK_TYPE_AUDIO))
-                val gapMs = track.optLong("gapMs", 0L)
-                if (gapMs < 0L) {
-                    throw DeviceActionException(DeviceDenial(DeviceDenial.BAD_REQUEST, "audioTracks[$i].gapMs 不能为负数。"))
-                }
                 if (gapMs > 0L) seqBuilder.addGap(gapMs * 1000L)
                 seqBuilder.addItem(edited)
                 if (track.optBoolean("loop", false)) {
@@ -641,11 +1116,26 @@ object VideoComposeEngine {
 
         // Video compositor inputId counts video sequences only.
         val trackOverlayMap = LinkedHashMap<Int, (Long) -> OverlaySettings>()
-        var videoInputIndex = if (allRemoveVideo) 0 else 1
+        val usesDualLaneVideo = timelinePlan.usesDualLane && !allRemoveVideo
+        var videoInputIndex = when {
+            allRemoveVideo -> 0
+            usesDualLaneVideo -> 2
+            else -> 1
+        }
 
-        // Optional primaryLayout allows static or keyframed split-screen positioning of inputId = 0.
-        spec.optJSONObject("primaryLayout")?.let { primaryLayout ->
-            trackOverlayMap[0] = buildTrackOverlayEvaluator(primaryLayout, defaultScale = 1.0, label = "primaryLayout")
+        // Optional primaryLayout allows static or keyframed split-screen positioning of primary lane(s).
+        val basePrimaryEval = if (!allRemoveVideo) {
+            spec.optJSONObject("primaryLayout")?.let { primaryLayout ->
+                buildTrackOverlayEvaluator(primaryLayout, defaultScale = 1.0, label = "primaryLayout")
+            }
+        } else {
+            null
+        }
+        if (usesDualLaneVideo) {
+            trackOverlayMap[0] = TransitionTimelinePlanner.buildLaneOverlayEvaluator(0, timelinePlan.windows, basePrimaryEval)
+            trackOverlayMap[1] = TransitionTimelinePlanner.buildLaneOverlayEvaluator(1, timelinePlan.windows, basePrimaryEval)
+        } else if (basePrimaryEval != null) {
+            trackOverlayMap[0] = basePrimaryEval
         }
 
         val allVideoClips = ArrayList<ClipBuildResult>()
@@ -704,7 +1194,7 @@ object VideoComposeEngine {
         val compositionVideoEffects = ArrayList<Effect>()
         val compositionAudioProcessors = ArrayList<AudioProcessor>()
 
-        val transmuxVideo = outputSpec.optBoolean("transmuxVideo", false)
+        val transmuxVideo = !allRemoveVideo && outputSpec.optBoolean("transmuxVideo", false)
         val transmuxAudio = outputSpec.optBoolean("transmuxAudio", false)
 
         val firstVideoClip = allVideoClips.firstOrNull() ?: primaryClips.first().second
@@ -712,70 +1202,85 @@ object VideoComposeEngine {
         val isMultiClipVideo = allVideoClips.size > 1 || trackOverlayMap.isNotEmpty()
         val enforceUniformCanvas = isMultiClipVideo && !transmuxVideo && !allRemoveVideo
 
-        val targetOutSize = resolveTargetOutputSize(
-            context = context,
-            outputSpec = outputSpec,
-            firstClipUri = firstClipUri,
-            fallbackToSourceSize = enforceUniformCanvas,
-        )
-        val resampling = outputSpec.optString("resampling").trim().lowercase()
-        val compositionBlurBg = parseBlurBackground(spec.opt("blurBackground"), "blurBackground")
-        var lanczosApplied = false
-        if (compositionBlurBg != null) {
-            if (trackOverlayMap.isEmpty() && targetOutSize != null) {
-                if (resampling == "lanczos" && !coverOutputLayout) {
-                    compositionVideoEffects.add(LanczosResample.scaleToFit(targetOutSize.width, targetOutSize.height))
-                    lanczosApplied = true
-                } else {
-                    val (srcW, srcH) = probeMediaDimensions(context, firstClipUri)
-                    computePreBlurShortSide(
-                        inputWidth = srcW,
-                        inputHeight = srcH,
-                        targetOutWidth = targetOutSize.width,
-                        targetOutHeight = targetOutSize.height,
-                        coverOutput = coverOutputLayout,
-                    )?.let { preShort ->
-                        compositionVideoEffects.add(Presentation.createForShortSide(preShort))
+        val targetOutSize = if (allRemoveVideo) {
+            null
+        } else {
+            resolveTargetOutputSize(
+                context = context,
+                outputSpec = outputSpec,
+                firstClipUri = firstClipUri,
+                fallbackToSourceSize = enforceUniformCanvas,
+            )
+        }
+
+        if (!allRemoveVideo) {
+            val resampling = outputSpec.optString("resampling").trim().lowercase()
+            val compositionBlurBg = parseBlurBackground(spec.opt("blurBackground"), "blurBackground")
+            var lanczosApplied = false
+            if (compositionBlurBg != null) {
+                if (trackOverlayMap.isEmpty() && targetOutSize != null) {
+                    if (resampling == "lanczos" && !coverOutputLayout) {
+                        compositionVideoEffects.add(LanczosResample.scaleToFit(targetOutSize.width, targetOutSize.height))
+                        lanczosApplied = true
+                    } else {
+                        val (srcW, srcH) = probeMediaDimensions(context, firstClipUri)
+                        computePreBlurShortSide(
+                            inputWidth = srcW,
+                            inputHeight = srcH,
+                            targetOutWidth = targetOutSize.width,
+                            targetOutHeight = targetOutSize.height,
+                            coverOutput = coverOutputLayout,
+                        )?.let { preShort ->
+                            compositionVideoEffects.add(Presentation.createForShortSide(preShort))
+                        }
                     }
                 }
+                compositionVideoEffects.add(compositionBlurBg)
             }
-            compositionVideoEffects.add(compositionBlurBg)
-        }
-        if (resampling == "lanczos" && targetOutSize != null && !lanczosApplied) {
-            compositionVideoEffects.add(LanczosResample.scaleToFit(targetOutSize.width, targetOutSize.height))
-        }
-        buildPresentation(
-            context = context,
-            outputSpec = outputSpec,
-            firstClipUri = firstClipUri,
-            enforceUniformCanvas = enforceUniformCanvas,
-        )?.let { compositionVideoEffects.add(it) }
-
-        val outputFps = outputSpec.optDouble("frameRate", 0.0).toFloat()
-        if (outputFps > 0f) {
-            // Use SafeFrameDropEffect (PassthroughShaderProgram, zero-FBO) instead of Media3's
-            // FrameDropEffect.createDefaultFrameDropEffect(), whose DefaultFrameDroppingShaderProgram
-            // deletes previousTexture in reset() between sequence clips without nulling it,
-            // causing GL_INVALID_FRAMEBUFFER_OPERATION (0x506) / VIDEO_FRAME_PROCESSING_FAILED on clip 2.
-            compositionVideoEffects.add(SafeFrameDropEffect(outputFps.coerceIn(1f, 120f)))
-        }
-        spec.optString("lut").trim().takeIf { it.isNotEmpty() }?.let { lutPath ->
-            compositionVideoEffects.add(loadColorLutEffect(context, lutPath, overlayBitmaps))
-        }
-        compositionVideoEffects.addAll(
-            buildOverlayEffects(
+            if (resampling == "lanczos" && targetOutSize != null && !lanczosApplied) {
+                compositionVideoEffects.add(LanczosResample.scaleToFit(targetOutSize.width, targetOutSize.height))
+            }
+            buildPresentation(
                 context = context,
-                overlaysJson = spec.optJSONArray("overlays"),
-                trackedBitmaps = overlayBitmaps,
-                totalDurationMs = estimatedPrimaryDurationMs,
-                targetOutSize = targetOutSize,
-            ),
-        )
-        spec.optJSONObject("glsl")?.let { glsl ->
-            compositionVideoEffects.add(wrapWithOptionalTimestamp(parseGlslEffect(glsl), glsl, "glsl"))
+                outputSpec = outputSpec,
+                firstClipUri = firstClipUri,
+                enforceUniformCanvas = enforceUniformCanvas,
+            )?.let { compositionVideoEffects.add(it) }
+
+            val outputFps = outputSpec.optDouble("frameRate", 0.0).toFloat()
+            if (outputFps > 0f) {
+                compositionVideoEffects.add(SafeFrameDropEffect(outputFps.coerceIn(1f, 120f)))
+            }
+            spec.optString("lut").trim().takeIf { it.isNotEmpty() }?.let { lutPath ->
+                compositionVideoEffects.add(loadColorLutEffect(context, lutPath, overlayBitmaps))
+            }
+            PiGlEffects.parseCinemaColorGrade(spec.optJSONObject("colorGrade"), "colorGrade")?.let {
+                compositionVideoEffects.add(it)
+            }
+            PiGlEffects.parseChromaKey(spec.opt("chromaKey"), "chromaKey")?.let {
+                compositionVideoEffects.add(it)
+            }
+            PiGlEffects.parseLumaKey(spec.opt("lumaKey"), "lumaKey")?.let {
+                compositionVideoEffects.add(it)
+            }
+            PiGlEffects.parseShapeMask(spec.optJSONObject("mask"), "mask")?.let {
+                compositionVideoEffects.add(it)
+            }
+            compositionVideoEffects.addAll(
+                buildOverlayEffects(
+                    context = context,
+                    overlaysJson = spec.optJSONArray("overlays"),
+                    trackedBitmaps = overlayBitmaps,
+                    totalDurationMs = estimatedPrimaryDurationMs,
+                    targetOutSize = targetOutSize,
+                ),
+            )
+            spec.optJSONObject("glsl")?.let { glsl ->
+                compositionVideoEffects.add(wrapWithOptionalTimestamp(parseGlslEffect(glsl), glsl, "glsl"))
+            }
         }
 
-        // Optional composition-level audio processing (master gain / fade / skipSilence).
+        // Optional composition-level audio mastering & 2-pass LUFS normalization.
         spec.optJSONObject("audio")?.let { masterAudio ->
             compositionAudioProcessors.addAll(
                 buildAudioProcessors(
@@ -789,6 +1294,13 @@ object VideoComposeEngine {
                     overrideTotalDurationMs = estimatedPrimaryDurationMs.takeIf { it > 0L },
                 ),
             )
+        }
+        if (lufsGainDb != null && abs(lufsGainDb) > 0.05) {
+            val lufsGainLinear = AudioDspMath.dbToLinear(lufsGainDb).toFloat().coerceIn(0.05f, 16f)
+            compositionAudioProcessors.add(GainProcessor(DefaultGainProvider.Builder(lufsGainLinear).build()))
+        }
+        if (lufsTruePeakDb != null) {
+            compositionAudioProcessors.add(LookaheadTruePeakLimiterProcessor(ceilingDb = lufsTruePeakDb))
         }
 
         val anyClipVideoEffect = primaryClips.any { it.second.hasVideoEffect }
@@ -816,13 +1328,14 @@ object VideoComposeEngine {
                     anyClipSpeedChange ||
                     hasExtraAudioTracks ||
                     hasAudioTrackEffects ||
-                    compositionAudioProcessors.isNotEmpty()
+                    compositionAudioProcessors.isNotEmpty() ||
+                    timelinePlan.usesDualLane
                 )
         ) {
             throw DeviceActionException(
                 DeviceDenial(
                     DeviceDenial.BAD_REQUEST,
-                    "transmuxAudio 不能与音频滤镜（gain/fade/skipSilence/pitch/sampleRate/channels）、变速或多音轨混音同时使用。",
+                    "transmuxAudio 不能与音频滤镜、母带处理、变速、转场或多音轨混音同时使用。",
                 ),
             )
         }
@@ -868,7 +1381,8 @@ object VideoComposeEngine {
             compBuilder.experimentalSetRetainHdrFromUltraHdrImage(true)
         }
 
-        val canTrimOptimize = primaryClips.size == 1 &&
+        val canTrimOptimize = !allRemoveVideo &&
+            primaryClips.size == 1 &&
             primaryClips[0].first == 0L &&
             primaryClips[0].second.hasClipping &&
             !anyClipImage &&
@@ -900,10 +1414,23 @@ object VideoComposeEngine {
             null
         }
 
+        val finalSize = targetOutSize ?: run {
+            val (w, h) = probeMediaDimensions(context, firstClipUri)
+            Size(if (w > 0) w else 1080, if (h > 0) h else 1920)
+        }
+
         return CompositionBuildResult(
             composition = compBuilder.build(),
+            sequences = sequences,
+            compositionAudioProcessors = compositionAudioProcessors,
             canTrimOptimize = canTrimOptimize,
             imageDecodeMaxDim = imageDecodeMaxDim,
+            estimatedDurationMs = estimatedPrimaryDurationMs,
+            outputWidth = finalSize.width,
+            outputHeight = finalSize.height,
+            isAudioOnly = allRemoveVideo,
+            primarySpeechRanges = detectedPrimarySpeech,
+            appliedLufsGainDb = lufsGainDb,
         )
     }
 
@@ -915,12 +1442,28 @@ object VideoComposeEngine {
         trackedBitmaps: MutableList<Bitmap>,
         preBlurTargetOutSize: Size? = null,
         coverOutputLayout: Boolean = false,
+        forceRemoveVideo: Boolean = false,
+        extraVideoEffects: List<Effect> = emptyList(),
+        extraAudioFadeInMs: Long = 0L,
+        extraAudioFadeOutMs: Long = 0L,
+        forceEqualPowerFade: Boolean = false,
     ): ClipBuildResult {
         val source = clip.optString("source").trim()
-        val uri = MediaPathResolver.resolveInputUri(context, source)
-        val isImage = isImageSource(context, uri, source, clip)
-        val removeAudio = clip.optBoolean("removeAudio", false)
-        val removeVideo = clip.optBoolean("removeVideo", false)
+        val rawUri = MediaPathResolver.resolveInputUri(context, source)
+        val hasFreezeAt = clip.has("freezeAtMs")
+        val uri: Uri
+        val isImage: Boolean
+        if (hasFreezeAt && !forceRemoveVideo) {
+            val freezeAtMs = clip.optLong("freezeAtMs", 0L).coerceAtLeast(0L)
+            val frozenFile = extractFreezeFrameToCache(context, rawUri, freezeAtMs, label)
+            uri = Uri.fromFile(frozenFile)
+            isImage = true
+        } else {
+            uri = rawUri
+            isImage = isImageSource(context, uri, source, clip)
+        }
+        val removeAudio = clip.optBoolean("removeAudio", false) || isImage
+        val removeVideo = forceRemoveVideo || clip.optBoolean("removeVideo", false)
 
         if (removeAudio && removeVideo) {
             throw DeviceActionException(
@@ -1095,6 +1638,19 @@ object VideoComposeEngine {
             videoEffects.add(loadColorLutEffect(context, lutPath, trackedBitmaps))
         }
 
+        PiGlEffects.parseCinemaColorGrade(clip.optJSONObject("colorGrade"), "$label.colorGrade")?.let {
+            videoEffects.add(it)
+        }
+        PiGlEffects.parseChromaKey(clip.opt("chromaKey"), "$label.chromaKey")?.let {
+            videoEffects.add(it)
+        }
+        PiGlEffects.parseLumaKey(clip.opt("lumaKey"), "$label.lumaKey")?.let {
+            videoEffects.add(it)
+        }
+        PiGlEffects.parseShapeMask(clip.optJSONObject("mask"), "$label.mask")?.let {
+            videoEffects.add(it)
+        }
+
         clip.optJSONObject("glsl")?.let { glsl ->
             videoEffects.add(wrapWithOptionalTimestamp(parseGlslEffect(glsl), glsl, "$label.glsl"))
         }
@@ -1117,19 +1673,30 @@ object VideoComposeEngine {
             videoEffects.add(MotionMatrixTransformation(motionSpec))
         }
 
-        val audioProcessors = buildAudioProcessors(
-            context = context,
-            uri = uri,
-            spec = clip,
-            startMs = startMs,
-            endMs = endMs,
-            speed = effectiveSpeed,
-            label = label,
-        )
+        val audioProcessors = if (removeAudio) {
+            ArrayList()
+        } else {
+            buildAudioProcessors(
+                context = context,
+                uri = uri,
+                spec = clip,
+                startMs = startMs,
+                endMs = endMs,
+                speed = effectiveSpeed,
+                label = label,
+                overrideTotalDurationMs = estDurMs.takeIf { it > 0L },
+                extraFadeInMs = extraAudioFadeInMs,
+                extraFadeOutMs = extraAudioFadeOutMs,
+                forceEqualPowerFade = forceEqualPowerFade,
+            )
+        }
 
         val clipVideoFps = clip.optDouble("frameRate", 0.0).toFloat()
         if (!isImage && clipVideoFps > 0f) {
             videoEffects.add(SafeFrameDropEffect(clipVideoFps.coerceIn(1f, 120f)))
+        }
+        if (extraVideoEffects.isNotEmpty()) {
+            videoEffects.addAll(extraVideoEffects)
         }
 
         val editedBuilder = EditedMediaItem.Builder(itemBuilder.build())
@@ -1175,11 +1742,36 @@ object VideoComposeEngine {
         )
     }
 
+    private fun extractFreezeFrameToCache(context: Context, uri: Uri, freezeAtMs: Long, label: String): File {
+        val mmr = MediaMetadataRetriever()
+        val bmp = try {
+            mmr.setDataSource(context, uri)
+            mmr.getFrameAtTime(freezeAtMs * 1000L, MediaMetadataRetriever.OPTION_CLOSEST)
+                ?: mmr.getFrameAtTime(freezeAtMs * 1000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+        } catch (err: Throwable) {
+            throw DeviceActionException(DeviceDenial(DeviceDenial.BAD_REQUEST, "$label.freezeAtMs 定格帧提取失败：${err.message}"))
+        } finally {
+            runCatching { mmr.release() }
+        } ?: throw DeviceActionException(DeviceDenial(DeviceDenial.BAD_REQUEST, "$label.freezeAtMs 未能提取到有效视频帧。"))
+
+        val outFile = File(context.cacheDir, "pi-freeze-${System.nanoTime()}.png")
+        try {
+            outFile.outputStream().buffered().use { stream ->
+                bmp.compress(Bitmap.CompressFormat.PNG, 100, stream)
+            }
+        } finally {
+            runCatching { if (!bmp.isRecycled) bmp.recycle() }
+        }
+        return outFile
+    }
+
     /**
      * Builds official Media3 audio processors:
-     *  - `SilenceSkippingAudioProcessor` when `skipSilence: true`
-     *  - `GainProcessor` backed by `DefaultGainProvider` (for constant gain + linear / equal-power
-     *    fades) or keyframed `GainProvider` (for BGM ducking `gainKeyframes`).
+     *  - `SilenceSkippingAudioProcessor`, `SonicAudioProcessor`, `ChannelMixingAudioProcessor`
+     *  - Full broadcast mastering chain via [AudioMasteringChainBuilder] (`noiseGate`, `denoise`,
+     *    `eq`, `deesser`, `compressor`, `multibandCompressor`, `saturation`, `stereoWidth`/`midGainDb`/`sideGainDb`,
+     *    `reverb`, `delay`, `soundscape`, `limiter`)
+     *  - `GainProcessor` backed by `DefaultGainProvider` or keyframed `GainProvider`
      */
     private fun buildAudioProcessors(
         context: Context,
@@ -1190,6 +1782,10 @@ object VideoComposeEngine {
         speed: Float,
         label: String,
         overrideTotalDurationMs: Long? = null,
+        extraFadeInMs: Long = 0L,
+        extraFadeOutMs: Long = 0L,
+        forceEqualPowerFade: Boolean = false,
+        extraGainKeyframes: List<GainKeyframe> = emptyList(),
     ): ArrayList<AudioProcessor> {
         val processors = ArrayList<AudioProcessor>()
 
@@ -1244,12 +1840,17 @@ object VideoComposeEngine {
             }
         }
 
+        // Broadcast & cinema mastering chain (EQ / De-esser / Compressor / Multiband / NoiseGate / Denoise / M-S / Reverb / Delay / Saturation / Limiter)
+        processors.addAll(AudioMasteringChainBuilder.buildFromSpec(spec, label))
+
         val hasGain = spec.has("gain")
         val baseGain = if (hasGain) spec.optDouble("gain", 1.0).toFloat().coerceIn(0f, 4f) else 1f
-        val fadeInMs = spec.optLong("fadeInMs", 0L).coerceAtLeast(0L)
-        val fadeOutMs = spec.optLong("fadeOutMs", 0L).coerceAtLeast(0L)
-        val equalPower = spec.optString("fadeCurve").trim().lowercase() in setOf("equal_power", "log", "smooth")
-        val keyframes = parseGainKeyframes(spec.optJSONArray("gainKeyframes"), label)
+        val fadeInMs = maxOf(spec.optLong("fadeInMs", 0L).coerceAtLeast(0L), extraFadeInMs)
+        val fadeOutMs = maxOf(spec.optLong("fadeOutMs", 0L).coerceAtLeast(0L), extraFadeOutMs)
+        val equalPower = forceEqualPowerFade ||
+            spec.optString("fadeCurve").trim().lowercase() in setOf("equal_power", "log", "smooth")
+        val explicitKeyframes = parseGainKeyframes(spec.optJSONArray("gainKeyframes"), label)
+        val keyframes = if (explicitKeyframes.isNotEmpty()) explicitKeyframes else extraGainKeyframes
 
         if (keyframes.isNotEmpty()) {
             val totalDurMs = if (fadeOutMs > 0L) {
@@ -1879,6 +2480,10 @@ object VideoComposeEngine {
             val kfLabel = "$label.keyframes[$i]"
             val tMs = k.optLong("timeMs", 0L).coerceAtLeast(0L)
             val s = k.optDouble("scale", base.scale.first.toDouble()).toFloat().coerceIn(0.05f, 4f)
+            val easing = k.optString("easing", "linear").trim().ifEmpty { "linear" }
+            if (!AudioDspMath.isValidEasingSpec(easing)) {
+                throw DeviceActionException(DeviceDenial(DeviceDenial.BAD_REQUEST, "$kfLabel.easing 不支持：'$easing'。"))
+            }
             list.add(
                 OverlayKeyframe(
                     timeUs = tMs * 1000L,
@@ -1888,6 +2493,7 @@ object VideoComposeEngine {
                     scaleY = if (k.has("scaleY")) k.optDouble("scaleY", s.toDouble()).toFloat().coerceIn(0.05f, 4f) else s,
                     alpha = k.optDouble("alpha", base.alphaScale.toDouble()).toFloat().coerceIn(0f, 1f),
                     rotation = k.optDouble("rotation", base.rotationDegrees.toDouble()).toFloat(),
+                    easing = easing,
                 ),
             )
         }
@@ -1931,13 +2537,14 @@ object VideoComposeEngine {
                         val a = keyframes[idx]
                         val b = keyframes[idx + 1]
                         if (presentationTimeUs in a.timeUs..b.timeUs) {
-                            val span = (b.timeUs - a.timeUs).coerceAtLeast(1L).toFloat()
-                            val f = ((presentationTimeUs - a.timeUs).toFloat() / span).coerceIn(0f, 1f)
+                            val span = (b.timeUs - a.timeUs).coerceAtLeast(1L).toDouble()
+                            val rawF = ((presentationTimeUs - a.timeUs).toDouble() / span).coerceIn(0.0, 1.0)
+                            val f = AudioDspMath.evaluateEasing(rawF, b.easing).toFloat()
                             x = a.x + (b.x - a.x) * f
                             y = a.y + (b.y - a.y) * f
-                            scaleX = a.scaleX + (b.scaleX - a.scaleX) * f
-                            scaleY = a.scaleY + (b.scaleY - a.scaleY) * f
-                            alpha = a.alpha + (b.alpha - a.alpha) * f
+                            scaleX = (a.scaleX + (b.scaleX - a.scaleX) * f).coerceIn(0.02f, 8f)
+                            scaleY = (a.scaleY + (b.scaleY - a.scaleY) * f).coerceIn(0.02f, 8f)
+                            alpha = (a.alpha + (b.alpha - a.alpha) * f).coerceIn(0f, 1f)
                             rotation = a.rotation + (b.rotation - a.rotation) * f
                             break
                         }
@@ -2045,6 +2652,15 @@ object VideoComposeEngine {
         }
     }
 
+    internal data class ClipMotionKeyframe(
+        val timeUs: Long,
+        val scale: Float = 1f,
+        val tx: Float = 0f,
+        val ty: Float = 0f,
+        val rotationDeg: Float = 0f,
+        val easing: String = "ease_in_out",
+    )
+
     internal data class ClipMotionSpec(
         val fromScale: Float = 1f,
         val toScale: Float = 1f,
@@ -2056,6 +2672,7 @@ object VideoComposeEngine {
         val toRotation: Float = 0f,
         val durationUs: Long,
         val easing: String = "ease_in_out",
+        val keyframes: List<ClipMotionKeyframe> = emptyList(),
     )
 
     internal data class MotionFrame(
@@ -2068,19 +2685,39 @@ object VideoComposeEngine {
     internal fun evaluateMotionFraction(presentationTimeUs: Long, durationUs: Long, easing: String): Float {
         if (durationUs <= 0L) return 1f
         val t = (presentationTimeUs.coerceAtLeast(0L).toDouble() / durationUs.toDouble()).coerceIn(0.0, 1.0)
-        val eased = when (easing.trim().lowercase(Locale.US)) {
-            "linear" -> t
-            "ease_in" -> t * t
-            "ease_out" -> 1.0 - (1.0 - t) * (1.0 - t)
-            else -> if (t < 0.5) 2.0 * t * t else 1.0 - (-2.0 * t + 2.0).let { it * it } / 2.0
-        }
-        return eased.toFloat().coerceIn(0f, 1f)
+        return AudioDspMath.evaluateEasing(t, easing).toFloat()
     }
 
     internal fun evaluateMotionParams(presentationTimeUs: Long, spec: ClipMotionSpec): MotionFrame {
+        if (spec.keyframes.isNotEmpty()) {
+            val kfs = spec.keyframes
+            val first = kfs.first()
+            val last = kfs.last()
+            if (presentationTimeUs <= first.timeUs) {
+                return MotionFrame(first.scale, first.tx, first.ty, first.rotationDeg)
+            }
+            if (presentationTimeUs >= last.timeUs) {
+                return MotionFrame(last.scale, last.tx, last.ty, last.rotationDeg)
+            }
+            for (i in 0 until kfs.size - 1) {
+                val a = kfs[i]
+                val b = kfs[i + 1]
+                if (presentationTimeUs in a.timeUs..b.timeUs) {
+                    val span = (b.timeUs - a.timeUs).coerceAtLeast(1L).toDouble()
+                    val raw = ((presentationTimeUs - a.timeUs).toDouble() / span).coerceIn(0.0, 1.0)
+                    val f = AudioDspMath.evaluateEasing(raw, b.easing).toFloat()
+                    return MotionFrame(
+                        scale = (a.scale + (b.scale - a.scale) * f).coerceIn(0.1f, 8f),
+                        tx = a.tx + (b.tx - a.tx) * f,
+                        ty = a.ty + (b.ty - a.ty) * f,
+                        rotationDeg = a.rotationDeg + (b.rotationDeg - a.rotationDeg) * f,
+                    )
+                }
+            }
+        }
         val f = evaluateMotionFraction(presentationTimeUs, spec.durationUs, spec.easing)
         return MotionFrame(
-            scale = spec.fromScale + (spec.toScale - spec.fromScale) * f,
+            scale = (spec.fromScale + (spec.toScale - spec.fromScale) * f).coerceIn(0.1f, 8f),
             tx = spec.fromX + (spec.toX - spec.fromX) * f,
             ty = spec.fromY + (spec.toY - spec.fromY) * f,
             rotationDeg = spec.fromRotation + (spec.toRotation - spec.fromRotation) * f,
@@ -2088,6 +2725,36 @@ object VideoComposeEngine {
     }
 
     private fun parseClipMotionSpec(obj: JSONObject, defaultDurationMs: Long, label: String): ClipMotionSpec {
+        val kfArr = obj.optJSONArray("keyframes")
+        val keyframes = if (kfArr != null && kfArr.length() > 0) {
+            val list = ArrayList<ClipMotionKeyframe>(kfArr.length())
+            for (i in 0 until kfArr.length()) {
+                val k = kfArr.optJSONObject(i) ?: continue
+                val tMs = k.optLong("timeMs", 0L).coerceAtLeast(0L)
+                val sc = k.optDouble("scale", 1.0).toFloat()
+                if (sc.isNaN() || sc <= 0f) {
+                    throw DeviceActionException(DeviceDenial(DeviceDenial.BAD_REQUEST, "$label.keyframes[$i].scale 必须大于 0。"))
+                }
+                val eas = k.optString("easing", "ease_in_out").trim().ifEmpty { "ease_in_out" }
+                if (!AudioDspMath.isValidEasingSpec(eas)) {
+                    throw DeviceActionException(DeviceDenial(DeviceDenial.BAD_REQUEST, "$label.keyframes[$i].easing 不支持：'$eas'。"))
+                }
+                list.add(
+                    ClipMotionKeyframe(
+                        timeUs = tMs * 1000L,
+                        scale = sc.coerceIn(0.1f, 8f),
+                        tx = k.optDouble("x", 0.0).toFloat().coerceIn(-2f, 2f),
+                        ty = k.optDouble("y", 0.0).toFloat().coerceIn(-2f, 2f),
+                        rotationDeg = k.optDouble("rotation", 0.0).toFloat(),
+                        easing = eas,
+                    ),
+                )
+            }
+            list.sortedBy { it.timeUs }
+        } else {
+            emptyList()
+        }
+
         val fromScale = obj.optDouble("fromScale", 1.0).toFloat()
         val toScale = obj.optDouble("toScale", fromScale.toDouble()).toFloat()
         if (fromScale <= 0f || toScale <= 0f || fromScale.isNaN() || toScale.isNaN()) {
@@ -2101,10 +2768,10 @@ object VideoComposeEngine {
         if (durationMs <= 0L) {
             throw DeviceActionException(DeviceDenial(DeviceDenial.BAD_REQUEST, "$label.durationMs 必须大于 0。"))
         }
-        val easing = obj.optString("easing", "ease_in_out").trim().lowercase(Locale.US)
-        if (easing !in setOf("linear", "ease_in", "ease_out", "ease_in_out")) {
+        val easing = obj.optString("easing", "ease_in_out").trim()
+        if (!AudioDspMath.isValidEasingSpec(easing)) {
             throw DeviceActionException(
-                DeviceDenial(DeviceDenial.BAD_REQUEST, "$label.easing 不支持：'$easing'（支持 linear / ease_in / ease_out / ease_in_out）。"),
+                DeviceDenial(DeviceDenial.BAD_REQUEST, "$label.easing 不支持：'$easing'（支持 linear / ease / ease_in / ease_out / ease_in_out / spring / bounce / cubic_bezier(x1,y1,x2,y2)）。"),
             )
         }
         return ClipMotionSpec(
@@ -2118,6 +2785,7 @@ object VideoComposeEngine {
             toRotation = obj.optDouble("toRotation", obj.optDouble("fromRotation", 0.0)).toFloat(),
             durationUs = durationMs * 1000L,
             easing = easing,
+            keyframes = keyframes,
         )
     }
 
@@ -2402,8 +3070,16 @@ object VideoComposeEngine {
                 }
 
                 "subtitles", "subtitle" -> {
-                    val cues = resolveSubtitleCues(context, spec, i)
+                    val karaoke = spec.optBoolean("karaoke", false)
+                    val cues = resolveSubtitleCues(context, spec, i, autoDistributeKaraoke = karaoke)
                     if (cues.isEmpty()) continue
+                    val hasAnyWords = cues.any { it.words.isNotEmpty() }
+                    val highlightColor = parseColorOrDefault(spec.optString("highlightColor"), Color.rgb(255, 224, 71))
+                    val highlightBgColor = spec.optString("highlightBgColor").trim().takeIf { it.isNotEmpty() }?.let {
+                        parseColorOrDefault(it, Color.TRANSPARENT)
+                    } ?: Color.TRANSPARENT
+                    val animation = spec.optString("animation", if (karaoke || hasAnyWords) "pop" else "none")
+                        .trim().lowercase(Locale.US)
                     list.add(
                         SubtitleCanvasOverlay(
                             cues = cues,
@@ -2417,6 +3093,10 @@ object VideoComposeEngine {
                             maxWidthPx = spec.optInt("maxWidthPx", autoMaxWidthPx).coerceIn(160, 3600),
                             bold = spec.optBoolean("bold", true),
                             customTypeface = loadOptionalTypeface(context, spec, "overlays[$i]"),
+                            karaokeEnabled = karaoke || hasAnyWords,
+                            highlightColor = highlightColor,
+                            highlightBgColor = highlightBgColor,
+                            animation = animation,
                             visibleSettings = visibleSettings,
                             hiddenSettings = hiddenSettings,
                             startUs = startUs,
@@ -2511,44 +3191,126 @@ object VideoComposeEngine {
         }
     }
 
+    internal data class SubtitleWord(
+        val startUs: Long,
+        val endUs: Long,
+        val text: String,
+        val charStart: Int,
+        val charEnd: Int,
+    )
 
     internal data class SubtitleCue(
         val startUs: Long,
         val endUs: Long,
         val text: String,
+        val words: List<SubtitleWord> = emptyList(),
     )
 
-    private fun resolveSubtitleCues(context: Context, spec: JSONObject, index: Int): List<SubtitleCue> {
+    private fun resolveSubtitleCues(
+        context: Context,
+        spec: JSONObject,
+        index: Int,
+        autoDistributeKaraoke: Boolean = false,
+    ): List<SubtitleCue> {
         val inline = spec.optJSONArray("cues")
-        if (inline != null && inline.length() > 0) {
+        val rawCues: List<SubtitleCue> = if (inline != null && inline.length() > 0) {
             val out = ArrayList<SubtitleCue>(inline.length())
             for (j in 0 until inline.length()) {
                 val item = inline.optJSONObject(j) ?: continue
-                val text = item.optString("text").trim()
-                if (text.isEmpty()) continue
                 val sMs = item.optLong("startMs", -1L)
                 val eMs = item.optLong("endMs", -1L)
-                if (sMs >= 0L && eMs > sMs) {
-                    out.add(SubtitleCue(sMs * 1000L, eMs * 1000L, text))
+                if (sMs < 0L || eMs <= sMs) continue
+                val wordsArr = item.optJSONArray("words")
+                if (wordsArr != null && wordsArr.length() > 0) {
+                    val sb = StringBuilder()
+                    val words = ArrayList<SubtitleWord>(wordsArr.length())
+                    for (k in 0 until wordsArr.length()) {
+                        val wObj = wordsArr.optJSONObject(k) ?: continue
+                        val wt = wObj.optString("text").trim()
+                        if (wt.isEmpty()) continue
+                        val ws = wObj.optLong("startMs", sMs).coerceAtLeast(0L) * 1000L
+                        val we = wObj.optLong("endMs", eMs).coerceAtLeast(ws / 1000L + 1L) * 1000L
+                        if (sb.isNotEmpty() && !isCjkChar(wt.first()) && !isCjkChar(sb.last())) {
+                            sb.append(' ')
+                        }
+                        val cStart = sb.length
+                        sb.append(wt)
+                        words.add(SubtitleWord(ws, we, wt, cStart, sb.length))
+                    }
+                    val fullText = item.optString("text").trim().ifEmpty { sb.toString() }
+                    if (fullText.isNotEmpty()) {
+                        out.add(SubtitleCue(sMs * 1000L, eMs * 1000L, fullText, words))
+                    }
+                } else {
+                    val text = item.optString("text").trim()
+                    if (text.isNotEmpty()) {
+                        out.add(SubtitleCue(sMs * 1000L, eMs * 1000L, text))
+                    }
                 }
             }
-            return out.sortedBy { it.startUs }
+            out.sortedBy { it.startUs }
+        } else {
+            val inlineText = spec.optString("text").trim()
+            if (inlineText.isNotEmpty()) {
+                parseSubtitleCues(inlineText)
+            } else {
+                val rawSource = spec.optString("source").trim().ifEmpty { spec.optString("path").trim() }
+                if (rawSource.isEmpty()) {
+                    throw DeviceActionException(
+                        DeviceDenial(
+                            DeviceDenial.BAD_REQUEST,
+                            "overlays[$index] (subtitles) 需要提供 source（.srt/.vtt 路径）、text（内联 SRT/WebVTT）或 cues 数组。",
+                        ),
+                    )
+                }
+                val file = MediaPathResolver.resolveExistingFile(context, rawSource)
+                parseSubtitleCues(decodeSubtitleBytes(file.readBytes()))
+            }
         }
-        val inlineText = spec.optString("text").trim()
-        if (inlineText.isNotEmpty()) {
-            return parseSubtitleCues(inlineText)
+
+        if (!autoDistributeKaraoke) return rawCues
+        return rawCues.map { cue ->
+            if (cue.words.isNotEmpty()) cue else cue.copy(words = distributeKaraokeWords(cue.text, cue.startUs, cue.endUs))
         }
-        val rawSource = spec.optString("source").trim().ifEmpty { spec.optString("path").trim() }
-        if (rawSource.isEmpty()) {
-            throw DeviceActionException(
-                DeviceDenial(
-                    DeviceDenial.BAD_REQUEST,
-                    "overlays[$index] (subtitles) 需要提供 source（.srt/.vtt 路径）、text（内联 SRT/WebVTT）或 cues 数组。",
-                ),
-            )
+    }
+
+    private fun isCjkChar(ch: Char): Boolean {
+        val code = ch.code
+        return (code in 0x4E00..0x9FFF) || (code in 0x3400..0x4DBF) || (code in 0x3040..0x30FF) || (code in 0xAC00..0xD7AF)
+    }
+
+    /**
+     * Tokenizes Latin words and CJK characters across [startUs..endUs] proportionally so karaoke
+     * highlighting works cleanly even on plain SRT/VTT cues without manual word timestamps.
+     */
+    internal fun distributeKaraokeWords(text: String, startUs: Long, endUs: Long): List<SubtitleWord> {
+        val tokens = ArrayList<Triple<String, Int, Int>>()
+        var i = 0
+        while (i < text.length) {
+            val ch = text[i]
+            if (ch.isWhitespace()) {
+                i++
+                continue
+            }
+            if (isCjkChar(ch)) {
+                tokens.add(Triple(ch.toString(), i, i + 1))
+                i++
+            } else {
+                val s = i
+                while (i < text.length && !text[i].isWhitespace() && !isCjkChar(text[i])) i++
+                tokens.add(Triple(text.substring(s, i), s, i))
+            }
         }
-        val file = MediaPathResolver.resolveExistingFile(context, rawSource)
-        return parseSubtitleCues(decodeSubtitleBytes(file.readBytes()))
+        if (tokens.isEmpty()) return emptyList()
+        val spanUs = (endUs - startUs).coerceAtLeast(1000L)
+        val totalWeight = tokens.sumOf { it.first.length.coerceAtLeast(1) }.coerceAtLeast(1)
+        var acc = 0
+        return tokens.map { (tok, cs, ce) ->
+            val wStart = startUs + (spanUs * acc) / totalWeight
+            acc += tok.length.coerceAtLeast(1)
+            val wEnd = startUs + (spanUs * acc) / totalWeight
+            SubtitleWord(wStart, wEnd.coerceAtLeast(wStart + 1L), tok, cs, ce)
+        }
     }
 
     /**
@@ -2592,7 +3354,10 @@ object VideoComposeEngine {
         extraStrokePx: Int,
     ): Int = (maxLayoutHeightPx.coerceAtLeast(24) + paddingPx * 2 + extraStrokePx + 12).coerceIn(64, 1440)
 
-    /** Parses standard SubRip (.srt) and WebVTT (.vtt) subtitle files into sorted microsecond cues. */
+    /**
+     * Parses standard SubRip (.srt) and WebVTT (.vtt) subtitle files into sorted microsecond cues,
+     * including WebVTT inline word timestamps (`<00:01.200>word`) for karaoke rendering!
+     */
     internal fun parseSubtitleCues(rawText: String): List<SubtitleCue> {
         val normalized = rawText
             .removePrefix("\uFEFF")
@@ -2602,6 +3367,8 @@ object VideoComposeEngine {
         val cues = ArrayList<SubtitleCue>()
         val htmlTagRegex = Regex("<[^>]+>")
         val assTagRegex = Regex("""\{\\[^}]*\}""")
+        val vttInlineTsRegex = Regex("""<(\d{1,2}:\d{2}(?::\d{2})?[.,]\d{1,3})>""")
+
         for (block in blocks) {
             val lines = block.lines().map { it.trimEnd() }.filter { it.isNotBlank() }
             if (lines.isEmpty()) continue
@@ -2617,14 +3384,66 @@ object VideoComposeEngine {
             val endToken = parts[1].trim().split(Regex("\\s+")).firstOrNull() ?: continue
             val endUs = parseSubtitleTimestampUs(endToken) ?: continue
             if (endUs <= startUs) continue
-            val body = lines.subList(timingIdx + 1, lines.size)
-                .joinToString("\n") { it.replace(htmlTagRegex, "").replace(assTagRegex, "").trim() }
-                .trim()
-            if (body.isNotEmpty()) {
-                cues.add(SubtitleCue(startUs, endUs, body))
+
+            val rawBody = lines.subList(timingIdx + 1, lines.size).joinToString("\n")
+            val hasInlineVttTs = vttInlineTsRegex.containsMatchIn(rawBody)
+            if (hasInlineVttTs) {
+                val (cleanBody, words) = parseVttInlineWords(rawBody, startUs, endUs, vttInlineTsRegex, htmlTagRegex, assTagRegex)
+                if (cleanBody.isNotEmpty()) {
+                    cues.add(SubtitleCue(startUs, endUs, cleanBody, words))
+                }
+            } else {
+                val body = lines.subList(timingIdx + 1, lines.size)
+                    .joinToString("\n") { it.replace(htmlTagRegex, "").replace(assTagRegex, "").trim() }
+                    .trim()
+                if (body.isNotEmpty()) {
+                    cues.add(SubtitleCue(startUs, endUs, body))
+                }
             }
         }
         return cues.sortedBy { it.startUs }
+    }
+
+    private fun parseVttInlineWords(
+        rawBody: String,
+        cueStartUs: Long,
+        cueEndUs: Long,
+        tsRegex: Regex,
+        htmlTagRegex: Regex,
+        assTagRegex: Regex,
+    ): Pair<String, List<SubtitleWord>> {
+        val rawSegments = ArrayList<Pair<Long, String>>()
+        var curTs = cueStartUs
+        var lastEnd = 0
+        for (m in tsRegex.findAll(rawBody)) {
+            val chunk = rawBody.substring(lastEnd, m.range.first)
+                .replace(htmlTagRegex, "").replace(assTagRegex, "")
+            if (chunk.isNotBlank()) rawSegments.add(curTs to chunk)
+            curTs = parseSubtitleTimestampUs(m.groupValues[1]) ?: curTs
+            lastEnd = m.range.last + 1
+        }
+        val tail = rawBody.substring(lastEnd).replace(htmlTagRegex, "").replace(assTagRegex, "")
+        if (tail.isNotBlank()) rawSegments.add(curTs to tail)
+
+        val sb = StringBuilder()
+        val words = ArrayList<SubtitleWord>(rawSegments.size)
+        for (idx in rawSegments.indices) {
+            val (segStart, segRaw) = rawSegments[idx]
+            val segEnd = if (idx + 1 < rawSegments.size) {
+                rawSegments[idx + 1].first.coerceAtLeast(segStart + 1L)
+            } else {
+                cueEndUs.coerceAtLeast(segStart + 1L)
+            }
+            val clean = segRaw.trim()
+            if (clean.isEmpty()) continue
+            if (sb.isNotEmpty() && !isCjkChar(clean.first()) && !isCjkChar(sb.last())) {
+                sb.append(' ')
+            }
+            val cStart = sb.length
+            sb.append(clean)
+            words.add(SubtitleWord(segStart, segEnd, clean, cStart, sb.length))
+        }
+        return sb.toString().trim() to words
     }
 
     private fun parseSubtitleTimestampUs(raw: String): Long? {
@@ -2658,6 +3477,10 @@ object VideoComposeEngine {
         maxWidthPx: Int,
         bold: Boolean,
         customTypeface: Typeface? = null,
+        private val karaokeEnabled: Boolean = false,
+        private val highlightColor: Int = Color.rgb(255, 224, 71),
+        private val highlightBgColor: Int = Color.TRANSPARENT,
+        private val animation: String = "none",
         private val visibleSettings: StaticOverlaySettings,
         private val hiddenSettings: StaticOverlaySettings,
         private val startUs: Long,
@@ -2694,6 +3517,7 @@ object VideoComposeEngine {
         private val canvasH: Int
 
         private var lastCueIndex = -1
+        private var lastActiveWordIndex = -2
         private var cachedTextLayout: StaticLayout? = null
         private var cachedStrokeLayout: StaticLayout? = null
         private var cachedTextWidth = 0f
@@ -2720,7 +3544,6 @@ object VideoComposeEngine {
         }
 
         private fun findCueIndex(presentationTimeUs: Long): Int {
-            // Fast path: check current or next cue sequentially (monotonic timestamps during Transformer export).
             if (lastCueIndex in cues.indices) {
                 val cur = cues[lastCueIndex]
                 if (presentationTimeUs in cur.startUs..cur.endUs) return lastCueIndex
@@ -2737,26 +3560,67 @@ object VideoComposeEngine {
             return -1
         }
 
+        private fun findActiveWordIndex(cue: SubtitleCue, presentationTimeUs: Long): Int {
+            if (!karaokeEnabled || cue.words.isEmpty()) return -1
+            var active = -1
+            for (i in cue.words.indices) {
+                val w = cue.words[i]
+                if (presentationTimeUs >= w.startUs) active = i else break
+            }
+            return active
+        }
+
         override fun onDraw(canvas: Canvas, presentationTimeUs: Long) {
             canvas.drawColor(Color.TRANSPARENT, android.graphics.PorterDuff.Mode.CLEAR)
             val idx = findCueIndex(presentationTimeUs)
             if (idx < 0) return
-            if (idx != lastCueIndex || cachedTextLayout == null) {
-                val text = cues[idx].text
+            val cue = cues[idx]
+            val activeWordIdx = findActiveWordIndex(cue, presentationTimeUs)
+
+            if (idx != lastCueIndex || activeWordIdx != lastActiveWordIndex || cachedTextLayout == null) {
+                val text = cue.text
                 val measured = text.lines().maxOfOrNull { textPaint.measureText(it) } ?: 64f
                 val w = measured.roundToInt().coerceIn(32, contentMaxW)
                 cachedTextWidth = w.toFloat()
-                cachedTextLayout = StaticLayout.Builder.obtain(text, 0, text.length, textPaint, w)
+
+                val styled: CharSequence = if (karaokeEnabled && activeWordIdx in cue.words.indices) {
+                    val sp = SpannableString(text)
+                    val isFill = animation == "karaoke_fill"
+                    if (isFill) {
+                        val endChar = cue.words[activeWordIdx].charEnd.coerceIn(0, text.length)
+                        if (endChar > 0) {
+                            sp.setSpan(ForegroundColorSpan(highlightColor), 0, endChar, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
+                        }
+                    } else {
+                        val aw = cue.words[activeWordIdx]
+                        val cs = aw.charStart.coerceIn(0, text.length)
+                        val ce = aw.charEnd.coerceIn(cs, text.length)
+                        if (ce > cs) {
+                            sp.setSpan(ForegroundColorSpan(highlightColor), cs, ce, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
+                            if (highlightBgColor != Color.TRANSPARENT) {
+                                sp.setSpan(BackgroundColorSpan(highlightBgColor), cs, ce, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
+                            }
+                        }
+                    }
+                    sp
+                } else {
+                    text
+                }
+
+                cachedTextLayout = StaticLayout.Builder.obtain(styled, 0, styled.length, textPaint, w)
                     .setAlignment(Layout.Alignment.ALIGN_CENTER)
                     .setIncludePad(true)
                     .build()
-                cachedStrokeLayout = strokePaint?.let { sp ->
-                    StaticLayout.Builder.obtain(text, 0, text.length, sp, w)
-                        .setAlignment(Layout.Alignment.ALIGN_CENTER)
-                        .setIncludePad(true)
-                        .build()
+                if (idx != lastCueIndex || cachedStrokeLayout == null) {
+                    cachedStrokeLayout = strokePaint?.let { sp ->
+                        StaticLayout.Builder.obtain(text, 0, text.length, sp, w)
+                            .setAlignment(Layout.Alignment.ALIGN_CENTER)
+                            .setIncludePad(true)
+                            .build()
+                    }
                 }
                 lastCueIndex = idx
+                lastActiveWordIndex = activeWordIdx
             }
             val layout = cachedTextLayout ?: return
             val inset = strokeWidth + 4f
@@ -2765,12 +3629,38 @@ object VideoComposeEngine {
             val left = (canvasW - boxW) / 2f
             val top = (canvasH - boxH)
             val boxRect = RectF(left, top, left + boxW, top + boxH)
+
+            // Optional crisp cue entrance animation (first 160ms of each cue)
+            val cueElapsedUs = (presentationTimeUs - cue.startUs).coerceAtLeast(0L)
+            val animFrac = (cueElapsedUs.toDouble() / 160_000.0).coerceIn(0.0, 1.0)
+            canvas.save()
+            when (animation) {
+                "pop" -> {
+                    val s = (0.88 + 0.12 * AudioDspMath.evaluateEasing(animFrac, "spring")).toFloat().coerceIn(0.85f, 1.08f)
+                    canvas.scale(s, s, boxRect.centerX(), boxRect.centerY())
+                }
+                "slide_up" -> {
+                    val dy = ((1.0 - AudioDspMath.evaluateEasing(animFrac, "ease_out")) * 16.0).toFloat()
+                    canvas.translate(0f, dy)
+                }
+            }
+            val savedAlpha = if (animation == "fade" && animFrac < 1.0) {
+                val a = (animFrac * 255.0).roundToInt().coerceIn(0, 255)
+                val layer = canvas.saveLayerAlpha(boxRect, a)
+                layer
+            } else {
+                -1
+            }
+
             canvas.drawRoundRect(boxRect, cornerRadius, cornerRadius, bgPaint)
             canvas.save()
             canvas.clipRect(boxRect)
             canvas.translate(left + paddingPx + inset, top + paddingPx + inset)
             cachedStrokeLayout?.draw(canvas)
             layout.draw(canvas)
+            canvas.restore()
+
+            if (savedAlpha >= 0) canvas.restoreToCount(savedAlpha)
             canvas.restore()
         }
 
@@ -2832,13 +3722,106 @@ object VideoComposeEngine {
         "h264", "avc", "video/avc" -> MimeTypes.VIDEO_H264
         "h265", "hevc", "video/hevc" -> MimeTypes.VIDEO_H265
         "av1", "video/av01" -> MimeTypes.VIDEO_AV1
+        "vp9", "video/x-vnd.on2.vp9" -> MimeTypes.VIDEO_VP9
+        "vp8", "video/x-vnd.on2.vp8" -> MimeTypes.VIDEO_VP8
         else -> null
     }
 
     private fun normalizeAudioMime(raw: String?): String? = when (raw?.trim()?.lowercase()) {
         "aac", "audio/mp4a-latm" -> MimeTypes.AUDIO_AAC
         "opus", "audio/opus" -> MimeTypes.AUDIO_OPUS
+        "vorbis", "audio/vorbis" -> MimeTypes.AUDIO_VORBIS
         else -> null
+    }
+
+    /**
+     * Zero-video-reencode Media3 mux pass combining a rendered video-only MP4 (from `web_render` /
+     * `shader_render`) with an audio track (`source` + optional `startMs`/`endMs`/`gain`/`fadeInMs`/
+     * `fadeOutMs`/`loop`/mastering), trimming audio cleanly to the rendered video's exact duration.
+     */
+    internal fun muxAudioIntoRenderedVideo(
+        context: Context,
+        rawVideoFile: File,
+        audioSpecRaw: Any?,
+        videoDurationMs: Long,
+        outFile: File,
+    ) {
+        val appContext = context.applicationContext
+        val audioObj = when (audioSpecRaw) {
+            is String -> JSONObject().put("source", audioSpecRaw)
+            is JSONObject -> audioSpecRaw
+            else -> throw DeviceActionException(DeviceDenial(DeviceDenial.BAD_REQUEST, "audio 参数必须是音频路径字符串或配置对象。"))
+        }
+        val source = audioObj.optString("source").trim().ifEmpty { audioObj.optString("path").trim() }
+        if (source.isEmpty()) {
+            throw DeviceActionException(DeviceDenial(DeviceDenial.BAD_REQUEST, "audio.source 不能为空。"))
+        }
+        val audioUri = MediaPathResolver.resolveInputUri(appContext, source)
+        val audioItemBuilder = MediaItem.Builder().setUri(audioUri)
+        val (aStartMs, aEndMs) = validateAndApplyClipping(audioItemBuilder, audioObj, "audio")
+        val audioProcs = buildAudioProcessors(
+            context = appContext,
+            uri = audioUri,
+            spec = audioObj,
+            startMs = aStartMs,
+            endMs = aEndMs,
+            speed = 1f,
+            label = "audio",
+            overrideTotalDurationMs = videoDurationMs.takeIf { it > 0L },
+        )
+        val videoItem = EditedMediaItem.Builder(MediaItem.fromUri(Uri.fromFile(rawVideoFile)))
+            .setRemoveAudio(true)
+            .build()
+        val videoSeq = EditedMediaItemSequence.Builder(setOf(C.TRACK_TYPE_VIDEO))
+            .addItem(videoItem)
+            .build()
+        val audioItem = EditedMediaItem.Builder(audioItemBuilder.build())
+            .setRemoveVideo(true)
+            .setEffects(Effects(audioProcs, emptyList()))
+            .build()
+        val audioSeqBuilder = EditedMediaItemSequence.Builder(setOf(C.TRACK_TYPE_AUDIO))
+        val gapMs = audioObj.optLong("gapMs", 0L).coerceAtLeast(0L)
+        if (gapMs > 0L) audioSeqBuilder.addGap(gapMs * 1000L)
+        audioSeqBuilder.addItem(audioItem)
+        if (audioObj.optBoolean("loop", true)) audioSeqBuilder.setIsLooping(true)
+
+        val comp = Composition.Builder(listOf(videoSeq, audioSeqBuilder.build()))
+            .setTransmuxVideo(true)
+            .build()
+
+        val latch = java.util.concurrent.CountDownLatch(1)
+        val errRef = AtomicReference<Throwable?>(null)
+        transformerHandler.post {
+            try {
+                if (outFile.exists()) outFile.delete()
+                val t = Transformer.Builder(appContext)
+                    .setLooper(transformerThread.looper)
+                    .setMuxerFactory(PiMuxerFactory.createTransformerMuxerFactory(PiMuxerFactory.OutputContainer.MP4))
+                    .addListener(
+                        object : Transformer.Listener {
+                            override fun onCompleted(composition: Composition, exportResult: ExportResult) {
+                                latch.countDown()
+                            }
+                            override fun onError(composition: Composition, exportResult: ExportResult, exportException: ExportException) {
+                                errRef.set(exportException)
+                                latch.countDown()
+                            }
+                        },
+                    )
+                    .build()
+                t.start(comp, outFile.absolutePath)
+            } catch (err: Throwable) {
+                errRef.set(err)
+                latch.countDown()
+            }
+        }
+        val ok = latch.await(120L, TimeUnit.SECONDS)
+        if (!ok) {
+            throw DeviceActionException(DeviceDenial(DeviceDenial.ERROR, "音频合流超时（>120s）。"))
+        }
+        errRef.get()?.let { err ->
+            throw DeviceActionException(DeviceDenial(DeviceDenial.ERROR, "音频合流失败：${err.message ?: err::class.java.simpleName}"))
+        }
     }
 
     internal fun normalizeBitrateMode(raw: String?): Int? {

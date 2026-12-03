@@ -580,7 +580,10 @@ class PiEngineService : Service() {
             return when (trimmed) {
                 "queued" -> if (isZh) "排队中" else "Queued"
                 "preparing" -> if (isZh) "准备中" else "Preparing"
+                "analyzing_audio" -> if (isZh) "分析音频" else "Analyzing audio"
                 "encoding" -> if (isZh) "编码中" else "Encoding"
+                "muxing_audio" -> if (isZh) "合入音轨" else "Muxing audio"
+                "saving_to_gallery" -> if (isZh) "保存相册" else "Saving to gallery"
                 "finalizing" -> if (isZh) "保存中" else "Finalizing"
                 "loading_page" -> if (isZh) "加载页面" else "Loading page"
                 "capturing_image" -> if (isZh) "截图中" else "Capturing"

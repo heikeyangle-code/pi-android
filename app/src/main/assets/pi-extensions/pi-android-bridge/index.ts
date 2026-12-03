@@ -2,12 +2,12 @@
  * Built-in Pi 1.7.0 extension (`builtin:pi-android-bridge`).
  *
  * 6 focused native Android tools across 4 opt-in capability groups:
- *  - `media_library`    [direct]   MediaStore list/albums, Media3 Inspector/EXIF/UltraHDR inspect, EXIF strip/write, Media3 FrameExtractor keyframes/thumbnail, import/save
- *  - `video_compose`    [direct]   Media3 Transformer 1.11.1 timeline (multi-track PiP/split-screen, SingleColorLut, LanczosResample, GainProcessor/ducking, SilenceSkipping, CanvasOverlay, piecewise speed, GLSL)
+ *  - `media_library`    [direct]   MediaStore list/albums, Media3 Inspector/EXIF/UltraHDR inspect, EXIF strip/write, Media3 FrameExtractor keyframes/thumbnail/contact_sheet/scene_cuts, ITU-R BS.1770-4 analyze_audio (LUFS/TruePeak/BPM/VAD/waveform), import/save
+ *  - `video_compose`    [direct]   Media3 Transformer 1.11.1 studio timeline (19 dual-lane transitions, 3-way Cinema color grade + ACES + LUT, Chroma/Luma key, SDF masks, freeze frame, CSS cubic-bezier/spring/bounce keyframes, karaoke subtitles, 2-pass LUFS + pro audio mastering chain + Dynamic EQ ducking, mp4/fmp4/m4a/aac/ogg/webm/wav, resume, real-time CompositionPlayer drafts)
  *  - `android_shizuku`  [direct]   Full Android shell via official Shizuku UserService (streaming pipes, stdin/env, process-group cleanup, packages/prop queries)
  *  - `web_browser`      [deferred] Persistent hardware WebView sessions (open, eval/Promise, click, type, scroll, extract, screenshot, pdf, network/blockMedia, ProfileStore isolation, cookies, close)
- *  - `web_render`       [deferred] Deterministic HTML/SVG/Canvas/WebGL or URL -> MP4/PNG/JPG/WebP/PDF via WebView + WebViewAssetLoader + EGL MediaCodec
- *  - `shader_render`    [deferred] Android 13+ AGSL RuntimeShader + multi-pass RenderEffect + EGL MediaCodec (fitMode, DECAL, blurRadius, opaque)
+ *  - `web_render`       [deferred] Deterministic HTML/SVG/Canvas/WebGL or URL -> MP4 (with optional zero-reencode audio muxing)/PNG/JPG/WebP/PDF via WebView + WebViewAssetLoader + EGL MediaCodec
+ *  - `shader_render`    [deferred] Android 13+ AGSL RuntimeShader + multi-pass RenderEffect + EGL MediaCodec (with optional audio muxing, fitMode, DECAL, blurRadius, opaque)
  *
  * Follows official Pi 1.7.0 Extension API:
  *  - `prepareArguments` parameter normalization
@@ -97,26 +97,53 @@ const GenericResultSchema = Type.Object(
 );
 
 const MediaLibraryParams = Type.Object({
-	action: StringEnum(["list", "albums", "inspect", "exif", "frames", "import", "save"] as const),
+	action: StringEnum([
+		"list",
+		"albums",
+		"inspect",
+		"exif",
+		"frames",
+		"import",
+		"save",
+		"analyze_audio",
+		"contact_sheet",
+		"scene_cuts",
+	] as const),
 	type: Type.Optional(StringEnum(["all", "video", "image", "audio"] as const)),
 	query: Type.Optional(Type.String()),
 	album: Type.Optional(Type.String()),
 	limit: Type.Optional(Type.Number()),
 	offset: Type.Optional(Type.Number()),
-	source: Type.Optional(Type.String({ description: "unified input path or content:// URI for inspect/exif/frames/import/save (path/uri also accepted as aliases)" })),
+	source: Type.Optional(Type.String({ description: "unified input path or content:// URI for inspect/exif/frames/analyze_audio/contact_sheet/scene_cuts/import/save (path/uri also accepted as aliases)" })),
 	stripAll: Type.Optional(Type.Boolean({ description: "exif: strip GPS/device/privacy EXIF tags" })),
 	tags: Type.Optional(Type.Record(Type.String(), Type.Any(), { description: "exif: tags to write (artist, copyright, description, userComment, dateTime, make, model, orientation)" })),
-	outputPath: Type.Optional(Type.String({ description: "exif: optional output file path" })),
+	outputPath: Type.Optional(Type.String({ description: "exif/contact_sheet/scene_cuts: optional output file path" })),
 	timestampsMs: Type.Optional(Type.Array(Type.Number())),
 	intervalMs: Type.Optional(Type.Number({ description: "frames: auto-sample interval ms" })),
 	thumbnail: Type.Optional(Type.Boolean({ description: "frames: extract single smart representative thumbnail via Media3 FrameExtractor.getThumbnail()" })),
-	exact: Type.Optional(Type.Boolean({ description: "frames: frame-exact decode (SeekParameters.EXACT)" })),
+	exact: Type.Optional(Type.Boolean({ description: "frames/contact_sheet: frame-exact decode (SeekParameters.EXACT)" })),
 	async: Type.Optional(Type.Boolean({ description: "frames: run as tracked background job with progress" })),
 	maxWidth: Type.Optional(Type.Number()),
 	outputDir: Type.Optional(Type.String()),
 	format: Type.Optional(StringEnum(["jpg", "png", "webp"] as const)),
 	quality: Type.Optional(Type.Number({ description: "1..100 for jpg/webp" })),
-	inlineImage: Type.Optional(Type.Boolean({ description: "frames: attach up to 4 extracted frames directly as ImageContent" })),
+	inlineImage: Type.Optional(Type.Boolean({ description: "frames/contact_sheet/scene_cuts: attach extracted image(s) directly as ImageContent" })),
+	columns: Type.Optional(Type.Number({ description: "contact_sheet: grid columns (1..10, default 4)" })),
+	rows: Type.Optional(Type.Number({ description: "contact_sheet: grid rows (1..10, default 4)" })),
+	tileWidth: Type.Optional(Type.Number({ description: "contact_sheet: width of each tile in px (default 320)" })),
+	startMs: Type.Optional(Type.Number({ description: "analyze_audio/contact_sheet: optional trim start ms" })),
+	endMs: Type.Optional(Type.Number({ description: "analyze_audio/contact_sheet: optional trim end ms" })),
+	showTimestamps: Type.Optional(Type.Boolean({ description: "contact_sheet: draw MM:SS.d timestamp badges (default true)" })),
+	silenceThresholdDb: Type.Optional(Type.Number({ description: "analyze_audio: VAD silence threshold dBFS (default -38)" })),
+	minSilenceMs: Type.Optional(Type.Number({ description: "analyze_audio: minimum silence gap ms (default 350)" })),
+	paddingMs: Type.Optional(Type.Number({ description: "analyze_audio: speech interval padding ms (default 60)" })),
+	waveformBuckets: Type.Optional(Type.Number({ description: "analyze_audio: waveform peak buckets (default 96)" })),
+	computeBeats: Type.Optional(Type.Boolean({ description: "analyze_audio: detect spectral-flux onset beats & BPM (default true)" })),
+	sampleIntervalMs: Type.Optional(Type.Number({ description: "scene_cuts: sampling interval ms (0 = auto)" })),
+	threshold: Type.Optional(Type.Number({ description: "scene_cuts: HSV Bhattacharyya cut threshold 0.05..0.95 (default 0.36)" })),
+	minShotDurationMs: Type.Optional(Type.Number({ description: "scene_cuts: minimum shot duration ms (default 800)" })),
+	maxSamples: Type.Optional(Type.Number({ description: "scene_cuts: max sampled frames (default 180)" })),
+	contactSheet: Type.Optional(Type.Boolean({ description: "scene_cuts: also render a shot-midpoint contact sheet image" })),
 	uri: Type.Optional(Type.String({ description: "alias of source (content:// URI or file path)" })),
 	destPath: Type.Optional(Type.String()),
 	path: Type.Optional(Type.String({ description: "alias of source (file path)" })),
@@ -151,63 +178,8 @@ const BlurBackgroundSpec = Type.Union([
 	}),
 ]);
 
-const ClipMotionSpec = Type.Object({
-	fromScale: Type.Optional(Type.Number()),
-	toScale: Type.Optional(Type.Number()),
-	fromX: Type.Optional(Type.Number({ description: "NDC -1..1" })),
-	toX: Type.Optional(Type.Number({ description: "NDC -1..1" })),
-	fromY: Type.Optional(Type.Number({ description: "NDC -1..1" })),
-	toY: Type.Optional(Type.Number({ description: "NDC -1..1" })),
-	fromRotation: Type.Optional(Type.Number()),
-	toRotation: Type.Optional(Type.Number()),
-	durationMs: Type.Optional(Type.Number({ description: "defaults to clip duration" })),
-	easing: Type.Optional(StringEnum(["linear", "ease_in", "ease_out", "ease_in_out"] as const)),
-});
-
-const AudioChannelsMode = StringEnum(["mono", "stereo", "swap", "left_only", "right_only"] as const);
-
-const ClipSpec = Type.Object({
-	source: Type.String(),
-	isImage: Type.Optional(Type.Boolean()),
-	startMs: Type.Optional(Type.Number()),
-	endMs: Type.Optional(Type.Number()),
-	durationMs: Type.Optional(Type.Number()),
-	frameRate: Type.Optional(Type.Number()),
-	gapMs: Type.Optional(Type.Number()),
-	speed: Type.Optional(Type.Number()),
-	speedSegments: Type.Optional(Type.Array(SpeedSegmentSpec, { description: "piecewise SpeedProvider segments" })),
-	maintainPitch: Type.Optional(Type.Boolean()),
-	flattenForSlowMotion: Type.Optional(Type.Boolean()),
-	removeAudio: Type.Optional(Type.Boolean()),
-	removeVideo: Type.Optional(Type.Boolean()),
-	rotation: Type.Optional(Type.Number()),
-	scale: Type.Optional(Type.Number()),
-	alpha: Type.Optional(Type.Number({ description: "AlphaScale 0..1" })),
-	crop: Type.Optional(Type.Array(Type.Number(), { description: "NDC [left, right, bottom, top] in -1..1" })),
-	contrast: Type.Optional(Type.Number()),
-	brightness: Type.Optional(Type.Number({ description: "-1..1" })),
-	blur: Type.Optional(Type.Number({ description: "GaussianBlur sigma > 0" })),
-	blurBackground: Type.Optional(BlurBackgroundSpec),
-	motion: Type.Optional(ClipMotionSpec),
-	rgb: Type.Optional(Type.Object({ r: Type.Optional(Type.Number()), g: Type.Optional(Type.Number()), b: Type.Optional(Type.Number()) })),
-	hue: Type.Optional(Type.Number()),
-	saturation: Type.Optional(Type.Number()),
-	lightness: Type.Optional(Type.Number()),
-	grayscale: Type.Optional(Type.Boolean()),
-	invert: Type.Optional(Type.Boolean()),
-	lut: Type.Optional(Type.String({ description: "path to Adobe .cube 3D LUT or N x N^2 HaldCLUT PNG" })),
-	gain: Type.Optional(Type.Number()),
-	fadeInMs: Type.Optional(Type.Number()),
-	fadeOutMs: Type.Optional(Type.Number()),
-	fadeCurve: Type.Optional(StringEnum(["linear", "equal_power"] as const)),
-	gainKeyframes: Type.Optional(Type.Array(GainKeyframeSpec, { description: "keyframed audio gain / BGM ducking" })),
-	skipSilence: Type.Optional(Type.Boolean({ description: "Media3 SilenceSkippingAudioProcessor" })),
-	pitch: Type.Optional(Type.Number({ description: "SonicAudioProcessor pitch multiplier 0.25..4.0" })),
-	sampleRate: Type.Optional(Type.Number({ description: "SonicAudioProcessor output sample rate Hz (8000..192000)" })),
-	channels: Type.Optional(AudioChannelsMode),
-	channelBalance: Type.Optional(Type.Number({ description: "stereo pan -1 (left) .. 1 (right)" })),
-	glsl: Type.Optional(GlslSpec),
-});
+const EasingStringDesc =
+	"linear | ease_in | ease_out | ease_in_out | ease_in_cubic | ease_out_cubic | ease_in_out_cubic | spring | bounce | cubic_bezier(x1,y1,x2,y2)";
 
 const OverlayKeyframeSpec = Type.Object({
 	timeMs: Type.Number(),
@@ -218,7 +190,131 @@ const OverlayKeyframeSpec = Type.Object({
 	scaleY: Type.Optional(Type.Number()),
 	alpha: Type.Optional(Type.Number()),
 	rotation: Type.Optional(Type.Number()),
+	easing: Type.Optional(Type.String({ description: EasingStringDesc })),
 });
+
+const ClipMotionSpec = Type.Object({
+	fromScale: Type.Optional(Type.Number()),
+	toScale: Type.Optional(Type.Number()),
+	fromX: Type.Optional(Type.Number({ description: "NDC -1..1" })),
+	toX: Type.Optional(Type.Number({ description: "NDC -1..1" })),
+	fromY: Type.Optional(Type.Number({ description: "NDC -1..1" })),
+	toY: Type.Optional(Type.Number({ description: "NDC -1..1" })),
+	fromRotation: Type.Optional(Type.Number()),
+	toRotation: Type.Optional(Type.Number()),
+	durationMs: Type.Optional(Type.Number({ description: "defaults to clip duration" })),
+	easing: Type.Optional(Type.String({ description: EasingStringDesc })),
+	keyframes: Type.Optional(Type.Array(OverlayKeyframeSpec, { description: "optional multi-keyframe camera path (overrides from/to)" })),
+});
+
+const TransitionSpec = Type.Any({
+	description:
+		"clip-to-clip transition: string name or {type, durationMs=500, easing='ease_in_out', feather=0.08, audioCrossfade=true, fragment?}. Types: crossfade, fade_black, fade_white, wipe_left|right|up|down, iris_in|out, push_left|right|up|down, slide_left|right, zoom_in|out, blur_dissolve, glsl",
+});
+
+const ChromaKeyDesc =
+	"true or {color='#00FF00', similarity=0.34, smoothness=0.12, spill=0.55} (YCbCr green/blue screen key + despill)";
+const LumaKeyDesc =
+	"true or {threshold=0.08, smoothness=0.16, invert=false} (black/white-screen luma-to-alpha matte)";
+const ShapeMaskDesc =
+	"{shape:'rounded_rect'|'circle'|'ellipse'|'linear_gradient'|'radial_gradient', cornerRadius=0.08, feather=0.015, inset=0, angleDeg=0, invert=false}";
+const ColorGradeDesc =
+	"{temperature, tint, exposure, highlights, shadows, vibrance, lift, gamma, gain, acesFilmic, vignette, sharpen, grain, chromaticAberration, halation} (lift/gamma/gain: number or {r,g,b}; vignette/grain: bool|number|obj)";
+
+const AudioChannelsMode = StringEnum(["mono", "stereo", "swap", "left_only", "right_only"] as const);
+
+const SoundscapePreset = StringEnum([
+	"podcast_voice",
+	"cinema_voice",
+	"broadcast_master",
+	"phone",
+	"walkie_talkie",
+	"radio",
+	"muffled_wall",
+	"underwater",
+] as const);
+
+const EqBandSpec = Type.Object({
+	type: StringEnum(["highpass", "lowpass", "bandpass", "notch", "peak", "lowshelf", "highshelf", "allpass"] as const),
+	freqHz: Type.Number({ description: "15..22000 Hz" }),
+	gainDb: Type.Optional(Type.Number({ description: "-24..+24 dB" })),
+	q: Type.Optional(Type.Number({ description: "0.1..24 (default 0.707)" })),
+});
+
+/** Compact mastering fields (zero nested anyOf explosion; runtime accepts boolean or full parameter object). */
+const AudioMasteringCompactProps = {
+	soundscape: Type.Optional(SoundscapePreset),
+	eq: Type.Optional(Type.Array(EqBandSpec, { description: "RBJ parametric EQ bands" })),
+	denoise: Type.Optional(Type.Any({ description: "STFT Wiener stationary denoiser: true or {strength=0.72, noiseSampleStartMs?, noiseSampleEndMs?}" })),
+	noiseGate: Type.Optional(Type.Any({ description: "hysteresis noise gate: true or {thresholdDb=-42, rangeDb=-24, attackMs=6, holdMs=60, releaseMs=180}" })),
+	deesser: Type.Optional(Type.Any({ description: "sibilance de-esser: true or {freqHz=6500, q=2, thresholdDb=-24, ratio=4, maxReductionDb=9}" })),
+	compressor: Type.Optional(Type.Any({ description: "soft-knee compressor: true or {thresholdDb=-18, ratio=3.5, attackMs=10, releaseMs=120, kneeDb=6, makeupGainDb=0}" })),
+	multibandCompressor: Type.Optional(Type.Any({ description: "3-band LR4 mastering compressor: true or {lowCrossHz=250, highCrossHz=3200, low?, mid?, high?}" })),
+	saturation: Type.Optional(Type.Any({ description: "tube/tape saturation: true or {drive=2.2, mix=0.45}" })),
+	stereoWidth: Type.Optional(Type.Number({ description: "Mid-Side stereo width 0 (mono)..2.5" })),
+	midGainDb: Type.Optional(Type.Number({ description: "Mid-Side center gain dB" })),
+	sideGainDb: Type.Optional(Type.Number({ description: "Mid-Side side gain dB" })),
+	reverb: Type.Optional(Type.Any({ description: "Jezar Freeverb: true or {roomSize=0.55, damping=0.45, wet=0.25, dry=0.88, width=1.0}" })),
+	delay: Type.Optional(Type.Any({ description: "stereo/ping-pong delay: true or {delayMs=280, feedback=0.35, wet=0.25, pingPong=false}" })),
+	limiter: Type.Optional(Type.Any({ description: "5ms look-ahead 4x True-Peak brickwall limiter: true or {ceilingDb=-1.0, lookaheadMs=5, releaseMs=80}" })),
+};
+
+const ClipSpec = Type.Object(
+	{
+		source: Type.String(),
+		isImage: Type.Optional(Type.Boolean()),
+		freezeAtMs: Type.Optional(Type.Number({ description: "extract frame at timestamp ms from video and hold for durationMs" })),
+		startMs: Type.Optional(Type.Number()),
+		endMs: Type.Optional(Type.Number()),
+		durationMs: Type.Optional(Type.Number()),
+		frameRate: Type.Optional(Type.Number()),
+		gapMs: Type.Optional(Type.Number()),
+		transition: Type.Optional(TransitionSpec),
+		transitionOut: Type.Optional(TransitionSpec),
+		speed: Type.Optional(Type.Number()),
+		speedSegments: Type.Optional(Type.Array(SpeedSegmentSpec, { description: "piecewise SpeedProvider segments" })),
+		maintainPitch: Type.Optional(Type.Boolean()),
+		flattenForSlowMotion: Type.Optional(Type.Boolean()),
+		removeAudio: Type.Optional(Type.Boolean()),
+		removeVideo: Type.Optional(Type.Boolean()),
+		rotation: Type.Optional(Type.Number()),
+		scale: Type.Optional(Type.Number()),
+		alpha: Type.Optional(Type.Number({ description: "AlphaScale 0..1" })),
+		crop: Type.Optional(Type.Array(Type.Number(), { description: "NDC [left, right, bottom, top] in -1..1" })),
+		contrast: Type.Optional(Type.Number()),
+		brightness: Type.Optional(Type.Number({ description: "-1..1" })),
+		blur: Type.Optional(Type.Number({ description: "GaussianBlur sigma > 0" })),
+		blurBackground: Type.Optional(BlurBackgroundSpec),
+		motion: Type.Optional(ClipMotionSpec),
+		rgb: Type.Optional(Type.Object({ r: Type.Optional(Type.Number()), g: Type.Optional(Type.Number()), b: Type.Optional(Type.Number()) })),
+		hue: Type.Optional(Type.Number()),
+		saturation: Type.Optional(Type.Number()),
+		lightness: Type.Optional(Type.Number()),
+		grayscale: Type.Optional(Type.Boolean()),
+		invert: Type.Optional(Type.Boolean()),
+		lut: Type.Optional(Type.String({ description: "path to Adobe .cube 3D LUT or N x N^2 HaldCLUT PNG" })),
+		colorGrade: Type.Optional(Type.Any({ description: ColorGradeDesc })),
+		chromaKey: Type.Optional(Type.Any({ description: ChromaKeyDesc })),
+		lumaKey: Type.Optional(Type.Any({ description: LumaKeyDesc })),
+		mask: Type.Optional(Type.Any({ description: ShapeMaskDesc })),
+		gain: Type.Optional(Type.Number()),
+		fadeInMs: Type.Optional(Type.Number()),
+		fadeOutMs: Type.Optional(Type.Number()),
+		fadeCurve: Type.Optional(StringEnum(["linear", "equal_power"] as const)),
+		gainKeyframes: Type.Optional(Type.Array(GainKeyframeSpec, { description: "keyframed audio gain / BGM ducking" })),
+		skipSilence: Type.Optional(Type.Boolean({ description: "Media3 SilenceSkippingAudioProcessor" })),
+		pitch: Type.Optional(Type.Number({ description: "SonicAudioProcessor pitch multiplier 0.25..4.0" })),
+		sampleRate: Type.Optional(Type.Number({ description: "SonicAudioProcessor output sample rate Hz (8000..192000)" })),
+		channels: Type.Optional(AudioChannelsMode),
+		channelBalance: Type.Optional(Type.Number({ description: "stereo pan -1 (left) .. 1 (right)" })),
+		soundscape: Type.Optional(SoundscapePreset),
+		glsl: Type.Optional(GlslSpec),
+	},
+	{
+		additionalProperties: true,
+		description: "clip object (also accepts all audio.* mastering fields: eq, denoise, noiseGate, deesser, compressor, multibandCompressor, saturation, stereoWidth, midGainDb, sideGainDb, reverb, delay, limiter)",
+	},
+);
 
 const LayoutSpec = Type.Object({
 	x: Type.Optional(Type.Number({ description: "anchor x (-1..1)" })),
@@ -237,63 +333,94 @@ const LayoutSpec = Type.Object({
 	keyframes: Type.Optional(Type.Array(OverlayKeyframeSpec)),
 });
 
-const VideoTrackSpec = Type.Object({
-	source: Type.Optional(Type.String()),
-	isImage: Type.Optional(Type.Boolean()),
-	clips: Type.Optional(Type.Array(Type.Record(Type.String(), Type.Any()), { description: "optional clip objects (same shape as clips[])" })),
-	startMs: Type.Optional(Type.Number()),
-	endMs: Type.Optional(Type.Number()),
-	durationMs: Type.Optional(Type.Number()),
-	gapMs: Type.Optional(Type.Number()),
-	loop: Type.Optional(Type.Boolean()),
-	removeAudio: Type.Optional(Type.Boolean()),
-	removeVideo: Type.Optional(Type.Boolean()),
-	lut: Type.Optional(Type.String({ description: "optional .cube or HaldCLUT PNG for single-source track" })),
-	x: Type.Optional(Type.Number({ description: "PiP anchor x (-1..1)" })),
-	y: Type.Optional(Type.Number({ description: "PiP anchor y (-1..1)" })),
-	overlayAnchorX: Type.Optional(Type.Number({ description: "overlay anchor x (-1..1)" })),
-	overlayAnchorY: Type.Optional(Type.Number({ description: "overlay anchor y (-1..1)" })),
-	scale: Type.Optional(Type.Number({ description: "PiP scale (default 0.5)" })),
-	scaleX: Type.Optional(Type.Number()),
-	scaleY: Type.Optional(Type.Number()),
-	alpha: Type.Optional(Type.Number({ description: "0..1" })),
-	rotation: Type.Optional(Type.Number()),
-	fadeInMs: Type.Optional(Type.Number()),
-	fadeOutMs: Type.Optional(Type.Number()),
-	keyframes: Type.Optional(Type.Array(OverlayKeyframeSpec)),
-});
+const VideoTrackSpec = Type.Object(
+	{
+		source: Type.Optional(Type.String()),
+		isImage: Type.Optional(Type.Boolean()),
+		clips: Type.Optional(Type.Array(Type.Record(Type.String(), Type.Any()), { description: "optional clip objects (same shape as clips[])" })),
+		startMs: Type.Optional(Type.Number()),
+		endMs: Type.Optional(Type.Number()),
+		durationMs: Type.Optional(Type.Number()),
+		gapMs: Type.Optional(Type.Number()),
+		loop: Type.Optional(Type.Boolean()),
+		removeAudio: Type.Optional(Type.Boolean()),
+		removeVideo: Type.Optional(Type.Boolean()),
+		lut: Type.Optional(Type.String({ description: "optional .cube or HaldCLUT PNG for single-source track" })),
+		colorGrade: Type.Optional(Type.Any({ description: "same shape as clips[].colorGrade" })),
+		chromaKey: Type.Optional(Type.Any({ description: "same shape as clips[].chromaKey" })),
+		lumaKey: Type.Optional(Type.Any({ description: "same shape as clips[].lumaKey" })),
+		mask: Type.Optional(Type.Any({ description: "same shape as clips[].mask" })),
+		x: Type.Optional(Type.Number({ description: "PiP anchor x (-1..1)" })),
+		y: Type.Optional(Type.Number({ description: "PiP anchor y (-1..1)" })),
+		overlayAnchorX: Type.Optional(Type.Number({ description: "overlay anchor x (-1..1)" })),
+		overlayAnchorY: Type.Optional(Type.Number({ description: "overlay anchor y (-1..1)" })),
+		scale: Type.Optional(Type.Number({ description: "PiP scale (default 0.5)" })),
+		scaleX: Type.Optional(Type.Number()),
+		scaleY: Type.Optional(Type.Number()),
+		alpha: Type.Optional(Type.Number({ description: "0..1" })),
+		rotation: Type.Optional(Type.Number()),
+		fadeInMs: Type.Optional(Type.Number()),
+		fadeOutMs: Type.Optional(Type.Number()),
+		keyframes: Type.Optional(Type.Array(OverlayKeyframeSpec)),
+	},
+	{ additionalProperties: true },
+);
 
-const AudioTrackSpec = Type.Object({
-	source: Type.String(),
-	startMs: Type.Optional(Type.Number()),
-	endMs: Type.Optional(Type.Number()),
-	gapMs: Type.Optional(Type.Number()),
-	loop: Type.Optional(Type.Boolean()),
-	gain: Type.Optional(Type.Number()),
-	fadeInMs: Type.Optional(Type.Number()),
-	fadeOutMs: Type.Optional(Type.Number()),
-	fadeCurve: Type.Optional(StringEnum(["linear", "equal_power"] as const)),
-	gainKeyframes: Type.Optional(Type.Array(GainKeyframeSpec)),
-	skipSilence: Type.Optional(Type.Boolean()),
-	pitch: Type.Optional(Type.Number()),
-	sampleRate: Type.Optional(Type.Number()),
-	channels: Type.Optional(AudioChannelsMode),
-	channelBalance: Type.Optional(Type.Number()),
+const AudioTrackSpec = Type.Object(
+	{
+		source: Type.String(),
+		startMs: Type.Optional(Type.Number()),
+		endMs: Type.Optional(Type.Number()),
+		gapMs: Type.Optional(Type.Number()),
+		loop: Type.Optional(Type.Boolean()),
+		gain: Type.Optional(Type.Number()),
+		fadeInMs: Type.Optional(Type.Number()),
+		fadeOutMs: Type.Optional(Type.Number()),
+		fadeCurve: Type.Optional(StringEnum(["linear", "equal_power"] as const)),
+		gainKeyframes: Type.Optional(Type.Array(GainKeyframeSpec)),
+		autoDuck: Type.Optional(
+			Type.Any({
+				description:
+					"2-pass vocal sidechain ducking against Track 0 speech: true or {mode:'gain'|'dynamic_eq', duckDb=-12|-6.5, attackMs, releaseMs, centerFreqHz=1200, q=0.72}",
+			}),
+		),
+		skipSilence: Type.Optional(Type.Boolean()),
+		pitch: Type.Optional(Type.Number()),
+		sampleRate: Type.Optional(Type.Number()),
+		channels: Type.Optional(AudioChannelsMode),
+		channelBalance: Type.Optional(Type.Number()),
+		soundscape: Type.Optional(SoundscapePreset),
+	},
+	{
+		additionalProperties: true,
+		description: "extra audio track (also accepts all audio.* mastering fields: eq, denoise, noiseGate, deesser, compressor, multibandCompressor, saturation, stereoWidth, reverb, delay, limiter)",
+	},
+);
+
+const SubtitleWordSpec = Type.Object({
+	startMs: Type.Number(),
+	endMs: Type.Number(),
+	text: Type.String(),
 });
 
 const SubtitleCueSpec = Type.Object({
 	startMs: Type.Number(),
 	endMs: Type.Number(),
 	text: Type.String(),
+	words: Type.Optional(Type.Array(SubtitleWordSpec, { description: "optional word-level timestamps for karaoke highlight" })),
 });
 
 const OverlaySpec = Type.Object({
 	type: StringEnum(["text", "styled_text", "image", "lottie", "progress_bar", "timecode", "subtitles"] as const),
-	text: Type.Optional(Type.String({ description: "text/styled_text content, or inline SRT/WebVTT for type=subtitles" })),
+	text: Type.Optional(Type.String({ description: "text/styled_text content, or inline SRT/WebVTT (supports <00:01.200> word tags) for type=subtitles" })),
 	source: Type.Optional(Type.String({ description: "path for type=image, type=lottie (.json/.lottie), or type=subtitles (.srt/.vtt)" })),
 	fontPath: Type.Optional(Type.String({ description: "custom .ttf/.otf font file path for text/styled_text/subtitles/timecode" })),
 	speed: Type.Optional(Type.Number({ description: "lottie playback speed multiplier (default 1.0)" })),
-	cues: Type.Optional(Type.Array(SubtitleCueSpec, { description: "subtitles: inline cue list [{startMs, endMs, text}]" })),
+	cues: Type.Optional(Type.Array(SubtitleCueSpec, { description: "subtitles: inline cue list [{startMs, endMs, text, words?}]" })),
+	karaoke: Type.Optional(Type.Boolean({ description: "subtitles: enable word-by-word karaoke highlight (auto-distributes Latin/CJK timing if words omitted)" })),
+	highlightColor: Type.Optional(Type.String({ description: "subtitles karaoke active word text color #RRGGBB (default #FFD43B)" })),
+	highlightBgColor: Type.Optional(Type.String({ description: "subtitles karaoke active word pill background #AARRGGBB" })),
+	animation: Type.Optional(StringEnum(["none", "pop", "slide_up", "fade", "karaoke_fill"] as const, { description: "subtitles entrance / karaoke fill animation" })),
 	x: Type.Optional(Type.Number({ description: "Media3 NDC horizontal anchor [-1..1]: -1=left edge, 0=center, +1=right edge (default 0)" })),
 	y: Type.Optional(Type.Number({ description: "Media3 NDC vertical anchor [-1..1]: -1=bottom edge, 0=center, +1=top edge (default 0; subtitles default -0.78)" })),
 	overlayAnchorX: Type.Optional(Type.Number({ description: "overlay self-anchor X [-1..1]: -1=left edge of overlay, 0=center, +1=right edge (pair with x=±1 to stay inside frame)" })),
@@ -305,7 +432,7 @@ const OverlaySpec = Type.Object({
 	rotation: Type.Optional(Type.Number()),
 	hdrLuminanceMultiplier: Type.Optional(Type.Number()),
 	color: Type.Optional(Type.String()),
-	strokeColor: Type.Optional(Type.String({ description: "styled_text outline color" })),
+	strokeColor: Type.Optional(Type.String({ description: "styled_text/subtitles outline color" })),
 	strokeWidth: Type.Optional(Type.Number()),
 	background: Type.Optional(Type.String()),
 	cornerRadius: Type.Optional(Type.Number()),
@@ -340,20 +467,28 @@ const VideoComposeParams = Type.Object({
 			fadeOutMs: Type.Optional(Type.Number()),
 			fadeCurve: Type.Optional(StringEnum(["linear", "equal_power"] as const)),
 			gainKeyframes: Type.Optional(Type.Array(GainKeyframeSpec)),
+			normalizeLufs: Type.Optional(Type.Number({ description: "2-pass ITU-R BS.1770-5 loudness target (e.g. -14 YouTube/TikTok, -16 Podcast, -23 EBU R128)" })),
+			truePeakLimitDb: Type.Optional(Type.Number({ description: "paired look-ahead 4x True-Peak limiter ceiling dBTP (default -1.0 when normalizeLufs set)" })),
 			skipSilence: Type.Optional(Type.Boolean()),
 			pitch: Type.Optional(Type.Number()),
 			sampleRate: Type.Optional(Type.Number()),
 			channels: Type.Optional(AudioChannelsMode),
 			channelBalance: Type.Optional(Type.Number()),
+			...AudioMasteringCompactProps,
 		}),
 	),
 	overlays: Type.Optional(Type.Array(OverlaySpec)),
 	blurBackground: Type.Optional(BlurBackgroundSpec),
 	lut: Type.Optional(Type.String({ description: "composition-level .cube 3D LUT or HaldCLUT PNG" })),
+	colorGrade: Type.Optional(Type.Any({ description: ColorGradeDesc })),
+	chromaKey: Type.Optional(Type.Any({ description: ChromaKeyDesc })),
+	lumaKey: Type.Optional(Type.Any({ description: LumaKeyDesc })),
+	mask: Type.Optional(Type.Any({ description: ShapeMaskDesc })),
 	glsl: Type.Optional(GlslSpec),
 	output: Type.Optional(
 		Type.Object({
 			path: Type.Optional(Type.String()),
+			container: Type.Optional(StringEnum(["mp4", "fmp4", "m4a", "aac", "ogg", "webm", "wav"] as const, { description: "output container (auto-inferred from path extension if omitted)" })),
 			width: Type.Optional(Type.Number()),
 			height: Type.Optional(Type.Number()),
 			layout: Type.Optional(StringEnum(["scale_to_fit", "scale_to_fit_with_crop", "stretch"] as const)),
@@ -365,14 +500,16 @@ const VideoComposeParams = Type.Object({
 			maxBFrames: Type.Optional(Type.Number()),
 			audioBitrate: Type.Optional(Type.Number()),
 			codecDbLite: Type.Optional(Type.Boolean()),
-			videoMime: Type.Optional(StringEnum(["h264", "hevc", "av1"] as const)),
-			audioMime: Type.Optional(StringEnum(["aac", "opus"] as const)),
+			videoMime: Type.Optional(StringEnum(["h264", "hevc", "av1", "vp9", "vp8"] as const)),
+			audioMime: Type.Optional(StringEnum(["aac", "opus", "vorbis"] as const)),
 			hdrMode: Type.Optional(StringEnum(["keep", "tone_map_sdr", "tone_map_mediacodec", "force_sdr"] as const)),
 			retainUltraHdr: Type.Optional(Type.Boolean()),
 			transmuxVideo: Type.Optional(Type.Boolean()),
 			transmuxAudio: Type.Optional(Type.Boolean()),
 			mp4EditListTrim: Type.Optional(Type.Boolean({ description: "zero-reencode MP4 edit-list trim (single-clip pure trim only)" })),
 			portraitEncoding: Type.Optional(Type.Boolean({ description: "encode portrait video natively without 90° rotation metadata" })),
+			resumeFromPath: Type.Optional(Type.String({ description: "mp4 only: resume interrupted export via Media3 Transformer.resume()" })),
+			previewOnly: Type.Optional(Type.Boolean({ description: "save instant .pi-comp.json draft playable in real time via Media3 CompositionPlayer without encoding" })),
 			saveToGallery: Type.Optional(Type.Boolean()),
 			album: Type.Optional(Type.String()),
 		}),
@@ -395,6 +532,11 @@ const ShizukuParams = Type.Object({
 });
 
 const CookieEntrySpec = Type.Object({ url: Type.String(), cookie: Type.String() });
+
+const RenderAudioMuxSpec = Type.Any({
+	description:
+		"optional audio file path string or {source, startMs?, endMs?, loop?, gain?, fadeInMs?, fadeOutMs?, fadeCurve?, soundscape?, eq?, compressor?, limiter?, ...} muxed into MP4 without re-encoding video",
+});
 
 const WebBrowserParams = Type.Object({
 	action: StringEnum([
@@ -491,6 +633,7 @@ const WebRenderParams = Type.Object({
 	bitrate: Type.Optional(Type.Number()),
 	bitrateMode: Type.Optional(StringEnum(["vbr", "cbr", "cq"] as const)),
 	iFrameIntervalSec: Type.Optional(Type.Number()),
+	audio: Type.Optional(RenderAudioMuxSpec),
 	format: Type.Optional(StringEnum(["mp4", "png", "jpg", "webp", "pdf"] as const)),
 	quality: Type.Optional(Type.Number({ description: "1..100 for jpg/webp" })),
 	pageSize: Type.Optional(StringEnum(["a4", "letter", "legal", "a3", "a5"] as const)),
@@ -527,6 +670,7 @@ const ShaderRenderParams = Type.Object({
 	bitrate: Type.Optional(Type.Number()),
 	bitrateMode: Type.Optional(StringEnum(["vbr", "cbr", "cq"] as const)),
 	iFrameIntervalSec: Type.Optional(Type.Number()),
+	audio: Type.Optional(RenderAudioMuxSpec),
 	format: Type.Optional(StringEnum(["png", "jpg", "webp", "mp4"] as const)),
 	quality: Type.Optional(Type.Number({ description: "1..100 for jpg/webp" })),
 	opaque: Type.Optional(Type.Boolean({ description: "image: set false for transparent PNG/WebP (default false for png/webp)" })),
@@ -655,10 +799,11 @@ export default async function (pi: ExtensionAPI) {
 	pi.registerTool({
 		name: "media_library",
 		label: "Media Library",
-		description: "Browse device gallery and albums, inspect media tracks/HDR/EXIF, edit or strip EXIF, extract video frames or smart thumbnails, import into workspace, or save to gallery.",
-		promptSnippet: "Browse gallery, inspect media/EXIF, extract video frames, import to workspace, or save to gallery",
+		description: "Browse device gallery and albums, inspect media tracks/HDR/EXIF, edit or strip EXIF, extract video frames/thumbnails/contact sheets, detect scene cuts (HSV Bhattacharyya), analyze audio (ITU-R BS.1770-4 LUFS/TruePeak/BPM/VAD/waveform), import into workspace, or save to gallery.",
+		promptSnippet: "Browse gallery, inspect media/EXIF, extract frames/contact sheets, detect scene cuts, analyze LUFS/BPM/silence, import or save",
 		promptGuidelines: [
-			"Pass inlineImage=true with action=\"frames\" (or thumbnail=true) to view video frames directly.",
+			"Pass inlineImage=true with action=\"frames\" (or thumbnail=true), \"contact_sheet\", or \"scene_cuts\" (with contactSheet=true) to view extracted frames directly.",
+			"Use action=\"analyze_audio\" before voice/BGM editing to inspect LUFS, True-Peak dBTP, BPM, beat timestamps, and speech/silence intervals.",
 		],
 		namespace: MEDIA_NAMESPACE,
 		exposure: "direct",
@@ -674,6 +819,9 @@ export default async function (pi: ExtensionAPI) {
 				obj.action = "exif";
 				obj.stripAll = true;
 			}
+			if (obj.action === "analyzeAudio" || obj.action === "audio_analyze") obj.action = "analyze_audio";
+			if (obj.action === "contactSheet") obj.action = "contact_sheet";
+			if (obj.action === "sceneCuts") obj.action = "scene_cuts";
 			const unifiedSource =
 				(typeof obj.source === "string" && obj.source.trim()) ||
 				(typeof obj.path === "string" && obj.path.trim()) ||
@@ -695,7 +843,19 @@ export default async function (pi: ExtensionAPI) {
 		renderResult(result, opts, theme) {
 			const d = (result.details ?? {}) as Record<string, unknown>;
 			let summary = theme.fg("muted", "ok");
-			if (Array.isArray(d.frames)) {
+			if (typeof d.integratedLufs === "number") {
+				const lufs = `${d.integratedLufs.toFixed(1)} LUFS`;
+				const tp = typeof d.truePeakDbtp === "number" ? ` · ${d.truePeakDbtp.toFixed(1)} dBTP` : "";
+				const bpm = typeof d.bpm === "number" && d.bpm > 0 ? ` · ${d.bpm} BPM` : "";
+				const speech = Array.isArray(d.speechRanges) ? ` · ${d.speechRanges.length} speech` : "";
+				summary = theme.fg("success", `${lufs}${tp}${bpm}${speech}`);
+			} else if (Array.isArray(d.shots)) {
+				const cuts = typeof d.cutCount === "number" ? d.cutCount : Math.max(0, d.shots.length - 1);
+				const sheet = d.path ? ` → ${d.path}` : "";
+				summary = theme.fg("success", `${d.shots.length} shot(s) (${cuts} cut(s))${sheet}`);
+			} else if (Array.isArray(d.tiles) && d.path) {
+				summary = theme.fg("success", `${d.columns ?? "?"}x${d.rows ?? "?"} sheet (${d.width ?? "?"}x${d.height ?? "?"}) → ${d.path}`);
+			} else if (Array.isArray(d.frames)) {
 				summary = theme.fg("success", `Extracted ${d.frames.length} frame(s)` + (d.extractor ? ` (${d.extractor})` : ""));
 			} else if (Array.isArray(d.items)) {
 				summary = theme.fg("muted", `${d.items.length} media item(s)` + (d.partialAccess ? " [partial access]" : ""));
@@ -721,12 +881,15 @@ export default async function (pi: ExtensionAPI) {
 				frames: "/app/media/frames",
 				import: "/app/media/import",
 				save: "/app/media/save",
+				analyze_audio: "/app/media/analyze_audio",
+				contact_sheet: "/app/media/contact_sheet",
+				scene_cuts: "/app/media/scene_cuts",
 			};
 			const rawRes = await bridgeCall<Record<string, unknown>>(
 				endpointMap[params.action],
 				params as unknown as Record<string, unknown>,
 				signal,
-				params.async ? 30_000 : 120_000,
+				params.async ? 30_000 : 180_000,
 			);
 			let payload = rawRes;
 			if (params.action === "frames" && typeof rawRes.jobId === "string" && typeof rawRes.status === "string") {
@@ -747,9 +910,14 @@ export default async function (pi: ExtensionAPI) {
 				}
 			}
 			const images: InlineImageContent[] = [];
-			if (params.action === "frames" && params.inlineImage && Array.isArray(payload.frames)) {
-				for (const entry of (payload.frames as Array<Record<string, unknown>>).slice(0, 4)) {
-					const img = await loadInlineImageContent(typeof entry.path === "string" ? entry.path : undefined);
+			if (params.inlineImage) {
+				if (params.action === "frames" && Array.isArray(payload.frames)) {
+					for (const entry of (payload.frames as Array<Record<string, unknown>>).slice(0, 4)) {
+						const img = await loadInlineImageContent(typeof entry.path === "string" ? entry.path : undefined);
+						if (img) images.push(img);
+					}
+				} else if ((params.action === "contact_sheet" || params.action === "scene_cuts") && typeof payload.path === "string") {
+					const img = await loadInlineImageContent(payload.path);
 					if (img) images.push(img);
 				}
 			}
@@ -760,10 +928,11 @@ export default async function (pi: ExtensionAPI) {
 	pi.registerTool({
 		name: "video_compose",
 		label: "Video Compose",
-		description: "Hardware video editor and MP4 encoder: trim/concat clips, keyframed PiP/split-screen tracks, Ken Burns motion, blur background, audio mixing/ducking/pitch/channels, color LUTs (.cube/PNG), speed ramps, text/custom-font/image/Lottie/subtitle overlays, and custom GLSL filters.",
-		promptSnippet: "Edit, filter, mix audio, and hardware-encode MP4 videos",
+		description: "Studio hardware video/audio editor via Media3 Transformer 1.11.1: 19 dual-lane transitions, 3-way Cinema color grade + ACES + 3D LUT, Chroma/Luma key, SDF shape masks, freeze frame, CSS cubic-bezier/spring/bounce keyframes, word-level Karaoke subtitles, 2-pass ITU-R BS.1770-4 LUFS normalization + parametric EQ/de-esser/compressor/multiband/limiter/Wiener denoise/Freeverb/Dynamic EQ auto-ducking, mp4/fmp4/m4a/aac/ogg/webm/wav export, resume, and instant CompositionPlayer live drafts.",
+		promptSnippet: "Edit, grade, transition, master audio, burn karaoke subtitles, and hardware-encode video/audio or instant live drafts",
 		promptGuidelines: [
-			"Prefer video_compose over CPU ffmpeg for video editing, concatenation, overlays, LUTs, and audio mixing.",
+			"Prefer video_compose over CPU ffmpeg for video/audio editing, transitions, grading, keying, mastering, subtitles, and multi-container export.",
+			"Pass output.previewOnly=true to save an instant .pi-comp.json draft that plays in real time inside Pi Android's Media3 CompositionPlayer without waiting for encoding.",
 		],
 		namespace: MEDIA_NAMESPACE,
 		exposure: "direct",
@@ -803,27 +972,40 @@ export default async function (pi: ExtensionAPI) {
 				);
 			}
 			if (obj.output && typeof obj.output === "object") {
-				obj.output = normalizePathFields(obj.output as Record<string, unknown>, ["path"]);
+				const outObj = normalizePathFields(obj.output as Record<string, unknown>, ["path", "resumeFromPath"]);
+				if (
+					outObj.previewOnly === undefined &&
+					typeof outObj.path === "string" &&
+					outObj.path.trim().toLowerCase().endsWith(".pi-comp.json")
+				) {
+					outObj.previewOnly = true;
+				}
+				obj.output = outObj;
 			}
 			return obj as Static<typeof VideoComposeParams>;
 		},
 		renderCall(args, theme) {
 			const clipCount = Array.isArray(args?.clips) ? args.clips.length : 0;
+			const modeTag = args?.output?.previewOnly ? " [draft]" : "";
 			const out = args?.output?.path ? ` → ${args.output.path}` : "";
-			return textComponent([`${theme.bold("video_compose")} ${theme.fg("accent", `${clipCount} clip(s)`)}${theme.fg("muted", out)}`]);
+			return textComponent([`${theme.bold("video_compose")} ${theme.fg("accent", `${clipCount} clip(s)${modeTag}`)}${theme.fg("muted", out)}`]);
 		},
 		renderResult(result, opts, theme) {
 			const d = (result.details ?? {}) as Record<string, unknown>;
 			let summary = theme.fg("muted", typeof d.stage === "string" ? `${d.stage} ${d.progress ?? 0}%` : "done");
 			if (d.path) {
+				const prefix = d.previewOnly ? "Live draft " : "";
 				const dim = d.width && d.height ? `${d.width}x${d.height} ` : "";
 				const dur = typeof d.durationMs === "number" && d.durationMs > 0 ? `${(d.durationMs / 1000).toFixed(1)}s ` : "";
-				summary = theme.fg("success", `${dim}${dur}${formatBytesShort(d.bytes)} → ${d.path}`.trim());
+				summary = theme.fg("success", `${prefix}${dim}${dur}${formatBytesShort(d.bytes)} → ${d.path}`.trim());
 			}
 			return renderResultWithExpand(summary, result, opts, theme);
 		},
 		async execute(_toolCallId, params: Static<typeof VideoComposeParams>, signal, onUpdate, ctx) {
-			const started = await bridgeCall<JobStatus>("/app/video/compose", params as unknown as Record<string, unknown>, signal, 30_000);
+			const started = await bridgeCall<Record<string, unknown>>("/app/video/compose", params as unknown as Record<string, unknown>, signal, 30_000);
+			if (started.previewOnly === true || typeof started.jobId !== "string") {
+				return buildResultWithImages(started, []);
+			}
 			const estDurationMs = (params.clips ?? []).reduce((sum, c) => sum + (c.durationMs ?? 30_000), 0);
 			try {
 				const done = await waitForJob(started.jobId, {
@@ -928,6 +1110,14 @@ export default async function (pi: ExtensionAPI) {
 		},
 	});
 
+	const normalizeRenderAudioArg = (audioVal: unknown): unknown => {
+		if (typeof audioVal === "string") return stripAtPrefix(audioVal);
+		if (audioVal && typeof audioVal === "object" && !Array.isArray(audioVal)) {
+			return normalizePathFields(audioVal as Record<string, unknown>, ["source"]);
+		}
+		return audioVal;
+	};
+
 	const registerDeferredTools = (exposure: "deferred" | "hidden") => {
 		pi.registerTool({
 			name: "web_browser",
@@ -992,8 +1182,8 @@ export default async function (pi: ExtensionAPI) {
 		pi.registerTool({
 			name: "web_render",
 			label: "WebView Video/Image/PDF Render",
-			description: "Render HTML/SVG/Canvas/WebGL/local <video> or URLs offscreen to frame-accurate MP4 video (via window.__renderAt(timeMs)), PNG/JPG/WebP image, DOM extract, or vector PDF.",
-			promptSnippet: "Render HTML/Canvas/WebGL/local <video> or URLs to MP4, image, DOM extract, or PDF",
+			description: "Render HTML/SVG/Canvas/WebGL/local <video> or URLs offscreen to frame-accurate MP4 video (via window.__renderAt(timeMs), with optional zero-reencode audio muxing), PNG/JPG/WebP image, DOM extract, or vector PDF.",
+			promptSnippet: "Render HTML/Canvas/WebGL/local <video> or URLs to MP4 (with optional audio), image, DOM extract, or PDF",
 			promptGuidelines: [
 				"For MP4 animation, define window.__renderAt(timeMs) to render that exact timestamp directly (do not run an independent requestAnimationFrame loop; return false on unchanged hold frames to reuse the previous GPU texture without waiting); set requireHardware=true for WebGL/Three.js scenes.",
 				"Local HTML (html/htmlPath) supports HTTP 206 Range seeking for workspace, phone (/sdcard/...), and MediaStore videos via relative paths, /sdcard/..., /root/..., or /media?src=<path-or-content-uri> (use muted playsinline and await seeked inside window.__renderAt).",
@@ -1006,7 +1196,9 @@ export default async function (pi: ExtensionAPI) {
 			outputSchema: GenericResultSchema,
 			prepareArguments(raw) {
 				if (!raw || typeof raw !== "object") return raw as Static<typeof WebRenderParams>;
-				return normalizePathFields(raw as Record<string, unknown>, ["htmlPath", "outputPath"]) as Static<typeof WebRenderParams>;
+				const obj = normalizePathFields(raw as Record<string, unknown>, ["htmlPath", "outputPath"]);
+				if ("audio" in obj) obj.audio = normalizeRenderAudioArg(obj.audio);
+				return obj as Static<typeof WebRenderParams>;
 			},
 			renderCall(args, theme) {
 				const mode = typeof args?.mode === "string" ? args.mode : args?.url ? "extract" : "video";
@@ -1050,8 +1242,8 @@ export default async function (pi: ExtensionAPI) {
 		pi.registerTool({
 			name: "shader_render",
 			label: "AGSL Shader Render",
-			description: "Render GPU images (PNG/JPG/WebP) or MP4 video from single- or multi-pass AGSL shaders (Android 13+) with uniform inputs, textures, and blur.",
-			promptSnippet: "Render GPU images or MP4 video with AGSL shaders (Android 13+)",
+			description: "Render GPU images (PNG/JPG/WebP) or MP4 video (with optional zero-reencode audio muxing) from single- or multi-pass AGSL shaders (Android 13+) with uniform inputs, textures, and blur.",
+			promptSnippet: "Render GPU images or MP4 video (with optional audio) using AGSL shaders (Android 13+)",
 			promptGuidelines: [
 				"Write standard AGSL with half4 main(float2 fragCoord); uResolution and uTime are bound automatically.",
 			],
@@ -1072,6 +1264,7 @@ export default async function (pi: ExtensionAPI) {
 					return out;
 				};
 				const obj = normalizePathFields(raw as Record<string, unknown>, ["inputImage", "outputPath"]);
+				if ("audio" in obj) obj.audio = normalizeRenderAudioArg(obj.audio);
 				if ("inputImages" in obj) obj.inputImages = normalizePathMap(obj.inputImages);
 				if ("inputBuffers" in obj) obj.inputBuffers = normalizePathMap(obj.inputBuffers);
 				if (Array.isArray(obj.passes)) {

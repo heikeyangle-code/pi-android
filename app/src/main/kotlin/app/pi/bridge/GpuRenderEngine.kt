@@ -46,6 +46,8 @@ import android.webkit.WebViewClient
 import androidx.annotation.RequiresApi
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
+import androidx.webkit.WebViewRenderProcess
+import androidx.webkit.WebViewRenderProcessClient
 import app.pi.PiActivityTracker
 import app.pi.ui.render.rich.svg.PiWebViewBootstrap
 import org.json.JSONArray
@@ -247,31 +249,57 @@ object GpuRenderEngine {
                 }
                 if (job.isCancelled) return@execute
 
+                val audioSpec = spec.opt("audio")?.takeIf { it !== JSONObject.NULL }
+                    ?: spec.opt("audioTrack")?.takeIf { it !== JSONObject.NULL }
+                val rawVideoFile = if (mode == "video" && audioSpec != null) {
+                    File(outFile.parentFile, ".tmp_shader_${outFile.name}")
+                } else {
+                    outFile
+                }
                 val warnings = ArrayList<String>(parseWarnings)
                 val result = if (mode == "video") {
-                    renderAgslVideo(
-                        context = context,
-                        baseAgsl = agsl.ifEmpty { null },
-                        width = width,
-                        height = height,
-                        durationMs = durationMs,
-                        fps = fps,
-                        bitrate = bitrate,
-                        bitrateMode = bitrateMode,
-                        iFrameIntervalSec = iFrameIntervalSec,
-                        videoMime = videoMime,
-                        tileMode = tileMode,
-                        fitMode = fitMode,
-                        blurRadius = blurRadius,
-                        uniforms = uniforms,
-                        inputBitmaps = inputBitmaps,
-                        inputBufferBitmaps = inputBufferBitmaps,
-                        extraPasses = extraPasses,
-                        passInputBitmaps = passInputBitmaps,
-                        warnings = warnings,
-                        outFile = outFile,
-                        job = job,
-                    )
+                    try {
+                        val rawRes = renderAgslVideo(
+                            context = context,
+                            baseAgsl = agsl.ifEmpty { null },
+                            width = width,
+                            height = height,
+                            durationMs = durationMs,
+                            fps = fps,
+                            bitrate = bitrate,
+                            bitrateMode = bitrateMode,
+                            iFrameIntervalSec = iFrameIntervalSec,
+                            videoMime = videoMime,
+                            tileMode = tileMode,
+                            fitMode = fitMode,
+                            blurRadius = blurRadius,
+                            uniforms = uniforms,
+                            inputBitmaps = inputBitmaps,
+                            inputBufferBitmaps = inputBufferBitmaps,
+                            extraPasses = extraPasses,
+                            passInputBitmaps = passInputBitmaps,
+                            warnings = warnings,
+                            outFile = rawVideoFile,
+                            job = job,
+                        )
+                        if (audioSpec != null && !job.isCancelled) {
+                            job.updateProgress(96, "muxing_audio")
+                            VideoComposeEngine.muxAudioIntoRenderedVideo(
+                                context = context,
+                                rawVideoFile = rawVideoFile,
+                                audioSpecRaw = audioSpec,
+                                videoDurationMs = durationMs,
+                                outFile = outFile,
+                            )
+                            rawRes.put("path", MediaPathResolver.toGuestPath(context, outFile))
+                            rawRes.put("hostPath", outFile.absolutePath)
+                            rawRes.put("bytes", outFile.length())
+                            rawRes.put("hasAudio", true)
+                        }
+                        rawRes
+                    } finally {
+                        if (rawVideoFile !== outFile) runCatching { if (rawVideoFile.exists()) rawVideoFile.delete() }
+                    }
                 } else {
                     renderAgslImage(
                         context = context,
@@ -877,40 +905,68 @@ object GpuRenderEngine {
         pool.execute {
             if (job.isCancelled) return@execute
             try {
+                val audioSpec = spec.opt("audio")?.takeIf { it !== JSONObject.NULL }
+                    ?: spec.opt("audioTrack")?.takeIf { it !== JSONObject.NULL }
+                val rawVideoFile = if (mode == "video" && audioSpec != null && outFile != null) {
+                    File(outFile.parentFile, ".tmp_web_${outFile.name}")
+                } else {
+                    outFile
+                }
                 // Read local HTML file on background worker thread (never block Main Looper).
                 val localHtmlText = sourceFile?.readText(Charsets.UTF_8)
-                val result = runWebRenderPipeline(
-                    context = context,
-                    url = url,
-                    htmlInline = htmlInline,
-                    sourceFile = sourceFile,
-                    localHtmlText = localHtmlText,
-                    mode = mode,
-                    width = width,
-                    height = height,
-                    preferHardware = hardware,
-                    requireHardware = requireHardware,
-                    initScript = initScript,
-                    fps = fps,
-                    durationMs = durationMs,
-                    timeMs = timeMs,
-                    waitMs = waitMs,
-                    waitForSelector = waitForSelector,
-                    evalJs = evalJs,
-                    includeHtml = includeHtml,
-                    userAgent = userAgent,
-                    headers = headers,
-                    cookiesSpec = cookiesSpec,
-                    pdfOptions = pdfOptions,
-                    bitrate = bitrate,
-                    bitrateMode = bitrateMode,
-                    iFrameIntervalSec = iFrameIntervalSec,
-                    videoMime = videoMime,
-                    imageFormat = format,
-                    quality = quality,
-                    outFile = outFile,
-                    job = job,
-                )
+                val result = try {
+                    val rawRes = runWebRenderPipeline(
+                        context = context,
+                        url = url,
+                        htmlInline = htmlInline,
+                        sourceFile = sourceFile,
+                        localHtmlText = localHtmlText,
+                        mode = mode,
+                        width = width,
+                        height = height,
+                        preferHardware = hardware,
+                        requireHardware = requireHardware,
+                        initScript = initScript,
+                        fps = fps,
+                        durationMs = durationMs,
+                        timeMs = timeMs,
+                        waitMs = waitMs,
+                        waitForSelector = waitForSelector,
+                        evalJs = evalJs,
+                        includeHtml = includeHtml,
+                        userAgent = userAgent,
+                        headers = headers,
+                        cookiesSpec = cookiesSpec,
+                        pdfOptions = pdfOptions,
+                        bitrate = bitrate,
+                        bitrateMode = bitrateMode,
+                        iFrameIntervalSec = iFrameIntervalSec,
+                        videoMime = videoMime,
+                        imageFormat = format,
+                        quality = quality,
+                        outFile = rawVideoFile,
+                        job = job,
+                    )
+                    if (mode == "video" && audioSpec != null && outFile != null && rawVideoFile != null && !job.isCancelled) {
+                        job.updateProgress(96, "muxing_audio")
+                        VideoComposeEngine.muxAudioIntoRenderedVideo(
+                            context = context,
+                            rawVideoFile = rawVideoFile,
+                            audioSpecRaw = audioSpec,
+                            videoDurationMs = durationMs,
+                            outFile = outFile,
+                        )
+                        rawRes.put("path", MediaPathResolver.toGuestPath(context, outFile))
+                        rawRes.put("hostPath", outFile.absolutePath)
+                        rawRes.put("bytes", outFile.length())
+                        rawRes.put("hasAudio", true)
+                    }
+                    rawRes
+                } finally {
+                    if (rawVideoFile != null && rawVideoFile !== outFile) {
+                        runCatching { if (rawVideoFile.exists()) rawVideoFile.delete() }
+                    }
+                }
                 if (!job.isCancelled) {
                     if (saveToGallery && outFile != null && outFile.isFile && mode != "pdf") {
                         runCatching {
@@ -1221,6 +1277,30 @@ object GpuRenderEngine {
                             useWideViewPort = true
                             loadWithOverviewMode = true
                             if (userAgent != null) userAgentString = userAgent
+                        }
+                        if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_VIEW_RENDERER_CLIENT_BASIC_USAGE)) {
+                            runCatching {
+                                WebViewCompat.setWebViewRenderProcessClient(
+                                    target,
+                                    object : WebViewRenderProcessClient() {
+                                        override fun onRenderProcessUnresponsive(
+                                            view: WebView,
+                                            renderer: WebViewRenderProcess?,
+                                        ) {
+                                            val msg = "WebView 渲染进程无响应，已自动终止以防止死锁。"
+                                            loadError.compareAndSet(null, msg)
+                                            hostRef.get()?.markDead(msg)
+                                            loadLatch.countDown()
+                                            runCatching { renderer?.terminate() }
+                                        }
+
+                                        override fun onRenderProcessResponsive(
+                                            view: WebView,
+                                            renderer: WebViewRenderProcess?,
+                                        ) = Unit
+                                    },
+                                )
+                            }
                         }
                         target.webChromeClient = object : WebChromeClient() {
                             override fun onConsoleMessage(msg: ConsoleMessage): Boolean {

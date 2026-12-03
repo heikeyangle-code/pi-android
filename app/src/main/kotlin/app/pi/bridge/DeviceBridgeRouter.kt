@@ -121,6 +121,55 @@ class DeviceBridgeRouter(
                         album = params.optString("album").takeIf { it.isNotBlank() },
                     )
                 }
+                "/app/media/analyze_audio" -> withCapability(DeviceCapability.MediaLibrary) {
+                    val source = resolveMediaSourceParam(params)
+                    val report = app.pi.bridge.media.MediaAnalyzerEngine.analyzeAudio(
+                        context = context,
+                        source = source,
+                        startMs = if (params.has("startMs")) params.optLong("startMs", -1L) else -1L,
+                        endMs = if (params.has("endMs")) params.optLong("endMs", -1L) else -1L,
+                        silenceThresholdDb = params.optDouble("silenceThresholdDb", -38.0),
+                        minSilenceMs = params.optLong("minSilenceMs", 350L),
+                        paddingMs = params.optLong("paddingMs", 60L),
+                        waveformBuckets = params.optInt("waveformBuckets", 96),
+                        computeBeats = params.optBoolean("computeBeats", true),
+                    )
+                    report.toJson().put("source", source)
+                }
+                "/app/media/contact_sheet" -> withCapability(DeviceCapability.MediaLibrary) {
+                    val tsArr = params.optJSONArray("timestampsMs")
+                    val tsList = ArrayList<Long>()
+                    if (tsArr != null) {
+                        for (i in 0 until tsArr.length()) tsList.add(tsArr.optLong(i, 0L))
+                    }
+                    app.pi.bridge.media.MediaAnalyzerEngine.generateContactSheet(
+                        context = context,
+                        source = resolveMediaSourceParam(params),
+                        columns = params.optInt("columns", 4),
+                        rows = params.optInt("rows", 4),
+                        tileWidth = params.optInt("tileWidth", 320),
+                        startMs = params.optLong("startMs", 0L),
+                        endMs = params.optLong("endMs", -1L),
+                        timestampsMs = tsList,
+                        showTimestamps = params.optBoolean("showTimestamps", true),
+                        exact = params.optBoolean("exact", false),
+                        format = params.optString("format", "jpg"),
+                        quality = params.optInt("quality", 86),
+                        outputPath = params.optString("outputPath").takeIf { it.isNotBlank() },
+                    )
+                }
+                "/app/media/scene_cuts" -> withCapability(DeviceCapability.MediaLibrary) {
+                    app.pi.bridge.media.MediaAnalyzerEngine.detectSceneCuts(
+                        context = context,
+                        source = resolveMediaSourceParam(params),
+                        sampleIntervalMs = params.optLong("sampleIntervalMs", 0L),
+                        threshold = params.optDouble("threshold", 0.36),
+                        minShotDurationMs = params.optLong("minShotDurationMs", 800L),
+                        maxSamples = params.optInt("maxSamples", 180),
+                        generateSheet = params.optBoolean("contactSheet", false),
+                        outputPath = params.optString("outputPath").takeIf { it.isNotBlank() },
+                    )
+                }
 
                 // --- VideoEngine (Media3 Transformer + GLSL GlEffect) ---
                 "/app/video/compose" -> withCapability(DeviceCapability.VideoEngine) {

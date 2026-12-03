@@ -7,8 +7,11 @@ import android.graphics.Bitmap
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
+import android.graphics.SurfaceTexture
+import android.view.Surface
 import android.view.TextureView
 import android.view.ViewGroup
+import androidx.annotation.OptIn
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
@@ -17,6 +20,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -73,6 +77,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size as ComposeSize
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -92,15 +99,21 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
+import androidx.media3.common.ColorInfo
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.Tracks
 import androidx.media3.common.text.CueGroup
 import androidx.media3.common.Player
 import androidx.media3.common.VideoSize
+import androidx.media3.common.util.Size as Media3Size
+import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.transformer.CompositionPlayer
 import app.pi.bridge.AppFileExport
 import app.pi.bridge.MediaLibraryEngine
+import app.pi.bridge.media.CompositionDraftStore
+import app.pi.bridge.media.MediaAnalyzerEngine
 import app.pi.i18n.tr
 import app.pi.ui.components.ConfigurePiDialogWindow
 import app.pi.ui.components.PiSlider
@@ -131,6 +144,7 @@ private val CINEMA_FG = Color(0xFFF3F4F6)
 private val CINEMA_MUTED = Color(0xFF9CA3AF)
 
 internal fun isPlayableMediaPath(path: String): Boolean {
+    if (CompositionDraftStore.isCompositionDraftFile(path)) return true
     val ext = path.substringAfterLast('.', "").lowercase(Locale.US)
     return ext in PLAYABLE_VIDEO_EXTS || ext in PLAYABLE_AUDIO_EXTS
 }
@@ -251,14 +265,20 @@ internal fun PiInlineMediaCard(
     val haptic = LocalHapticFeedback.current
     val palette = PiTheme.palette
     val scope = rememberCoroutineScope()
-    val isAudio = remember(file.name) { isAudioOnlyMediaPath(file.name) }
+    val isDraft = remember(file.name) { CompositionDraftStore.isCompositionDraftFile(file.name) }
+    val isAudio = remember(file.name) { !isDraft && isAudioOnlyMediaPath(file.name) }
     var openPlayer by remember(file.absolutePath) { mutableStateOf(false) }
 
     var thumb by remember(file.absolutePath) { mutableStateOf<Bitmap?>(null) }
     var durationMs by remember(file.absolutePath) { mutableLongStateOf(0L) }
     val sizeLabel = remember(file.absolutePath, file.length()) { formatFileBytes(file.length()) }
 
-    LaunchedEffect(file.absolutePath) {
+    LaunchedEffect(file.absolutePath, isDraft) {
+        if (isDraft) {
+            durationMs = 0L
+            thumb = null
+            return@LaunchedEffect
+        }
         val probed = withContext(Dispatchers.IO) {
             val retriever = MediaMetadataRetriever()
             try {
@@ -355,7 +375,7 @@ internal fun PiInlineMediaCard(
                     Icon(
                         imageVector = if (isAudio) Icons.Rounded.Audiotrack else Icons.Rounded.Movie,
                         contentDescription = null,
-                        tint = if (isAudio) palette.accent else Color.White.copy(alpha = 0.65f),
+                        tint = if (isAudio || isDraft) palette.accent else Color.White.copy(alpha = 0.65f),
                         modifier = Modifier.size(22.dp),
                     )
                 }
@@ -401,7 +421,13 @@ internal fun PiInlineMediaCard(
                     overflow = TextOverflow.Ellipsis,
                 )
                 val meta = buildString {
-                    append(if (isAudio) tr("音频", "Audio") else tr("视频", "Video"))
+                    append(
+                        when {
+                            isDraft -> tr("实时草稿", "Live Draft")
+                            isAudio -> tr("音频", "Audio")
+                            else -> tr("视频", "Video")
+                        },
+                    )
                     append(" · ").append(sizeLabel)
                     if (durationMs > 0L) append(" · ").append(formatDurationClock(durationMs))
                 }
@@ -445,8 +471,8 @@ internal fun PiInlineMediaCard(
 }
 
 /**
- * Full-screen native Media3 `ExoPlayer` modal dialog (launched from Chat media cards or
- * Workspace fullscreen action).
+ * Full-screen native Media3 `ExoPlayer` / `CompositionPlayer` modal dialog (launched from Chat
+ * media cards or Workspace fullscreen action).
  */
 @Composable
 internal fun PiMediaPlayerDialog(
@@ -456,7 +482,8 @@ internal fun PiMediaPlayerDialog(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val haptic = LocalHapticFeedback.current
-    val isAudio = remember(file.name) { isAudioOnlyMediaPath(file.name) }
+    val isDraft = remember(file.name) { CompositionDraftStore.isCompositionDraftFile(file.name) }
+    val isAudio = remember(file.name) { !isDraft && isAudioOnlyMediaPath(file.name) }
     val darkCinema = !isAudio
     val sizeLabel = remember(file.absolutePath, file.length()) { formatFileBytes(file.length()) }
     var statusBanner by remember { mutableStateOf<String?>(null) }
@@ -519,37 +546,45 @@ internal fun PiMediaPlayerDialog(
                                 overflow = TextOverflow.Ellipsis,
                             )
                             Text(
-                                text = (if (isAudio) tr("音频", "Audio") else tr("视频", "Video")) + " · $sizeLabel",
+                                text = (
+                                    when {
+                                        isDraft -> tr("实时草稿", "Live Draft")
+                                        isAudio -> tr("音频", "Audio")
+                                        else -> tr("视频", "Video")
+                                    }
+                                ) + " · $sizeLabel",
                                 style = PiTheme.text.meta,
                                 color = muted,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
                         }
-                        MediaChromeIconButton(
-                            icon = Icons.Rounded.Download,
-                            contentDescription = tr("保存到相册", "Save to Gallery"),
-                            tint = fg,
-                            onClick = {
-                                PiHaptics.tap(haptic)
-                                scope.launch {
-                                    val res = withContext(Dispatchers.IO) {
-                                        runCatching {
-                                            MediaLibraryEngine.saveToGallery(
-                                                context = context,
-                                                sourcePath = file.absolutePath,
-                                                displayName = file.name,
-                                                album = "Pi",
-                                            )
+                        if (!isDraft) {
+                            MediaChromeIconButton(
+                                icon = Icons.Rounded.Download,
+                                contentDescription = tr("保存到相册", "Save to Gallery"),
+                                tint = fg,
+                                onClick = {
+                                    PiHaptics.tap(haptic)
+                                    scope.launch {
+                                        val res = withContext(Dispatchers.IO) {
+                                            runCatching {
+                                                MediaLibraryEngine.saveToGallery(
+                                                    context = context,
+                                                    sourcePath = file.absolutePath,
+                                                    displayName = file.name,
+                                                    album = "Pi",
+                                                )
+                                            }
                                         }
+                                        statusBanner = res.fold(
+                                            onSuccess = { tr("已保存到系统相册", "Saved to Gallery") },
+                                            onFailure = { tr("保存失败：${it.message}", "Save failed: ${it.message}") },
+                                        )
                                     }
-                                    statusBanner = res.fold(
-                                        onSuccess = { tr("已保存到系统相册", "Saved to Gallery") },
-                                        onFailure = { tr("保存失败：${it.message}", "Save failed: ${it.message}") },
-                                    )
-                                }
-                            },
-                        )
+                                },
+                            )
+                        }
                         MediaChromeIconButton(
                             icon = Icons.Rounded.Share,
                             contentDescription = tr("分享", "Share"),
@@ -607,6 +642,7 @@ internal fun PiMediaPlayerDialog(
  * and full-screen modal playback. Handles audio focus, lifecycle pause/release, true
  * aspect-fit video stage, ±10s seek, scrub bar, mute, and playback speed (0.5× – 2.0×).
  */
+@OptIn(UnstableApi::class)
 @Composable
 internal fun PiMediaPlayerSurface(
     file: File,
@@ -620,11 +656,12 @@ internal fun PiMediaPlayerSurface(
     val lifecycleOwner = LocalLifecycleOwner.current
     val haptic = LocalHapticFeedback.current
     val palette = PiTheme.palette
-    val isAudioOnly = remember(file.name) { isAudioOnlyMediaPath(file.name) }
+    val isDraft = remember(file.name) { CompositionDraftStore.isCompositionDraftFile(file.name) }
+    val isAudioOnly = remember(file.name) { !isDraft && isAudioOnlyMediaPath(file.name) }
     val darkStage = !isAudioOnly
 
     var isPlaying by remember(file.absolutePath) { mutableStateOf(false) }
-    var isBuffering by remember(file.absolutePath) { mutableStateOf(false) }
+    var isBuffering by remember(file.absolutePath) { mutableStateOf(isDraft) }
     var isEnded by remember(file.absolutePath) { mutableStateOf(false) }
     var durationMs by remember(file.absolutePath) { mutableLongStateOf(0L) }
     var positionMs by remember(file.absolutePath) { mutableLongStateOf(0L) }
@@ -637,26 +674,69 @@ internal fun PiMediaPlayerSurface(
     var activeSubtitleText by remember(file.absolutePath) { mutableStateOf("") }
     var hasSubtitles by remember(file.absolutePath) { mutableStateOf(false) }
     var ccEnabled by remember(file.absolutePath) { mutableStateOf(true) }
+    var frameStepMs by remember(file.absolutePath) { mutableLongStateOf(33L) }
+    var loopAMs by remember(file.absolutePath) { mutableStateOf<Long?>(null) }
+    var loopBMs by remember(file.absolutePath) { mutableStateOf<Long?>(null) }
+    var showHud by remember(file.absolutePath) { mutableStateOf(false) }
+    var hudSummary by remember(file.absolutePath) { mutableStateOf("") }
+    var audioWaveform by remember(file.absolutePath) { mutableStateOf<List<Float>>(emptyList()) }
+    var draftHandle by remember(file.absolutePath) { mutableStateOf<CompositionDraftStore.PreviewCompositionHandle?>(null) }
 
-    val player = remember(file.absolutePath) {
+    val player: Player = remember(file.absolutePath) {
         val audioAttrs = AudioAttributes.Builder()
             .setUsage(C.USAGE_MEDIA)
             .setContentType(if (isAudioOnly) C.AUDIO_CONTENT_TYPE_MUSIC else C.AUDIO_CONTENT_TYPE_MOVIE)
             .build()
-        ExoPlayer.Builder(context.applicationContext)
-            .setAudioAttributes(audioAttrs, true)
-            .setHandleAudioBecomingNoisy(true)
-            .build()
-            .apply {
-                setMediaItem(MediaItem.fromUri(Uri.fromFile(file)))
-                repeatMode = Player.REPEAT_MODE_OFF
-                playWhenReady = autoPlay
-                prepare()
-            }
+        if (isDraft) {
+            CompositionPlayer.Builder(context.applicationContext)
+                .setAudioAttributes(audioAttrs, true)
+                .build()
+                .apply {
+                    setScrubbingModeEnabled(true)
+                    repeatMode = Player.REPEAT_MODE_OFF
+                    playWhenReady = autoPlay
+                }
+        } else {
+            ExoPlayer.Builder(context.applicationContext)
+                .setAudioAttributes(audioAttrs, true)
+                .setHandleAudioBecomingNoisy(true)
+                .build()
+                .apply {
+                    setMediaItem(MediaItem.fromUri(Uri.fromFile(file)))
+                    repeatMode = Player.REPEAT_MODE_OFF
+                    playWhenReady = autoPlay
+                    prepare()
+                }
+        }
     }
 
-    LaunchedEffect(file.absolutePath, player) {
-        if (isAudioOnly) return@LaunchedEffect
+    // Hydrate real-time CompositionPlayer draft asynchronously on IO
+    LaunchedEffect(file.absolutePath, player, isDraft) {
+        if (!isDraft) return@LaunchedEffect
+        val compPlayer = player as? CompositionPlayer ?: return@LaunchedEffect
+        isBuffering = true
+        val loaded = withContext(Dispatchers.IO) {
+            runCatching { CompositionDraftStore.loadForCompositionPlayer(context.applicationContext, file) }
+        }
+        loaded.onSuccess { handle ->
+            draftHandle = handle
+            if (handle.estimatedDurationMs > 0L) durationMs = handle.estimatedDurationMs
+            if (handle.width > 0 && handle.height > 0) {
+                videoAspect = (handle.width.toFloat() / handle.height.toFloat()).coerceIn(0.4f, 2.5f)
+            }
+            compPlayer.setComposition(handle.composition)
+            compPlayer.prepare()
+            if (autoPlay) compPlayer.play()
+            isBuffering = false
+        }.onFailure { err ->
+            isBuffering = false
+            errorMessage = err.message ?: tr("无法加载实时合成草稿", "Unable to load live composition draft")
+        }
+    }
+
+    // Load sidecar subtitle for regular video files
+    LaunchedEffect(file.absolutePath, player, isAudioOnly, isDraft) {
+        if (isAudioOnly || isDraft) return@LaunchedEffect
         val sidecar = withContext(Dispatchers.IO) { findSidecarSubtitle(file) } ?: return@LaunchedEffect
         val subConfig = MediaItem.SubtitleConfiguration.Builder(Uri.fromFile(sidecar.first))
             .setMimeType(sidecar.second)
@@ -672,6 +752,22 @@ internal fun PiMediaPlayerSurface(
         player.playWhenReady = wasPlaying
         player.prepare()
         hasSubtitles = true
+    }
+
+    // Lazy background waveform extraction for audio-only playback cards
+    LaunchedEffect(file.absolutePath, isAudioOnly) {
+        if (!isAudioOnly) return@LaunchedEffect
+        val peaks = withContext(Dispatchers.IO) {
+            runCatching {
+                MediaAnalyzerEngine.analyzeAudio(
+                    context = context.applicationContext,
+                    source = file.absolutePath,
+                    waveformBuckets = 48,
+                    computeBeats = false,
+                ).waveformPeaks
+            }.getOrDefault(emptyList())
+        }
+        audioWaveform = peaks
     }
 
     DisposableEffect(player) {
@@ -708,6 +804,25 @@ internal fun PiMediaPlayerSurface(
 
             override fun onTracksChanged(tracks: Tracks) {
                 hasSubtitles = tracks.groups.any { it.type == C.TRACK_TYPE_TEXT && it.length > 0 }
+                val parts = ArrayList<String>(4)
+                for (group in tracks.groups) {
+                    if (!group.isSelected || group.length <= 0) continue
+                    val fmt = group.getTrackFormat(0)
+                    if (group.type == C.TRACK_TYPE_VIDEO) {
+                        if (fmt.width > 0 && fmt.height > 0) parts.add("${fmt.width}×${fmt.height}")
+                        if (fmt.frameRate > 1f) {
+                            frameStepMs = (1000f / fmt.frameRate).toLong().coerceIn(8L, 100L)
+                            parts.add("${fmt.frameRate.toInt()}fps")
+                        }
+                        fmt.sampleMimeType?.substringAfter('/')?.uppercase(Locale.US)?.let { parts.add(it) }
+                        if (ColorInfo.isTransferHdr(fmt.colorInfo)) parts.add("HDR")
+                    } else if (group.type == C.TRACK_TYPE_AUDIO) {
+                        fmt.sampleMimeType?.substringAfter('/')?.uppercase(Locale.US)?.let { parts.add(it) }
+                        if (fmt.sampleRate > 0) parts.add("${fmt.sampleRate / 1000}kHz")
+                        if (fmt.channelCount > 0) parts.add("${fmt.channelCount}ch")
+                    }
+                }
+                if (parts.isNotEmpty()) hudSummary = parts.joinToString(" · ")
             }
 
             override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
@@ -719,6 +834,8 @@ internal fun PiMediaPlayerSurface(
         onDispose {
             player.removeListener(listener)
             runCatching { player.release() }
+            draftHandle?.releaseBitmaps()
+            draftHandle = null
         }
     }
 
@@ -732,15 +849,21 @@ internal fun PiMediaPlayerSurface(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    LaunchedEffect(player, isPlaying) {
+    LaunchedEffect(player, isPlaying, loopAMs, loopBMs) {
         while (true) {
             if (!isScrubbing) {
                 val cur = player.currentPosition.coerceAtLeast(0L)
                 val dur = player.duration.coerceAtLeast(0L)
                 positionMs = cur
                 if (dur > 0L) durationMs = dur
+                val a = loopAMs
+                val b = loopBMs
+                if (isPlaying && a != null && b != null && b > a + 100L && cur >= b) {
+                    player.seekTo(a)
+                    positionMs = a
+                }
             }
-            delay(if (isPlaying) 180L else 500L)
+            delay(if (isPlaying) 90L else 400L)
         }
     }
 
@@ -763,12 +886,52 @@ internal fun PiMediaPlayerSurface(
         if (isEnded && target < dur) isEnded = false
     }
 
+    fun stepFrame(direction: Int) {
+        PiHaptics.tick(haptic)
+        if (player.isPlaying) player.pause()
+        val dur = player.duration.coerceAtLeast(durationMs).coerceAtLeast(0L)
+        val target = (player.currentPosition + direction * frameStepMs).coerceIn(0L, if (dur > 0L) dur else Long.MAX_VALUE)
+        player.seekTo(target)
+        positionMs = target
+        isEnded = false
+    }
+
+    fun cycleAbLoop() {
+        PiHaptics.tap(haptic)
+        val cur = player.currentPosition.coerceAtLeast(0L)
+        when {
+            loopAMs == null -> {
+                loopAMs = cur
+                loopBMs = null
+            }
+            loopBMs == null -> {
+                val a = loopAMs!!
+                if (cur > a + 150L) {
+                    loopBMs = cur
+                    player.seekTo(a)
+                    positionMs = a
+                } else {
+                    loopAMs = null
+                    loopBMs = null
+                }
+            }
+            else -> {
+                loopAMs = null
+                loopBMs = null
+            }
+        }
+    }
+
     val stageBg = if (darkStage) CINEMA_BG else MaterialTheme.colorScheme.surface
     val dockBg = if (darkStage) CINEMA_DOCK_BG else MaterialTheme.colorScheme.surfaceContainerLow
     val dockBorder = if (darkStage) CINEMA_BORDER else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
     val chipBg = if (darkStage) CINEMA_CHIP_BG else MaterialTheme.colorScheme.surfaceContainerHighest
     val primaryFg = if (darkStage) CINEMA_FG else MaterialTheme.colorScheme.onSurface
     val mutedFg = if (darkStage) CINEMA_MUTED else palette.muted
+
+    val safeDur = durationMs.coerceAtLeast(1L)
+    val displayPos = if (isScrubbing) (scrubFraction * safeDur).toLong() else positionMs.coerceIn(0L, safeDur)
+    val sliderValue = if (isScrubbing) scrubFraction else (displayPos.toFloat() / safeDur.toFloat()).coerceIn(0f, 1f)
 
     Column(
         modifier = modifier
@@ -782,7 +945,7 @@ internal fun PiMediaPlayerSurface(
             ),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        // Main media stage (video or audio card)
+        // Main media stage (video / real-time CompositionPlayer draft / audio waveform card)
         Box(
             modifier = Modifier
                 .weight(1f)
@@ -827,13 +990,13 @@ internal fun PiMediaPlayerSurface(
                         ),
                 ) {
                     Column(
-                        modifier = Modifier.padding(horizontal = 24.dp, vertical = 34.dp),
+                        modifier = Modifier.padding(horizontal = 24.dp, vertical = 28.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         Box(
                             modifier = Modifier
-                                .size(82.dp)
+                                .size(76.dp)
                                 .clip(CircleShape)
                                 .background(palette.accent.copy(alpha = 0.12f))
                                 .border(1.dp, palette.accent.copy(alpha = 0.24f), CircleShape),
@@ -843,7 +1006,7 @@ internal fun PiMediaPlayerSurface(
                                 imageVector = Icons.Rounded.Audiotrack,
                                 contentDescription = null,
                                 tint = palette.accent,
-                                modifier = Modifier.size(38.dp),
+                                modifier = Modifier.size(36.dp),
                             )
                         }
                         Text(
@@ -863,10 +1026,45 @@ internal fun PiMediaPlayerSurface(
                             style = PiTheme.text.meta,
                             color = palette.muted,
                         )
+                        if (audioWaveform.isNotEmpty()) {
+                            val activeColor = palette.accent
+                            val inactiveColor = palette.muted.copy(alpha = 0.28f)
+                            Canvas(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(44.dp)
+                                    .padding(top = 4.dp),
+                            ) {
+                                val count = audioWaveform.size
+                                val slotW = size.width / count.toFloat()
+                                val barW = (slotW * 0.58f).coerceAtLeast(2f)
+                                val centerY = size.height / 2f
+                                val maxH = size.height * 0.92f
+                                val playedBars = (sliderValue * count).toInt()
+                                for (i in 0 until count) {
+                                    val amp = audioWaveform[i].coerceIn(0.08f, 1f)
+                                    val h = (amp * maxH).coerceAtLeast(4f)
+                                    val x = i * slotW + (slotW - barW) * 0.5f
+                                    drawRoundRect(
+                                        color = if (i <= playedBars) activeColor else inactiveColor,
+                                        topLeft = Offset(x, centerY - h * 0.5f),
+                                        size = ComposeSize(barW, h),
+                                        cornerRadius = CornerRadius(barW * 0.5f, barW * 0.5f),
+                                    )
+                                }
+                            }
+                        }
+                        if (showHud && hudSummary.isNotEmpty()) {
+                            Text(
+                                text = hudSummary,
+                                style = PiTheme.text.monoSmall,
+                                color = palette.muted,
+                            )
+                        }
                     }
                 }
             } else {
-                // True aspect-fit container: fits both landscape (16:9) & portrait (9:16) inside stage.
+                // True aspect-fit container: supports both ExoPlayer files & CompositionPlayer real-time drafts.
                 val tapInteraction = remember { MutableInteractionSource() }
                 Box(
                     modifier = Modifier
@@ -885,22 +1083,90 @@ internal fun PiMediaPlayerSurface(
                                     ViewGroup.LayoutParams.MATCH_PARENT,
                                     ViewGroup.LayoutParams.MATCH_PARENT,
                                 )
-                                tag = player
-                                player.setVideoTextureView(this)
+                                if (player is CompositionPlayer) {
+                                    var boundSurface: Surface? = null
+                                    surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+                                        override fun onSurfaceTextureAvailable(st: SurfaceTexture, w: Int, h: Int) {
+                                            boundSurface?.release()
+                                            val s = Surface(st)
+                                            boundSurface = s
+                                            player.setVideoSurface(s, Media3Size(w.coerceAtLeast(1), h.coerceAtLeast(1)))
+                                        }
+                                        override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, w: Int, h: Int) {
+                                            boundSurface?.let { s ->
+                                                player.setVideoSurface(s, Media3Size(w.coerceAtLeast(1), h.coerceAtLeast(1)))
+                                            }
+                                        }
+                                        override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
+                                            runCatching { player.clearVideoSurface() }
+                                            runCatching { boundSurface?.release() }
+                                            boundSurface = null
+                                            return true
+                                        }
+                                        override fun onSurfaceTextureUpdated(st: SurfaceTexture) = Unit
+                                    }
+                                    tag = player
+                                } else {
+                                    tag = player
+                                    player.setVideoTextureView(this)
+                                }
                             }
                         },
                         update = { tv ->
-                            if (tv.tag !== player) {
+                            if (player !is CompositionPlayer && tv.tag !== player) {
                                 tv.tag = player
                                 player.setVideoTextureView(tv)
                             }
                         },
                         onRelease = { tv ->
                             tv.tag = null
-                            runCatching { player.clearVideoTextureView(tv) }
+                            if (player is CompositionPlayer) {
+                                tv.surfaceTextureListener = null
+                                runCatching { player.clearVideoSurface() }
+                            } else {
+                                runCatching { player.clearVideoTextureView(tv) }
+                            }
                         },
                         modifier = Modifier.fillMaxSize(),
                     )
+
+                    if (isDraft) {
+                        Surface(
+                            color = Color.Black.copy(alpha = 0.65f),
+                            shape = RoundedCornerShape(999.dp),
+                            modifier = Modifier
+                                .align(Alignment.TopStart)
+                                .padding(10.dp),
+                        ) {
+                            Text(
+                                text = tr("实时草稿预览", "Live Draft"),
+                                style = PiTheme.text.monoSmall.copy(fontWeight = FontWeight.Medium),
+                                color = Color.White,
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                            )
+                        }
+                    }
+
+                    if (showHud && (hudSummary.isNotEmpty() || isDraft)) {
+                        val hudLine = hudSummary.ifEmpty {
+                            val h = draftHandle
+                            if (h != null) "${h.width}×${h.height} · CompositionPlayer" else formatFileBytes(file.length())
+                        }
+                        Surface(
+                            color = Color.Black.copy(alpha = 0.68f),
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(10.dp),
+                        ) {
+                            Text(
+                                text = hudLine,
+                                style = PiTheme.text.monoSmall,
+                                color = Color.White.copy(alpha = 0.92f),
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                            )
+                        }
+                    }
 
                     if (ccEnabled && activeSubtitleText.isNotEmpty()) {
                         Text(
@@ -952,10 +1218,7 @@ internal fun PiMediaPlayerSurface(
 
         Spacer(Modifier.height(12.dp))
 
-        // Balanced transport & scrub dock
-        val safeDur = durationMs.coerceAtLeast(1L)
-        val displayPos = if (isScrubbing) (scrubFraction * safeDur).toLong() else positionMs.coerceIn(0L, safeDur)
-        val sliderValue = if (isScrubbing) scrubFraction else (displayPos.toFloat() / safeDur.toFloat()).coerceIn(0f, 1f)
+        // Balanced transport, inspection chips (±1f, A-B loop, HUD), and scrub dock
         val dockShape = RoundedCornerShape(18.dp)
 
         Surface(
@@ -990,12 +1253,65 @@ internal fun PiMediaPlayerSurface(
                         .fillMaxWidth()
                         .padding(horizontal = 2.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
                         text = formatDurationClock(displayPos),
                         style = PiTheme.text.monoSmall,
                         color = mutedFg,
                     )
+                    // Pro inspection micro-chips: ±1f frame step (video), A-B loop, HUD
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (!isAudioOnly) {
+                            MediaSmallChip(
+                                label = "-1f",
+                                active = false,
+                                bg = chipBg,
+                                fg = primaryFg,
+                                activeBg = palette.accent,
+                                activeFg = palette.contrastOn(palette.accent),
+                                onClick = { stepFrame(-1) },
+                            )
+                            MediaSmallChip(
+                                label = "+1f",
+                                active = false,
+                                bg = chipBg,
+                                fg = primaryFg,
+                                activeBg = palette.accent,
+                                activeFg = palette.contrastOn(palette.accent),
+                                onClick = { stepFrame(1) },
+                            )
+                        }
+                        val abLabel = when {
+                            loopAMs != null && loopBMs != null -> "A-B"
+                            loopAMs != null -> "A…"
+                            else -> "A-B"
+                        }
+                        MediaSmallChip(
+                            label = abLabel,
+                            active = loopAMs != null,
+                            bg = chipBg,
+                            fg = primaryFg,
+                            activeBg = palette.accent,
+                            activeFg = palette.contrastOn(palette.accent),
+                            onClick = { cycleAbLoop() },
+                        )
+                        MediaSmallChip(
+                            label = tr("参数", "HUD"),
+                            active = showHud,
+                            bg = chipBg,
+                            fg = primaryFg,
+                            activeBg = palette.accent,
+                            activeFg = palette.contrastOn(palette.accent),
+                            onClick = {
+                                PiHaptics.tap(haptic)
+                                showHud = !showHud
+                            },
+                        )
+                    }
                     Text(
                         text = formatDurationClock(durationMs),
                         style = PiTheme.text.monoSmall,
@@ -1151,6 +1467,34 @@ internal fun PiMediaPlayerSurface(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun MediaSmallChip(
+    label: String,
+    active: Boolean,
+    bg: Color,
+    fg: Color,
+    activeBg: Color,
+    activeFg: Color,
+    onClick: () -> Unit,
+) {
+    val interaction = remember { MutableInteractionSource() }
+    Surface(
+        color = if (active) activeBg else bg,
+        shape = RoundedCornerShape(6.dp),
+        modifier = Modifier
+            .piPressScale(interaction, pressedScale = 0.92f)
+            .clip(RoundedCornerShape(6.dp))
+            .clickable(interactionSource = interaction, indication = null, onClick = onClick),
+    ) {
+        Text(
+            text = label,
+            style = PiTheme.text.monoSmall.copy(fontWeight = FontWeight.Medium),
+            color = if (active) activeFg else fg.copy(alpha = 0.88f),
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp),
+        )
     }
 }
 
