@@ -132,7 +132,11 @@ void main() {
         companion object {
             // Standard YCbCr perceptual chroma distance + smoothstep matte + spill neutralization
             internal const val FRAGMENT = """#version 100
+#ifdef GL_FRAGMENT_PRECISION_HIGH
+precision highp float;
+#else
 precision mediump float;
+#endif
 uniform sampler2D uTexSampler;
 uniform vec3 uKeyColor;
 uniform float uSimilarity;
@@ -183,7 +187,11 @@ void main() {
 
         companion object {
             internal const val FRAGMENT = """#version 100
+#ifdef GL_FRAGMENT_PRECISION_HIGH
+precision highp float;
+#else
 precision mediump float;
+#endif
 uniform sampler2D uTexSampler;
 uniform float uThreshold;
 uniform float uSmoothness;
@@ -195,8 +203,8 @@ void main() {
     float luma = max(tex.r, max(tex.g, tex.b));
     float alpha = smoothstep(uThreshold, uThreshold + max(uSmoothness, 0.005), luma);
     if (uInvert > 0.5) alpha = 1.0 - alpha;
-    // Unpremultiply slight dark halo for glow/particle assets
-    vec3 rgb = alpha > 0.02 ? clamp(tex.rgb / max(alpha, 0.25), 0.0, 1.0) : tex.rgb;
+    // Unpremultiply dark halo only for black-screen keying (uInvert < 0.5); white-screen keying preserves foreground RGB
+    vec3 rgb = (uInvert < 0.5 && alpha > 0.02) ? clamp(tex.rgb / max(alpha, 0.25), 0.0, 1.0) : tex.rgb;
     gl_FragColor = vec4(rgb, tex.a * alpha);
 }
 """
@@ -238,7 +246,11 @@ void main() {
         companion object {
             // Exact Inigo Quilez signed distance fields for crisp anti-aliased masks
             internal const val FRAGMENT = """#version 100
+#ifdef GL_FRAGMENT_PRECISION_HIGH
+precision highp float;
+#else
 precision mediump float;
+#endif
 uniform sampler2D uTexSampler;
 uniform vec2 uResolution;
 uniform float uShape;
@@ -356,7 +368,11 @@ void main() {
              *  - Warm film Halation bloom, Vignette & animated Film Grain
              */
             internal const val FRAGMENT = """#version 100
+#ifdef GL_FRAGMENT_PRECISION_HIGH
+precision highp float;
+#else
 precision mediump float;
+#endif
 uniform sampler2D uTexSampler;
 uniform vec2 uResolution;
 uniform float uTime;
@@ -378,11 +394,14 @@ float hash12(vec2 p) {
 }
 
 vec3 srgbToLinear(vec3 c) {
-    return pow(max(c, vec3(0.0)), vec3(2.2));
+    // Clamp base >= 1e-5 before pow() to avoid GLSL ES 1.00 §8.2 pow(0.0, y) undefined NaN on strict mobile GPUs
+    vec3 safe = max(c, vec3(0.00001));
+    return pow(safe, vec3(2.2)) * step(vec3(0.00001), c);
 }
 
 vec3 linearToSrgb(vec3 c) {
-    return pow(max(c, vec3(0.0)), vec3(1.0 / 2.2));
+    vec3 safe = max(c, vec3(0.00001));
+    return pow(safe, vec3(1.0 / 2.2)) * step(vec3(0.00001), c);
 }
 
 vec3 acesFilm(vec3 x) {
@@ -444,12 +463,14 @@ void main() {
     // 5. DaVinci 3-way Lift / Gamma / Gain
     col = col * uGain + uLift * (1.0 - col);
     col = clamp(col, 0.0, 2.0);
-    col = pow(max(col, 0.0001), 1.0 / max(uGamma, vec3(0.1)));
+    col = pow(max(col, vec3(0.00001)), 1.0 / max(uGamma, vec3(0.1))) * step(vec3(0.00001), col);
 
     // 6. Shadows & Highlights recovery
     float luma = dot(col, vec3(0.2126, 0.7152, 0.0722));
-    float shadowMask = pow(clamp(1.0 - luma, 0.0, 1.0), 2.0);
-    float highMask = pow(clamp(luma, 0.0, 1.0), 2.0);
+    float invLuma = clamp(1.0 - luma, 0.0, 1.0);
+    float clLuma = clamp(luma, 0.0, 1.0);
+    float shadowMask = invLuma * invLuma;
+    float highMask = clLuma * clLuma;
     col += col * (uHiShadVib.y * 0.45 * shadowMask + uHiShadVib.x * 0.45 * highMask);
 
     // 7. Perceptual Vibrance (boosts muted hues without clipping saturated skin tones)
@@ -548,7 +569,11 @@ void main() {
 
         companion object {
             internal const val BUILTIN_FRAGMENT = """#version 100
+#ifdef GL_FRAGMENT_PRECISION_HIGH
+precision highp float;
+#else
 precision mediump float;
+#endif
 uniform sampler2D uTexSampler;
 uniform vec2 uResolution;
 uniform float uProgress;

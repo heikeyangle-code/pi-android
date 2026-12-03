@@ -167,6 +167,8 @@ class DeviceBridgeRouter(
                         minShotDurationMs = params.optLong("minShotDurationMs", 800L),
                         maxSamples = params.optInt("maxSamples", 180),
                         generateSheet = params.optBoolean("contactSheet", false),
+                        format = params.optString("format", "jpg"),
+                        quality = params.optInt("quality", 86),
                         outputPath = params.optString("outputPath").takeIf { it.isNotBlank() },
                     )
                 }

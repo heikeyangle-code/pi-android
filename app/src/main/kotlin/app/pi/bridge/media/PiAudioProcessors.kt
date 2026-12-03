@@ -34,14 +34,15 @@ import kotlin.math.tanh
 /**
  * Official Media3 `BaseAudioProcessor` implementations powered by international-standard DSP math
  * from [AudioDspMath]:
- *  - [AudioMetricsAnalyzerProcessor]: BS.1770-4 LUFS, LRA, 4× True-Peak, VAD silence/speech, waveform, FFT BPM/beats
+ *  - [AudioMetricsAnalyzerProcessor]: BS.1770-5 LUFS, LRA, 4× True-Peak, VAD silence/speech, waveform, FFT BPM/beats
+ *  - [Pcm16ToFloatAudioProcessor]: promotes 16-bit PCM into 32-bit IEEE float (+24 dB internal headroom)
  *  - [WavSinkAudioProcessor]: writes mixed PCM directly into official `androidx.media3.muxer.WavMuxer`
  *  - [ParametricEqAudioProcessor]: multi-band RBJ Audio EQ Cookbook biquads (HPF/LPF/Shelf/Peak/Notch/Bandpass)
  *  - [DeEsserAudioProcessor]: sidechain sibilance detector (5–9 kHz) + dynamic high-band attenuation
  *  - [CompressorAudioProcessor]: soft-knee RMS/peak dynamics compressor with makeup gain
  *  - [NoiseGateAudioProcessor]: smooth hysteresis downward expander / noise gate
  *  - [MultibandCompressorAudioProcessor]: 3-band Linkwitz-Riley LR4 crossover + per-band dynamics
- *  - [LookaheadTruePeakLimiterProcessor]: 5ms look-ahead + 4× oversampled True-Peak brickwall limiter
+ *  - [LookaheadTruePeakLimiterProcessor]: 5ms look-ahead + 4× oversampled BS.1770-5 True-Peak brickwall limiter
  *  - [WienerDenoiseAudioProcessor]: 50%-overlap Hann STFT Ephraim-Malah / Wiener stationary noise reducer
  *  - [DynamicEqDuckingAudioProcessor]: pro film-mix vocal-presence (300Hz–3kHz) dynamic EQ sidechain ducking
  *  - [MidSideStereoAudioProcessor]: Mid/Side stereo width & center-pocket sculpting
@@ -49,6 +50,34 @@ import kotlin.math.tanh
  *  - [StereoDelayAudioProcessor]: standard & ping-pong stereo delay
  *  - [SaturationAudioProcessor]: warm soft-clip tube/tape harmonic saturation
  */
+@OptIn(UnstableApi::class)
+class Pcm16ToFloatAudioProcessor : BaseAudioProcessor() {
+
+    override fun onConfigure(inputAudioFormat: AudioFormat): AudioFormat {
+        return when (inputAudioFormat.encoding) {
+            C.ENCODING_PCM_16BIT -> AudioFormat(
+                inputAudioFormat.sampleRate,
+                inputAudioFormat.channelCount,
+                C.ENCODING_PCM_FLOAT,
+            )
+            C.ENCODING_PCM_FLOAT -> AudioFormat.NOT_SET
+            else -> throw UnhandledAudioFormatException(inputAudioFormat)
+        }
+    }
+
+    override fun queueInput(inputBuffer: ByteBuffer) {
+        val remaining = inputBuffer.remaining()
+        if (remaining <= 0) return
+        val samples = remaining / 2
+        if (samples <= 0) return
+        val out = replaceOutputBuffer(samples * 4)
+        for (i in 0 until samples) {
+            out.putFloat(inputBuffer.short.toFloat() / 32768.0f)
+        }
+        out.flip()
+    }
+}
+
 @OptIn(UnstableApi::class)
 abstract class BasePcmAudioProcessor : BaseAudioProcessor() {
 
@@ -91,7 +120,8 @@ abstract class BasePcmAudioProcessor : BaseAudioProcessor() {
 
     protected fun readNormalizedSample(buf: ByteBuffer): Double =
         if (isFloatPcm) {
-            buf.float.toDouble().coerceIn(-4.0, 4.0)
+            val f = buf.float.toDouble()
+            if (f.isNaN() || f.isInfinite()) 0.0 else f.coerceIn(-16.0, 16.0)
         } else {
             buf.short.toDouble() / 32768.0
         }
@@ -99,7 +129,9 @@ abstract class BasePcmAudioProcessor : BaseAudioProcessor() {
     protected fun writeNormalizedSample(buf: ByteBuffer, sample: Double) {
         val safe = if (sample.isNaN() || sample.isInfinite()) 0.0 else sample
         if (isFloatPcm) {
-            buf.putFloat(safe.toFloat().coerceIn(-1.0f, 1.0f))
+            // Preserve +24 dB floating-point headroom across internal mastering stages;
+            // final limiting and Media3 ToInt16PcmAudioProcessor clamp cleanly at bus exit.
+            buf.putFloat(safe.toFloat().coerceIn(-16.0f, 16.0f))
         } else {
             val scaled = (safe * 32767.0).roundToInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
             buf.putShort(scaled.toShort())
@@ -299,16 +331,22 @@ class WavSinkAudioProcessor(
         if (muxer != null) return
         outputFile.parentFile?.mkdirs()
         val stream = FileOutputStream(outputFile)
-        val wav = WavMuxer(FileOutputStreamSeekableMuxerOutput(stream))
-        val format = Format.Builder()
-            .setSampleMimeType(MimeTypes.AUDIO_RAW)
-            .setPcmEncoding(C.ENCODING_PCM_16BIT)
-            .setSampleRate(sampleRate)
-            .setChannelCount(channelCount)
-            .build()
-        trackId = wav.addTrack(format)
-        fos = stream
-        muxer = wav
+        try {
+            val wav = WavMuxer(FileOutputStreamSeekableMuxerOutput(stream))
+            val format = Format.Builder()
+                .setSampleMimeType(MimeTypes.AUDIO_RAW)
+                .setPcmEncoding(C.ENCODING_PCM_16BIT)
+                .setSampleRate(sampleRate)
+                .setChannelCount(channelCount)
+                .build()
+            trackId = wav.addTrack(format)
+            fos = stream
+            muxer = wav
+            closed = false
+        } catch (err: Throwable) {
+            runCatching { stream.close() }
+            throw err
+        }
     }
 
     override fun queueInput(inputBuffer: ByteBuffer) {
@@ -342,6 +380,10 @@ class WavSinkAudioProcessor(
     }
 
     override fun onQueueEndOfStream() {
+        closeQuietly()
+    }
+
+    override fun onPcmReset() {
         closeQuietly()
     }
 
@@ -742,8 +784,9 @@ class MultibandCompressorAudioProcessor(
 
 /**
  * Broadcast-grade Look-ahead Brickwall True-Peak Limiter:
+ *  - Optional 64-bit `preGainDb` (used for 2-pass LUFS makeup gain without 16-bit integer wrap-around)
  *  - 5 ms look-ahead circular delay buffer
- *  - ITU-R BS.1770-4 Annex 2 4× oversampled polyphase FIR True-Peak detector
+ *  - ITU-R BS.1770-5 Annex 2 4× oversampled 48-tap polyphase FIR True-Peak detector
  *  - Sliding-window maximum look-ahead gain reduction + smooth release guarantees output strictly
  *    respects [ceilingDb] (e.g. `-1.0 dBTP`) with zero inter-sample clipping or distortion.
  */
@@ -752,9 +795,11 @@ class LookaheadTruePeakLimiterProcessor(
     private val ceilingDb: Double = -1.0,
     private val lookaheadMs: Double = 5.0,
     private val releaseMs: Double = 80.0,
+    private val preGainDb: Double = 0.0,
 ) : BasePcmAudioProcessor() {
 
     private val ceilingLinear = AudioDspMath.dbToLinear(ceilingDb.coerceIn(-12.0, -0.05))
+    private val preGainLinear = AudioDspMath.dbToLinear(preGainDb.coerceIn(-36.0, 36.0))
     private var delayFrames = 240
     private var delayBuf = DoubleArray(0)
     private var peakRing = DoubleArray(0)
@@ -784,11 +829,11 @@ class LookaheadTruePeakLimiterProcessor(
         smoothedGain = 1.0
     }
 
-    private fun computeTargetGain(): Double {
-        var maxPeak = 0.0
+    private fun computeTargetGain(incomingPeak: Double = 0.0): Double {
+        var maxPeak = incomingPeak
         for (p in peakRing) if (p > maxPeak) maxPeak = p
         return if (maxPeak > ceilingLinear && maxPeak > 1e-9) {
-            (ceilingLinear / maxPeak).coerceIn(0.01, 1.0)
+            (ceilingLinear / maxPeak).coerceIn(0.001, 1.0)
         } else {
             1.0
         }
@@ -819,7 +864,7 @@ class LookaheadTruePeakLimiterProcessor(
         for (f in 0 until frames) {
             var frameTp = 0.0
             for (ch in 0 until channels) {
-                val x = readNormalizedSample(inputBuffer)
+                val x = readNormalizedSample(inputBuffer) * preGainLinear
                 inFrame[ch] = x
                 val tp = oversamplers[ch].processSamplePeak(x)
                 if (tp > frameTp) frameTp = tp
@@ -828,7 +873,7 @@ class LookaheadTruePeakLimiterProcessor(
             // Read oldest delayed sample BEFORE overwriting slot
             val baseOff = ringIdx * channels
             if (filledFrames >= delayFrames) {
-                val targetGain = computeTargetGain()
+                val targetGain = computeTargetGain(frameTp)
                 val g = stepGain(targetGain)
                 for (ch in 0 until channels) {
                     val limited = (delayBuf[baseOff + ch] * g).coerceIn(-ceilingLinear, ceilingLinear)
@@ -1253,13 +1298,55 @@ object AudioMasteringChainBuilder {
         spec: JSONObject,
         label: String,
     ): List<AudioProcessor> {
-        val out = ArrayList<AudioProcessor>()
-
-        // Optional curated soundscape / broadcast preset (applied before explicit overrides)
-        val preset = spec.optString("soundscape").trim().lowercase(Locale.US)
-        if (preset.isNotEmpty()) {
-            out.addAll(buildSoundscapePreset(preset, label))
+        val (preGain, limiters) = buildSplitFromSpec(spec, label)
+        if (limiters.isEmpty()) return preGain
+        return ArrayList<AudioProcessor>(preGain.size + limiters.size).apply {
+            addAll(preGain)
+            addAll(limiters)
         }
+    }
+
+    internal fun splitPresetAndExplicitLimiter(
+        preset: String,
+        explicitLimiter: LookaheadTruePeakLimiterProcessor?,
+        label: String = "audio",
+    ): Pair<List<AudioProcessor>, List<AudioProcessor>> {
+        val out = ArrayList<AudioProcessor>()
+        val limiters = ArrayList<AudioProcessor>()
+        val norm = preset.trim().lowercase(Locale.US)
+        if (norm.isNotEmpty()) {
+            for (p in buildSoundscapePreset(norm, label)) {
+                if (p is LookaheadTruePeakLimiterProcessor) {
+                    limiters.add(p)
+                } else {
+                    out.add(p)
+                }
+            }
+        }
+        if (explicitLimiter != null) {
+            limiters.clear()
+            limiters.add(explicitLimiter)
+        }
+        return out to limiters
+    }
+
+    /**
+     * Builds mastering stages split into `(preGainProcessors, postGainLimiters)` so callers can insert
+     * `GainProcessor` before the final brickwall [LookaheadTruePeakLimiterProcessor] inside a 32-bit
+     * float bus — preventing positive `gain` / `gainKeyframes` from ever bypassing the limiter or
+     * triggering Media3 `GainProcessor`'s unclamped 16-bit signed integer wrap-around.
+     */
+    fun buildSplitFromSpec(
+        spec: JSONObject,
+        label: String,
+    ): Pair<List<AudioProcessor>, List<AudioProcessor>> {
+        val (presetPre, presetLimiters) = splitPresetAndExplicitLimiter(
+            preset = spec.optString("soundscape"),
+            explicitLimiter = null,
+            label = label,
+        )
+        val out = ArrayList<AudioProcessor>(presetPre)
+        val limiters = ArrayList<AudioProcessor>(presetLimiters)
 
         // Noise Gate / Downward Expander
         parseToggleOrObject(spec.opt("noiseGate"), "$label.noiseGate")?.let { ng ->
@@ -1405,9 +1492,10 @@ object AudioMasteringChainBuilder {
             )
         }
 
-        // Look-ahead True-Peak Brickwall Limiter (always last in mastering chain!)
+        // Look-ahead True-Peak Brickwall Limiter (always last; explicit limiter overrides preset limiter)
         parseToggleOrObject(spec.opt("limiter"), "$label.limiter")?.let { lim ->
-            out.add(
+            limiters.clear()
+            limiters.add(
                 LookaheadTruePeakLimiterProcessor(
                     ceilingDb = lim.optDouble("ceilingDb", -1.0),
                     lookaheadMs = lim.optDouble("lookaheadMs", 5.0),
@@ -1416,7 +1504,7 @@ object AudioMasteringChainBuilder {
             )
         }
 
-        return out
+        return out to limiters
     }
 
     /**

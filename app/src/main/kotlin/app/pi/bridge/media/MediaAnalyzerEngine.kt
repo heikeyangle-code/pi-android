@@ -41,6 +41,7 @@ import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.ceil
 import kotlin.math.max
@@ -49,15 +50,15 @@ import kotlin.math.roundToInt
 
 /**
  * Official Media3 1.11.1 perceptual analysis & lossless PCM/WAV engine:
- *  - [analyzeAudio] / [analyzeCompositionAudio]: runs `ExperimentalAnalyzerModeFactory.buildAnalyzer()`
- *    with [AudioMetricsAnalyzerProcessor] (no video decode, no disk write) for ITU-R BS.1770-4 LUFS,
+ *  - [analyzeAudio] / [analyzeAudioSequences]: runs `ExperimentalAnalyzerModeFactory.buildAnalyzer()`
+ *    with [AudioMetricsAnalyzerProcessor] (no video decode, no disk write) for ITU-R BS.1770-5 LUFS,
  *    LRA, 4× True-Peak dBTP, hysteresis silence/speech intervals, waveform, and FFT Spectral Flux BPM/beats.
  *  - [exportCompositionToWav]: runs `ExperimentalAnalyzerModeFactory.buildAnalyzer()` with
  *    [WavSinkAudioProcessor] writing mixed & mastered 16-bit PCM directly into official `WavMuxer`.
  *  - [generateContactSheet]: uses official Media3 `FrameExtractor` (GPU HDR->SDR) + Android `Canvas`
- *    to render a single timestamped `columns × rows` contact sheet JPEG/WebP (10× LLM vision savings).
- *  - [detectSceneCuts]: samples frames via official `FrameExtractor` and detects shot boundaries via
- *    3D HSV color histogram Bhattacharyya distance + flash-frame rejection (plus optional shot contact sheet).
+ *    to render a single timestamped `columns × rows` contact sheet JPEG/WebP (streaming 1 tile at a time).
+ *  - [detectSceneCuts]: samples frames via official `FrameExtractor` (streaming 1 frame at a time) and
+ *    detects shot boundaries via 3D HSV color histogram Bhattacharyya distance + flash-frame rejection.
  */
 @OptIn(UnstableApi::class)
 object MediaAnalyzerEngine {
@@ -73,6 +74,13 @@ object MediaAnalyzerEngine {
     private val analyzerHandler: Handler by lazy {
         Handler(analyzerThread.looper)
     }
+
+    private data class VideoTrackProbe(
+        val hasVideo: Boolean,
+        val durationMs: Long,
+        val width: Int,
+        val height: Int,
+    )
 
     // --------------------------------------------------- Audio Analysis ----
 
@@ -90,6 +98,8 @@ object MediaAnalyzerEngine {
         paddingMs: Long = 60L,
         waveformBuckets: Int = 96,
         computeBeats: Boolean = true,
+        cancelSignal: AtomicBoolean? = null,
+        onCancelAction: (((() -> Unit)?) -> Unit)? = null,
     ): AudioAnalysisReport {
         val appContext = context.applicationContext
         val uri = MediaPathResolver.resolveInputUri(appContext, source)
@@ -115,6 +125,8 @@ object MediaAnalyzerEngine {
             paddingMs = paddingMs,
             waveformBuckets = waveformBuckets,
             computeBeats = computeBeats,
+            cancelSignal = cancelSignal,
+            onCancelAction = onCancelAction,
         )
     }
 
@@ -132,6 +144,8 @@ object MediaAnalyzerEngine {
         paddingMs: Long = 60L,
         waveformBuckets: Int = 96,
         computeBeats: Boolean = true,
+        cancelSignal: AtomicBoolean? = null,
+        onCancelAction: (((() -> Unit)?) -> Unit)? = null,
     ): AudioAnalysisReport {
         val appContext = context.applicationContext
         val meter = AudioMetricsAnalyzerProcessor(
@@ -149,7 +163,13 @@ object MediaAnalyzerEngine {
             .setEffects(Effects(allProcessors, emptyList()))
             .build()
 
-        runAnalyzerComposition(appContext, comp, label = "音频分析")
+        runAnalyzerComposition(
+            appContext = appContext,
+            composition = comp,
+            label = "音频分析",
+            cancelSignal = cancelSignal,
+            onCancelAction = onCancelAction,
+        )
         return meter.buildReport()
     }
 
@@ -163,6 +183,7 @@ object MediaAnalyzerEngine {
         compositionAudioProcessors: List<androidx.media3.common.audio.AudioProcessor>,
         outputFile: File,
         job: MediaJobManager.JobHandle? = null,
+        onCancelAction: (((() -> Unit)?) -> Unit)? = null,
     ): Long {
         val appContext = context.applicationContext
         val sink = WavSinkAudioProcessor(outputFile)
@@ -174,7 +195,13 @@ object MediaAnalyzerEngine {
             .setEffects(Effects(allProcessors, emptyList()))
             .build()
         try {
-            runAnalyzerComposition(appContext, comp, label = "WAV 导出", job = job)
+            runAnalyzerComposition(
+                appContext = appContext,
+                composition = comp,
+                label = "WAV 导出",
+                job = job,
+                onCancelAction = onCancelAction,
+            )
             sink.closeQuietly()
             return sink.durationMs
         } catch (err: Throwable) {
@@ -189,86 +216,118 @@ object MediaAnalyzerEngine {
         composition: Composition,
         label: String,
         job: MediaJobManager.JobHandle? = null,
+        cancelSignal: AtomicBoolean? = null,
+        onCancelAction: (((() -> Unit)?) -> Unit)? = null,
     ) {
         val latch = CountDownLatch(1)
         val failureRef = AtomicReference<Throwable?>(null)
         val activeRef = AtomicReference<Transformer?>(null)
-        val dummyOut = File(appContext.cacheDir, "pi-analyzer-${UUID.randomUUID()}.tmp").absolutePath
+        val pollRef = AtomicReference<Runnable?>(null)
+        val dummyFile = File(appContext.cacheDir, "pi-analyzer-${UUID.randomUUID()}.tmp")
 
-        job?.setCancelHook {
+        fun isCancelledNow(): Boolean = (job?.isCancelled == true) || (cancelSignal?.get() == true)
+
+        val cancelNow: () -> Unit = {
             analyzerHandler.post {
+                pollRef.getAndSet(null)?.let { analyzerHandler.removeCallbacks(it) }
                 activeRef.getAndSet(null)?.let { runCatching { it.cancel() } }
                 latch.countDown()
             }
         }
 
-        analyzerHandler.post {
-            if (job?.isCancelled == true) {
-                latch.countDown()
-                return@post
+        if (onCancelAction != null) {
+            onCancelAction(cancelNow)
+        } else if (job != null) {
+            job.setCancelHook(cancelNow)
+        }
+
+        try {
+            if (isCancelledNow()) {
+                throw DeviceActionException(DeviceDenial(DeviceDenial.ERROR, "$label 已取消。"))
             }
-            try {
-                val base = Transformer.Builder(appContext)
-                    .setLooper(analyzerThread.looper)
-                    .build()
-                val analyzer = ExperimentalAnalyzerModeFactory.buildAnalyzer(appContext, base)
-                    .buildUpon()
-                    .addListener(
-                        object : Transformer.Listener {
-                            override fun onCompleted(composition: Composition, exportResult: ExportResult) {
-                                activeRef.set(null)
-                                latch.countDown()
-                            }
 
-                            override fun onError(
-                                composition: Composition,
-                                exportResult: ExportResult,
-                                exportException: ExportException,
-                            ) {
-                                activeRef.set(null)
-                                failureRef.set(exportException)
-                                latch.countDown()
-                            }
-                        },
-                    )
-                    .build()
-                activeRef.set(analyzer)
-                analyzer.start(composition, dummyOut)
-
-                if (job != null) {
-                    val holder = ProgressHolder()
-                    val poll = object : Runnable {
-                        override fun run() {
-                            val t = activeRef.get() ?: return
-                            if (job.isCancelled || latch.count == 0L) return
-                            val st = runCatching { t.getProgress(holder) }.getOrDefault(Transformer.PROGRESS_STATE_NOT_STARTED)
-                            if (st == Transformer.PROGRESS_STATE_AVAILABLE) {
-                                job.updateProgress(holder.progress.coerceIn(1, 98), "encoding")
-                            }
-                            analyzerHandler.postDelayed(this, 300L)
-                        }
-                    }
-                    analyzerHandler.postDelayed(poll, 300L)
+            analyzerHandler.post {
+                if (isCancelledNow()) {
+                    latch.countDown()
+                    return@post
                 }
-            } catch (err: Throwable) {
-                activeRef.set(null)
-                failureRef.set(err)
-                latch.countDown()
-            }
-        }
+                try {
+                    val base = Transformer.Builder(appContext)
+                        .setLooper(analyzerThread.looper)
+                        .build()
+                    val analyzer = ExperimentalAnalyzerModeFactory.buildAnalyzer(appContext, base)
+                        .buildUpon()
+                        .addListener(
+                            object : Transformer.Listener {
+                                override fun onCompleted(composition: Composition, exportResult: ExportResult) {
+                                    pollRef.getAndSet(null)?.let { analyzerHandler.removeCallbacks(it) }
+                                    activeRef.set(null)
+                                    latch.countDown()
+                                }
 
-        val completed = latch.await(ANALYZE_TIMEOUT_SEC, TimeUnit.SECONDS)
-        if (!completed) {
-            analyzerHandler.post { activeRef.getAndSet(null)?.let { runCatching { it.cancel() } } }
-            throw DeviceActionException(DeviceDenial(DeviceDenial.ERROR, "$label 超时（>${ANALYZE_TIMEOUT_SEC}s）。"))
-        }
-        if (job?.isCancelled == true) {
-            throw DeviceActionException(DeviceDenial(DeviceDenial.ERROR, "$label 已取消。"))
-        }
-        failureRef.get()?.let { err ->
-            throw DeviceActionException(
-                DeviceDenial(DeviceDenial.ERROR, "$label 失败：${err.message ?: err::class.java.simpleName}"),
-            )
+                                override fun onError(
+                                    composition: Composition,
+                                    exportResult: ExportResult,
+                                    exportException: ExportException,
+                                ) {
+                                    pollRef.getAndSet(null)?.let { analyzerHandler.removeCallbacks(it) }
+                                    activeRef.set(null)
+                                    failureRef.set(exportException)
+                                    latch.countDown()
+                                }
+                            },
+                        )
+                        .build()
+                    activeRef.set(analyzer)
+                    if (isCancelledNow()) {
+                        activeRef.set(null)
+                        latch.countDown()
+                        return@post
+                    }
+                    analyzer.start(composition, dummyFile.absolutePath)
+
+                    if (job != null) {
+                        val holder = ProgressHolder()
+                        val poll = object : Runnable {
+                            override fun run() {
+                                val t = activeRef.get() ?: return
+                                if (isCancelledNow() || latch.count == 0L) return
+                                val st = runCatching { t.getProgress(holder) }
+                                    .getOrDefault(Transformer.PROGRESS_STATE_NOT_STARTED)
+                                if (st == Transformer.PROGRESS_STATE_AVAILABLE) {
+                                    job.updateProgress(holder.progress.coerceIn(1, 98), "encoding")
+                                }
+                                analyzerHandler.postDelayed(this, 300L)
+                            }
+                        }
+                        pollRef.set(poll)
+                        analyzerHandler.postDelayed(poll, 300L)
+                    }
+                } catch (err: Throwable) {
+                    pollRef.getAndSet(null)?.let { analyzerHandler.removeCallbacks(it) }
+                    activeRef.set(null)
+                    failureRef.set(err)
+                    latch.countDown()
+                }
+            }
+
+            val completed = latch.await(ANALYZE_TIMEOUT_SEC, TimeUnit.SECONDS)
+            if (!completed) {
+                cancelNow()
+                throw DeviceActionException(DeviceDenial(DeviceDenial.ERROR, "$label 超时（>${ANALYZE_TIMEOUT_SEC}s）。"))
+            }
+            if (isCancelledNow()) {
+                throw DeviceActionException(DeviceDenial(DeviceDenial.ERROR, "$label 已取消。"))
+            }
+            failureRef.get()?.let { err ->
+                throw DeviceActionException(
+                    DeviceDenial(DeviceDenial.ERROR, "$label 失败：${err.message ?: err::class.java.simpleName}"),
+                )
+            }
+        } finally {
+            onCancelAction?.invoke(null)
+            pollRef.getAndSet(null)?.let { r -> analyzerHandler.post { analyzerHandler.removeCallbacks(r) } }
+            runCatching { if (dummyFile.exists()) dummyFile.delete() }
         }
     }
 
@@ -277,6 +336,7 @@ object MediaAnalyzerEngine {
     /**
      * Extracts [columns] × [rows] evenly spaced (or caller-specified) GPU-decoded frames via official
      * Media3 `FrameExtractor` and stitches them into a single crisp timestamped contact sheet image.
+     * Streams 1 decoded frame at a time so even an 8×8 contact sheet uses O(1) transient RAM.
      */
     fun generateContactSheet(
         context: Context,
@@ -295,7 +355,13 @@ object MediaAnalyzerEngine {
     ): JSONObject {
         val appContext = context.applicationContext
         val uri = MediaPathResolver.resolveInputUri(appContext, source)
-        val (durationMs, srcW, srcH) = probeVideoDimensionsAndDuration(appContext, uri)
+        val probe = probeVideoTrack(appContext, uri)
+        if (!probe.hasVideo) {
+            throw DeviceActionException(DeviceDenial(DeviceDenial.BAD_REQUEST, "该媒体文件不包含视频轨，无法生成关键帧缩略图网格。"))
+        }
+        val durationMs = probe.durationMs
+        val srcW = probe.width
+        val srcH = probe.height
         val safeCols = columns.coerceIn(1, 8)
         val safeRows = rows.coerceIn(1, 8)
         val safeTileW = roundToEven(tileWidth.coerceIn(120, 640))
@@ -345,54 +411,54 @@ object MediaAnalyzerEngine {
 
         val tilesJson = JSONArray()
         try {
-            val frames = decodeFramesAtTimestamps(
+            val decodedCount = forEachDecodedFrame(
                 appContext = appContext,
                 uri = uri,
                 timestampsMs = targetTimes,
                 dstW = safeTileW,
                 dstH = safeTileH,
                 exact = exact,
-            )
-            try {
-                for ((idx, pair) in frames.withIndex()) {
-                    val (actualMs, bmp) = pair
-                    val col = idx % safeCols
-                    val row = idx / safeCols
-                    val left = gapPx + col * (safeTileW + gapPx)
-                    val top = gapPx + row * (safeTileH + gapPx)
-                    val dstRect = RectF(left.toFloat(), top.toFloat(), (left + safeTileW).toFloat(), (top + safeTileH).toFloat())
-                    canvas.drawBitmap(bmp, null, dstRect, tilePaint)
+            ) { idx, actualMs, bmp ->
+                val col = idx % safeCols
+                val row = idx / safeCols
+                val left = gapPx + col * (safeTileW + gapPx)
+                val top = gapPx + row * (safeTileH + gapPx)
+                val dstRect = RectF(left.toFloat(), top.toFloat(), (left + safeTileW).toFloat(), (top + safeTileH).toFloat())
+                canvas.drawBitmap(bmp, null, dstRect, tilePaint)
 
-                    if (showTimestamps) {
-                        val labelText = formatShortClock(actualMs)
-                        val tw = badgeTextPaint.measureText(labelText)
-                        val fm = badgeTextPaint.fontMetrics
-                        val th = fm.descent - fm.ascent
-                        val padH = 7f
-                        val padV = 4f
-                        val bx = left + 7f
-                        val by = top + safeTileH - th - padV * 2f - 7f
-                        val pill = RectF(bx, by, bx + tw + padH * 2f, by + th + padV * 2f)
-                        canvas.drawRoundRect(pill, 6f, 6f, badgeBgPaint)
-                        canvas.drawText(labelText, bx + padH, by + padV - fm.ascent, badgeTextPaint)
-                    }
-
-                    tilesJson.put(
-                        JSONObject()
-                            .put("index", idx)
-                            .put("requestedMs", targetTimes.getOrElse(idx) { actualMs })
-                            .put("timestampMs", actualMs)
-                            .put("col", col)
-                            .put("row", row),
-                    )
+                if (showTimestamps) {
+                    val labelText = formatShortClock(actualMs)
+                    val tw = badgeTextPaint.measureText(labelText)
+                    val fm = badgeTextPaint.fontMetrics
+                    val th = fm.descent - fm.ascent
+                    val padH = 7f
+                    val padV = 4f
+                    val bx = left + 7f
+                    val by = top + safeTileH - th - padV * 2f - 7f
+                    val pill = RectF(bx, by, bx + tw + padH * 2f, by + th + padV * 2f)
+                    canvas.drawRoundRect(pill, 6f, 6f, badgeBgPaint)
+                    canvas.drawText(labelText, bx + padH, by + padV - fm.ascent, badgeTextPaint)
                 }
-            } finally {
-                for ((_, bmp) in frames) runCatching { if (!bmp.isRecycled) bmp.recycle() }
+
+                tilesJson.put(
+                    JSONObject()
+                        .put("index", idx)
+                        .put("requestedMs", targetTimes.getOrElse(idx) { actualMs })
+                        .put("timestampMs", actualMs)
+                        .put("col", col)
+                        .put("row", row),
+                )
+            }
+            if (decodedCount <= 0) {
+                throw DeviceActionException(DeviceDenial(DeviceDenial.ERROR, "未能从该视频中解码出任何有效画面帧。"))
             }
 
             BufferedOutputStream(FileOutputStream(outFile), COPY_BUFFER_BYTES).use { stream ->
                 sheet.compress(compressFmt, q, stream)
             }
+        } catch (err: Throwable) {
+            runCatching { if (outFile.exists()) outFile.delete() }
+            throw err
         } finally {
             runCatching { if (!sheet.isRecycled) sheet.recycle() }
         }
@@ -417,7 +483,8 @@ object MediaAnalyzerEngine {
     /**
      * Detects automatic shot boundaries using official Media3 `FrameExtractor` low-res GPU decoding +
      * 3D HSV color histogram Bhattacharyya distance + flash-frame rejection.
-     * Optionally generates a representative contact sheet with one midpoint thumbnail per detected shot!
+     * Streams 1 low-res frame at a time and immediately recycles each Bitmap.
+     * Optionally generates a representative contact sheet with one midpoint thumbnail per detected shot.
      */
     fun detectSceneCuts(
         context: Context,
@@ -427,14 +494,19 @@ object MediaAnalyzerEngine {
         minShotDurationMs: Long = 800L,
         maxSamples: Int = 180,
         generateSheet: Boolean = false,
+        format: String = "jpg",
+        quality: Int = 86,
         outputPath: String? = null,
     ): JSONObject {
         val appContext = context.applicationContext
         val uri = MediaPathResolver.resolveInputUri(appContext, source)
-        val (durationMs, srcW, srcH) = probeVideoDimensionsAndDuration(appContext, uri)
-        if (durationMs <= 0L) {
-            throw DeviceActionException(DeviceDenial(DeviceDenial.BAD_REQUEST, "无法获取视频时长，无法执行分镜切点检测。"))
+        val probe = probeVideoTrack(appContext, uri)
+        if (!probe.hasVideo || probe.durationMs <= 0L) {
+            throw DeviceActionException(DeviceDenial(DeviceDenial.BAD_REQUEST, "无法获取有效视频轨或时长，无法执行分镜切点检测。"))
         }
+        val durationMs = probe.durationMs
+        val srcW = probe.width
+        val srcH = probe.height
 
         val cap = maxSamples.coerceIn(12, 360)
         val stepMs = if (sampleIntervalMs > 0L) {
@@ -460,26 +532,26 @@ object MediaAnalyzerEngine {
         val timestamps = ArrayList<Long>(sampleTimes.size)
         val histograms = ArrayList<DoubleArray>(sampleTimes.size)
         val lumas = ArrayList<Double>(sampleTimes.size)
+        var pixelScratch = IntArray(dstW * dstH)
 
-        val decoded = decodeFramesAtTimestamps(
+        val decodedCount = forEachDecodedFrame(
             appContext = appContext,
             uri = uri,
             timestampsMs = sampleTimes,
             dstW = dstW,
             dstH = dstH,
             exact = false,
-        )
-        try {
-            for ((actualMs, bmp) in decoded) {
-                val pixels = IntArray(bmp.width * bmp.height)
-                bmp.getPixels(pixels, 0, bmp.width, 0, 0, bmp.width, bmp.height)
-                val (hist, luma) = AudioDspMath.computeHsvHistogram(pixels)
-                timestamps.add(actualMs)
-                histograms.add(hist)
-                lumas.add(luma)
-            }
-        } finally {
-            for ((_, bmp) in decoded) runCatching { if (!bmp.isRecycled) bmp.recycle() }
+        ) { _, actualMs, bmp ->
+            val need = bmp.width * bmp.height
+            if (pixelScratch.size != need) pixelScratch = IntArray(need)
+            bmp.getPixels(pixelScratch, 0, bmp.width, 0, 0, bmp.width, bmp.height)
+            val (hist, luma) = AudioDspMath.computeHsvHistogram(pixelScratch)
+            timestamps.add(actualMs)
+            histograms.add(hist)
+            lumas.add(luma)
+        }
+        if (decodedCount <= 0) {
+            throw DeviceActionException(DeviceDenial(DeviceDenial.ERROR, "未能从该视频解码出有效画面帧，无法检测分镜切点。"))
         }
 
         val shots = AudioDspMath.detectSceneShots(
@@ -529,6 +601,8 @@ object MediaAnalyzerEngine {
                 timestampsMs = midpoints,
                 showTimestamps = true,
                 exact = false,
+                format = format,
+                quality = quality,
                 outputPath = outputPath,
             )
             result.put("contactSheet", sheetJson)
@@ -541,18 +615,24 @@ object MediaAnalyzerEngine {
 
     // --------------------------------------------------- Internal Helpers ----
 
-    private fun decodeFramesAtTimestamps(
+    /**
+     * Streams frames one by one through official Media3 [FrameExtractor] (with automatic platform
+     * [MediaMetadataRetriever] fallback if Media3 hits an unsupported codec on frame 0), invoking
+     * [onFrame] and IMMEDIATELY recycling each [Bitmap] in `finally` to hold peak memory to O(1) frame.
+     */
+    private fun forEachDecodedFrame(
         appContext: Context,
         uri: Uri,
         timestampsMs: List<Long>,
         dstW: Int,
         dstH: Int,
         exact: Boolean,
-    ): List<Pair<Long, Bitmap>> {
-        val out = ArrayList<Pair<Long, Bitmap>>(timestampsMs.size)
+        onFrame: (index: Int, actualMs: Long, bitmap: Bitmap) -> Unit,
+    ): Int {
         val evenW = roundToEven(dstW)
         val evenH = roundToEven(dstH)
-        val media3Result = runCatching {
+        var emitted = 0
+        val media3Ok = runCatching {
             val builder = FrameExtractor.Builder(appContext, MediaItem.fromUri(uri))
                 .setSeekParameters(if (exact) SeekParameters.EXACT else SeekParameters.CLOSEST_SYNC)
                 .setExtractHdrFrames(false)
@@ -560,18 +640,22 @@ object MediaAnalyzerEngine {
             builder.build().use { extractor ->
                 for (ts in timestampsMs) {
                     val frame = extractor.getFrame(ts.coerceAtLeast(0L)).get(FRAME_TIMEOUT_SEC, TimeUnit.SECONDS)
-                    out.add(frame.presentationTimeMs.coerceAtLeast(0L) to frame.bitmap)
+                    val bmp = frame.bitmap
+                    try {
+                        onFrame(emitted, frame.presentationTimeMs.coerceAtLeast(0L), bmp)
+                        emitted++
+                    } finally {
+                        runCatching { if (!bmp.isRecycled) bmp.recycle() }
+                    }
                 }
             }
             true
         }.getOrDefault(false)
 
-        if (media3Result && out.isNotEmpty()) return out
+        if (media3Ok && emitted > 0) return emitted
+        if (emitted > 0) return emitted
 
         // Clean platform MediaMetadataRetriever fallback if Media3 FrameExtractor hits an exotic codec
-        for ((_, bmp) in out) runCatching { if (!bmp.isRecycled) bmp.recycle() }
-        out.clear()
-
         val mmr = MediaMetadataRetriever()
         try {
             mmr.setDataSource(appContext, uri)
@@ -582,25 +666,35 @@ object MediaAnalyzerEngine {
                 } else {
                     mmr.getFrameAtTime(ts * 1000L, opt)
                 }
-                if (bmp != null) out.add(ts to bmp)
+                if (bmp != null) {
+                    try {
+                        onFrame(emitted, ts.coerceAtLeast(0L), bmp)
+                        emitted++
+                    } finally {
+                        runCatching { if (!bmp.isRecycled) bmp.recycle() }
+                    }
+                }
             }
         } finally {
             runCatching { mmr.release() }
         }
-        return out
+        return emitted
     }
 
-    private fun probeVideoDimensionsAndDuration(context: Context, uri: Uri): Triple<Long, Int, Int> {
+    private fun probeVideoTrack(context: Context, uri: Uri): VideoTrackProbe {
         val mmr = MediaMetadataRetriever()
         return try {
             mmr.setDataSource(context, uri)
+            val hasVideoMeta = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_VIDEO)
             val dur = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
-            val w = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 1280
-            val h = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 720
+            val w = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
+            val h = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
+            val hasVideo = hasVideoMeta.equals("yes", ignoreCase = true) || (w > 0 && h > 0)
             val rot = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
-            if (rot % 180 != 0) Triple(dur, h, w) else Triple(dur, w, h)
+            val (effW, effH) = if (rot % 180 != 0) h to w else w to h
+            VideoTrackProbe(hasVideo = hasVideo, durationMs = dur, width = effW, height = effH)
         } catch (_: Throwable) {
-            Triple(0L, 1280, 720)
+            VideoTrackProbe(hasVideo = false, durationMs = 0L, width = 0, height = 0)
         } finally {
             runCatching { mmr.release() }
         }

@@ -30,10 +30,14 @@ object CompositionDraftStore {
         val width: Int,
         val height: Int,
         val overlayBitmaps: List<Bitmap>,
+        val tempFiles: List<File> = emptyList(),
     ) {
         fun releaseBitmaps() {
             for (bmp in overlayBitmaps) {
                 runCatching { if (!bmp.isRecycled) bmp.recycle() }
+            }
+            for (f in tempFiles) {
+                runCatching { if (f.exists()) f.delete() }
             }
         }
     }
@@ -50,10 +54,12 @@ object CompositionDraftStore {
         val raw = draftFile.readText(Charsets.UTF_8)
         val spec = JSONObject(raw)
         val bitmaps = ArrayList<Bitmap>()
+        val tempFiles = ArrayList<File>()
         return try {
-            VideoComposeEngine.buildPreviewComposition(context.applicationContext, spec, bitmaps)
+            VideoComposeEngine.buildPreviewComposition(context.applicationContext, spec, bitmaps, tempFiles)
         } catch (err: Throwable) {
             for (bmp in bitmaps) runCatching { if (!bmp.isRecycled) bmp.recycle() }
+            for (f in tempFiles) runCatching { if (f.exists()) f.delete() }
             throw err
         }
     }

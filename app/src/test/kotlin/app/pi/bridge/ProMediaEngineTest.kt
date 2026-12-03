@@ -3,8 +3,13 @@ package app.pi.bridge
 import androidx.annotation.OptIn
 import androidx.media3.common.C
 import androidx.media3.common.MimeTypes
+import androidx.media3.common.audio.AudioProcessingPipeline
 import androidx.media3.common.audio.AudioProcessor
+import androidx.media3.common.audio.DefaultGainProvider
+import androidx.media3.common.audio.GainProcessor
+import androidx.media3.common.audio.ToInt16PcmAudioProcessor
 import androidx.media3.common.util.UnstableApi
+import com.google.common.collect.ImmutableList
 import app.pi.bridge.media.AudioDspMath
 import app.pi.bridge.media.AudioMasteringChainBuilder
 import app.pi.bridge.media.AudioMetricsAnalyzerProcessor
@@ -18,6 +23,7 @@ import app.pi.bridge.media.MidSideStereoAudioProcessor
 import app.pi.bridge.media.MultibandCompressorAudioProcessor
 import app.pi.bridge.media.NoiseGateAudioProcessor
 import app.pi.bridge.media.ParametricEqAudioProcessor
+import app.pi.bridge.media.Pcm16ToFloatAudioProcessor
 import app.pi.bridge.media.PiGlEffects
 import app.pi.bridge.media.PiMuxerFactory
 import app.pi.bridge.media.SaturationAudioProcessor
@@ -724,5 +730,133 @@ class ProMediaEngineTest {
         assertFalse(CompositionDraftStore.isCompositionDraftFile("config.json"))
         assertTrue(isPlayableMediaPath("/root/work/trailer.pi-comp.json"))
         assertEquals(WorkspaceEntryKind.Media, WorkspaceFiles.kindOf(java.io.File("trailer.pi-comp.json"), sniffContent = false))
+    }
+
+    // --------------- 10. Audit Hardening Regression Tests --------------------
+
+    @Test
+    fun `32-bit float bus eliminates Media3 GainProcessor 16-bit integer wrap-around and preserves headroom into True-Peak limiter`() {
+        val sr = 48_000
+        val frames = sr / 2 // 0.5s 1 kHz sine at -6 dBFS (0.5 amplitude)
+        val inputSamples = DoubleArray(frames) { i -> 0.5 * sin(2.0 * PI * 1000.0 * i / sr) }
+
+        val pipeline = AudioProcessingPipeline(
+            ImmutableList.of<AudioProcessor>(
+                Pcm16ToFloatAudioProcessor(),
+                ParametricEqAudioProcessor(listOf(EqBandSpec(AudioDspMath.BiquadType.PEAK, 1000.0, 12.0, 1.0))),
+                GainProcessor(DefaultGainProvider.Builder(2.0f).build()), // +6 dB (total +18 dB -> peak ~4.0x!)
+                LookaheadTruePeakLimiterProcessor(ceilingDb = -1.0, lookaheadMs = 5.0, releaseMs = 80.0),
+                ToInt16PcmAudioProcessor(),
+            ),
+        )
+        val outFormat = pipeline.configure(AudioProcessor.AudioFormat(sr, 1, C.ENCODING_PCM_16BIT))
+        assertEquals("Pipeline must exit in PCM_16BIT for MediaCodec encoder compatibility", C.ENCODING_PCM_16BIT, outFormat.encoding)
+        pipeline.flush(AudioProcessor.StreamMetadata.DEFAULT)
+
+        val inBuf = ByteBuffer.allocate(frames * 2).order(ByteOrder.LITTLE_ENDIAN)
+        for (s in inputSamples) inBuf.putShort((s * 32767.0).toInt().toShort())
+        inBuf.flip()
+
+        val outSamples = ArrayList<Double>(frames)
+        fun drain() {
+            while (true) {
+                val out = pipeline.output
+                if (!out.hasRemaining()) break
+                while (out.remaining() >= 2) {
+                    outSamples.add(out.short.toDouble() / 32768.0)
+                }
+            }
+        }
+        pipeline.queueInput(inBuf)
+        drain()
+        pipeline.queueEndOfStream()
+        while (!pipeline.isEnded) {
+            drain()
+        }
+        drain()
+
+        assertTrue("Pipeline must emit full audio duration", outSamples.size >= frames - 16)
+        // Inspect steady-state region [4800..20000]: must be brickwall-limited <= -0.95 dBTP with ZERO sign-wrap spikes
+        val tp = AudioDspMath.TruePeakOversampler4x()
+        var maxTp = 0.0
+        var sumSq = 0.0
+        var maxAdjacentJump = 0.0
+        for (i in 4800 until minOf(20_000, outSamples.size)) {
+            val v = outSamples[i]
+            val p = tp.processSamplePeak(v)
+            if (p > maxTp) maxTp = p
+            sumSq += v * v
+            if (i > 4800) {
+                val jump = abs(v - outSamples[i - 1])
+                if (jump > maxAdjacentJump) maxAdjacentJump = jump
+            }
+        }
+        val tpDb = AudioDspMath.linearToDb(maxTp)
+        val rmsDb = AudioDspMath.linearToDb(sqrt(sumSq / 15_200.0))
+        assertTrue("32-bit float bus + limiter must enforce <= -0.85 dBTP ceiling (got $tpDb dBTP)", tpDb <= -0.85)
+        assertTrue("Audio must remain loud and intact (got $rmsDb dBFS)", rmsDb > -8.0)
+        // A 1 kHz sine at 48 kHz has max adjacent delta = 2*pi*1000/48000 * 0.891 ≈ 0.117; wrap-around causes jumps > 1.5!
+        assertTrue("Zero 16-bit signed integer wrap-around jumps allowed (maxJump=$maxAdjacentJump)", maxAdjacentJump < 0.25)
+    }
+
+    @Test
+    fun `LookaheadTruePeakLimiterProcessor preGainDb boosts 16-bit PCM cleanly in 64-bit Double without wrap-around`() {
+        val sr = 48_000
+        val frames = sr / 2
+        val inputSamples = DoubleArray(frames) { i -> 0.5 * sin(2.0 * PI * 1000.0 * i / sr) }
+        val limiter = LookaheadTruePeakLimiterProcessor(ceilingDb = -1.0, lookaheadMs = 5.0, releaseMs = 80.0, preGainDb = 12.0)
+        val out = runProcessorPcm16(limiter, inputSamples, sr, 1)
+
+        val tp = AudioDspMath.TruePeakOversampler4x()
+        var maxTp = 0.0
+        var maxJump = 0.0
+        for (i in 4800 until minOf(20_000, out.size)) {
+            val p = tp.processSamplePeak(out[i])
+            if (p > maxTp) maxTp = p
+            if (i > 4800) {
+                val j = abs(out[i] - out[i - 1])
+                if (j > maxJump) maxJump = j
+            }
+        }
+        val tpDb = AudioDspMath.linearToDb(maxTp)
+        assertTrue("2-pass LUFS +12 dB preGain must limit cleanly <= -0.85 dBTP (got $tpDb dBTP)", tpDb <= -0.85)
+        assertTrue("Zero 16-bit wrap-around discontinuities (maxJump=$maxJump)", maxJump < 0.25)
+    }
+
+    @Test
+    fun `AudioMasteringChainBuilder splitPresetAndExplicitLimiter isolates final limiter and prevents preset plus explicit duplicate`() {
+        val explicit = LookaheadTruePeakLimiterProcessor(ceilingDb = -1.5, lookaheadMs = 5.0)
+        val (preGain, limiters) = AudioMasteringChainBuilder.splitPresetAndExplicitLimiter(
+            preset = "podcast_voice",
+            explicitLimiter = explicit,
+            label = "audio",
+        )
+        assertTrue("preGain stages must contain podcast_voice EQ/de-esser/compressor", preGain.size >= 3)
+        assertTrue("preGain stages must not contain LookaheadTruePeakLimiterProcessor", preGain.none { it is LookaheadTruePeakLimiterProcessor })
+        assertEquals("Explicit limiter must override preset limiter (exactly 1 brickwall stage)", 1, limiters.size)
+        assertTrue(limiters[0] === explicit)
+    }
+
+    @Test
+    fun `PiGlEffects shaders enforce highp precision guard and mobile-GPU-safe math`() {
+        val shaders = listOf(
+            PiGlEffects.ChromaKeyGlEffect.FRAGMENT,
+            PiGlEffects.LumaKeyGlEffect.FRAGMENT,
+            PiGlEffects.ShapeMaskGlEffect.FRAGMENT,
+            PiGlEffects.CinemaColorGradeGlEffect.FRAGMENT,
+            PiGlEffects.TransitionMaskGlEffect.BUILTIN_FRAGMENT,
+        )
+        for ((idx, src) in shaders.withIndex()) {
+            assertTrue("Shader #$idx must declare GL_FRAGMENT_PRECISION_HIGH guard", src.contains("#ifdef GL_FRAGMENT_PRECISION_HIGH"))
+            assertTrue("Shader #$idx must start with #version 100 on line 1", src.startsWith("#version 100\n"))
+        }
+        assertFalse(
+            "CinemaColorGrade must not invoke pow(max(c, vec3(0.0))) which is undefined at 0.0 per GLSL ES 1.00 §8.2",
+            PiGlEffects.CinemaColorGradeGlEffect.FRAGMENT.contains("pow(max(c, vec3(0.0))"),
+        )
+        assertTrue(
+            "LumaKey must guard dark-halo unpremultiply to uInvert < 0.5 only",
+            PiGlEffects.LumaKeyGlEffect.FRAGMENT.contains("uInvert < 0.5 && alpha > 0.02"),
+        )
     }
 }

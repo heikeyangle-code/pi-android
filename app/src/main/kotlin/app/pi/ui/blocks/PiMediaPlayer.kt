@@ -123,8 +123,12 @@ import app.pi.ui.theme.PiTheme
 import app.pi.ui.theme.contrastOn
 import java.io.File
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -715,22 +719,38 @@ internal fun PiMediaPlayerSurface(
         if (!isDraft) return@LaunchedEffect
         val compPlayer = player as? CompositionPlayer ?: return@LaunchedEffect
         isBuffering = true
-        val loaded = withContext(Dispatchers.IO) {
-            runCatching { CompositionDraftStore.loadForCompositionPlayer(context.applicationContext, file) }
-        }
-        loaded.onSuccess { handle ->
-            draftHandle = handle
-            if (handle.estimatedDurationMs > 0L) durationMs = handle.estimatedDurationMs
-            if (handle.width > 0 && handle.height > 0) {
-                videoAspect = (handle.width.toFloat() / handle.height.toFloat()).coerceIn(0.4f, 2.5f)
+        val handleRef = AtomicReference<CompositionDraftStore.PreviewCompositionHandle?>(null)
+        try {
+            val loaded = withContext(Dispatchers.IO) {
+                runCatching {
+                    CompositionDraftStore.loadForCompositionPlayer(context.applicationContext, file).also {
+                        handleRef.set(it)
+                    }
+                }
             }
-            compPlayer.setComposition(handle.composition)
-            compPlayer.prepare()
-            if (autoPlay) compPlayer.play()
-            isBuffering = false
-        }.onFailure { err ->
-            isBuffering = false
-            errorMessage = err.message ?: tr("无法加载实时合成草稿", "Unable to load live composition draft")
+            if (!isActive) {
+                handleRef.getAndSet(null)?.releaseBitmaps()
+                return@LaunchedEffect
+            }
+            loaded.onSuccess { handle ->
+                handleRef.set(null)
+                draftHandle?.releaseBitmaps()
+                draftHandle = handle
+                if (handle.estimatedDurationMs > 0L) durationMs = handle.estimatedDurationMs
+                if (handle.width > 0 && handle.height > 0) {
+                    videoAspect = (handle.width.toFloat() / handle.height.toFloat()).coerceIn(0.4f, 2.5f)
+                }
+                compPlayer.setComposition(handle.composition)
+                compPlayer.prepare()
+                if (autoPlay) compPlayer.play()
+                isBuffering = false
+            }.onFailure { err ->
+                isBuffering = false
+                errorMessage = err.message ?: tr("无法加载实时合成草稿", "Unable to load live composition draft")
+            }
+        } catch (cancel: CancellationException) {
+            handleRef.getAndSet(null)?.releaseBitmaps()
+            throw cancel
         }
     }
 
@@ -754,20 +774,36 @@ internal fun PiMediaPlayerSurface(
         hasSubtitles = true
     }
 
-    // Lazy background waveform extraction for audio-only playback cards
+    // Lazy background waveform extraction for audio-only playback cards (capped at 25 MB & cancellable)
     LaunchedEffect(file.absolutePath, isAudioOnly) {
         if (!isAudioOnly) return@LaunchedEffect
-        val peaks = withContext(Dispatchers.IO) {
-            runCatching {
-                MediaAnalyzerEngine.analyzeAudio(
-                    context = context.applicationContext,
-                    source = file.absolutePath,
-                    waveformBuckets = 48,
-                    computeBeats = false,
-                ).waveformPeaks
-            }.getOrDefault(emptyList())
+        val bytes = file.length()
+        if (bytes <= 0L || bytes > 25L * 1024L * 1024L) return@LaunchedEffect
+        val cancelSignal = AtomicBoolean(false)
+        val cancelHook = AtomicReference<(() -> Unit)?>(null)
+        try {
+            val peaks = withContext(Dispatchers.IO) {
+                runCatching {
+                    MediaAnalyzerEngine.analyzeAudio(
+                        context = context.applicationContext,
+                        source = file.absolutePath,
+                        waveformBuckets = 48,
+                        computeBeats = false,
+                        cancelSignal = cancelSignal,
+                        onCancelAction = { fn ->
+                            cancelHook.set(fn)
+                            if (cancelSignal.get()) fn?.invoke()
+                        },
+                    ).waveformPeaks
+                }.getOrDefault(emptyList())
+            }
+            if (isActive && !cancelSignal.get()) {
+                audioWaveform = peaks
+            }
+        } finally {
+            cancelSignal.set(true)
+            cancelHook.getAndSet(null)?.invoke()
         }
-        audioWaveform = peaks
     }
 
     DisposableEffect(player) {
@@ -1084,28 +1120,32 @@ internal fun PiMediaPlayerSurface(
                                     ViewGroup.LayoutParams.MATCH_PARENT,
                                 )
                                 if (player is CompositionPlayer) {
-                                    var boundSurface: Surface? = null
+                                    val surfaceRef = AtomicReference<Surface?>(null)
+                                    fun attachSurface(st: SurfaceTexture, w: Int, h: Int) {
+                                        val s = Surface(st)
+                                        surfaceRef.getAndSet(s)?.let { old -> runCatching { old.release() } }
+                                        player.setVideoSurface(s, Media3Size(w.coerceAtLeast(1), h.coerceAtLeast(1)))
+                                    }
                                     surfaceTextureListener = object : TextureView.SurfaceTextureListener {
                                         override fun onSurfaceTextureAvailable(st: SurfaceTexture, w: Int, h: Int) {
-                                            boundSurface?.release()
-                                            val s = Surface(st)
-                                            boundSurface = s
-                                            player.setVideoSurface(s, Media3Size(w.coerceAtLeast(1), h.coerceAtLeast(1)))
+                                            attachSurface(st, w, h)
                                         }
                                         override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, w: Int, h: Int) {
-                                            boundSurface?.let { s ->
+                                            surfaceRef.get()?.let { s ->
                                                 player.setVideoSurface(s, Media3Size(w.coerceAtLeast(1), h.coerceAtLeast(1)))
                                             }
                                         }
                                         override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
                                             runCatching { player.clearVideoSurface() }
-                                            runCatching { boundSurface?.release() }
-                                            boundSurface = null
+                                            surfaceRef.getAndSet(null)?.let { old -> runCatching { old.release() } }
                                             return true
                                         }
                                         override fun onSurfaceTextureUpdated(st: SurfaceTexture) = Unit
                                     }
-                                    tag = player
+                                    if (isAvailable) {
+                                        surfaceTexture?.let { st -> attachSurface(st, width, height) }
+                                    }
+                                    tag = surfaceRef
                                 } else {
                                     tag = player
                                     player.setVideoTextureView(this)
@@ -1119,10 +1159,15 @@ internal fun PiMediaPlayerSurface(
                             }
                         },
                         onRelease = { tv ->
+                            val prevTag = tv.tag
                             tv.tag = null
                             if (player is CompositionPlayer) {
                                 tv.surfaceTextureListener = null
                                 runCatching { player.clearVideoSurface() }
+                                @Suppress("UNCHECKED_CAST")
+                                (prevTag as? AtomicReference<Surface?>)?.getAndSet(null)?.let { s ->
+                                    runCatching { s.release() }
+                                }
                             } else {
                                 runCatching { player.clearVideoTextureView(tv) }
                             }

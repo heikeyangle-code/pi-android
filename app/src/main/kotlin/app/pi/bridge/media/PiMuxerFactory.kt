@@ -155,8 +155,12 @@ object PiMuxerFactory {
     private class AacMuxerFactory : Muxer.Factory {
         override fun create(path: String): Muxer {
             val fos = FileOutputStream(path)
-            val delegate = AacMuxer(fos)
-            return MetadataSafeMuxer(delegate)
+            return try {
+                MetadataSafeMuxer(AacMuxer(fos), fos)
+            } catch (err: Throwable) {
+                runCatching { fos.close() }
+                throw err
+            }
         }
 
         override fun getSupportedSampleMimeTypes(trackType: Int): ImmutableList<String> =
@@ -166,8 +170,13 @@ object PiMuxerFactory {
     private class OggMuxerFactory : Muxer.Factory {
         override fun create(path: String): Muxer {
             val fos = FileOutputStream(path)
-            val delegate = OggMuxer.Builder(fos.channel).setVendorString("pi-android").build()
-            return MetadataSafeMuxer(delegate)
+            return try {
+                val delegate = OggMuxer.Builder(fos.channel).setVendorString("pi-android").build()
+                MetadataSafeMuxer(delegate, fos)
+            } catch (err: Throwable) {
+                runCatching { fos.close() }
+                throw err
+            }
         }
 
         override fun getSupportedSampleMimeTypes(trackType: Int): ImmutableList<String> =
@@ -181,8 +190,13 @@ object PiMuxerFactory {
     private class WebmMuxerFactory : Muxer.Factory {
         override fun create(path: String): Muxer {
             val fos = FileOutputStream(path)
-            val delegate = WebmMuxer.Builder(FileOutputStreamSeekableMuxerOutput(fos)).build()
-            return MetadataSafeMuxer(delegate)
+            return try {
+                val delegate = WebmMuxer.Builder(FileOutputStreamSeekableMuxerOutput(fos)).build()
+                MetadataSafeMuxer(delegate, fos)
+            } catch (err: Throwable) {
+                runCatching { fos.close() }
+                throw err
+            }
         }
 
         override fun getSupportedSampleMimeTypes(trackType: Int): ImmutableList<String> = when (trackType) {
@@ -192,13 +206,26 @@ object PiMuxerFactory {
         }
     }
 
-    private class MetadataSafeMuxer(private val delegate: Muxer) : Muxer {
+    private class MetadataSafeMuxer(
+        private val delegate: Muxer,
+        private val underlyingStream: java.io.Closeable,
+    ) : Muxer {
+        private var closed = false
+
         override fun addTrack(format: Format): Int = delegate.addTrack(format)
         override fun writeSampleData(trackId: Int, data: ByteBuffer, bufferInfo: BufferInfo) =
             delegate.writeSampleData(trackId, data, bufferInfo)
         override fun addMetadataEntry(metadataEntry: Metadata.Entry) {
             runCatching { delegate.addMetadataEntry(metadataEntry) }
         }
-        override fun close() = delegate.close()
+        override fun close() {
+            if (closed) return
+            closed = true
+            try {
+                delegate.close()
+            } finally {
+                runCatching { underlyingStream.close() }
+            }
+        }
     }
 }

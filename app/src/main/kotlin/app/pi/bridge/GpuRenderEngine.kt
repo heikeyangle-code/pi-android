@@ -202,6 +202,15 @@ object GpuRenderEngine {
         val saveToGallery = spec.optBoolean("saveToGallery", false)
         val album = spec.optString("album").takeIf { it.isNotBlank() }
 
+        val audioSpec = if (mode == "video") {
+            (spec.opt("audio")?.takeIf { it !== JSONObject.NULL }
+                ?: spec.opt("audioTrack")?.takeIf { it !== JSONObject.NULL })?.also {
+                VideoComposeEngine.validateAudioMuxSpec(context, it)
+            }
+        } else {
+            null
+        }
+
         val defaultExt = resolveOutputExtension(mode, format)
         val outFile = MediaPathResolver.resolveOutputFile(
             context,
@@ -249,8 +258,6 @@ object GpuRenderEngine {
                 }
                 if (job.isCancelled) return@execute
 
-                val audioSpec = spec.opt("audio")?.takeIf { it !== JSONObject.NULL }
-                    ?: spec.opt("audioTrack")?.takeIf { it !== JSONObject.NULL }
                 val rawVideoFile = if (mode == "video" && audioSpec != null) {
                     File(outFile.parentFile, ".tmp_shader_${outFile.name}")
                 } else {
@@ -290,6 +297,7 @@ object GpuRenderEngine {
                                 audioSpecRaw = audioSpec,
                                 videoDurationMs = durationMs,
                                 outFile = outFile,
+                                job = job,
                             )
                             rawRes.put("path", MediaPathResolver.toGuestPath(context, outFile))
                             rawRes.put("hostPath", outFile.absolutePath)
@@ -886,6 +894,14 @@ object GpuRenderEngine {
         val album = spec.optString("album").takeIf { it.isNotBlank() }
 
         val sourceFile = if (htmlPath.isNotEmpty()) MediaPathResolver.resolveExistingFile(context, htmlPath) else null
+        val audioSpec = if (mode == "video") {
+            (spec.opt("audio")?.takeIf { it !== JSONObject.NULL }
+                ?: spec.opt("audioTrack")?.takeIf { it !== JSONObject.NULL })?.also {
+                VideoComposeEngine.validateAudioMuxSpec(context, it)
+            }
+        } else {
+            null
+        }
         val defaultExt = resolveOutputExtension(mode, format)
         val outputPathRaw = spec.optString("outputPath").takeIf { it.isNotBlank() }
         val outFile = if (mode == "extract" && outputPathRaw == null) {
@@ -905,8 +921,6 @@ object GpuRenderEngine {
         pool.execute {
             if (job.isCancelled) return@execute
             try {
-                val audioSpec = spec.opt("audio")?.takeIf { it !== JSONObject.NULL }
-                    ?: spec.opt("audioTrack")?.takeIf { it !== JSONObject.NULL }
                 val rawVideoFile = if (mode == "video" && audioSpec != null && outFile != null) {
                     File(outFile.parentFile, ".tmp_web_${outFile.name}")
                 } else {
@@ -955,6 +969,7 @@ object GpuRenderEngine {
                             audioSpecRaw = audioSpec,
                             videoDurationMs = durationMs,
                             outFile = outFile,
+                            job = job,
                         )
                         rawRes.put("path", MediaPathResolver.toGuestPath(context, outFile))
                         rawRes.put("hostPath", outFile.absolutePath)

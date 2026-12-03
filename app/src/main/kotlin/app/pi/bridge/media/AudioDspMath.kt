@@ -23,8 +23,8 @@ import kotlin.math.tan
  *  - W3C CSS `cubic-bezier(x1, y1, x2, y2)` solver + spring/bounce curves
  *  - Robert Bristow-Johnson (RBJ) Audio EQ Cookbook Transposed Direct Form II Biquads
  *  - 4th-order Linkwitz-Riley (LR4) 3-band flat-magnitude crossover
- *  - ITU-R BS.1770-4 / EBU R128 K-weighting (arbitrary sample rate) + gated LUFS + EBU Tech 3342 LRA
- *  - ITU-R BS.1770-4 Annex 2 4× oversampled polyphase FIR True-Peak detector
+ *  - ITU-R BS.1770-5 / EBU R128 K-weighting (exact 14-digit Table 1/2 + arbitrary SR) + gated LUFS + EBU Tech 3342 LRA
+ *  - ITU-R BS.1770-5 Annex 2 4× oversampled 48-tap polyphase FIR True-Peak detector
  *  - Iterative Radix-2 Cooley-Tukey FFT + Hann Spectral Flux onset & autocorrelation BPM detector
  *  - Dual-threshold hysteresis Silence / Speech interval detector + peak/RMS waveform downsampler
  *  - Overlap-Add STFT Wiener / Ephraim-Malah stationary noise reducer
@@ -710,6 +710,7 @@ object AudioDspMath {
         private val im = DoubleArray(fftSize)
         private val prevMag = DoubleArray(fftSize / 2 + 1)
         private var ringCount = 0
+        private var ringPos = 0
         private var hopCounter = 0
         private var totalSamples = 0L
 
@@ -717,12 +718,10 @@ object AudioDspMath {
         private val fluxTimesMs = ArrayList<Long>(512)
 
         fun pushMonoSample(sample: Double) {
-            if (ringCount < fftSize) {
-                ring[ringCount++] = sample
-            } else {
-                System.arraycopy(ring, 1, ring, 0, fftSize - 1)
-                ring[fftSize - 1] = sample
-            }
+            ring[ringPos] = sample
+            ringPos++
+            if (ringPos >= fftSize) ringPos = 0
+            if (ringCount < fftSize) ringCount++
             totalSamples++
             hopCounter++
             if (ringCount == fftSize && hopCounter >= hopSize) {
@@ -732,9 +731,12 @@ object AudioDspMath {
         }
 
         private fun computeFluxFrame() {
+            var idx = ringPos
             for (i in 0 until fftSize) {
-                re[i] = ring[i] * hann[i]
+                re[i] = ring[idx] * hann[i]
                 im[i] = 0.0
+                idx++
+                if (idx >= fftSize) idx = 0
             }
             fftInPlace(re, im, inverse = false)
             var flux = 0.0
@@ -1002,7 +1004,6 @@ object AudioDspMath {
         private val window = DoubleArray(fftSize) { i -> sqrt(0.5 * (1.0 - cos(2.0 * PI * i / fftSize))) }
         private val inputBuf = DoubleArray(fftSize)
         private val overlapBuf = DoubleArray(fftSize)
-        private val outQueue = DoubleArray(hopSize)
         private val re = DoubleArray(fftSize)
         private val im = DoubleArray(fftSize)
 
@@ -1011,7 +1012,6 @@ object AudioDspMath {
         private val prevPostSnr = DoubleArray(bins) { 1.0 }
         private var noiseInitialized = false
         private var framesSeen = 0
-        private var fillPos = 0
 
         /** Processes exactly one [hopSize] frame of input samples and writes [hopSize] output samples. */
         fun processHop(input: DoubleArray, inputOffset: Int, output: DoubleArray, outputOffset: Int, isNoiseProfileFrame: Boolean = false) {
@@ -1092,13 +1092,11 @@ object AudioDspMath {
         fun reset() {
             inputBuf.fill(0.0)
             overlapBuf.fill(0.0)
-            outQueue.fill(0.0)
             noisePsd.fill(0.0)
             prevGain.fill(1.0)
             prevPostSnr.fill(1.0)
             noiseInitialized = false
             framesSeen = 0
-            fillPos = 0
         }
     }
 

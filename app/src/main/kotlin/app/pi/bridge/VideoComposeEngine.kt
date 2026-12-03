@@ -47,6 +47,7 @@ import androidx.media3.common.audio.DefaultGainProvider
 import androidx.media3.common.audio.GainProcessor
 import androidx.media3.common.audio.SonicAudioProcessor
 import androidx.media3.common.audio.SpeedProvider
+import androidx.media3.common.audio.ToInt16PcmAudioProcessor
 import androidx.media3.common.util.GlProgram
 import androidx.media3.common.util.GlUtil
 import androidx.media3.common.util.Size
@@ -100,6 +101,7 @@ import app.pi.bridge.media.CompositionDraftStore
 import app.pi.bridge.media.DynamicEqDuckingAudioProcessor
 import app.pi.bridge.media.LookaheadTruePeakLimiterProcessor
 import app.pi.bridge.media.MediaAnalyzerEngine
+import app.pi.bridge.media.Pcm16ToFloatAudioProcessor
 import app.pi.bridge.media.PiGlEffects
 import app.pi.bridge.media.PiMuxerFactory
 import app.pi.bridge.media.TransitionTimelinePlanner
@@ -222,6 +224,7 @@ object VideoComposeEngine {
         context: Context,
         spec: JSONObject,
         overlayBitmaps: MutableList<Bitmap>,
+        tempFiles: MutableList<File> = ArrayList(),
     ): CompositionDraftStore.PreviewCompositionHandle {
         val clipsJson = spec.optJSONArray("clips")
             ?: throw DeviceActionException(DeviceDenial(DeviceDenial.BAD_REQUEST, "草稿缺少 clips 片段。"))
@@ -232,6 +235,7 @@ object VideoComposeEngine {
             clipsJson = clipsJson,
             outputSpec = outputSpec,
             overlayBitmaps = overlayBitmaps,
+            tempFiles = tempFiles,
             forceRemoveVideo = false,
             detectedPrimarySpeech = emptyList(),
             lufsGainDb = null,
@@ -244,6 +248,7 @@ object VideoComposeEngine {
             width = built.outputWidth,
             height = built.outputHeight,
             overlayBitmaps = overlayBitmaps,
+            tempFiles = tempFiles,
         )
     }
 
@@ -260,6 +265,7 @@ object VideoComposeEngine {
         val previewOnly = outputSpec.optBoolean("previewOnly", false)
         if (previewOnly) {
             val previewBitmaps = ArrayList<Bitmap>()
+            val previewTempFiles = ArrayList<File>()
             return try {
                 val built = buildComposition(
                     context = appContext,
@@ -267,6 +273,7 @@ object VideoComposeEngine {
                     clipsJson = clipsJson,
                     outputSpec = outputSpec,
                     overlayBitmaps = previewBitmaps,
+                    tempFiles = previewTempFiles,
                 )
                 val defaultDraftName = "compose_draft_${System.currentTimeMillis()}${CompositionDraftStore.DRAFT_SUFFIX}"
                 val rawOut = outputSpec.optString("path").trim().takeIf { it.isNotEmpty() }?.let { p ->
@@ -286,6 +293,7 @@ object VideoComposeEngine {
                 }
             } finally {
                 recycleBitmaps(previewBitmaps)
+                deleteTempFiles(previewTempFiles)
             }
         }
 
@@ -321,6 +329,7 @@ object VideoComposeEngine {
 
         val job = MediaJobManager.create("video_compose")
         val overlayBitmaps = ArrayList<Bitmap>()
+        val tempFiles = ArrayList<File>()
 
         val outFile: File
         val initialBuilt: CompositionBuildResult
@@ -341,6 +350,7 @@ object VideoComposeEngine {
                 clipsJson = clipsJson,
                 outputSpec = outputSpec,
                 overlayBitmaps = overlayBitmaps,
+                tempFiles = tempFiles,
                 forceRemoveVideo = container.isAudioOnly,
             )
             // Validate encoder/muxer parameters upfront so bad input fails fast synchronously.
@@ -374,6 +384,7 @@ object VideoComposeEngine {
             }
         } catch (error: Throwable) {
             recycleBitmaps(overlayBitmaps)
+            deleteTempFiles(tempFiles)
             job.fail(error.message ?: "视频合成参数校验失败")
             throw error
         }
@@ -383,6 +394,8 @@ object VideoComposeEngine {
 
         val activeTransformer = AtomicReference<Transformer?>(null)
         val activePoll = AtomicReference<Runnable?>(null)
+        val activeAnalyzerCancel = AtomicReference<(() -> Unit)?>(null)
+        val handedOffToTransformer = AtomicBoolean(false)
         val exportFinished = AtomicBoolean(false)
         val permitAcquired = AtomicBoolean(false)
         val permitReleased = AtomicBoolean(false)
@@ -401,6 +414,7 @@ object VideoComposeEngine {
             } else {
                 synchronized(overlayBitmaps) { overlayBitmaps.clear() }
             }
+            deleteTempFiles(tempFiles)
             if (deleteOutput && !exportFinished.get()) {
                 runCatching { if (outFile.exists()) outFile.delete() }
             }
@@ -408,12 +422,16 @@ object VideoComposeEngine {
         }
 
         job.setCancelHook {
-            transformerHandler.post {
-                activePoll.getAndSet(null)?.let { transformerHandler.removeCallbacks(it) }
-                activeTransformer.getAndSet(null)?.let { t ->
-                    runCatching { t.cancel() }
+            // Immediately cancel any active 2-pass analyzer or WAV export; worker thread handles permit release.
+            activeAnalyzerCancel.getAndSet(null)?.invoke()
+            if (handedOffToTransformer.get()) {
+                transformerHandler.post {
+                    activePoll.getAndSet(null)?.let { transformerHandler.removeCallbacks(it) }
+                    activeTransformer.getAndSet(null)?.let { t ->
+                        runCatching { t.cancel() }
+                    }
+                    cleanupResources(deleteOutput = true, safeToRecycleBitmaps = false)
                 }
-                cleanupResources(deleteOutput = true, safeToRecycleBitmaps = false)
             }
         }
 
@@ -438,11 +456,12 @@ object VideoComposeEngine {
             }
 
             // Optional 2-pass official Media3 ExperimentalAnalyzerModeFactory audio pre-analysis
-            // for Track-0 Auto-Ducking and/or exact ITU-R BS.1770-4 Loudness Normalization!
+            // for Track-0 Auto-Ducking and/or exact ITU-R BS.1770-5 Loudness Normalization!
             var activeBuilt = initialBuilt
             var measuredLufs: Double? = null
             var appliedLufsGainDb: Double? = null
             var speechRanges: List<AudioDspMath.TimeIntervalMs> = emptyList()
+            val cancelSignal = AtomicBoolean(false)
 
             if (needsAutoDuck || targetNormalizeLufs != null) {
                 job.updateProgress(1, "analyzing_audio")
@@ -459,13 +478,27 @@ object VideoComposeEngine {
                                 minSilenceMs = duckCfg.optLong("minSilenceMs", 300L),
                                 paddingMs = duckCfg.optLong("paddingMs", 80L),
                                 computeBeats = false,
+                                cancelSignal = cancelSignal,
+                                onCancelAction = { fn ->
+                                    activeAnalyzerCancel.set(
+                                        if (fn == null) null else ({
+                                            cancelSignal.set(true)
+                                            fn()
+                                        }),
+                                    )
+                                    if (job.isCancelled) {
+                                        cancelSignal.set(true)
+                                        fn?.invoke()
+                                    }
+                                },
                             )
                             speechRanges = speechReport.speechRanges
                         }
                     }
 
-                    if (targetNormalizeLufs != null) {
+                    if (targetNormalizeLufs != null && !job.isCancelled) {
                         val prePassBitmaps = ArrayList<Bitmap>()
+                        val prePassTemps = ArrayList<File>()
                         try {
                             val preBuilt = buildComposition(
                                 context = appContext,
@@ -473,6 +506,7 @@ object VideoComposeEngine {
                                 clipsJson = clipsJson,
                                 outputSpec = outputSpec,
                                 overlayBitmaps = prePassBitmaps,
+                                tempFiles = prePassTemps,
                                 forceRemoveVideo = true,
                                 detectedPrimarySpeech = speechRanges,
                             )
@@ -481,6 +515,19 @@ object VideoComposeEngine {
                                 sequences = preBuilt.sequences,
                                 extraAudioProcessors = preBuilt.compositionAudioProcessors,
                                 computeBeats = false,
+                                cancelSignal = cancelSignal,
+                                onCancelAction = { fn ->
+                                    activeAnalyzerCancel.set(
+                                        if (fn == null) null else ({
+                                            cancelSignal.set(true)
+                                            fn()
+                                        }),
+                                    )
+                                    if (job.isCancelled) {
+                                        cancelSignal.set(true)
+                                        fn?.invoke()
+                                    }
+                                },
                             )
                             if (report.integratedLufs > AudioDspMath.MIN_DB + 1.0) {
                                 measuredLufs = report.integratedLufs
@@ -488,6 +535,7 @@ object VideoComposeEngine {
                             }
                         } finally {
                             recycleBitmaps(prePassBitmaps)
+                            deleteTempFiles(prePassTemps)
                         }
                     }
 
@@ -498,12 +546,14 @@ object VideoComposeEngine {
 
                     // Rebuild final composition cleanly with detected speech ranges & exact LUFS gain
                     recycleBitmaps(overlayBitmaps)
+                    deleteTempFiles(tempFiles)
                     activeBuilt = buildComposition(
                         context = appContext,
                         spec = spec,
                         clipsJson = clipsJson,
                         outputSpec = outputSpec,
                         overlayBitmaps = overlayBitmaps,
+                        tempFiles = tempFiles,
                         forceRemoveVideo = container.isAudioOnly,
                         detectedPrimarySpeech = speechRanges,
                         lufsGainDb = appliedLufsGainDb,
@@ -511,7 +561,9 @@ object VideoComposeEngine {
                     )
                 } catch (err: Throwable) {
                     cleanupResources(deleteOutput = true, safeToRecycleBitmaps = true)
-                    job.fail("音频预分析失败：${err.message ?: err::class.java.simpleName}")
+                    if (!job.isCancelled) {
+                        job.fail("音频预分析失败：${err.message ?: err::class.java.simpleName}")
+                    }
                     return@execute
                 }
             }
@@ -526,6 +578,10 @@ object VideoComposeEngine {
                         compositionAudioProcessors = activeBuilt.compositionAudioProcessors,
                         outputFile = outFile,
                         job = job,
+                        onCancelAction = { fn ->
+                            activeAnalyzerCancel.set(fn)
+                            if (job.isCancelled) fn?.invoke()
+                        },
                     )
                     exportFinished.set(true)
                     cleanupResources(deleteOutput = false, safeToRecycleBitmaps = true)
@@ -548,6 +604,7 @@ object VideoComposeEngine {
             }
 
             job.updateProgress(2, "preparing")
+            handedOffToTransformer.set(true)
 
             transformerHandler.post {
                 if (job.isCancelled) {
@@ -876,6 +933,7 @@ object VideoComposeEngine {
         clipsJson: JSONArray,
         outputSpec: JSONObject,
         overlayBitmaps: MutableList<Bitmap>,
+        tempFiles: MutableList<File> = ArrayList(),
         forceRemoveVideo: Boolean = false,
         detectedPrimarySpeech: List<AudioDspMath.TimeIntervalMs> = emptyList(),
         lufsGainDb: Double? = null,
@@ -974,6 +1032,7 @@ object VideoComposeEngine {
                 applyTransform = true,
                 label = "clips[$i]",
                 trackedBitmaps = overlayBitmaps,
+                trackedTempFiles = tempFiles,
                 preBlurTargetOutSize = clipPreBlurTargetSize,
                 coverOutputLayout = coverOutputLayout,
                 forceRemoveVideo = forceRemoveVideo,
@@ -1095,8 +1154,8 @@ object VideoComposeEngine {
                     speed = 1f,
                     label = "audioTracks[$i]",
                     extraGainKeyframes = autoDuckGainKfs,
+                    extraMasteringProcessors = listOfNotNull(dynamicEqDuckProcessor),
                 )
-                dynamicEqDuckProcessor?.let { audioProcessors.add(it) }
                 if (audioProcessors.isNotEmpty()) hasAudioTrackEffects = true
 
                 val edited = EditedMediaItem.Builder(itemBuilder.build())
@@ -1157,10 +1216,28 @@ object VideoComposeEngine {
                                 DeviceDenial(DeviceDenial.BAD_REQUEST, "videoTracks[$i].clips[$j].gapMs 不能为负数。"),
                             )
                         }
-                        builtTrackClips.add(g to buildClip(context, c, applyTransform = true, label = "videoTracks[$i].clips[$j]", trackedBitmaps = overlayBitmaps))
+                        builtTrackClips.add(
+                            g to buildClip(
+                                context = context,
+                                clip = c,
+                                applyTransform = true,
+                                label = "videoTracks[$i].clips[$j]",
+                                trackedBitmaps = overlayBitmaps,
+                                trackedTempFiles = tempFiles,
+                            ),
+                        )
                     }
                 } else if (track.optString("source").isNotBlank()) {
-                    builtTrackClips.add(0L to buildClip(context, track, applyTransform = false, label = "videoTracks[$i]", trackedBitmaps = overlayBitmaps))
+                    builtTrackClips.add(
+                        0L to buildClip(
+                            context = context,
+                            clip = track,
+                            applyTransform = false,
+                            label = "videoTracks[$i]",
+                            trackedBitmaps = overlayBitmaps,
+                            trackedTempFiles = tempFiles,
+                        ),
+                    )
                 } else {
                     continue
                 }
@@ -1280,7 +1357,7 @@ object VideoComposeEngine {
             }
         }
 
-        // Optional composition-level audio mastering & 2-pass LUFS normalization.
+        // Optional composition-level audio mastering & 2-pass ITU-R BS.1770-5 LUFS normalization.
         spec.optJSONObject("audio")?.let { masterAudio ->
             compositionAudioProcessors.addAll(
                 buildAudioProcessors(
@@ -1295,12 +1372,23 @@ object VideoComposeEngine {
                 ),
             )
         }
-        if (lufsGainDb != null && abs(lufsGainDb) > 0.05) {
-            val lufsGainLinear = AudioDspMath.dbToLinear(lufsGainDb).toFloat().coerceIn(0.05f, 16f)
-            compositionAudioProcessors.add(GainProcessor(DefaultGainProvider.Builder(lufsGainLinear).build()))
-        }
+        // Apply 2-pass LUFS makeup gain in 64-bit Double inside LookaheadTruePeakLimiterProcessor
+        // so positive gain NEVER hits Media3 GainProcessor's unclamped 16-bit integer wrap-around!
         if (lufsTruePeakDb != null) {
-            compositionAudioProcessors.add(LookaheadTruePeakLimiterProcessor(ceilingDb = lufsTruePeakDb))
+            val effectivePreGainDb = lufsGainDb?.takeIf { abs(it) > 0.05 } ?: 0.0
+            compositionAudioProcessors.add(
+                LookaheadTruePeakLimiterProcessor(
+                    ceilingDb = lufsTruePeakDb,
+                    preGainDb = effectivePreGainDb,
+                ),
+            )
+        } else if (lufsGainDb != null && abs(lufsGainDb) > 0.05) {
+            compositionAudioProcessors.add(
+                LookaheadTruePeakLimiterProcessor(
+                    ceilingDb = -1.0,
+                    preGainDb = lufsGainDb,
+                ),
+            )
         }
 
         val anyClipVideoEffect = primaryClips.any { it.second.hasVideoEffect }
@@ -1440,6 +1528,7 @@ object VideoComposeEngine {
         applyTransform: Boolean,
         label: String,
         trackedBitmaps: MutableList<Bitmap>,
+        trackedTempFiles: MutableList<File> = ArrayList(),
         preBlurTargetOutSize: Size? = null,
         coverOutputLayout: Boolean = false,
         forceRemoveVideo: Boolean = false,
@@ -1455,7 +1544,7 @@ object VideoComposeEngine {
         val isImage: Boolean
         if (hasFreezeAt && !forceRemoveVideo) {
             val freezeAtMs = clip.optLong("freezeAtMs", 0L).coerceAtLeast(0L)
-            val frozenFile = extractFreezeFrameToCache(context, rawUri, freezeAtMs, label)
+            val frozenFile = extractFreezeFrameToCache(context, rawUri, freezeAtMs, label, trackedTempFiles)
             uri = Uri.fromFile(frozenFile)
             isImage = true
         } else {
@@ -1742,7 +1831,13 @@ object VideoComposeEngine {
         )
     }
 
-    private fun extractFreezeFrameToCache(context: Context, uri: Uri, freezeAtMs: Long, label: String): File {
+    private fun extractFreezeFrameToCache(
+        context: Context,
+        uri: Uri,
+        freezeAtMs: Long,
+        label: String,
+        trackedTempFiles: MutableList<File>,
+    ): File {
         val mmr = MediaMetadataRetriever()
         val bmp = try {
             mmr.setDataSource(context, uri)
@@ -1759,6 +1854,10 @@ object VideoComposeEngine {
             outFile.outputStream().buffered().use { stream ->
                 bmp.compress(Bitmap.CompressFormat.PNG, 100, stream)
             }
+            synchronized(trackedTempFiles) { trackedTempFiles.add(outFile) }
+        } catch (err: Throwable) {
+            runCatching { if (outFile.exists()) outFile.delete() }
+            throw err
         } finally {
             runCatching { if (!bmp.isRecycled) bmp.recycle() }
         }
@@ -1768,10 +1867,9 @@ object VideoComposeEngine {
     /**
      * Builds official Media3 audio processors:
      *  - `SilenceSkippingAudioProcessor`, `SonicAudioProcessor`, `ChannelMixingAudioProcessor`
-     *  - Full broadcast mastering chain via [AudioMasteringChainBuilder] (`noiseGate`, `denoise`,
-     *    `eq`, `deesser`, `compressor`, `multibandCompressor`, `saturation`, `stereoWidth`/`midGainDb`/`sideGainDb`,
-     *    `reverb`, `delay`, `soundscape`, `limiter`)
-     *  - `GainProcessor` backed by `DefaultGainProvider` or keyframed `GainProvider`
+     *  - 32-bit float internal bus (`Pcm16ToFloatAudioProcessor` -> mastering chain -> `GainProcessor`
+     *    -> final `LookaheadTruePeakLimiterProcessor` -> official `ToInt16PcmAudioProcessor`) so
+     *    positive gain/EQ boosts preserve +24 dB headroom and NEVER trigger 16-bit integer wrap-around.
      */
     private fun buildAudioProcessors(
         context: Context,
@@ -1786,6 +1884,7 @@ object VideoComposeEngine {
         extraFadeOutMs: Long = 0L,
         forceEqualPowerFade: Boolean = false,
         extraGainKeyframes: List<GainKeyframe> = emptyList(),
+        extraMasteringProcessors: List<AudioProcessor> = emptyList(),
     ): ArrayList<AudioProcessor> {
         val processors = ArrayList<AudioProcessor>()
 
@@ -1840,8 +1939,8 @@ object VideoComposeEngine {
             }
         }
 
-        // Broadcast & cinema mastering chain (EQ / De-esser / Compressor / Multiband / NoiseGate / Denoise / M-S / Reverb / Delay / Saturation / Limiter)
-        processors.addAll(AudioMasteringChainBuilder.buildFromSpec(spec, label))
+        // Split mastering chain so final brickwall True-Peak limiter ALWAYS runs AFTER GainProcessor!
+        val (preGainMastering, postGainLimiters) = AudioMasteringChainBuilder.buildSplitFromSpec(spec, label)
 
         val hasGain = spec.has("gain")
         val baseGain = if (hasGain) spec.optDouble("gain", 1.0).toFloat().coerceIn(0f, 4f) else 1f
@@ -1852,22 +1951,23 @@ object VideoComposeEngine {
         val explicitKeyframes = parseGainKeyframes(spec.optJSONArray("gainKeyframes"), label)
         val keyframes = if (explicitKeyframes.isNotEmpty()) explicitKeyframes else extraGainKeyframes
 
+        var gainProcessor: GainProcessor? = null
+        var hasGainBoost = baseGain > 1.0001f || keyframes.any { it.gain * baseGain > 1.0001f }
+
         if (keyframes.isNotEmpty()) {
             val totalDurMs = if (fadeOutMs > 0L) {
                 overrideTotalDurationMs ?: resolveEffectiveDurationMs(context, uri, spec, startMs, endMs, speed)
             } else {
                 -1L
             }
-            processors.add(
-                GainProcessor(
-                    KeyframedGainProvider(
-                        baseGain = baseGain,
-                        fadeInUs = fadeInMs * 1000L,
-                        fadeOutUs = fadeOutMs * 1000L,
-                        totalDurationUs = if (totalDurMs > 0L) totalDurMs * 1000L else -1L,
-                        equalPower = equalPower,
-                        keyframes = keyframes,
-                    ),
+            gainProcessor = GainProcessor(
+                KeyframedGainProvider(
+                    baseGain = baseGain,
+                    fadeInUs = fadeInMs * 1000L,
+                    fadeOutUs = fadeOutMs * 1000L,
+                    totalDurationUs = if (totalDurMs > 0L) totalDurMs * 1000L else -1L,
+                    equalPower = equalPower,
+                    keyframes = keyframes,
                 ),
             )
         } else if ((hasGain && abs(baseGain - 1f) > 1e-4f) || fadeInMs > 0L || fadeOutMs > 0L) {
@@ -1907,7 +2007,29 @@ object VideoComposeEngine {
                     }
                 }
             }
-            processors.add(GainProcessor(builder.build()))
+            gainProcessor = GainProcessor(builder.build())
+        }
+
+        val floatBus = ArrayList<AudioProcessor>().apply {
+            addAll(preGainMastering)
+            addAll(extraMasteringProcessors)
+            gainProcessor?.let { add(it) }
+            addAll(postGainLimiters)
+        }
+        if (floatBus.isNotEmpty()) {
+            // Promote to 32-bit float whenever mastering stages or positive GainProcessor boost are present:
+            // eliminates mid-chain 16-bit clipping AND avoids Media3 GainProcessor's unclamped 16-bit wrap-around!
+            val needsFloatBus = preGainMastering.isNotEmpty() ||
+                extraMasteringProcessors.isNotEmpty() ||
+                postGainLimiters.isNotEmpty() ||
+                hasGainBoost
+            if (needsFloatBus) {
+                processors.add(Pcm16ToFloatAudioProcessor())
+                processors.addAll(floatBus)
+                processors.add(ToInt16PcmAudioProcessor())
+            } else {
+                processors.addAll(floatBus)
+            }
         }
 
         return processors
@@ -3191,6 +3313,15 @@ object VideoComposeEngine {
         }
     }
 
+    private fun deleteTempFiles(files: MutableList<File>) {
+        synchronized(files) {
+            for (f in files) {
+                runCatching { if (f.exists()) f.delete() }
+            }
+            files.clear()
+        }
+    }
+
     internal data class SubtitleWord(
         val startUs: Long,
         val endUs: Long,
@@ -3237,9 +3368,29 @@ object VideoComposeEngine {
                         sb.append(wt)
                         words.add(SubtitleWord(ws, we, wt, cStart, sb.length))
                     }
-                    val fullText = item.optString("text").trim().ifEmpty { sb.toString() }
+                    val explicitText = item.optString("text").trim()
+                    val joinedText = sb.toString()
+                    val fullText = explicitText.ifEmpty { joinedText }
+                    val alignedWords = if (explicitText.isNotEmpty() && explicitText != joinedText && words.isNotEmpty()) {
+                        var cursor = 0
+                        var allMatched = true
+                        val remapped = ArrayList<SubtitleWord>(words.size)
+                        for (w in words) {
+                            val found = explicitText.indexOf(w.text, startIndex = cursor, ignoreCase = true)
+                            if (found >= 0) {
+                                remapped.add(w.copy(charStart = found, charEnd = found + w.text.length))
+                                cursor = found + w.text.length
+                            } else {
+                                allMatched = false
+                                break
+                            }
+                        }
+                        if (allMatched) remapped else words
+                    } else {
+                        words
+                    }
                     if (fullText.isNotEmpty()) {
-                        out.add(SubtitleCue(sMs * 1000L, eMs * 1000L, fullText, words))
+                        out.add(SubtitleCue(sMs * 1000L, eMs * 1000L, fullText, alignedWords))
                     }
                 } else {
                     val text = item.optString("text").trim()
@@ -3514,6 +3665,7 @@ object VideoComposeEngine {
         private val canvasW = (contentMaxW + paddingPx * 2 + extraStroke).coerceIn(160, 3840)
         private val fm = textPaint.fontMetrics
         private val lineHeight = ((fm.descent - fm.ascent) * 1.25f).roundToInt().coerceAtLeast(24)
+        private val animPadPx = if (animation == "pop" || animation == "slide_up") 24 else 0
         private val canvasH: Int
 
         private var lastCueIndex = -1
@@ -3535,11 +3687,11 @@ object VideoComposeEngine {
                     maxLayoutHeight = layout.height
                 }
             }
-            canvasH = computeSubtitleCanvasHeight(
+            canvasH = (computeSubtitleCanvasHeight(
                 maxLayoutHeightPx = maxLayoutHeight,
                 paddingPx = paddingPx,
                 extraStrokePx = extraStroke,
-            )
+            ) + animPadPx).coerceIn(64, 1440)
             setCanvasSize(canvasW, canvasH)
         }
 
@@ -3625,9 +3777,10 @@ object VideoComposeEngine {
             val layout = cachedTextLayout ?: return
             val inset = strokeWidth + 4f
             val boxW = (cachedTextWidth + paddingPx * 2f + inset * 2f).coerceAtMost(canvasW.toFloat())
-            val boxH = (layout.height + paddingPx * 2f + inset * 2f).coerceAtMost(canvasH.toFloat())
+            val maxBoxH = (canvasH - animPadPx).coerceAtLeast(32).toFloat()
+            val boxH = (layout.height + paddingPx * 2f + inset * 2f).coerceAtMost(maxBoxH)
             val left = (canvasW - boxW) / 2f
-            val top = (canvasH - boxH)
+            val top = (canvasH - boxH - animPadPx * 0.5f).coerceAtLeast(0f)
             val boxRect = RectF(left, top, left + boxW, top + boxH)
 
             // Optional crisp cue entrance animation (first 160ms of each cue)
@@ -3735,6 +3888,36 @@ object VideoComposeEngine {
     }
 
     /**
+     * Synchronously validates an `audio` mux spec (path existence, clipping, mastering parameters)
+     * BEFORE starting a long WebView/AGSL video render so typos fail fast in <1ms.
+     */
+    internal fun validateAudioMuxSpec(context: Context, audioSpecRaw: Any?) {
+        val appContext = context.applicationContext
+        val audioObj = when (audioSpecRaw) {
+            is String -> JSONObject().put("source", audioSpecRaw)
+            is JSONObject -> audioSpecRaw
+            else -> throw DeviceActionException(DeviceDenial(DeviceDenial.BAD_REQUEST, "audio 参数必须是音频路径字符串或配置对象。"))
+        }
+        val source = audioObj.optString("source").trim().ifEmpty { audioObj.optString("path").trim() }
+        if (source.isEmpty()) {
+            throw DeviceActionException(DeviceDenial(DeviceDenial.BAD_REQUEST, "audio.source 不能为空。"))
+        }
+        val audioUri = MediaPathResolver.resolveInputUri(appContext, source)
+        val itemBuilder = MediaItem.Builder().setUri(audioUri)
+        val (aStartMs, aEndMs) = validateAndApplyClipping(itemBuilder, audioObj, "audio")
+        buildAudioProcessors(
+            context = appContext,
+            uri = audioUri,
+            spec = audioObj,
+            startMs = aStartMs,
+            endMs = aEndMs,
+            speed = 1f,
+            label = "audio",
+            overrideTotalDurationMs = null,
+        )
+    }
+
+    /**
      * Zero-video-reencode Media3 mux pass combining a rendered video-only MP4 (from `web_render` /
      * `shader_render`) with an audio track (`source` + optional `startMs`/`endMs`/`gain`/`fadeInMs`/
      * `fadeOutMs`/`loop`/mastering), trimming audio cleanly to the rendered video's exact duration.
@@ -3745,6 +3928,7 @@ object VideoComposeEngine {
         audioSpecRaw: Any?,
         videoDurationMs: Long,
         outFile: File,
+        job: MediaJobManager.JobHandle? = null,
     ) {
         val appContext = context.applicationContext
         val audioObj = when (audioSpecRaw) {
@@ -3791,7 +3975,22 @@ object VideoComposeEngine {
 
         val latch = java.util.concurrent.CountDownLatch(1)
         val errRef = AtomicReference<Throwable?>(null)
+        val activeRef = AtomicReference<Transformer?>(null)
+
+        fun cancelMuxTransformer() {
+            transformerHandler.post {
+                activeRef.getAndSet(null)?.let { runCatching { it.cancel() } }
+                latch.countDown()
+            }
+        }
+
+        job?.setCancelHook { cancelMuxTransformer() }
+
         transformerHandler.post {
+            if (job?.isCancelled == true) {
+                latch.countDown()
+                return@post
+            }
             try {
                 if (outFile.exists()) outFile.delete()
                 val t = Transformer.Builder(appContext)
@@ -3800,26 +3999,42 @@ object VideoComposeEngine {
                     .addListener(
                         object : Transformer.Listener {
                             override fun onCompleted(composition: Composition, exportResult: ExportResult) {
+                                activeRef.set(null)
                                 latch.countDown()
                             }
                             override fun onError(composition: Composition, exportResult: ExportResult, exportException: ExportException) {
+                                activeRef.set(null)
                                 errRef.set(exportException)
                                 latch.countDown()
                             }
                         },
                     )
                     .build()
+                activeRef.set(t)
+                if (job?.isCancelled == true) {
+                    activeRef.set(null)
+                    latch.countDown()
+                    return@post
+                }
                 t.start(comp, outFile.absolutePath)
             } catch (err: Throwable) {
+                activeRef.set(null)
                 errRef.set(err)
                 latch.countDown()
             }
         }
         val ok = latch.await(120L, TimeUnit.SECONDS)
         if (!ok) {
+            cancelMuxTransformer()
+            runCatching { if (outFile.exists()) outFile.delete() }
             throw DeviceActionException(DeviceDenial(DeviceDenial.ERROR, "音频合流超时（>120s）。"))
         }
+        if (job?.isCancelled == true) {
+            runCatching { if (outFile.exists()) outFile.delete() }
+            throw DeviceActionException(DeviceDenial(DeviceDenial.ERROR, "音频合流已取消。"))
+        }
         errRef.get()?.let { err ->
+            runCatching { if (outFile.exists()) outFile.delete() }
             throw DeviceActionException(DeviceDenial(DeviceDenial.ERROR, "音频合流失败：${err.message ?: err::class.java.simpleName}"))
         }
     }
