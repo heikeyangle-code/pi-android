@@ -56,7 +56,7 @@ object MediaPathResolver {
             DeviceWorkspace.shellPath()?.let { add(File(it)) }
             add(paths.rootfs)
             add(paths.termux.home)
-            add(paths.termux.usr)
+            add(paths.termux.prefix)
             add(paths.termux.tmp)
             add(File(context.cacheDir, FALLBACK_OUT_SUBDIR))
             add(File(context.filesDir, FALLBACK_OUT_SUBDIR))

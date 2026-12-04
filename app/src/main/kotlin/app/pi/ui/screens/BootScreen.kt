@@ -909,13 +909,10 @@ private fun BootFailureCard(failure: EngineFailure) {
                                     append(failure.kind.name)
                                     append("] ")
                                     append(failure.title)
-                                    append("
-")
+                                    append("\n")
                                     append(failure.explanation)
                                     if (!failure.detail.isNullOrBlank()) {
-                                        append("
-
-")
+                                        append("\n\n")
                                         append(failure.detail)
                                     }
                                 }

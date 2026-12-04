@@ -500,9 +500,7 @@ class RuntimeAndTermuxTest {
             val debDir = File(base, "unpacked-deb")
             val debFile = File(debDir, "data/data/com.termux/files/usr/bin/demo").apply {
                 parentFile.mkdirs()
-                writeText("#!/data/data/com.termux/files/usr/bin/sh
-CACHE=/data/data/com.termux/cache/apt
-")
+                writeText("#!/data/data/com.termux/files/usr/bin/sh\nCACHE=/data/data/com.termux/cache/apt\n")
             }
             val debCacheFile = File(debDir, "data/data/com.termux/cache/apt/keep").apply {
                 parentFile.mkdirs()
