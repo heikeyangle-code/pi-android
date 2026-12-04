@@ -603,7 +603,7 @@ object MediaAnalyzerEngine {
                 var sourceError: String? = null
 
                 if (isImage) {
-                    val bmp = runCatching { loadImageTileBitmap(appContext, uri, safeTileSize) }.getOrNull()
+                    val bmp = runCatching { loadImageTileBitmap(appContext, rawSource, uri, safeTileSize) }.getOrNull()
                     if (bmp != null) {
                         try {
                             mediaW = bmp.width
@@ -847,23 +847,24 @@ object MediaAnalyzerEngine {
         }.getOrNull()
     }
 
-    private fun loadImageTileBitmap(appContext: Context, uri: Uri, tileSize: Int): Bitmap? {
+    private fun loadImageTileBitmap(appContext: Context, rawSource: String, uri: Uri, tileSize: Int): Bitmap? {
         if (uri.scheme == "content") {
             loadSystemContentThumbnail(appContext, uri, tileSize)?.let { return it }
         }
-        return MediaPathResolver.decodeBitmap(appContext, uri, tileSize)
+        return MediaPathResolver.decodeBitmap(appContext, rawSource, maxSide = tileSize, allowHardware = false)
     }
 
     private fun queryContentVideoMeta(appContext: Context, uri: Uri): VideoTrackProbe {
+        val durationCol = MediaStore.Video.Media.DURATION
         val projection = arrayOf(
-            MediaStore.MediaColumns.DURATION,
+            durationCol,
             MediaStore.MediaColumns.WIDTH,
             MediaStore.MediaColumns.HEIGHT,
         )
         return runCatching {
             appContext.contentResolver.query(uri, projection, null, null, null)?.use { c ->
                 if (c.moveToFirst()) {
-                    val dur = c.getColumnIndex(MediaStore.MediaColumns.DURATION).let { if (it >= 0 && !c.isNull(it)) c.getLong(it) else 0L }
+                    val dur = c.getColumnIndex(durationCol).let { if (it >= 0 && !c.isNull(it)) c.getLong(it) else 0L }
                     val w = c.getColumnIndex(MediaStore.MediaColumns.WIDTH).let { if (it >= 0 && !c.isNull(it)) c.getInt(it) else 0 }
                     val h = c.getColumnIndex(MediaStore.MediaColumns.HEIGHT).let { if (it >= 0 && !c.isNull(it)) c.getInt(it) else 0 }
                     VideoTrackProbe(hasVideo = true, durationMs = dur, width = w, height = h)
@@ -903,15 +904,26 @@ object MediaAnalyzerEngine {
         val cellRect = RectF(left, top, left + tileSize, top + tileSize)
         canvas.drawRect(cellRect, tileBgPaint)
 
-        // FIT_CENTER preserves full frame & shows portrait vs landscape orientation clearly
-        val bw = bmp.width.coerceAtLeast(1).toFloat()
-        val bh = bmp.height.coerceAtLeast(1).toFloat()
-        val scale = min(tileSize / bw, tileSize / bh)
-        val dw = bw * scale
-        val dh = bh * scale
-        val dx = left + (tileSize - dw) * 0.5f
-        val dy = top + (tileSize - dh) * 0.5f
-        canvas.drawBitmap(bmp, null, RectF(dx, dy, dx + dw, dy + dh), tilePaint)
+        // Guard against OEMs returning Bitmap.Config.HARDWARE from loadThumbnail/ThumbnailUtils,
+        // which would throw IllegalArgumentException on a software Canvas.
+        val swBmp = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && bmp.config == Bitmap.Config.HARDWARE) {
+            bmp.copy(Bitmap.Config.ARGB_8888, false) ?: bmp
+        } else {
+            bmp
+        }
+        try {
+            // FIT_CENTER preserves full frame & shows portrait vs landscape orientation clearly
+            val bw = swBmp.width.coerceAtLeast(1).toFloat()
+            val bh = swBmp.height.coerceAtLeast(1).toFloat()
+            val scale = min(tileSize / bw, tileSize / bh)
+            val dw = bw * scale
+            val dh = bh * scale
+            val dx = left + (tileSize - dw) * 0.5f
+            val dy = top + (tileSize - dh) * 0.5f
+            canvas.drawBitmap(swBmp, null, RectF(dx, dy, dx + dw, dy + dh), tilePaint)
+        } finally {
+            if (swBmp !== bmp) runCatching { if (!swBmp.isRecycled) swBmp.recycle() }
+        }
 
         if (!badgeText.isNullOrBlank()) {
             drawCornerBadge(canvas, left, top, tileSize, badgeText, badgeBgPaint, badgeTextPaint)
