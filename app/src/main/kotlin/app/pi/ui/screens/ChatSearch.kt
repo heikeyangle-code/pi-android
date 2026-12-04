@@ -36,13 +36,89 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.pi.i18n.tr
+import app.pi.protocol.AssistantText
+import app.pi.protocol.BranchSummary
+import app.pi.protocol.CompactionMarker
+import app.pi.protocol.DateSeparator
+import app.pi.protocol.ErrorText
+import app.pi.protocol.HookMessage
+import app.pi.protocol.ModelChange
+import app.pi.protocol.Notice
+import app.pi.protocol.SkillInvocation
 import app.pi.protocol.ThinkingBlock
+import app.pi.protocol.ToolCall
+import app.pi.protocol.ToolDiff
+import app.pi.protocol.TranscriptItem
+import app.pi.protocol.UserMessage
 import app.pi.ui.PiSessionViewModel
+import app.pi.ui.chat.mergeRestoredQueue
 import app.pi.ui.theme.PiTheme
 
 /** 对话内查找：命中扫描与查找条。从 ChatScreen.kt 拆出。 */
 
 
+/**
+ * The transcript's search results for one query.
+ *
+ * Two shapes of the same answer, because the two readers want different operations:
+ * [ordered] is the navigation order (`cursor / total` and the reveal), and [present] is
+ * the per-row membership test the transcript runs once per rendered row per frame.
+ *
+ * A `List<Int>` served both before this, and the membership half was a linear scan of
+ * every match in the session — a session with a common word in it has thousands of them,
+ * and the transcript asks per visible row. Both halves are built in one pass over the
+ * transcript (see `ChatBody`'s match scan).
+ */
+internal data class SearchHits(val ordered: List<Int>, val present: Set<Int>) {
+    companion object {
+        /** A blank query, or one that matched nothing. */
+        val None = SearchHits(emptyList(), emptySet())
+    }
+}
+
+
+/**
+ * Whether [item] is a search result for [query] — the same coverage the old
+ * `searchTextOf` had, asked as a predicate instead of built as a string.
+ *
+ * (`mergeRestoredQueue` — pi's queue/editor merge rule, shared by Stop and the
+ * queue row's dequeue — lives in `ui/chat/QueueRestore.kt`: both actions must merge
+ * identically, and a pure function is the only form
+ * `tools/run-app-pure-checks.sh` can execute, because this file imports Compose.)
+ *
+ * Every rendered block kind is covered, because a search that silently skips a
+ * kind would report "no matches" for text the user can see. Kinds with no text of
+ * their own (a date separator) contribute nothing.
+ *
+ * **Why a predicate and not a string.** The old form joined each row's parts and then
+ * ran `contains` on the result, which copied a tool's whole output — the largest thing
+ * in a transcript — once per row per scan (measured: 0.86 ms per 20 KB row on a desktop
+ * JVM). Where a row's parts were joined with a newline the two forms are *identical*,
+ * because the query cannot contain one: the search field is `singleLine`
+ * (`ChatScreen.kt`'s `SearchBar`), so a match could never have straddled the separator.
+ * The joins that remain are the tiny ones, kept as they were so the behaviour of a `/`
+ * or newline inside a query is unchanged rather than accidentally "cleaned up".
+ */
+internal fun searchHits(item: TranscriptItem, query: String): Boolean = when (item) {
+    is UserMessage -> item.text.hits(query)
+    is AssistantText -> item.text.hits(query)
+    is ThinkingBlock -> item.text.hits(query)
+    is ToolCall -> item.toolName.hits(query) || item.argsSummary.hits(query) || item.output.hits(query) || (item.diffText?.hits(query) == true)
+    is ToolDiff -> item.path.hits(query) || item.diffText.hits(query)
+    is CompactionMarker -> item.summary.hits(query)
+    is BranchSummary -> item.summary.hits(query)
+    is HookMessage -> item.markdown.hits(query)
+    is app.pi.protocol.ExtensionEntry -> false
+    is ModelChange -> false
+    is SkillInvocation -> listOf(item.skillName, item.body).joinToString("\n").hits(query)
+    is ErrorText -> listOfNotNull(item.message, item.detail).joinToString("\n").hits(query)
+    is Notice -> app.pi.ui.extension.chromeText(item.text).hits(query)
+    is DateSeparator -> false
+}
+
+
+/** pi's `searchMatch` is a case-insensitive substring test over the row's text. */
+internal fun String.hits(query: String): Boolean = contains(query, ignoreCase = true)
 
 /** Search scan over projected [app.pi.ui.chat.activity.ChatRow]s (supports both Classic and Compact Trace). */
 internal fun scanChatRowSearchHits(

@@ -728,7 +728,7 @@ class TermuxProvisioner(
     }
 
     private fun runTermuxShell(command: String, timeoutMs: Long): CommandResult {
-        val argv = TermuxEnvironment.buildShellCommand(paths, command)
+        val argv = TermuxEnvironment.buildShellCommand(paths, "umask 0022\n$command")
         val builder = TermuxEnvironment.configureProcessBuilder(
             ProcessBuilder(argv).redirectErrorStream(true),
             paths,

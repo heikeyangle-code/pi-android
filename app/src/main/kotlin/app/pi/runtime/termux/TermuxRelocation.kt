@@ -6,6 +6,7 @@ import java.nio.file.Files
 import java.nio.file.LinkOption
 import java.nio.file.Path
 import java.nio.file.Paths
+import java.nio.file.attribute.PosixFilePermissions
 
 /**
  * Pure, binary-safe in-place 16-byte prefix relocator for the built-in Termux Second System.
@@ -289,10 +290,65 @@ object TermuxRelocation {
         if (origTermuxRoot.isDirectory && origTermuxRoot.listFiles().isNullOrEmpty()) {
             origTermuxRoot.delete()
         }
-        return relocateTree(
+        val report = relocateTree(
             rootDir = unpackedDir,
             pairs = pairs,
         )
+        normalizeDebControlPermissions(unpackedDir)
+        return report
+    }
+
+    /**
+     * Normalize `DEBIAN/` control directory and maintainer script permissions before `dpkg-deb -b`.
+     *
+     * Upstream Termux packages (e.g. `nodejs-lts`) and Android's default `0077` process umask can
+     * leave `DEBIAN/` at `0700` or maintainer scripts (`preinst`, `postinst`, `prerm`, `postrm`,
+     * `config`) at `0644`, causing `dpkg-deb -b` to abort with:
+     * `maintainer script 'preinst' has bad permissions 644 (must be >=0555 and <=0775)`.
+     */
+    fun normalizeDebControlPermissions(unpackedDir: File) {
+        val debianDir = File(unpackedDir, "DEBIAN")
+        if (!debianDir.isDirectory) return
+        setPosixMode(debianDir, "rwxr-xr-x", executable = true)
+        val children = debianDir.listFiles() ?: return
+        for (entry in children) {
+            val path = entry.toPath()
+            if (Files.isSymbolicLink(path) || !Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS)) {
+                continue
+            }
+            if (entry.name in DEB_MAINTAINER_SCRIPTS || startsWithShebang(entry)) {
+                setPosixMode(entry, "rwxr-xr-x", executable = true)
+            } else {
+                setPosixMode(entry, "rw-r--r--", executable = false)
+            }
+        }
+    }
+
+    private val DEB_MAINTAINER_SCRIPTS: Set<String> = setOf(
+        "preinst",
+        "postinst",
+        "prerm",
+        "postrm",
+        "config",
+    )
+
+    private fun startsWithShebang(file: File): Boolean = runCatching {
+        if (file.length() < 2L) return false
+        RandomAccessFile(file, "r").use { raf ->
+            raf.read() == '#'.code && raf.read() == '!'.code
+        }
+    }.getOrDefault(false)
+
+    private fun setPosixMode(file: File, perms: String, executable: Boolean) {
+        val applied = runCatching {
+            Files.setPosixFilePermissions(file.toPath(), PosixFilePermissions.fromString(perms))
+            true
+        }.getOrDefault(false)
+        if (!applied) {
+            file.setReadable(true, false)
+            file.setWritable(true, true)
+            file.setExecutable(executable, false)
+        }
     }
 
     /** Convenience overload relocating both `files` and `cache` trees inside an unpacked `.deb`. */
@@ -365,6 +421,7 @@ object TermuxRelocation {
             # Auto-relocate upstream Termux .deb packages (files + cache 16B markers)
             # Installed by Pi Android Termux Second System.
             set -e
+            umask 0022
             ORIG_FILES="${TermuxPaths.ORIGINAL_MARKER}"
             TARG_FILES="$targetFilesMarker"
             ORIG_CACHE="${TermuxPaths.ORIGINAL_CACHE_MARKER}"
@@ -476,6 +533,15 @@ object TermuxRelocation {
                             with open(p, 'wb') as f:
                                 f.write(out)
             PY
+              fi
+              if [ -d "${'$'}work/pkg/DEBIAN" ]; then
+                chmod 0755 "${'$'}work/pkg/DEBIAN"
+                for script in preinst postinst prerm postrm config; do
+                  [ -f "${'$'}work/pkg/DEBIAN/${'$'}script" ] && chmod 0755 "${'$'}work/pkg/DEBIAN/${'$'}script"
+                done
+                for meta in control conffiles md5sums shlibs symbols triggers templates; do
+                  [ -f "${'$'}work/pkg/DEBIAN/${'$'}meta" ] && chmod 0644 "${'$'}work/pkg/DEBIAN/${'$'}meta"
+                done
               fi
               dpkg-deb -Znone -b "${'$'}work/pkg" "${'$'}work/out.deb" >/dev/null
               mv -f "${'$'}work/out.deb" "${'$'}deb"

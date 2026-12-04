@@ -27,6 +27,7 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
 import java.nio.file.Files
+import java.nio.file.attribute.PosixFilePermissions
 import java.nio.file.Paths
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
@@ -647,6 +648,38 @@ class RuntimeAndTermuxTest {
                 assertFalse("Termux failure must not mention 容器: $allText", allText.contains("容器"))
                 assertFalse("Termux failure must not mention 易失树: $allText", allText.contains("易失树"))
             }
+        }
+    }
+
+    @Test
+    fun `relocateDebTree normalizes DEBIAN directory and maintainer script permissions for dpkg-deb`() {
+        val unpacked = Files.createTempDirectory("pi-deb-perm-test").toFile()
+        try {
+            val debianDir = File(unpacked, "DEBIAN").apply { mkdirs() }
+            val preinst = File(debianDir, "preinst").apply {
+                writeText("#!/data/data/com.termux/files/usr/bin/sh\nexit 0\n")
+            }
+            val postinst = File(debianDir, "postinst").apply {
+                writeText("#!/data/data/com.termux/files/usr/bin/sh\nexit 0\n")
+            }
+            val control = File(debianDir, "control").apply {
+                writeText("Package: nodejs-lts\nVersion: 24.23.0\n")
+            }
+            // Simulate upstream 0644 maintainer script + Android 0077 umask on DEBIAN/
+            Files.setPosixFilePermissions(debianDir.toPath(), PosixFilePermissions.fromString("rwx------"))
+            Files.setPosixFilePermissions(preinst.toPath(), PosixFilePermissions.fromString("rw-r--r--"))
+            Files.setPosixFilePermissions(postinst.toPath(), PosixFilePermissions.fromString("rw-------"))
+            Files.setPosixFilePermissions(control.toPath(), PosixFilePermissions.fromString("rw-------"))
+
+            TermuxRelocation.relocateDebTree(unpacked)
+
+            assertEquals("rwxr-xr-x", PosixFilePermissions.toString(Files.getPosixFilePermissions(debianDir.toPath())))
+            assertEquals("rwxr-xr-x", PosixFilePermissions.toString(Files.getPosixFilePermissions(preinst.toPath())))
+            assertEquals("rwxr-xr-x", PosixFilePermissions.toString(Files.getPosixFilePermissions(postinst.toPath())))
+            assertEquals("rw-r--r--", PosixFilePermissions.toString(Files.getPosixFilePermissions(control.toPath())))
+            assertTrue(preinst.readText().contains("/data/data/app.pi/files/tmx/usr/bin/sh"))
+        } finally {
+            unpacked.deleteRecursively()
         }
     }
 }
