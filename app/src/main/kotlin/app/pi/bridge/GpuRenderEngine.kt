@@ -1992,7 +1992,7 @@ object GpuRenderEngine {
         val latch = CountDownLatch(1)
         val reqId = visualStateSeq.getAndIncrement()
         mainHandler.post {
-            if (host.isDead || job.isCancelled) {
+            if (host.isDead || job.isCancelled || !host.webView.isAttachedToWindow) {
                 latch.countDown()
                 return@post
             }

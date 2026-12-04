@@ -1687,7 +1687,7 @@ object HeadlessBrowserEngine {
         val latch = CountDownLatch(1)
         val reqId = visualStateSeq.getAndIncrement()
         mainHandler.post {
-            if (session.destroyed || session.renderProcessGone) {
+            if (session.destroyed || session.renderProcessGone || !session.webView.isAttachedToWindow) {
                 latch.countDown()
                 return@post
             }
