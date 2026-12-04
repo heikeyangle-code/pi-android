@@ -81,6 +81,7 @@ import java.util.concurrent.atomic.AtomicReference
  *     supports Promise-aware `evalJs`, `extract`, `image`, vector `pdf`, and frame-exact CFR `video`.
  */
 object GpuRenderEngine {
+    private val visualStateSeq = AtomicLong(1L)
 
     private const val EOS_DRAIN_TIMEOUT_SECONDS = 10L
     private const val WEB_LOAD_TIMEOUT_MS = 20_000L
@@ -1281,6 +1282,9 @@ object GpuRenderEngine {
                         target.settings.apply {
                             javaScriptEnabled = true
                             domStorageEnabled = true
+                            // Official Android WebView setting recommended alongside postVisualStateCallback
+                            // for offscreen WebViews so heavy image grids finish rasterizing before capture.
+                            offscreenPreRaster = true
                             databaseEnabled = true
                             mediaPlaybackRequiresUserGesture = false
                             allowContentAccess = false
@@ -1566,6 +1570,7 @@ object GpuRenderEngine {
                 if (outFile != null) {
                     if (job.isCancelled) return JSONObject()
                     job.updateProgress(85, "capturing_screenshot")
+                    awaitVisualStateCommit(host, job)
                     val bmp = captureHostBitmap(host, width, height, reusable = null, job = job)
                     try {
                         writeCompressedBitmap(bmp, outFile, imageFormat, quality)
@@ -1646,6 +1651,7 @@ object GpuRenderEngine {
                 }
                 if (job.isCancelled) return JSONObject()
                 ensureWebHostAlive(host, loadError)
+                awaitVisualStateCommit(host, job)
 
                 val bmp = captureHostBitmap(host, width, height, reusable = null, minFrameSeq = seqBefore, job = job)
                 try {
@@ -1971,6 +1977,36 @@ object GpuRenderEngine {
             waitNextAnimationFrame(host, job)
         }
         return unchanged
+    }
+
+    /**
+     * Synchronize with Chromium's compositor via official Android API 23+
+     * [WebView.postVisualStateCallback] so pending image uploads and DOM paints are committed
+     * before static screenshot capture (not used inside the 30fps video render loop).
+     */
+    private fun awaitVisualStateCommit(host: OffscreenWebHost, job: MediaJobManager.JobHandle, timeoutMs: Long = 1_500L) {
+        if (host.isDead || job.isCancelled) return
+        val latch = CountDownLatch(1)
+        val reqId = visualStateSeq.getAndIncrement()
+        mainHandler.post {
+            if (host.isDead || job.isCancelled) {
+                latch.countDown()
+                return@post
+            }
+            runCatching {
+                host.webView.postVisualStateCallback(
+                    reqId,
+                    object : WebView.VisualStateCallback() {
+                        override fun onComplete(requestId: Long) {
+                            if (requestId == reqId) latch.countDown()
+                        }
+                    },
+                )
+            }.onFailure {
+                latch.countDown()
+            }
+        }
+        latch.await(timeoutMs, TimeUnit.MILLISECONDS)
     }
 
     private fun waitNextAnimationFrame(host: OffscreenWebHost, job: MediaJobManager.JobHandle) {

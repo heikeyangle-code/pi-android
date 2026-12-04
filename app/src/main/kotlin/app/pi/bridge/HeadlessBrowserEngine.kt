@@ -67,6 +67,7 @@ import java.util.concurrent.locks.ReentrantLock
  *    pull external apps to the foreground over Pi.
  */
 object HeadlessBrowserEngine {
+    private val visualStateSeq = AtomicLong(1L)
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val sessions = ConcurrentHashMap<String, BrowserSession>()
@@ -1130,6 +1131,9 @@ object HeadlessBrowserEngine {
                     target.settings.apply {
                         javaScriptEnabled = true
                         domStorageEnabled = true
+                        // Official Android WebView setting recommended alongside postVisualStateCallback
+                        // for offscreen WebViews so tiles rasterize instead of flashing black.
+                        offscreenPreRaster = true
                         // Local files & media are served strictly via WebViewLocalMediaResponder
                         // on https://appassets.androidplatform.net/ (with sensitive-path filtering),
                         // so raw file:// / content:// WebView access stays locked down.
@@ -1673,7 +1677,38 @@ object HeadlessBrowserEngine {
         }
     }
 
+    /**
+     * Synchronize with Chromium's compositor via official Android API 23+
+     * [WebView.postVisualStateCallback] so pending image uploads, DOM paints, and scroll tiles
+     * have actually been committed for draw before we capture the surface.
+     */
+    private fun awaitVisualStateCommit(session: BrowserSession, timeoutMs: Long = 1_500L) {
+        if (session.destroyed || session.renderProcessGone || isMainThread()) return
+        val latch = CountDownLatch(1)
+        val reqId = visualStateSeq.getAndIncrement()
+        mainHandler.post {
+            if (session.destroyed || session.renderProcessGone) {
+                latch.countDown()
+                return@post
+            }
+            runCatching {
+                session.webView.postVisualStateCallback(
+                    reqId,
+                    object : WebView.VisualStateCallback() {
+                        override fun onComplete(requestId: Long) {
+                            if (requestId == reqId) latch.countDown()
+                        }
+                    },
+                )
+            }.onFailure {
+                latch.countDown()
+            }
+        }
+        latch.await(timeoutMs, TimeUnit.MILLISECONDS)
+    }
+
     private fun captureSessionBitmap(session: BrowserSession, softwareScrollOffsetY: Int? = null): Bitmap {
+        awaitVisualStateCommit(session)
         if (session.hardware && session.virtualDisplay != null && session.imageReader != null) {
             requireBackgroundThread("captureSessionBitmap")
             val frameLatch = CountDownLatch(1)
