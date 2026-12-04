@@ -320,9 +320,7 @@ class RuntimeAndTermuxTest {
             val origLen = origBin.length()
             val control = File(unpacked, "DEBIAN/postinst").apply {
                 parentFile.mkdirs()
-                writeText("#!/data/data/com.termux/files/usr/bin/sh
-echo ok
-")
+                writeText("#!/data/data/com.termux/files/usr/bin/sh\necho ok\n")
             }
 
             val report = TermuxRelocation.relocateDebTree(unpacked)

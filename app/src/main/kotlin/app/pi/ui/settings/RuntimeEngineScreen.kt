@@ -718,19 +718,13 @@ fun RuntimeEngineScreen(
                             }
                             Text(
                                 tr(
-                                    "Termux 第二系统通过 16 字节原地重定位（com.termux/files → app.pi/files/tmx）直接执行原生 ARM64 二进制，不经 proot / tawcroot 转译。
-" +
-                                        "• 隔离数据：~/.pi/agent 与 ~/projects 独立存放于 <files>/tmx/home
-" +
-                                        "• 共享扩展：全部 Android 原生扩展（媒体、剪辑、GPU 着色器、无头浏览器、Shizuku）与公共存储（/sdcard）完整可用
-" +
+                                    "Termux 第二系统通过 16 字节原地重定位（com.termux/files → app.pi/files/tmx）直接执行原生 ARM64 二进制，不经 proot / tawcroot 转译。\n" +
+                                        "• 隔离数据：~/.pi/agent 与 ~/projects 独立存放于 <files>/tmx/home\n" +
+                                        "• 共享扩展：全部 Android 原生扩展（媒体、剪辑、GPU 着色器、无头浏览器、Shizuku）与公共存储（/sdcard）完整可用\n" +
                                         "• 自动重定位：终端中执行 pkg install / apt install 时会自动完成 .deb 重定位",
-                                    "Termux Second System runs native ARM64 Bionic binaries via exact 16-byte relocation (com.termux/files -> app.pi/files/tmx) with zero container translation.
-" +
-                                        "• Isolated data: ~/.pi/agent and ~/projects live in <files>/tmx/home
-" +
-                                        "• Shared Android bridge: Media, Video Edit, GPU Shaders, Headless Browser, Shizuku & /sdcard work identically
-" +
+                                    "Termux Second System runs native ARM64 Bionic binaries via exact 16-byte relocation (com.termux/files -> app.pi/files/tmx) with zero container translation.\n" +
+                                        "• Isolated data: ~/.pi/agent and ~/projects live in <files>/tmx/home\n" +
+                                        "• Shared Android bridge: Media, Video Edit, GPU Shaders, Headless Browser, Shizuku & /sdcard work identically\n" +
                                         "• Auto-relocation: future pkg/apt installs relocate .deb archives automatically",
                                 ),
                                 style = PiTheme.text.meta,
@@ -1204,17 +1198,11 @@ fun RuntimeEngineScreen(
             onDismissRequest = { confirmUninstallTermux = false },
             title = tr("卸载内置 Termux 第二系统", "Uninstall Built-in Termux"),
             body = tr(
-                "会删除独立的 Termux 系统目录（<files>/tmx，含其内部安装的 pkg 包、Termux 会话与 Termux 项目）。
-
-" +
-                    "• 绝不触碰：Ubuntu 24.04 系统、Ubuntu 项目、会话与登录凭证，以及手机共享存储（/sdcard）
-" +
+                "会删除独立的 Termux 系统目录（<files>/tmx，含其内部安装的 pkg 包、Termux 会话与 Termux 项目）。\n\n" +
+                    "• 绝不触碰：Ubuntu 24.04 系统、Ubuntu 项目、会话与登录凭证，以及手机共享存储（/sdcard）\n" +
                     "• 若当前正处于 Termux，将自动切回 Ubuntu 24.04。",
-                "Deletes ONLY the isolated Termux tree (<files>/tmx, including its pkg installs, sessions, and projects).
-
-" +
-                    "• Untouched: Ubuntu 24.04, Ubuntu projects/sessions/credentials, and shared storage (/sdcard)
-" +
+                "Deletes ONLY the isolated Termux tree (<files>/tmx, including its pkg installs, sessions, and projects).\n\n" +
+                    "• Untouched: Ubuntu 24.04, Ubuntu projects/sessions/credentials, and shared storage (/sdcard)\n" +
                     "• If currently on Termux, Pi will automatically switch back to Ubuntu 24.04.",
             ),
             confirmationLabel = tr("确认卸载", "Uninstall"),

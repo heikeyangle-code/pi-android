@@ -204,9 +204,7 @@ class TermuxProvisioner(
 
             if (!downloaded) {
                 throw RuntimeProvisioner.ProvisioningException(
-                    "所有 Termux 引导包镜像均下载失败，请检查网络后重试：
-" + errors.joinToString("
-"),
+                    "所有 Termux 引导包镜像均下载失败，请检查网络后重试：\n" + errors.joinToString("\n"),
                 )
             }
 
@@ -250,9 +248,7 @@ class TermuxProvisioner(
 
         if (activeMirror == null) {
             throw RuntimeProvisioner.ProvisioningException(
-                "所有 Termux 软件源镜像同步失败：
-" + mirrorErrors.joinToString("
-"),
+                "所有 Termux 软件源镜像同步失败：\n" + mirrorErrors.joinToString("\n"),
             )
         }
 
@@ -393,8 +389,7 @@ class TermuxProvisioner(
             """
             #!$prefix/bin/sh
             exec "$node" "$cliPath" "${'$'}@"
-            """.trimIndent() + "
-",
+            """.trimIndent() + "\n",
         )
         piWrapper.setExecutable(true, false)
     }
@@ -420,10 +415,8 @@ class TermuxProvisioner(
     private fun writeSourcesList(repoUrl: String) {
         paths.aptSourcesList.parentFile?.mkdirs()
         paths.aptSourcesList.writeText(
-            "# Managed by Pi Android Termux Second System
-" +
-                "deb $repoUrl stable main
-",
+            "# Managed by Pi Android Termux Second System\n" +
+                "deb $repoUrl stable main\n",
         )
         val listDir = File(paths.etc, "apt/sources.list.d")
         if (listDir.isDirectory) {

@@ -336,8 +336,7 @@ object TermuxRelocation {
               rm -rf "${'$'}work"
               trap - EXIT
             done
-        """.trimIndent() + "
-"
+        """.trimIndent() + "\n"
 
         paths.debRelocateHelper.writeText(helperScript)
         paths.debRelocateHelper.setExecutable(true, false)
@@ -345,8 +344,7 @@ object TermuxRelocation {
         val aptConf = """
             // Auto-relocate upstream Termux .deb packages to $targetMarker before dpkg unpacks.
             DPkg::Pre-Install-Pkgs { "$prefix/bin/pi-relocate-deb"; };
-        """.trimIndent() + "
-"
+        """.trimIndent() + "\n"
         paths.aptHookConf.writeText(aptConf)
     }
 

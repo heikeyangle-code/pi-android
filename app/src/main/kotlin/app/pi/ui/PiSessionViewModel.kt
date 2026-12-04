@@ -1134,8 +1134,8 @@ class PiSessionViewModel(app: Application) : AndroidViewModel(app) {
     fun selectRuntimeEngine(engine: app.pi.runtime.GuestEngine) = selectRuntimeEngineImpl(engine)
 
     fun chooseInitialSystem(system: app.pi.runtime.termux.GuestSystem) {
-        val app = getApplication<Application>()
-        app.pi.runtime.RuntimePreferences.get(app).setSelectedSystem(system)
+        val application = getApplication<Application>()
+        app.pi.runtime.RuntimePreferences.get(application).setSelectedSystem(system)
         app.pi.runtime.WorkspaceStore.invalidateCache()
         rebuildWorkspaceScopedCaches()
         _state.update { it.copy(boot = Boot.Idle) }
@@ -1143,8 +1143,8 @@ class PiSessionViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun selectGuestSystem(system: app.pi.runtime.termux.GuestSystem) {
-        val app = getApplication<Application>()
-        val prefs = app.pi.runtime.RuntimePreferences.get(app)
+        val application = getApplication<Application>()
+        val prefs = app.pi.runtime.RuntimePreferences.get(application)
         if (prefs.selectedSystem == system && session != null) return
         viewModelScope.launch {
             app.pi.ui.terminal.PiTerminalManager.closeAll()
@@ -1154,9 +1154,9 @@ class PiSessionViewModel(app: Application) : AndroidViewModel(app) {
             rebuildWorkspaceScopedCaches()
             sessionListPrimed = false
             _sessionList.value = SessionListState()
-            runCatching { app.pi.bridge.DeviceBridgeController.refreshTokenSnapshot(app) }
+            runCatching { app.pi.bridge.DeviceBridgeController.refreshTokenSnapshot(application) }
             val nextWorkspace = withContext(Dispatchers.IO) {
-                app.pi.runtime.WorkspaceStore.refresh(app).name
+                app.pi.runtime.WorkspaceStore.refresh(application).name
             }
             publishWorkspaceState(nextWorkspace, note = null, bumped = true)
             _state.update { it.copy(boot = Boot.Idle) }
@@ -1165,8 +1165,8 @@ class PiSessionViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun uninstallTermux() {
-        val app = getApplication<Application>()
-        val prefs = app.pi.runtime.RuntimePreferences.get(app)
+        val application = getApplication<Application>()
+        val prefs = app.pi.runtime.RuntimePreferences.get(application)
         val wasOnTermux = prefs.selectedSystem == app.pi.runtime.termux.GuestSystem.Termux
         viewModelScope.launch {
             if (wasOnTermux) {
@@ -1183,7 +1183,7 @@ class PiSessionViewModel(app: Application) : AndroidViewModel(app) {
                 sessionListPrimed = false
                 _sessionList.value = SessionListState()
                 val nextWorkspace = withContext(Dispatchers.IO) {
-                    app.pi.runtime.WorkspaceStore.refresh(app).name
+                    app.pi.runtime.WorkspaceStore.refresh(application).name
                 }
                 publishWorkspaceState(nextWorkspace, note = null, bumped = true)
                 _state.update { it.copy(boot = Boot.Idle) }
