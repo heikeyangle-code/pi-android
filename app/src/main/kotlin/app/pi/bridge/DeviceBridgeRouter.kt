@@ -137,26 +137,48 @@ class DeviceBridgeRouter(
                     report.toJson().put("source", source)
                 }
                 "/app/media/contact_sheet" -> withCapability(DeviceCapability.MediaLibrary) {
-                    val tsArr = params.optJSONArray("timestampsMs")
-                    val tsList = ArrayList<Long>()
-                    if (tsArr != null) {
-                        for (i in 0 until tsArr.length()) tsList.add(tsArr.optLong(i, 0L))
+                    val sourcesArr = params.optJSONArray("sources")
+                    val sourcesList = ArrayList<String>()
+                    if (sourcesArr != null) {
+                        for (i in 0 until sourcesArr.length()) {
+                            val s = sourcesArr.optString(i, "").trim()
+                            if (s.isNotEmpty()) sourcesList.add(s)
+                        }
                     }
-                    app.pi.bridge.media.MediaAnalyzerEngine.generateContactSheet(
-                        context = context,
-                        source = resolveMediaSourceParam(params),
-                        columns = params.optInt("columns", 4),
-                        rows = params.optInt("rows", 4),
-                        tileWidth = params.optInt("tileWidth", 320),
-                        startMs = params.optLong("startMs", 0L),
-                        endMs = params.optLong("endMs", -1L),
-                        timestampsMs = tsList,
-                        showTimestamps = params.optBoolean("showTimestamps", true),
-                        exact = params.optBoolean("exact", false),
-                        format = params.optString("format", "jpg"),
-                        quality = params.optInt("quality", 86),
-                        outputPath = params.optString("outputPath").takeIf { it.isNotBlank() },
-                    )
+                    if (sourcesList.isNotEmpty()) {
+                        app.pi.bridge.media.MediaAnalyzerEngine.generateBatchContactSheet(
+                            context = context,
+                            sources = sourcesList,
+                            framesPerSource = params.optInt("framesPerSource", 1),
+                            columns = if (params.has("columns")) params.optInt("columns", 0) else 0,
+                            tileWidth = params.optInt("tileWidth", 240),
+                            showTimestamps = params.optBoolean("showTimestamps", true),
+                            format = params.optString("format", "jpg"),
+                            quality = params.optInt("quality", 86),
+                            outputPath = params.optString("outputPath").takeIf { it.isNotBlank() },
+                        )
+                    } else {
+                        val tsArr = params.optJSONArray("timestampsMs")
+                        val tsList = ArrayList<Long>()
+                        if (tsArr != null) {
+                            for (i in 0 until tsArr.length()) tsList.add(tsArr.optLong(i, 0L))
+                        }
+                        app.pi.bridge.media.MediaAnalyzerEngine.generateContactSheet(
+                            context = context,
+                            source = resolveMediaSourceParam(params),
+                            columns = params.optInt("columns", 4),
+                            rows = params.optInt("rows", 4),
+                            tileWidth = params.optInt("tileWidth", 320),
+                            startMs = params.optLong("startMs", 0L),
+                            endMs = params.optLong("endMs", -1L),
+                            timestampsMs = tsList,
+                            showTimestamps = params.optBoolean("showTimestamps", true),
+                            exact = params.optBoolean("exact", false),
+                            format = params.optString("format", "jpg"),
+                            quality = params.optInt("quality", 86),
+                            outputPath = params.optString("outputPath").takeIf { it.isNotBlank() },
+                        )
+                    }
                 }
                 "/app/media/scene_cuts" -> withCapability(DeviceCapability.MediaLibrary) {
                     app.pi.bridge.media.MediaAnalyzerEngine.detectSceneCuts(

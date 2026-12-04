@@ -11,6 +11,7 @@ import androidx.media3.common.audio.ToInt16PcmAudioProcessor
 import androidx.media3.common.util.UnstableApi
 import com.google.common.collect.ImmutableList
 import app.pi.bridge.media.AudioDspMath
+import app.pi.bridge.media.MediaAnalyzerEngine
 import app.pi.bridge.media.AudioMasteringChainBuilder
 import app.pi.bridge.media.AudioMetricsAnalyzerProcessor
 import app.pi.bridge.media.CompressorAudioProcessor
@@ -858,5 +859,35 @@ class ProMediaEngineTest {
             "LumaKey must guard dark-halo unpremultiply to uInvert < 0.5 only",
             PiGlEffects.LumaKeyGlEffect.FRAGMENT.contains("uInvert < 0.5 && alpha > 0.02"),
         )
+    }
+
+    @Test
+    fun `MediaAnalyzerEngine batch contact sheet layout, sampling, and badge formatting are deterministic`() {
+        // Auto grid columns for single-frame batch mode
+        assertEquals(1, MediaAnalyzerEngine.computeBatchGridColumns(sourceCount = 1))
+        assertEquals(4, MediaAnalyzerEngine.computeBatchGridColumns(sourceCount = 4))
+        assertEquals(3, MediaAnalyzerEngine.computeBatchGridColumns(sourceCount = 9))
+        assertEquals(4, MediaAnalyzerEngine.computeBatchGridColumns(sourceCount = 16))
+        assertEquals(5, MediaAnalyzerEngine.computeBatchGridColumns(sourceCount = 24))
+        assertEquals(8, MediaAnalyzerEngine.computeBatchGridColumns(sourceCount = 50))
+        // Strip mode defaults to framesPerSource columns unless overridden
+        assertEquals(3, MediaAnalyzerEngine.computeBatchGridColumns(sourceCount = 12, framesPerSource = 3))
+        assertEquals(6, MediaAnalyzerEngine.computeBatchGridColumns(sourceCount = 12, framesPerSource = 3, explicitColumns = 6))
+
+        // Sample timestamps avoid black fade-in/out endpoints
+        assertEquals(listOf(2500L), MediaAnalyzerEngine.computeBatchSampleTimestamps(durationMs = 10_000L, framesPerSource = 1))
+        assertEquals(listOf(1666L, 5000L, 8333L), MediaAnalyzerEngine.computeBatchSampleTimestamps(durationMs = 10_000L, framesPerSource = 3))
+        assertEquals(listOf(0L), MediaAnalyzerEngine.computeBatchSampleTimestamps(durationMs = 0L, framesPerSource = 1))
+
+        // Corner badge formatting
+        assertEquals("#01 0:12", MediaAnalyzerEngine.formatBatchBadgeLabel(index = 1, durationOrTimeMs = 12_300L, isVideo = true))
+        assertEquals("#12 1:05", MediaAnalyzerEngine.formatBatchBadgeLabel(index = 12, durationOrTimeMs = 65_000L, isVideo = true))
+        assertEquals("#03", MediaAnalyzerEngine.formatBatchBadgeLabel(index = 3, durationOrTimeMs = 0L, isVideo = false))
+
+        // Image vs video detection
+        assertTrue(MediaAnalyzerEngine.isLikelyImageSource("/sdcard/DCIM/IMG_001.jpg", null))
+        assertTrue(MediaAnalyzerEngine.isLikelyImageSource("content://media/external/images/media/42", "image/jpeg"))
+        assertFalse(MediaAnalyzerEngine.isLikelyImageSource("/sdcard/DCIM/VID_001.mp4", null))
+        assertFalse(MediaAnalyzerEngine.isLikelyImageSource("content://media/external/video/media/42", "video/mp4"))
     }
 }

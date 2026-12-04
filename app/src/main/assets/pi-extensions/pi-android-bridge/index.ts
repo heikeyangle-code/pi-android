@@ -111,6 +111,7 @@ const MediaLibraryParams = Type.Object(
 			"save",
 		] as const),
 		source: Type.Optional(Type.String({ description: "path or content:// URI" })),
+		sources: Type.Optional(Type.Array(Type.String(), { description: "contact_sheet: batch 1..64 videos/images into one numbered grid" })),
 		type: Type.Optional(StringEnum(["all", "video", "image", "audio"] as const)),
 		query: Type.Optional(Type.String()),
 		album: Type.Optional(Type.String()),
@@ -133,7 +134,8 @@ const MediaLibraryParams = Type.Object(
 		inlineImage: Type.Optional(Type.Boolean({ description: "attach output image(s) as ImageContent" })),
 		columns: Type.Optional(Type.Number({ description: "contact_sheet: 1..8 (def 4)" })),
 		rows: Type.Optional(Type.Number({ description: "contact_sheet: 1..8 (def 4)" })),
-		tileWidth: Type.Optional(Type.Number({ description: "contact_sheet: px (def 320)" })),
+		tileWidth: Type.Optional(Type.Number({ description: "contact_sheet: px (def 320, batch def 240)" })),
+		framesPerSource: Type.Optional(Type.Number({ description: "contact_sheet(sources): frames per video 1..4 (def 1)" })),
 		startMs: Type.Optional(Type.Number()),
 		endMs: Type.Optional(Type.Number()),
 		computeBeats: Type.Optional(Type.Boolean({ description: "analyze_audio: BPM/beats (def true)" })),
@@ -721,7 +723,7 @@ export default async function (pi: ExtensionAPI) {
 		description: "Browse device gallery and albums, inspect media tracks/HDR/EXIF, edit or strip EXIF, extract video frames/thumbnails/contact sheets, detect scene cuts (HSV Bhattacharyya), analyze audio (ITU-R BS.1770-5 LUFS/TruePeak/BPM/VAD/waveform), import into workspace, or save to gallery.",
 		promptSnippet: "Browse gallery, inspect media/EXIF, extract frames/contact sheets, detect scene cuts, analyze LUFS/BPM/silence, import or save",
 		promptGuidelines: [
-			"Before editing long videos, start with contact_sheet (saves ~90% vision tokens) + scene_cuts + analyze_audio (LUFS/TruePeak/BPM/speech-silence) instead of extracting frames blindly.",
+			"Before editing, start with contact_sheet (single source or sources[] batch grid; saves ~90% vision tokens) + scene_cuts + analyze_audio (LUFS/TruePeak/BPM/speech-silence) instead of extracting frames blindly.",
 			"Pass inlineImage=true with action=\"frames\" (or thumbnail=true), \"contact_sheet\", or \"scene_cuts\" to view images directly.",
 		],
 		namespace: MEDIA_NAMESPACE,
@@ -733,6 +735,9 @@ export default async function (pi: ExtensionAPI) {
 		prepareArguments(raw) {
 			if (!raw || typeof raw !== "object") return raw as Static<typeof MediaLibraryParams>;
 			const obj = normalizePathFields(raw as Record<string, unknown>, ["source", "uri", "path", "destPath", "outputPath", "outputDir"]);
+			if (Array.isArray(obj.sources)) {
+				obj.sources = obj.sources.map((s) => stripAtPrefix(s));
+			}
 			if (obj.action === "list_albums") obj.action = "albums";
 			if (obj.action === "strip_exif" || obj.action === "stripExif") {
 				obj.action = "exif";
@@ -758,7 +763,7 @@ export default async function (pi: ExtensionAPI) {
 		},
 		renderCall(args, theme) {
 			const action = typeof args?.action === "string" ? args.action : "…";
-			const target = args?.source ?? args?.path ?? args?.uri ?? args?.query ?? args?.album ?? args?.type ?? "";
+			const target = (Array.isArray(args?.sources) && args.sources.length > 0 ? `${args.sources.length} items` : null) ?? args?.source ?? args?.path ?? args?.uri ?? args?.query ?? args?.album ?? args?.type ?? "";
 			const line = `${theme.bold("media_library")} ${theme.fg("accent", action)}${target ? ` ${theme.fg("muted", String(target).slice(0, 60))}` : ""}`;
 			return textComponent([line]);
 		},
@@ -775,6 +780,8 @@ export default async function (pi: ExtensionAPI) {
 				const cuts = typeof d.cutCount === "number" ? d.cutCount : Math.max(0, d.shots.length - 1);
 				const sheet = d.path ? ` → ${d.path}` : "";
 				summary = theme.fg("success", `${d.shots.length} shot(s) (${cuts} cut(s))${sheet}`);
+			} else if (d.mode === "batch" && Array.isArray(d.items) && d.path) {
+				summary = theme.fg("success", `${d.columns ?? "?"}x${d.rows ?? "?"} batch sheet (${d.items.length} items, ${d.width ?? "?"}x${d.height ?? "?"}) → ${d.path}`);
 			} else if (Array.isArray(d.tiles) && d.path) {
 				summary = theme.fg("success", `${d.columns ?? "?"}x${d.rows ?? "?"} sheet (${d.width ?? "?"}x${d.height ?? "?"}) → ${d.path}`);
 			} else if (Array.isArray(d.frames)) {

@@ -8,8 +8,11 @@ import android.graphics.Paint
 import android.graphics.RectF
 import android.graphics.Typeface
 import android.media.MediaMetadataRetriever
+import android.media.ThumbnailUtils
 import android.net.Uri
 import android.os.Build
+import android.provider.MediaStore
+import android.util.Size
 import android.os.Handler
 import android.os.HandlerThread
 import androidx.annotation.OptIn
@@ -65,6 +68,8 @@ object MediaAnalyzerEngine {
 
     private const val ANALYZE_TIMEOUT_SEC = 180L
     private const val FRAME_TIMEOUT_SEC = 15L
+    private const val MAX_BATCH_TILES = 64
+    private val IMAGE_EXTENSIONS = setOf("jpg", "jpeg", "png", "webp", "heic", "heif", "gif", "bmp", "avif")
     private const val COPY_BUFFER_BYTES = 64 * 1024
 
     private val analyzerThread: HandlerThread by lazy {
@@ -476,6 +481,481 @@ object MediaAnalyzerEngine {
             put("durationMs", durationMs)
             put("tiles", tilesJson)
         }
+    }
+
+    /**
+     * Builds a numbered hardware-accelerated contact sheet across multiple videos/images (`1..64`),
+     * optionally sampling `1..4` evenly spaced frames per video (strip layout when `framesPerSource > 1`).
+     *
+     * Fast path for `content://` + `framesPerSource == 1` reads Android's pre-cached hardware
+     * `ContentResolver.loadThumbnail` + `MediaStore` metadata without spinning up a video decoder.
+     * Each decoded tile is recycled immediately after drawing so peak RAM stays O(1) tile + 1 sheet.
+     */
+    fun generateBatchContactSheet(
+        context: Context,
+        sources: List<String>,
+        framesPerSource: Int = 1,
+        columns: Int = 0,
+        tileWidth: Int = 240,
+        showTimestamps: Boolean = true,
+        format: String = "jpg",
+        quality: Int = 86,
+        outputPath: String? = null,
+    ): JSONObject {
+        val cleaned = sources.map { it.trim() }.filter { it.isNotEmpty() }
+        if (cleaned.isEmpty()) {
+            throw DeviceActionException(DeviceDenial(DeviceDenial.BAD_REQUEST, "contact_sheet(sources) 至少需要 1 个有效路径或 URI。"))
+        }
+        val appContext = context.applicationContext
+        val safeFps = framesPerSource.coerceIn(1, 4)
+        val maxSources = (MAX_BATCH_TILES / safeFps).coerceAtLeast(1)
+        val effectiveSources = cleaned.take(maxSources)
+
+        val safeCols = computeBatchGridColumns(
+            sourceCount = effectiveSources.size,
+            framesPerSource = safeFps,
+            explicitColumns = columns,
+        )
+        val totalTiles = effectiveSources.size * safeFps
+        val actualRows = ceil(totalTiles.toDouble() / safeCols.toDouble()).toInt().coerceAtLeast(1)
+
+        val gapPx = 6
+        val maxDimPx = 3200
+        val maxAllowedTileW = ((maxDimPx - (safeCols + 1) * gapPx) / safeCols).coerceAtLeast(96)
+        val maxAllowedTileH = ((maxDimPx - (actualRows + 1) * gapPx) / actualRows).coerceAtLeast(96)
+        val safeTileSize = roundToEven(tileWidth.coerceIn(120, 640).coerceAtMost(min(maxAllowedTileW, maxAllowedTileH)))
+
+        val (ext, compressFmt, q) = resolveImageFormat(format, quality)
+        val outFile = MediaPathResolver.resolveOutputFile(
+            appContext,
+            outputPath,
+            "batch_contact_sheet_${UUID.randomUUID().toString().take(8)}.$ext",
+        )
+
+        val sheetW = safeCols * safeTileSize + (safeCols + 1) * gapPx
+        val sheetH = actualRows * safeTileSize + (actualRows + 1) * gapPx
+        val sheet = Bitmap.createBitmap(sheetW, sheetH, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(sheet)
+        canvas.drawColor(Color.rgb(16, 17, 20))
+
+        val tileBgPaint = Paint().apply { color = Color.rgb(24, 26, 32) }
+        val errorBgPaint = Paint().apply { color = Color.rgb(43, 20, 24) }
+        val tilePaint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG)
+        val badgeBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(200, 10, 11, 14) }
+        val badgeTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            textSize = (safeTileSize * 0.105f).coerceIn(13f, 24f)
+            typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+        }
+
+        val itemsJson = JSONArray()
+        var decodedTiles = 0
+        var failedSources = 0
+
+        try {
+            for ((srcIdx, rawSource) in effectiveSources.withIndex()) {
+                val displayIndex = srcIdx + 1
+                val label = String.format(Locale.US, "#%02d", displayIndex)
+                val firstTileIdx = srcIdx * safeFps
+                val firstCol = firstTileIdx % safeCols
+                val firstRow = firstTileIdx / safeCols
+
+                val resolved = runCatching { MediaPathResolver.resolveInputUri(appContext, rawSource) }
+                if (resolved.isFailure) {
+                    failedSources++
+                    drawBatchPlaceholderTile(
+                        canvas = canvas,
+                        tileIndex = firstTileIdx,
+                        safeCols = safeCols,
+                        tileSize = safeTileSize,
+                        gapPx = gapPx,
+                        bgPaint = errorBgPaint,
+                        badgeBgPaint = badgeBgPaint,
+                        badgeTextPaint = badgeTextPaint,
+                        badgeText = "$label ERR",
+                    )
+                    itemsJson.put(
+                        JSONObject()
+                            .put("index", displayIndex)
+                            .put("label", label)
+                            .put("source", rawSource)
+                            .put("col", firstCol)
+                            .put("row", firstRow)
+                            .put("error", resolved.exceptionOrNull()?.message ?: "无法解析媒体路径"),
+                    )
+                    continue
+                }
+
+                val uri = resolved.getOrThrow()
+                val canonicalPath = if (uri.scheme == "file" && !uri.path.isNullOrBlank()) {
+                    MediaPathResolver.toGuestPath(appContext, File(uri.path!!))
+                } else {
+                    uri.toString()
+                }
+                val mime = runCatching { appContext.contentResolver.getType(uri) }.getOrNull()
+                val isImage = isLikelyImageSource(rawSource, mime)
+
+                var durationMs = 0L
+                var mediaW = 0
+                var mediaH = 0
+                val sampledTimestamps = JSONArray()
+                var sourceDecoded = 0
+                var sourceError: String? = null
+
+                if (isImage) {
+                    val bmp = runCatching { loadImageTileBitmap(appContext, uri, safeTileSize) }.getOrNull()
+                    if (bmp != null) {
+                        try {
+                            mediaW = bmp.width
+                            mediaH = bmp.height
+                            drawBatchBitmapTile(
+                                canvas = canvas,
+                                bmp = bmp,
+                                tileIndex = firstTileIdx,
+                                safeCols = safeCols,
+                                tileSize = safeTileSize,
+                                gapPx = gapPx,
+                                tileBgPaint = tileBgPaint,
+                                tilePaint = tilePaint,
+                                badgeBgPaint = badgeBgPaint,
+                                badgeTextPaint = badgeTextPaint,
+                                badgeText = if (showTimestamps) label else null,
+                            )
+                            sourceDecoded++
+                            decodedTiles++
+                        } finally {
+                            runCatching { if (!bmp.isRecycled) bmp.recycle() }
+                        }
+                    } else {
+                        sourceError = "无法解码图片缩略图"
+                    }
+                } else {
+                    // Video source
+                    if (safeFps == 1 && uri.scheme == "content") {
+                        val meta = queryContentVideoMeta(appContext, uri)
+                        durationMs = meta.durationMs
+                        mediaW = meta.width
+                        mediaH = meta.height
+                        val cachedThumb = loadSystemContentThumbnail(appContext, uri, safeTileSize)
+                        if (cachedThumb != null) {
+                            try {
+                                if (mediaW <= 0) mediaW = cachedThumb.width
+                                if (mediaH <= 0) mediaH = cachedThumb.height
+                                val badge = if (showTimestamps) formatBatchBadgeLabel(displayIndex, durationMs, isVideo = true) else null
+                                drawBatchBitmapTile(
+                                    canvas = canvas,
+                                    bmp = cachedThumb,
+                                    tileIndex = firstTileIdx,
+                                    safeCols = safeCols,
+                                    tileSize = safeTileSize,
+                                    gapPx = gapPx,
+                                    tileBgPaint = tileBgPaint,
+                                    tilePaint = tilePaint,
+                                    badgeBgPaint = badgeBgPaint,
+                                    badgeTextPaint = badgeTextPaint,
+                                    badgeText = badge,
+                                )
+                                sourceDecoded++
+                                decodedTiles++
+                            } finally {
+                                runCatching { if (!cachedThumb.isRecycled) cachedThumb.recycle() }
+                            }
+                        }
+                    }
+
+                    if (sourceDecoded == 0) {
+                        // Hardware MediaMetadataRetriever single-open path (handles local files,
+                        // multi-frame strips, and content:// fallback cleanly).
+                        val mmr = MediaMetadataRetriever()
+                        try {
+                            mmr.setDataSource(appContext, uri)
+                            durationMs = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: durationMs
+                            val rawW = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
+                            val rawH = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
+                            val rot = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
+                            if (rawW > 0 && rawH > 0) {
+                                mediaW = if (rot % 180 != 0) rawH else rawW
+                                mediaH = if (rot % 180 != 0) rawW else rawH
+                            }
+                            val targetTs = computeBatchSampleTimestamps(durationMs, safeFps)
+                            for ((frameOffset, tsMs) in targetTs.withIndex()) {
+                                val tileIdx = firstTileIdx + frameOffset
+                                var bmp = extractScaledMmrFrame(mmr, tsMs, safeTileSize)
+                                if (bmp == null && frameOffset == 0 && uri.scheme == "file" && !uri.path.isNullOrBlank() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                                    bmp = runCatching {
+                                        ThumbnailUtils.createVideoThumbnail(File(uri.path!!), Size(safeTileSize, safeTileSize), null)
+                                    }.getOrNull()
+                                }
+                                if (bmp != null) {
+                                    try {
+                                        val badgeMs = if (safeFps > 1) tsMs else durationMs
+                                        val badge = if (showTimestamps) formatBatchBadgeLabel(displayIndex, badgeMs, isVideo = true) else null
+                                        drawBatchBitmapTile(
+                                            canvas = canvas,
+                                            bmp = bmp,
+                                            tileIndex = tileIdx,
+                                            safeCols = safeCols,
+                                            tileSize = safeTileSize,
+                                            gapPx = gapPx,
+                                            tileBgPaint = tileBgPaint,
+                                            tilePaint = tilePaint,
+                                            badgeBgPaint = badgeBgPaint,
+                                            badgeTextPaint = badgeTextPaint,
+                                            badgeText = badge,
+                                        )
+                                        sampledTimestamps.put(tsMs)
+                                        sourceDecoded++
+                                        decodedTiles++
+                                    } finally {
+                                        runCatching { if (!bmp.isRecycled) bmp.recycle() }
+                                    }
+                                }
+                            }
+                            if (sourceDecoded == 0) {
+                                sourceError = "未能解码视频缩略帧"
+                            }
+                        } catch (err: Throwable) {
+                            sourceError = err.message ?: err::class.java.simpleName
+                        } finally {
+                            runCatching { mmr.release() }
+                        }
+                    }
+                }
+
+                if (sourceDecoded == 0) {
+                    failedSources++
+                    drawBatchPlaceholderTile(
+                        canvas = canvas,
+                        tileIndex = firstTileIdx,
+                        safeCols = safeCols,
+                        tileSize = safeTileSize,
+                        gapPx = gapPx,
+                        bgPaint = errorBgPaint,
+                        badgeBgPaint = badgeBgPaint,
+                        badgeTextPaint = badgeTextPaint,
+                        badgeText = "$label ERR",
+                    )
+                }
+
+                itemsJson.put(
+                    JSONObject().apply {
+                        put("index", displayIndex)
+                        put("label", label)
+                        put("source", rawSource)
+                        put("path", canonicalPath)
+                        put("kind", if (isImage) "image" else "video")
+                        if (durationMs > 0L) put("durationMs", durationMs)
+                        if (mediaW > 0) put("width", mediaW)
+                        if (mediaH > 0) put("height", mediaH)
+                        put("col", firstCol)
+                        put("row", firstRow)
+                        if (sampledTimestamps.length() > 0) put("timestampsMs", sampledTimestamps)
+                        if (sourceError != null) put("error", sourceError)
+                    },
+                )
+            }
+
+            if (decodedTiles <= 0) {
+                throw DeviceActionException(DeviceDenial(DeviceDenial.ERROR, "未能从提供的素材中解码出任何有效缩略图。"))
+            }
+
+            BufferedOutputStream(FileOutputStream(outFile), COPY_BUFFER_BYTES).use { stream ->
+                sheet.compress(compressFmt, q, stream)
+            }
+        } catch (err: Throwable) {
+            runCatching { if (outFile.exists()) outFile.delete() }
+            throw err
+        } finally {
+            runCatching { if (!sheet.isRecycled) sheet.recycle() }
+        }
+
+        return JSONObject().apply {
+            put("mode", "batch")
+            put("path", MediaPathResolver.toGuestPath(appContext, outFile))
+            put("hostPath", outFile.absolutePath)
+            put("bytes", outFile.length())
+            put("width", sheetW)
+            put("height", sheetH)
+            put("columns", safeCols)
+            put("rows", actualRows)
+            put("framesPerSource", safeFps)
+            put("count", effectiveSources.size)
+            put("decodedCount", decodedTiles)
+            put("failedCount", failedSources)
+            if (cleaned.size > effectiveSources.size) {
+                put("truncatedFrom", cleaned.size)
+            }
+            put("items", itemsJson)
+        }
+    }
+
+    internal fun computeBatchGridColumns(
+        sourceCount: Int,
+        framesPerSource: Int = 1,
+        explicitColumns: Int = 0,
+    ): Int {
+        if (explicitColumns > 0) return explicitColumns.coerceIn(1, 8)
+        if (framesPerSource > 1) return framesPerSource.coerceIn(1, 8)
+        return when {
+            sourceCount <= 1 -> 1
+            sourceCount <= 4 -> sourceCount
+            sourceCount <= 9 -> 3
+            sourceCount <= 16 -> 4
+            sourceCount <= 25 -> 5
+            sourceCount <= 36 -> 6
+            sourceCount <= 49 -> 7
+            else -> 8
+        }
+    }
+
+    internal fun computeBatchSampleTimestamps(durationMs: Long, framesPerSource: Int): List<Long> {
+        val count = framesPerSource.coerceIn(1, 4)
+        val safeDur = durationMs.coerceAtLeast(0L)
+        if (safeDur <= 0L) return List(count) { 0L }
+        if (count == 1) {
+            // 25% mark avoids black fade-in at 0ms while staying fast on keyframe seek
+            return listOf((safeDur / 4L).coerceAtMost((safeDur - 100L).coerceAtLeast(0L)))
+        }
+        return List(count) { i ->
+            (safeDur * (i * 2L + 1L)) / (count * 2L)
+        }
+    }
+
+    internal fun formatBatchBadgeLabel(index: Int, durationOrTimeMs: Long, isVideo: Boolean): String {
+        val prefix = String.format(Locale.US, "#%02d", index.coerceAtLeast(1))
+        if (!isVideo || durationOrTimeMs <= 0L) return prefix
+        val totalSec = (durationOrTimeMs + 500L) / 1000L
+        val min = totalSec / 60L
+        val sec = totalSec % 60L
+        return String.format(Locale.US, "%s %d:%02d", prefix, min, sec)
+    }
+
+    internal fun isLikelyImageSource(rawSource: String, mimeType: String?): Boolean {
+        if (!mimeType.isNullOrBlank()) {
+            if (mimeType.startsWith("image/", ignoreCase = true)) return true
+            if (mimeType.startsWith("video/", ignoreCase = true)) return false
+        }
+        val clean = rawSource.substringBefore('?').substringBefore('#').lowercase(Locale.US)
+        val ext = clean.substringAfterLast('.', "")
+        return ext in IMAGE_EXTENSIONS
+    }
+
+    private fun loadSystemContentThumbnail(appContext: Context, uri: Uri, tileSize: Int): Bitmap? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return null
+        return runCatching {
+            appContext.contentResolver.loadThumbnail(uri, Size(tileSize, tileSize), null)
+        }.getOrNull()
+    }
+
+    private fun loadImageTileBitmap(appContext: Context, uri: Uri, tileSize: Int): Bitmap? {
+        if (uri.scheme == "content") {
+            loadSystemContentThumbnail(appContext, uri, tileSize)?.let { return it }
+        }
+        return MediaPathResolver.decodeBitmap(appContext, uri, tileSize)
+    }
+
+    private fun queryContentVideoMeta(appContext: Context, uri: Uri): VideoTrackProbe {
+        val projection = arrayOf(
+            MediaStore.MediaColumns.DURATION,
+            MediaStore.MediaColumns.WIDTH,
+            MediaStore.MediaColumns.HEIGHT,
+        )
+        return runCatching {
+            appContext.contentResolver.query(uri, projection, null, null, null)?.use { c ->
+                if (c.moveToFirst()) {
+                    val dur = c.getColumnIndex(MediaStore.MediaColumns.DURATION).let { if (it >= 0 && !c.isNull(it)) c.getLong(it) else 0L }
+                    val w = c.getColumnIndex(MediaStore.MediaColumns.WIDTH).let { if (it >= 0 && !c.isNull(it)) c.getInt(it) else 0 }
+                    val h = c.getColumnIndex(MediaStore.MediaColumns.HEIGHT).let { if (it >= 0 && !c.isNull(it)) c.getInt(it) else 0 }
+                    VideoTrackProbe(hasVideo = true, durationMs = dur, width = w, height = h)
+                } else {
+                    VideoTrackProbe(hasVideo = true, durationMs = 0L, width = 0, height = 0)
+                }
+            } ?: VideoTrackProbe(hasVideo = true, durationMs = 0L, width = 0, height = 0)
+        }.getOrDefault(VideoTrackProbe(hasVideo = true, durationMs = 0L, width = 0, height = 0))
+    }
+
+    private fun extractScaledMmrFrame(mmr: MediaMetadataRetriever, tsMs: Long, tileSize: Int): Bitmap? {
+        val us = tsMs.coerceAtLeast(0L) * 1000L
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+            mmr.getScaledFrameAtTime(us, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, tileSize, tileSize)
+        } else {
+            mmr.getFrameAtTime(us, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+        }
+    }
+
+    private fun drawBatchBitmapTile(
+        canvas: Canvas,
+        bmp: Bitmap,
+        tileIndex: Int,
+        safeCols: Int,
+        tileSize: Int,
+        gapPx: Int,
+        tileBgPaint: Paint,
+        tilePaint: Paint,
+        badgeBgPaint: Paint,
+        badgeTextPaint: Paint,
+        badgeText: String?,
+    ) {
+        val col = tileIndex % safeCols
+        val row = tileIndex / safeCols
+        val left = (gapPx + col * (tileSize + gapPx)).toFloat()
+        val top = (gapPx + row * (tileSize + gapPx)).toFloat()
+        val cellRect = RectF(left, top, left + tileSize, top + tileSize)
+        canvas.drawRect(cellRect, tileBgPaint)
+
+        // FIT_CENTER preserves full frame & shows portrait vs landscape orientation clearly
+        val bw = bmp.width.coerceAtLeast(1).toFloat()
+        val bh = bmp.height.coerceAtLeast(1).toFloat()
+        val scale = min(tileSize / bw, tileSize / bh)
+        val dw = bw * scale
+        val dh = bh * scale
+        val dx = left + (tileSize - dw) * 0.5f
+        val dy = top + (tileSize - dh) * 0.5f
+        canvas.drawBitmap(bmp, null, RectF(dx, dy, dx + dw, dy + dh), tilePaint)
+
+        if (!badgeText.isNullOrBlank()) {
+            drawCornerBadge(canvas, left, top, tileSize, badgeText, badgeBgPaint, badgeTextPaint)
+        }
+    }
+
+    private fun drawBatchPlaceholderTile(
+        canvas: Canvas,
+        tileIndex: Int,
+        safeCols: Int,
+        tileSize: Int,
+        gapPx: Int,
+        bgPaint: Paint,
+        badgeBgPaint: Paint,
+        badgeTextPaint: Paint,
+        badgeText: String,
+    ) {
+        val col = tileIndex % safeCols
+        val row = tileIndex / safeCols
+        val left = (gapPx + col * (tileSize + gapPx)).toFloat()
+        val top = (gapPx + row * (tileSize + gapPx)).toFloat()
+        canvas.drawRect(RectF(left, top, left + tileSize, top + tileSize), bgPaint)
+        drawCornerBadge(canvas, left, top, tileSize, badgeText, badgeBgPaint, badgeTextPaint)
+    }
+
+    private fun drawCornerBadge(
+        canvas: Canvas,
+        tileLeft: Float,
+        tileTop: Float,
+        tileSize: Int,
+        text: String,
+        bgPaint: Paint,
+        textPaint: Paint,
+    ) {
+        val tw = textPaint.measureText(text)
+        val fm = textPaint.fontMetrics
+        val th = fm.descent - fm.ascent
+        val padH = 6f
+        val padV = 3f
+        val bx = tileLeft + 6f
+        val by = tileTop + tileSize - th - padV * 2f - 6f
+        val pill = RectF(bx, by, bx + tw + padH * 2f, by + th + padV * 2f)
+        canvas.drawRoundRect(pill, 5f, 5f, bgPaint)
+        canvas.drawText(text, bx + padH, by + padV - fm.ascent, textPaint)
     }
 
     // ------------------------------------------------- Scene Cut Detection ----
