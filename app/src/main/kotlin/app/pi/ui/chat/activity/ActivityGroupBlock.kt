@@ -22,7 +22,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
-import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -62,6 +61,8 @@ import app.pi.ui.blocks.ToggleContent
 import app.pi.ui.blocks.ToolImages
 import app.pi.ui.blocks.formatDuration
 import app.pi.ui.blocks.toolBlocked
+import app.pi.ui.components.PiIcon
+import app.pi.ui.components.PiIconSize
 import app.pi.ui.theme.PiTheme
 
 private val ACTIVITY_BAR_SHAPE = RoundedCornerShape(10.dp)
@@ -188,13 +189,12 @@ fun ActivityGroupBlock(
                             )
                         }
                         Spacer(Modifier.width(6.dp))
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                            contentDescription = if (expanded) tr("收起执行过程", "Collapse activity") else tr("展开执行过程", "Expand activity"),
-                            modifier = Modifier
-                                .size(15.dp)
-                                .graphicsLayer { rotationZ = chevronAngle },
+                        PiIcon(
+                            icon = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                            modifier = Modifier.graphicsLayer { rotationZ = chevronAngle },
+                            size = PiIconSize.Inline,
                             tint = palette.muted,
+                            contentDescription = if (expanded) tr("收起执行过程", "Collapse activity") else tr("展开执行过程", "Expand activity"),
                         )
                     }
 

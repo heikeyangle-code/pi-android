@@ -26,7 +26,6 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -50,6 +49,8 @@ import app.pi.protocol.PiResponses
 import app.pi.ui.components.PiCard
 import app.pi.ui.components.PiDepth
 import app.pi.ui.components.PiHaptic
+import app.pi.ui.components.PiIcon
+import app.pi.ui.components.PiIconSize
 import app.pi.ui.components.PiSheet
 import app.pi.ui.components.PiSheetChromeMetrics
 import app.pi.ui.components.PiSpinner
@@ -136,11 +137,11 @@ fun ModelPickerSheet(
                             color = palette.accent,
                         )
                     } else {
-                        Icon(
-                            imageVector = Icons.Filled.Refresh,
-                            contentDescription = tr("刷新模型目录", "Refresh models"),
+                        PiIcon(
+                            icon = Icons.Filled.Refresh,
+                            size = PiIconSize.Control,
                             tint = palette.muted,
-                            modifier = Modifier.size(16.dp),
+                            contentDescription = tr("刷新模型目录", "Refresh models"),
                         )
                     }
                 }
@@ -166,11 +167,11 @@ fun ModelPickerSheet(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Icon(
-                    imageVector = Icons.Filled.Search,
-                    contentDescription = null,
+                PiIcon(
+                    icon = Icons.Filled.Search,
+                    size = PiIconSize.Control,
                     tint = palette.muted,
-                    modifier = Modifier.size(18.dp),
+                    contentDescription = null,
                 )
                 BasicTextField(
                     value = filter,
@@ -212,11 +213,11 @@ fun ModelPickerSheet(
                             ),
                         contentAlignment = Alignment.Center,
                     ) {
-                        Icon(
-                            imageVector = Icons.Filled.Close,
-                            contentDescription = tr("清空", "Clear"),
+                        PiIcon(
+                            icon = Icons.Filled.Close,
+                            size = PiIconSize.Inline,
                             tint = palette.muted,
-                            modifier = Modifier.size(13.dp),
+                            contentDescription = tr("清空", "Clear"),
                         )
                     }
                 }
@@ -428,11 +429,11 @@ private fun ModelRow(model: PiResponses.ModelInfo, selected: Boolean, onClick: (
                         .background(palette.accent),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Icon(
-                        imageVector = Icons.Filled.Check,
-                        contentDescription = null,
+                    PiIcon(
+                        icon = Icons.Filled.Check,
+                        size = PiIconSize.Inline,
                         tint = palette.contrastOn(palette.accent),
-                        modifier = Modifier.size(13.dp),
+                        contentDescription = null,
                     )
                 }
             }
@@ -583,11 +584,11 @@ fun ThinkingPickerSheet(
                                     .background(checkBg),
                                 contentAlignment = Alignment.Center,
                             ) {
-                                Icon(
-                                    imageVector = Icons.Filled.Check,
-                                    contentDescription = null,
+                                PiIcon(
+                                    icon = Icons.Filled.Check,
+                                    size = PiIconSize.Inline,
                                     tint = palette.contrastOn(checkBg),
-                                    modifier = Modifier.size(13.dp),
+                                    contentDescription = null,
                                 )
                             }
                         }
@@ -625,11 +626,11 @@ private fun PersistTogglePill(persistAsDefault: Boolean, onToggle: () -> Unit) {
         horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         if (persistAsDefault) {
-            Icon(
-                imageVector = Icons.Filled.Check,
-                contentDescription = null,
-                modifier = Modifier.size(13.dp),
+            PiIcon(
+                icon = Icons.Filled.Check,
+                size = PiIconSize.Inline,
                 tint = palette.accent,
+                contentDescription = null,
             )
         }
         Text(

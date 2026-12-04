@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
@@ -490,13 +491,24 @@ fun PiBilledCostLine(
     )
 }
 
-/** Standard centered Studio empty state with icon tile, title, copy, and optional action. */
+/**
+ * The one empty state.
+ *
+ * Five screens used to draw their own: an icon in a box here, a bare sentence
+ * there, a spinner-shaped placeholder in a third. An empty state is the moment a
+ * user is most likely to be confused, so it is the last place to improvise.
+ *
+ * A caller supplies **either** an [illustration] scene (the composed, themed
+ * anchor — see [PiIllustration]) **or** a plain [icon] tile for the small inline
+ * cases, plus a title, a sentence and optionally one action.
+ */
 @Composable
 fun PiEmptyState(
-    icon: ImageVector,
+    icon: ImageVector? = null,
     title: String,
     body: String,
     modifier: Modifier = Modifier,
+    illustration: PiIllustrationScene? = null,
     action: (@Composable () -> Unit)? = null,
 ) {
     Column(
@@ -506,19 +518,22 @@ fun PiEmptyState(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
-        PiIconTile(
-            icon = icon,
-            size = 56.dp,
-            iconSize = 24.dp,
-            shape = RoundedCornerShape(18.dp),
-            depth = PiDepth.Raised,
-            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-            contentDescription = null,
-        )
-        Spacer(Modifier.height(16.dp))
+        when {
+            illustration != null -> PiIllustration(scene = illustration)
+            icon != null -> PiIconTile(
+                icon = icon,
+                size = 56.dp,
+                iconSize = 24.dp,
+                shape = RoundedCornerShape(18.dp),
+                depth = PiDepth.Raised,
+                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                contentDescription = null,
+            )
+        }
+        Spacer(Modifier.height(if (illustration != null) 20.dp else 16.dp))
         Text(
             title,
-            style = PiType.title,
+            style = PiType.sectionTitle,
             color = MaterialTheme.colorScheme.onSurface,
             textAlign = TextAlign.Center,
         )
@@ -526,8 +541,10 @@ fun PiEmptyState(
             Spacer(Modifier.height(PiSpacing.inline))
             Text(
                 body,
-                modifier = Modifier.fillMaxWidth(),
-                style = MaterialTheme.typography.bodyMedium.copy(lineHeight = EMPTY_STATE_BODY_LEADING),
+                // A centred sentence that runs the full width of a tablet becomes
+                // unreadable; the column is capped and centred instead.
+                modifier = Modifier.widthIn(max = PiMeasure.caption),
+                style = PiType.body,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center,
             )
@@ -540,7 +557,6 @@ fun PiEmptyState(
 }
 
 private val EMPTY_STATE_INSET = 34.dp
-private val EMPTY_STATE_BODY_LEADING = 22.sp
 
 @Composable
 fun PiSwitchRow(

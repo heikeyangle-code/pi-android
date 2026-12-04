@@ -1,6 +1,5 @@
 package app.pi.ui.blocks
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -9,12 +8,17 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.contentColorFor
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import app.pi.protocol.DateSeparator
+import app.pi.ui.components.PiDepth
+import app.pi.ui.components.piSurface
 import app.pi.ui.theme.PiSpacing
 import app.pi.ui.theme.PiTheme
 
@@ -25,6 +29,8 @@ fun DateSeparatorBlock(
     modifier: Modifier = Modifier,
 ) {
     val palette = PiTheme.palette
+    val pillShape = RoundedCornerShape(999.dp)
+    val pillBg = lerp(palette.pageBg, palette.cardBg, 0.72f)
     Row(
         modifier = modifier
             .fillMaxWidth()
@@ -37,10 +43,18 @@ fun DateSeparatorBlock(
             color = palette.borderMuted.copy(alpha = 0.45f),
         )
         Surface(
-            modifier = Modifier.padding(horizontal = 10.dp),
-            shape = RoundedCornerShape(999.dp),
-            color = androidx.compose.ui.graphics.lerp(palette.pageBg, palette.cardBg, 0.72f),
-            border = BorderStroke(0.5.dp, palette.borderMuted.copy(alpha = 0.55f)),
+            color = Color.Transparent,
+            contentColor = contentColorFor(pillBg),
+            shape = pillShape,
+            modifier = Modifier
+                .padding(horizontal = 10.dp)
+                .piSurface(
+                    depth = PiDepth.Flat,
+                    shape = pillShape,
+                    containerColor = pillBg,
+                    borderColor = palette.borderMuted.copy(alpha = 0.55f),
+                    borderWidth = 0.5.dp,
+                ),
         ) {
             Text(
                 text = item.label.ifEmpty { formatClock(item.ts) },

@@ -41,7 +41,6 @@ import androidx.compose.material.icons.rounded.PictureAsPdf
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -64,6 +63,8 @@ import app.pi.protocol.ToolDiff
 import app.pi.protocol.TranscriptItem
 import app.pi.ui.components.PiDepth
 import app.pi.ui.components.PiHaptic
+import app.pi.ui.components.PiIcon
+import app.pi.ui.components.PiIconSize
 import app.pi.ui.components.PiIconTile
 import app.pi.ui.components.PiMenu
 import app.pi.ui.components.PiMenuItem
@@ -83,11 +84,11 @@ import kotlinx.coroutines.delay
 
 @Composable
 internal fun FolderGlyph() {
-    Icon(
+    PiIcon(
         Icons.Rounded.Folder,
-        contentDescription = null,
-        modifier = Modifier.size(PiSettingsMetrics.searchIconSize),
+        size = PiIconSize.Control,
         tint = PiTheme.palette.muted,
+        contentDescription = null,
     )
 }
 
@@ -196,11 +197,11 @@ internal fun WorkspaceEntryRow(
                         contentAlignment = Alignment.Center,
                     ) {
                         if (selected) {
-                            Icon(
-                                imageVector = Icons.Rounded.Check,
-                                contentDescription = tr("已选中", "Selected"),
-                                modifier = Modifier.size(14.dp),
+                            PiIcon(
+                                icon = Icons.Rounded.Check,
+                                size = PiIconSize.Inline,
                                 tint = MaterialTheme.colorScheme.surface,
+                                contentDescription = tr("已选中", "Selected"),
                             )
                         }
                     }
@@ -262,11 +263,11 @@ internal fun WorkspaceEntryRow(
                 }
             } else if (entry.isDirectory) {
                 {
-                    Icon(
+                    PiIcon(
                         Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp),
+                        size = PiIconSize.Control,
                         tint = palette.dim,
+                        contentDescription = null,
                     )
                 }
             } else {
@@ -426,11 +427,11 @@ internal fun WorkspaceFilterField(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Icon(
+                PiIcon(
                     Icons.Rounded.Search,
-                    contentDescription = null,
-                    modifier = Modifier.size(17.dp),
+                    size = PiIconSize.Control,
                     tint = palette.muted,
+                    contentDescription = null,
                 )
                 androidx.compose.foundation.text.BasicTextField(
                     value = value,
@@ -469,11 +470,11 @@ internal fun WorkspaceFilterField(
                             ) { onChange("") },
                         contentAlignment = Alignment.Center,
                     ) {
-                        Icon(
+                        PiIcon(
                             Icons.Rounded.Close,
-                            contentDescription = tr("清除筛选", "Clear filter"),
-                            modifier = Modifier.size(16.dp),
+                            size = PiIconSize.Control,
                             tint = palette.muted,
+                            contentDescription = tr("清除筛选", "Clear filter"),
                         )
                     }
                 }
@@ -605,11 +606,11 @@ internal fun ProjectTopBarSwitcher(
                         .background(trustDotColor),
                 )
             }
-            Icon(
-                imageVector = Icons.Rounded.KeyboardArrowDown,
-                contentDescription = tr("切换项目", "Switch Project"),
-                modifier = Modifier.size(18.dp),
+            PiIcon(
+                icon = Icons.Rounded.KeyboardArrowDown,
+                size = PiIconSize.Control,
                 tint = palette.muted,
+                contentDescription = tr("切换项目", "Switch Project"),
             )
         }
         Text(
@@ -720,11 +721,11 @@ internal fun WorkspaceInlineSearchSortBar(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.EditNote,
-                        contentDescription = null,
-                        modifier = Modifier.size(14.dp),
+                    PiIcon(
+                        icon = Icons.Rounded.EditNote,
+                        size = PiIconSize.Inline,
                         tint = palette.accent,
+                        contentDescription = null,
                     )
                     Text(
                         text = tr("改动 $changedCount", "$changedCount edited"),
@@ -772,11 +773,11 @@ internal fun WorkspaceInlineSearchSortBar(
                     color = palette.muted,
                     maxLines = 1,
                 )
-                Icon(
-                    imageVector = Icons.Rounded.KeyboardArrowDown,
-                    contentDescription = tr("排序方式", "Sort order"),
-                    modifier = Modifier.size(14.dp),
+                PiIcon(
+                    icon = Icons.Rounded.KeyboardArrowDown,
+                    size = PiIconSize.Inline,
                     tint = palette.muted,
+                    contentDescription = tr("排序方式", "Sort order"),
                 )
             }
             if (sortMenuExpanded) PiMenu(
@@ -832,11 +833,11 @@ private fun ToolbarIconButton(
             ),
         contentAlignment = Alignment.Center,
     ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = contentDescription,
-            modifier = Modifier.size(18.dp),
+        PiIcon(
+            icon = icon,
+            size = PiIconSize.Control,
             tint = if (active) palette.accent else palette.muted,
+            contentDescription = contentDescription,
         )
     }
 }
@@ -895,11 +896,11 @@ internal fun ProjectConfigQuickCard(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            Icon(
-                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-                contentDescription = null,
-                modifier = Modifier.size(16.dp),
+            PiIcon(
+                icon = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                size = PiIconSize.Control,
                 tint = palette.dim,
+                contentDescription = null,
             )
         }
     }
@@ -988,11 +989,11 @@ internal fun WorkspacePathBar(
                 color = MaterialTheme.colorScheme.onSurface,
                 maxLines = 1,
             )
-            Icon(
-                imageVector = Icons.Rounded.KeyboardArrowDown,
-                contentDescription = tr("快速跳转位置", "Jump to location"),
-                modifier = Modifier.size(14.dp),
+            PiIcon(
+                icon = Icons.Rounded.KeyboardArrowDown,
+                size = PiIconSize.Inline,
                 tint = palette.muted,
+                contentDescription = tr("快速跳转位置", "Jump to location"),
             )
         }
 
@@ -1112,11 +1113,11 @@ private fun PathBarIconButton(
             ),
         contentAlignment = Alignment.Center,
     ) {
-        Icon(
+        PiIcon(
             icon,
-            contentDescription = description,
-            modifier = Modifier.size(16.dp),
+            size = PiIconSize.Control,
             tint = if (emphasize) MaterialTheme.colorScheme.onSurface else PiTheme.palette.muted,
+            contentDescription = description,
         )
     }
 }
@@ -1150,90 +1151,89 @@ private fun entryIconTint(kind: WorkspaceEntryKind, name: String): Color {
 internal fun EntryGlyph(kind: WorkspaceEntryKind, name: String = "") {
     val ext = name.substringAfterLast('.', "").lowercase(Locale.US)
     val tint = entryIconTint(kind, name)
-    val iconSize = PiSettingsMetrics.searchIconSize
     when {
-        kind == WorkspaceEntryKind.Directory -> Icon(
+        kind == WorkspaceEntryKind.Directory -> PiIcon(
             Icons.Rounded.Folder,
-            contentDescription = null,
-            modifier = Modifier.size(iconSize),
+            size = PiIconSize.Control,
             tint = tint,
+            contentDescription = null,
         )
 
-        kind == WorkspaceEntryKind.Pdf -> Icon(
+        kind == WorkspaceEntryKind.Pdf -> PiIcon(
             Icons.Rounded.PictureAsPdf,
-            contentDescription = null,
-            modifier = Modifier.size(iconSize),
+            size = PiIconSize.Control,
             tint = tint,
+            contentDescription = null,
         )
 
-        kind == WorkspaceEntryKind.Svg -> Icon(
+        kind == WorkspaceEntryKind.Svg -> PiIcon(
             Icons.Rounded.Draw,
-            contentDescription = null,
-            modifier = Modifier.size(iconSize),
+            size = PiIconSize.Control,
             tint = tint,
+            contentDescription = null,
         )
 
-        kind == WorkspaceEntryKind.Archive || ext in ARCHIVE_EXTS -> Icon(
+        kind == WorkspaceEntryKind.Archive || ext in ARCHIVE_EXTS -> PiIcon(
             Icons.Rounded.FolderZip,
-            contentDescription = null,
-            modifier = Modifier.size(iconSize),
+            size = PiIconSize.Control,
             tint = tint,
+            contentDescription = null,
         )
 
-        kind == WorkspaceEntryKind.Binary -> Icon(
-            imageVector = WsBinaryFileGlyph,
-            contentDescription = null,
-            modifier = Modifier.size(iconSize),
+        kind == WorkspaceEntryKind.Binary -> PiIcon(
+            icon = WsBinaryFileGlyph,
+            size = PiIconSize.Control,
             tint = tint,
+            contentDescription = null,
         )
 
-        kind == WorkspaceEntryKind.Image -> Icon(
+        kind == WorkspaceEntryKind.Image -> PiIcon(
             Icons.Rounded.Image,
-            contentDescription = null,
-            modifier = Modifier.size(iconSize),
+            size = PiIconSize.Control,
             tint = tint,
+            contentDescription = null,
         )
 
-        kind == WorkspaceEntryKind.Media -> Icon(
+        kind == WorkspaceEntryKind.Media -> PiIcon(
             if (ext in AUDIO_ICON_EXTS) Icons.Rounded.Audiotrack else Icons.Rounded.Movie,
-            contentDescription = null,
-            modifier = Modifier.size(iconSize),
+            size = PiIconSize.Control,
             tint = tint,
+            contentDescription = null,
         )
 
-        kind == WorkspaceEntryKind.Html -> Icon(
+        kind == WorkspaceEntryKind.Html -> PiIcon(
             Icons.Rounded.Language,
-            contentDescription = null,
-            modifier = Modifier.size(iconSize),
+            size = PiIconSize.Control,
             tint = tint,
+            contentDescription = null,
         )
 
-        ext in DOC_EXTS -> Icon(
+        ext in DOC_EXTS -> PiIcon(
             Icons.Rounded.Description,
-            contentDescription = null,
-            modifier = Modifier.size(iconSize),
+            size = PiIconSize.Control,
             tint = tint,
+            contentDescription = null,
         )
 
-        ext in CONFIG_EXTS -> Icon(
+        ext in CONFIG_EXTS -> PiIcon(
             Icons.Rounded.DataObject,
-            contentDescription = null,
-            modifier = Modifier.size(iconSize),
+            size = PiIconSize.Control,
             tint = tint,
+            contentDescription = null,
         )
 
-        ext in CODE_EXTS -> Icon(
+        ext in CODE_EXTS -> PiIcon(
             Icons.Rounded.Code,
-            contentDescription = null,
-            modifier = Modifier.size(iconSize),
+            size = PiIconSize.Control,
             tint = tint,
+            contentDescription = null,
         )
 
-        else -> Icon(
+        else -> PiIcon(
             Icons.AutoMirrored.Rounded.InsertDriveFile,
-            contentDescription = null,
-            modifier = Modifier.size(iconSize),
+            size = PiIconSize.Control,
             tint = tint,
+            contentDescription = null,
         )
     }
 }

@@ -44,6 +44,7 @@ import androidx.compose.ui.unit.dp
 import app.pi.i18n.tr
 import app.pi.ui.components.PiDepth
 import app.pi.ui.components.PiHaptic
+import app.pi.ui.components.PiType
 import app.pi.ui.components.piClickable
 import app.pi.ui.components.piSurface
 import app.pi.ui.settings.PiEditorField
@@ -210,7 +211,7 @@ internal fun ProviderAvatar(
     ) {
         Text(
             avatarInitial(name.ifBlank { id }),
-            style = if (size >= 46.dp) MaterialTheme.typography.titleMedium else PiTheme.text.prose,
+            style = if (size >= 46.dp) PiType.sectionTitle else PiTheme.text.prose,
             color = if (active) palette.accent else MaterialTheme.colorScheme.onSurface,
             fontWeight = FontWeight.SemiBold,
         )

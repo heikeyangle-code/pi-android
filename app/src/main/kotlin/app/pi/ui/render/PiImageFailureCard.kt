@@ -1,8 +1,5 @@
 package app.pi.ui.render
 
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -10,7 +7,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.BrokenImage
 import androidx.compose.material3.Icon
@@ -24,11 +20,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.pi.i18n.tr
+import app.pi.ui.components.PiDepth
+import app.pi.ui.components.piSurface
+import app.pi.ui.theme.PiShapes
 import app.pi.ui.theme.PiTheme
 import kotlinx.coroutines.delay
 import app.pi.ui.components.rememberPiClipboard
@@ -58,15 +56,19 @@ internal fun PiImageFailureCard(
             copied = false
         }
     }
-    val shape = RoundedCornerShape(12.dp)
+    val shape = PiShapes.cardInner
     val full = link?.takeIf { it.isNotBlank() }
     Row(
         modifier = modifier
             .fillMaxWidth()
             .padding(vertical = 4.dp)
-            .clip(shape)
-            .background(palette.cardBg)
-            .border(BorderStroke(0.5.dp, palette.borderMuted.copy(alpha = 0.58f)), shape)
+            .piSurface(
+                depth = PiDepth.Flat,
+                shape = shape,
+                containerColor = palette.cardBg,
+                borderColor = palette.borderMuted.copy(alpha = 0.58f),
+                borderWidth = 0.5.dp,
+            )
             .then(
                 if (full != null) {
                     Modifier.clickable(onClickLabel = tr("复制图片地址", "Copy image URL")) {

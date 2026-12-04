@@ -26,7 +26,6 @@ import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.TouchApp
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -64,6 +63,8 @@ import app.pi.ui.blocks.toggleContent
 import app.pi.ui.components.LocalPiSheetDismiss
 import app.pi.ui.components.PiDepth
 import app.pi.ui.components.PiHaptic
+import app.pi.ui.components.PiIcon
+import app.pi.ui.components.PiIconSize
 import app.pi.ui.components.PiIconTile
 import app.pi.ui.components.PiSectionHeader
 import app.pi.ui.components.PiSheet
@@ -317,11 +318,11 @@ fun ExtensionWidgetsSheet(
                         ),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Close,
-                        contentDescription = closeLabel,
-                        modifier = Modifier.size(18.dp),
+                    PiIcon(
+                        icon = Icons.Rounded.Close,
+                        size = PiIconSize.Control,
                         tint = palette.muted,
+                        contentDescription = closeLabel,
                     )
                 }
             }
@@ -439,11 +440,11 @@ fun ExtensionWidgetsSheet(
                                             ),
                                         contentAlignment = Alignment.Center,
                                     ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.ContentCopy,
-                                            contentDescription = copyLabel,
-                                            modifier = Modifier.size(14.dp),
+                                        PiIcon(
+                                            icon = Icons.Rounded.ContentCopy,
+                                            size = PiIconSize.Inline,
                                             tint = palette.dim,
+                                            contentDescription = copyLabel,
                                         )
                                     }
                                 }
@@ -788,11 +789,11 @@ internal fun ExtensionPanelCard(
                                 ),
                             contentAlignment = Alignment.Center,
                         ) {
-                            Icon(
-                                imageVector = Icons.Rounded.ContentCopy,
-                                contentDescription = copyLabel,
+                            PiIcon(
+                                icon = Icons.Rounded.ContentCopy,
+                                size = PiIconSize.Inline,
                                 tint = palette.muted,
-                                modifier = Modifier.size(14.dp),
+                                contentDescription = copyLabel,
                             )
                         }
                     }
@@ -978,11 +979,11 @@ private fun InteractPill(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        Icon(
-            imageVector = Icons.Rounded.TouchApp,
-            contentDescription = null,
+        PiIcon(
+            icon = Icons.Rounded.TouchApp,
+            size = PiIconSize.Inline,
             tint = palette.accent,
-            modifier = Modifier.size(13.dp),
+            contentDescription = null,
         )
         Text(
             text = label,
@@ -1017,11 +1018,11 @@ private fun VisibilityTogglePill(hidden: Boolean, onClick: () -> Unit) {
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        Icon(
-            imageVector = if (hidden) Icons.Rounded.Visibility else Icons.Rounded.VisibilityOff,
-            contentDescription = null,
+        PiIcon(
+            icon = if (hidden) Icons.Rounded.Visibility else Icons.Rounded.VisibilityOff,
+            size = PiIconSize.Inline,
             tint = if (!hidden) palette.accent else palette.muted,
-            modifier = Modifier.size(13.dp),
+            contentDescription = null,
         )
         Text(
             text = if (hidden) tr("已收纳 · 恢复", "Hidden · Show") else tr("显示中 · 收纳", "Shown · Hide"),

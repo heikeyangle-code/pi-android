@@ -1,9 +1,6 @@
 package app.pi.ui.blocks
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -16,6 +13,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.contentColorFor
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -40,6 +38,9 @@ import androidx.compose.ui.unit.dp
 import app.pi.i18n.tr
 import app.pi.protocol.ErrorText
 import app.pi.ui.chat.LocalMessageActions
+import app.pi.ui.components.PiDepth
+import app.pi.ui.components.piSurface
+import app.pi.ui.theme.PiShapes
 import app.pi.ui.theme.PiTheme
 
 /**
@@ -106,10 +107,18 @@ fun ErrorBlock(
             val shape = RoundedCornerShape(11.dp)
             BlockColumn(modifier) {
                 Surface(
-                    modifier = Modifier.fillMaxWidth(),
+                    color = Color.Transparent,
+                    contentColor = contentColorFor(cardBg),
                     shape = shape,
-                    color = cardBg,
-                    border = BorderStroke(0.5.dp, tone.copy(alpha = 0.30f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .piSurface(
+                            depth = PiDepth.Flat,
+                            shape = shape,
+                            containerColor = cardBg,
+                            borderColor = tone.copy(alpha = 0.30f),
+                            borderWidth = 0.5.dp,
+                        ),
                 ) {
                     Row(
                         modifier = Modifier
@@ -157,15 +166,23 @@ fun ErrorBlock(
     }
     val tone = palette.error
     val cardBg = lerp(palette.cardBg, tone, 0.045f)
-    val shape = RoundedCornerShape(12.dp)
+    val shape = PiShapes.card
 
     ToolActionMenu(command = null, output = copyText, fullOutputPath = null) {
         BlockColumn(modifier) {
             Surface(
-                modifier = Modifier.fillMaxWidth(),
+                color = Color.Transparent,
+                contentColor = contentColorFor(cardBg),
                 shape = shape,
-                color = cardBg,
-                border = BorderStroke(0.5.dp, tone.copy(alpha = 0.28f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .piSurface(
+                        depth = PiDepth.Flat,
+                        shape = shape,
+                        containerColor = cardBg,
+                        borderColor = tone.copy(alpha = 0.28f),
+                        borderWidth = 0.5.dp,
+                    ),
             ) {
                 Column(
                     modifier = Modifier
@@ -213,9 +230,13 @@ fun ErrorBlock(
                                 Box(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .clip(detailShape)
-                                        .background(lerp(palette.pageBg, palette.cardBg, 0.35f))
-                                        .border(0.5.dp, palette.borderMuted.copy(alpha = 0.5f), detailShape)
+                                        .piSurface(
+                                            depth = PiDepth.Flat,
+                                            shape = detailShape,
+                                            containerColor = lerp(palette.pageBg, palette.cardBg, 0.35f),
+                                            borderColor = palette.borderMuted.copy(alpha = 0.5f),
+                                            borderWidth = 0.5.dp,
+                                        )
                                         .padding(horizontal = 9.dp, vertical = 7.dp),
                                 ) {
                                     MonoText(
@@ -253,9 +274,13 @@ private fun RestrainedRetryChip(
     val shape = RoundedCornerShape(8.dp)
     Row(
         modifier = Modifier
-            .clip(shape)
-            .background(lerp(palette.pageBg, palette.cardBg, 0.35f))
-            .border(0.5.dp, palette.borderMuted.copy(alpha = 0.65f), shape)
+            .piSurface(
+                depth = PiDepth.Flat,
+                shape = shape,
+                containerColor = lerp(palette.pageBg, palette.cardBg, 0.35f),
+                borderColor = palette.borderMuted.copy(alpha = 0.65f),
+                borderWidth = 0.5.dp,
+            )
             .clickable(onClickLabel = label, onClick = onClick)
             .padding(horizontal = 10.dp, vertical = 5.dp),
         verticalAlignment = Alignment.CenterVertically,

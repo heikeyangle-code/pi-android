@@ -1,8 +1,6 @@
 package app.pi.ui.blocks
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -28,6 +26,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.contentColorFor
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.setValue
@@ -44,6 +43,8 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.text.font.FontWeight
 import app.pi.i18n.tr
+import app.pi.ui.components.PiDepth
+import app.pi.ui.components.piSurface
 import app.pi.ui.theme.PiProseFamily
 import app.pi.ui.theme.PiShapes
 import app.pi.ui.theme.PiSpacing
@@ -244,10 +245,18 @@ internal fun BlockActionMenu(
                     .padding(bottom = 18.dp),
             ) {
                 Surface(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(14.dp),
-                    color = app.pi.ui.components.PiSheetChromeMetrics.sheetCardBg,
-                    border = BorderStroke(PiSpacing.hairlineThin, PiTheme.palette.borderMuted.copy(alpha = 0.48f)),
+                    color = Color.Transparent,
+                    contentColor = contentColorFor(app.pi.ui.components.PiSheetChromeMetrics.sheetCardBg),
+                    shape = PiShapes.card,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .piSurface(
+                            depth = PiDepth.Flat,
+                            shape = PiShapes.card,
+                            containerColor = app.pi.ui.components.PiSheetChromeMetrics.sheetCardBg,
+                            borderColor = PiTheme.palette.borderMuted.copy(alpha = 0.48f),
+                            borderWidth = PiSpacing.hairlineThin,
+                        ),
                 ) {
                     Column {
                         actions.forEachIndexed { index, action ->
@@ -281,17 +290,20 @@ internal fun BlockActionMenu(
 }
 
 /**
- * The transcript card's corner radius: `06 §2`「工具卡：圆角 10」, and the same
- * radius on the error card, the diff card and the three custom cards v2 draws
- * (`06 §3` 构件 9：自定义消息卡 10).
+ * The transcript card's corner radius.
  *
- * It lives here rather than in `PiShapes` (`theme/PiTheme.kt:107-141`) because that
- * object's `card` row is the *spec's* 16 dp radius and this batch does not own
- * `PiTheme.kt`. The two are not the same component: `PiShapes.card` is still the
- * user-message bubble's radius, and `05 §3.3` decided the bubble keeps 16 dp while
- * the transcript's cards tighten to v2's 10.
+ * It used to be a private 14 dp, on the reasoning that the transcript's cards
+ * "tighten" relative to the app's 16 dp card and that the two are not the same
+ * component. That reasoning is what produced a chat transcript whose cards have a
+ * visibly different corner from every other card in the app — the user reads that
+ * as "the chat is a different product", not as "the chat is tighter".
+ *
+ * The transcript now shares the app's card radius ([PiShapes.card]) and the app's
+ * material ([piSurface]). The tool card keeps its own tighter
+ * [app.pi.ui.blocks.TOOL_CARD_SHAPE] because it is an *inner* surface, the way
+ * [PiShapes.cardInner] is inner everywhere else.
  */
-internal val BlockCardShape = RoundedCornerShape(14.dp)
+internal val BlockCardShape = PiShapes.card
 
 /**
  * A tonal container card: v2's 10dp radius, no elevation, palette colour.
@@ -326,10 +338,25 @@ internal fun BlockCard(
     content: @Composable ColumnScope.() -> Unit,
 ) {
     Surface(
-        modifier = modifier.fillMaxWidth(),
+        modifier = modifier
+            .fillMaxWidth()
+            .piSurface(
+                // The transcript's cards are content inside a conversation, not
+                // surfaces floating over it: Flat means "no shadow", so a row that
+                // scrolls under another never casts onto it and no extra render
+                // layer is spent on a card that fills the width.
+                depth = PiDepth.Flat,
+                shape = shape,
+                containerColor = color,
+                borderColor = borderColor,
+                borderWidth = PiSpacing.hairline,
+            ),
         shape = shape,
-        color = color,
-        border = borderColor?.let { BorderStroke(PiSpacing.hairline, it) },
+        // The material is drawn by `piSurface`; the Surface is kept for the two
+        // jobs it does that are not drawing — the shape clip and the content-colour
+        // / text-style locals its children read.
+        color = Color.Transparent,
+        contentColor = contentColorFor(color),
     ) {
         SelectableContent {
             Column(
@@ -407,9 +434,13 @@ internal fun CardChip(text: String, color: Color, modifier: Modifier = Modifier)
     val shape = RoundedCornerShape(6.dp)
     Row(
         modifier = modifier
-            .clip(shape)
-            .background(color.copy(alpha = 0.09f))
-            .border(0.5.dp, color.copy(alpha = 0.24f), shape)
+            .piSurface(
+                depth = PiDepth.Flat,
+                shape = shape,
+                containerColor = color.copy(alpha = 0.09f),
+                borderColor = color.copy(alpha = 0.24f),
+                borderWidth = 0.5.dp,
+            )
             .padding(horizontal = 7.dp, vertical = 3.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(5.dp),

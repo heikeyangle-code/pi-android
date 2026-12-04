@@ -41,6 +41,8 @@ import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import app.pi.ui.components.PiDepth
 import app.pi.ui.components.PiHaptic
+import app.pi.ui.components.PiIcon
+import app.pi.ui.components.PiIconSize
 import app.pi.ui.components.PiType
 import app.pi.ui.components.piClickable
 import app.pi.ui.components.piPressScale
@@ -50,7 +52,6 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
@@ -207,7 +208,6 @@ private val TOP_BAR_INSET_END = 8.dp
 private val TOP_BAR_GAP = 6.dp
 private val TOP_BAR_ACTION_GAP = 2.dp
 private val TOP_BAR_ICON_BOX = 44.dp
-private val TOP_BAR_ICON_GLYPH = 22.dp
 private val TOP_BAR_ICON_SHAPE = CircleShape
 
 /**
@@ -377,11 +377,11 @@ fun PiTopBarIcon(
             ),
         contentAlignment = Alignment.Center,
     ) {
-        Icon(
+        PiIcon(
             icon,
-            contentDescription = contentDescription,
-            modifier = Modifier.size(TOP_BAR_ICON_GLYPH),
+            size = PiIconSize.Tile,
             tint = if (highlighted) accent else MaterialTheme.colorScheme.onSurface,
+            contentDescription = contentDescription,
         )
     }
 }

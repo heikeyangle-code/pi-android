@@ -51,6 +51,7 @@ import app.pi.ui.components.PiHaptic
 import app.pi.ui.components.PiIconTile
 import app.pi.ui.components.PiPrimaryButton
 import app.pi.ui.components.PiSpinner
+import app.pi.ui.components.PiType
 import app.pi.ui.components.piClickable
 import app.pi.ui.components.piSurface
 import app.pi.ui.settings.G_MODELS_SCREEN
@@ -376,7 +377,7 @@ fun ModelsScreen(
                                 if (current != null) {
                                     Text(
                                         current.title,
-                                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                                        style = PiType.sectionTitle.copy(fontWeight = FontWeight.SemiBold),
                                         color = MaterialTheme.colorScheme.onSurface,
                                         maxLines = 2,
                                         overflow = TextOverflow.Ellipsis,

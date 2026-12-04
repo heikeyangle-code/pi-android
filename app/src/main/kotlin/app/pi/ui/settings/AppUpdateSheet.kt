@@ -291,7 +291,7 @@ internal fun AppUpdateSheet(
                         ) {
                             Text(
                                 tr("发现新版本 v${latest.version}", "New Version v${latest.version}"),
-                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                                style = PiType.sectionTitle.copy(fontWeight = FontWeight.SemiBold),
                                 color = palette.text,
                                 modifier = Modifier.weight(1f),
                             )

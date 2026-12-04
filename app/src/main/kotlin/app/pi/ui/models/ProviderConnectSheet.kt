@@ -45,6 +45,7 @@ import app.pi.ui.components.PiHaptic
 import app.pi.ui.components.PiIconTile
 import app.pi.ui.components.PiSheet
 import app.pi.ui.components.PiSpinner
+import app.pi.ui.components.PiType
 import app.pi.ui.components.piClickable
 import app.pi.ui.components.piSurface
 import app.pi.ui.settings.PiEditorField
@@ -264,7 +265,7 @@ internal fun ProviderSheet(
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text(
                             facts.title,
-                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                            style = PiType.sectionTitle.copy(fontWeight = FontWeight.SemiBold),
                             color = MaterialTheme.colorScheme.onSurface,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -929,7 +930,7 @@ private fun LoginProgress(
                     Text(tr("设备验证码", "Device Verification Code"), style = PiTheme.text.meta, color = palette.muted)
                     Text(
                         code,
-                        style = MaterialTheme.typography.titleMedium.copy(
+                        style = PiType.sectionTitle.copy(
                             fontFamily = PiTheme.text.mono.fontFamily,
                             fontWeight = FontWeight.Bold,
                         ),

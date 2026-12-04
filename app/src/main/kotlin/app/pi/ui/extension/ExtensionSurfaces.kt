@@ -56,7 +56,6 @@ import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.Warning
-import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -104,6 +103,8 @@ import app.pi.i18n.tr
 import app.pi.ui.components.PiAutoFocus
 import app.pi.ui.components.PiDepth
 import app.pi.ui.components.PiHaptic
+import app.pi.ui.components.PiIcon
+import app.pi.ui.components.PiIconSize
 import app.pi.ui.components.PiIconTile
 import app.pi.ui.components.PiSheet
 import app.pi.ui.components.piClickable
@@ -911,11 +912,11 @@ private fun SurfaceSheetBody(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Icon(
-                    imageVector = bannerIcon,
-                    contentDescription = null,
+                PiIcon(
+                    icon = bannerIcon,
+                    size = PiIconSize.Inline,
                     tint = bannerTint,
-                    modifier = Modifier.size(15.dp),
+                    contentDescription = null,
                 )
                 Text(
                     text = reason,
@@ -1665,11 +1666,11 @@ private fun RepeatableKeySurface(
             },
         contentAlignment = Alignment.Center,
     ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = contentDescription,
+        PiIcon(
+            icon = icon,
+            size = if (subtle) PiIconSize.Control else PiIconSize.Row,
             tint = if (pressed) palette.accent else if (subtle) palette.muted else palette.text,
-            modifier = Modifier.size(if (subtle) 17.dp else 20.dp),
+            contentDescription = contentDescription,
         )
     }
 }
@@ -1784,11 +1785,11 @@ private fun CompactRepeatKey(icon: ImageVector, label: String, onClick: () -> Un
             },
         contentAlignment = Alignment.Center,
     ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = label,
+        PiIcon(
+            icon = icon,
+            size = PiIconSize.Control,
             tint = if (pressed) PiTheme.palette.accent else PiTheme.palette.text,
-            modifier = Modifier.size(18.dp),
+            contentDescription = label,
         )
     }
 }
@@ -1846,11 +1847,11 @@ private fun DockActionButton(
         contentAlignment = Alignment.Center,
     ) {
         if (icon != null) {
-            Icon(
-                imageVector = icon,
-                contentDescription = label,
+            PiIcon(
+                icon = icon,
+                size = PiIconSize.Control,
                 tint = fg,
-                modifier = Modifier.size(16.dp),
+                contentDescription = label,
             )
         } else {
             Text(
@@ -1927,11 +1928,11 @@ private fun MiniInputButton(
         contentAlignment = Alignment.Center,
     ) {
         if (label == "⌫") {
-            Icon(
-                imageVector = Icons.AutoMirrored.Filled.Backspace,
-                contentDescription = tr("退格", "Backspace"),
+            PiIcon(
+                icon = Icons.AutoMirrored.Filled.Backspace,
+                size = PiIconSize.Inline,
                 tint = fg,
-                modifier = Modifier.size(15.dp),
+                contentDescription = tr("退格", "Backspace"),
             )
         } else {
             Text(
@@ -1973,11 +1974,11 @@ private fun SurfaceToolbarPill(
         horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         if (leadingIcon != null) {
-            Icon(
-                imageVector = leadingIcon,
-                contentDescription = null,
+            PiIcon(
+                icon = leadingIcon,
+                size = PiIconSize.Inline,
                 tint = if (active) palette.accent else palette.muted,
-                modifier = Modifier.size(13.dp),
+                contentDescription = null,
             )
         }
         Text(

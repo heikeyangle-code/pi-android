@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -334,7 +335,7 @@ private fun ImageCell(
                                 lineHeight = 22.sp,
                                 fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
                             ),
-                            color = androidx.compose.ui.graphics.Color(0xFFF7F8FA),
+                            color = MaterialTheme.colorScheme.surfaceContainerLow,
                         )
                     }
                 }

@@ -1,7 +1,6 @@
 package app.pi.ui.blocks
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -29,6 +28,8 @@ import androidx.compose.ui.unit.dp
 import app.pi.i18n.tr
 import app.pi.protocol.HookMessage
 import app.pi.ui.render.PiMarkdownText
+import app.pi.ui.components.PiDepth
+import app.pi.ui.components.piSurface
 import app.pi.ui.theme.PiSpacing
 import app.pi.ui.theme.PiTheme
 
@@ -72,9 +73,13 @@ fun HookMessageBlock(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(cardShape)
-                        .background(bodyBg)
-                        .border(0.5.dp, borderColor, cardShape),
+                        .piSurface(
+                            depth = PiDepth.Flat,
+                            shape = cardShape,
+                            containerColor = bodyBg,
+                            borderColor = borderColor,
+                            borderWidth = 0.5.dp,
+                        ),
                 ) {
                     ToggleContent(
                         expanded = expanded,

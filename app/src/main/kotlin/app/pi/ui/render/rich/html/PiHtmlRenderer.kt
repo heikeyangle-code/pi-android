@@ -2,7 +2,6 @@ package app.pi.ui.render.rich.html
 
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
@@ -62,9 +61,12 @@ import app.pi.ui.render.PiCodeLanguage
 import app.pi.ui.render.PiRichCardFrame
 import app.pi.ui.render.rememberPiHighlightedCode
 import app.pi.ui.render.rich.FenceInfo
+import app.pi.ui.components.PiDepth
+import app.pi.ui.components.piSurface
 import app.pi.ui.theme.PiMonoFamily
 import app.pi.ui.theme.PiPalette
 import app.pi.ui.theme.PiProseFamily
+import app.pi.ui.theme.PiShapes
 import app.pi.ui.theme.PiTheme
 
 /**
@@ -587,7 +589,7 @@ private val PI_HTML_TABLE_CELL_WIDTH = 132.dp
 @Composable
 private fun HtmlTable(node: PiHtmlNode.Table, style: TextStyle) {
     val palette = PiTheme.palette
-    val shape = RoundedCornerShape(12.dp)
+    val shape = PiShapes.cardInner
     val scroll = rememberScrollState()
     Column(Modifier.fillMaxWidth()) {
         val caption = node.caption
@@ -610,9 +612,13 @@ private fun HtmlTable(node: PiHtmlNode.Table, style: TextStyle) {
             val dividerColor = palette.borderMuted.copy(alpha = 0.30f)
             Box(
                 modifier = Modifier
-                    .clip(shape)
-                    .background(palette.cardBg)
-                    .border(0.5.dp, borderColor, shape),
+                    .piSurface(
+                        depth = PiDepth.Flat,
+                        shape = shape,
+                        containerColor = palette.cardBg,
+                        borderColor = borderColor,
+                        borderWidth = 0.5.dp,
+                    ),
             ) {
                 Column(Modifier.horizontalScroll(scroll).width(tableWidth)) {
                     var dataIndex = 0

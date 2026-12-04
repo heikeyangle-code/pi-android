@@ -23,7 +23,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -57,6 +56,8 @@ import app.pi.ui.components.PiDialogBody
 import app.pi.ui.components.PiDialogTitle
 import app.pi.ui.components.PiDepth
 import app.pi.ui.components.PiHaptic
+import app.pi.ui.components.PiIcon
+import app.pi.ui.components.PiIconSize
 import app.pi.ui.components.PiSheet
 import app.pi.ui.components.PiSwitchRow
 import app.pi.ui.components.PiType
@@ -480,11 +481,11 @@ fun RenameSessionDialog(
                         ),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Icon(
-                        imageVector = Icons.Filled.Close,
-                        contentDescription = tr("清空", "Clear"),
+                    PiIcon(
+                        icon = Icons.Filled.Close,
+                        size = PiIconSize.Control,
                         tint = palette.muted,
-                        modifier = Modifier.size(16.dp),
+                        contentDescription = tr("清空", "Clear"),
                     )
                 }
             }

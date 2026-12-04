@@ -31,7 +31,6 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Warning
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -60,6 +59,8 @@ import app.pi.ui.components.PiDialog
 import app.pi.ui.components.PiDialogAction
 import app.pi.ui.components.PiDialogActions
 import app.pi.ui.components.PiHaptic
+import app.pi.ui.components.PiIcon
+import app.pi.ui.components.PiIconSize
 import app.pi.ui.components.PiIconTile
 import app.pi.ui.components.LocalPiSheetDismiss
 import app.pi.ui.components.PiSheet
@@ -382,11 +383,11 @@ private fun SelectOptionRow(
             )
         }
         if (!isNav) {
-            Icon(
-                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-                contentDescription = null,
+            PiIcon(
+                icon = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                size = PiIconSize.Control,
                 tint = palette.dim.copy(alpha = 0.72f),
-                modifier = Modifier.size(16.dp),
+                contentDescription = null,
             )
         }
     }
@@ -466,11 +467,11 @@ private fun EditorSheetContent(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.ContentPaste,
-                        contentDescription = null,
+                    PiIcon(
+                        icon = Icons.Rounded.ContentPaste,
+                        size = PiIconSize.Inline,
                         tint = PiTheme.palette.accent,
-                        modifier = Modifier.size(13.dp),
+                        contentDescription = null,
                     )
                     Text(
                         tr("粘贴", "Paste"),
@@ -498,11 +499,11 @@ private fun EditorSheetContent(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Close,
-                            contentDescription = null,
+                        PiIcon(
+                            icon = Icons.Rounded.Close,
+                            size = PiIconSize.Inline,
                             tint = PiTheme.palette.muted,
-                            modifier = Modifier.size(13.dp),
+                            contentDescription = null,
                         )
                         Text(
                             tr("清空", "Clear"),
@@ -862,11 +863,11 @@ private fun ExtField(
                     ),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(
-                    imageVector = Icons.Rounded.Close,
-                    contentDescription = clearLabel,
+                PiIcon(
+                    icon = Icons.Rounded.Close,
+                    size = PiIconSize.Inline,
                     tint = palette.dim,
-                    modifier = Modifier.size(14.dp),
+                    contentDescription = clearLabel,
                 )
             }
         }

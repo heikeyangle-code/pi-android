@@ -34,6 +34,8 @@ import app.pi.runtime.PtyLauncher
 import app.pi.runtime.RuntimePreferences
 import app.pi.ui.device.DeviceCapabilityScreen
 import app.pi.ui.theme.PiThemeEntry
+import app.pi.ui.theme.PiTwoPane
+import app.pi.ui.theme.piWidthClass
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -451,21 +453,11 @@ fun PiSettingsStack(
         }
     }
     Box(Modifier.fillMaxSize()) {
-        AnimatedContent(
-            targetState = routeKey,
-            transitionSpec = {
-                val forward = targetState.second >= initialState.second
-                val ease = FastOutSlowInEasing
-                if (forward) {
-                    (slideInHorizontally(tween(200, easing = ease)) { it / 5 } + fadeIn(tween(170)))
-                        .togetherWith(slideOutHorizontally(tween(170, easing = ease)) { -it / 12 } + fadeOut(tween(130)))
-                } else {
-                    (slideInHorizontally(tween(200, easing = ease)) { -it / 12 } + fadeIn(tween(170)))
-                        .togetherWith(slideOutHorizontally(tween(170, easing = ease)) { it / 5 } + fadeOut(tween(130)))
-                }
-            },
-            label = "settings-stack",
-        ) { (route, _) ->
+        // 一条路由画出来的那个屏。Compact（手机竖屏）下它仍然只在下面的 `AnimatedContent`
+        // 里按原来的转场出现；宽屏下同一个 lambda 被左右两栏各用一次（左栏永远是首页）。
+        // 「扩展与资源」那一屏自己就有列表/详情两栏（`ResourcesHubScreen`），塞进右栏会再套
+        // 一层固定宽的列表栏把它的详情栏挤没，所以那一屏仍然独占整屏。
+        val routePane: @Composable (String) -> Unit = { route ->
             when {
                 route == "mcp" -> McpServersScreen(
                     contentPadding = contentPadding,
@@ -686,6 +678,33 @@ fun PiSettingsStack(
                     onOpenLicenses = { licenses = true },
                 )
             }
+        }
+        if (piWidthClass().isTwoPane && routeKey.first != "resources") {
+            PiTwoPane(
+                showDetail = routeKey.first != "home",
+                list = { pane -> Box(pane) { routePane("home") } },
+                detail = { pane ->
+                    Box(pane) {
+                        if (routeKey.first != "home") routePane(routeKey.first)
+                    }
+                },
+            )
+        } else {
+            AnimatedContent(
+                targetState = routeKey,
+                transitionSpec = {
+                    val forward = targetState.second >= initialState.second
+                    val ease = FastOutSlowInEasing
+                    if (forward) {
+                        (slideInHorizontally(tween(200, easing = ease)) { it / 5 } + fadeIn(tween(170)))
+                            .togetherWith(slideOutHorizontally(tween(170, easing = ease)) { -it / 12 } + fadeOut(tween(130)))
+                    } else {
+                        (slideInHorizontally(tween(200, easing = ease)) { -it / 12 } + fadeIn(tween(170)))
+                            .togetherWith(slideOutHorizontally(tween(170, easing = ease)) { it / 5 } + fadeOut(tween(130)))
+                    }
+                },
+                label = "settings-stack",
+            ) { (route, _) -> routePane(route) }
         }
     }
 
