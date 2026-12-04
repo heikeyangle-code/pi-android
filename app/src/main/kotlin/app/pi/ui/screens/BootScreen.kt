@@ -157,7 +157,7 @@ fun BootScreen(
                         enabled = true,
                         highlighted = true,
                         onClick = {
-                            PiHaptics.tap(haptic)
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             onChooseSystem(GuestSystem.Ubuntu)
                         },
                     )
@@ -185,7 +185,7 @@ fun BootScreen(
                         enabled = termuxCap.supported,
                         highlighted = false,
                         onClick = {
-                            PiHaptics.tap(haptic)
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             onChooseSystem(GuestSystem.Termux)
                         },
                     )

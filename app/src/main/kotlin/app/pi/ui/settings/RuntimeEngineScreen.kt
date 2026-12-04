@@ -587,7 +587,7 @@ fun RuntimeEngineScreen(
                             enabled = true,
                             onClick = {
                                 if (selectedSystem != GuestSystem.Ubuntu) {
-                                    PiHaptics.tap(haptics)
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     onSelectSystem(GuestSystem.Ubuntu)
                                 }
                             },
@@ -620,7 +620,7 @@ fun RuntimeEngineScreen(
                             enabled = termuxCap.supported,
                             onClick = {
                                 if (termuxCap.supported && selectedSystem != GuestSystem.Termux) {
-                                    PiHaptics.tap(haptics)
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     onSelectSystem(GuestSystem.Termux)
                                 }
                             },
@@ -630,7 +630,7 @@ fun RuntimeEngineScreen(
                                 null
                             },
                             onTrailingAction = {
-                                PiHaptics.tap(haptics)
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 confirmUninstallTermux = true
                             },
                         )
