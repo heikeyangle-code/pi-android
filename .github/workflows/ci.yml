@@ -32,6 +32,14 @@ jobs:
           java-version: "17"
       - uses: android-actions/setup-android@v3
         continue-on-error: true
+      - name: Accept Android SDK licenses for platform 37.1
+        run: |
+          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          if [ -d "$SDK" ]; then
+            echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
+            echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
+            yes 2>/dev/null | "$SDK/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
+          fi
       - uses: gradle/actions/setup-gradle@v4
       - name: Run :protocol and :app JVM unit tests
         run: |

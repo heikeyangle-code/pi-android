@@ -59,9 +59,6 @@ data class Rgb(val r: Int, val g: Int, val b: Int) {
 /** OKLab: perceptual lightness 0-1 and the two opponent axes. */
 data class OkLab(val l: Double, val a: Double, val b: Double)
 
-/** OKLCH: OKLab in cylindrical form, hue in degrees (`0` for greys). */
-data class OkLch(val l: Double, val c: Double, val h: Double)
-
 /**
  * OKHSL: hue in degrees, saturation and lightness 0-1.
  *
@@ -206,13 +203,6 @@ fun linearSrgbToRgb(linear: DoubleArray): Rgb = Rgb(
     g = Math.round(min(1.0, max(0.0, linearToSrgb(linear[1]))) * 255.0).toInt(),
     b = Math.round(min(1.0, max(0.0, linearToSrgb(linear[2]))) * 255.0).toInt(),
 )
-
-/** sRGB channels 0-255 to OKLCH (`colorToOklch`, `colors.ts:117`). */
-fun rgbToOklch(rgb: Rgb): OkLch {
-    val lab = rgbToOklab(rgb)
-    val hue = (atan2(lab.b, lab.a) * 180.0 / PI + 360.0) % 360.0
-    return OkLch(lab.l, hypot(lab.a, lab.b), hue)
-}
 
 // ============================================================================
 // OKHSL -> sRGB (gamut cusp fit)

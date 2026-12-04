@@ -30,12 +30,10 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
@@ -54,7 +52,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.computedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -65,7 +63,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
@@ -205,7 +202,7 @@ fun DeviceCapabilityScreen(
     }
 
     val listState = rememberLazyListState()
-    val scrolled by remember(listState) { derivedStateOf { listState.canScrollBackward } }
+    val scrolled by remember(listState) { computedStateOf { listState.canScrollBackward } }
     val allStates = listOf(snapshot.mediaLibrary, snapshot.videoEngine, snapshot.gpuRenderer, snapshot.shizukuShell)
     val usableCount = allStates.count { it.usable }
     val anyEnabled = allStates.any { it.enabled }
@@ -221,7 +218,7 @@ fun DeviceCapabilityScreen(
             ),
             verticalArrangement = Arrangement.spacedBy(PiSettingsMetrics.groupGap),
         ) {
-            item(key = "hero") {
+            item(key = "hero", contentType = "hero_card") {
                 PiSettingsCard {
                     Column(
                         modifier = Modifier.fillMaxWidth().padding(16.dp),
@@ -280,7 +277,7 @@ fun DeviceCapabilityScreen(
                 }
             }
 
-            item(key = "cap-media-library") {
+            item(key = "cap-media-library", contentType = "cap_card") {
                 CapabilityGroupCard(
                     icon = Icons.Rounded.PhotoLibrary,
                     title = tr("相册与素材库", "Media Library"),
@@ -323,7 +320,7 @@ fun DeviceCapabilityScreen(
                 )
             }
 
-            item(key = "cap-video-engine") {
+            item(key = "cap-video-engine", contentType = "cap_card") {
                 CapabilityGroupCard(
                     icon = Icons.Rounded.MovieCreation,
                     title = tr("硬件视频剪辑", "Hardware Video Engine"),
@@ -347,7 +344,7 @@ fun DeviceCapabilityScreen(
                 )
             }
 
-            item(key = "cap-gpu-renderer") {
+            item(key = "cap-gpu-renderer", contentType = "cap_card") {
                 CapabilityGroupCard(
                     icon = Icons.Rounded.AutoAwesome,
                     title = tr("GPU 与网页渲染", "GPU & Web Renderer"),
@@ -375,7 +372,7 @@ fun DeviceCapabilityScreen(
                 )
             }
 
-            item(key = "cap-shizuku-shell") {
+            item(key = "cap-shizuku-shell", contentType = "cap_card") {
                 val shizukuReady = snapshot.shizukuBinderAlive && !snapshot.shizukuPreV11 && snapshot.shizukuGranted
                 val shizukuBadge = when {
                     shizukuReady && snapshot.shizukuUid == 0 ->
@@ -436,7 +433,7 @@ fun DeviceCapabilityScreen(
                 )
             }
 
-            item(key = "diagnostics") {
+            item(key = "diagnostics", contentType = "diagnostics_card") {
                 PiSettingsCard {
                     Column(Modifier.fillMaxWidth()) {
                         Row(

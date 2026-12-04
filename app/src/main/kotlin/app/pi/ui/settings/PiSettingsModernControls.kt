@@ -25,8 +25,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalView
+import app.pi.ui.components.PiTactile
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -89,7 +89,7 @@ internal fun PiInlineSegmentRow(
     enabled: Boolean = true,
     highlighted: Boolean = false,
 ) {
-    val haptic = LocalHapticFeedback.current
+    val view = LocalView.current
     val isDark = PiTheme.isDark
     val accent = PiTheme.palette.accent
     val trackBg = if (isDark) MaterialTheme.colorScheme.surfaceContainerLow else MaterialTheme.colorScheme.surfaceContainer
@@ -187,7 +187,7 @@ internal fun PiInlineSegmentRow(
                                 shape = RoundedCornerShape(7.dp),
                             )
                             .clickable(enabled = enabled) {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                PiTactile.tick(view)
                                 onSelect(wire)
                             }
                             .padding(vertical = 8.dp, horizontal = 4.dp),
@@ -229,7 +229,7 @@ internal fun <T> PiInlinePresetRow(
     enabled: Boolean = true,
     highlighted: Boolean = false,
 ) {
-    val haptic = LocalHapticFeedback.current
+    val view = LocalView.current
     val palette = PiTheme.palette
     val isDark = PiTheme.isDark
     val pillBg = if (isDark) MaterialTheme.colorScheme.surfaceContainerHigh else MaterialTheme.colorScheme.surfaceContainer
@@ -319,7 +319,7 @@ internal fun <T> PiInlinePresetRow(
                 val active = selected == value
                 Surface(
                     onClick = {
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        PiTactile.tick(view)
                         onSelect(value)
                     },
                     enabled = enabled,

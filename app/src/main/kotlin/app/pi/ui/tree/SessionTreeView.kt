@@ -19,7 +19,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -45,9 +44,7 @@ import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
-import androidx.compose.material.icons.filled.MyLocation
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.HorizontalDivider
@@ -95,7 +92,6 @@ import app.pi.session.tree.TreeRow
 import app.pi.session.tree.TreeTone
 import app.pi.ui.chat.BranchSummaryChoice
 import app.pi.ui.components.PiEmptyState
-import app.pi.ui.theme.contrastOn
 import app.pi.ui.components.PiSheet
 import app.pi.ui.theme.PiPalette
 import app.pi.ui.theme.PiShapes
@@ -163,7 +159,7 @@ fun SessionTreeView(
     val scope = rememberCoroutineScope()
     if (onScrolledChange != null) {
         val treeScrolled by remember(listState) {
-            androidx.compose.runtime.derivedStateOf { listState.canScrollBackward }
+            androidx.compose.runtime.computedStateOf { listState.canScrollBackward }
         }
         LaunchedEffect(treeScrolled, onScrolledChange) { onScrolledChange(treeScrolled) }
     }
@@ -300,7 +296,7 @@ fun SessionTreeView(
                         bottom = bottomPadding + PiSpacing.scrollBottom,
                     ),
                 ) {
-                    itemsIndexed(view.rows, key = { _, r -> r.item.id }) { _, row ->
+                    itemsIndexed(view.rows, key = { _, r -> r.item.id }, contentType = { _, _ -> "tree_row" }) { _, row ->
                         TreeRowView(
                             row = row,
                             showStamps = showStamps,

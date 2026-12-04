@@ -10,7 +10,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Info
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -97,7 +96,7 @@ fun LicensesScreen(
 
     val listState = androidx.compose.foundation.lazy.rememberLazyListState()
     val scrolled by remember(listState) {
-        androidx.compose.runtime.derivedStateOf { listState.canScrollBackward }
+        androidx.compose.runtime.computedStateOf { listState.canScrollBackward }
     }
     Column(Modifier.fillMaxSize().settingsPageTopInset(contentPadding)) {
         PiTopBar(title = tr("开源许可", "Open Source Licenses"), onBack = onBack, scrolled = scrolled)
@@ -121,7 +120,7 @@ fun LicensesScreen(
                 bottom = contentPadding.calculateBottomPadding() + PiSettingsMetrics.groupGap,
             ),
         ) {
-            item(key = "license-search") {
+            item(key = "license-search", contentType = "search_bar") {
                 app.pi.ui.models.ModelsSearchBar(
                     value = query,
                     onValueChange = { query = it },
@@ -130,7 +129,7 @@ fun LicensesScreen(
                 )
             }
             if (filtered.isEmpty() && q.isNotEmpty()) {
-                item(key = "license-empty") {
+                item(key = "license-empty", contentType = "empty_note") {
                     Column(modifier = Modifier.padding(top = PiSettingsMetrics.groupGap)) {
                         PiSettingsCard {
                             PiSettingsEntryRow(
@@ -142,7 +141,7 @@ fun LicensesScreen(
                 }
             }
             filtered.groupBy { it.section }.forEach { (section, entries) ->
-                item(key = "section-$section") {
+                item(key = "section-$section", contentType = "license_section") {
                     Column(modifier = Modifier.padding(top = PiSettingsMetrics.groupGap)) {
                         if (section.isNotBlank()) {
                             Text(

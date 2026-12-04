@@ -84,7 +84,7 @@ internal fun ResourceTypeScreen(
 
     val listState = androidx.compose.foundation.lazy.rememberLazyListState()
     val scrolled by remember(listState) {
-        androidx.compose.runtime.derivedStateOf { listState.canScrollBackward }
+        androidx.compose.runtime.computedStateOf { listState.canScrollBackward }
     }
     Column(Modifier.fillMaxSize()) {
         PiTopBar(
@@ -114,7 +114,7 @@ internal fun ResourceTypeScreen(
             contentPadding = PaddingValues(bottom = contentPadding.calculateBottomPadding() + PiSpacing.scrollBottom),
             verticalArrangement = Arrangement.spacedBy(PiSpacing.inline + PiSpacing.small),
         ) {
-            item {
+            item(key = "layer-seg", contentType = "seg_bar") {
                 PiSeg(
                     options = listOf(tr("全局", "Global"), tr("本项目", "Project")),
                     selectedIndex = if (layer == Layer.Global) 0 else 1,
@@ -125,10 +125,10 @@ internal fun ResourceTypeScreen(
                 )
             }
             if (!model.projectUsable) {
-                item { PiInfoNote(tr("当前项目尚未信任：去「扩展与资源 → 项目信任」信任本项目后即可配置项目层资源。", "Project is not trusted yet: trust it under Extensions & Resources → Project Trust to configure project-level resources."), tone = PiTheme.palette.warning) }
+                item(key = "trust-warn", contentType = "info_note") { PiInfoNote(tr("当前项目尚未信任：去「扩展与资源 → 项目信任」信任本项目后即可配置项目层资源。", "Project is not trusted yet: trust it under Extensions & Resources → Project Trust to configure project-level resources."), tone = PiTheme.palette.warning) }
             }
             if (model.pendingReload) {
-                item {
+                item(key = "pending-reload", contentType = "banner_card") {
                     ModelsCard(accent = true) {
                         Row(
                             Modifier.fillMaxWidth().padding(ModelsCardPadding),
@@ -148,8 +148,8 @@ internal fun ResourceTypeScreen(
                     }
                 }
             }
-            model.error?.let { item { PiInfoNote(it, tone = PiTheme.palette.error) } }
-            item {
+            model.error?.let { item(key = "error", contentType = "info_note") { PiInfoNote(it, tone = PiTheme.palette.error) } }
+            item(key = "search-bar", contentType = "search_bar") {
                 ModelsSearchBar(
                     value = query,
                     onValueChange = { query = it },
@@ -158,7 +158,7 @@ internal fun ResourceTypeScreen(
                 )
             }
             if (diagnostics.isNotEmpty()) {
-                item {
+                item(key = "diagnostics", contentType = "diagnostics_card") {
                     Column(verticalArrangement = Arrangement.spacedBy(PiSpacing.small)) {
                         ModelsSectionLabel(tr("pi 报告的问题 · ${diagnostics.size}", "Issues Reported by Pi · ${diagnostics.size}"))
                         ModelsCard {
@@ -179,9 +179,9 @@ internal fun ResourceTypeScreen(
                 }
             }
             if (snapshot == null) {
-                item { PiInfoNote(if (model.loading) tr("正在向 pi 读取…", "Loading from pi…") else tr("还没读到。点右上角刷新重试。", "Not loaded yet. Tap refresh in the top right to retry.")) }
+                item(key = "loading-note", contentType = "info_note") { PiInfoNote(if (model.loading) tr("正在向 pi 读取…", "Loading from pi…") else tr("还没读到。点右上角刷新重试。", "Not loaded yet. Tap refresh in the top right to retry.")) }
             } else if (sections.isEmpty()) {
-                item { PiInfoNote(if (query.isBlank()) emptyHint(type) else tr("没有匹配「$query」的${type.label}。", "No ${type.label} matching \"$query\".")) }
+                item(key = "empty-note", contentType = "info_note") { PiInfoNote(if (query.isBlank()) emptyHint(type) else tr("没有匹配「$query」的${type.label}。", "No ${type.label} matching \"$query\".")) }
             }
             sections.forEach { section ->
                 item(key = "s:${section.group.key}", contentType = "resource_section") {

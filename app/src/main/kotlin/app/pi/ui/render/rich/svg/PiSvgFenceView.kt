@@ -20,8 +20,6 @@ import app.pi.ui.render.rich.FenceInfo
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -53,14 +51,11 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.pi.ui.theme.PiTheme
 import com.caverock.androidsvg.SVG
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -707,36 +702,6 @@ private fun piSvgClampOffset(
 // 工具栏与源码回退
 // ---------------------------------------------------------------------------------
 
-@Composable
-private fun PiSvgModeLabel(
-    label: String,
-    selected: Boolean,
-    enabled: Boolean,
-    onClickLabel: String,
-    onClick: () -> Unit,
-) {
-    val palette = PiTheme.palette
-    Text(
-        text = label,
-        style = PiTheme.text.monoSmall,
-        color = when {
-            !enabled -> palette.dim
-            selected -> palette.accent
-            else -> palette.muted
-        },
-        maxLines = 1,
-        modifier = Modifier
-            .then(
-                if (enabled) {
-                    Modifier
-                        .clickable(onClickLabel = onClickLabel, onClick = onClick)
-                        .padding(vertical = 2.dp, horizontal = 2.dp)
-                } else {
-                    Modifier.padding(vertical = 2.dp, horizontal = 2.dp)
-                },
-            ),
-    )
-}
 /**
  * 原始源码回退：围栏正文逐字显示，视觉语言与 App 的代码块一致
  * （`mdCodeBlockBorder` 6 % 填充、28 % 描边、12 dp 圆角），让「画不出来」读起来是

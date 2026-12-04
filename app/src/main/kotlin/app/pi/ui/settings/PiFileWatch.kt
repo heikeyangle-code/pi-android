@@ -1,5 +1,6 @@
 package app.pi.ui.settings
 
+import android.os.Build
 import android.os.FileObserver
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -141,12 +142,19 @@ fun PiDirectoryWatch(
  */
 private const val COALESCE_WINDOW_MS = 100L
 
-/** `FileObserver(String, Int)` is the deprecated-but-universal constructor; the `File` one is API 29. */
-@Suppress("DEPRECATION")
 private fun fileObserver(directory: File, names: List<String>?, signal: () -> Unit): FileObserver =
-    object : FileObserver(directory.absolutePath, MASK) {
-        override fun onEvent(event: Int, path: String?) {
-            if (path == null || names == null || names.any { path.startsWith(it) }) signal()
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        object : FileObserver(directory, MASK) {
+            override fun onEvent(event: Int, path: String?) {
+                if (path == null || names == null || names.any { path.startsWith(it) }) signal()
+            }
+        }
+    } else {
+        @Suppress("DEPRECATION")
+        object : FileObserver(directory.absolutePath, MASK) {
+            override fun onEvent(event: Int, path: String?) {
+                if (path == null || names == null || names.any { path.startsWith(it) }) signal()
+            }
         }
     }
 

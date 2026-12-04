@@ -63,7 +63,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import androidx.compose.foundation.layout.RowScope
 import app.pi.i18n.tr
 import app.pi.ui.PiSeg
 import app.pi.ui.PiTopBar
@@ -511,7 +510,7 @@ internal fun MessageTextSelectDialog(
                         ),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        items(blocks, key = { it.index }) { block ->
+                        items(blocks, key = { it.index }, contentType = { "select_block" }) { block ->
                             val selected = block.index in selectedBlockIndices
                             val blockText = if (plainMode) block.plainText else block.rawText
                             val quickCopyText = if (block.kind == SelectableBlockKind.Code && !plainMode) {

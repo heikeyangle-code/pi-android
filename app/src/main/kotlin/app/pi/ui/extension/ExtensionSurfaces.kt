@@ -74,7 +74,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
@@ -993,7 +992,7 @@ private fun SurfaceSheetBody(
                 }
             } else if (rows.size > LAZY_SURFACE_THRESHOLD && !needsHorizontalScroll) {
                 LazyColumn(modifier = Modifier.fillMaxSize()) {
-                    itemsIndexed(rows) { rowIndex, line ->
+                    itemsIndexed(rows, key = { rowIndex, _ -> rowIndex }, contentType = { _, _ -> "surface_row" }) { rowIndex, line ->
                         SurfaceGridRowItem(
                             line = line,
                             rowIndex = rowIndex,

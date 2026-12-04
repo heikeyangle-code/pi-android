@@ -40,13 +40,6 @@ class MainActivity : ComponentActivity() {
         PiMemoryTrimmer.onTrimMemory(level)
     }
 
-    @Deprecated("Deprecated in Java")
-    override fun onLowMemory() {
-        @Suppress("DEPRECATION")
-        super.onLowMemory()
-        PiMemoryTrimmer.onLowMemory()
-    }
-
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)

@@ -79,7 +79,7 @@ import androidx.compose.material.icons.rounded.Print
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Unarchive
-import androidx.compose.material3.CircularProgressIndicator
+import app.pi.ui.components.PiSpinner
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -843,8 +843,8 @@ private fun LoadingBody() {
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            CircularProgressIndicator(
-                modifier = Modifier.size(18.dp),
+            PiSpinner(
+                size = 18.dp,
                 strokeWidth = 2.dp,
                 color = PiTheme.palette.muted,
             )
@@ -1127,7 +1127,7 @@ private fun CodeBody(
                 bottom = PiSpacing.scrollBottom,
             ),
         ) {
-            itemsIndexed(lines, key = { index, _ -> index }) { index, line ->
+            itemsIndexed(lines, key = { index, _ -> index }, contentType = { _, _ -> "code_line" }) { index, line ->
                 val isInitialHighlight = initialLine != null && index == initialLine - 1
                 val isSearchHighlight = activeMatchedLineIndex == index
                 val rowHighlight = when {
@@ -1179,7 +1179,7 @@ private fun CodeBody(
                 }
             }
                 if (opened.hasMore) {
-                    item(key = "load-more-lines") {
+                    item(key = "load-more-lines", contentType = "load_more") {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -1506,7 +1506,7 @@ private fun PdfPreviewBody(
             ),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            items(active.pageCount, key = { idx -> "pdf-page:$idx" }) { pageIndex ->
+            items(active.pageCount, key = { idx -> "pdf-page:$idx" }, contentType = { "pdf_page" }) { pageIndex ->
                 PdfPageCard(
                     session = active,
                     pageIndex = pageIndex,
@@ -1581,8 +1581,8 @@ private fun PdfPageCard(
                 )
             } else {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(20.dp),
+                    PiSpinner(
+                        size = 20.dp,
                         strokeWidth = 2.dp,
                         color = palette.muted,
                     )
@@ -1771,7 +1771,7 @@ private fun ArchivePreviewBody(
             modifier = Modifier.fillMaxWidth().weight(1f),
             contentPadding = PaddingValues(vertical = 10.dp),
         ) {
-            itemsIndexed(opened.entries, key = { idx, item -> "zip:$idx:${item.path}" }) { idx, item ->
+            itemsIndexed(opened.entries, key = { idx, item -> "zip:$idx:${item.path}" }, contentType = { _, _ -> "archive_entry" }) { idx, item ->
                 WsCardSlice(index = idx, lastIndex = opened.entries.lastIndex, hairlineStart = WsIconHairlineStart) {
                     val leaf = item.path.trimEnd('/').substringAfterLast('/').ifEmpty { item.path }
                     val kind = if (item.isDirectory) {
@@ -1796,7 +1796,7 @@ private fun ArchivePreviewBody(
                     )
                 }
             }
-            item(key = "archive-footer-actions") {
+            item(key = "archive-footer-actions", contentType = "archive_footer") {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()

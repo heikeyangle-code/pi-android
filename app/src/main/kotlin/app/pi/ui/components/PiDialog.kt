@@ -1,6 +1,5 @@
 package app.pi.ui.components
 
-import android.view.WindowManager
 import android.animation.ValueAnimator
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutLinearInEasing
@@ -49,6 +48,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
@@ -345,6 +345,7 @@ fun PiDialogAction(
         primary -> palette.accent
         else -> palette.text
     }
+    val view = LocalView.current
     val interactionSource = remember { MutableInteractionSource() }
     Box(
         modifier = modifier
@@ -356,7 +357,10 @@ fun PiDialogAction(
                 indication = LocalIndication.current,
                 enabled = enabled,
                 role = androidx.compose.ui.semantics.Role.Button,
-                onClick = onClick,
+                onClick = {
+                    if (tone == palette.error) PiTactile.reject(view) else PiTactile.tick(view)
+                    onClick()
+                },
             )
             .padding(
                 horizontal = PiDialogActionPaddingHorizontal,

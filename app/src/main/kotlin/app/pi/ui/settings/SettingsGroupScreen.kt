@@ -5,7 +5,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -165,7 +165,7 @@ fun SettingsGroupScreen(
 
     // 使用 derivedStateOf 避免滚动时每像素触发整页重组。
     val scrolled by remember(listState) {
-        androidx.compose.runtime.derivedStateOf {
+        androidx.compose.runtime.computedStateOf {
             listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0
         }
     }
@@ -184,7 +184,7 @@ fun SettingsGroupScreen(
                 bottom = contentPadding.calculateBottomPadding() + app.pi.ui.theme.PiSpacing.scrollBottom,
             ),
         ) {
-            items(sections) { section ->
+            itemsIndexed(sections, key = { idx, s -> "$idx:${s.title}" }, contentType = { _, _ -> "settings_section" }) { _, section ->
                 if (showSectionHeaders && section.title.isNotBlank()) {
                     Text(
                         text = section.title,

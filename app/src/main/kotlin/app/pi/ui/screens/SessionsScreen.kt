@@ -72,7 +72,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.computedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -90,7 +90,6 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
@@ -281,7 +280,7 @@ fun SessionsScreen(
     val tree = list.query.sort == SessionSort.Threaded && list.query.query.isBlank()
     val listState = rememberLazyListState()
     val listScrolled by remember {
-        derivedStateOf { listState.canScrollBackward }
+        computedStateOf { listState.canScrollBackward }
     }
     var treeScrolled by remember { mutableStateOf(false) }
     val activeSearchOpen = if (view == SessionsView.List) listSearchOpen else treeSearchOpen

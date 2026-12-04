@@ -13,7 +13,6 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -370,7 +369,7 @@ internal fun McpServersScreen(
 
     val listState = androidx.compose.foundation.lazy.rememberLazyListState()
     val scrolled by remember(listState) {
-        androidx.compose.runtime.derivedStateOf { listState.canScrollBackward }
+        androidx.compose.runtime.computedStateOf { listState.canScrollBackward }
     }
     Column(Modifier.fillMaxSize().settingsPageTopInset(contentPadding)) {
         PiTopBar(
@@ -397,7 +396,7 @@ internal fun McpServersScreen(
             ),
             verticalArrangement = Arrangement.spacedBy(PiSettingsMetrics.groupGap),
         ) {
-            item(key = "scope") {
+            item(key = "scope", contentType = "seg_bar") {
                 McpSegmentedTrack(
                     options = listOf(tr("全局", "Global"), tr("本项目", "Project")),
                     selectedIndex = if (project) 1 else 0,
@@ -405,7 +404,7 @@ internal fun McpServersScreen(
                     modifier = Modifier.padding(horizontal = PiSettingsMetrics.pageHorizontal),
                 )
             }
-            item(key = "overview") {
+            item(key = "overview", contentType = "overview_card") {
                 val palette = PiTheme.palette
                 val enabledCount = definitions.count { it.enabled }
                 val healthSummary = status?.let { report ->
@@ -517,7 +516,7 @@ internal fun McpServersScreen(
                 }
             }
             importNote?.let { note ->
-                item(key = "import-note") {
+                item(key = "import-note", contentType = "info_note") {
                     PiSettingsCard {
                         Row(
                             modifier = Modifier
@@ -545,7 +544,7 @@ internal fun McpServersScreen(
                 }
             }
             if (doc.corrupt) {
-                item(key = "corrupt") {
+                item(key = "corrupt", contentType = "info_note") {
                     PiInfoNote(
                         tr("这份 mcp.json 不是合法的 JSON，请检查 ~/.pi/agent/mcp.json 或 .pi/mcp.json 后再编辑。", "This mcp.json is not valid JSON. Fix ~/.pi/agent/mcp.json or .pi/mcp.json before editing here."),
                         tone = PiTheme.palette.error,
@@ -553,7 +552,7 @@ internal fun McpServersScreen(
                 }
             }
             if (project && cfgNow != null && !cfgNow.projectTrusted) {
-                item(key = "untrusted") {
+                item(key = "untrusted", contentType = "info_note") {
                     PiInfoNote(
                         tr("当前项目尚未被信任，pi 暂不加载 .pi/mcp.json；信任项目后即生效。", "This project is not trusted yet, so pi will not load .pi/mcp.json until you trust it."),
                         tone = PiTheme.palette.warning,
@@ -561,7 +560,7 @@ internal fun McpServersScreen(
                 }
             }
             if (cfgNow != null && cfgNow.errors.isNotEmpty()) {
-                item(key = "cfg-errors") {
+                item(key = "cfg-errors", contentType = "info_note") {
                     PiInfoNote(
                         cfgNow.errors.joinToString("\n"),
                         tone = PiTheme.palette.error,
@@ -569,10 +568,10 @@ internal fun McpServersScreen(
                 }
             }
             error?.let { message ->
-                item(key = "error") { PiInfoNote(message, tone = PiTheme.palette.error) }
+                item(key = "error", contentType = "info_note") { PiInfoNote(message, tone = PiTheme.palette.error) }
             }
             if (pendingRestart) {
-                item(key = "pending-reload") {
+                item(key = "pending-reload", contentType = "banner_card") {
                     PiSettingsCard {
                         Row(
                             modifier = Modifier
@@ -615,7 +614,7 @@ internal fun McpServersScreen(
             checkFailure?.let { message -> item(key = "check-failure") { PiInfoNote(message, tone = MaterialTheme.colorScheme.error) } }
             status?.let { report ->
                 if (report.errors.isNotEmpty() || report.note != null) {
-                    item(key = "report-note") {
+                    item(key = "report-note", contentType = "info_note") {
                         PiInfoNote(
                             (report.errors + listOfNotNull(report.note)).joinToString("\n"),
                             tone = if (report.errors.isNotEmpty()) MaterialTheme.colorScheme.error else null,
@@ -623,7 +622,7 @@ internal fun McpServersScreen(
                     }
                 }
             }
-            item(key = "servers") {
+            item(key = "servers", contentType = "settings_section") {
                 Column(verticalArrangement = Arrangement.spacedBy(PiSettingsMetrics.groupHeaderGap)) {
                     PiSettingsSectionHeader(
                         title = if (project) tr("本项目服务器", "Project Servers") else tr("已配置服务器", "Configured Servers"),
@@ -701,7 +700,7 @@ internal fun McpServersScreen(
             val autoCodemodeChecked = cfgNow?.let {
                 if (project) it.autoEnableCodemode else it.globalAutoEnableCodemode
             } ?: PiMcpConfig.autoEnableCodemode(doc.root)
-            item(key = "codemode-auto") {
+            item(key = "codemode-auto", contentType = "settings_section") {
                 Column(verticalArrangement = Arrangement.spacedBy(PiSettingsMetrics.groupHeaderGap)) {
                     PiSettingsSectionHeader(tr("行为", "Behavior"))
                     PiSettingsCard {
@@ -780,7 +779,7 @@ internal fun McpServersScreen(
                     }
                 }
                 if (inheritedRows.isNotEmpty()) {
-                    item(key = "inherited") {
+                    item(key = "inherited", contentType = "settings_section") {
                         Column(verticalArrangement = Arrangement.spacedBy(PiSettingsMetrics.groupHeaderGap)) {
                             PiSettingsSectionHeader(tr("全局服务器在本项目里（可单独覆盖启停与暴露）", "Global Servers in This Project (Override Enabled & Exposure)"))
                             PiSettingsCard {
@@ -809,7 +808,7 @@ internal fun McpServersScreen(
                 }
             }
             if (extensionServers.isNotEmpty()) {
-                item(key = "extension-servers") {
+                item(key = "extension-servers", contentType = "settings_section") {
                     Column(verticalArrangement = Arrangement.spacedBy(PiSettingsMetrics.groupHeaderGap)) {
                         PiSettingsSectionHeader(
                             title = tr("扩展注册的服务器 · ${extensionServers.size}", "Extension-Registered Servers · ${extensionServers.size}"),

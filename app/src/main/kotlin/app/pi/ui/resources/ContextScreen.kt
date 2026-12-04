@@ -29,7 +29,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.computedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -287,7 +287,7 @@ internal fun ContextScreen(
 
     val listState = rememberLazyListState()
     val scrolled by remember(listState) {
-        derivedStateOf { listState.canScrollBackward }
+        computedStateOf { listState.canScrollBackward }
     }
 
     Column(Modifier.fillMaxSize()) {
@@ -316,7 +316,7 @@ internal fun ContextScreen(
             verticalArrangement = Arrangement.spacedBy(PiSpacing.gutter),
         ) {
             // 顶部实时生效总览卡
-            item(key = "active-summary") {
+            item(key = "active-summary", contentType = "summary_card") {
                 ModelsCard {
                     Column(
                         modifier = Modifier.fillMaxWidth().padding(ModelsCardPadding),
@@ -374,7 +374,7 @@ internal fun ContextScreen(
             }
 
             if (model.pendingReload) {
-                item(key = "reload-banner") {
+                item(key = "reload-banner", contentType = "banner_card") {
                     ModelsCard(accent = true) {
                         Row(
                             Modifier.fillMaxWidth().padding(ModelsCardPadding),
@@ -406,7 +406,7 @@ internal fun ContextScreen(
                 }
             }
 
-            item(key = "scope-seg") {
+            item(key = "scope-seg", contentType = "seg_bar") {
                 val globalLabel = if (globalCount > 0) tr("全局 ($globalCount)", "Global ($globalCount)") else tr("全局", "Global")
                 val projectLabel = if (projectCount > 0) tr("本项目 ($projectCount)", "Project ($projectCount)") else tr("本项目", "Project")
                 PiSeg(
@@ -424,7 +424,7 @@ internal fun ContextScreen(
             }
 
             if (!model.projectUsable) {
-                item(key = "trust-warn") {
+                item(key = "trust-warn", contentType = "info_note") {
                     PiInfoNote(
                         tr("当前项目尚未信任：去「扩展与资源 → 项目信任」开启后即可配置本项目文件。", "Project is not trusted yet: enable trust under Extensions & Resources → Project Trust to edit project files."),
                         tone = palette.warning,
@@ -433,11 +433,11 @@ internal fun ContextScreen(
             }
 
             model.error?.let { err ->
-                item(key = "model-err") { PiInfoNote(err, tone = palette.error) }
+                item(key = "model-err", contentType = "info_note") { PiInfoNote(err, tone = palette.error) }
             }
 
             // 1. 系统提示词（APPEND_SYSTEM.md + SYSTEM.md）
-            item(key = "system-prompt-card") {
+            item(key = "system-prompt-card", contentType = "context_card") {
                 val appendSnap = snippetOf(if (isProject) hostFiles.projectAppend else hostFiles.globalAppend)
                 val systemSnap = snippetOf(if (isProject) hostFiles.projectSystem else hostFiles.globalSystem)
                 val appendGuest = if (isProject) "$guestCwd/.pi/APPEND_SYSTEM.md" else "$guestAgentDir/APPEND_SYSTEM.md"
@@ -511,7 +511,7 @@ internal fun ContextScreen(
             }
 
             // 2. 上下文说明文件（对齐官方互斥优先级：每层目录仅加载首个命中的 AGENTS.override.md > AGENTS.md > CLAUDE.md）
-            item(key = "context-card") {
+            item(key = "context-card", contentType = "context_card") {
                 val agentsEntry = if (isProject) projectAgentsEntry else globalAgentsEntry
                 val claudeEntry = if (isProject) projectClaudeEntry else globalClaudeEntry
                 val agentsSnap = snippetOf(if (isProject) hostFiles.projectAgents else hostFiles.globalAgents, agentsEntry)
@@ -572,7 +572,7 @@ internal fun ContextScreen(
             }
 
             if (extraLoadedContext.isNotEmpty()) {
-                item(key = "extra-context-card") {
+                item(key = "extra-context-card", contentType = "context_card") {
                     Column(verticalArrangement = Arrangement.spacedBy(PiSpacing.small)) {
                         ModelsSectionLabel(tr("自动发现的其他上下文 · ${extraLoadedContext.size}", "Auto-Discovered Context · ${extraLoadedContext.size}"))
                         ModelsCard {

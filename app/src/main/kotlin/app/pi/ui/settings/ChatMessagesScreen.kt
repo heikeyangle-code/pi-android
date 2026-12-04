@@ -5,12 +5,11 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.computedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -42,7 +41,7 @@ internal fun ChatMessagesScreen(
     val palette = PiTheme.palette
     val listState = rememberLazyListState()
     val scrolled by remember(listState) {
-        derivedStateOf { listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0 }
+        computedStateOf { listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0 }
     }
     var explaining by remember { mutableStateOf<PiSetting?>(null) }
 
@@ -113,7 +112,7 @@ internal fun ChatMessagesScreen(
             verticalArrangement = Arrangement.spacedBy(PiSettingsMetrics.groupGap),
         ) {
             // 1. 消息队列送达方式（实时同步 AgentSession）
-            item(key = "queue") {
+            item(key = "queue", contentType = "settings_section") {
                 Column(verticalArrangement = Arrangement.spacedBy(PiSettingsMetrics.groupHeaderGap)) {
                     PiSettingsSectionHeader(tr("消息队列", "Message Queue"))
                     PiSettingsCard {
@@ -145,7 +144,7 @@ internal fun ChatMessagesScreen(
             }
 
             // 2. 会话树与启动行为
-            item(key = "session-tree") {
+            item(key = "session-tree", contentType = "settings_section") {
                 Column(verticalArrangement = Arrangement.spacedBy(PiSettingsMetrics.groupHeaderGap)) {
                     PiSettingsSectionHeader(tr("会话与分支树", "Sessions & Tree"))
                     PiSettingsCard {
@@ -179,7 +178,7 @@ internal fun ChatMessagesScreen(
             }
 
             // 3. 图片处理
-            item(key = "images") {
+            item(key = "images", contentType = "settings_section") {
                 Column(verticalArrangement = Arrangement.spacedBy(PiSettingsMetrics.groupHeaderGap)) {
                     PiSettingsSectionHeader(tr("图片处理", "Images"))
                     PiSettingsCard {

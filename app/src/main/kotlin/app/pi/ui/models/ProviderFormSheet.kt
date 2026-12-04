@@ -1328,7 +1328,7 @@ private fun ProbeModelsPickerSheet(
                 ),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                itemsIndexed(filtered, key = { _, m -> m.id }) { _, model ->
+                itemsIndexed(filtered, key = { _, m -> m.id }, contentType = { _, _ -> "preset_model_row" }) { _, model ->
                     val alreadyAdded = model.id in existingIds
                     val checked = model.id in selectedIds
                     ProbeModelRow(

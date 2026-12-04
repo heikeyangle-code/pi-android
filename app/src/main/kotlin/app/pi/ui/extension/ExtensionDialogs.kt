@@ -292,7 +292,7 @@ private fun SelectSheetContent(
                     )
                 } else {
                     LazyColumn(Modifier.fillMaxWidth()) {
-                        itemsIndexed(filtered, key = { index, opt -> "$index:$opt" }) { index, option ->
+                        itemsIndexed(filtered, key = { index, opt -> "$index:$opt" }, contentType = { _, _ -> "select_option" }) { index, option ->
                             if (index > 0) {
                                 Box(
                                     Modifier

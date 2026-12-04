@@ -56,7 +56,7 @@ import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Replay
 import androidx.compose.material.icons.rounded.Replay10
 import androidx.compose.material.icons.rounded.Share
-import androidx.compose.material3.CircularProgressIndicator
+import app.pi.ui.components.PiSpinner
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -1229,8 +1229,8 @@ internal fun PiMediaPlayerSurface(
                     }
 
                     if (isBuffering) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(34.dp),
+                        PiSpinner(
+                            size = 34.dp,
                             strokeWidth = 2.5.dp,
                             color = Color.White.copy(alpha = 0.88f),
                         )

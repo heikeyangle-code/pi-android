@@ -17,7 +17,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -32,7 +31,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.listSaver
@@ -51,6 +49,9 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.draw.drawBehind
 import app.pi.protocol.TranscriptItem
 import app.pi.protocol.UserMessage
 import app.pi.ui.chat.TailFollow
@@ -288,26 +289,47 @@ internal fun ChatEmptyWelcome(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
-        androidx.compose.material3.Surface(
-            shape = emblemOuterShape,
-            color = cardBg,
-            shadowElevation = if (isDark) 0.dp else 6.dp,
-            border = androidx.compose.foundation.BorderStroke(PiSpacing.hairlineThin, hairline),
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier.drawBehind {
+                val auraRadius = size.maxDimension * 1.18f
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(
+                            palette.accent.copy(alpha = if (isDark) 0.08f else 0.055f),
+                            Color.Transparent,
+                        ),
+                        center = center,
+                        radius = auraRadius,
+                    ),
+                    radius = auraRadius,
+                )
+            },
         ) {
-            androidx.compose.foundation.Image(
-                painter = androidx.compose.ui.res.painterResource(id = app.pi.R.drawable.pi_welcome_emblem),
-                contentDescription = tr("Pi 形象图标", "Pi emblem"),
-                contentScale = androidx.compose.ui.layout.ContentScale.Crop,
-                modifier = Modifier
-                    .padding(3.dp)
-                    .size(80.dp)
-                    .clip(emblemInnerShape),
-            )
+            androidx.compose.material3.Surface(
+                shape = emblemOuterShape,
+                color = cardBg,
+                shadowElevation = if (isDark) 0.dp else 6.dp,
+                border = androidx.compose.foundation.BorderStroke(PiSpacing.hairlineThin, hairline),
+            ) {
+                androidx.compose.foundation.Image(
+                    painter = androidx.compose.ui.res.painterResource(id = app.pi.R.drawable.pi_welcome_emblem),
+                    contentDescription = tr("Pi 形象图标", "Pi emblem"),
+                    contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                    modifier = Modifier
+                        .padding(3.dp)
+                        .size(80.dp)
+                        .clip(emblemInnerShape),
+                )
+            }
         }
-        Spacer(Modifier.height(18.dp))
+        Spacer(Modifier.height(20.dp))
         Text(
             text = greeting,
-            style = app.pi.ui.components.PiType.title.copy(fontWeight = FontWeight.SemiBold),
+            style = app.pi.ui.components.PiType.title.copy(
+                fontWeight = FontWeight.SemiBold,
+                letterSpacing = (-0.25).sp,
+            ),
             color = MaterialTheme.colorScheme.onSurface,
             textAlign = androidx.compose.ui.text.style.TextAlign.Center,
             maxLines = 2,

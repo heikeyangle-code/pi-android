@@ -31,7 +31,6 @@ import androidx.compose.material.icons.outlined.Lightbulb
 import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -117,10 +116,7 @@ import app.pi.ui.render.rich.svg.PiSvgFenceView
 import app.pi.ui.theme.PiPalette
 import app.pi.ui.theme.PiTheme
 import java.io.File
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import org.intellij.markdown.MarkdownElementTypes
 import org.intellij.markdown.MarkdownTokenTypes
 import org.intellij.markdown.ast.ASTNode
@@ -374,13 +370,6 @@ private fun PiMarkdownDetailsBlock(
             }
         },
     )
-}
-
-private fun isVisibleBlockNode(node: ASTNode): Boolean = when (node.type) {
-    MarkdownTokenTypes.EOL,
-    MarkdownTokenTypes.WHITE_SPACE,
-    MarkdownElementTypes.LINK_DEFINITION -> false
-    else -> true
 }
 
 @Composable

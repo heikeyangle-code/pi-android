@@ -5,6 +5,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.BitmapRegionDecoder
 import android.graphics.Rect
+import android.os.Build
 import android.util.Base64
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -33,7 +34,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -50,7 +50,6 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -781,8 +780,12 @@ private fun decodePiImageRegion(
         is PiImageViewerSource.Wire -> Base64.decode(image.base64, Base64.DEFAULT)
         is PiImageViewerSource.HostFile -> image.file.readBytes()
     }
-    @Suppress("DEPRECATION")
-    val decoder = BitmapRegionDecoder.newInstance(bytes, 0, bytes.size, false) ?: return null
+    val decoder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        BitmapRegionDecoder.newInstance(bytes, 0, bytes.size)
+    } else {
+        @Suppress("DEPRECATION")
+        BitmapRegionDecoder.newInstance(bytes, 0, bytes.size, false)
+    } ?: return null
     try {
         if (decoder.width != source.width || decoder.height != source.height) return null
         decoder.decodeRegion(

@@ -1,41 +1,31 @@
 [versions]
-# Markdown AST parser (JetBrains CommonMark + GFM, pure JVM — rendered natively
-# by Pi's own Compose renderer in app.pi.ui.render without third-party UI wrappers).
-jetbrainsMarkdown = "0.7.9"
-
-# AGP 8.13 is the stable line; the androidx versions below are the newest that
-# still declare AGP 8.x in their AAR metadata. androidx releases from late 2025
-# onwards require AGP 9.1+, which is a major-version upgrade with its own DSL
-# changes — not worth taking on for a first working build.
-agp = "8.13.2"
-kotlin = "2.2.21"
-coroutines = "1.9.0"
-serializationJson = "1.9.0"
+# Late-2026 stable toolchain: AGP 9.5.3 (built-in Kotlin, Gradle 9.6.0),
+# Kotlin 2.4.21, Jetpack Compose BOM 2026.12.00 (Compose 1.13.1 + Material3 1.5.0).
+agp = "9.5.3"
+kotlin = "2.4.21"
+coroutines = "1.11.0"
+serializationJson = "1.13.0"
 junit = "4.13.2"
-
-composeBom = "2025.06.01"
-coreKtx = "1.16.0"
-activityCompose = "1.10.1"
-lifecycle = "2.9.1"
-webkit = "1.13.0"
+composeBom = "2026.12.00"
+coreKtx = "1.19.1"
+activityCompose = "1.13.0"
+lifecycle = "2.11.1"
+webkit = "1.18.0"
 exifinterface = "1.4.2"
 
-# Jetpack Media3: official hardware video editing (Transformer), built-in & custom
-# GLSL video effects (GlEffect), and Inspector (MetadataRetriever + FrameExtractor).
-# 1.11.1 declares minCompileSdk=36, minAndroidGradlePluginVersion=1.0.0, compatible
-# with AGP 8.13.2 and compileSdk 37.
+# Jetpack Media3: hardware video editing (Transformer), built-in & custom GLSL
+# effects (GlEffect), ExoPlayer playback, and Inspector (MetadataRetriever + FrameExtractor).
 media3 = "1.11.1"
 shizuku = "13.1.5"
 
-# Rich rendering (Phase 2–5): AndroidSVG (Apache-2.0), jsoup (MIT), SnakeYAML (Apache-2.0).
+# Markdown AST & rich rendering: JetBrains CommonMark/GFM, AndroidSVG, jsoup, SnakeYAML.
+jetbrainsMarkdown = "0.7.18"
 androidsvg = "1.4"
-jsoup = "1.18.3"
-snakeyaml = "2.4"
+jsoup = "1.24.1"
+snakeyaml = "2.7"
 
-# Termux's native Android terminal engine (terminal-emulator + terminal-view):
-# real kernel forkpty / TIOCSWINSZ / SIGWINCH via libtermux.so + 60fps native
-# Android Canvas renderer with CJK/IME, selection handles, pinch-zoom & scrollback.
-# Pure Java + C JNI — no Kotlin metadata ceiling.
+# Termux native Android terminal engine (terminal-emulator + terminal-view):
+# real kernel forkpty / TIOCSWINSZ / SIGWINCH via libtermux.so + 60fps Canvas renderer.
 termuxTerminal = "v0.118.1"
 
 [libraries]
@@ -44,7 +34,7 @@ kotlinx-serialization-json = { module = "org.jetbrains.kotlinx:kotlinx-serializa
 kotlinx-coroutines-core = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-core", version.ref = "coroutines" }
 junit = { module = "junit:junit", version.ref = "junit" }
 
-# --- android ---
+# --- android & compose ---
 compose-bom = { module = "androidx.compose:compose-bom", version.ref = "composeBom" }
 compose-ui = { module = "androidx.compose.ui:ui" }
 compose-ui-graphics = { module = "androidx.compose.ui:ui-graphics" }
@@ -71,24 +61,18 @@ media3-inspector-frame = { module = "androidx.media3:media3-inspector-frame", ve
 shizuku-api = { module = "dev.rikka.shizuku:api", version.ref = "shizuku" }
 shizuku-provider = { module = "dev.rikka.shizuku:provider", version.ref = "shizuku" }
 
-# --- markdown ---
-# JetBrains CommonMark + GFM AST parser (pure JVM, zero Kotlin metadata conflicts).
+# --- markdown & rich rendering ---
 jetbrains-markdown = { module = "org.jetbrains:markdown", version.ref = "jetbrainsMarkdown" }
-
-# --- rich rendering ---
 androidsvg = { module = "com.caverock:androidsvg-aar", version.ref = "androidsvg" }
 jsoup = { module = "org.jsoup:jsoup", version.ref = "jsoup" }
 snakeyaml = { module = "org.yaml:snakeyaml", version.ref = "snakeyaml" }
 
 # --- terminal engine ---
-# Termux's official native terminal engine (terminal-emulator with libtermux.so
-# kernel forkpty/TIOCSWINSZ/SIGWINCH + 60fps hardware-accelerated terminal-view).
 termux-terminal-emulator = { module = "com.github.termux.termux-app:terminal-emulator", version.ref = "termuxTerminal" }
 termux-terminal-view = { module = "com.github.termux.termux-app:terminal-view", version.ref = "termuxTerminal" }
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }
-kotlin-android = { id = "org.jetbrains.kotlin.android", version.ref = "kotlin" }
 kotlin-jvm = { id = "org.jetbrains.kotlin.jvm", version.ref = "kotlin" }
 kotlin-compose = { id = "org.jetbrains.kotlin.plugin.compose", version.ref = "kotlin" }
 kotlin-serialization = { id = "org.jetbrains.kotlin.plugin.serialization", version.ref = "kotlin" }

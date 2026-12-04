@@ -1,10 +1,8 @@
 package app.pi.ui.settings
 
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.layout.offset
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -20,7 +18,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.HorizontalDivider
@@ -33,7 +30,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import app.pi.i18n.tr
@@ -236,36 +232,6 @@ internal fun PiSettingsHairline(inset: Dp = PiSettingsMetrics.dividerInset) {
     )
 }
 
-/**
- * 卡内长列表的收敛动作：一条**正文动作**（v2 `Models()` 那一版），不是第二颗按钮。
- *
- * 「模型」屏的厂商卡与「扩展包与项目信任」屏的三个资源种类是同一个需要：一屏里的一类东西
- * 可能有十几行（实机：主题 14 个），整段铺出来会把下面所有分区推到屏外。原来这条动作只在
- * `ModelsScreen` 里内联写过一次，第二个调用点各写一遍就会各自决定字色、字号与按压面 ——
- * 本仓库已经有「同一个语义两处两种写法」的账（来源徽标就曾在这页写「（当前工作区）」、
- * 在工作区屏写「项目 .pi」）。所以它是共用件，放在设置面的取值表文件里。
- *
- * 字色与字号照 v2：`t12` + `--accent`（这里就是 `text.meta` + `primary`，与
- * `ModelsScreen` 原来那条逐字相同，不新增任何颜色）；按压面是整行加
- * `notePaddingVertical`。**水平位置由调用方给**：本页的卡里行自带 `14` 横向内边距，
- * 而模型屏的厂商卡外层已经缩进 14，两种落点只能由卡自己决定。
- */
-@Composable
-internal fun PiSettingsListExpander(
-    label: String,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    Text(
-        label,
-        modifier = modifier
-            .fillMaxWidth()
-            .clickable(onClick = onClick)
-            .padding(vertical = PiSettingsMetrics.notePaddingVertical),
-        style = PiTheme.text.meta,
-        color = PiTheme.palette.accent,
-    )
-}
 
 /**
  * 设置面唯一的一种卡：圆角 10、`surfaceContainerLow` 底、1px `outlineVariant` 描边，

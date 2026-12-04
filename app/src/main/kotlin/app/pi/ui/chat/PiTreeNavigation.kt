@@ -40,10 +40,6 @@ internal fun summaryPromptShown(skipPromptSetting: Boolean): Boolean = !skipProm
 internal fun wantsSummary(choice: BranchSummaryChoice, skipPromptSetting: Boolean): Boolean =
     summaryPromptShown(skipPromptSetting) && choice != BranchSummaryChoice.NoSummary
 
-/** Whether the answer needs the instructions editor before it can be dispatched. */
-internal fun needsCustomInstructions(choice: BranchSummaryChoice): Boolean =
-    choice == BranchSummaryChoice.SummarizeWithPrompt
-
 /**
  * 跳转之后 App 必须自己判断的一件事：**要不要重建对话**。
  *

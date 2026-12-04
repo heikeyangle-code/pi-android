@@ -215,7 +215,7 @@ internal fun ToolsScreen(
 
     val listState = androidx.compose.foundation.lazy.rememberLazyListState()
     val scrolled by remember(listState) {
-        androidx.compose.runtime.derivedStateOf { listState.canScrollBackward }
+        androidx.compose.runtime.computedStateOf { listState.canScrollBackward }
     }
     Column(Modifier.fillMaxSize().settingsPageTopInset(contentPadding)) {
         PiTopBar(
@@ -240,13 +240,13 @@ internal fun ToolsScreen(
             verticalArrangement = Arrangement.spacedBy(PiSettingsMetrics.groupGap),
         ) {
             toolsError?.let { err ->
-                item(key = "error") { PiInfoNote(err, tone = palette.warning) }
+                item(key = "error", contentType = "info_note") { PiInfoNote(err, tone = palette.warning) }
             }
             notice?.let { msg ->
-                item(key = "notice") { PiInfoNote(msg, tone = palette.success) }
+                item(key = "notice", contentType = "info_note") { PiInfoNote(msg, tone = palette.success) }
             }
             if (pendingReload) {
-                item(key = "pending-reload") {
+                item(key = "pending-reload", contentType = "banner_card") {
                     PiSettingsCard {
                         Row(
                             modifier = Modifier
@@ -288,7 +288,7 @@ internal fun ToolsScreen(
             }
 
             // 1. 当前会话与默认工具总开关
-            item(key = "tools-header") {
+            item(key = "tools-header", contentType = "section_hdr") {
                 Column(verticalArrangement = Arrangement.spacedBy(PiSpacing.small)) {
                     PiSettingsSectionHeader(
                         title = if (tools == null) {
@@ -335,7 +335,7 @@ internal fun ToolsScreen(
             }
 
             if (builtinCore.isNotEmpty()) {
-                item(key = "tools-core") {
+                item(key = "tools-core", contentType = "tools_section") {
                     ToolGroupCard(
                         title = tr("内置核心工具", "Built-in Core Tools"),
                         tools = builtinCore,
@@ -346,7 +346,7 @@ internal fun ToolsScreen(
             }
 
             if (builtinExt.isNotEmpty()) {
-                item(key = "tools-builtin-ext") {
+                item(key = "tools-builtin-ext", contentType = "tools_section") {
                     ToolGroupCard(
                         title = tr("Pi 内置高级工具", "Pi Built-in Extension Tools"),
                         tools = builtinExt,
@@ -357,7 +357,7 @@ internal fun ToolsScreen(
             }
 
             if (extraTools.isNotEmpty()) {
-                item(key = "tools-extra") {
+                item(key = "tools-extra", contentType = "tools_section") {
                     ToolGroupCard(
                         title = tr("扩展与 MCP 工具 · ${extraTools.size}", "Extension & MCP Tools · ${extraTools.size}"),
                         tools = extraTools,
@@ -369,7 +369,7 @@ internal fun ToolsScreen(
 
             // 2. Codemode 工具编排（Pi 1.6.1 官方 SDK 设置）
             if (codemodeModeSetting != null || codemodeBudgetSetting != null) {
-                item(key = "codemode-section") {
+                item(key = "codemode-section", contentType = "settings_section") {
                     Column(verticalArrangement = Arrangement.spacedBy(PiSettingsMetrics.groupHeaderGap)) {
                         PiSettingsSectionHeader(
                             title = tr("Codemode 脚本工具编排", "Codemode Tool Orchestration"),
@@ -434,7 +434,7 @@ internal fun ToolsScreen(
             }
 
             // 3. Shell 与工具卡显示（Pi 1.6.1 官方 shellPath / shellCommandPrefix + 展开行为）
-            item(key = "shell-display") {
+            item(key = "shell-display", contentType = "settings_section") {
                 Column(verticalArrangement = Arrangement.spacedBy(PiSettingsMetrics.groupHeaderGap)) {
                     PiSettingsSectionHeader(tr("Shell 与显示", "Shell & Display"))
                     PiSettingsCard {

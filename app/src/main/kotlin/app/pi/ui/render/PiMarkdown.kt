@@ -327,8 +327,6 @@ private fun prepareAndParseDocument(markdown: String, streaming: Boolean): Parse
         }
     }.getOrNull()
 
-internal fun piMarkdownSource(markdown: String): String = PiLatex.preprocess(markdown)
-
 internal fun piDisplayMathIsStandalone(markdown: String): Boolean {
     if (!markdown.contains("$$")) return false
     var seen = false

@@ -70,9 +70,6 @@ val XmlNode.childCount: Int get() = children.size
 /** True when the element has neither children nor text. */
 val XmlNode.isEmptyElement: Boolean get() = children.isEmpty() && text == null
 
-/** The copyable path of one attribute, e.g. `/root/item[2]/@id`. */
-fun XmlNode.attributePath(attribute: XmlAttribute): String = "$path/@${attribute.name}"
-
 /** The bounds for one XML tree; defaults are the plan's `§十五` numbers. */
 data class XmlTreeLimits(
     /** Maximum source length in `String` characters (the plan's 256 KiB). */

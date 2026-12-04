@@ -3,7 +3,6 @@ package app.pi.i18n
 import android.content.Context
 import android.content.res.Configuration
 import android.content.res.Resources
-import android.os.Build
 import androidx.annotation.StringRes
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -140,14 +139,8 @@ object PiLocale {
         return app.createConfigurationContext(config).resources
     }
 
-    private fun primaryLocale(config: Configuration): Locale {
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && !config.locales.isEmpty) {
-            config.locales.get(0) ?: Locale.getDefault()
-        } else {
-            @Suppress("DEPRECATION")
-            config.locale ?: Locale.getDefault()
-        }
-    }
+    private fun primaryLocale(config: Configuration): Locale =
+        if (!config.locales.isEmpty) config.locales[0] ?: Locale.getDefault() else Locale.getDefault()
 
     private fun isLocaleChinese(locale: Locale): Boolean =
         locale.language.equals("zh", ignoreCase = true)

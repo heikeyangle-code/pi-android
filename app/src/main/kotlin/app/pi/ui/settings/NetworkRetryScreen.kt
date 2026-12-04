@@ -20,7 +20,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.computedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -63,7 +63,7 @@ internal fun NetworkRetryScreen(
     val palette = PiTheme.palette
     val listState = rememberLazyListState()
     val scrolled by remember(listState) {
-        derivedStateOf { listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0 }
+        computedStateOf { listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0 }
     }
     var editing by remember { mutableStateOf<PiSetting?>(null) }
     var advancedExpanded by remember(highlightKey) { mutableStateOf(highlightKey in ADVANCED_NETWORK_KEYS) }
@@ -197,7 +197,7 @@ internal fun NetworkRetryScreen(
             verticalArrangement = Arrangement.spacedBy(PiSettingsMetrics.groupGap),
         ) {
             // 1. 连接与代理
-            item(key = "connection") {
+            item(key = "connection", contentType = "settings_section") {
                 Column(verticalArrangement = Arrangement.spacedBy(PiSettingsMetrics.groupHeaderGap)) {
                     PiSettingsSectionHeader(tr("连接与代理", "Connection & Proxy"))
                     PiSettingsCard {
@@ -248,7 +248,7 @@ internal fun NetworkRetryScreen(
             }
 
             // 2. 自动重试
-            item(key = "retry") {
+            item(key = "retry", contentType = "settings_section") {
                 Column(verticalArrangement = Arrangement.spacedBy(PiSettingsMetrics.groupHeaderGap)) {
                     PiSettingsSectionHeader(tr("自动重试", "Auto-Retry"))
                     PiSettingsCard {
@@ -314,7 +314,7 @@ internal fun NetworkRetryScreen(
             }
 
             // 3. 高级网络与 Provider 底层参数（默认折叠，防止误调）
-            item(key = "advanced-network") {
+            item(key = "advanced-network", contentType = "settings_section") {
                 Column(verticalArrangement = Arrangement.spacedBy(PiSettingsMetrics.groupHeaderGap)) {
                     PiSettingsSectionHeader(tr("高级参数", "Advanced"))
                     PiSettingsCard {

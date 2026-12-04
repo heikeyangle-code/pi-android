@@ -48,7 +48,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.computedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -119,7 +119,7 @@ fun AppearanceScreen(
     val systemDark = isSystemInDarkTheme()
     val listState = rememberLazyListState()
     val scrolled by remember(listState) {
-        derivedStateOf { listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0 }
+        computedStateOf { listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0 }
     }
 
     fun readStr(key: String, fallback: String): String =
@@ -196,7 +196,7 @@ fun AppearanceScreen(
         formatSpCompact(activeProfile.styles.code.fontSize.value)
     }
     val showStickyPreview by remember(listState) {
-        derivedStateOf { listState.firstVisibleItemIndex >= 1 }
+        computedStateOf { listState.firstVisibleItemIndex >= 1 }
     }
     val thinkingDisplay = when {
         hideThinking -> "hidden"
@@ -257,7 +257,7 @@ fun AppearanceScreen(
             verticalArrangement = Arrangement.spacedBy(PiSettingsMetrics.groupGap),
         ) {
             // 1. Hero WYSIWYG Live Preview Card
-            item(key = "preview") {
+            item(key = "preview", contentType = "preview_card") {
                 LiveAppearancePreviewCard(
                     activeThemeName = activeDisplayTheme,
                     showTimestamps = showTimestamps,
@@ -268,7 +268,7 @@ fun AppearanceScreen(
             }
 
             // 2. Hero Theme Studio Entry Card (front-and-center, outside the horizontal scroll)
-            item(key = "theme-studio-hero") {
+            item(key = "theme-studio-hero", contentType = "hero_card") {
                 ThemeStudioHeroCard(
                     onOpenStudio = { showStudioSheet = true },
                     onImportTheme = { showImportSheet = true },
@@ -277,7 +277,7 @@ fun AppearanceScreen(
             }
 
             // 3. Theme Section (Follow System Auto-Switch + Quick Search + Visual Gallery)
-            item(key = "theme") {
+            item(key = "theme", contentType = "settings_section") {
                 var themeQuery by remember { mutableStateOf("") }
                 val activeTargetName = if (followSystem) {
                     if (activePairSlot == PairSlot.Light) lightSlot else darkSlot
@@ -484,7 +484,7 @@ fun AppearanceScreen(
                             contentPadding = PaddingValues(horizontal = PiSettingsMetrics.pageHorizontal),
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            items(visibleThemes, key = { it.name }) { entry ->
+                            items(visibleThemes, key = { it.name }, contentType = { "theme_row" }) { entry ->
                                 val isSelected = entry.name == activeTargetName
                                 ThemeGalleryCard(
                                     entry = entry,
@@ -516,7 +516,7 @@ fun AppearanceScreen(
             }
 
             // 3. Typography & Reading Section (All inline 1-tap selectors!)
-            item(key = "typography") {
+            item(key = "typography", contentType = "settings_section") {
                 Column(verticalArrangement = Arrangement.spacedBy(PiSettingsMetrics.groupHeaderGap)) {
                     AppearanceSectionHeader(tr("字体与排版", "Typography & Reading"))
                     PiSettingsCard {
@@ -681,7 +681,7 @@ fun AppearanceScreen(
             }
 
             // 4. Chat Display & Rendering Section
-            item(key = "display") {
+            item(key = "display", contentType = "settings_section") {
                 Column(verticalArrangement = Arrangement.spacedBy(PiSettingsMetrics.groupHeaderGap)) {
                     AppearanceSectionHeader(tr("对话显示与渲染", "Chat Display & Rendering"))
                     PiSettingsCard {
@@ -761,7 +761,7 @@ fun AppearanceScreen(
             }
 
             // 5. Language Section
-            item(key = "language") {
+            item(key = "language", contentType = "settings_section") {
                 Column(verticalArrangement = Arrangement.spacedBy(PiSettingsMetrics.groupHeaderGap)) {
                     AppearanceSectionHeader(tr("语言", "Language"))
                     PiSettingsCard {

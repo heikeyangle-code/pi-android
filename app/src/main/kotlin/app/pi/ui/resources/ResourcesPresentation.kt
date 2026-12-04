@@ -253,10 +253,3 @@ fun sourceView(source: String, kind: String, name: String?, version: String?, pi
     }
 }
 
-/** 一个已配置包那一行的标签：层级 + 来源种类 + 固定 + 过滤。 */
-fun packageTags(scope: String, filtered: Boolean, installed: Boolean, view: SourceView): List<String> = buildList {
-    add(if (scope == "project") tr("本项目", "Project") else tr("全局", "Global"))
-    addAll(view.tags)
-    if (filtered) add(tr("只加载其中一部分", "Filtered"))
-    if (!installed) add(tr("没装好", "Not installed"))
-}

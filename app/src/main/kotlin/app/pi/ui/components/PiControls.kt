@@ -214,66 +214,6 @@ fun PiSecondaryButton(
     }
 }
 
-@Composable
-fun PiDestructiveButton(
-    label: String,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-    enabled: Boolean = true,
-    compact: Boolean = false,
-) = PiPrimaryButton(
-    label = label,
-    onClick = onClick,
-    modifier = modifier,
-    enabled = enabled,
-    tone = PiTheme.palette.error,
-    compact = compact,
-    destructive = true,
-)
-
-@Composable
-fun PiTextAction(
-    label: String,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-    enabled: Boolean = true,
-    tone: Color? = null,
-    leadingIcon: ImageVector? = null,
-) {
-    val view = LocalView.current
-    val interactionSource = remember { MutableInteractionSource() }
-    val fg = tone ?: PiTheme.palette.accent
-    Row(
-        modifier = modifier
-            .piPressScale(interactionSource, pressedScale = 0.96f, enabled = enabled)
-            .height(36.dp)
-            .graphicsLayer { alpha = if (enabled) 1f else 0.42f }
-            .clip(RoundedCornerShape(8.dp))
-            .clickable(
-                interactionSource = interactionSource,
-                indication = ripple(color = fg),
-                enabled = enabled,
-                role = Role.Button,
-            ) {
-                PiTactile.click(view)
-                onClick()
-            }
-            .padding(horizontal = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally),
-    ) {
-        if (leadingIcon != null) {
-            Icon(leadingIcon, contentDescription = null, modifier = Modifier.size(15.dp), tint = fg)
-        }
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Medium),
-            color = fg,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-    }
-}
 
 @Composable
 fun PiIconSquareButton(

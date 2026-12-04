@@ -29,7 +29,6 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -256,7 +255,7 @@ fun ModelPickerSheet(
                     val groups = shown.groupBy { it.provider.orEmpty() }
                     groups.forEach { (provider, inGroup) ->
                         if (groups.size > 1) {
-                            item(key = "hdr:$provider") {
+                            item(key = "hdr:$provider", contentType = "provider_hdr") {
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -282,7 +281,7 @@ fun ModelPickerSheet(
                                 }
                             }
                         }
-                        items(inGroup.size, key = { idx -> "$provider:$idx:${inGroup[idx].id}" }) { idx ->
+                        items(inGroup.size, key = { idx -> "$provider:$idx:${inGroup[idx].id}" }, contentType = { "model_row" }) { idx ->
                             val model = inGroup[idx]
                             ModelRow(
                                 model = model,

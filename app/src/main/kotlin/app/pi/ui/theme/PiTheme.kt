@@ -389,6 +389,7 @@ val PiProseFamily: FontFamily = FontFamily(
 internal val piLineHeightStyle: LineHeightStyle = LineHeightStyle(
     alignment = LineHeightStyle.Alignment.Center,
     trim = LineHeightStyle.Trim.Both,
+    mode = LineHeightStyle.Mode.PerLine,
 )
 
 /**

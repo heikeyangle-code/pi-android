@@ -224,7 +224,7 @@ fun ModelsScreen(
 
     val listState = androidx.compose.foundation.lazy.rememberLazyListState()
     val scrolled by remember(listState) {
-        androidx.compose.runtime.derivedStateOf { listState.canScrollBackward }
+        androidx.compose.runtime.computedStateOf { listState.canScrollBackward }
     }
 
     fun triggerCatalogRefresh() {

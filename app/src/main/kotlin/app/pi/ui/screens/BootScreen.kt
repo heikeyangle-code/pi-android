@@ -60,17 +60,16 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalView
+import app.pi.ui.components.PiTactile
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
@@ -109,7 +108,7 @@ fun BootScreen(
     onFallbackSystem: (GuestSystem) -> Unit = {},
 ) {
     val palette = PiTheme.palette
-    val haptic = LocalHapticFeedback.current
+    val view = LocalView.current
     val isDark = MaterialTheme.colorScheme.background.let { (it.red + it.green + it.blue) / 3f < 0.5f }
 
     Box(
@@ -163,7 +162,7 @@ fun BootScreen(
                         enabled = true,
                         highlighted = true,
                         onClick = {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            PiTactile.tick(view)
                             onChooseSystem(GuestSystem.Ubuntu)
                         },
                     )
@@ -191,7 +190,7 @@ fun BootScreen(
                         enabled = termuxCap.supported,
                         highlighted = false,
                         onClick = {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            PiTactile.tick(view)
                             onChooseSystem(GuestSystem.Termux)
                         },
                     )
@@ -210,7 +209,7 @@ fun BootScreen(
                     BootButton(
                         label = tr("开始准备", "Get started"),
                         onClick = {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            PiTactile.tick(view)
                             onRetry()
                         },
                         icon = Icons.AutoMirrored.Filled.ArrowForward,
@@ -268,7 +267,7 @@ fun BootScreen(
                             BootButton(
                                 label = failure.primaryActionLabel,
                                 onClick = {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    PiTactile.tick(view)
                                     onRetry()
                                 },
                                 modifier = Modifier.weight(1f),
@@ -276,9 +275,7 @@ fun BootScreen(
                             BootButton(
                                 label = secondary.label,
                                 onClick = {
-                                    haptic.performHapticFeedback(
-                                        if (secondary.destructive) HapticFeedbackType.LongPress else HapticFeedbackType.TextHandleMove,
-                                    )
+                                    if (secondary.destructive) PiTactile.reject(view) else PiTactile.tick(view)
                                     when (secondary.mode) {
                                         EngineFailure.RecoveryAction.ResetSystem -> onRebuild()
                                         EngineFailure.RecoveryAction.Retry,
@@ -295,7 +292,7 @@ fun BootScreen(
                         BootButton(
                             label = failure.primaryActionLabel,
                             onClick = {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                PiTactile.tick(view)
                                 onRetry()
                             },
                             modifier = Modifier.fillMaxWidth(),
@@ -307,7 +304,7 @@ fun BootScreen(
                         BootFallbackButton(
                             fallback = fallback,
                             onClick = {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                PiTactile.tick(view)
                                 onFallbackSystem(fallback.system)
                             },
                         )
@@ -837,7 +834,7 @@ private fun BootFailureHeaderBadge(
 private fun BootFailureCard(failure: EngineFailure) {
     val palette = PiTheme.palette
     val context = LocalContext.current
-    val haptic = LocalHapticFeedback.current
+    val view = LocalView.current
     var copied by remember(failure) { mutableStateOf(false) }
     var detailsExpanded by remember(failure) { mutableStateOf(false) }
     val hasDetail = !failure.detail.isNullOrBlank()
@@ -872,7 +869,7 @@ private fun BootFailureCard(failure: EngineFailure) {
                             .weight(1f)
                             .clip(RoundedCornerShape(8.dp))
                             .clickable(role = Role.Button) {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                PiTactile.tick(view)
                                 detailsExpanded = !detailsExpanded
                             }
                             .padding(vertical = 4.dp),
@@ -901,7 +898,7 @@ private fun BootFailureCard(failure: EngineFailure) {
                             .clip(RoundedCornerShape(8.dp))
                             .background(MaterialTheme.colorScheme.surfaceContainerHigh)
                             .clickable(role = Role.Button) {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                PiTactile.tick(view)
                                 val dump = buildString {
                                     append("[")
                                     append(failure.system.name)

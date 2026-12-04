@@ -250,14 +250,6 @@ internal fun itemIndexOfVisibleRow(
     headerRows: Int,
 ): Int = visibleRow - hiddenRows(visibleRows, renderWindow, windowOpen) + headerRows
 
-internal fun visibleRowOfItemIndex(
-    itemIndex: Int,
-    visibleRows: Int,
-    renderWindow: Int,
-    windowOpen: Boolean,
-    headerRows: Int,
-): Int = itemIndex + hiddenRows(visibleRows, renderWindow, windowOpen) - headerRows
-
 internal fun earlierRowHeightPx(iconPx: Int, textHeightPx: Int, verticalPaddingPx: Int): Int =
     maxOf(iconPx, textHeightPx) + verticalPaddingPx
 

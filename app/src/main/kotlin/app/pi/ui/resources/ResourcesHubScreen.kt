@@ -45,7 +45,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -219,7 +218,7 @@ private fun Hub(
 ) {
     val listState = androidx.compose.foundation.lazy.rememberLazyListState()
     val scrolled by remember(listState) {
-        androidx.compose.runtime.derivedStateOf { listState.canScrollBackward }
+        androidx.compose.runtime.computedStateOf { listState.canScrollBackward }
     }
     Column(Modifier.fillMaxSize()) {
     PiTopBar(
@@ -238,7 +237,7 @@ private fun Hub(
         model.error?.let { item { PiInfoNote(it, tone = PiTheme.palette.error) } }
 
         if (model.pendingReload) {
-            item {
+            item(key = "pending-reload", contentType = "banner_card") {
                 ModelsCard(accent = true) {
                     Row(
                         Modifier.fillMaxWidth().padding(ModelsCardPadding),
@@ -255,9 +254,9 @@ private fun Hub(
             }
         }
 
-        item { TrustCard(model, onSettingsSynced) }
+        item(key = "trust-card", contentType = "trust_card") { TrustCard(model, onSettingsSynced) }
 
-        item {
+        item(key = "layer-seg", contentType = "seg_bar") {
             PiSeg(
                 options = listOf(tr("全局视图", "Global View"), tr("本项目视图", "Project View")),
                 selectedIndex = if (model.effectiveLayer == Layer.Global) 0 else 1,
@@ -272,7 +271,7 @@ private fun Hub(
             )
         }
 
-        item {
+        item(key = "loaded-resources", contentType = "hub_section") {
             val palette = PiTheme.palette
             Column(verticalArrangement = Arrangement.spacedBy(PiSpacing.small)) {
                 ModelsSectionLabel(
@@ -320,7 +319,7 @@ private fun Hub(
             }
         }
 
-        item {
+        item(key = "packages-section", contentType = "hub_section") {
             Column(verticalArrangement = Arrangement.spacedBy(PiSpacing.small)) {
                 ModelsSectionLabel(tr("扩展包", "Packages"))
                 ModelsCard {
@@ -335,7 +334,7 @@ private fun Hub(
             }
         }
 
-        item {
+        item(key = "flags-section", contentType = "hub_section") {
             Column(verticalArrangement = Arrangement.spacedBy(PiSpacing.small)) {
                 ModelsSectionLabel(tr("参数与选项", "Flags & Options"))
                 ModelsCard {
@@ -373,7 +372,7 @@ private fun Hub(
                 "$tag: ${d.message}$loc"
             }
         if (problems.isNotEmpty()) {
-            item {
+            item(key = "problems", contentType = "diagnostics_card") {
                 Column(verticalArrangement = Arrangement.spacedBy(PiSpacing.small)) {
                     ModelsSectionLabel(tr("pi 报告的问题 · ${problems.size}", "Issues Reported by Pi · ${problems.size}"))
                     ModelsCard {

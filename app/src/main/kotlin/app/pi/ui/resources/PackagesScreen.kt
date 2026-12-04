@@ -36,7 +36,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.computedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -171,7 +171,7 @@ internal fun PackagesScreen(
         }
     }
     val listState = rememberLazyListState()
-    val scrolled by remember(listState) { derivedStateOf { listState.canScrollBackward } }
+    val scrolled by remember(listState) { computedStateOf { listState.canScrollBackward } }
 
     Column(Modifier.fillMaxSize()) {
         PiTopBar(

@@ -1,20 +1,17 @@
-import org.jetbrains.kotlin.gradle.dsl.JvmTarget
-
 plugins {
     alias(libs.plugins.android.application)
-    alias(libs.plugins.kotlin.android)
     alias(libs.plugins.kotlin.compose)
 }
 
 android {
     namespace = "app.pi"
-    // SDK 37 ships as a *minor-version* platform: there is no `platforms;android-37`
-    // package, only 37.0/37.1/37.2. AGP 8.13.2 supports that scheme through
-    // `compileSdkMinor`; `compileSdk = 37` alone resolves to the nonexistent
-    // `platforms;android-37`. The minor setter must come *after* `compileSdk` —
-    // it reads the API level already set on the extension.
-    compileSdk = 37
-    compileSdkMinor = 0
+    // AGP 9 structured compileSdk DSL targeting Android 17 minor release 37.1
+    // (required by Jetpack Compose 1.13.1 / BOM 2026.12.00).
+    compileSdk {
+        version = release(37) {
+            minorApiLevel = 1
+        }
+    }
 
     // ---------------------------------------------------------------------
     // targetSdk is a *runtime capability switch*, not a style choice.
@@ -212,11 +209,6 @@ android {
     }
 }
 
-kotlin {
-    compilerOptions {
-        jvmTarget.set(JvmTarget.JVM_17)
-    }
-}
 
 dependencies {
     implementation(project(":protocol"))

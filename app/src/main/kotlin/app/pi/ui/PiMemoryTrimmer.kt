@@ -20,7 +20,7 @@ import app.pi.ui.render.rich.svg.clearPiMermaidDrawCache
 import app.pi.ui.render.rich.svg.clearPiSvgDrawCache
 
 /**
- * 进程级统一内存裁剪器：接入 `MainActivity.onTrimMemory` / `onLowMemory` 与会话切换。
+ * 进程级统一内存裁剪器：接入 `MainActivity.onTrimMemory` 与会话切换。
  *
  * 旧架构里 `PiImageCache.clear()` / `ParseCaches.clear()` 没有任何调用方，
  * 后台驻留时 ~76+ MiB 的位图和文本解析缓存一直占着堆内存，极易在切换应用后被 Android LMK 杀进程连带干掉 Node 引擎。
@@ -72,23 +72,4 @@ internal object PiMemoryTrimmer {
         }
     }
 
-    fun onLowMemory() {
-        PiAnimatedImages.clear()
-        ParseCaches.clear()
-        PiTreeParseCache.clear()
-        clearPiMarkdownDocCache()
-        clearPiCodeHighlightCache()
-        PiImageCache.clear()
-        PiGuestImageTransformer.clearBitmapCache()
-        clearPiMermaidDrawCache()
-        clearPiSvgDrawCache()
-        PiMermaidRenderEngine.clearCaches()
-        PiMathRenderEngine.clearCaches()
-        PiMathDrawCache.clear()
-        RowHeightCache.shared.clear()
-        PiRichBlockHeightCache.clear()
-        app.pi.update.AppUpdater.clearCache()
-        runCatching { HeadlessBrowserEngine.trimMemory(aggressive = true) }
-        runCatching { DeviceShizuku.unbindIfBound(PiApplication.context) }
-    }
 }

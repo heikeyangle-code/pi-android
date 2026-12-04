@@ -46,7 +46,6 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
@@ -55,7 +54,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.computedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -77,10 +76,8 @@ import androidx.compose.foundation.layout.ime
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
-import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.IntOffset
@@ -100,6 +97,7 @@ import app.pi.ui.components.PiDialogAction
 import app.pi.ui.components.PiDialogActions
 import app.pi.ui.components.PiDialogBody
 import app.pi.ui.components.PiDialogTitle
+import app.pi.ui.components.PiTactile
 import app.pi.ui.extension.ExtensionUiHost
 import app.pi.ui.screens.ChatScreen
 import app.pi.ui.screens.ProjectScreen
@@ -256,16 +254,21 @@ fun PiTopBar(
     actions: (@Composable RowScope.() -> Unit)? = null,
 ) {
     val palette = PiTheme.palette
-    val hairlineColor = palette.borderMuted.copy(alpha = 0.55f)
+    val hairlineAlpha = androidx.compose.animation.core.animateFloatAsState(
+        targetValue = if (scrolled) 0.55f else 0f,
+        animationSpec = tween(160),
+        label = "topbar-hairline",
+    )
     Column(
         modifier
             .fillMaxWidth()
             .background(palette.pageBg)
             .drawBehind {
-                if (scrolled) {
+                val a = hairlineAlpha.value
+                if (a > 0.005f) {
                     val strokePx = PiSpacing.hairlineThin.toPx()
                     drawLine(
-                        color = hairlineColor,
+                        color = palette.borderMuted.copy(alpha = a),
                         start = Offset(0f, size.height - strokePx / 2f),
                         end = Offset(size.width, size.height - strokePx / 2f),
                         strokeWidth = strokePx,
@@ -350,6 +353,7 @@ fun PiTopBarIcon(
         animationSpec = tween(150),
         label = "topbar-icon-bg",
     )
+    val view = LocalView.current
     val iconInteraction = remember { MutableInteractionSource() }
     Box(
         modifier = Modifier
@@ -361,7 +365,10 @@ fun PiTopBarIcon(
                 interactionSource = iconInteraction,
                 indication = LocalIndication.current,
                 onClickLabel = contentDescription,
-                onClick = onClick,
+                onClick = {
+                    PiTactile.tick(view)
+                    onClick()
+                },
             ),
         contentAlignment = Alignment.Center,
     ) {
@@ -386,7 +393,7 @@ fun PiSeg(
     disabledIndices: Set<Int> = emptySet(),
     fillWidth: Boolean = false,
 ) {
-    val haptic = LocalHapticFeedback.current
+    val view = LocalView.current
     val isDark = PiTheme.isDark
     val segSpring = spring<Color>(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMedium)
     val trackBg = if (isDark) {
@@ -447,7 +454,7 @@ fun PiSeg(
                     )
                     .clickable(enabled = enabled) {
                         if (!selected) {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            PiTactile.tick(view)
                             onSelect(index)
                         }
                     }
@@ -491,11 +498,11 @@ fun PiRoot() {
     val keyboardController = LocalSoftwareKeyboardController.current
     val rootView = LocalView.current
     val density = LocalDensity.current
-    // Wrap IME visibility in derivedStateOf so 60/120Hz keyboard slide animation frames
-    // do not recompose the entire PiRoot tree or restart LaunchedEffect on every pixel delta.
+    // Compose 1.13 computedStateOf: zero-cache boolean predicate so 60/120Hz keyboard slide
+    // frames never recompose the PiRoot tree or restart LaunchedEffect on every pixel delta.
     val imeInsets = WindowInsets.ime
     val imeVisible by remember(density) {
-        derivedStateOf { imeInsets.getBottom(density) > 0 }
+        computedStateOf { imeInsets.getBottom(density) > 0 }
     }
     var suppressStaleImePadding by remember { mutableStateOf(false) }
     LaunchedEffect(imeVisible) {

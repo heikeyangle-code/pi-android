@@ -9,9 +9,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
@@ -254,7 +252,7 @@ internal fun ProviderSheet(
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             // ---- 1. 顶部身份头 ----
-            item(key = "head") {
+            item(key = "head", contentType = "sheet_head") {
                 Row(
                     Modifier
                         .fillMaxWidth()
@@ -291,7 +289,7 @@ internal fun ProviderSheet(
 
             // ---- 状态提示条 ----
             note?.let { n ->
-                item(key = "note") {
+                item(key = "note", contentType = "info_note") {
                     val tone = if (noteWarning) palette.warning else palette.success
                     Surface(
                         onClick = { note = null },
@@ -314,7 +312,7 @@ internal fun ProviderSheet(
 
             // ---- 2. OAuth / 订阅登录独立卡片 ----
             provider.oauth?.let { oauth ->
-                item(key = "oauth") {
+                item(key = "oauth", contentType = "auth_card") {
                     val isSub = oauth.isSubscription
                     ModelsCard(accent = login != null || (configured && provider.usingOAuth)) {
                         Column(Modifier.padding(ModelsCardPadding), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -424,7 +422,7 @@ internal fun ProviderSheet(
 
             // ---- 3. API Key 独立卡片 ----
             if (provider.supportsApiKeyInput || provider.hasAmbientApiKey) {
-                item(key = "apikey") {
+                item(key = "apikey", contentType = "auth_card") {
                     ModelsCard {
                         Column(Modifier.padding(ModelsCardPadding), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                             Row(
@@ -581,7 +579,7 @@ internal fun ProviderSheet(
                     }
                 }
             } else if (provider.oauth == null) {
-                item(key = "no-auth-note") {
+                item(key = "no-auth-note", contentType = "info_note") {
                     if (custom != null) {
                         val baseUrl = (custom["baseUrl"] as? kotlinx.serialization.json.JsonPrimitive)
                             ?.takeIf { it.isString }?.content?.takeIf { it.isNotBlank() }
@@ -642,7 +640,7 @@ internal fun ProviderSheet(
             }
 
             // ---- 4. 高级配置与凭据管理 ----
-            item(key = "advanced-actions") {
+            item(key = "advanced-actions", contentType = "action_card") {
                 val canLogout = provider.statusSource == "stored" || (configured && provider.usingOAuth)
                 ModelsCard {
                     Column {
@@ -766,7 +764,7 @@ internal fun ProviderSheet(
             }
 
             // ---- 5. 模型目录（卡片化懒加载列表，兼顾大目录性能与旗舰视觉） ----
-            item(key = "models-head") {
+            item(key = "models-head", contentType = "section_hdr") {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     ModelsSectionLabel(
                         tr("可用模型（${allModels.size}）", "Models (${allModels.size})"),
@@ -792,6 +790,7 @@ internal fun ProviderSheet(
                 itemsIndexed(
                     items = filtered,
                     key = { _, m -> "m:${m.provider}/${m.id}" },
+                    contentType = { _, _ -> "provider_model_row" },
                 ) { idx, m ->
                     val isFirst = idx == 0
                     val isLast = idx == filtered.lastIndex
@@ -818,7 +817,7 @@ internal fun ProviderSheet(
                     }
                 }
             } else if (modelQuery.isNotBlank()) {
-                item(key = "m:none") {
+                item(key = "m:none", contentType = "empty_row") {
                     Text(
                         tr("没有匹配「${modelQuery.trim()}」的模型。", "No models matching \"${modelQuery.trim()}\"."),
                         style = PiTheme.text.meta,

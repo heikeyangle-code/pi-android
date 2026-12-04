@@ -95,14 +95,6 @@ internal fun toolStateLabel(state: ToolState): String = when (state) {
     ToolState.Rejected -> tr("被拒", "Blocked")
 }
 
-/** The glyph at the head of a tool card's header row (`06 §4`'s first channel). */
-internal fun toolStateGlyph(state: ToolState): String = when (state) {
-    ToolState.Running -> "…"
-    ToolState.Success -> "✓"
-    ToolState.Failed -> "✗"
-    ToolState.Rejected -> "⊘"
-}
-
 /**
  * The **word** the header prints beside the glyph, or null when the glyph says it alone
  * (decision D4).

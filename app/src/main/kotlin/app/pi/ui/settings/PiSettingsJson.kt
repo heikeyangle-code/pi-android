@@ -43,10 +43,6 @@ internal fun JsonElement?.primitiveText(): String? = when (this) {
     else -> null
 }
 
-internal fun JsonElement?.stringValue(fallback: String): String = primitiveText() ?: fallback
-
-internal fun JsonElement?.stringValueOrNull(): String? = primitiveText()
-
 internal fun JsonElement?.boolValue(fallback: Boolean): Boolean =
     when (val text = primitiveText()) {
         null -> fallback
@@ -211,15 +207,6 @@ internal fun PiSetting.intIn(store: PiSettingsStore, fallback: Int): Int {
 internal fun PiSetting.textIn(store: PiSettingsStore, fallback: String = ""): String =
     store.read(key)?.primitiveText() ?: defaultValue?.primitiveText() ?: fallback
 
-/** Number of items currently in a list-valued setting. */
-internal fun PiSetting.countIn(store: PiSettingsStore): Int {
-    val element = store.read(key) ?: defaultValue
-    return when (container) {
-        PiValueContainer.Array -> (element as? JsonArray)?.size ?: 0
-        PiValueContainer.Object -> (element as? JsonObject)?.size ?: 0
-    }
-}
-
 internal fun PiSetting.isExplicit(store: PiSettingsStore): Boolean = store.read(key) != null
 
 /**
@@ -272,19 +259,6 @@ internal fun formatTokenCount(tokens: Int): String = when {
     else -> String.format(java.util.Locale.US, "%,d", tokens)
 }
 
-/**
- * 这一行即将写入的值，pi 能不能接受。
- *
- * 判定本身在 `PiSettingsValidation.kt`（纯函数、不依赖 `PiSetting`、不 import Compose），因为
- * bare-JVM 的 `settings-validation` harness 要把它和 `main` 一起编译——本文件里的这些
- * `PiSetting` 扩展做不到这一点。这里只负责把行的 `key` 接上去。
- *
- * 编辑器接线后必须按结果分档处置：`Rejected` **禁止保存**并在 sheet 内联报错
- * （`httpIdleTimeoutMs: null` 会让 pi 起不来，见 `docs/settings-audit-impl.md` §B1）；
- * `Suspicious` 提示但允许保存（pi 自己就允许）。
- */
-internal fun PiSetting.verdictForWrite(value: JsonElement): PiValueVerdict =
-    piValueVerdict(key, value)
 
 /**
  * 对象型列表编辑器（`compaction.modelOverrides` / `thinkingBudgets` / `modelThinkingLevels`）

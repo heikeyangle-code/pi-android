@@ -22,7 +22,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.computedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -71,7 +71,7 @@ internal fun CompactionScreen(
     val palette = PiTheme.palette
     val listState = rememberLazyListState()
     val scrolled by remember(listState) {
-        derivedStateOf { listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0 }
+        computedStateOf { listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0 }
     }
     var editing by remember { mutableStateOf<PiSetting?>(null) }
     var confirmCompact by remember { mutableStateOf(false) }
@@ -156,7 +156,7 @@ internal fun CompactionScreen(
             verticalArrangement = Arrangement.spacedBy(PiSettingsMetrics.groupGap),
         ) {
             // 1. 当前会话上下文窗口状态 + 立即压缩
-            item(key = "live-context") {
+            item(key = "live-context", contentType = "status_card") {
                 LiveContextGaugeCard(
                     contextUsage = contextUsage,
                     activeModelLabel = activeModelLabel,
@@ -169,7 +169,7 @@ internal fun CompactionScreen(
             }
 
             // 2. 自动压缩策略
-            item(key = "auto-compaction") {
+            item(key = "auto-compaction", contentType = "settings_section") {
                 Column(verticalArrangement = Arrangement.spacedBy(PiSettingsMetrics.groupHeaderGap)) {
                     PiSettingsSectionHeader(tr("自动压缩", "Auto-Compaction"))
                     PiSettingsCard {
@@ -244,7 +244,7 @@ internal fun CompactionScreen(
             }
 
             // 3. 分支摘要（/tree 跳转分支）
-            item(key = "branch-summary") {
+            item(key = "branch-summary", contentType = "settings_section") {
                 Column(verticalArrangement = Arrangement.spacedBy(PiSettingsMetrics.groupHeaderGap)) {
                     PiSettingsSectionHeader(tr("分支摘要", "Branch Summary"))
                     PiSettingsCard {

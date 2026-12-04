@@ -19,10 +19,6 @@ internal fun panelRows(lines: List<String>): List<String> {
 internal fun widgetCaption(key: String): String? =
     key.trim().replace('-', ' ').replace('_', ' ').takeIf { it.isNotEmpty() }
 
-/** 一行等宽字符 [charPx] 宽、可用像素 [widthPx]（含两侧装饰 [chromePx]）→ 列数，限定在宿主能接受的范围。 */
-internal fun columnsFor(widthPx: Int, chromePx: Int, charPx: Int): Int =
-    ((widthPx - chromePx) / charPx.coerceAtLeast(1)).coerceIn(MIN_COLUMNS, MAX_COLUMNS)
-
 /** 浮点精确字宽换算列数，避免小字号下整型截断把列数多算 5%–15% 导致右边缘被裁。 */
 internal fun columnsForFloat(widthPx: Int, chromePx: Int, charPx: Float): Int =
     if (charPx <= 0f) MAX_COLUMNS

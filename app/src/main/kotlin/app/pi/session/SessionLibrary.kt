@@ -248,7 +248,7 @@ class SessionLibrary(
             name = str(o, "name")?.takeIf { it.isNotBlank() },
             firstMessage = str(o, "firstMessage").orEmpty(),
             messageCount = (o["messageCount"] as? JsonPrimitive)?.content?.toIntOrNull() ?: 0,
-            // 原样保留 guest 路径：`SessionForkLabel` 约定 parentSession 是 guest 路径，由它去映射。
+            // 原样保留 guest 路径：与 pi 会话文件头里的 `parentSession` 字段一致。
             parentSession = str(o, "parentSessionPath"),
             depth = (o["depth"] as? JsonPrimitive)?.content?.toIntOrNull() ?: 0,
             isLast = (o["isLast"] as? JsonPrimitive)?.content != "false",

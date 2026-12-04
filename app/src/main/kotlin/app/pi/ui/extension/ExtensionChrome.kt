@@ -135,5 +135,4 @@ fun ExtensionSpans(
  * rules that decide *what* a widget line is are in `ExtensionPanelRules.kt`.
  */
 
-/** The `setTitle` value, or the screen's own fallback when pi set none. */
-fun windowTitleOf(title: String?, fallback: String): String = title?.takeIf { it.isNotBlank() } ?: fallback
+

@@ -231,7 +231,7 @@ private fun TerminalTabHeader(
         val density = LocalDensity.current
         val imeInsets = WindowInsets.ime
         val imeVisible by remember(density) {
-            androidx.compose.runtime.derivedStateOf { imeInsets.getBottom(density) > 0 }
+            androidx.compose.runtime.computedStateOf { imeInsets.getBottom(density) > 0 }
         }
         HeaderIconButton(
             contentDescription = if (imeVisible) {

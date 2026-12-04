@@ -72,7 +72,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.computedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -121,7 +121,6 @@ import app.pi.ui.chat.ComposerRoute
 import app.pi.ui.chat.ChatAction
 import app.pi.ui.chat.argumentContextOf
 import app.pi.ui.chat.PiFileMentions
-import app.pi.ui.chat.PiCommandSource
 import app.pi.ui.chat.PiSlashCommand
 import app.pi.ui.chat.TailFollow
 import app.pi.ui.chat.activity.ActivityDisplayMode
@@ -318,7 +317,7 @@ internal fun ChatBody(
     // Derive IME visibility as a boolean so 60/120Hz keyboard animation frames never recompose ChatScreen.
     val imeInsets = WindowInsets.ime
     val imeVisible by remember(density) {
-        derivedStateOf { imeInsets.getBottom(density) > 0 }
+        computedStateOf { imeInsets.getBottom(density) > 0 }
     }
     val statusTopPx = WindowInsets.statusBars.getTop(density)
     val defaultTopChromePx = statusTopPx + with(density) { 52.dp.roundToPx() }
@@ -395,7 +394,7 @@ internal fun ChatBody(
     val listState = rememberLazyListState()
     // 列表离开顶部后轻微锐化悬浮顶栏双胶囊的发丝描边与层级（零高度变动、零视口抖动）。
     val topBarScrolled by remember(listState) {
-        derivedStateOf { listState.canScrollBackward }
+        computedStateOf { listState.canScrollBackward }
     }
     val context = LocalContext.current
 
@@ -1055,7 +1054,7 @@ internal fun ChatBody(
     // because it is a *key* of the follow effect: the moment the user's own scroll reaches
     // the end is the moment a paused follow has to be observed again so it can re-arm.
     val atBottom by remember(listState) {
-        derivedStateOf { !listState.canScrollForward }
+        computedStateOf { !listState.canScrollForward }
     }
 
     // 触底跟随核心信号：通过长生命周期 snapshotFlow + conflate() 连续观测真实布局与流式更新。
@@ -1152,13 +1151,13 @@ internal fun ChatBody(
     // one batch was prepended and `hiddenCount` stayed above zero permanently, which also
     // gated off the session-file read (`hiddenCount == 0`). See `reArmsEarlier`'s KDoc.
     val atTop by remember(listState) {
-        derivedStateOf { listState.firstVisibleItemIndex == 0 }
+        computedStateOf { listState.firstVisibleItemIndex == 0 }
     }
     // A key of the rule below: entering or leaving "the list cannot scroll" is precisely
     // when the second arming edge becomes true, and nothing else about the list changes
     // when it happens.
     val canScrollForward by remember(listState) {
-        derivedStateOf { listState.canScrollForward }
+        computedStateOf { listState.canScrollForward }
     }
     // (`atBottom` is declared above, next to the follow effect that is keyed on it.)
     var earlierArmed by rememberSaveable(sessionKey) { mutableStateOf(false) }
@@ -2814,7 +2813,7 @@ private fun PromptHistorySheet(
                     .heightIn(max = 380.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                items(prompts) { text ->
+                itemsIndexed(prompts, key = { idx, text -> "$idx:$text" }, contentType = { _, _ -> "history_prompt" }) { _, text ->
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()

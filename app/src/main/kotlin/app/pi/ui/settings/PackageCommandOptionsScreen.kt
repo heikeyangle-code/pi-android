@@ -23,7 +23,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.computedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -70,7 +70,7 @@ internal fun PackageCommandOptionsScreen(
     val palette = PiTheme.palette
     val listState = rememberLazyListState()
     val scrolled by remember(listState) {
-        derivedStateOf { listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0 }
+        computedStateOf { listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0 }
     }
     var editing by remember { mutableStateOf<PiSetting?>(null) }
     var explaining by remember { mutableStateOf<PiSetting?>(null) }
@@ -177,7 +177,7 @@ internal fun PackageCommandOptionsScreen(
             verticalArrangement = Arrangement.spacedBy(PiSettingsMetrics.groupGap),
         ) {
             // 1. 包安装命令（npmCommand，直接传给 Pi SDK DefaultPackageManager）
-            item(key = "package-install") {
+            item(key = "package-install", contentType = "settings_section") {
                 Column(verticalArrangement = Arrangement.spacedBy(PiSettingsMetrics.groupHeaderGap)) {
                     PiSettingsSectionHeader(tr("包安装", "Package Installation"))
                     PiSettingsCard {
@@ -208,7 +208,7 @@ internal fun PackageCommandOptionsScreen(
             }
 
             // 2. 技能命令与扩展启动参数
-            item(key = "skills-and-startup") {
+            item(key = "skills-and-startup", contentType = "settings_section") {
                 Column(verticalArrangement = Arrangement.spacedBy(PiSettingsMetrics.groupHeaderGap)) {
                     PiSettingsSectionHeader(tr("技能与扩展启动", "Skills & Extension Startup"))
                     PiSettingsCard {
@@ -293,7 +293,7 @@ internal fun PackageCommandOptionsScreen(
             }
 
             // 3. 隐私与分析（Pi 1.7.0 仅保留可选 enableAnalytics；enableInstallTelemetry 已在上游移除）
-            item(key = "privacy-analytics") {
+            item(key = "privacy-analytics", contentType = "settings_section") {
                 Column(verticalArrangement = Arrangement.spacedBy(PiSettingsMetrics.groupHeaderGap)) {
                     PiSettingsSectionHeader(tr("隐私与分析", "Privacy & Analytics"))
                     PiSettingsCard {

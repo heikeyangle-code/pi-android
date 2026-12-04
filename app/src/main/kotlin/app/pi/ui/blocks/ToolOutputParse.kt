@@ -165,17 +165,6 @@ internal data class PathBody(
     val scanCapped: Boolean,
 )
 
-/**
- * pi's shell tool: the command it was given and the exit code it ended with.
- *
- * pi's `bash` renderer draws the command as the title (`renderers/bash.ts:35-41`: `"$ " +
- * command`) and streams an `Elapsed`/`Took` line (`:117-121`). Its exit code never reaches
- * `details` — `BashToolDetails` is `{truncation, fullOutputPath}` (`core/tools/bash.ts:49-52`)
- * — a non-zero exit *throws*, and the number survives only in the sentence pi appends
- * (`bash.ts:363-364`: `Command exited with code N`), which is where [exitCode] reads it when
- * the protocol carries no structured one.
- */
-internal data class ShellBody(val command: String, val timeoutSeconds: Int?, val exitCode: Int?)
 
 // ------------------------------------------------------------------- the parser
 
@@ -1336,15 +1325,6 @@ internal fun codemodeCallRuns(call: CodemodeCall, expanded: Boolean): List<ToolC
     }
 }
 
-/**
- * [codemodeCallRuns] as one plain string — the row's text with its colours dropped.
- *
- * Derived from the runs rather than built a second time, so the two can never disagree: a
- * caller that only needs the text (or a test that pins it) reads the same construction the
- * card paints.
- */
-internal fun codemodeCallText(call: CodemodeCall, expanded: Boolean): String =
-    codemodeCallRuns(call, expanded).joinToString("") { it.text }
 
 /**
  * pi's `formatDuration` for a nested call (`codemode/renderer.js:20-24`): whole milliseconds
