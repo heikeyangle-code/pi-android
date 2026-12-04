@@ -18,6 +18,8 @@ import app.pi.i18n.tr
 import app.pi.runtime.GuestEngine
 import app.pi.runtime.ProrootLaunchHandle
 import app.pi.runtime.PtyLauncher
+import app.pi.runtime.RuntimePreferences
+import app.pi.runtime.termux.GuestSystem
 import com.termux.terminal.TerminalEmulator
 import com.termux.terminal.TerminalSession
 import com.termux.terminal.TerminalSessionClient
@@ -53,6 +55,7 @@ object PiTerminalManager {
         val prorootTmp: File? = null,
         val launchToken: String? = null,
         val prorootHandle: ProrootLaunchHandle? = null,
+        val system: GuestSystem = GuestSystem.Ubuntu,
     ) {
         var title by mutableStateOf(shortDirLabel(initialGuestCwd))
         var running by mutableStateOf(true)
@@ -174,6 +177,10 @@ object PiTerminalManager {
         val app = context.applicationContext ?: context
         appContext = app
         ensureFontLoaded(app)
+        val activeSystem = RuntimePreferences.get(app).selectedSystem
+        if (tabs.isNotEmpty() && tabs.any { it.system != activeSystem }) {
+            closeAll()
+        }
         if (!forceNewTab && guestCwd == null && tabs.isNotEmpty()) {
             if (activeTabId == null || tabs.none { it.id == activeTabId }) {
                 activeTabId = tabs.last().id
@@ -235,6 +242,7 @@ object PiTerminalManager {
                     prorootTmp = plan.prorootTmp,
                     launchToken = plan.launchToken,
                     prorootHandle = prorootHandle,
+                    system = plan.system,
                 )
                 tabs.add(tab)
                 activeTabId = id
@@ -271,6 +279,16 @@ object PiTerminalManager {
         terminateSession(tab)
         if (activeTabId == tabId) {
             activeTabId = tabs.getOrNull(index.coerceAtMost(tabs.lastIndex))?.id
+        }
+    }
+
+    /** Close all open terminal tabs (e.g. when switching between Ubuntu and Termux). */
+    fun closeAll() {
+        val existing = tabs.toList()
+        tabs.clear()
+        activeTabId = null
+        for (tab in existing) {
+            terminateSession(tab)
         }
     }
 

@@ -836,6 +836,17 @@ fun PiRoot() {
                             runtimeSwitch = runtimeSwitch,
                             activeRuntimeEngine = { session.activeRuntimeEngine() },
                             liveEngineState = { session.liveEngineState() },
+                            activeGuestSystem = { session.activeGuestSystem() },
+                            onSelectGuestSystem = { sys ->
+                                destinationName = PiDestination.Chat.name
+                                session.selectGuestSystem(sys)
+                            },
+                            onUninstallTermux = {
+                                if (session.activeGuestSystem() == app.pi.runtime.termux.GuestSystem.Termux) {
+                                    destinationName = PiDestination.Chat.name
+                                }
+                                session.uninstallTermux()
+                            },
                             onSelectRuntimeEngine = { engine -> session.selectRuntimeEngine(engine) },
                             onStartEngine = { session.boot() },
                             onRepairRuntime = {

@@ -68,28 +68,37 @@ class RuntimeSelection(
     private val prefs: RuntimePreferences?,
 ) {
 
-    /** 用户选的运行时（三选一）。 */
-    val selectedEngine: GuestEngine get() = prefs?.selectedEngine ?: GuestEngine.Proot
+    /** 用户选的运行时（四选一，默认 tawcroot）。 */
+    val selectedEngine: GuestEngine get() = prefs?.selectedEngine ?: RuntimeChoice.DEFAULT_ENGINE
 
     /**
      * 选运行时。重新选一个非 proot 的引擎 = 清零失败计数 + 删掉**那个引擎**的探针缓存，
      * 下一次启动 guest 时重跑门禁——「再试一次」这个动作就是重新选它。
      */
     fun setSelectedEngine(engine: GuestEngine) {
+        val previous = prefs?.selectedEngine
         prefs?.setSelectedEngine(engine)
+        if (previous == GuestEngine.Chroot && engine != GuestEngine.Chroot) {
+            runCatching { ChrootCommand.unmountAll(paths) }
+        }
         when (engine) {
             GuestEngine.Proroot -> runCatching { paths.clearProrootProbeCache() }
             GuestEngine.Tawcroot -> runCatching { paths.clearTawcrootProbeCache() }
+            GuestEngine.Chroot -> {
+                ChrootCommand.invalidateRootCache()
+                runCatching { paths.clearChrootProbeCache() }
+            }
             GuestEngine.Proot -> Unit
         }
         if (engine != GuestEngine.Proot) Log.i(TAG, "选择了 ${engine.name}：失败计数已清零，探针缓存已删除，下次启动重跑门禁")
     }
 
-    /** 某个运行时缺的组件文件；proot 随包内置，不查。 */
+    /** 某个运行时缺的组件文件（chroot 检查 Root / su 权限）；proot 随包内置，不查。 */
     private fun missingFor(engine: GuestEngine): List<String> = when (engine) {
         GuestEngine.Proot -> emptyList()
         GuestEngine.Proroot -> paths.missingProrootComponents()
         GuestEngine.Tawcroot -> paths.missingTawcrootComponents()
+        GuestEngine.Chroot -> if (ChrootCommand.isRootAvailable()) emptyList() else listOf("su (Root)")
     }
 
     /** Guards against two main-thread callers starting the gate at once. */
@@ -113,7 +122,7 @@ class RuntimeSelection(
          */
         val launchToken: String? = null,
         /** 用户**选**的运行时（门禁没过时和 [engine] 不同）。 */
-        val selectedEngine: GuestEngine = GuestEngine.Proot,
+        val selectedEngine: GuestEngine = RuntimeChoice.DEFAULT_ENGINE,
     ) {
         val usingProroot: Boolean get() = engine == GuestEngine.Proroot
 
@@ -127,6 +136,7 @@ class RuntimeSelection(
         fun armHandle(paths: PiPaths): ProrootLaunchHandle? = when (engine) {
             GuestEngine.Proroot -> ProrootLaunchHandle.arm(paths.prorootTmpDir(), launchToken)
             GuestEngine.Tawcroot -> launchToken?.let { ProrootLaunchHandle.armByToken(it) }
+            GuestEngine.Chroot -> launchToken?.let { ProrootLaunchHandle.armByToken(it) }
             GuestEngine.Proot -> null
         }
 
@@ -160,7 +170,7 @@ class RuntimeSelection(
          * row's sentence can say which档 refused.
          */
         val mode: ProrootSeccomp = RuntimeChoice.PROROOT_SECCOMP,
-        val selected: GuestEngine = GuestEngine.Proot,
+        val selected: GuestEngine = RuntimeChoice.DEFAULT_ENGINE,
     ) {
         /**
          * The sentence the settings row, the settings-home summary and the report's
@@ -197,7 +207,7 @@ class RuntimeSelection(
         extraBinds = extraBinds,
         extraEnv = extraEnv,
         allowProroot = allowProroot,
-        argvBuilder = { engine ->
+        argvBuilder = { engine, launchExtraEnv ->
             GuestCommandLine.build(
                 paths = paths,
                 engine = engine,
@@ -205,6 +215,7 @@ class RuntimeSelection(
                 cwd = cwd,
                 storage = storage,
                 extraBinds = extraBinds,
+                extraEnv = launchExtraEnv,
             )
         },
     )
@@ -223,7 +234,7 @@ class RuntimeSelection(
         extraBinds = extraBinds,
         extraEnv = extraEnv,
         allowProroot = allowProroot,
-        argvBuilder = { engine ->
+        argvBuilder = { engine, launchExtraEnv ->
             GuestCommandLine.buildDirect(
                 paths = paths,
                 engine = engine,
@@ -231,6 +242,7 @@ class RuntimeSelection(
                 cwd = cwd,
                 storage = storage,
                 extraBinds = extraBinds,
+                extraEnv = launchExtraEnv,
             )
         },
     )
@@ -241,7 +253,7 @@ class RuntimeSelection(
         extraBinds: List<Pair<String, String>>,
         extraEnv: Map<String, String>,
         allowProroot: Boolean,
-        argvBuilder: (GuestEngine) -> List<String>,
+        argvBuilder: (GuestEngine, Map<String, String>) -> List<String>,
     ): Plan {
         val selected = if (allowProroot) selectedEngine else GuestEngine.Proot
         val enabled = selected != GuestEngine.Proot
@@ -289,16 +301,17 @@ class RuntimeSelection(
         // are never reaped by pid, and a guest environment should not grow a variable
         // nothing reads.
         val token = if (decision.engine != GuestEngine.Proot) UUID.randomUUID().toString() else null
+        val launchExtraEnv = if (token == null) extraEnv else extraEnv + (ProrootLaunchHandle.TOKEN_ENV to token)
         val environment = GuestCommandLine.environment(
             paths = paths,
             engine = decision.engine,
-            extra = if (token == null) extraEnv else extraEnv + (ProrootLaunchHandle.TOKEN_ENV to token),
+            extra = launchExtraEnv,
         )
 
         return Plan(
             engine = decision.engine,
             fallback = decision.fallback,
-            argv = argvBuilder(decision.engine),
+            argv = argvBuilder(decision.engine, launchExtraEnv),
             environment = environment,
             notes = notesFor(decision, selected, missing, probe, failures),
             probe = probe,
@@ -338,6 +351,7 @@ class RuntimeSelection(
                 when (candidate) {
                     GuestEngine.Proroot -> ProrootProbe.cached(paths, revision(), ProrootProbe.digestOf(paths))
                     GuestEngine.Tawcroot -> TawcrootProbe.cached(paths, revision(), TawcrootProbe.digestOf(paths))
+                    GuestEngine.Chroot -> ChrootProbe.cached(paths, revision(), ChrootProbe.digestOf())
                     GuestEngine.Proot -> null
                 }
             }.getOrNull()
@@ -346,6 +360,8 @@ class RuntimeSelection(
         }
         val decision = when {
             !enabled -> EngineDecision(GuestEngine.Proot, EngineFallback.SwitchOff)
+            missing.isNotEmpty() && candidate == GuestEngine.Chroot ->
+                EngineDecision(GuestEngine.Proot, EngineFallback.RootUnavailable)
             missing.isNotEmpty() -> EngineDecision(GuestEngine.Proot, EngineFallback.RuntimeFilesMissing)
             RuntimeChoice.exhausted(failures) -> EngineDecision(GuestEngine.Proot, EngineFallback.FailureStreak)
             cached == null -> EngineDecision(GuestEngine.Proot, EngineFallback.ProbeNotRun)
@@ -498,11 +514,13 @@ class RuntimeSelection(
     private fun digestOf(engine: GuestEngine): String = when (engine) {
         GuestEngine.Proroot -> ProrootProbe.digestOf(paths)
         GuestEngine.Tawcroot -> TawcrootProbe.digestOf(paths)
+        GuestEngine.Chroot -> ChrootProbe.digestOf()
         GuestEngine.Proot -> ""
     }
 
     private fun keyOf(engine: GuestEngine, revision: String, digest: String): String = when (engine) {
         GuestEngine.Tawcroot -> TawcrootProbe.key(revision, digest)
+        GuestEngine.Chroot -> ChrootProbe.key(revision, digest)
         else -> ProrootProbe.key(revision, digest)
     }
 
@@ -510,12 +528,14 @@ class RuntimeSelection(
         when (engine) {
             GuestEngine.Proroot -> ProrootProbe.cached(paths, revision, digest)
             GuestEngine.Tawcroot -> TawcrootProbe.cached(paths, revision, digest)
+            GuestEngine.Chroot -> ChrootProbe.cached(paths, revision, digest)
             GuestEngine.Proot -> null
         }
 
     private fun runProbe(engine: GuestEngine, storage: File?, revision: String, digest: String): ProrootProbe.Verdict =
         when (engine) {
             GuestEngine.Tawcroot -> TawcrootProbe.run(paths, storage, revision, digest)
+            GuestEngine.Chroot -> ChrootProbe.run(paths, storage, revision, digest)
             else -> ProrootProbe.run(paths, storage, revision, digest, onTimeoutTree = GuestTreeReaper::reapTimeoutedProbe)
         }
 
@@ -545,8 +565,9 @@ class RuntimeSelection(
     ): List<String> = buildList {
         add(
             when (decision.engine) {
-                GuestEngine.Proroot -> "proroot（实验性）：本次 guest 进程使用 proroot"
-                GuestEngine.Tawcroot -> "tawcroot（实验性）：本次 guest 进程使用 tawcroot"
+                GuestEngine.Proroot -> "proroot：本次 guest 进程使用 proroot"
+                GuestEngine.Tawcroot -> "tawcroot（默认）：本次 guest 进程使用 tawcroot"
+                GuestEngine.Chroot -> "chroot（Root）：本次 guest 进程使用原生内核 chroot"
                 GuestEngine.Proot -> "本次 guest 进程使用 proot"
             },
         )
@@ -561,6 +582,9 @@ class RuntimeSelection(
         }
         if (decision.fallback != EngineFallback.None) add(RuntimeChoice.describe(decision.fallback, selected))
         when (decision.fallback) {
+            EngineFallback.RootUnavailable ->
+                add("chroot 需要 Root（su）权限：${ChrootCommand.detectCapabilities().detail}")
+
             EngineFallback.RuntimeFilesMissing ->
                 add("nativeLibraryDir 缺少：${missing.joinToString("、")}（${selected.name}）")
 

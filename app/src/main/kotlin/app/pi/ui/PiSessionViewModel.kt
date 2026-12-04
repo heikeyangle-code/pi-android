@@ -660,13 +660,18 @@ class PiSessionViewModel(app: Application) : AndroidViewModel(app) {
      * 会话库：列表 / 搜索 / 改名 / 删除，全部经宿主命令（SDK 的 `SessionManager`）。
      * 不再自己扫目录、解析 JSONL（docs/sdk-host/sessions.md）。需要引擎已打开。
      */
-    internal val sessionLibrary: SessionLibrary by lazy {
-        SessionLibrary(
+    @Volatile
+    internal var sessionLibraryCache: SessionLibrary? = null
+
+    internal val sessionLibrary: SessionLibrary
+        get() = sessionLibraryCache ?: SessionLibrary(
             host.paths().agentDir,
             host.guestAgentDir,
-            java.io.File(getApplication<Application>().filesDir, "pi/session-list-cache.json"),
-        ) { session?.commands }
-    }
+            java.io.File(
+                getApplication<Application>().filesDir,
+                "pi/session-list-cache-${host.paths().activeSystem.name.lowercase()}.json",
+            ),
+        ) { session?.commands }.also { sessionLibraryCache = it }
 
     /**
      * The `@` mention candidate source: the guest's own `fd`, run through the
@@ -1123,8 +1128,69 @@ class PiSessionViewModel(app: Application) : AndroidViewModel(app) {
      * 一次」那件事 —— 这个改动把它从「下一次启动 guest 时重测」变成「现在重测、现在切换」。
      */
     fun activeRuntimeEngine(): app.pi.runtime.GuestEngine? = activeRuntimeEngineImpl()
+    fun activeGuestSystem(): app.pi.runtime.termux.GuestSystem =
+        app.pi.runtime.RuntimePreferences.get(getApplication()).selectedSystem
     fun liveEngineState(): PiEngineSession.EngineState? = liveEngineStateImpl()
     fun selectRuntimeEngine(engine: app.pi.runtime.GuestEngine) = selectRuntimeEngineImpl(engine)
+
+    fun chooseInitialSystem(system: app.pi.runtime.termux.GuestSystem) {
+        val application = getApplication<Application>()
+        app.pi.runtime.RuntimePreferences.get(application).setSelectedSystem(system)
+        app.pi.runtime.WorkspaceStore.invalidateCache()
+        rebuildWorkspaceScopedCaches()
+        _state.update { it.copy(boot = Boot.Idle) }
+        boot()
+    }
+
+    fun selectGuestSystem(system: app.pi.runtime.termux.GuestSystem) {
+        val application = getApplication<Application>()
+        val prefs = app.pi.runtime.RuntimePreferences.get(application)
+        if (prefs.selectedSystem == system && session != null) return
+        viewModelScope.launch {
+            app.pi.ui.terminal.PiTerminalManager.closeAll()
+            withContext(Dispatchers.IO) { host.shutdown() }
+            prefs.setSelectedSystem(system)
+            app.pi.runtime.WorkspaceStore.invalidateCache()
+            rebuildWorkspaceScopedCaches()
+            sessionListPrimed = false
+            _sessionList.value = SessionListState()
+            runCatching { app.pi.bridge.DeviceBridgeController.refreshTokenSnapshot(application) }
+            val nextWorkspace = withContext(Dispatchers.IO) {
+                app.pi.runtime.WorkspaceStore.refresh(application).name
+            }
+            publishWorkspaceState(nextWorkspace, note = null, bumped = true)
+            _state.update { it.copy(boot = Boot.Idle) }
+            boot()
+        }
+    }
+
+    fun uninstallTermux() {
+        val application = getApplication<Application>()
+        val prefs = app.pi.runtime.RuntimePreferences.get(application)
+        val wasOnTermux = prefs.selectedSystem == app.pi.runtime.termux.GuestSystem.Termux
+        viewModelScope.launch {
+            if (wasOnTermux) {
+                app.pi.ui.terminal.PiTerminalManager.closeAll()
+                withContext(Dispatchers.IO) { host.shutdown() }
+                prefs.setSelectedSystem(app.pi.runtime.termux.GuestSystem.Ubuntu)
+            }
+            withContext(Dispatchers.IO) {
+                app.pi.runtime.termux.TermuxBootstrapInstaller.uninstall(host.paths().termux)
+            }
+            if (wasOnTermux) {
+                app.pi.runtime.WorkspaceStore.invalidateCache()
+                rebuildWorkspaceScopedCaches()
+                sessionListPrimed = false
+                _sessionList.value = SessionListState()
+                val nextWorkspace = withContext(Dispatchers.IO) {
+                    app.pi.runtime.WorkspaceStore.refresh(application).name
+                }
+                publishWorkspaceState(nextWorkspace, note = null, bumped = true)
+                _state.update { it.copy(boot = Boot.Idle) }
+                boot()
+            }
+        }
+    }
     fun repairRuntime() = repairRuntimeImpl()
     fun invalidateSettingsCache() = invalidateSettingsCacheImpl()
 
@@ -1572,6 +1638,20 @@ class PiSessionViewModel(app: Application) : AndroidViewModel(app) {
         if (repair) provisioningRepairAttempted = true
         viewModelScope.launch {
             try {
+            if (!rebuild && !forceRepair) {
+                val needsChoice = withContext(Dispatchers.IO) {
+                    val application = getApplication<Application>()
+                    val rPrefs = app.pi.runtime.RuntimePreferences.get(application)
+                    val p = host.paths()
+                    !rPrefs.hasChosenSystem &&
+                        !p.stampFile().isFile &&
+                        !app.pi.runtime.termux.TermuxProvisioner.isReady(p.termux)
+                }
+                if (needsChoice) {
+                    _state.update { s -> s.copy(boot = Boot.ChooseSystem) }
+                    return@launch
+                }
+            }
             // Read the preferences first: `app.runtime.keepAlive` decides whether
             // the foreground service is started at all, so it cannot be read
             // after the service would have been. This is the switch's consumer —

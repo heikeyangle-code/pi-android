@@ -24,6 +24,13 @@ object EngineRefusal {
             }
 
             GuestEngine.Tawcroot -> lines.firstOrNull { it.startsWith("tawcroot:") }
+
+            GuestEngine.Chroot -> lines.firstOrNull { line ->
+                line.startsWith("pi-chroot:") ||
+                    line.startsWith("chroot:") ||
+                    line.startsWith("su:") ||
+                    line.contains("Permission denied", ignoreCase = true)
+            }
         }
     }
 }

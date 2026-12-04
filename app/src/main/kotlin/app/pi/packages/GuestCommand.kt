@@ -155,6 +155,15 @@ class GuestCommand(private val layout: AgentLayout) {
          */
         onOutput: ((String) -> Unit)? = null,
     ): Outcome {
+        val nativePlan = layout.paths.layout().nativeCommandPlan(
+            guestCommand = guestCommand,
+            cwd = cwd,
+            extraEnv = ENV + agentDirEnv() + extraEnv,
+            fallbackWorkDir = layout.hostWorkspace,
+        )
+        if (nativePlan != null) {
+            return runNativePlan(nativePlan, guestCommand, timeoutMs, onOutput)
+        }
         val selection = RuntimeSelection.of(layout.paths)
         val binds = bindList()
         val env = ENV + agentDirEnv() + extraEnv
@@ -183,6 +192,50 @@ class GuestCommand(private val layout: AgentLayout) {
         // failed `npm install` would let a broken runtime look healthy.
         if (plan.usingExperimental && first.outcome.launchError == null) selection.recordEngineSuccess()
         return first.outcome.copy(notes = plan.notes)
+    }
+
+    private fun runNativePlan(
+        plan: app.pi.runtime.ActiveSystemLayout.NativeCommandPlan,
+        guestCommand: String,
+        timeoutMs: Long,
+        onOutput: ((String) -> Unit)?,
+    ): Outcome {
+        val argv = plan.argv
+        val process = try {
+            app.pi.runtime.PersistentProcessSpawner.start(plan.builder)
+        } catch (error: Throwable) {
+            return Outcome(
+                argv = argv,
+                guestCommand = guestCommand,
+                exitCode = null,
+                stdout = "",
+                stderr = "",
+                timedOut = false,
+                launchError = "${error::class.java.simpleName}: ${error.message}",
+            )
+        }
+        val out = StringBuilder()
+        val err = StringBuilder()
+        val outOverflow = AtomicBoolean(false)
+        val errOverflow = AtomicBoolean(false)
+        val outThread = pump(process.inputStream, out, outOverflow, onOutput)
+        val errThread = pump(process.errorStream, err, errOverflow, onOutput)
+        val finished = process.waitFor(timeoutMs, TimeUnit.MILLISECONDS)
+        if (!finished) {
+            process.destroyForcibly()
+            process.waitFor(5, TimeUnit.SECONDS)
+        }
+        outThread.join(READER_JOIN_MS)
+        errThread.join(READER_JOIN_MS)
+        return Outcome(
+            argv = argv,
+            guestCommand = guestCommand,
+            exitCode = if (finished) runCatching { process.exitValue() }.getOrNull() else null,
+            stdout = synchronized(out) { out.toString() },
+            stderr = synchronized(err) { err.toString() },
+            timedOut = !finished,
+            outputTruncated = outOverflow.get() || errOverflow.get(),
+        )
     }
 
     /** One attempt, plus the launch handle whose pid only a proroot launch has. */

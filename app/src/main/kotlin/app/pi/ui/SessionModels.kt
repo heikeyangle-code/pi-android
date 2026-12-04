@@ -29,6 +29,9 @@ import kotlinx.coroutines.flow.first
 sealed interface Boot {
     data object Idle : Boot
 
+    /** First-time onboarding: let the user pick Ubuntu 24.04 or built-in Termux Second System. */
+    data object ChooseSystem : Boot
+
     /** Unpacking the runtime, with the step to show. */
     data class Working(val step: RuntimeProvisioner.Step) : Boot
 

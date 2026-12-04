@@ -244,6 +244,7 @@ class RuntimeFacts(
         val removedConfigs = runCatching { sweepProrootConfigs() }.getOrDefault(0)
         runCatching { paths.clearProrootProbeCache() }
         runCatching { paths.clearTawcrootProbeCache() }
+        runCatching { paths.clearChrootProbeCache() }
 
         return CacheCleanResult(
             freedBytes = freed,

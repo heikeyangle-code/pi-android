@@ -1,5 +1,7 @@
 package app.pi.runtime
 
+import app.pi.runtime.termux.GuestSystem
+import app.pi.runtime.termux.TermuxPaths
 import java.io.File
 
 /**
@@ -25,37 +27,60 @@ import java.io.File
  *
  * [persist] stays outside: it is this app's own boot audit, which the guest never sees.
  */
-class PiPaths(private val filesDir: File, private val nativeLibDir: File) {
+class PiPaths(
+    private val filesDir: File,
+    private val nativeLibDir: File,
+    private val systemOverride: GuestSystem? = null,
+) {
 
-    /**
-     * `<files>/pi` — this app's own side of the durable area.
-     *
-     * It used to hold pi's home as well; what is left is [persist]. Kept as a directory so
-     * the app-private layout stays legible.
-     */
+    /** Isolated built-in Termux Second System layout (`<files>/tmx/`). */
+    val termux: TermuxPaths = TermuxPaths(filesDir)
+
+    /** Currently active top-level system: Ubuntu 24.04 container or native Termux. */
+    val activeSystem: GuestSystem
+        get() = systemOverride ?: RuntimePreferences.shared()?.selectedSystem ?: GuestSystem.Ubuntu
+
+    /** `<files>/pi` — this app's own side of the durable area. */
     val home: File = File(filesDir, "pi")
 
-    /**
-     * pi's `PI_CODING_AGENT_DIR`: `<rootfs>/root/.pi/agent`, which **is** the guest's
-     * `/root/.pi/agent`.
-     *
-     * Not bound any more — the guest reaches it through the rootfs prefix, and the app
-     * reads and writes the very same directory through this accessor. That is the whole
-     * point of the accessor existing: the earlier design had the guest on
-     * `<rootfs>/root/.pi/agent` while the app addressed `<files>/pi/.pi/agent`, so the
-     * settings/sessions/credentials the app read were never the ones pi wrote.
-     */
-    val agentDir: File get() = File(rootfs, DurableLayout.AGENT_IN_ROOTFS)
+    /** Ubuntu-specific `PI_CODING_AGENT_DIR`: `<rootfs>/root/.pi/agent`. */
+    val ubuntuAgentDir: File get() = File(rootfs, DurableLayout.AGENT_IN_ROOTFS)
+
+    /** Ubuntu-specific sandbox projects root: `<rootfs>/root/projects`. */
+    val ubuntuProjectsRoot: File get() = File(rootfs, DurableLayout.PROJECTS_IN_ROOTFS)
 
     /**
-     * The sandbox projects root: `<rootfs>/root/projects`, which **is** the guest's
-     * `/root/projects` (`~/projects`, since guest `HOME=/root`).
-     *
-     * Lives inside the rootfs so every sandbox project resolves natively with **no bind**,
-     * keeping `git`, `npm`, `gcc`, and `scandir`/`mkstemp` fast and defect-free under all
-     * container engines, and preserved across runtime rebuilds by [DurablePreserve].
+     * Active system's `PI_CODING_AGENT_DIR`:
+     *  - Ubuntu: `<rootfs>/root/.pi/agent` (guest `/root/.pi/agent`, zero-bind)
+     *  - Termux: `<files>/tmx/home/.pi/agent` (native `$HOME/.pi/agent`, fully isolated)
      */
-    val projectsRoot: File get() = File(rootfs, DurableLayout.PROJECTS_IN_ROOTFS)
+    /** Single factory returning the polymorphic [ActiveSystemLayout] for [activeSystem]. */
+    fun layout(): ActiveSystemLayout = when (activeSystem) {
+        GuestSystem.Ubuntu -> UbuntuSystemLayout(this)
+        GuestSystem.Termux -> TermuxSystemLayout(this)
+    }
+
+    /** Both system layouts (used when syncing shared host resources like bridge tokens). */
+    fun allLayouts(): List<ActiveSystemLayout> = listOf(
+        UbuntuSystemLayout(this),
+        TermuxSystemLayout(this),
+    )
+
+    val agentDir: File get() = layout().hostAgentDir
+
+    /**
+     * Active system's sandbox projects root:
+     *  - Ubuntu: `<rootfs>/root/projects` (guest `/root/projects`)
+     *  - Termux: `<files>/tmx/home/projects` (native `$HOME/projects`, fully isolated)
+     */
+    val projectsRoot: File get() = layout().hostProjectsRoot
+
+    fun guestHome(): String = layout().guestHome
+    fun guestAgentDir(): String = layout().guestAgentDir
+    fun guestProjectsRoot(): String = layout().guestProjectsRoot
+    fun guestBridgeFile(): String = layout().guestBridgeFile
+    fun hostBridgeFile(): File = layout().hostBridgeFile
+    fun hostToGuest(host: File): String = layout().hostToGuest(host)
 
     /**
      * This app's own durable directory: `<files>/pi/persist`.
@@ -409,6 +434,11 @@ class PiPaths(private val filesDir: File, private val nativeLibDir: File) {
     fun tawcrootProbeCache(): File = File(runtime, ".tawcroot-probe")
 
     fun clearTawcrootProbeCache(): Boolean = tawcrootProbeCache().delete()
+
+    /** chroot (Root) 探针结论缓存，与 [tawcrootProbeCache] 同在易失树里。 */
+    fun chrootProbeCache(): File = File(runtime, ".chroot-probe")
+
+    fun clearChrootProbeCache(): Boolean = chrootProbeCache().delete()
 
     /**
      * Throw the cached verdict away so the next proroot launch re-runs the gate.

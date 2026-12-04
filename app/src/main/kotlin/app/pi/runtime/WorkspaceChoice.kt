@@ -80,13 +80,9 @@ object WorkspaceChoice {
         if (raw.isEmpty()) return tr("工作目录未记录", "Working directory not recorded")
         val clean = raw.trimEnd('/')
         if (clean.isEmpty()) return "/"
-        val root = projectsRootGuest.trimEnd('/')
-        val prefix = "$root/"
-        if (clean.startsWith(prefix)) {
-            val leaf = clean.removePrefix(prefix)
-            if (leaf.isNotEmpty() && !leaf.contains('/') && isOwned(leaf)) {
-                return displayName(leaf, labels[leaf])
-            }
+        val ownedLeaf = extractOwnedProjectLeaf(clean, projectsRootGuest)
+        if (ownedLeaf != null) {
+            return displayName(ownedLeaf, labels[ownedLeaf])
         }
         labels[clean]?.takeIf { it.isNotBlank() }?.let { return it }
         return clean.substringAfterLast('/').ifEmpty { clean }
@@ -146,11 +142,7 @@ object WorkspaceChoice {
     ): String? {
         val clean = guestCwd.trim().trimEnd('/')
         if (clean.isEmpty() || clean == "/") return null
-        val rootPrefix = projectsRootGuest.trimEnd('/') + "/"
-        if (clean.startsWith(rootPrefix)) {
-            val leaf = clean.removePrefix(rootPrefix)
-            return leaf.takeIf { it.isNotEmpty() && !it.contains('/') && isOwned(it) }
-        }
+        extractOwnedProjectLeaf(clean, projectsRootGuest)?.let { return it }
         val externalPrefix = GuestWorkspacePath.EXTERNAL_MOUNT_ROOT.trimEnd('/') + "/"
         if (clean.startsWith(externalPrefix)) {
             val hostPath = "/" + clean.removePrefix(externalPrefix)
@@ -165,6 +157,21 @@ object WorkspaceChoice {
      * Only owned sandbox projects under `/root/projects/` delete files from disk when removed.
      * Registered external / custom directories are only unregistered; their files are never touched.
      */
+    private fun extractOwnedProjectLeaf(cleanPath: String, projectsRootGuest: String): String? {
+        val rootPrefix = projectsRootGuest.trimEnd('/') + "/"
+        if (cleanPath.startsWith(rootPrefix)) {
+            val leaf = cleanPath.removePrefix(rootPrefix)
+            return leaf.takeIf { it.isNotEmpty() && !it.contains('/') && isOwned(it) }
+        }
+        val tmxMarker = "/files/tmx/home/projects/"
+        val idx = cleanPath.indexOf(tmxMarker)
+        if (idx > 0 && (cleanPath.startsWith("/data/data/") || cleanPath.startsWith("/data/user/"))) {
+            val leaf = cleanPath.substring(idx + tmxMarker.length)
+            return leaf.takeIf { it.isNotEmpty() && !it.contains('/') && isOwned(it) }
+        }
+        return null
+    }
+
     fun deleteRemovesFiles(name: String): Boolean = isOwned(name)
 
     data class Look(val isDirectory: Boolean, val isSymlink: Boolean)

@@ -49,9 +49,11 @@ object MediaPathResolver {
 
     private fun allowedRoots(context: Context): List<String> {
         val paths = piPaths(context)
-        val candidates = ArrayList<File>(10).apply {
+        val candidates = ArrayList<File>(12).apply {
             DeviceWorkspace.shellPath()?.let { add(File(it)) }
             add(paths.rootfs)
+            add(paths.termux.home)
+            add(paths.termux.tmp)
             add(File(context.cacheDir, FALLBACK_OUT_SUBDIR))
             add(File(context.filesDir, FALLBACK_OUT_SUBDIR))
             context.externalCacheDir?.let { add(it) }
@@ -101,10 +103,16 @@ object MediaPathResolver {
         val paths = piPaths(context)
         val candidates = listOf(
             paths.agentDir,
+            paths.ubuntuAgentDir,
+            paths.termux.agentDir,
             File(paths.rootfs, "root/.pi/agent/auth.json"),
             File(paths.rootfs, "root/.pi/agent/mcp-auth.json"),
             File(paths.rootfs, "root/.pi/agent/device-bridge.json"),
             File(paths.rootfs, "root/.pi/device-bridge.json"),
+            File(paths.termux.agentDir, "auth.json"),
+            File(paths.termux.agentDir, "mcp-auth.json"),
+            File(paths.termux.agentDir, "device-bridge.json"),
+            paths.termux.bridgeFile,
             File(paths.home, "device-bridge-audit.log"),
         )
         val out = LinkedHashSet<String>()
@@ -305,10 +313,10 @@ object MediaPathResolver {
         return dir
     }
 
-    /** Maps a host [File] back to the Linux guest path so the agent can read/inspect it directly. */
+    /** Maps a host [File] back to the active guest system path so the agent can read/inspect it directly. */
     fun toGuestPath(context: Context, hostFile: File): String {
         val paths = piPaths(context)
-        return GuestWorkspacePath.hostToGuest(paths.rootfs, hostFile)
+        return paths.hostToGuest(hostFile)
     }
 
     /**

@@ -282,16 +282,33 @@ object GuestToolProbe {
         engine: GuestEngine = GuestEngine.Proot,
         timeoutMs: Long = TIMEOUT_MS,
     ): Report {
-        val launcher = when (engine) {
-            GuestEngine.Proot -> paths.prootBinary()
-            GuestEngine.Proroot -> paths.prorootLauncher()
-            GuestEngine.Tawcroot -> paths.tawcrootBinary()
-        }
-        if (!paths.rootfs.isDirectory || !launcher.exists()) {
+        if (!paths.rootfs.isDirectory) {
             return Report(
                 emptyList(),
-                launchError = "运行时尚未解包（缺少 rootfs 或 ${launcher.name}）",
+                launchError = "运行时尚未解包（缺少 rootfs）",
             )
+        }
+        if (engine == GuestEngine.Chroot) {
+            val caps = ChrootCommand.detectCapabilities()
+            if (!caps.ready) {
+                return Report(
+                    emptyList(),
+                    launchError = "chroot 不可用：${caps.detail}",
+                )
+            }
+        } else {
+            val launcher = when (engine) {
+                GuestEngine.Proot -> paths.prootBinary()
+                GuestEngine.Proroot -> paths.prorootLauncher()
+                GuestEngine.Tawcroot -> paths.tawcrootBinary()
+                GuestEngine.Chroot -> error("unreachable")
+            }
+            if (!launcher.exists()) {
+                return Report(
+                    emptyList(),
+                    launchError = "运行时尚未解包（缺少 ${launcher.name}）",
+                )
+            }
         }
         val argv = GuestCommandLine.build(paths, engine, guestCommand(), cwd = "/", storage = storage)
         val env = GuestCommandLine.environment(paths, engine)

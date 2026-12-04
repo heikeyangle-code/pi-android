@@ -224,13 +224,13 @@ object DeviceBridgeController {
             put("endpoints", JSONArray(DeviceBridgeRouter.ENDPOINTS))
         }.toString(2)
 
-        val targets = mutableListOf<File>()
-        // 1. Host-side agent dir (guest path only if the engine binds it).
-        targets.add(File(paths.agentDir, TOKEN_FILE_NAME))
-        // 2. Inside the rootfs: always guest-visible at /root/.pi/...
-        val rootfsRoot = File(paths.rootfs, "root/.pi")
-        if (paths.rootfs.isDirectory) {
-            targets.add(File(rootfsRoot, TOKEN_FILE_NAME))
+        val targets = buildList {
+            add(File(paths.agentDir, TOKEN_FILE_NAME))
+            for (sysLayout in paths.allLayouts()) {
+                for (candidate in sysLayout.bridgeTokenFiles()) {
+                    if (candidate !in this) add(candidate)
+                }
+            }
         }
 
         val written = mutableListOf<String>()

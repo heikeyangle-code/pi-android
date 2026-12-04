@@ -60,6 +60,11 @@ internal object GuestPathMapping {
                     add(spelling)
                 }
 
+                (spelling.startsWith("/data/data/") || spelling.startsWith("/data/user/")) &&
+                    "/files/tmx/" in spelling -> {
+                    add(spelling)
+                }
+
                 spelling.startsWith("/") -> {
                     add("${roots.rootfs}/${spelling.trimStart('/')}")
                     add(spelling)

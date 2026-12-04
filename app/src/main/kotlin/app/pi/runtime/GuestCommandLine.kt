@@ -29,10 +29,12 @@ object GuestCommandLine {
         cwd: String,
         storage: File?,
         extraBinds: List<Pair<String, String>> = emptyList(),
+        extraEnv: Map<String, String> = emptyMap(),
     ): List<String> = when (engine) {
         GuestEngine.Proot -> ProotCommand.build(paths, guestCommand, cwd, storage, extraBinds)
         GuestEngine.Proroot -> ProrootCommand.build(paths, guestCommand, cwd, storage, extraBinds)
         GuestEngine.Tawcroot -> TawcrootCommand.build(paths, guestCommand, cwd, storage, extraBinds)
+        GuestEngine.Chroot -> ChrootCommand.build(paths, guestCommand, cwd, storage, extraBinds, extraEnv)
     }
 
     /** Direct exec without `/bin/bash -c` for static argv targets like sdk-host. */
@@ -43,10 +45,12 @@ object GuestCommandLine {
         cwd: String,
         storage: File?,
         extraBinds: List<Pair<String, String>> = emptyList(),
+        extraEnv: Map<String, String> = emptyMap(),
     ): List<String> = when (engine) {
         GuestEngine.Proot -> ProotCommand.buildDirect(paths, guestArgv, cwd, storage, extraBinds)
         GuestEngine.Proroot -> ProrootCommand.buildDirect(paths, guestArgv, cwd, storage, extraBinds)
         GuestEngine.Tawcroot -> TawcrootCommand.buildDirect(paths, guestArgv, cwd, storage, extraBinds)
+        GuestEngine.Chroot -> ChrootCommand.buildDirect(paths, guestArgv, cwd, storage, extraBinds, extraEnv)
     }
 
     /**
@@ -65,5 +69,6 @@ object GuestCommandLine {
         GuestEngine.Proot -> ProotCommand.environment(paths, extra)
         GuestEngine.Proroot -> ProrootCommand.environment(paths, extra)
         GuestEngine.Tawcroot -> TawcrootCommand.environment(paths, extra)
+        GuestEngine.Chroot -> ChrootCommand.environment(paths, extra)
     }
 }

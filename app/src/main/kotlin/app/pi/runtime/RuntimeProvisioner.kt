@@ -790,6 +790,18 @@ class RuntimeProvisioner(
      * delete is not.
      */
     private fun wipe() {
+        // Safety guard for Chroot: NEVER delete `<files>/pi/runtime/rootfs` while any
+        // live mountpoint (`/dev`, `/proc`, `/sys`, `/sdcard`) is attached underneath it.
+        if (ChrootCommand.hasActiveMounts(paths)) {
+            val cleaned = ChrootCommand.unmountAll(paths)
+            if (!cleaned) {
+                val active = ChrootCommand.activeMountsUnder(paths.rootfs).joinToString("、")
+                throw ProvisioningException(
+                    "拒绝重建运行时：rootfs 下仍有活跃的 chroot 挂载点（$active）。" +
+                        "为防止误删挂载目录（如 /sdcard），已中止清理；请先退出终端或卸载后再试。",
+                )
+            }
+        }
         // Only the volatile tree, never `paths.home`. [deleteTreeInsideVolatile] is the
         // structural half of that sentence: it refuses any target outside `paths.runtime`,
         // so a future edit that repoints this call fails loudly instead of deleting a
@@ -1937,8 +1949,8 @@ class RuntimeProvisioner(
         // `paths.projectsRoot` are the *same* two spellings `PiPaths.guestConfigTargets()`
         // checks, so "the function that writes them" and "the function that asks whether they
         // are missing" cannot drift into two different directories.
-        paths.agentDir.mkdirs()
-        paths.projectsRoot.mkdirs()
+        paths.ubuntuAgentDir.mkdirs()
+        paths.ubuntuProjectsRoot.mkdirs()
     }
 
     /**
@@ -2469,7 +2481,7 @@ class RuntimeProvisioner(
 
         private const val UBUNTU_BASE = "ubuntu-base$PAYLOAD_SUFFIX"
         private const val NODE_ARCHIVE = "node$PAYLOAD_SUFFIX"
-        private const val ENGINE_ARCHIVE = "pi-engine$PAYLOAD_SUFFIX"
+        const val ENGINE_ARCHIVE = "pi-engine$PAYLOAD_SUFFIX"
         private const val RIPGREP_ARCHIVE = "ripgrep$PAYLOAD_SUFFIX"
         private const val FD_ARCHIVE = "fd$PAYLOAD_SUFFIX"
         private const val GIT_ARCHIVE = "git$PAYLOAD_SUFFIX"
