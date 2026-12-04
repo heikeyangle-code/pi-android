@@ -137,6 +137,7 @@ import app.pi.ui.theme.PiMotion
 import app.pi.ui.theme.PiShapes
 import app.pi.ui.theme.PiSpacing
 import app.pi.ui.theme.PiTheme
+import app.pi.ui.theme.piStagger
 import app.pi.ui.tree.SessionTreeView
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -280,6 +281,7 @@ fun SessionsScreen(
 
     val tree = list.query.sort == SessionSort.Threaded && list.query.query.isBlank()
     val listState = rememberLazyListState()
+    val played = remember { mutableSetOf<Any>() }
     val listScrolled by remember {
         computedStateOf { listState.canScrollBackward }
     }
@@ -618,6 +620,7 @@ fun SessionsScreen(
                                             workspaceLabels,
                                         )
                                         SessionListRow(
+                                            modifier = Modifier.piStagger(index = index, key = summary.file.absolutePath, played = played),
                                             summary = summary,
                                             active = isActive,
                                             tree = false,
@@ -638,10 +641,11 @@ fun SessionsScreen(
                                         )
                                     }
                                 } else {
-                                    visibleGroups.forEach { group ->
+                                    visibleGroups.forEachIndexed { groupIndex, group ->
                                         val collapsed = group.cwd in collapsedGroups
                                         item(key = "hdr:${group.cwd}", contentType = "group_hdr") {
                                             WorkspaceGroupHeader(
+                                                modifier = Modifier.piStagger(index = groupIndex, key = "hdr:${group.cwd}", played = played),
                                                 label = group.label,
                                                 count = group.rows.size,
                                                 current = group.current,
@@ -659,13 +663,14 @@ fun SessionsScreen(
                                         }
                                         if (collapsed) {
                                             item(key = "gap:${group.cwd}", contentType = "group_gap") { Spacer(Modifier.height(10.dp)) }
-                                            return@forEach
+                                            return@forEachIndexed
                                         }
                                         if (group.rows.isEmpty()) {
                                             item(key = "empty:${group.cwd}", contentType = "group_empty") {
                                                 Text(
                                                     tr("这个项目还没有会话", "No sessions in this project yet"),
                                                     modifier = Modifier
+                                                        .piStagger(index = groupIndex, key = "empty:${group.cwd}", played = played)
                                                         .fillMaxWidth()
                                                         .padding(horizontal = PiSettingsMetrics.pageHorizontal)
                                                         .piSurface(
@@ -687,6 +692,7 @@ fun SessionsScreen(
                                         itemsIndexed(group.rows, key = { _, r -> r.file.absolutePath }, contentType = { _, _ -> "session_row" }) { index, summary ->
                                             val isActive = summary.isCurrent || (activeFile != null && summary.file.name == activeFile)
                                             SessionListRow(
+                                                modifier = Modifier.piStagger(index = index, key = summary.file.absolutePath, played = played),
                                                 summary = summary,
                                                 active = isActive,
                                                 tree = tree,
@@ -1069,6 +1075,7 @@ private fun SessionListRow(
     workspaceTag: String? = null,
     onOpen: () -> Unit,
     onLongPress: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val levels = if (tree) summary.depth.coerceAtMost(4) else 0
     val accent = PiTheme.palette.accent
@@ -1078,7 +1085,7 @@ private fun SessionListRow(
     val cardShape = sessionCardShape(first = first, last = last)
 
     Column(
-        Modifier
+        modifier
             .fillMaxWidth()
             .padding(horizontal = PiSettingsMetrics.pageHorizontal)
             .piSurface(
@@ -1295,12 +1302,13 @@ private fun WorkspaceGroupHeader(
     collapsed: Boolean,
     alone: Boolean,
     onToggle: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val angle by animateFloatAsState(if (collapsed) 0f else 90f, PiMotion.tweenQuick(), label = "group-chevron")
     val accent = PiTheme.palette.accent
     val shape = sessionCardShape(first = true, last = alone)
     Column(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = PiSettingsMetrics.pageHorizontal)
             .piSurface(

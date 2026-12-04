@@ -95,6 +95,7 @@ import app.pi.ui.theme.PiMotion
 import app.pi.ui.theme.PiSpacing
 import app.pi.ui.theme.PiTheme
 import app.pi.ui.theme.contrastOn
+import app.pi.ui.theme.piStagger
 import kotlin.math.roundToInt
 
 /**
@@ -116,6 +117,13 @@ fun BootScreen(
     val palette = PiTheme.palette
     val view = LocalView.current
     val isDark = MaterialTheme.colorScheme.background.let { (it.red + it.green + it.blue) / 3f < 0.5f }
+    // The boot screen is the app's first two seconds, and it used to arrive all at
+    // once: emblem, heading, copy and card in the same frame. The emblem leads, the
+    // content for the current state follows, and a *state* change (Idle → Working →
+    // Failed) brings the next content in the same way. Phase changes inside Working
+    // deliberately do not: the progress card has its own motion and re-entering on
+    // every phase would read as flicker.
+    val played = remember { mutableSetOf<Any>() }
 
     Box(
         modifier = modifier
@@ -131,13 +139,21 @@ fun BootScreen(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center,
         ) {
-            BootEmblem(
-                working = boot is Boot.Working,
-                failed = boot is Boot.Failed,
-                isDark = isDark,
-            )
+            Box(Modifier.piStagger(index = 0, key = "boot-emblem", played = played)) {
+                BootEmblem(
+                    working = boot is Boot.Working,
+                    failed = boot is Boot.Failed,
+                    isDark = isDark,
+                )
+            }
             Spacer(Modifier.height(22.dp))
 
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .piStagger(index = 1, key = bootStateKey(boot), played = played),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
             when (boot) {
                 Boot.ChooseSystem -> {
                     val ctx = LocalContext.current
@@ -330,8 +346,22 @@ fun BootScreen(
 
                 Boot.Ready -> Unit
             }
+            }
         }
     }
+}
+
+/**
+ * The entrance key for the boot screen's content: the boot **state**, not the
+ * phase. Re-entering on every provisioning phase would fight the progress card's
+ * own animation.
+ */
+private fun bootStateKey(boot: Boot): String = when (boot) {
+    Boot.ChooseSystem -> "choose"
+    Boot.Idle -> "idle"
+    is Boot.Working -> "working"
+    is Boot.Failed -> "failed"
+    Boot.Ready -> "ready"
 }
 
 @Composable

@@ -22,6 +22,7 @@ import app.pi.ui.PiTopBar
 import app.pi.ui.components.EffectiveKind
 import app.pi.ui.theme.PiTheme
 import app.pi.ui.theme.PiThemeEntry
+import app.pi.ui.theme.piStagger
 import kotlinx.serialization.json.JsonPrimitive
 
 /**
@@ -116,6 +117,7 @@ fun SettingsGroupScreen(
     val group = PiSettingsCatalog.group(groupId)
     val sections = remember(groupId, freshness, PiLocale.isZh) { buildGroupSections(groupId) }
     val listState = rememberLazyListState()
+    val played = remember { mutableSetOf<Any>() }
 
     var editing by remember { mutableStateOf<PiSetting?>(null) }
     var explaining by remember { mutableStateOf<PiSetting?>(null) }
@@ -184,20 +186,26 @@ fun SettingsGroupScreen(
                 bottom = contentPadding.calculateBottomPadding() + app.pi.ui.theme.PiSpacing.scrollBottom,
             ),
         ) {
-            itemsIndexed(sections, key = { idx, s -> "$idx:${s.title}" }, contentType = { _, _ -> "settings_section" }) { _, section ->
+            itemsIndexed(sections, key = { idx, s -> "$idx:${s.title}" }, contentType = { _, _ -> "settings_section" }) { index, section ->
                 if (showSectionHeaders && section.title.isNotBlank()) {
                     Text(
                         text = section.title,
-                        modifier = Modifier.padding(
-                            start = PiSettingsMetrics.pageHorizontal + app.pi.ui.theme.PiSpacing.small,
-                            end = PiSettingsMetrics.pageHorizontal,
-                            bottom = PiSettingsMetrics.groupHeaderGap,
-                        ),
+                        modifier = Modifier
+                            .piStagger(index = index, key = section.title, played = played)
+                            .padding(
+                                start = PiSettingsMetrics.pageHorizontal + app.pi.ui.theme.PiSpacing.small,
+                                end = PiSettingsMetrics.pageHorizontal,
+                                bottom = PiSettingsMetrics.groupHeaderGap,
+                            ),
                         style = PiTheme.text.meta,
                         color = PiTheme.palette.muted,
                     )
                 }
-                PiSettingsCard(modifier = Modifier.padding(bottom = PiSettingsMetrics.groupGap)) {
+                PiSettingsCard(
+                    modifier = Modifier
+                        .piStagger(index = index, key = section.title, played = played)
+                        .padding(bottom = PiSettingsMetrics.groupGap),
+                ) {
                     section.settings.forEachIndexed { index, setting ->
                         if (index > 0) PiSettingsHairline()
                         SettingSlot(

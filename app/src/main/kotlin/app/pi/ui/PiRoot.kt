@@ -7,6 +7,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.Spring
@@ -33,6 +34,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -61,6 +63,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.computedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -81,6 +84,8 @@ import androidx.compose.foundation.layout.ime
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -94,6 +99,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
 import app.pi.R
 import app.pi.i18n.piStr
 import app.pi.i18n.tr
@@ -400,6 +406,7 @@ fun PiSeg(
 ) {
     val view = LocalView.current
     val isDark = PiTheme.isDark
+    val density = LocalDensity.current
     val segSpring = PiMotion.quick<Color>()
     val trackBg = if (isDark) {
         MaterialTheme.colorScheme.surfaceContainerLow
@@ -413,70 +420,102 @@ fun PiSeg(
     }
     val trackBorder = MaterialTheme.colorScheme.outlineVariant.copy(alpha = if (isDark) 0.55f else 0.72f)
     val activeBorder = MaterialTheme.colorScheme.outlineVariant.copy(alpha = if (isDark) 0.75f else 0.90f)
-    Row(
+
+    // The selected item used to *pop*: every item animated its own background
+    // colour, so a selection change was two cross-fades in two places and the eye
+    // read it as "the old one faded out, the new one faded in". A real segmented
+    // control moves one thumb, because the thumb is the thing the user is
+    // manipulating. The geometry below is measured from the items themselves, so the
+    // thumb slides to wherever the selected item actually is — including when the
+    // labels have different widths, which they always do.
+    val itemBounds = remember { mutableStateListOf<SegBounds>() }
+    val target = itemBounds.getOrNull(selectedIndex)
+    val thumbX by animateFloatAsState(target?.x ?: 0f, PiMotion.quick(), label = "seg-thumb-x")
+    val thumbY by animateFloatAsState(target?.y ?: 0f, PiMotion.quick(), label = "seg-thumb-y")
+    val thumbW by animateFloatAsState(target?.width ?: 0f, PiMotion.quick(), label = "seg-thumb-w")
+    val thumbH by animateFloatAsState(target?.height ?: 0f, PiMotion.quick(), label = "seg-thumb-h")
+
+    Box(
         modifier = modifier
             .then(if (fillWidth) Modifier.fillMaxWidth() else Modifier)
             .clip(SEG_SHAPE)
             .background(trackBg)
             .border(PiSpacing.hairlineThin, trackBorder, SEG_SHAPE)
             .padding(SEG_PADDING),
-        horizontalArrangement = Arrangement.spacedBy(SEG_ITEM_GAP),
     ) {
-        options.forEachIndexed { index, label ->
-            val selected = index == selectedIndex
-            val enabled = index !in disabledIndices
-            val bg by animateColorAsState(
-                targetValue = if (selected) activeBg else Color.Transparent,
-                animationSpec = segSpring,
-                label = "seg-bg-$index",
-            )
-            val fg by animateColorAsState(
-                targetValue = when {
-                    !enabled -> PiTheme.palette.dim
-                    selected -> MaterialTheme.colorScheme.onSurface
-                    else -> PiTheme.palette.muted
-                },
-                animationSpec = segSpring,
-                label = "seg-fg-$index",
-            )
+        if (target != null) {
             Box(
-                modifier = Modifier
-                    .then(if (fillWidth) Modifier.weight(1f) else Modifier)
-                    .heightIn(min = SEG_ITEM_HEIGHT)
-                    .graphicsLayer { alpha = if (enabled) 1f else 0.48f }
+                Modifier
+                    .offset { IntOffset(thumbX.roundToInt(), thumbY.roundToInt()) }
+                    .size(with(density) { thumbW.toDp() }, with(density) { thumbH.toDp() })
                     .piSurface(
-                        depth = if (selected) PiDepth.Raised else PiDepth.Flat,
+                        depth = PiDepth.Raised,
                         shape = SEG_ITEM_SHAPE,
-                        containerColor = bg,
+                        containerColor = activeBg,
                         borderColor = activeBorder,
-                        borderWidth = if (selected) PiSpacing.hairlineThin else 0.dp,
-                    )
-                    .piClickable(
-                        enabled = enabled,
-                        pressedScale = PiMotion.pressScale,
-                        haptic = PiHaptic.None,
-                    ) {
-                        if (!selected) {
-                            PiTactile.tick(view)
-                            onSelect(index)
-                        }
-                    }
-                    .padding(horizontal = SEG_ITEM_PADDING),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    text = label,
-                    style = MaterialTheme.typography.labelMedium.copy(
-                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                        borderWidth = PiSpacing.hairlineThin,
                     ),
-                    color = fg,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(SEG_ITEM_GAP)) {
+            options.forEachIndexed { index, label ->
+                val selected = index == selectedIndex
+                val enabled = index !in disabledIndices
+                val fg by animateColorAsState(
+                    targetValue = when {
+                        !enabled -> PiTheme.palette.dim
+                        selected -> MaterialTheme.colorScheme.onSurface
+                        else -> PiTheme.palette.muted
+                    },
+                    animationSpec = segSpring,
+                    label = "seg-fg-$index",
                 )
+                Box(
+                    modifier = Modifier
+                        .then(if (fillWidth) Modifier.weight(1f) else Modifier)
+                        .heightIn(min = SEG_ITEM_HEIGHT)
+                        .graphicsLayer { alpha = if (enabled) 1f else 0.48f }
+                        .onGloballyPositioned { coords ->
+                            val bounds = SegBounds(
+                                x = coords.positionInParent().x,
+                                y = coords.positionInParent().y,
+                                width = coords.size.width.toFloat(),
+                                height = coords.size.height.toFloat(),
+                            )
+                            if (itemBounds.getOrNull(index) != bounds) {
+                                if (index < itemBounds.size) itemBounds[index] = bounds else itemBounds.add(bounds)
+                            }
+                        }
+                        .piClickable(
+                            enabled = enabled,
+                            pressedScale = PiMotion.pressScale,
+                            haptic = PiHaptic.None,
+                        ) {
+                            if (!selected) {
+                                PiTactile.tick(view)
+                                onSelect(index)
+                            }
+                        }
+                        .padding(horizontal = SEG_ITEM_PADDING),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = label,
+                        style = PiType.chipLabel.copy(
+                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                        ),
+                        color = fg,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
         }
     }
 }
+
+/** One segmented item's measured box, in the track's coordinate space. */
+private data class SegBounds(val x: Float, val y: Float, val width: Float, val height: Float)
 
 private val SEG_SHAPE = RoundedCornerShape(10.dp)
 private val SEG_ITEM_SHAPE = RoundedCornerShape(7.dp)

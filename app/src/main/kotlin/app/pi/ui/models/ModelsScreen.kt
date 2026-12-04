@@ -74,6 +74,7 @@ import app.pi.ui.settings.textIn
 import app.pi.ui.theme.PiMotion
 import app.pi.ui.theme.PiSpacing
 import app.pi.ui.theme.PiTheme
+import app.pi.ui.theme.piStagger
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
@@ -316,6 +317,7 @@ fun ModelsScreen(
         )
         val current = d.currentFacts()
 
+        val played = remember { mutableSetOf<Any>() }
         LazyColumn(
             state = listState,
             modifier = Modifier.fillMaxSize(),
@@ -324,7 +326,7 @@ fun ModelsScreen(
         ) {
             notice?.let { n ->
                 item(key = "notice", contentType = "notice") {
-                    ModelsCard(onClick = { notice = null }) {
+                    ModelsCard(modifier = Modifier.piStagger(index = 0, key = "notice", played = played), onClick = { notice = null }) {
                         Column(Modifier.padding(ModelsCardPadding), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text(n, style = PiTheme.text.prose, color = PiTheme.palette.warning)
                             Text(tr("点一下关掉", "Tap to dismiss"), style = PiTheme.text.meta, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -335,7 +337,7 @@ fun ModelsScreen(
 
             refresh?.let { r ->
                 item(key = "refresh-banner", contentType = "banner") {
-                    ModelsCard(onClick = { refresh = null }) {
+                    ModelsCard(modifier = Modifier.piStagger(index = 1, key = "refresh-banner", played = played), onClick = { refresh = null }) {
                         Column(Modifier.padding(ModelsCardPadding), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                             Text(
                                 r.sentence(names),
@@ -354,7 +356,7 @@ fun ModelsScreen(
             // ---- 1. 当前模型与即时思考等级 ----
             item(key = "current", contentType = "current_model") {
                 val palette = PiTheme.palette
-                ModelsCard(accent = current != null) {
+                ModelsCard(modifier = Modifier.piStagger(index = 2, key = "current", played = played), accent = current != null) {
                     Column(Modifier.padding(ModelsCardPadding), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -461,7 +463,9 @@ fun ModelsScreen(
             // ---- 2. 统一供应商（订阅账号 + OAuth 网页授权 + API Key + 云凭证 + 自定义 models.json 整合为一处） ----
             item(key = "providers-header", contentType = "section_header") {
                 Column(
-                    modifier = Modifier.padding(top = 10.dp),
+                    modifier = Modifier
+                        .piStagger(index = 3, key = "providers-header", played = played)
+                        .padding(top = 10.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     ModelsSectionLabel(
@@ -540,7 +544,7 @@ fun ModelsScreen(
                 val canCollapse = filter == ProviderFilter.All && query.isBlank() &&
                     (unified.hiddenCount > 0 || (showAllProviders && unified.totalMatched > buildUnifiedProviders(facts, "", ProviderFilter.All, expanded = false).visible.size))
 
-                ModelsCard {
+                ModelsCard(modifier = Modifier.piStagger(index = 4, key = "providers-card", played = played)) {
                     Column {
                         d.custom?.error?.let { e ->
                             Column(
@@ -661,11 +665,18 @@ fun ModelsScreen(
             }
 
             // ---- 3. 推理、作用域与缓存（100% 对齐 Pi 1.6.1 SDK） ----
-            item(key = "l:reasoning", contentType = "section_label") { ModelsSectionLabel(tr("推理、作用域与缓存", "Reasoning, Scoped Models & Caching"), Modifier.padding(top = 10.dp)) }
+            item(key = "l:reasoning", contentType = "section_label") {
+                ModelsSectionLabel(
+                    tr("推理、作用域与缓存", "Reasoning, Scoped Models & Caching"),
+                    Modifier
+                        .piStagger(index = 5, key = "l:reasoning", played = played)
+                        .padding(top = 10.dp),
+                )
+            }
             item(key = "c:reasoning", contentType = "reasoning_card") {
                 var noticesExpanded by rememberSaveable { mutableStateOf(false) }
 
-                ModelsCard {
+                ModelsCard(modifier = Modifier.piStagger(index = 6, key = "c:reasoning", played = played)) {
                     Column {
                         val scopedSummary = when {
                             d.scoped.isNotEmpty() -> tr("当前会话 ${d.scoped.size} 个模型", "${d.scoped.size} in current session") +

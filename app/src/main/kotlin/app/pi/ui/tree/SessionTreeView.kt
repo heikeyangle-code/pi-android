@@ -100,6 +100,7 @@ import app.pi.ui.theme.PiPalette
 import app.pi.ui.theme.PiShapes
 import app.pi.ui.theme.PiSpacing
 import app.pi.ui.theme.PiTheme
+import app.pi.ui.theme.piStagger
 import kotlinx.coroutines.launch
 import app.pi.ui.components.rememberPiClipboard
 import androidx.compose.ui.graphics.graphicsLayer
@@ -159,6 +160,7 @@ fun SessionTreeView(
         TreeModel.view(roots, leafId, filter, query, folded, homeDir)
     }
     val listState = rememberLazyListState()
+    val played = remember { mutableSetOf<Any>() }
     val scope = rememberCoroutineScope()
     if (onScrolledChange != null) {
         val treeScrolled by remember(listState) {
@@ -299,8 +301,9 @@ fun SessionTreeView(
                         bottom = bottomPadding + PiSpacing.scrollBottom,
                     ),
                 ) {
-                    itemsIndexed(view.rows, key = { _, r -> r.item.id }, contentType = { _, _ -> "tree_row" }) { _, row ->
+                    itemsIndexed(view.rows, key = { _, r -> r.item.id }, contentType = { _, _ -> "tree_row" }) { index, row ->
                         TreeRowView(
+                            modifier = Modifier.piStagger(index = index, key = row.item.id, played = played),
                             row = row,
                             showStamps = showStamps,
                             onClick = { selectedId = row.item.id },
@@ -579,7 +582,7 @@ private fun toneColor(tone: TreeTone, p: PiPalette): Color = when (tone) {
  *  - 角色分级渲染（工具结果等宽灰底胶囊、书签琥珀色图标胶囊、当前叶子高亮卡 + 左侧指示条）。
  */
 @Composable
-private fun TreeRowView(row: TreeRow, showStamps: Boolean, onClick: () -> Unit, onToggleFold: () -> Unit) {
+private fun TreeRowView(row: TreeRow, showStamps: Boolean, onClick: () -> Unit, onToggleFold: () -> Unit, modifier: Modifier = Modifier) {
     val item = row.item
     val p = PiTheme.palette
     val rawLevels = row.prefix.length / 3
@@ -590,7 +593,7 @@ private fun TreeRowView(row: TreeRow, showStamps: Boolean, onClick: () -> Unit, 
     val roleTag = item.head.trim().removeSuffix(":").takeIf { it.isNotEmpty() }
 
     Row(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = 8.dp)
             .clip(RoundedCornerShape(10.dp))
