@@ -19,7 +19,6 @@ import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -34,6 +33,8 @@ import app.pi.i18n.tr
 import app.pi.ui.BashRun
 import app.pi.ui.components.PiDepth
 import app.pi.ui.components.PiHaptic
+import app.pi.ui.components.PiIcon
+import app.pi.ui.components.PiIconSize
 import app.pi.ui.components.PiIconTile
 import app.pi.ui.components.piClickable
 import app.pi.ui.components.piSurface
@@ -85,11 +86,11 @@ fun BashPanel(
                         color = accent,
                     )
                 } else {
-                    Icon(
-                        imageVector = Icons.Filled.Terminal,
-                        contentDescription = null,
+                    PiIcon(
+                        icon = Icons.Filled.Terminal,
+                        size = PiIconSize.Inline,
                         tint = accent,
-                        modifier = Modifier.size(15.dp),
+                        contentDescription = null,
                     )
                 }
                 Text(

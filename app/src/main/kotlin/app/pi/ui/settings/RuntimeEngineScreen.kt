@@ -82,6 +82,7 @@ import app.pi.ui.PiTopBarIcon
 import app.pi.ui.components.PiDepth
 import app.pi.ui.components.PiHaptic
 import app.pi.ui.components.PiSpinner
+import app.pi.ui.components.PiType
 import app.pi.ui.components.piClickable
 import app.pi.ui.components.piSurface
 import app.pi.ui.models.ModelsCard
@@ -1318,7 +1319,7 @@ private fun RuntimeStorageCard(
                             !runtimeUnpacked -> tr("未解包", "Not unpacked")
                             else -> tr("正在统计…", "Calculating…")
                         },
-                        style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold),
+                        style = PiType.screenTitle.copy(fontWeight = FontWeight.SemiBold),
                         color = palette.text,
                     )
                     Text(

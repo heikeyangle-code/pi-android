@@ -5,122 +5,202 @@ import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.LineBreak
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.pi.ui.theme.PiTheme
+import app.pi.ui.theme.numeric
 
 /**
- * 行标题、屏标题与顶栏紧凑标签：`06 §2` 五档（12 / 13 / 14 / 15 / 17）里上面那两级，
- * 加上对话页顶栏自己的 16 / 18 / 13 三个角色（见文件末尾 [topBarTitle] 等）。
+ * **The** type role table. Every piece of UI text in the app names one of these
+ * roles; nothing picks a size by hand and nothing borrows an M3 slot.
  *
- * ## 为什么这是两个「角色」，不是随手开的第六档
+ * ## Why this object exists at all
  *
- * `PiTextStyles` 收了下面三级（12 / 13 / 14）的形态：`meta`、`mono`、`monoSmall`、
- * `prose`，外加代码块的 `code`；15 与 17 这两级一直挂在 M3 的槽上。
- * `docs/pi-android-ui-spec.md` §2.2 的细则原话：「15 与 17 两档不在 `PiTextStyles` 里：
- * 它们来自 M3 的 `bodyLarge`（15/23，行标题）与 `titleMedium`（17/24，屏标题），也就是
- * `piTypography` 给的行/屏标题步进。」也就是说这两级**本来就在设计表里** —— 本对象没有新增
- * 字号，只是给它们各起一个名字，好让调用点不再借 M3 的槽。
+ * The app grew three parallel vocabularies for the same job:
  *
- * 收口的动因是同一个角色长出过两种尺寸：设置面的行标题一度写成 `prose`（14/500），工作区的
- * 行标题是 `bodyLarge` + Medium（15/500），于是同一个 App 的行标题差一档。行标题与屏标题在
- * v2 里是固定的两步 —— 行 15、屏 17 —— 所以它们各是一个**角色**（在哪个屏幕都是这个值），
- * 而不是「每屏自己挑一个够大的槽」。
+ *  - [app.pi.ui.theme.PiTextStyles] — the *font* layer: `meta` / `mono` /
+ *    `monoSmall` / `prose` / `code`. It owns the family, the OpenType features
+ *    and the four-step user size offset, and it is what the markdown renderer
+ *    and the transcript read. It is **not** a role table: `meta` is "12sp in the
+ *    UI face", which says nothing about whether it is a caption or a label.
+ *  - M3's `Typography` — fifteen slots the theme fills in. A screen that wanted
+ *    "a title" reached for `titleMedium` and a screen that wanted "a row title"
+ *    reached for `bodyLarge`, so the same semantic ended up at 17/24 in one
+ *    place and 15/23 in another.
+ *  - this object — the roles that were already named, but only four of them.
  *
- * ## 为什么两个都随字号档整体平移
+ * Three vocabularies means three answers to "how big is a row title", which is
+ * exactly the drift this table ends. A role is now a **single value** that holds
+ * everywhere it is used.
  *
- * `app.appearance.fontSize` 的四档（−1/0/+1/+2，`PiTypographyProfile.fontSizeOffsetSp`）
- * 让五档角色整体长大或缩小，M3 的槽也会被 `piTypography(fontSizeOffsetSp)` 平移。把这两个
- * 角色钉死成常量，会让「更大」档里的标题比同一屏的正文还小一圈 —— 那正是本对象要消灭的第二种
- * 度量。所以字号与行高一起加偏移：−1 / 0 / +1 / +2 四档上 [rowTitle] 是 14/22、15/23、
- * 16/24、17/25（[title] 是 16/23、17/24、18/25、19/26）。基线取
- * `PiTheme.text` 的 `meta`：系统字体，`piPrecise()`（无字体自带内边距、行距居中、首末行裁掉）
- * 已经写进角色里，`copy` 会把它带过来。
+ * ## The roles
  *
- * ## [rowTitle] 的 15/23 出自哪里，为什么不用 `prose`
+ * | role            | size / leading | weight | tracking | used for                          |
+ * |-----------------|----------------|--------|----------|-----------------------------------|
+ * | [display]       | 28 / 36        | 600    | −0.4     | boot screen, empty-state headline |
+ * | [screenTitle]   | 20 / 28        | 600    | −0.3     | a screen's own title              |
+ * | [sectionTitle]  | 17 / 24        | 600    | −0.2     | sheet / card / group heading      |
+ * | [topBarTitle]   | 16 / 22        | 600    | −0.15    | the chat top bar's session title  |
+ * | [rowTitle]      | 15 / 22        | 500    | 0        | a row's title                     |
+ * | [prose]         | 16 / 26        | 400    | 0        | transcript body (human text)      |
+ * | [body]          | 14 / 20        | 400    | 0        | UI body copy inside a card        |
+ * | [caption]       | 13 / 18        | 400    | +0.1     | supporting explanation            |
+ * | [chipLabel]     | 13 / 18        | 500    | +0.1     | text on a control                 |
+ * | [label]         | 12 / 16        | 500    | +0.3     | the smallest tracked label        |
+ * | [mono]          | 13 / 20        | 400    | 0        | paths, commands, machine text     |
+ * | [monoSmall]     | 12 / 18        | 400    | 0        | dense machine text                |
+ * | [code]          | 13.5 / 21      | 400    | 0        | fenced code and diffs             |
  *
- * 15/23 是 `06 §2`「标题 15/500」那一档；行高 23 与本 App 里 M3 `bodyLarge` 的取值逐字相同
- * （`ui/theme/PiTheme.kt` 的 `piTypography`：`15.sp / 23.sp`）—— 本轮把那条路径换成这里，
- * 数字一个没动。不用 `prose` 的原因：`prose` 不是行标题档，它是 14/23 Regular 的**正文**
- * （助手消息、错误句子），比行标题小一档、轻两个字重。拿它当行标题，设置面的行就是 14/500
- * 而工作区的是 15/500，又回到本对象要收掉的不一致上。
+ * ## Why the leading is not a multiple of 4 everywhere
  *
- * ## 各用在哪
+ * A strict 4dp baseline grid would want 20 / 24 / 28 / 32. The leadings here are
+ * the ones the transcript, the settings rows and the markdown rhythm were tuned
+ * against, and every one of them is a **measured** value: changing 22 to 20
+ * changes the height of every row in the app, which is the one thing the
+ * streaming transcript cannot absorb (its row heights are cached and its scroll
+ * anchoring depends on them). New roles introduced by this table therefore sit on
+ * the grid ([display] 36, [screenTitle] 28), and the existing ones keep their
+ * measured leading. A role's leading is now written down in one place instead of
+ * being re-derived at each call site, which is the part that was actually broken.
  *
- *  - [rowTitle]：设置面的行标题（`PiSettingsRows` 的 `RowBody`）、工作区与「Pi 文件」列表的
- *    行、菜单/浮层里的一条动作。
- *  - [title]：sheet 头、卡片头、屏内标题、空态标题。
+ * ## Why tracking differs per role
  *
- * 等宽的行标题（文件名、路径）不另开角色：`rowTitle.copy(fontFamily = PiTheme.text.mono.fontFamily)`，
- * 字号与行高仍归这里管。
+ * Optical tracking: the larger the size, the tighter the letters; the smaller and
+ * more label-like, the looser. The numbers are small on purpose — tracking that is
+ * visible *as* tracking is already wrong.
+ *
+ * Tracking is a **Latin** adjustment. CJK glyphs are full-width squares with no
+ * side bearings to tighten, so the same −0.4sp on a Chinese headline opens visible
+ * gaps between characters. Roles that are predominantly CJK in this app
+ * ([prose], [body], [rowTitle]) therefore carry no tracking, and only the display
+ * and label roles — where Latin words, numbers and symbols dominate — carry it.
+ *
+ * ## The size offset
+ *
+ * `app.appearance.fontSize` shifts every role by −1 / 0 / +1 / +2 sp. Roles are
+ * never pinned to constants: pinning them would make a "larger" setting's heading
+ * smaller than its own body text.
  */
 object PiType {
 
-    /** `15 + 字号偏移` / `23 + 字号偏移` 的 Medium：行标题。见对象 KDoc。 */
-    val rowTitle: TextStyle
-        @Composable
-        @ReadOnlyComposable
-        get() {
-            val shift = PiTheme.typography.fontSizeOffsetSp
-            return PiTheme.text.meta.copy(
-                fontSize = (15 + shift).sp,
-                lineHeight = (23 + shift).sp,
-                fontWeight = FontWeight.Medium,
-                letterSpacing = (-0.1).sp,
-            )
-        }
-
-    /** `17 + 字号偏移` / `24 + 字号偏移` 的 SemiBold：sheet / 卡片 / 屏内标题。 */
-    val title: TextStyle
-        @Composable
-        @ReadOnlyComposable
-        get() {
-            val shift = PiTheme.typography.fontSizeOffsetSp
-            return PiTheme.text.meta.copy(
-                fontSize = (17 + shift).sp,
-                lineHeight = (24 + shift).sp,
-                fontWeight = FontWeight.SemiBold,
-                letterSpacing = (-0.15).sp,
-                lineBreak = LineBreak.Heading,
-            )
-        }
-
     /**
-     * 对话页顶栏的会话标题：`16 + 字号偏移` / `22 + 字号偏移` 的 SemiBold。
-     *
-     * 顶栏从两行（标题 + 引擎状态）收成一行 56dp 之后，标题比屏标题档小一档才留得下
-     * 呼吸；仍然随 `app.appearance.fontSize` 平移，不钉死。
+     * Build a role from the app's UI face, carrying the user's size offset, the
+     * precise font metrics (no font padding, centred leading, trimmed first/last
+     * line) and the role's own optical settings.
      */
+    @Composable
+    @ReadOnlyComposable
+    private fun role(
+        size: Int,
+        leading: Int,
+        weight: FontWeight,
+        tracking: Float = 0f,
+        heading: Boolean = false,
+    ): TextStyle {
+        val shift = PiTheme.typography.fontSizeOffsetSp
+        return PiTheme.text.meta.copy(
+            fontSize = (size + shift).sp,
+            lineHeight = (leading + shift).sp,
+            fontWeight = weight,
+            letterSpacing = tracking.sp,
+            lineBreak = if (heading) LineBreak.Heading else LineBreak.Paragraph,
+        )
+    }
+
+    /** 28/36 · 600 · −0.4 — boot screen and empty-state headline. */
+    val display: TextStyle
+        @Composable @ReadOnlyComposable get() = role(28, 36, FontWeight.SemiBold, tracking = -0.4f, heading = true)
+
+    /** 20/28 · 600 · −0.3 — a screen's own title. */
+    val screenTitle: TextStyle
+        @Composable @ReadOnlyComposable get() = role(20, 28, FontWeight.SemiBold, tracking = -0.3f, heading = true)
+
+    /** 17/24 · 600 · −0.2 — sheet head, card head, group heading, empty-state title. */
+    val sectionTitle: TextStyle
+        @Composable @ReadOnlyComposable get() = role(17, 24, FontWeight.SemiBold, tracking = -0.2f, heading = true)
+
+    /** 16/22 · 600 · −0.15 — the chat top bar's session title (one step under [sectionTitle]). */
     val topBarTitle: TextStyle
-        @Composable
-        @ReadOnlyComposable
-        get() {
-            val shift = PiTheme.typography.fontSizeOffsetSp
-            return PiTheme.text.meta.copy(
-                fontSize = (16 + shift).sp,
-                lineHeight = (22 + shift).sp,
-                fontWeight = FontWeight.SemiBold,
-                letterSpacing = (-0.15).sp,
-                lineBreak = LineBreak.Heading,
-            )
-        }
+        @Composable @ReadOnlyComposable get() = role(16, 22, FontWeight.SemiBold, tracking = -0.15f, heading = true)
+
+    /** 15/22 · 500 — a row's title. */
+    val rowTitle: TextStyle
+        @Composable @ReadOnlyComposable get() = role(15, 22, FontWeight.Medium)
+
+    /** 14/20 · 400 — UI body copy inside a card or a dialog. */
+    val body: TextStyle
+        @Composable @ReadOnlyComposable get() = role(14, 20, FontWeight.Normal)
+
+    /** 13/18 · 400 · +0.1 — supporting explanation under a title. */
+    val caption: TextStyle
+        @Composable @ReadOnlyComposable get() = role(13, 18, FontWeight.Normal, tracking = 0.1f)
+
+    /** 13/18 · 500 · +0.1 — text on a control (chips, segmented buttons, tabs). */
+    val chipLabel: TextStyle
+        @Composable @ReadOnlyComposable get() = role(13, 18, FontWeight.Medium, tracking = 0.1f)
+
+    /** 12/16 · 500 · +0.3 — the smallest tracked label (badges, counts, overlines). */
+    val label: TextStyle
+        @Composable @ReadOnlyComposable get() = role(12, 16, FontWeight.Medium, tracking = 0.3f)
 
     /**
-     * 模型 chip 这类紧凑标签：`13 + 字号偏移` / `18 + 字号偏移` 的 Medium，无衬线。
-     * 它现在是输入框工具行那颗 chip 的样式（2026-10-26 从顶栏挪下来）。
+     * 16/26 · 400 — the transcript's human body.
      *
-     * 它和 [app.pi.ui.theme.PiTextStyles.mono] 的 13sp 不是一回事：那是机器语言（路径、
-     * 命令），这是控件上的文字，所以走系统字面。
+     * Delegates to [app.pi.ui.theme.PiTextStyles.prose] rather than rebuilding it,
+     * because the markdown renderer, the selection scope and the row-height cache
+     * all measure *that* style. A role that re-derived it would be a second answer
+     * to the transcript's most measured number.
      */
-    val chipLabel: TextStyle
-        @Composable
-        @ReadOnlyComposable
-        get() {
-            val shift = PiTheme.typography.fontSizeOffsetSp
-            return PiTheme.text.meta.copy(
-                fontSize = (13 + shift).sp,
-                lineHeight = (18 + shift).sp,
-                fontWeight = FontWeight.Medium,
-                letterSpacing = 0.1.sp,
-            )
-        }
+    val prose: TextStyle
+        @Composable @ReadOnlyComposable get() = PiTheme.text.prose
+
+    /** 13/20 · 400 — paths, commands and other machine text in the UI face's monospace. */
+    val mono: TextStyle
+        @Composable @ReadOnlyComposable get() = PiTheme.text.mono
+
+    /** 12/18 · 400 — dense machine text (tables, key bars, inline metadata). */
+    val monoSmall: TextStyle
+        @Composable @ReadOnlyComposable get() = PiTheme.text.monoSmall
+
+    /** 13.5/21 · 400 — fenced code and diffs, with ligatures on. */
+    val code: TextStyle
+        @Composable @ReadOnlyComposable get() = PiTheme.text.code
+
+    /**
+     * Ticking numbers (status row counters, byte counts, timers): tabular numerals,
+     * slashed zero, ligatures off — so a value that changes width never reflows.
+     */
+    val numeric: TextStyle
+        @Composable @ReadOnlyComposable get() = PiTheme.text.numeric
+
+    /**
+     * [sectionTitle] under its historical name. Kept so the ~200 call sites that
+     * already say `PiType.title` keep reading as "the heading role"; new code
+     * should prefer the explicit name.
+     */
+    val title: TextStyle
+        @Composable @ReadOnlyComposable get() = sectionTitle
+
+    /** [label] under its historical name. */
+    val meta: TextStyle
+        @Composable @ReadOnlyComposable get() = PiTheme.text.meta
+}
+
+/**
+ * Reading-width caps.
+ *
+ * A line of text that runs the full width of a tablet is unreadable at any size:
+ * the eye loses the start of the next line. Prose is capped so that a wide window
+ * gets a centred column instead of a 1200dp line, while a phone — whose width is
+ * already under the cap — is left exactly as it was.
+ */
+object PiMeasure {
+    /** ~34 CJK characters at [PiType.prose]'s 16sp, ~62 Latin characters. */
+    val prose = 560.dp
+
+    /** The narrower column for captions and secondary explanations. */
+    val caption = 420.dp
+
+    /** A dialog or sheet's content column. */
+    val sheet = 640.dp
 }

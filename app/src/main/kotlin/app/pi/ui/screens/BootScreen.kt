@@ -84,6 +84,8 @@ import app.pi.ui.Boot
 import app.pi.ui.components.PiCard
 import app.pi.ui.components.PiDepth
 import app.pi.ui.components.PiHaptic
+import app.pi.ui.components.PiIcon
+import app.pi.ui.components.PiIconSize
 import app.pi.ui.components.PiIconTile
 import app.pi.ui.components.PiSpinner
 import app.pi.ui.components.PiType
@@ -886,11 +888,11 @@ private fun BootFailureCard(failure: EngineFailure) {
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
-                        Icon(
-                            imageVector = if (detailsExpanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
-                            contentDescription = null,
-                            modifier = Modifier.size(17.dp),
+                        PiIcon(
+                            icon = if (detailsExpanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
+                            size = PiIconSize.Control,
                             tint = palette.muted,
+                            contentDescription = null,
                         )
                         Text(
                             text = if (detailsExpanded) {
@@ -934,11 +936,11 @@ private fun BootFailureCard(failure: EngineFailure) {
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
-                        Icon(
-                            imageVector = if (copied) Icons.Filled.Check else Icons.Filled.ContentCopy,
-                            contentDescription = null,
-                            modifier = Modifier.size(13.dp),
+                        PiIcon(
+                            icon = if (copied) Icons.Filled.Check else Icons.Filled.ContentCopy,
+                            size = PiIconSize.Inline,
                             tint = if (copied) palette.success else MaterialTheme.colorScheme.onSurfaceVariant,
+                            contentDescription = null,
                         )
                         Text(
                             text = if (copied) tr("已复制", "Copied") else tr("复制日志", "Copy log"),
@@ -1010,15 +1012,15 @@ private fun BootFallbackButton(
             horizontalArrangement = Arrangement.Center,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Icon(
-                imageVector = if (fallback.isReturnFromSwitch) {
+            PiIcon(
+                icon = if (fallback.isReturnFromSwitch) {
                     Icons.AutoMirrored.Filled.ArrowBack
                 } else {
                     Icons.AutoMirrored.Filled.ArrowForward
                 },
-                contentDescription = null,
-                modifier = Modifier.size(16.dp),
+                size = PiIconSize.Control,
                 tint = palette.accent,
+                contentDescription = null,
             )
             Spacer(Modifier.width(6.dp))
             Text(
@@ -1070,11 +1072,11 @@ private fun BootButton(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             if (icon != null && !destructive) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = null,
-                    modifier = Modifier.size(16.dp),
+                PiIcon(
+                    icon = icon,
+                    size = PiIconSize.Control,
                     tint = fg,
+                    contentDescription = null,
                 )
                 Spacer(Modifier.width(6.dp))
             }

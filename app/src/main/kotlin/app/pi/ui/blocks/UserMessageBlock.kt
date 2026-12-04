@@ -1,6 +1,5 @@
 package app.pi.ui.blocks
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.ui.layout.layout
 import kotlin.math.roundToInt
@@ -11,15 +10,19 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.contentColorFor
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import app.pi.protocol.PiImage
 import app.pi.protocol.UserMessage
 import app.pi.ui.chat.MessageActionTarget
 import app.pi.ui.chat.MessageRole
+import app.pi.ui.components.PiDepth
+import app.pi.ui.components.piSurface
 import app.pi.ui.render.PiMarkdownText
 import app.pi.ui.theme.PiShapes
 import app.pi.ui.theme.PiTheme
@@ -117,9 +120,16 @@ fun UserMessageBlock(
                 onEditAndFork = onForkFromMessage?.let { fork -> { fork(item.key) } },
             ) {
             Surface(
+                color = Color.Transparent,
+                contentColor = contentColorFor(palette.userMessageBg),
                 shape = RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp, bottomEnd = 6.dp, bottomStart = 18.dp),
-                color = palette.userMessageBg,
-                border = BorderStroke(0.5.dp, palette.borderMuted.copy(alpha = 0.42f)),
+                modifier = Modifier.piSurface(
+                    depth = PiDepth.Flat,
+                    shape = RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp, bottomEnd = 6.dp, bottomStart = 18.dp),
+                    containerColor = palette.userMessageBg,
+                    borderColor = palette.borderMuted.copy(alpha = 0.42f),
+                    borderWidth = 0.5.dp,
+                ),
             ) {
             Column(
                 // The board's `padding:12`, both axes.

@@ -158,7 +158,7 @@ fun PiPrimaryButton(
         horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
     ) {
         if (leadingIcon != null) {
-            Icon(leadingIcon, contentDescription = null, modifier = Modifier.size(16.dp), tint = fg)
+            PiIcon(leadingIcon, size = PiIconSize.Control, tint = fg, contentDescription = null)
         }
         Text(
             text = label,
@@ -210,7 +210,7 @@ fun PiSecondaryButton(
         horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
     ) {
         if (leadingIcon != null) {
-            Icon(leadingIcon, contentDescription = null, modifier = Modifier.size(16.dp), tint = fg)
+            PiIcon(leadingIcon, size = PiIconSize.Control, tint = fg, contentDescription = null)
         }
         Text(
             text = label,
@@ -254,7 +254,7 @@ fun PiTextAction(
         horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally),
     ) {
         if (leadingIcon != null) {
-            Icon(leadingIcon, contentDescription = null, modifier = Modifier.size(15.dp), tint = fg)
+            PiIcon(leadingIcon, size = PiIconSize.Inline, tint = fg, contentDescription = null)
         }
         Text(
             text = label,

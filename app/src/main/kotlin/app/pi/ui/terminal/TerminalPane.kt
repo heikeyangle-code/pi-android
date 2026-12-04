@@ -56,7 +56,9 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import app.pi.i18n.tr
 import app.pi.ui.components.PiDepth
+import app.pi.ui.components.PiEmptyState
 import app.pi.ui.components.PiHaptic
+import app.pi.ui.components.PiIllustrationScene
 import app.pi.ui.components.piClickable
 import app.pi.ui.components.piSurface
 import app.pi.ui.theme.PiMotion
@@ -488,57 +490,45 @@ private fun TerminalEmptyOrErrorState(
     onLaunch: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    Column(
-        modifier = modifier.padding(horizontal = 24.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        Text(
-            text = if (error != null) {
-                tr("终端启动失败", "Failed to start terminal")
-            } else {
-                tr("暂无活动终端", "No active terminal")
-            },
-            color = palette.foreground,
-            fontSize = 15.sp,
-            fontWeight = FontWeight.SemiBold,
-        )
-        if (error != null) {
-            Text(
-                text = error,
-                color = palette.foreground.copy(alpha = 0.68f),
-                fontFamily = PiTheme.typography.codeFontFamily(),
-                fontSize = 12.sp,
-            )
-        }
-        val shape = RoundedCornerShape(10.dp)
-        Row(
-            modifier = Modifier
-                .piSurface(
-                    depth = PiDepth.Flat,
-                    shape = shape,
-                    containerColor = palette.accent.copy(alpha = 0.18f),
-                    borderColor = palette.accent.copy(alpha = 0.5f),
-                    borderWidth = 0.5.dp,
+    PiEmptyState(
+        illustration = PiIllustrationScene.Terminal,
+        title = if (error != null) {
+            tr("终端启动失败", "Failed to start terminal")
+        } else {
+            tr("暂无活动终端", "No active terminal")
+        },
+        body = error.orEmpty(),
+        modifier = modifier,
+        action = {
+            val shape = RoundedCornerShape(10.dp)
+            Row(
+                modifier = Modifier
+                    .piSurface(
+                        depth = PiDepth.Flat,
+                        shape = shape,
+                        containerColor = palette.accent.copy(alpha = 0.18f),
+                        borderColor = palette.accent.copy(alpha = 0.5f),
+                        borderWidth = 0.5.dp,
+                    )
+                    .piClickable(
+                        pressedScale = PiMotion.pressScale,
+                        haptic = PiHaptic.Confirm,
+                        onClick = onLaunch,
+                    )
+                    .padding(horizontal = 16.dp, vertical = 9.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(Icons.Filled.Refresh, contentDescription = null, tint = palette.accent, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    text = tr("新建终端会话", "New Terminal Session"),
+                    color = palette.accent,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium,
                 )
-                .piClickable(
-                    pressedScale = PiMotion.pressScale,
-                    haptic = PiHaptic.Confirm,
-                    onClick = onLaunch,
-                )
-                .padding(horizontal = 16.dp, vertical = 9.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Icon(Icons.Filled.Refresh, contentDescription = null, tint = palette.accent, modifier = Modifier.size(16.dp))
-            Spacer(Modifier.width(6.dp))
-            Text(
-                text = tr("新建终端会话", "New Terminal Session"),
-                color = palette.accent,
-                fontSize = 13.sp,
-                fontWeight = FontWeight.Medium,
-            )
-        }
-    }
+            }
+        },
+    )
 }
 
 /**

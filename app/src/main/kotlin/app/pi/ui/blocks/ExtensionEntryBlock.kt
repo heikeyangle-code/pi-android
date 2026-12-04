@@ -1,7 +1,6 @@
 package app.pi.ui.blocks
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -33,6 +32,8 @@ import app.pi.ui.extension.RenderedAnsiBlock
 import app.pi.ui.extension.chromeText
 import app.pi.ui.extension.panelRows
 import app.pi.ui.extension.trimEmptyEdgeLines
+import app.pi.ui.components.PiDepth
+import app.pi.ui.components.piSurface
 import app.pi.ui.theme.PiTheme
 
 /**
@@ -65,9 +66,13 @@ fun ExtensionEntryBlock(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(cardShape)
-                        .background(palette.cardBg)
-                        .border(0.5.dp, palette.borderMuted.copy(alpha = 0.50f), cardShape),
+                        .piSurface(
+                            depth = PiDepth.Flat,
+                            shape = cardShape,
+                            containerColor = palette.cardBg,
+                            borderColor = palette.borderMuted.copy(alpha = 0.50f),
+                            borderWidth = 0.5.dp,
+                        ),
                 ) {
                     ToggleContent(
                         expanded = expanded,

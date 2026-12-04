@@ -4,7 +4,6 @@ import android.content.Context
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -113,7 +112,10 @@ import app.pi.ui.render.rich.RichBlockKind
 import app.pi.ui.render.rich.svg.PiMathView
 import app.pi.ui.render.rich.svg.PiMermaidView
 import app.pi.ui.render.rich.svg.PiSvgFenceView
+import app.pi.ui.components.PiDepth
+import app.pi.ui.components.piSurface
 import app.pi.ui.theme.PiPalette
+import app.pi.ui.theme.PiShapes
 import app.pi.ui.theme.PiTheme
 import java.io.File
 import kotlinx.coroutines.launch
@@ -935,9 +937,13 @@ private fun PiGfmAlertCard(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(shape)
-            .background(accent.copy(alpha = bgAlpha))
-            .border(0.5.dp, accent.copy(alpha = borderAlpha), shape)
+            .piSurface(
+                depth = PiDepth.Flat,
+                shape = shape,
+                containerColor = accent.copy(alpha = bgAlpha),
+                borderColor = accent.copy(alpha = borderAlpha),
+                borderWidth = 0.5.dp,
+            )
             .drawBehind {
                 val railW = 3.dp.toPx()
                 drawRoundRect(
@@ -1426,9 +1432,13 @@ private fun PiBlockImageSurface(
                         contentDescription = alt ?: decoded.contentDescription,
                         contentScale = decoded.contentScale,
                         modifier = frameModifier
-                            .clip(shape)
-                            .background(palette.cardBg)
-                            .border(0.5.dp, palette.borderMuted.copy(alpha = 0.42f), shape),
+                            .piSurface(
+                                depth = PiDepth.Flat,
+                                shape = shape,
+                                containerColor = palette.cardBg,
+                                borderColor = palette.borderMuted.copy(alpha = 0.42f),
+                                borderWidth = 0.5.dp,
+                            ),
                     )
                 }
                 if (caption != null) {
@@ -1461,9 +1471,13 @@ private fun PiBlockImageSurface(
             }
             Box(
                 modifier = placeholderModifier
-                    .clip(shape)
-                    .background(palette.cardBg)
-                    .border(0.5.dp, palette.borderMuted.copy(alpha = 0.28f), shape),
+                    .piSurface(
+                        depth = PiDepth.Flat,
+                        shape = shape,
+                        containerColor = palette.cardBg,
+                        borderColor = palette.borderMuted.copy(alpha = 0.28f),
+                        borderWidth = 0.5.dp,
+                    ),
             )
         }
         PiImageLoadState.Failed -> Unit
@@ -1496,8 +1510,8 @@ internal fun PiImageViewerTap(link: String?, content: @Composable () -> Unit) {
 
 private val ALERT_CARD_SHAPE = RoundedCornerShape(topStart = 4.dp, bottomStart = 4.dp, topEnd = 12.dp, bottomEnd = 12.dp)
 private val BLOCKQUOTE_CARD_SHAPE = RoundedCornerShape(topStart = 4.dp, bottomStart = 4.dp, topEnd = 10.dp, bottomEnd = 10.dp)
-private val BLOCK_IMAGE_SHAPE = RoundedCornerShape(12.dp)
-private val TABLE_CARD_SHAPE = RoundedCornerShape(12.dp)
+private val BLOCK_IMAGE_SHAPE = PiShapes.cardInner
+private val TABLE_CARD_SHAPE = PiShapes.cardInner
 
 @Composable
 private fun PiTable(
@@ -1594,9 +1608,13 @@ private fun PiTable(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(tableShape)
-                .background(surfaceBg)
-                .border(0.5.dp, borderStrokeColor, tableShape),
+                .piSurface(
+                    depth = PiDepth.Flat,
+                    shape = tableShape,
+                    containerColor = surfaceBg,
+                    borderColor = borderStrokeColor,
+                    borderWidth = 0.5.dp,
+                ),
         ) {
             Box(
                 modifier = Modifier

@@ -250,7 +250,7 @@ fun DeviceCapabilityScreen(
                             if (anyEnabled) {
                                 Text(
                                     text = tr("全部关闭", "Disable all"),
-                                    style = MaterialTheme.typography.labelMedium,
+                                    style = PiType.label,
                                     color = palette.error,
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(8.dp))
@@ -271,7 +271,7 @@ fun DeviceCapabilityScreen(
                                 "通过安卓原生 MediaStore、Jetpack Media3、WebView/AGSL 渲染与 Shizuku UserService 提供设备能力，默认全关 0 Token。",
                                 "Native Android MediaStore, Jetpack Media3, WebView/AGSL rendering, and Shizuku UserService — all off by default (0 tokens).",
                             ),
-                            style = MaterialTheme.typography.bodySmall,
+                            style = PiType.caption,
                             color = palette.muted,
                         )
                     }
@@ -461,7 +461,7 @@ fun DeviceCapabilityScreen(
                                     } else {
                                         snapshot.bridgeReport
                                     },
-                                    style = MaterialTheme.typography.bodySmall,
+                                    style = PiType.caption,
                                     color = palette.muted,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
@@ -511,7 +511,7 @@ fun DeviceCapabilityScreen(
                                         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                             Text(
                                                 text = tr("最近调用记录", "Recent bridge calls"),
-                                                style = MaterialTheme.typography.labelMedium,
+                                                style = PiType.label,
                                                 color = palette.muted,
                                             )
                                             for (line in snapshot.auditTail) {
@@ -577,7 +577,7 @@ private fun CapabilityGroupCard(
                     )
                     Text(
                         text = badge,
-                        style = MaterialTheme.typography.bodySmall,
+                        style = PiType.caption,
                         color = if (badgeOk) palette.success else palette.warning,
                     )
                 }
@@ -588,7 +588,7 @@ private fun CapabilityGroupCard(
             }
             Text(
                 text = summary,
-                style = MaterialTheme.typography.bodySmall,
+                style = PiType.caption,
                 color = palette.muted,
             )
             FlowRow(
@@ -635,12 +635,12 @@ private fun CapabilityGroupCard(
                         } else {
                             tr("本会话生效中", "Active in this session")
                         },
-                        style = MaterialTheme.typography.bodySmall,
+                        style = PiType.caption,
                         color = if (!state.enabledForSession) palette.warning else palette.muted,
                     )
                     Text(
                         text = if (!state.enabledForSession) tr("恢复", "Resume") else tr("本会话暂停", "Pause session"),
-                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+                        style = PiType.label.copy(fontWeight = FontWeight.Medium),
                         color = palette.accent,
                         modifier = Modifier
                             .clip(RoundedCornerShape(8.dp))

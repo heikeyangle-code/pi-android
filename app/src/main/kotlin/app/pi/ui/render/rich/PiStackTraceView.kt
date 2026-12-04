@@ -1,7 +1,5 @@
 package app.pi.ui.render.rich
 
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.Box
@@ -12,7 +10,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -24,7 +21,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.text.style.TextOverflow
@@ -33,6 +29,9 @@ import app.pi.i18n.tr
 import app.pi.ui.render.PiCardDivider
 import app.pi.ui.render.PiCardHeader
 import app.pi.ui.render.PiRichCardFrame
+import app.pi.ui.components.PiDepth
+import app.pi.ui.components.piSurface
+import app.pi.ui.theme.PiShapes
 import app.pi.ui.theme.PiTheme
 import kotlinx.coroutines.delay
 import app.pi.ui.components.rememberPiClipboard
@@ -111,7 +110,7 @@ fun PiStackTraceCard(
     modifier: Modifier = Modifier,
 ) {
     val palette = PiTheme.palette
-    val shape = RoundedCornerShape(12.dp)
+    val shape = PiShapes.cardInner
     val clipboard = rememberPiClipboard()
     var copied by remember(source) { mutableStateOf(false) }
     LaunchedEffect(copied) {
@@ -133,9 +132,13 @@ fun PiStackTraceCard(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .clip(shape)
-            .background(palette.cardBg)
-            .border(0.5.dp, palette.borderMuted.copy(alpha = 0.58f), shape),
+            .piSurface(
+                depth = PiDepth.Flat,
+                shape = shape,
+                containerColor = palette.cardBg,
+                borderColor = palette.borderMuted.copy(alpha = 0.58f),
+                borderWidth = 0.5.dp,
+            ),
     ) {
         PiCardHeader(
             language = trace.kind.displayName,

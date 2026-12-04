@@ -2,7 +2,6 @@ package app.pi.ui.render.rich
 
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
@@ -44,6 +43,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.pi.i18n.tr
+import app.pi.ui.components.PiDepth
+import app.pi.ui.components.piSurface
+import app.pi.ui.theme.PiShapes
 import app.pi.ui.theme.PiTheme
 import kotlinx.coroutines.delay
 import app.pi.ui.components.rememberPiClipboard
@@ -85,7 +87,7 @@ fun PiLinkCardView(
     modifier: Modifier = Modifier,
 ) {
     val palette = PiTheme.palette
-    val shape = RoundedCornerShape(14.dp)
+    val shape = PiShapes.cardInner
     val iconShape = RoundedCornerShape(10.dp)
     val clipboard = rememberPiClipboard()
     var copied by remember { mutableStateOf(false) }
@@ -121,9 +123,13 @@ fun PiLinkCardView(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .clip(shape)
-            .background(palette.cardBg)
-            .border(0.5.dp, palette.borderMuted.copy(alpha = 0.56f), shape)
+            .piSurface(
+                depth = PiDepth.Flat,
+                shape = shape,
+                containerColor = palette.cardBg,
+                borderColor = palette.borderMuted.copy(alpha = 0.56f),
+                borderWidth = 0.5.dp,
+            )
             .combinedClickable(
                 onClickLabel = tr("打开链接", "Open link"),
                 onClick = { onOpen(info.url) },

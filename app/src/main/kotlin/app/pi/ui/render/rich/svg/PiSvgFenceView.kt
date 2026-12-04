@@ -3,7 +3,6 @@ package app.pi.ui.render.rich.svg
 import android.graphics.Picture
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -17,6 +16,8 @@ import app.pi.ui.render.PiCardMenuItem
 import app.pi.ui.render.PiRichCardFrame
 import app.pi.ui.render.rememberPiHighlightedCode
 import app.pi.ui.render.rich.FenceInfo
+import app.pi.ui.components.PiDepth
+import app.pi.ui.components.piSurface
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.Column
@@ -266,10 +267,13 @@ fun PiSvgFenceView(
                     ?: PI_SVG_FALLBACK_ASPECT
                 val shape = RoundedCornerShape(8.dp)
                 val backdropModifier = if (useLightBackdrop) {
-                    Modifier
-                        .clip(shape)
-                        .background(lightBackdropBg)
-                        .border(0.5.dp, lightBackdropBorder, shape)
+                    Modifier.piSurface(
+                        depth = PiDepth.Flat,
+                        shape = shape,
+                        containerColor = lightBackdropBg,
+                        borderColor = lightBackdropBorder,
+                        borderWidth = 0.5.dp,
+                    )
                 } else {
                     Modifier.clip(shape)
                 }

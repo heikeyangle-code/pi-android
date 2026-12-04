@@ -40,15 +40,15 @@ import app.pi.ui.components.PiDialogActions
 import app.pi.ui.components.PiDialogBody
 import app.pi.ui.components.PiDialogTitle
 import app.pi.ui.components.PiHaptic
+import app.pi.ui.components.PiIcon
+import app.pi.ui.components.PiIconSize
 import app.pi.ui.components.piClickable
 import app.pi.ui.components.piSurface
 import app.pi.ui.theme.PiMotion
 import app.pi.ui.theme.PiSpacing
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Folder
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -420,11 +420,11 @@ private fun WorkspaceExternalBrowser(
                             null
                         } else {
                             {
-                                Icon(
+                                PiIcon(
                                     Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(PiSettingsMetrics.searchIconSize),
+                                    size = PiIconSize.Control,
                                     tint = PiTheme.palette.muted,
+                                    contentDescription = null,
                                 )
                             }
                         },
@@ -656,10 +656,10 @@ private const val EXTERNAL_MAX_CHILDREN = 200
  */
 @Composable
 private fun PickerFolderGlyph() {
-    Icon(
+    PiIcon(
         Icons.Filled.Folder,
-        contentDescription = null,
-        modifier = Modifier.size(PiSettingsMetrics.searchIconSize),
+        size = PiIconSize.Control,
         tint = PiTheme.palette.muted,
+        contentDescription = null,
     )
 }

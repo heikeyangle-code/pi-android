@@ -28,7 +28,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -58,6 +57,8 @@ import app.pi.ui.components.LocalPiSheetDismiss
 import app.pi.ui.components.PiCard
 import app.pi.ui.components.PiDepth
 import app.pi.ui.components.PiHaptic
+import app.pi.ui.components.PiIcon
+import app.pi.ui.components.PiIconSize
 import app.pi.ui.components.PiSectionHeader
 import app.pi.ui.components.PiSheet
 import app.pi.ui.components.PiSheetChromeMetrics
@@ -190,11 +191,11 @@ internal fun WsChip(
         horizontalArrangement = Arrangement.spacedBy(5.dp),
     ) {
         if (glyphIcon != null) {
-            Icon(
+            PiIcon(
                 glyphIcon,
-                contentDescription = null,
-                modifier = Modifier.size(15.dp),
+                size = PiIconSize.Inline,
                 tint = if (solid) contentColor else palette.muted,
+                contentDescription = null,
             )
         }
         if (glyph != null) {
@@ -496,11 +497,11 @@ internal fun WsMoreButton(onClick: () -> Unit) {
             ),
         contentAlignment = Alignment.Center,
     ) {
-        Icon(
-            imageVector = Icons.Rounded.MoreHoriz,
-            contentDescription = tr("更多操作", "More actions"),
-            modifier = Modifier.size(18.dp),
+        PiIcon(
+            icon = Icons.Rounded.MoreHoriz,
+            size = PiIconSize.Control,
             tint = PiTheme.palette.muted,
+            contentDescription = tr("更多操作", "More actions"),
         )
     }
 }
@@ -682,11 +683,11 @@ internal fun WsSheet(
                             ) { (sheetDismiss ?: onClose)() },
                         contentAlignment = Alignment.Center,
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Close,
-                            contentDescription = tr("关闭", "Close"),
-                            modifier = Modifier.size(WsSheetCloseIconSize),
+                        PiIcon(
+                            icon = Icons.Rounded.Close,
+                            size = PiIconSize.Control,
                             tint = palette.muted,
+                            contentDescription = tr("关闭", "Close"),
                         )
                     }
                 }
@@ -743,6 +744,5 @@ internal fun WsSheet(
 
 private val WsSheetHeadGap = 8.dp
 private val WsSheetCloseSize = 34.dp
-private val WsSheetCloseIconSize = 16.dp
 private val WsSheetSubtitleGap = 4.dp
 private val WsSheetBodyBottom = 10.dp

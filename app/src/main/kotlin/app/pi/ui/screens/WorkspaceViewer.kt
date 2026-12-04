@@ -136,7 +136,11 @@ import app.pi.ui.components.PiDialogAction
 import app.pi.ui.components.PiDialogActions
 import app.pi.ui.components.PiDialogBody
 import app.pi.ui.components.PiDialogTitle
+import app.pi.ui.components.PiEmptyState
 import app.pi.ui.components.PiHaptic
+import app.pi.ui.components.PiIcon
+import app.pi.ui.components.PiIconSize
+import app.pi.ui.components.PiIllustrationScene
 import app.pi.ui.components.PiType
 import app.pi.ui.components.piClickable
 import app.pi.ui.components.piSurface
@@ -603,11 +607,11 @@ private fun ViewerTopBar(
                     ),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(
+                PiIcon(
                     Icons.AutoMirrored.Rounded.ArrowBack,
-                    contentDescription = tr("返回", "Back"),
-                    modifier = Modifier.size(PiSpacing.chatTopBarGlyph),
+                    size = PiIconSize.Tile,
                     tint = MaterialTheme.colorScheme.onSurface,
+                    contentDescription = tr("返回", "Back"),
                 )
             }
             Column(Modifier.weight(1f)) {
@@ -894,26 +898,14 @@ private fun LoadingBody() {
 @Composable
 private fun EmptyFileBody(fileName: String) {
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-        Column(
-            modifier = Modifier.padding(horizontal = 28.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            Text(
-                tr("这个文件是空的", "This file is empty"),
-                style = PiType.title,
-                color = MaterialTheme.colorScheme.onSurface,
-            )
-            Text(
-                tr(
-                    "「$fileName」里还没有内容，点右上「编辑」即可开始编写。",
-                    "\"$fileName\" has no content yet. Tap \"Edit\" in the top right to start writing.",
-                ),
-                modifier = Modifier.padding(top = PiSpacing.inline),
-                style = PiTheme.text.prose,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                textAlign = TextAlign.Center,
-            )
-        }
+        PiEmptyState(
+            illustration = PiIllustrationScene.Project,
+            title = tr("这个文件是空的", "This file is empty"),
+            body = tr(
+                "「$fileName」里还没有内容，点右上「编辑」即可开始编写。",
+                "\"$fileName\" has no content yet. Tap \"Edit\" in the top right to start writing.",
+            ),
+        )
     }
 }
 
@@ -1123,7 +1115,7 @@ private fun CodeBody(
                             ) { stepSearch(-1) },
                         contentAlignment = Alignment.Center,
                     ) {
-                        Icon(Icons.Rounded.KeyboardArrowUp, contentDescription = tr("上一处", "Previous"), modifier = Modifier.size(18.dp), tint = palette.muted)
+                        PiIcon(Icons.Rounded.KeyboardArrowUp, size = PiIconSize.Control, tint = palette.muted, contentDescription = tr("上一处", "Previous"))
                     }
                     Box(
                         Modifier
@@ -1136,7 +1128,7 @@ private fun CodeBody(
                             ) { stepSearch(1) },
                         contentAlignment = Alignment.Center,
                     ) {
-                        Icon(Icons.Rounded.KeyboardArrowDown, contentDescription = tr("下一处", "Next"), modifier = Modifier.size(18.dp), tint = palette.muted)
+                        PiIcon(Icons.Rounded.KeyboardArrowDown, size = PiIconSize.Control, tint = palette.muted, contentDescription = tr("下一处", "Next"))
                     }
                     Box(
                         Modifier
@@ -1151,7 +1143,7 @@ private fun CodeBody(
                             },
                         contentAlignment = Alignment.Center,
                     ) {
-                        Icon(Icons.Rounded.Close, contentDescription = tr("关闭查找", "Close find"), modifier = Modifier.size(16.dp), tint = palette.muted)
+                        PiIcon(Icons.Rounded.Close, size = PiIconSize.Control, tint = palette.muted, contentDescription = tr("关闭查找", "Close find"))
                     }
                 }
                 HorizontalDivider(thickness = PiSpacing.hairlineThin, color = palette.borderMuted.copy(alpha = 0.4f))
@@ -1352,11 +1344,11 @@ private fun ViewerStripButton(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = label,
-            modifier = Modifier.size(14.dp),
+        PiIcon(
+            icon = icon,
+            size = PiIconSize.Inline,
             tint = if (active) palette.accent else palette.muted,
+            contentDescription = label,
         )
         Text(
             text = label,
@@ -1528,11 +1520,11 @@ private fun PdfPreviewBody(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Icon(
+            PiIcon(
                 Icons.Rounded.PictureAsPdf,
-                contentDescription = null,
-                modifier = Modifier.size(16.dp),
+                size = PiIconSize.Control,
                 tint = palette.muted,
+                contentDescription = null,
             )
             Text(
                 tr("共 ${active.pageCount} 页", "${active.pageCount} ${if (active.pageCount == 1) "page" else "pages"}"),
@@ -1755,11 +1747,11 @@ private fun SvgPreviewBody(file: File) {
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(5.dp),
             ) {
-                Icon(
-                    imageVector = if (darkCanvas) Icons.Rounded.LightMode else Icons.Rounded.DarkMode,
-                    contentDescription = null,
-                    modifier = Modifier.size(15.dp),
+                PiIcon(
+                    icon = if (darkCanvas) Icons.Rounded.LightMode else Icons.Rounded.DarkMode,
+                    size = PiIconSize.Inline,
                     tint = MaterialTheme.colorScheme.onSurface,
+                    contentDescription = null,
                 )
                 Text(
                     text = if (darkCanvas) tr("浅底", "Light bg") else tr("深底", "Dark bg"),
@@ -1792,11 +1784,11 @@ private fun ArchivePreviewBody(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Icon(
+            PiIcon(
                 Icons.Rounded.FolderZip,
-                contentDescription = null,
-                modifier = Modifier.size(20.dp),
+                size = PiIconSize.Row,
                 tint = palette.muted,
+                contentDescription = null,
             )
             Column(Modifier.weight(1f)) {
                 Text(

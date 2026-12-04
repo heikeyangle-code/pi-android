@@ -4,6 +4,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import app.pi.i18n.tr
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.background
@@ -12,7 +13,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -51,17 +51,14 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.draw.drawBehind
 import app.pi.protocol.TranscriptItem
 import app.pi.protocol.UserMessage
 import app.pi.ui.chat.TailFollow
 import app.pi.ui.chat.earlierRowHeightPx
-import app.pi.ui.components.PiDepth
 import app.pi.ui.components.PiHaptic
+import app.pi.ui.components.PiIllustration
+import app.pi.ui.components.PiIllustrationScene
 import app.pi.ui.components.piClickable
-import app.pi.ui.components.piSurface
 import app.pi.ui.render.LocalPiMarkdownImmediate
 import app.pi.ui.theme.PiMotion
 import app.pi.ui.theme.PiSpacing
@@ -268,22 +265,13 @@ internal data class TailObservation(
 
 /**
  * 极简空对话欢迎画布（纯静态无状态组件，零修改官方 Pi SDK）：
- *  - `80dp` 双层纸面留白框承载自定义 Pi 形象徽标，在深/浅主题下立体克制；
+ *  - 插画级锚点 `PiIllustration(Sessions)` 承载空对话语义，主题色联动、深/浅色自适应；
  *  - 一行按本地时段自然问候（工作区、模型与引擎状态均由顶栏/底栏承载，零冗余动画与重组）。
  */
-private val WELCOME_EMBLEM_OUTER_SHAPE = RoundedCornerShape(24.dp)
-private val WELCOME_EMBLEM_INNER_SHAPE = RoundedCornerShape(21.dp)
-
 @Composable
 internal fun ChatEmptyWelcome(
     modifier: Modifier = Modifier,
 ) {
-    val palette = PiTheme.palette
-    val isDark = PiTheme.isDark
-    val emblemOuterShape = WELCOME_EMBLEM_OUTER_SHAPE
-    val emblemInnerShape = WELCOME_EMBLEM_INNER_SHAPE
-    val cardBg = if (isDark) MaterialTheme.colorScheme.surfaceContainerLow else palette.cardBg
-    val hairline = MaterialTheme.colorScheme.outlineVariant.copy(alpha = if (isDark) 0.55f else 0.80f)
     val hour = remember { java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY) }
     val greeting = when (hour) {
         in 5..11 -> tr("早上好，想从哪开始？", "Good morning. Where shall we start?")
@@ -300,44 +288,12 @@ internal fun ChatEmptyWelcome(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
-        Box(
-            contentAlignment = Alignment.Center,
-            modifier = Modifier.drawBehind {
-                val auraRadius = size.maxDimension * 1.18f
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        colors = listOf(
-                            palette.accent.copy(alpha = if (isDark) 0.08f else 0.055f),
-                            Color.Transparent,
-                        ),
-                        center = center,
-                        radius = auraRadius,
-                    ),
-                    radius = auraRadius,
-                )
+        PiIllustration(
+            scene = PiIllustrationScene.Sessions,
+            modifier = Modifier.semantics {
+                contentDescription = tr("Pi 形象图标", "Pi emblem")
             },
-        ) {
-            Box(
-                modifier = Modifier.piSurface(
-                    depth = PiDepth.Raised,
-                    shape = emblemOuterShape,
-                    containerColor = cardBg,
-                    borderColor = hairline,
-                    borderWidth = PiSpacing.hairlineThin,
-                ),
-                propagateMinConstraints = true,
-            ) {
-                androidx.compose.foundation.Image(
-                    painter = androidx.compose.ui.res.painterResource(id = app.pi.R.drawable.pi_welcome_emblem),
-                    contentDescription = tr("Pi 形象图标", "Pi emblem"),
-                    contentScale = androidx.compose.ui.layout.ContentScale.Crop,
-                    modifier = Modifier
-                        .padding(3.dp)
-                        .size(80.dp)
-                        .clip(emblemInnerShape),
-                )
-            }
-        }
+        )
         Spacer(Modifier.height(20.dp))
         Text(
             text = greeting,

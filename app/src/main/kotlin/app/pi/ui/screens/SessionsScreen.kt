@@ -54,15 +54,12 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.FolderOpen
-import androidx.compose.material.icons.rounded.Forum
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.MyLocation
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -122,7 +119,10 @@ import app.pi.ui.components.PiDialogBody
 import app.pi.ui.components.PiDialogTitle
 import app.pi.ui.components.PiEmptyState
 import app.pi.ui.components.PiHaptic
+import app.pi.ui.components.PiIcon
+import app.pi.ui.components.PiIconSize
 import app.pi.ui.components.PiIconTile
+import app.pi.ui.components.PiIllustrationScene
 import app.pi.ui.components.PiMenu
 import app.pi.ui.components.PiMenuItem
 import app.pi.ui.components.PiMenuPlacement
@@ -545,7 +545,7 @@ fun SessionsScreen(
                         when {
                             uniqueRows.isEmpty() && list.loading -> SessionsLoading(list.loaded, list.loadTotal)
                             uniqueRows.isEmpty() && list.failed -> SessionsEmpty(
-                                icon = Icons.Rounded.Warning,
+                                illustration = PiIllustrationScene.Network,
                                 title = tr("读不到会话列表", "Failed to load sessions"),
                                 body = "",
                                 actionLabel = tr("重试", "Retry"),
@@ -553,7 +553,7 @@ fun SessionsScreen(
                                 onAction = { session.refreshSessions() },
                             )
                             uniqueRows.isEmpty() && list.queryError != null -> SessionsEmpty(
-                                icon = Icons.Rounded.Warning,
+                                illustration = PiIllustrationScene.Search,
                                 title = tr("搜索写法有误", "Invalid search syntax"),
                                 body = "",
                                 actionLabel = tr("清空搜索", "Clear search"),
@@ -561,14 +561,14 @@ fun SessionsScreen(
                                 onAction = { session.setSessionQuery("") },
                             )
                             uniqueRows.isEmpty() && noQuery && list.query.namedOnly -> SessionsEmpty(
-                                icon = Icons.Rounded.BookmarkBorder,
+                                illustration = PiIllustrationScene.Search,
                                 title = tr("没有已命名的会话", "No named sessions"),
                                 body = "",
                                 actionLabel = tr("显示全部会话", "Show all sessions"),
                                 onAction = { session.setSessionNamedOnly(false) },
                             )
                             uniqueRows.isEmpty() && noQuery -> SessionsEmpty(
-                                icon = Icons.Rounded.Forum,
+                                illustration = PiIllustrationScene.Sessions,
                                 title = tr("还没有会话", "No sessions yet"),
                                 body = "",
                                 actionLabel = tr("新建会话", "New Session"),
@@ -579,7 +579,7 @@ fun SessionsScreen(
                                 },
                             )
                             searching && rows.isEmpty() -> SessionsEmpty(
-                                icon = Icons.Rounded.Search,
+                                illustration = PiIllustrationScene.Search,
                                 title = tr("没有匹配的会话", "No matching sessions"),
                                 body = "",
                                 actionLabel = if (currentProjectOnly) tr("查看全部项目", "Show all projects") else tr("清空筛选", "Clear filters"),
@@ -594,7 +594,7 @@ fun SessionsScreen(
                                 },
                             )
                             noQuery && visibleGroups.isEmpty() -> SessionsEmpty(
-                                icon = Icons.Rounded.FolderOpen,
+                                illustration = PiIllustrationScene.Project,
                                 title = tr("当前项目暂无会话", "No sessions in this project"),
                                 body = "",
                                 actionLabel = tr("查看全部项目", "Show all projects"),
@@ -891,7 +891,7 @@ private fun sessionCountText(
 
 @Composable
 private fun SessionsEmpty(
-    icon: ImageVector,
+    illustration: PiIllustrationScene,
     title: String,
     body: String,
     actionLabel: String? = null,
@@ -932,7 +932,7 @@ private fun SessionsEmpty(
     }
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
         PiEmptyState(
-            icon = icon,
+            illustration = illustration,
             title = title,
             body = body,
             modifier = Modifier.padding(top = 72.dp),
@@ -983,11 +983,11 @@ private fun SessionSearchField(query: String, loading: Boolean, onChange: (Strin
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Icon(
+                PiIcon(
                     Icons.Rounded.Search,
-                    contentDescription = null,
-                    modifier = Modifier.size(16.dp),
+                    size = PiIconSize.Control,
                     tint = PiTheme.palette.muted,
+                    contentDescription = null,
                 )
                 Box(Modifier.weight(1f)) {
                     if (localInput.isEmpty()) {
@@ -1033,11 +1033,11 @@ private fun SessionSearchField(query: String, loading: Boolean, onChange: (Strin
                             },
                         contentAlignment = Alignment.Center,
                     ) {
-                        Icon(
+                        PiIcon(
                             Icons.Rounded.Close,
-                            contentDescription = tr("清除", "Clear"),
-                            modifier = Modifier.size(16.dp),
+                            size = PiIconSize.Control,
                             tint = PiTheme.palette.muted,
+                            contentDescription = tr("清除", "Clear"),
                         )
                     }
                 }
@@ -1149,11 +1149,11 @@ private fun SessionListRow(
                         horizontalArrangement = Arrangement.spacedBy(5.dp),
                     ) {
                         if (named) {
-                            Icon(
-                                imageVector = Icons.Rounded.Bookmark,
-                                contentDescription = tr("已命名", "Named"),
+                            PiIcon(
+                                icon = Icons.Rounded.Bookmark,
+                                size = PiIconSize.Inline,
                                 tint = if (active) accent else MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(13.dp),
+                                contentDescription = tr("已命名", "Named"),
                             )
                         }
                         Text(
@@ -1222,11 +1222,11 @@ private fun SessionListRow(
                         ),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.MoreVert,
-                        contentDescription = tr("更多操作", "More actions"),
+                    PiIcon(
+                        icon = Icons.Rounded.MoreVert,
+                        size = PiIconSize.Control,
                         tint = PiTheme.palette.dim,
-                        modifier = Modifier.size(18.dp),
+                        contentDescription = tr("更多操作", "More actions"),
                     )
                 }
             }
@@ -1370,11 +1370,12 @@ private fun WorkspaceGroupHeader(
                 style = PiTheme.text.meta.copy(fontFeatureSettings = "tnum"),
                 color = PiTheme.palette.muted,
             )
-            Icon(
-                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-                contentDescription = null,
-                modifier = Modifier.size(18.dp).rotate(angle),
+            PiIcon(
+                icon = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                modifier = Modifier.rotate(angle),
+                size = PiIconSize.Control,
                 tint = PiTheme.palette.muted,
+                contentDescription = null,
             )
         }
         if (!alone) {
@@ -1431,11 +1432,11 @@ private fun SessionFilterPill(
             horizontalArrangement = Arrangement.spacedBy(5.dp),
         ) {
             if (icon != null) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = null,
-                    modifier = Modifier.size(14.dp),
+                PiIcon(
+                    icon = icon,
+                    size = PiIconSize.Inline,
                     tint = fg,
+                    contentDescription = null,
                 )
             }
             Text(

@@ -44,7 +44,6 @@ import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Unarchive
 import androidx.compose.material.icons.rounded.UploadFile
 import androidx.compose.material.icons.rounded.Visibility
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -83,6 +82,8 @@ import app.pi.ui.components.PiDialogActions
 import app.pi.ui.components.PiDialogBody
 import app.pi.ui.components.PiDialogTitle
 import app.pi.ui.components.PiHaptic
+import app.pi.ui.components.PiIcon
+import app.pi.ui.components.PiIconSize
 import app.pi.ui.components.PiIconTile
 import app.pi.ui.components.PiSheetChromeMetrics
 import app.pi.ui.components.PiTactile
@@ -160,11 +161,11 @@ internal fun WorkspaceRootSheet(
                 strong = true,
                 titleColor = PiTheme.palette.accent,
                 lead = {
-                    Icon(
+                    PiIcon(
                         Icons.Rounded.Add,
-                        contentDescription = null,
-                        modifier = Modifier.size(PiSettingsMetrics.searchIconSize),
+                        size = PiIconSize.Control,
                         tint = PiTheme.palette.accent,
+                        contentDescription = null,
                     )
                 },
                 meta = tr("在应用沙盒或手机存储中创建新项目目录。", "Create a new project folder in sandbox or device storage."),
@@ -555,11 +556,11 @@ internal fun WorkspaceNewSheet(
                 title = tr("从手机导入文件", "Import Files from Device"),
                 supporting = tr("支持多选任意文档、图片或代码，自动防重名。", "Select one or more files from your phone; auto-renames on conflict."),
                 glyph = {
-                    Icon(
+                    PiIcon(
                         Icons.Rounded.UploadFile,
-                        contentDescription = null,
-                        modifier = Modifier.size(PiSettingsMetrics.searchIconSize),
+                        size = PiIconSize.Control,
                         tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.84f),
+                        contentDescription = null,
                     )
                 },
                 onClick = onImportFiles,
@@ -612,11 +613,11 @@ private fun NewChoice(
                 color = PiTheme.palette.muted,
             )
         }
-        Icon(
-            imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-            contentDescription = null,
-            modifier = Modifier.size(18.dp),
+        PiIcon(
+            icon = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+            size = PiIconSize.Control,
             tint = PiTheme.palette.dim,
+            contentDescription = null,
         )
     }
 }
@@ -1216,11 +1217,11 @@ internal fun WorkspaceLocationSheet(
                     },
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(
-                    imageVector = Icons.Rounded.ContentCopy,
-                    contentDescription = tr("复制路径", "Copy path"),
-                    modifier = Modifier.size(16.dp),
+                PiIcon(
+                    icon = Icons.Rounded.ContentCopy,
+                    size = PiIconSize.Control,
                     tint = palette.accent,
+                    contentDescription = tr("复制路径", "Copy path"),
                 )
             }
         }
@@ -1355,11 +1356,11 @@ private fun QuickLocationTile(
                     ),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(
-                    imageVector = item.icon,
-                    contentDescription = null,
-                    modifier = Modifier.size(16.dp),
+                PiIcon(
+                    icon = item.icon,
+                    size = PiIconSize.Control,
                     tint = if (item.active) MaterialTheme.colorScheme.surface else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.80f),
+                    contentDescription = null,
                 )
             }
             Column(
@@ -1479,11 +1480,11 @@ internal fun WorkspaceClipboardBar(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(5.dp),
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.ContentPaste,
-                        contentDescription = null,
-                        modifier = Modifier.size(14.dp),
+                    PiIcon(
+                        icon = Icons.Rounded.ContentPaste,
+                        size = PiIconSize.Inline,
                         tint = MaterialTheme.colorScheme.surface,
+                        contentDescription = null,
                     )
                     Text(
                         text = tr("粘贴到这里", "Paste here"),
@@ -1505,11 +1506,11 @@ internal fun WorkspaceClipboardBar(
                     ),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(
-                    imageVector = Icons.Rounded.Close,
-                    contentDescription = tr("取消", "Cancel"),
-                    modifier = Modifier.size(17.dp),
+                PiIcon(
+                    icon = Icons.Rounded.Close,
+                    size = PiIconSize.Control,
                     tint = PiTheme.palette.muted,
+                    contentDescription = tr("取消", "Cancel"),
                 )
             }
         }
@@ -1622,11 +1623,11 @@ private fun BatchDockAction(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(3.dp),
     ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = label,
-            modifier = Modifier.size(19.dp),
+        PiIcon(
+            icon = icon,
+            size = PiIconSize.Row,
             tint = fg,
+            contentDescription = label,
         )
         Text(
             text = label,
@@ -1813,11 +1814,11 @@ private fun PropertyPathRow(
                 .background(PiSheetChromeMetrics.sheetControlBg),
             contentAlignment = Alignment.Center,
         ) {
-            Icon(
-                imageVector = Icons.Rounded.ContentCopy,
-                contentDescription = tr("复制路径", "Copy path"),
-                modifier = Modifier.size(15.dp),
+            PiIcon(
+                icon = Icons.Rounded.ContentCopy,
+                size = PiIconSize.Inline,
                 tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.80f),
+                contentDescription = tr("复制路径", "Copy path"),
             )
         }
     }
@@ -1950,11 +1951,11 @@ internal fun SessionChangesSheet(
                                                     color = palette.accent,
                                                 )
                                             }
-                                            Icon(
-                                                imageVector = if (diffOpen) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown,
-                                                contentDescription = null,
-                                                modifier = Modifier.size(14.dp),
+                                            PiIcon(
+                                                icon = if (diffOpen) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown,
+                                                size = PiIconSize.Inline,
                                                 tint = if (diffOpen) palette.accent else palette.muted,
+                                                contentDescription = null,
                                             )
                                         }
                                     }

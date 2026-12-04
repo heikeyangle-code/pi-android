@@ -32,7 +32,6 @@ import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.FormatQuote
 import androidx.compose.material.icons.filled.SelectAll
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -64,6 +63,8 @@ import app.pi.ui.PiSeg
 import app.pi.ui.PiTopBar
 import app.pi.ui.components.PiDepth
 import app.pi.ui.components.PiHaptic
+import app.pi.ui.components.PiIcon
+import app.pi.ui.components.PiIconSize
 import app.pi.ui.components.piClickable
 import app.pi.ui.components.piSurface
 import app.pi.ui.theme.PiMotion
@@ -662,11 +663,11 @@ private fun SelectableBlockCard(
                 contentAlignment = Alignment.Center,
             ) {
                 if (selected) {
-                    Icon(
-                        imageVector = Icons.Filled.Check,
-                        contentDescription = null,
-                        modifier = Modifier.size(13.dp),
+                    PiIcon(
+                        icon = Icons.Filled.Check,
+                        size = PiIconSize.Inline,
                         tint = palette.contrastOn(palette.accent),
+                        contentDescription = null,
                     )
                 }
             }
@@ -696,11 +697,11 @@ private fun SelectableBlockCard(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                Icon(
-                    imageVector = Icons.Filled.ContentCopy,
-                    contentDescription = tr("复制此段", "Copy block"),
-                    modifier = Modifier.size(13.dp),
+                PiIcon(
+                    icon = Icons.Filled.ContentCopy,
+                    size = PiIconSize.Inline,
                     tint = palette.muted,
+                    contentDescription = tr("复制此段", "Copy block"),
                 )
                 Text(
                     text = if (block.kind == SelectableBlockKind.Code) tr("复制代码", "Copy code") else tr("复制", "Copy"),
@@ -772,11 +773,11 @@ private fun SelectDockButton(
         horizontalArrangement = Arrangement.Center,
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = null,
-            modifier = Modifier.size(16.dp),
+        PiIcon(
+            icon = icon,
+            size = PiIconSize.Control,
             tint = fg,
+            contentDescription = null,
         )
         Spacer(Modifier.width(6.dp))
         Text(

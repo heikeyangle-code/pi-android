@@ -1,7 +1,6 @@
 package app.pi.ui.render
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -33,7 +32,10 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.unit.dp
 import app.pi.i18n.tr
 import app.pi.ui.blocks.LocalTranscriptRowAnchor
+import app.pi.ui.components.PiDepth
+import app.pi.ui.components.piSurface
 import app.pi.ui.theme.PiContrast
+import app.pi.ui.theme.PiShapes
 import app.pi.ui.theme.PiTheme
 import org.intellij.markdown.MarkdownElementTypes
 import org.intellij.markdown.MarkdownTokenTypes
@@ -109,7 +111,7 @@ private val SUMMARY_CODE_CLOSE_REGEX = Regex("""</\s*code\s*>""", RegexOption.IG
 private val SUMMARY_STRIP_TAG_REGEX = Regex("""<[^>]+>""")
 private val SUMMARY_WHITESPACE_REGEX = Regex("""\s+""")
 
-private val DETAILS_CARD_SHAPE = RoundedCornerShape(12.dp)
+private val DETAILS_CARD_SHAPE = PiShapes.cardInner
 private val DETAILS_CHEVRON_SHAPE = RoundedCornerShape(6.dp)
 
 private val LEADING_DISCLOSURE_GLYPHS = setOf(
@@ -522,9 +524,13 @@ internal fun PiDetailsCardShell(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .clip(shape)
-            .background(cardBg)
-            .border(0.5.dp, borderColor, shape),
+            .piSurface(
+                depth = PiDepth.Flat,
+                shape = shape,
+                containerColor = cardBg,
+                borderColor = borderColor,
+                borderWidth = 0.5.dp,
+            ),
     ) {
         Row(
             modifier = Modifier

@@ -73,6 +73,8 @@ import app.pi.ui.settings.PiSettingsMetrics
 import app.pi.ui.settings.PiSettingsToggleRow
 import app.pi.ui.settings.settingsPageTopInset
 import app.pi.ui.theme.PiMotion
+import app.pi.ui.theme.PiTwoPane
+import app.pi.ui.theme.piWidthClass
 import app.pi.ui.theme.PiSpacing
 import app.pi.ui.theme.PiTheme
 import kotlinx.coroutines.launch
@@ -129,29 +131,9 @@ internal fun ResourcesHubScreen(
             PiInfoNote(tr("引擎还没起来。资源由引擎里的 pi 加载与管理，起来之后这里才有内容。", "Engine is not running yet. Resources are loaded and managed by pi once the engine starts."))
             return@Column
         }
-        androidx.compose.animation.AnimatedContent(
-            targetState = page,
-            transitionSpec = {
-                val toChild = targetState != "hub" && (initialState == "hub" || targetState == "edit")
-                val ease = androidx.compose.animation.core.FastOutSlowInEasing
-                if (toChild) {
-                    (androidx.compose.animation.slideInHorizontally(androidx.compose.animation.core.tween(190, easing = ease)) { it / 6 } +
-                        androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(170)))
-                        .togetherWith(
-                            androidx.compose.animation.slideOutHorizontally(androidx.compose.animation.core.tween(160, easing = ease)) { -it / 12 } +
-                                androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(120)),
-                        )
-                } else {
-                    (androidx.compose.animation.slideInHorizontally(androidx.compose.animation.core.tween(190, easing = ease)) { -it / 12 } +
-                        androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(170)))
-                        .togetherWith(
-                            androidx.compose.animation.slideOutHorizontally(androidx.compose.animation.core.tween(160, easing = ease)) { it / 5 } +
-                                androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(120)),
-                        )
-                }
-            },
-            label = "resources-page",
-        ) { targetPage ->
+        // 页内每一屏。Compact（手机竖屏）下它仍然只在下面的 `AnimatedContent` 里按原来的
+        // 转场出现；宽屏下同一个 lambda 被左右两栏各用一次（左栏永远是枢纽那一页）。
+        val pagePane: @Composable (String) -> Unit = { targetPage ->
             androidx.compose.foundation.layout.Box(
                 Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background),
             ) {
@@ -189,6 +171,41 @@ internal fun ResourcesHubScreen(
                     )
                 }
             }
+        }
+        if (piWidthClass().isTwoPane) {
+            PiTwoPane(
+                showDetail = page != "hub",
+                list = { pane -> androidx.compose.foundation.layout.Box(pane) { pagePane("hub") } },
+                detail = { pane ->
+                    androidx.compose.foundation.layout.Box(pane) {
+                        if (page != "hub") pagePane(page)
+                    }
+                },
+            )
+        } else {
+            androidx.compose.animation.AnimatedContent(
+                targetState = page,
+                transitionSpec = {
+                    val toChild = targetState != "hub" && (initialState == "hub" || targetState == "edit")
+                    val ease = androidx.compose.animation.core.FastOutSlowInEasing
+                    if (toChild) {
+                        (androidx.compose.animation.slideInHorizontally(androidx.compose.animation.core.tween(190, easing = ease)) { it / 6 } +
+                            androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(170)))
+                            .togetherWith(
+                                androidx.compose.animation.slideOutHorizontally(androidx.compose.animation.core.tween(160, easing = ease)) { -it / 12 } +
+                                    androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(120)),
+                            )
+                    } else {
+                        (androidx.compose.animation.slideInHorizontally(androidx.compose.animation.core.tween(190, easing = ease)) { -it / 12 } +
+                            androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(170)))
+                            .togetherWith(
+                                androidx.compose.animation.slideOutHorizontally(androidx.compose.animation.core.tween(160, easing = ease)) { it / 5 } +
+                                    androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(120)),
+                            )
+                    }
+                },
+                label = "resources-page",
+            ) { targetPage -> pagePane(targetPage) }
         }
     }
 

@@ -90,6 +90,7 @@ import app.pi.ui.components.PiCard
 import app.pi.ui.components.PiDepth
 import app.pi.ui.components.PiEmptyState
 import app.pi.ui.components.PiHaptic
+import app.pi.ui.components.PiIllustrationScene
 import app.pi.ui.components.PiIconTile
 import app.pi.ui.components.PiSheet
 import app.pi.ui.components.piClickable
@@ -264,7 +265,7 @@ fun SessionTreeView(
             roots.isEmpty() && loading -> {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
                     PiEmptyState(
-                        icon = Icons.Filled.AccountTree,
+                        illustration = PiIllustrationScene.Sessions,
                         title = tr("正在读取会话树…", "Loading session tree…"),
                         body = tr("正在解析当前会话的分支与节点。", "Reading branches and entries for the active session."),
                         modifier = Modifier.padding(top = 72.dp),
@@ -274,7 +275,7 @@ fun SessionTreeView(
             view.rows.isEmpty() -> {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
                     PiEmptyState(
-                        icon = if (filter == TreeFilter.Labeled && query.isBlank()) Icons.Filled.BookmarkBorder else Icons.Filled.Search,
+                        illustration = PiIllustrationScene.Search,
                         title = when {
                             query.isNotBlank() -> tr("没有匹配的条目", "No matching entries")
                             filter == TreeFilter.Labeled -> tr("还没有书签", "No labeled entries yet")

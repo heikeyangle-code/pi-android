@@ -35,12 +35,16 @@ import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material3.Icon
+import androidx.compose.material3.contentColorFor
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import app.pi.ui.components.PiMenu
 import app.pi.ui.components.PiMenuItem
 import app.pi.ui.components.PiMenuPlacement
+import app.pi.ui.components.PiDepth
+import app.pi.ui.components.piSurface
+import app.pi.ui.theme.PiShapes
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -137,15 +141,19 @@ internal fun PiRichCodeBlock(
     }
 
     Surface(
-        color = cardSurface,
-        shape = RoundedCornerShape(12.dp),
-        border = BorderStroke(
-            0.5.dp,
-            palette.borderMuted.copy(alpha = 0.58f),
-        ),
+        color = Color.Transparent,
+        contentColor = contentColorFor(cardSurface),
+        shape = PiShapes.cardInner,
         modifier = Modifier
             .fillMaxWidth()
-            .padding(top = topPadding),
+            .padding(top = topPadding)
+            .piSurface(
+                depth = PiDepth.Flat,
+                shape = PiShapes.cardInner,
+                containerColor = cardSurface,
+                borderColor = palette.borderMuted.copy(alpha = 0.58f),
+                borderWidth = 0.5.dp,
+            ),
     ) {
         Column {
             // 「横向滚动 / 自动换行」「显示行号」「展开/收起」统一收进 ⋮ 菜单，保持代码块头部极简克制。
@@ -398,12 +406,19 @@ internal fun PiRichCardFrame(
     val allMenu = menu + slot.items
     val shownStatus = status ?: slot.status
     Surface(
-        color = palette.cardBg,
-        shape = RoundedCornerShape(12.dp),
-        border = BorderStroke(0.5.dp, palette.borderMuted.copy(alpha = 0.58f)),
+        color = Color.Transparent,
+        contentColor = contentColorFor(palette.cardBg),
+        shape = PiShapes.cardInner,
         modifier = Modifier
             .fillMaxWidth()
-            .padding(top = topPadding),
+            .padding(top = topPadding)
+            .piSurface(
+                depth = PiDepth.Flat,
+                shape = PiShapes.cardInner,
+                containerColor = palette.cardBg,
+                borderColor = palette.borderMuted.copy(alpha = 0.58f),
+                borderWidth = 0.5.dp,
+            ),
     ) {
         Column {
             PiCardHeader(
