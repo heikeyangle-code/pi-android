@@ -146,6 +146,37 @@ object WorkspaceStore {
         return GuestWorkspacePath.ensureProjectDir(root(context), current)
     }
 
+    /**
+     * Resolve the host workspace directory for an explicit [system] without mutating the
+     * persisted [RuntimePreferences.selectedSystem] (used during uncommitted atomic switches).
+     */
+    fun currentHostForSystem(context: Context, system: app.pi.runtime.termux.GuestSystem): File {
+        val explicitPaths = PiPaths(
+            filesDir = context.filesDir,
+            nativeLibDir = File(context.applicationInfo.nativeLibraryDir),
+            systemOverride = system,
+        )
+        if (explicitPaths.activeSystem == pathsOf(context).activeSystem) {
+            return currentHost(context)
+        }
+        val projectRoot = explicitPaths.projectsRoot
+        val settingsFile = File(explicitPaths.agentDir, "settings.json")
+        val preferred = runCatching {
+            PiSettingsFileStore(globalFile = settingsFile).read(SETTING_KEY)
+        }.getOrNull()
+            ?.let { (it as? JsonPrimitive)?.content }
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+        val resolved = if (preferred != null && !isOwned(preferred)) {
+            File(preferred).takeIf { it.isDirectory }
+        } else {
+            null
+        }
+        if (resolved != null) return resolved
+        val name = if (preferred != null && isOwned(preferred)) preferred else DEFAULT_NAME
+        return GuestWorkspacePath.ensureProjectDir(projectRoot, name)
+    }
+
     fun existing(context: Context, name: String): Entry? {
         if (!isOwned(name) && !externals(context).contains(name)) return null
         val dir = if (isOwned(name)) File(root(context), name) else File(name)

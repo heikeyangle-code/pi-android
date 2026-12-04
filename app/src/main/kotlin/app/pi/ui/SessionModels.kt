@@ -50,7 +50,10 @@ sealed interface Boot {
      * 「引擎没有在运行」和同一组按钮（含会删掉 guest 安装物的「重建运行时」）。现在
      * 每一类有自己的标题、解释和该不该给重建按钮。
      */
-    data class Failed(val failure: EngineFailure) : Boot
+    data class Failed(
+        val failure: EngineFailure,
+        val fallback: app.pi.runtime.DualSystemSwitchState.FallbackOption? = null,
+    ) : Boot
 }
 
 /**

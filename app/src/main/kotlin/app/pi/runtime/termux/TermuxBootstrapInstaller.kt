@@ -11,20 +11,12 @@ import java.util.concurrent.TimeUnit
 import java.util.zip.ZipInputStream
 
 /**
- * Clean, atomic installer for the built-in Termux Second System (`<files>/tmx/`).
+ * Pure installer, verifier, and uninstaller for the built-in Termux Second System.
  *
- * ## Installation Pipeline
- *  1. Verify exact 16-byte relocation invariant (`com.termux/files` == `app.pi/files/tmx`).
- *  2. Stream-extract official Termux `bootstrap-aarch64.zip` into a clean `<files>/tmx/usr`
- *     directory (strict Zip-Slip guard; never touches `<files>/pi/` Ubuntu rootfs!).
- *  3. Materialize Termux's `SYMLINKS.txt` entries (`target←linkPath`) while rewriting any
- *     embedded `com.termux/files` target to `app.pi/files/tmx`.
- *  4. Mark executables (`bin/`, `libexec/`, `lib/apt/methods/`, `lib/bash/`, `lib/git-core/`).
- *  5. Run [TermuxRelocation.relocateTree] across `$PREFIX` to patch ELF `DT_RUNPATH`/`.rodata`
- *     and text scripts in-place.
- *  6. Install the `apt` `DPkg::Pre-Install-Pkgs` hook so future `pkg install` commands
- *     automatically relocate newly downloaded `.deb` packages.
- *  7. Write atomic installation stamp `.termux-bootstrap-stamp`.
+ * Installs official Termux `bootstrap-aarch64.zip` into `<files>/tmx/usr`, applies dual
+ * 16-byte in-place relocation (`com.termux/files` -> `app.pi/files/tmx` AND
+ * `com.termux/cache` -> `app.pi/cache/tmx`), writes an explicit `$PREFIX/etc/apt/apt.conf`
+ * + `DPkg::Pre-Install-Pkgs` auto-relocation hook, and records `.termux-bootstrap-stamp`.
  */
 object TermuxBootstrapInstaller {
 
@@ -96,6 +88,8 @@ object TermuxBootstrapInstaller {
             paths.prefix.deleteRecursively()
         }
         paths.stampFile.delete()
+        paths.toolchainStampFile.delete()
+        paths.readyStampFile.delete()
         paths.prepareSkeleton()
 
         val canonicalPrefix = paths.prefix.canonicalFile
@@ -179,6 +173,7 @@ object TermuxBootstrapInstaller {
 
         onProgress(Progress(Phase.Linking, 0.55f, "Creating Termux symlinks…"))
         val targetMarker = paths.targetMarker()
+        val targetCacheMarker = paths.targetCacheMarker()
         var symlinksCreated = 0
         for ((rawTarget, rawLink) in pendingSymlinks) {
             val cleanLink = rawLink.trimStart('/').removePrefix("./")
@@ -195,23 +190,24 @@ object TermuxBootstrapInstaller {
             if (Files.exists(linkPath) || Files.isSymbolicLink(linkPath)) {
                 Files.delete(linkPath)
             }
-            val relocatedTarget = rawTarget.replace(TermuxPaths.ORIGINAL_MARKER, targetMarker)
+            val relocatedTarget = rawTarget
+                .replace(TermuxPaths.ORIGINAL_MARKER, targetMarker)
+                .replace(TermuxPaths.ORIGINAL_CACHE_MARKER, targetCacheMarker)
             Files.createSymbolicLink(linkPath, Paths.get(relocatedTarget))
             symlinksCreated++
         }
 
-        onProgress(Progress(Phase.Relocating, 0.72f, "Relocating Termux ELF prefixes…"))
+        onProgress(Progress(Phase.Relocating, 0.72f, "Relocating Termux ELF prefixes & cache paths…"))
         val relocation = TermuxRelocation.relocateTree(
             rootDir = paths.prefix,
-            targetMarker = targetMarker,
+            pairs = TermuxRelocation.pairsFor(paths),
         )
 
-        onProgress(Progress(Phase.ConfiguringApt, 0.90f, "Installing apt auto-relocation hook…"))
+        onProgress(Progress(Phase.ConfiguringApt, 0.90f, "Writing apt.conf & auto-relocation hook…"))
         TermuxRelocation.installAptRelocationHook(paths)
 
-        paths.tmp.mkdirs()
-        paths.home.mkdirs()
-        val stampContent = "v1:$actualSha256:$targetMarker\n"
+        paths.prepareSkeleton()
+        val stampContent = "v2:$actualSha256:$targetMarker:$targetCacheMarker\n"
         val tmpStamp = File(paths.root, ".termux-bootstrap-stamp.tmp")
         tmpStamp.writeText(stampContent)
         if (!tmpStamp.renameTo(paths.stampFile)) {
@@ -219,7 +215,7 @@ object TermuxBootstrapInstaller {
             tmpStamp.delete()
         }
 
-        onProgress(Progress(Phase.Done, 1.0f, "Termux second system ready"))
+        onProgress(Progress(Phase.Done, 1.0f, "Termux bootstrap ready"))
         return InstallResult(
             filesExtracted = filesExtracted,
             symlinksCreated = symlinksCreated,
@@ -270,12 +266,16 @@ object TermuxBootstrapInstaller {
     }
 
     /**
-     * Uninstall ONLY the Termux second system (`<files>/tmx`).
+     * Uninstall ONLY the Termux second system (`<files>/tmx` and `<cache>/tmx`).
      * Never touches Ubuntu `<files>/pi/` rootfs, sessions, or workspaces.
      */
     fun uninstall(paths: TermuxPaths, keepHome: Boolean = false): Boolean {
+        runCatching { if (paths.cacheRoot.exists()) paths.cacheRoot.deleteRecursively() }
         return if (keepHome) {
             paths.stampFile.delete()
+            paths.toolchainStampFile.delete()
+            paths.engineStampFile.delete()
+            paths.readyStampFile.delete()
             if (paths.prefix.exists()) paths.prefix.deleteRecursively() else true
         } else {
             if (paths.root.exists()) paths.root.deleteRecursively() else true

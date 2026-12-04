@@ -340,7 +340,12 @@ class PiEngineHost(private val appContext: Context) {
     sealed interface Boot {
         data class Ready(val session: PiEngineSession) : Boot
         data class NeedProvisioning(val progress: RuntimeProvisioner.Step) : Boot
-        data class Failed(val message: String, val detail: String? = null) : Boot
+        data class Failed(
+            val message: String,
+            val detail: String? = null,
+            val system: app.pi.runtime.termux.GuestSystem = app.pi.runtime.termux.GuestSystem.Ubuntu,
+            val cause: Throwable? = null,
+        ) : Boot
     }
 
     /**
@@ -417,11 +422,12 @@ class PiEngineHost(private val appContext: Context) {
         launch: PiLaunchOptions = PiLaunchOptions(),
         rebuild: Boolean = false,
         repair: Boolean = false,
+        targetSystem: app.pi.runtime.termux.GuestSystem? = null,
         onStep: (RuntimeProvisioner.Step) -> Unit = {},
     ): Boot = withContext(Dispatchers.IO) {
         lifecycleLock.withLock {
             val resolvedRevision = revision ?: RuntimeProvisioner.packagedRevision(appContext.assets)
-            bootLocked(resolvedRevision, workspaceProvider, onStep, launch, rebuild, repair)
+            bootLocked(resolvedRevision, workspaceProvider, onStep, launch, rebuild, repair, targetSystem)
         }
     }
 
@@ -440,6 +446,7 @@ class PiEngineHost(private val appContext: Context) {
         launch: PiLaunchOptions,
         rebuild: Boolean = false,
         repair: Boolean = false,
+        targetSystem: app.pi.runtime.termux.GuestSystem? = null,
     ): Boot =
         withContext(Dispatchers.IO) {
             // 0. If an engine is already running (e.g. user triggered Repair or Rebuild from
@@ -466,7 +473,8 @@ class PiEngineHost(private val appContext: Context) {
                 publish(null)
             }
 
-            when (val activeLayout = paths.layout()) {
+            val activeLayout = if (targetSystem != null) paths.layoutFor(targetSystem) else paths.layout()
+            when (activeLayout) {
                 is app.pi.runtime.TermuxSystemLayout -> return@withContext bootTermuxLocked(
                     activeLayout = activeLayout,
                     revision = revision,
@@ -524,7 +532,12 @@ class PiEngineHost(private val appContext: Context) {
             }
 
             provisioned.exceptionOrNull()?.let {
-                return@withContext Boot.Failed("运行时解包失败", it.message)
+                return@withContext Boot.Failed(
+                    message = "Ubuntu 运行时解包失败",
+                    detail = it.message,
+                    system = app.pi.runtime.termux.GuestSystem.Ubuntu,
+                    cause = it,
+                )
             }
 
             // 2. Prove the runtime can actually execute before pretending it can.
@@ -619,7 +632,7 @@ class PiEngineHost(private val appContext: Context) {
             // 4. Spawn pi inside the guest.
             val workspace = workspaceProvider()
             workspace.mkdirs()
-            val guestWorkspace = guestPathFor(workspace)
+            val guestWorkspace = activeLayout.hostToGuest(workspace)
 
             // The two SDK entries pi ships, matching `sdk-host/sdk.mjs`:
             // `dist/bundle/index.js` first (packed SDK build) and `dist/index.js` fallback.
@@ -1079,15 +1092,19 @@ class PiEngineHost(private val appContext: Context) {
             return@withContext Boot.Failed(
                 message = "Termux 环境准备失败",
                 detail = provisionError.message ?: provisionError::class.java.simpleName,
+                system = app.pi.runtime.termux.GuestSystem.Termux,
+                cause = provisionError,
             )
         }
 
-        runCatching { DeviceBridgeController.start(appContext) }
-            .onFailure { lastBridgeError = it.message }
+        runCatching {
+            DeviceBridgeController.start(appContext)
+            DeviceBridgeController.refreshTokenSnapshot(appContext)
+        }.onFailure { lastBridgeError = it.message }
 
         val workspace = workspaceProvider()
         workspace.mkdirs()
-        val guestWorkspace = paths.hostToGuest(workspace)
+        val guestWorkspace = activeLayout.hostToGuest(workspace)
 
         val engineDir = termuxPaths.piEngineDir
         val entry = when {
@@ -1096,6 +1113,7 @@ class PiEngineHost(private val appContext: Context) {
             else -> return@withContext Boot.Failed(
                 message = "Termux Pi 引擎未就绪",
                 detail = "在 ${engineDir.path} 下未找到 dist/bundle/index.js 或 dist/index.js",
+                system = app.pi.runtime.termux.GuestSystem.Termux,
             )
         }
         lastEngineEntry = entry
@@ -1161,6 +1179,8 @@ class PiEngineHost(private val appContext: Context) {
                 Boot.Failed(
                     message = "无法在 Termux 中启动 Pi 引擎",
                     detail = "${error::class.java.simpleName}: ${error.message}",
+                    system = app.pi.runtime.termux.GuestSystem.Termux,
+                    cause = error,
                 )
             },
         )

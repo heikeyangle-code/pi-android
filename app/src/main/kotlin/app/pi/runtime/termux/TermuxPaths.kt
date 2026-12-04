@@ -3,22 +3,24 @@ package app.pi.runtime.termux
 import java.io.File
 
 /**
- * Isolated directory layout for the built-in Termux Second System (`<files>/tmx/`).
+ * Isolated directory layout for the built-in Termux Second System (`<files>/tmx/` and `<cache>/tmx/`).
  *
- * ## Why `<files>/tmx` is mathematically special for `app.pi`
+ * ## Why `<files>/tmx` and `<cache>/tmx` are mathematically exact for `app.pi`
  *
- * Official Termux bootstrap archives and `.deb` packages embed the hardcoded prefix
- * `/data/data/com.termux/files/usr` inside ELF `.rodata`, `DT_RUNPATH`, shebangs,
- * `dpkg` admin paths, and `apt` configuration.
+ * Official Termux bootstrap archives and `.deb` packages embed two hardcoded paths inside ELF
+ * `.rodata`, `DT_RUNPATH`, shebangs, `dpkg` admin paths, and `apt` configuration:
  *
- * Exact byte-length identity:
- *   - `"com.termux/files"` -> **16 ASCII bytes**
- *   - `"app.pi/files/tmx"` -> **16 ASCII bytes**
+ * 1. Files prefix (16 ASCII bytes):
+ *    - `"com.termux/files"` -> **16 ASCII bytes**
+ *    - `"app.pi/files/tmx"` -> **16 ASCII bytes**
+ *    - `/data/data/com.termux/files/usr`  (31 bytes) == `/data/data/app.pi/files/tmx/usr`  (31 bytes)
+ *    - `/data/data/com.termux/files/home` (32 bytes) == `/data/data/app.pi/files/tmx/home` (32 bytes)
  *
- * Consequently:
- *   - `/data/data/com.termux/files/usr`  (31 bytes) == `/data/data/app.pi/files/tmx/usr`  (31 bytes)
- *   - `/data/data/com.termux/files/home` (32 bytes) == `/data/data/app.pi/files/tmx/home` (32 bytes)
- *   - `/data/user/0/com.termux/files/usr` (33 bytes) == `/data/user/0/app.pi/files/tmx/usr` (33 bytes)
+ * 2. Cache prefix (16 ASCII bytes — used directly by compiled-in `apt` `Dir::Cache`):
+ *    - `"com.termux/cache"` -> **16 ASCII bytes**
+ *    - `"app.pi/cache/tmx"` -> **16 ASCII bytes**
+ *    - `/data/data/com.termux/cache/apt/archives` (40 bytes)
+ *      == `/data/data/app.pi/cache/tmx/apt/archives` (40 bytes)
  *
  * Every ELF binary, shared library, and script in upstream Termux can therefore be relocated
  * in-place byte-for-byte without shifting a single ELF section offset AND without touching
@@ -29,9 +31,14 @@ data class TermuxPaths(
     val filesDir: File,
     /** Application package name (default `app.pi`). */
     val packageName: String = DEFAULT_PACKAGE_NAME,
+    /** Android `context.cacheDir` (defaults to sibling `<filesDir.parent>/cache`). */
+    val cacheDir: File = defaultCacheDirFor(filesDir),
 ) {
     /** Root of the completely isolated Termux system (`<files>/tmx`). */
     val root: File get() = File(filesDir, ROOT_DIR_NAME)
+
+    /** Root of the isolated Termux cache (`<cache>/tmx`, matches 16-byte `app.pi/cache/tmx`). */
+    val cacheRoot: File get() = File(cacheDir, ROOT_DIR_NAME)
 
     /** Termux `$PREFIX` (`<files>/tmx/usr`). */
     val prefix: File get() = File(root, "usr")
@@ -46,8 +53,22 @@ data class TermuxPaths(
     val lib: File get() = File(prefix, "lib")
     val etc: File get() = File(prefix, "etc")
     val tlsCertFile: File get() = File(etc, "tls/cert.pem")
-    val aptSourcesList: File get() = File(etc, "apt/sources.list")
-    val aptArchivesDir: File get() = File(prefix, "var/cache/apt/archives")
+    val aptEtcDir: File get() = File(etc, "apt")
+    val aptConfFile: File get() = File(aptEtcDir, "apt.conf")
+    val aptSourcesList: File get() = File(aptEtcDir, "sources.list")
+    val aptSourcesListDir: File get() = File(aptEtcDir, "sources.list.d")
+
+    /** Relocated apt cache tree (`/data/data/app.pi/cache/tmx/apt/...`). */
+    val aptCacheDir: File get() = File(cacheRoot, "apt")
+    val aptArchivesDir: File get() = File(aptCacheDir, "archives")
+    val aptArchivesPartialDir: File get() = File(aptArchivesDir, "partial")
+
+    /** Apt state & dpkg admin directories inside `$PREFIX/var`. */
+    val aptStateDir: File get() = File(prefix, "var/lib/apt")
+    val aptListsDir: File get() = File(aptStateDir, "lists")
+    val aptListsPartialDir: File get() = File(aptListsDir, "partial")
+    val aptLogDir: File get() = File(prefix, "var/log/apt")
+    val dpkgUpdatesDir: File get() = File(prefix, "var/lib/dpkg/updates")
 
     /** Isolated Termux Pi user config & projects (`$HOME/.pi/agent` and `$HOME/projects`). */
     val piHomeDir: File get() = File(home, ".pi")
@@ -66,11 +87,17 @@ data class TermuxPaths(
     /** Atomic installation stamp written after bootstrap extraction + relocation succeeds. */
     val stampFile: File get() = File(root, ".termux-bootstrap-stamp")
 
+    /** Atomic stage stamp written after native Node.js/git/rg/fd toolchain installation succeeds. */
+    val toolchainStampFile: File get() = File(root, ".termux-toolchain-stamp")
+
+    /** Atomic stage stamp written after offline Pi engine extraction succeeds. */
+    val engineStampFile: File get() = File(root, ".termux-engine-stamp")
+
     /** Atomic full-ready stamp written after bootstrap + Node/git/rg/fd + Pi SDK Host succeed. */
     val readyStampFile: File get() = File(root, ".termux-pi-ready-stamp")
 
     /** Apt pre-install hook & helper script for automatic relocation of future `pkg install` `.deb`s. */
-    val aptConfDir: File get() = File(etc, "apt/apt.conf.d")
+    val aptConfDir: File get() = File(aptEtcDir, "apt.conf.d")
     val aptHookConf: File get() = File(aptConfDir, "99-pi-relocate")
     val debRelocateHelper: File get() = File(bin, "pi-relocate-deb")
 
@@ -79,6 +106,9 @@ data class TermuxPaths(
 
     /** Canonical Termux-style home string using `/data/data/<pkg>/files/tmx/home` when under `/data/`. */
     fun canonicalHomePath(): String = normalizeAndroidDataPath(home.path)
+
+    /** Canonical Termux-style cache root (`/data/data/<pkg>/cache/tmx` when under `/data/`). */
+    fun canonicalCacheRootPath(): String = normalizeAndroidDataPath(cacheRoot.path)
 
     /** Canonical Termux agent dir path (`/data/data/app.pi/files/tmx/home/.pi/agent`). */
     fun canonicalAgentDirPath(): String = "${canonicalHomePath()}/.pi/agent"
@@ -98,19 +128,27 @@ data class TermuxPaths(
     /** Canonical Termux node binary path. */
     fun canonicalNodePath(): String = "${canonicalPrefixPath()}/bin/node"
 
-    /** Target 16-byte marker derived from [packageName] (e.g. `app.pi/files/tmx`). */
+    /** Target 16-byte files marker derived from [packageName] (e.g. `app.pi/files/tmx`). */
     fun targetMarker(): String = targetMarkerFor(packageName)
 
-    /** Verify byte-length invariance before patching any ELF binary. */
+    /** Target 16-byte cache marker derived from [packageName] (e.g. `app.pi/cache/tmx`). */
+    fun targetCacheMarker(): String = targetCacheMarkerFor(packageName)
+
+    /** Verify byte-length invariance for BOTH files and cache markers before patching any ELF binary. */
     fun verifyRelocationInvariant() {
         val target = targetMarker()
         require(target.toByteArray(Charsets.US_ASCII).size == ORIGINAL_MARKER_BYTES.size) {
-            "Termux in-place relocation requires exact ${ORIGINAL_MARKER_BYTES.size}-byte marker " +
+            "Termux in-place relocation requires exact ${ORIGINAL_MARKER_BYTES.size}-byte files marker " +
                 "(matching '$ORIGINAL_MARKER'), but package '$packageName' produced '$target' (${target.length} bytes)"
+        }
+        val cacheTarget = targetCacheMarker()
+        require(cacheTarget.toByteArray(Charsets.US_ASCII).size == ORIGINAL_CACHE_MARKER_BYTES.size) {
+            "Termux in-place relocation requires exact ${ORIGINAL_CACHE_MARKER_BYTES.size}-byte cache marker " +
+                "(matching '$ORIGINAL_CACHE_MARKER'), but package '$packageName' produced '$cacheTarget' (${cacheTarget.length} bytes)"
         }
     }
 
-    /** Ensure minimal skeleton directories exist without disturbing Ubuntu `<files>/pi/`. */
+    /** Ensure minimal skeleton + apt/dpkg cache directories exist without disturbing Ubuntu `<files>/pi/`. */
     fun prepareSkeleton() {
         root.mkdirs()
         prefix.mkdirs()
@@ -118,21 +156,43 @@ data class TermuxPaths(
         tmp.mkdirs()
         agentDir.mkdirs()
         projectsRoot.mkdirs()
+        aptEtcDir.mkdirs()
+        aptSourcesListDir.mkdirs()
+        aptConfDir.mkdirs()
+        cacheRoot.mkdirs()
+        aptCacheDir.mkdirs()
+        aptArchivesDir.mkdirs()
+        aptArchivesPartialDir.mkdirs()
+        aptStateDir.mkdirs()
+        aptListsDir.mkdirs()
+        aptListsPartialDir.mkdirs()
+        aptLogDir.mkdirs()
+        dpkgUpdatesDir.mkdirs()
     }
 
     companion object {
         const val DEFAULT_PACKAGE_NAME: String = "app.pi"
         const val ROOT_DIR_NAME: String = "tmx"
+
         const val ORIGINAL_MARKER: String = "com.termux/files"
         val ORIGINAL_MARKER_BYTES: ByteArray = ORIGINAL_MARKER.toByteArray(Charsets.US_ASCII)
+
+        const val ORIGINAL_CACHE_MARKER: String = "com.termux/cache"
+        val ORIGINAL_CACHE_MARKER_BYTES: ByteArray = ORIGINAL_CACHE_MARKER.toByteArray(Charsets.US_ASCII)
 
         fun targetMarkerFor(packageName: String = DEFAULT_PACKAGE_NAME): String =
             "$packageName/files/$ROOT_DIR_NAME"
 
+        fun targetCacheMarkerFor(packageName: String = DEFAULT_PACKAGE_NAME): String =
+            "$packageName/cache/$ROOT_DIR_NAME"
+
+        fun defaultCacheDirFor(filesDir: File): File =
+            File(filesDir.parentFile ?: filesDir, "cache")
+
         /**
          * On Android multi-user `/data/user/0/<pkg>/...` is a bind mount of `/data/data/<pkg>/...`.
-         * Termux binaries expect `/data/data/...` in `PREFIX`/`HOME` so relative path checks match
-         * compiled-in constants identically.
+         * Termux binaries expect `/data/data/...` in `PREFIX`/`HOME`/`CACHE` so relative path checks
+         * match compiled-in constants identically.
          */
         internal fun normalizeAndroidDataPath(path: String): String =
             if (path.startsWith("/data/user/0/")) {

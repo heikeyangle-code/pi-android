@@ -1,196 +1,408 @@
 package app.pi.engine
 
 import app.pi.i18n.tr
+import app.pi.runtime.RuntimeProvisioner
+import app.pi.runtime.termux.GuestSystem
+import app.pi.runtime.termux.TermuxProvisioner
 
 /**
- * 失败页上要说什么 —— **按真实原因分种类**，而不是所有失败共用一句「引擎没有在运行」。
+ * Dual-system-aware failure classification for the boot and recovery screen.
  *
- * ## 为什么必须分
- *
- * 用户看到的曾经是同一屏：标题「引擎没有在运行」、一句通用的话、按钮「重试 / 重建运行时」。
- * 但那一屏背后至少是三种互不相干的事：
- *
- *  - **运行环境没装好**（解包失败、空间不足、payload 对不上）。只有「重建运行时」能修；
- *  - **引擎跑着跑着自己退出**（被系统回收、内存耗尽、参数/扩展错）。重建**修不好**，
- *    还会删掉 guest 里装的一切 —— 用户点下去，环境没了，问题还在；
- *  - **切工作区失败**（新目录起不来，回滚也起不来）。两个目录共用同一棵运行时树，
- *    重建同样不是答案。
- *
- * 所以这一层把「哪一类 + 一句话解释 + 下一步该做什么」算出来，`BootScreen` 只负责画。
- * 分类不做猜测：每一条判据都是能证明的事实（退出码、stderr 里 pi/Node 的原话）。
- *
- * ## 判据从哪来
- *
- * `EngineExitCause` 已经把 pi 的 stderr 翻成句子，但它是"给用户的一句话"，不是"这是哪
- * 一类"。这里用同一批字符串做**分类**（`Unknown option`、`Failed to load extension`、
- * `heap out of memory`…），并加上退出码：`null`/137/143 是"被信号结束"，134 是
- * `SIGABRT`（V8 放弃时用它）。
- *
- * 无 import：`tools/run-app-pure-checks.sh` 的 `engine-failure` 在裸 JVM 上跑这份判定。
+ * Every failure carries:
+ *  - [system]: which guest environment (`Ubuntu 24.04` or `Termux`) actually failed.
+ *  - [kind]: the exact root category so copy and recovery buttons match reality.
+ *  - Plain-text [title], [explanation], and [footnote] with ZERO raw Markdown asterisks (`**`)
+ *    and ZERO cross-system wording (Termux never mentions Ubuntu containers or ephemeral trees).
  */
 enum class EngineFailureKind {
-    /** 运行环境没能准备好（这一种才值得重建）。 */
-    Provisioning,
+    /** Network or mirror download error (e.g. Termux bootstrap / apt mirror sync). */
+    NetworkMirror,
 
-    /** 切换工作区：新目录起不来，回到旧目录也起不来。 */
+    /** Termux toolchain install, 16-byte relocation, or verification failure. */
+    TermuxToolchain,
+
+    /** Ubuntu 24.04 container payload unpack, tree audit, or runtime self-check failure. */
+    UbuntuRuntime,
+
+    /** Insufficient free disk space on the device. */
+    InsufficientStorage,
+
+    /** Device ABI or APK targetSdk does not support the chosen system (e.g. modern36 for Termux). */
+    UnsupportedSystem,
+
+    /** Workspace switch failed on both the target workspace and the rollback workspace. */
     WorkspaceSwitch,
 
-    /** 进程被信号结束：LMK、phantom process killer、用户/模型自己 `kill`。 */
+    /** Process terminated by Android signal (LMK / phantom process killer / SIGKILL / SIGTERM). */
     KilledBySystem,
 
-    /** V8 堆耗尽（退出码 134 或 V8 自己的句子）。 */
+    /** Node.js V8 heap exhausted (exit 134 or V8 FATAL ERROR). */
     OutOfMemory,
 
-    /** 启动参数 / 扩展 / 模型名错了，重试只会得到同样的结果。 */
+    /** Startup flags, extension load error, or invalid model configuration. */
     Configuration,
 
-    /** 有退出码但没有可归因的原因。 */
+    /** Unexpected engine exit while the underlying environment itself is intact. */
     Crashed,
 }
 
 /**
- * 失败页要画的全部内容。
- *
- * [detail] 是引擎自己的原话（退出码、stderr 尾部、异常文本），失败页原样显示它：那是
- * 用户把问题发给开发者时唯一有用的东西。`null` 表示没有可归因的字节。
+ * Structured presentation model rendered by `BootScreen` on `Boot.Failed`.
  */
 data class EngineFailure(
     val kind: EngineFailureKind,
+    val system: GuestSystem = GuestSystem.Ubuntu,
     val title: String,
     val explanation: String,
     val detail: String?,
-    /** 只有 [EngineFailureKind.Provisioning] 为 `true`。 */
-    val rebuildOffered: Boolean,
+    val stageLabel: String? = null,
+    val primaryActionLabel: String = tr("重试启动", "Retry"),
+    val secondaryAction: SecondaryAction? = null,
+    val footnote: String? = null,
+    val rebuildOffered: Boolean = secondaryAction?.destructive == true,
 ) {
+    data class SecondaryAction(
+        val label: String,
+        val destructive: Boolean,
+        val mode: RecoveryAction,
+    )
+
+    enum class RecoveryAction {
+        Retry,
+        Repair,
+        ResetSystem,
+    }
+
     /**
-     * 用户点「重试」时该走哪条路。
+     * Decide whether tapping the primary retry button runs a non-destructive repair pass.
      *
-     * `Provisioning` 这一类**第一次重试**走 [RetryMode.Repair]（重新解包、不删数据）：
-     * 这条失败最常见的原因是树里少了/坏了文件，而普通重试只做"戳记相符 → 什么都不做"的
-     * 快路径，点一百次也是同一个结果。修复再失败，回到普通重试；`rebuild` 仍然是用户手动
-     * 点的最后手段（它是唯一会删 guest 安装物的动作，不能自动升级到那一步）。
-     *
-     * 其余几类（引擎自己退出的那四种）必须是 [RetryMode.Plain]：它们和运行环境的完整性
-     * 无关，重新解包只会白花几十秒。
+     *  - Ubuntu runtime failures run a single non-destructive [RetryMode.Repair] on the first retry
+     *    (re-extracts payloads over the tree without deleting user packages), then fall back to
+     *    [RetryMode.Plain].
+     *  - Termux provisioning is already staged & idempotent, so [RetryMode.Plain] automatically
+     *    resumes only the failed stage and repairs missing `apt.conf` / cache relocation.
+     *  - Process-exit failures (OOM, killed, config, crash) never re-unpack the runtime.
      */
     fun retryMode(repairAttempted: Boolean): RetryMode =
-        if (kind == EngineFailureKind.Provisioning && !repairAttempted) {
+        if (system == GuestSystem.Ubuntu && kind == EngineFailureKind.UbuntuRuntime && !repairAttempted) {
             RetryMode.Repair
         } else {
             RetryMode.Plain
         }
 }
 
-/** 「重试」的两个档位，见 [EngineFailure.retryMode]。 */
+/** Retry intensity resolved by [EngineFailure.retryMode]. */
 enum class RetryMode {
-    /** 普通重试：戳记相符就是快路径。 */
+    /** Standard boot / resumable staged retry. */
     Plain,
 
-    /** 不删数据的修复：重新解包全部 payload，再重写戳记。 */
+    /** Non-destructive Ubuntu payload repair (re-extracts over tree, preserves user packages). */
     Repair,
 }
 
 object EngineFailureClassify {
 
-    /** 运行环境安装/解包失败。`PiEngineHost.Boot.Failed` 的那一条。 */
-    fun provisioning(message: String, detail: String?): EngineFailure = EngineFailure(
-        kind = EngineFailureKind.Provisioning,
-        title = message.ifBlank { tr("运行环境没有装好", "Runtime Environment Not Ready") },
-        explanation = tr(
-            "运行环境没有准备好，引擎还没能启动。点「重试」会先做一次**不删数据**的修复：" +
-                "把运行时重新解包一遍（guest 里装的 apt/pip/npm 包都还在）。修复也失败时才需要" +
-                "「重建运行时」—— 它会清空易失树，只保留工作区、会话、设置和凭证。",
-            "The runtime environment is not ready and the engine could not start. Tapping \"Retry\" first performs a non-destructive repair by re-extracting the runtime (keeping your installed apt/pip/npm packages). Only use \"Rebuild Runtime\" if repair fails — it resets the volatile tree while preserving workspaces, sessions, settings, and credentials.",
-        ),
-        detail = detail,
-        rebuildOffered = true,
-    )
-
     /**
-     * 切换工作区失败。
+     * Classify a runtime provisioning or startup-preparation failure for [system].
      *
-     * 回滚也失败说明**两个**工作区都起不来，而那两棵树共用同一份运行时 —— 重建不是答案，
-     * 所以不给那个按钮。
+     * Prefers structured exception types ([TermuxProvisioner.TermuxProvisionException] and
+     * [RuntimeProvisioner.ProvisioningException]) and falls back to message inspection when
+     * only text is available.
      */
-    fun workspaceSwitch(message: String, detail: String?): EngineFailure = EngineFailure(
+    fun provisioning(
+        system: GuestSystem = GuestSystem.Ubuntu,
+        message: String,
+        detail: String?,
+        cause: Throwable? = null,
+        stageLabel: String? = null,
+    ): EngineFailure {
+        val combined = listOfNotNull(message, detail, cause?.message).joinToString("\n")
+
+        // 1. Storage shortage (both Ubuntu and Termux)
+        val isStorage = (cause as? TermuxProvisioner.TermuxProvisionException)?.reason ==
+            TermuxProvisioner.FailureReason.InsufficientStorage ||
+            (cause as? RuntimeProvisioner.ProvisioningException)?.failureKind ==
+            RuntimeProvisioner.FailureKind.InsufficientStorage ||
+            looksLikeStorageShortage(combined)
+
+        if (isStorage) {
+            return EngineFailure(
+                kind = EngineFailureKind.InsufficientStorage,
+                system = system,
+                title = tr("可用存储空间不足", "Insufficient Storage Space"),
+                explanation = if (system == GuestSystem.Termux) {
+                    tr(
+                        "设备剩余空间不足，无法完成 Termux 原生环境的下载与解压。请清理出至少 350 MB 空间后点「重试当前步骤」，已完成的阶段会自动保留。",
+                        "Not enough free storage to download and unpack the Termux native environment. Free at least 350 MB and tap Retry; completed stages are preserved.",
+                    )
+                } else {
+                    tr(
+                        "设备剩余空间不足，无法完成 Ubuntu 24.04 运行时解压。请清理出足够空间后点「重试启动」，已有会话与工作区不会丢失。",
+                        "Not enough free storage to unpack the Ubuntu 24.04 runtime. Free up space and tap Retry; your sessions and workspaces are safe.",
+                    )
+                },
+                detail = detail ?: message.takeIf { it.isNotBlank() },
+                stageLabel = stageLabel ?: tr("存储空间检查", "Storage Check"),
+                primaryActionLabel = if (system == GuestSystem.Termux) {
+                    tr("重试当前步骤", "Retry Step")
+                } else {
+                    tr("重试启动", "Retry")
+                },
+                secondaryAction = null,
+                footnote = tr(
+                    "清理系统缓存或不需要的大文件即可释放空间；无需重置运行环境。",
+                    "Clearing app caches or unused files frees space; resetting the runtime is not needed.",
+                ),
+            )
+        }
+
+        // 2. Termux-specific structured failures
+        if (system == GuestSystem.Termux) {
+            val termuxCause = cause as? TermuxProvisioner.TermuxProvisionException
+            val resolvedStage = stageLabel ?: termuxCause?.stage?.let(::termuxStageLabel)
+
+            if (termuxCause?.reason == TermuxProvisioner.FailureReason.UnsupportedDevice ||
+                looksLikeUnsupportedTermux(combined)
+            ) {
+                return EngineFailure(
+                    kind = EngineFailureKind.UnsupportedSystem,
+                    system = GuestSystem.Termux,
+                    title = tr("当前构建不支持 Termux", "Termux Not Supported"),
+                    explanation = tr(
+                        "内置 Termux 原生环境需要 arm64-v8a 设备以及 sideload28 安装包（targetSdk 28）以允许直接执行本地二进制。你可以直接切回离线内置的 Ubuntu 24.04 环境。",
+                        "Built-in Termux native mode requires an arm64-v8a device and the sideload28 build (targetSdk 28). You can switch straight to the bundled Ubuntu 24.04 environment.",
+                    ),
+                    detail = detail ?: message.takeIf { it.isNotBlank() },
+                    stageLabel = resolvedStage ?: tr("兼容性检查", "Compatibility"),
+                    primaryActionLabel = tr("重新检测", "Check Again"),
+                    secondaryAction = null,
+                    footnote = tr(
+                        "Ubuntu 24.04 完全离线内置在安装包中，可在所有构建上直接使用。",
+                        "Ubuntu 24.04 is bundled offline inside the APK and works on every build.",
+                    ),
+                )
+            }
+
+            val isNetwork = termuxCause?.reason == TermuxProvisioner.FailureReason.NetworkMirror ||
+                looksLikeNetworkError(combined)
+            if (isNetwork) {
+                return EngineFailure(
+                    kind = EngineFailureKind.NetworkMirror,
+                    system = GuestSystem.Termux,
+                    title = tr("Termux 镜像下载失败", "Termux Download Failed"),
+                    explanation = tr(
+                        "从镜像源下载 Termux 基础包或软件源索引时连接中断。已完成的安装阶段会自动保留，请检查网络或代理设置后点击「重试当前步骤」继续。",
+                        "Downloading the Termux archive or syncing package mirrors was interrupted. Completed stages are preserved — check your connection and tap Retry Step.",
+                    ),
+                    detail = detail ?: message.takeIf { it.isNotBlank() },
+                    stageLabel = resolvedStage ?: tr("网络与镜像源", "Network & Mirrors"),
+                    primaryActionLabel = tr("重试当前步骤", "Retry Step"),
+                    secondaryAction = EngineFailure.SecondaryAction(
+                        label = tr("重装 Termux 环境", "Reinstall Termux"),
+                        destructive = true,
+                        mode = EngineFailure.RecoveryAction.ResetSystem,
+                    ),
+                    footnote = tr(
+                        "重装仅清理 Termux 系统文件与下载缓存，不会影响 Ubuntu 环境，也完整保留你的工作区、会话与登录凭证。",
+                        "Reinstalling only resets Termux system files and cache. Ubuntu and your workspaces, sessions, and credentials remain intact.",
+                    ),
+                )
+            }
+
+            return EngineFailure(
+                kind = EngineFailureKind.TermuxToolchain,
+                system = GuestSystem.Termux,
+                title = tr("Termux 环境准备失败", "Termux Setup Failed"),
+                explanation = tr(
+                    "Termux 原生工具链安装、路径重定位或自检未能完成。点击「重试当前步骤」会自动修复配置并续跑失败阶段；若反复失败，可选择「重装 Termux 环境」。",
+                    "Installing, relocating, or verifying the Termux native toolchain failed. Tap Retry Step to repair configuration and resume, or choose Reinstall Termux for a clean setup.",
+                ),
+                detail = detail ?: message.takeIf { it.isNotBlank() },
+                stageLabel = resolvedStage ?: tr("工具链与自检", "Toolchain & Check"),
+                primaryActionLabel = tr("重试当前步骤", "Retry Step"),
+                secondaryAction = EngineFailure.SecondaryAction(
+                    label = tr("重装 Termux 环境", "Reinstall Termux"),
+                    destructive = true,
+                    mode = EngineFailure.RecoveryAction.ResetSystem,
+                ),
+                footnote = tr(
+                    "重装仅清理 Termux 系统文件，不会影响 Ubuntu 环境，你的工作区、会话、设置和登录凭证均完整保留。",
+                    "Reinstalling only clears Termux system files. Ubuntu and your workspaces, sessions, settings, and credentials stay intact.",
+                ),
+            )
+        }
+
+        // 3. Ubuntu 24.04 container runtime failure
+        val ubuntuKind = (cause as? RuntimeProvisioner.ProvisioningException)?.failureKind
+        val ubuntuStage = stageLabel ?: when (ubuntuKind) {
+            RuntimeProvisioner.FailureKind.CorruptPayload -> tr("安装包载荷校验", "APK Payload Audit")
+            RuntimeProvisioner.FailureKind.ExtractionFailed -> tr("镜像解压", "Archive Extraction")
+            RuntimeProvisioner.FailureKind.TreeAuditFailed -> tr("目录完整性检查", "Tree Audit")
+            RuntimeProvisioner.FailureKind.MountsActive -> tr("挂载点保护", "Active Mount Guard")
+            RuntimeProvisioner.FailureKind.DurableRestoreFailed -> tr("用户数据归位", "Data Restore")
+            else -> tr("Ubuntu 24.04 运行时", "Ubuntu 24.04 Runtime")
+        }
+        val canResetUbuntu = ubuntuKind != RuntimeProvisioner.FailureKind.CorruptPayload &&
+            ubuntuKind != RuntimeProvisioner.FailureKind.MountsActive
+
+        val ubuntuExplanation = when (ubuntuKind) {
+            RuntimeProvisioner.FailureKind.CorruptPayload -> tr(
+                "安装包内的 Ubuntu 24.04 离线载荷无法读取或损坏，重新解压可能无法解决。建议重新下载安装完整 APK 后再试。",
+                "The bundled Ubuntu 24.04 payload inside this APK is unreadable or damaged. Re-downloading and installing the full APK is recommended.",
+            )
+            RuntimeProvisioner.FailureKind.MountsActive -> tr(
+                "检测到 Ubuntu 根目录下仍有活跃的 Chroot 挂载点，为防止误删挂载目录已中止操作。请先关闭终端或重启 App 后再试。",
+                "Active chroot mount points were detected under the Ubuntu rootfs. Operation was aborted to protect mounted storage. Close terminals or restart the app and try again.",
+            )
+            else -> tr(
+                "Ubuntu 24.04 运行环境未能准备就绪。点击「修复并重试」会无损补齐缺失的系统与引擎文件，保留你已安装的 apt、pip、npm 包与全部数据；若仍失败，再使用「重置 Ubuntu」。",
+                "The Ubuntu 24.04 runtime could not be prepared. Tap Repair & Retry to restore runtime files without deleting installed packages or data; use Reset Ubuntu only if repair still fails.",
+            )
+        }
+
+        return EngineFailure(
+            kind = EngineFailureKind.UbuntuRuntime,
+            system = GuestSystem.Ubuntu,
+            title = tr("Ubuntu 运行环境启动失败", "Ubuntu Runtime Failed"),
+            explanation = ubuntuExplanation,
+            detail = detail ?: message.takeIf { it.isNotBlank() },
+            stageLabel = ubuntuStage,
+            primaryActionLabel = if (canResetUbuntu) {
+                tr("修复并重试", "Repair & Retry")
+            } else {
+                tr("重试启动", "Retry")
+            },
+            secondaryAction = if (canResetUbuntu) {
+                EngineFailure.SecondaryAction(
+                    label = tr("重置 Ubuntu", "Reset Ubuntu"),
+                    destructive = true,
+                    mode = EngineFailure.RecoveryAction.ResetSystem,
+                )
+            } else {
+                null
+            },
+            footnote = tr(
+                "重置仅重新部署 Ubuntu 24.04 系统文件，不影响 Termux 环境，你的工作区、会话、设置和登录凭证均完整保留。",
+                "Resetting only reinstalls Ubuntu 24.04 system files. Termux and your workspaces, sessions, settings, and credentials remain intact.",
+            ),
+        )
+    }
+
+    /** Backwards-compatible two-arg overload delegating to [provisioning]. */
+    fun provisioning(message: String, detail: String?): EngineFailure =
+        provisioning(system = GuestSystem.Ubuntu, message = message, detail = detail)
+
+    /** Workspace switch failure when both target and previous workspace failed to start. */
+    fun workspaceSwitch(
+        message: String,
+        detail: String?,
+        system: GuestSystem = GuestSystem.Ubuntu,
+    ): EngineFailure = EngineFailure(
         kind = EngineFailureKind.WorkspaceSwitch,
+        system = system,
         title = message.ifBlank { tr("切换工作区失败", "Workspace Switch Failed") },
         explanation = tr(
-            "新工作区没能启动，回到原来的工作区也没能启动。工作区设置没有被改掉。" +
-                "先重试一次；如果一直失败，把下面的文字发给我。",
-            "Neither the target workspace nor the previous workspace could start. Your workspace setting was not changed. Try again, or share the details below if it keeps failing.",
+            "目标工作区未能启动，回退到原工作区时也未能成功。原有工作区配置未被修改，请点击重试或展开下方日志排查原因。",
+            "Neither the target workspace nor the previous workspace could start. Your workspace setting was unchanged. Tap Retry or inspect the technical log below.",
         ),
         detail = detail,
-        rebuildOffered = false,
+        stageLabel = tr("工作区切换", "Workspace Switch"),
+        primaryActionLabel = tr("重新启动引擎", "Restart Engine"),
+        secondaryAction = null,
+        footnote = tr(
+            "运行环境本身未损坏，无需重置系统。",
+            "The runtime environment itself is intact; no reset is needed.",
+        ),
     )
 
     /**
-     * 引擎自己退出。
-     *
-     * @param exitCode 进程退出码；`null` = 没有拿到（被信号结束）。
-     * @param stderr 引擎 stderr 的有界尾部。
-     * @param detail `EngineExitCause.detail` 已经整理过的那一句（可以为 `null`）。
+     * Classify an engine process exit after the runtime environment was already prepared.
      */
-    fun exit(exitCode: Int?, stderr: String?, detail: String?): EngineFailure {
+    fun exit(
+        exitCode: Int?,
+        stderr: String?,
+        detail: String?,
+        system: GuestSystem = GuestSystem.Ubuntu,
+    ): EngineFailure {
         val text = stderr.orEmpty()
         if (isConfigurationFailure(text)) {
             return EngineFailure(
                 kind = EngineFailureKind.Configuration,
-                title = tr("启动参数或扩展出错", "Startup Flag or Extension Error"),
+                system = system,
+                title = tr("启动参数或扩展配置出错", "Startup Flag or Extension Error"),
                 explanation = tr(
-                    "引擎在读启动参数或加载扩展时退出了。这种情况重试不会变好 —— " +
-                        "按下面的原因改掉它（扩展启动参数、扩展目录、模型名），再点重试。",
-                    "The engine exited while reading startup flags or loading an extension. Fix the cause below (extension flags, extension directory, or model name) and retry.",
+                    "引擎在读取启动参数、模型配置或加载扩展时退出。请展开下方日志定位出错项，修正后再重新启动引擎。",
+                    "The engine exited while reading startup flags, model settings, or loading an extension. Check the details below, fix the configuration, and restart.",
                 ),
                 detail = detail,
-                rebuildOffered = false,
+                stageLabel = tr("引擎配置检查", "Engine Configuration"),
+                primaryActionLabel = tr("重新启动引擎", "Restart Engine"),
+                secondaryAction = null,
+                footnote = tr(
+                    "运行环境本身完好，会话与工作区数据未受影响。",
+                    "The runtime environment is intact and your sessions and workspaces are safe.",
+                ),
             )
         }
         if (isOutOfMemory(exitCode, text)) {
             return EngineFailure(
                 kind = EngineFailureKind.OutOfMemory,
+                system = system,
                 title = tr("引擎内存耗尽", "Engine Out of Memory"),
                 explanation = tr(
-                    "引擎的 JavaScript 堆用完了（退出码 134 / V8 的 FATAL ERROR）。" +
-                        "一次让它在 guest 里同时跑多个构建、开发服务器或依赖安装最容易这样。" +
-                        "少开几个并行任务再重试；已经开始的会话不会丢。",
-                    "The engine ran out of JavaScript heap memory (exit 134 / V8 FATAL ERROR). Avoid running multiple heavy builds or dev servers simultaneously, then retry; your session is preserved.",
+                    "Node.js JavaScript 堆内存已用尽（退出码 134 / V8 FATAL ERROR）。同时运行多个大型构建或开发服务器容易触发此问题，请减少并行任务后重新启动。",
+                    "The Node.js JavaScript heap ran out of memory (exit 134 / V8 FATAL ERROR). Reduce concurrent heavy builds or dev servers and restart.",
                 ),
                 detail = detail,
-                rebuildOffered = false,
+                stageLabel = tr("内存限制", "Memory Limit"),
+                primaryActionLabel = tr("重新启动引擎", "Restart Engine"),
+                secondaryAction = null,
+                footnote = tr(
+                    "运行环境完好，已有对话记录与文件均已安全保留。",
+                    "The runtime environment is intact; your sessions and files are preserved.",
+                ),
             )
         }
         if (killedBySystem(exitCode)) {
             return EngineFailure(
                 kind = EngineFailureKind.KilledBySystem,
-                title = tr("引擎被系统结束了", "Engine Terminated by System"),
+                system = system,
+                title = tr("引擎进程被系统终止", "Engine Terminated by System"),
                 explanation = tr(
-                    "不是崩溃，也没有报错：进程是被 Android 直接收走的（没有退出码，" +
-                        "或者是 137/143）。手机上最常见的原因是内存紧张时系统回收后台进程树 —— " +
-                        "在 guest 里跑 npm/vite 这类构建时尤其容易。App 已经在跑前台服务，" +
-                        "但系统仍然可能这么做。",
-                    "Android terminated the engine process (no exit code or 137/143), usually due to low memory while running heavy builds like npm/vite. Tap retry to restart.",
+                    "进程被 Android 系统直接回收（无退出码或 137 / 143），常见于后台内存紧张或运行大型构建任务。点击下方按钮即可快速恢复。",
+                    "Android terminated the engine process (no exit code or 137 / 143), typically due to memory pressure during heavy builds. Tap Restart to recover.",
                 ),
                 detail = detail,
-                rebuildOffered = false,
+                stageLabel = tr("系统进程回收", "System Process Kill"),
+                primaryActionLabel = tr("重新启动引擎", "Restart Engine"),
+                secondaryAction = null,
+                footnote = tr(
+                    "运行环境完好，会话、队列和已写入的文件都完整保留。",
+                    "The runtime environment is intact; sessions, queues, and written files are preserved.",
+                ),
             )
         }
         return EngineFailure(
             kind = EngineFailureKind.Crashed,
+            system = system,
             title = tr("引擎异常退出", "Engine Exited Unexpectedly"),
             explanation = tr(
-                "引擎在运行中退出了。可以重新启动后继续 —— 会话、队列和已写出的内容都还在。",
-                "The engine exited while running. Restart to continue — your sessions, queues, and written files are intact.",
+                "引擎在运行过程中意外退出。点击「重新启动引擎」即可恢复会话，已保存的文件和对话记录不会丢失。",
+                "The engine exited unexpectedly while running. Tap Restart Engine to resume — your files and sessions are intact.",
             ),
             detail = detail,
-            rebuildOffered = false,
+            stageLabel = tr("运行时进程", "Runtime Process"),
+            primaryActionLabel = tr("重新启动引擎", "Restart Engine"),
+            secondaryAction = null,
+            footnote = tr(
+                "运行环境本身未损坏；若反复崩溃，可展开下方技术日志复制排查。",
+                "The runtime environment is intact; expand the technical log below if this repeats.",
+            ),
         )
     }
 
-    /** 与 [EngineCrashRecovery.isConfigurationFailure] 同一批句子，这里用来分类。 */
     fun isConfigurationFailure(stderr: String?): Boolean = EngineCrashRecovery.isConfigurationFailure(stderr)
 
-    /** `134` 是 V8 放弃时用的 `SIGABRT`；另外两个是 V8 自己的句子。 */
     fun isOutOfMemory(exitCode: Int?, stderr: String?): Boolean {
         if (exitCode != 134 && !stderr.isNullOrBlank()) {
             if (stderr.contains("heap out of memory") || stderr.contains("FATAL ERROR")) return true
@@ -198,12 +410,38 @@ object EngineFailureClassify {
         return exitCode == 134
     }
 
-    /**
-     * 被信号结束。
-     *
-     * `null` 就是"没拿到退出码"：`Process.waitFor()` 在信号杀死时通常给 128+signal，
-     * 但探针/包装层拿不到时是 `null` —— 两种都说明"不是引擎自己选择退出"。
-     */
     fun killedBySystem(exitCode: Int?): Boolean =
         exitCode == null || exitCode == 137 || exitCode == 143
+
+    private fun looksLikeStorageShortage(text: String): Boolean =
+        text.contains("存储空间不足") ||
+            text.contains("Not enough storage", ignoreCase = true) ||
+            text.contains("ENOSPC", ignoreCase = true) ||
+            text.contains("No space left", ignoreCase = true)
+
+    private fun looksLikeUnsupportedTermux(text: String): Boolean =
+        text.contains("sideload28", ignoreCase = true) ||
+            text.contains("targetSdk", ignoreCase = true) ||
+            text.contains("arm64-v8a", ignoreCase = true)
+
+    private fun looksLikeNetworkError(text: String): Boolean =
+        text.contains("镜像") ||
+            text.contains("HTTP ", ignoreCase = true) ||
+            text.contains("UnknownHostException", ignoreCase = true) ||
+            text.contains("SocketTimeoutException", ignoreCase = true) ||
+            text.contains("ConnectException", ignoreCase = true) ||
+            text.contains("SSLException", ignoreCase = true) ||
+            text.contains("Temporary failure resolving", ignoreCase = true) ||
+            text.contains("Could not resolve", ignoreCase = true) ||
+            text.contains("Failed to fetch", ignoreCase = true)
+
+    private fun termuxStageLabel(stage: TermuxProvisioner.ProvisionStage): String = when (stage) {
+        TermuxProvisioner.ProvisionStage.Preflight -> tr("运行条件检查", "Preflight Check")
+        TermuxProvisioner.ProvisionStage.PrebuiltBundle -> tr("预构建运行包", "Prebuilt Bundle")
+        TermuxProvisioner.ProvisionStage.Bootstrap -> tr("基础系统引导包", "Bootstrap Archive")
+        TermuxProvisioner.ProvisionStage.Toolchain -> tr("原生工具链安装", "Native Toolchain")
+        TermuxProvisioner.ProvisionStage.PiEngine -> tr("Pi 引擎部署", "Pi Engine Deploy")
+        TermuxProvisioner.ProvisionStage.SdkHost -> tr("SDK Host 同步", "SDK Host Sync")
+        TermuxProvisioner.ProvisionStage.Verify -> tr("环境自检", "Verification")
+    }
 }

@@ -405,7 +405,7 @@ private suspend fun PiSessionViewModel.rollBackWorkspace(
             val detail = (back as? PiEngineHost.Boot.Failed)?.detail ?: failure.detail
             val why = (back as? PiEngineHost.Boot.Failed)?.message ?: tr("引擎未能重新启动", "Engine failed to restart")
             _state.update { s -> s.copy(
-                boot = Boot.Failed(EngineFailureClassify.workspaceSwitch(headline, detail)),
+                boot = Boot.Failed(EngineFailureClassify.workspaceSwitch(headline, detail, system = host.activeSystem)),
             ) }
             syncEngineService(engineAttached = false, bootInProgress = false)
             reportWakeLockNeed()

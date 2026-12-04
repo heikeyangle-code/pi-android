@@ -126,7 +126,21 @@ class RuntimeProvisioner(
             }
     }
 
-    class ProvisioningException(message: String, cause: Throwable? = null) : IOException(message, cause)
+    enum class FailureKind {
+        InsufficientStorage,
+        CorruptPayload,
+        ExtractionFailed,
+        TreeAuditFailed,
+        MountsActive,
+        DurableRestoreFailed,
+        RuntimePayload,
+    }
+
+    open class ProvisioningException(
+        message: String,
+        cause: Throwable? = null,
+        val failureKind: FailureKind = FailureKind.RuntimePayload,
+    ) : IOException(message, cause)
 
     /** One payload archive the assembler is expected to place in `assets/runtime/`. */
     private data class Payload(val name: String, val required: Boolean)
@@ -509,6 +523,11 @@ class RuntimeProvisioner(
         // read.
         val plannedAssets = plan.mapTo(HashSet()) { "runtime/${it.name}" }
         val payloadBytes = payloads.filter { it.ok && it.asset in plannedAssets }.sumOf { it.bytes }
+        // Reclaim any orphaned staging directories from an interrupted previous unpack
+        // (e.g. node-stage can hold ~200 MB) and stale proot scratch dirs BEFORE checking
+        // free space so a killed first-install does not trigger a false out-of-space error.
+        reclaimStaleStagingDirs()
+        runCatching { paths.sweepStaleProotTmp() }
         val fullUnpack = rebuild || rootfsMissing || migration || plan.size == PAYLOADS.size
         val available = paths.home.usableSpace
         val required = RuntimeSpaceBudget.requiredBytes(payloadBytes, fullUnpack)
@@ -525,10 +544,11 @@ class RuntimeProvisioner(
         )
         RuntimeSpaceBudget.shortfall(available, payloadBytes, fullUnpack)?.let { missing ->
             throw ProvisioningException(
-                RuntimeSpaceBudget.message(available, payloadBytes, fullUnpack) +
+                message = RuntimeSpaceBudget.message(available, payloadBytes, fullUnpack) +
                     "\n（本次预检：可用 $available 字节，本次要解的载荷 $payloadBytes 字节，" +
                     "预计至少需要 $required 字节，" +
                     "还差 $missing 字节）",
+                failureKind = FailureKind.InsufficientStorage,
             )
         }
         index++
@@ -580,7 +600,7 @@ class RuntimeProvisioner(
             if (gated) {
                 val problems = RuntimeTreeAudit.failures(paths.rootfs, RuntimeTreeAudit.requirementsFor(meta))
                 if (problems.isNotEmpty()) {
-                    throw ProvisioningException(RuntimeTreeAudit.payloadFailure(meta, paths.rootfs, problems))
+                    throw ProvisioningException(RuntimeTreeAudit.payloadFailure(meta, paths.rootfs, problems), failureKind = FailureKind.TreeAuditFailed)
                 }
             }
             // Order matters: extract over first (the new bytes are in place), then delete
@@ -626,6 +646,7 @@ class RuntimeProvisioner(
         if (problems.isNotEmpty()) {
             throw ProvisioningException(
                 RuntimeTreeAudit.failure(paths.rootfs, problems, linkRepair),
+                failureKind = FailureKind.TreeAuditFailed,
             )
         }
 
@@ -765,6 +786,18 @@ class RuntimeProvisioner(
     }
 
     /**
+     * Clean up leftover `*-stage` directories inside `<files>/pi/runtime` from an interrupted
+     * prior extraction, routing exclusively through [deleteTreeInsideVolatile].
+     */
+    private fun reclaimStaleStagingDirs() {
+        if (!paths.runtime.isDirectory) return
+        val stale = paths.runtime.listFiles { f -> f.isDirectory && f.name.endsWith("-stage") } ?: return
+        for (dir in stale) {
+            runCatching { deleteTreeInsideVolatile(dir, "清理上次中断残留的暂存目录 ${dir.name}") }
+        }
+    }
+
+    /**
      * The explicit, whole-tree repair.
      *
      * **Reachable only from `ensureReady(rebuild = true)`** — see the class KDoc. This is
@@ -799,6 +832,7 @@ class RuntimeProvisioner(
                 throw ProvisioningException(
                     "拒绝重建运行时：rootfs 下仍有活跃的 chroot 挂载点（$active）。" +
                         "为防止误删挂载目录（如 /sdcard），已中止清理；请先退出终端或卸载后再试。",
+                    failureKind = FailureKind.MountsActive,
                 )
             }
         }
@@ -897,7 +931,7 @@ class RuntimeProvisioner(
                 "没能删净 ${target.path}（$why）：还有节点删不掉" +
                     (if (left.isNotEmpty()) "，例如 $left" else "") +
                     "。常见原因是这些节点的父目录不可写（guest 里 chmod 过）或文件系统拒绝删除。" +
-                    "运行时**没有**被重建，本次按失败处理，不会假装成功。",
+                    "运行时没有被重建，本次按失败处理，不会假装成功。",
             )
         }
     }
@@ -1301,8 +1335,22 @@ class RuntimeProvisioner(
     }
 
     /** One unpack failure's message, in the one spelling both catch clauses use. */
-    private fun unpackFailure(assetName: String, e: Exception): ProvisioningException =
-        ProvisioningException("failed to unpack $assetName: ${e.message}${payloadReportBlock()}", e)
+    private fun unpackFailure(assetName: String, e: Exception): ProvisioningException {
+        val msg = e.message.orEmpty()
+        val kind = if (msg.contains("ENOSPC", ignoreCase = true) ||
+            msg.contains("No space left", ignoreCase = true) ||
+            msg.contains("not enough space", ignoreCase = true)
+        ) {
+            FailureKind.InsufficientStorage
+        } else {
+            FailureKind.ExtractionFailed
+        }
+        return ProvisioningException(
+            message = "failed to unpack $assetName: ${e.message}${payloadReportBlock()}",
+            cause = e,
+            failureKind = kind,
+        )
+    }
 
     /**
      * Open a payload archive from the APK, and if that fails, say what the APK
@@ -1391,6 +1439,7 @@ class RuntimeProvisioner(
                 append(PAYLOAD_HINT)
             },
             last,
+            FailureKind.CorruptPayload,
         )
     }
 
@@ -1596,7 +1645,7 @@ class RuntimeProvisioner(
                 "node 载荷有 ${notMerged.size} 个文件没能覆盖写入（例如 " +
                     notMerged.take(3).joinToString("、") +
                     "）。这些路径上多半有删不掉的节点（非空目录、只读父目录）。" +
-                    "本次**没有**记录 node 的载荷状态，所以下次启动会重试，" +
+                    "本次没有记录 node 的载荷状态，所以下次启动会重试，" +
                     "而不是把半份树当成最新。",
             )
         }

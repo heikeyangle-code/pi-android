@@ -218,6 +218,7 @@ fun ChatScreen(
             // this one button and nowhere else. A plain retry never deletes anything.
             onRebuild = { session.boot(rebuild = true) },
             onChooseSystem = { chosen -> session.chooseInitialSystem(chosen) },
+            onFallbackSystem = { fallback -> session.fallbackToSystem(fallback) },
             modifier = Modifier.padding(
                 top = contentPadding.calculateTopPadding(),
                 bottom = bottomInset,

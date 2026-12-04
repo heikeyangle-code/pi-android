@@ -55,7 +55,10 @@ class PiPaths(
      *  - Termux: `<files>/tmx/home/.pi/agent` (native `$HOME/.pi/agent`, fully isolated)
      */
     /** Single factory returning the polymorphic [ActiveSystemLayout] for [activeSystem]. */
-    fun layout(): ActiveSystemLayout = when (activeSystem) {
+    fun layout(): ActiveSystemLayout = layoutFor(activeSystem)
+
+    /** Return the polymorphic [ActiveSystemLayout] for an explicit [system] (used by atomic switching). */
+    fun layoutFor(system: GuestSystem): ActiveSystemLayout = when (system) {
         GuestSystem.Ubuntu -> UbuntuSystemLayout(this)
         GuestSystem.Termux -> TermuxSystemLayout(this)
     }

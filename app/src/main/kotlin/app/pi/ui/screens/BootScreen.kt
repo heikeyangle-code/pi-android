@@ -33,13 +33,18 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Refresh
+import app.pi.engine.EngineFailure
+import app.pi.runtime.DualSystemSwitchState
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -101,6 +106,7 @@ fun BootScreen(
     onRebuild: () -> Unit,
     modifier: Modifier = Modifier,
     onChooseSystem: (GuestSystem) -> Unit = {},
+    onFallbackSystem: (GuestSystem) -> Unit = {},
 ) {
     val palette = PiTheme.palette
     val haptic = LocalHapticFeedback.current
@@ -240,49 +246,83 @@ fun BootScreen(
                 }
 
                 is Boot.Failed -> {
-                    BootHeading(boot.failure.title)
+                    val failure = boot.failure
+                    val fallback = boot.fallback
+                    BootFailureHeaderBadge(
+                        system = failure.system,
+                        stageLabel = failure.stageLabel,
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    BootHeading(failure.title)
                     Spacer(Modifier.height(16.dp))
-                    BootErrorCard(message = boot.failure.explanation, detail = boot.failure.detail)
-                    Spacer(Modifier.height(20.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
+                    BootFailureCard(failure = failure)
+                    Spacer(Modifier.height(18.dp))
+
+                    val secondary = failure.secondaryAction
+                    if (secondary != null) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            BootButton(
+                                label = failure.primaryActionLabel,
+                                onClick = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onRetry()
+                                },
+                                modifier = Modifier.weight(1f),
+                            )
+                            BootButton(
+                                label = secondary.label,
+                                onClick = {
+                                    haptic.performHapticFeedback(
+                                        if (secondary.destructive) HapticFeedbackType.LongPress else HapticFeedbackType.TextHandleMove,
+                                    )
+                                    when (secondary.mode) {
+                                        EngineFailure.RecoveryAction.ResetSystem -> onRebuild()
+                                        EngineFailure.RecoveryAction.Retry,
+                                        EngineFailure.RecoveryAction.Repair,
+                                        -> onRetry()
+                                    }
+                                },
+                                destructive = secondary.destructive,
+                                icon = null,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    } else {
                         BootButton(
-                            label = tr("重试启动", "Retry"),
+                            label = failure.primaryActionLabel,
                             onClick = {
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 onRetry()
                             },
-                            modifier = Modifier.weight(1f),
+                            modifier = Modifier.fillMaxWidth(),
                         )
-                        if (boot.failure.rebuildOffered) {
-                            BootButton(
-                                label = tr("重建运行时", "Rebuild"),
-                                onClick = {
-                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    onRebuild()
-                                },
-                                destructive = true,
-                                modifier = Modifier.weight(1f),
-                            )
-                        }
                     }
-                    Spacer(Modifier.height(14.dp))
-                    BootSubtitle(
-                        if (boot.failure.rebuildOffered) {
-                            tr(
-                                "重建仅清理易失的容器运行时（apt/pip/npm 全局包）；你的工作区、会话、设置和登录凭证均完整保留。",
-                                "Rebuilding only resets the ephemeral runtime (global apt/pip/npm packages). Your workspaces, sessions, settings, and credentials stay intact.",
-                            )
-                        } else {
-                            tr(
-                                "运行环境本身完好，本次为进程运行中退出（系统回收内存或扩展异常）。点击「重试启动」即可恢复。",
-                                "The runtime environment is intact; the process exited while running. Tap Retry to recover.",
-                            )
-                        },
-                    )
+
+                    if (fallback != null) {
+                        Spacer(Modifier.height(10.dp))
+                        BootFallbackButton(
+                            fallback = fallback,
+                            onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onFallbackSystem(fallback.system)
+                            },
+                        )
+                    }
+
+                    if (!failure.footnote.isNullOrBlank()) {
+                        Spacer(Modifier.height(14.dp))
+                        Text(
+                            text = failure.footnote,
+                            modifier = Modifier.fillMaxWidth(),
+                            style = PiTheme.text.meta,
+                            color = palette.muted,
+                            textAlign = TextAlign.Center,
+                        )
+                    }
                 }
 
                 Boot.Ready -> Unit
@@ -708,7 +748,7 @@ private fun FirstInstallSystemCard(
 
 private fun stageIndexFor(step: RuntimeProvisioner.Step): Int = when (step.phaseKey) {
     "audit", "migrate", "prepare", "rebuild", "termux.preflight" -> 0
-    "ubuntu", "node", "rg", "fd", "git", "runtime", "termux.bootstrap", "termux.toolchain" -> 1
+    "ubuntu", "node", "rg", "fd", "git", "runtime", "termux.prebuilt", "termux.bootstrap", "termux.toolchain" -> 1
     "engine", "configure", "finalize", "termux.engine", "termux.sdkhost" -> 2
     "selfcheck", "launch", "termux.verify" -> 3
     else -> when {
@@ -767,100 +807,211 @@ private fun BootSubtitle(text: String) {
 }
 
 @Composable
-private fun BootErrorCard(message: String, detail: String?) {
+private fun BootFailureHeaderBadge(
+    system: GuestSystem,
+    stageLabel: String?,
+) {
+    val palette = PiTheme.palette
+    val systemLabel = when (system) {
+        GuestSystem.Ubuntu -> tr("Ubuntu 24.04", "Ubuntu 24.04")
+        GuestSystem.Termux -> tr("Termux 原生", "Termux Native")
+    }
+    val text = if (!stageLabel.isNullOrBlank()) "$systemLabel · $stageLabel" else systemLabel
+    Surface(
+        shape = RoundedCornerShape(999.dp),
+        color = palette.error.copy(alpha = 0.08f),
+        border = BorderStroke(PiSpacing.hairlineThin, palette.error.copy(alpha = 0.24f)),
+    ) {
+        Text(
+            text = text,
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+            style = PiTheme.text.meta.copy(fontWeight = FontWeight.Medium),
+            color = palette.error,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+@Composable
+private fun BootFailureCard(failure: EngineFailure) {
     val palette = PiTheme.palette
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
-    var copied by remember { mutableStateOf(false) }
+    var copied by remember(failure) { mutableStateOf(false) }
+    var detailsExpanded by remember(failure) { mutableStateOf(false) }
+    val hasDetail = !failure.detail.isNullOrBlank()
 
     Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(16.dp),
         color = MaterialTheme.colorScheme.surfaceContainerLow,
-        border = BorderStroke(PiSpacing.hairlineThin, palette.error.copy(alpha = 0.35f)),
+        border = BorderStroke(PiSpacing.hairlineThin, MaterialTheme.colorScheme.outlineVariant),
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 14.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+                .padding(horizontal = 16.dp, vertical = 15.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(20.dp)
-                        .clip(CircleShape)
-                        .background(palette.error.copy(alpha = 0.16f)),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.Close,
-                        contentDescription = null,
-                        modifier = Modifier.size(13.dp),
-                        tint = palette.error,
-                    )
-                }
-                Text(
-                    text = tr("诊断信息", "Diagnostics"),
-                    modifier = Modifier.weight(1f),
-                    style = PiTheme.text.meta.copy(fontWeight = FontWeight.SemiBold),
-                    color = palette.error,
-                )
-                Row(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(999.dp))
-                        .background(palette.error.copy(alpha = 0.12f))
-                        .clickable {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            val dump = buildString {
-                                append(message)
-                                if (!detail.isNullOrBlank()) {
-                                    append("\n\n")
-                                    append(detail)
-                                }
-                            }
-                            val cm = context.getSystemService(ClipboardManager::class.java)
-                            cm?.setPrimaryClip(ClipData.newPlainText("Pi Boot Diagnostics", dump))
-                            copied = true
-                        }
-                        .padding(horizontal = 10.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.ContentCopy,
-                        contentDescription = null,
-                        modifier = Modifier.size(13.dp),
-                        tint = palette.error,
-                    )
-                    Text(
-                        text = if (copied) tr("已复制", "Copied") else tr("复制详情", "Copy details"),
-                        style = PiTheme.text.meta,
-                        color = palette.error,
-                    )
-                }
-            }
             Text(
-                text = message,
+                text = failure.explanation,
                 style = PiTheme.text.prose,
                 color = MaterialTheme.colorScheme.onSurface,
             )
-            if (!detail.isNullOrBlank()) {
-                Text(
-                    text = detail,
-                    style = PiTheme.text.monoSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-                        .padding(10.dp),
-                )
+
+            if (hasDetail) {
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable(role = Role.Button) {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                detailsExpanded = !detailsExpanded
+                            }
+                            .padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Icon(
+                            imageVector = if (detailsExpanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
+                            contentDescription = null,
+                            modifier = Modifier.size(17.dp),
+                            tint = palette.muted,
+                        )
+                        Text(
+                            text = if (detailsExpanded) {
+                                tr("收起技术日志", "Hide technical log")
+                            } else {
+                                tr("查看技术日志", "View technical log")
+                            },
+                            style = PiTheme.text.meta.copy(fontWeight = FontWeight.Medium),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                            .clickable(role = Role.Button) {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                val dump = buildString {
+                                    append("[")
+                                    append(failure.system.name)
+                                    append(" / ")
+                                    append(failure.kind.name)
+                                    append("] ")
+                                    append(failure.title)
+                                    append("
+")
+                                    append(failure.explanation)
+                                    if (!failure.detail.isNullOrBlank()) {
+                                        append("
+
+")
+                                        append(failure.detail)
+                                    }
+                                }
+                                val cm = context.getSystemService(ClipboardManager::class.java)
+                                cm?.setPrimaryClip(ClipData.newPlainText("Pi Boot Diagnostics", dump))
+                                copied = true
+                            }
+                            .padding(horizontal = 10.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Icon(
+                            imageVector = if (copied) Icons.Filled.Check else Icons.Filled.ContentCopy,
+                            contentDescription = null,
+                            modifier = Modifier.size(13.dp),
+                            tint = if (copied) palette.success else MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Text(
+                            text = if (copied) tr("已复制", "Copied") else tr("复制日志", "Copy log"),
+                            style = PiTheme.text.meta,
+                            color = if (copied) palette.success else MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+
+                AnimatedVisibility(visible = detailsExpanded) {
+                    Text(
+                        text = failure.detail.orEmpty(),
+                        style = PiTheme.text.monoSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                            .padding(12.dp),
+                    )
+                }
             }
+        }
+    }
+}
+
+@Composable
+private fun BootFallbackButton(
+    fallback: DualSystemSwitchState.FallbackOption,
+    onClick: () -> Unit,
+) {
+    val palette = PiTheme.palette
+    val shape = RoundedCornerShape(12.dp)
+    val label = when (fallback.system) {
+        GuestSystem.Ubuntu -> when {
+            fallback.isReturnFromSwitch -> tr("切回 Ubuntu 24.04（立即可用）", "Switch back to Ubuntu 24.04")
+            fallback.isAlreadyReady -> tr("切换到 Ubuntu 24.04", "Switch to Ubuntu 24.04")
+            else -> tr("改用 Ubuntu 24.04（离线内置）", "Use Ubuntu 24.04 (Offline)")
+        }
+        GuestSystem.Termux -> when {
+            fallback.isReturnFromSwitch -> tr("切回 Termux 原生", "Switch back to Termux Native")
+            fallback.isAlreadyReady -> tr("切换到 Termux 原生", "Switch to Termux Native")
+            else -> tr("改用 Termux 原生", "Use Termux Native")
+        }
+    }
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(44.dp)
+            .clip(shape)
+            .clickable(role = Role.Button, onClick = onClick),
+        shape = shape,
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        border = BorderStroke(PiSpacing.hairlineThin, palette.accent.copy(alpha = 0.42f)),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp),
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                imageVector = if (fallback.isReturnFromSwitch) {
+                    Icons.AutoMirrored.Filled.ArrowBack
+                } else {
+                    Icons.AutoMirrored.Filled.ArrowForward
+                },
+                contentDescription = null,
+                modifier = Modifier.size(16.dp),
+                tint = palette.accent,
+            )
+            Spacer(Modifier.width(6.dp))
+            Text(
+                text = label,
+                style = PiType.rowTitle.copy(fontWeight = FontWeight.SemiBold),
+                color = palette.accent,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
     }
 }

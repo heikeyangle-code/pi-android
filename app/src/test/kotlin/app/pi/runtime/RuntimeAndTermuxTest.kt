@@ -8,6 +8,10 @@ import app.pi.runtime.termux.TermuxPaths
 import app.pi.bridge.GuestPathMapping
 import app.pi.bridge.GuestPathRoots
 import app.pi.engine.SdkHostLaunch
+import app.pi.engine.EngineFailure
+import app.pi.engine.EngineFailureClassify
+import app.pi.engine.EngineFailureKind
+import app.pi.engine.RetryMode
 import app.pi.runtime.termux.TermuxProvisioner
 import app.pi.runtime.termux.TermuxRelocation
 import app.pi.ui.settings.RuntimeSwitchAction
@@ -442,5 +446,209 @@ class RuntimeAndTermuxTest {
         assertTrue("/app/media/analyze_audio" in endpoints)
         assertTrue("/app/media/contact_sheet" in endpoints)
         assertTrue("/app/media/scene_cuts" in endpoints)
+    }
+
+    @Test
+    fun `TermuxPaths and TermuxRelocation relocate BOTH files and cache 16-byte markers and write apt conf`() {
+        assertEquals(16, TermuxPaths.ORIGINAL_CACHE_MARKER.length)
+        assertEquals(16, TermuxPaths.targetCacheMarkerFor("app.pi").length)
+        assertEquals("app.pi/cache/tmx", TermuxPaths.targetCacheMarkerFor("app.pi"))
+
+        val base = Files.createTempDirectory("pi-tmx-dual-marker").toFile()
+        try {
+            val filesDir = File(base, "files").apply { mkdirs() }
+            val cacheDir = File(base, "cache").apply { mkdirs() }
+            val paths = TermuxPaths(filesDir = filesDir, cacheDir = cacheDir)
+            paths.verifyRelocationInvariant()
+            paths.prepareSkeleton()
+
+            assertTrue("apt archives partial dir must exist", paths.aptArchivesPartialDir.isDirectory)
+            assertTrue("apt lists partial dir must exist", paths.aptListsPartialDir.isDirectory)
+            assertTrue("dpkg updates dir must exist", paths.dpkgUpdatesDir.isDirectory)
+            assertEquals(File(cacheDir, "tmx/apt/archives"), paths.aptArchivesDir)
+
+            // Dual-marker ELF byte patching (files + cache in the same binary, zero length drift)
+            val aptBinary = (
+                "ELF /data/data/com.termux/files/usr/etc/apt " +
+                    "/data/data/com.termux/cache/apt/archives/partial " +
+                    "com.termux/files.termuxam "
+                ).toByteArray(Charsets.ISO_8859_1)
+            val originalLen = aptBinary.size
+            val patched = aptBinary.copyOf()
+            val count = TermuxRelocation.patchBytesInPlace(patched)
+            assertEquals(2, count)
+            assertEquals(originalLen, patched.size)
+            val patchedStr = String(patched, Charsets.ISO_8859_1)
+            assertTrue(patchedStr.contains("/data/data/app.pi/files/tmx/usr/etc/apt"))
+            assertTrue(patchedStr.contains("/data/data/app.pi/cache/tmx/apt/archives/partial"))
+            assertFalse(patchedStr.contains("com.termux/cache"))
+            assertTrue(patchedStr.contains("com.termux/files.termuxam"))
+
+            // writeAptConf & installAptRelocationHook
+            TermuxRelocation.installAptRelocationHook(paths)
+            assertTrue("apt.conf must be created", paths.aptConfFile.isFile)
+            val aptConf = paths.aptConfFile.readText()
+            assertTrue(aptConf.contains("Dir::Cache "${paths.canonicalCacheRootPath()}/apt";"))
+            assertTrue(aptConf.contains("Dir::Cache::archives "archives";"))
+            assertFalse("apt.conf must not reference com.termux", aptConf.contains("com.termux/"))
+
+            val helper = paths.debRelocateHelper.readText()
+            assertTrue("Hook script must relocate com.termux/cache too", helper.contains("com.termux/cache"))
+            assertTrue("Hook script must relocate to app.pi/cache/tmx", helper.contains("app.pi/cache/tmx"))
+
+            // relocateDebTree moves both data/data/com.termux/files and data/data/com.termux/cache
+            val debDir = File(base, "unpacked-deb")
+            val debFile = File(debDir, "data/data/com.termux/files/usr/bin/demo").apply {
+                parentFile.mkdirs()
+                writeText("#!/data/data/com.termux/files/usr/bin/sh
+CACHE=/data/data/com.termux/cache/apt
+")
+            }
+            val debCacheFile = File(debDir, "data/data/com.termux/cache/apt/keep").apply {
+                parentFile.mkdirs()
+                writeText("ok")
+            }
+            TermuxRelocation.relocateDebTree(debDir)
+            assertFalse(debFile.exists())
+            assertFalse(debCacheFile.exists())
+            val movedBin = File(debDir, "data/data/app.pi/files/tmx/usr/bin/demo")
+            val movedCache = File(debDir, "data/data/app.pi/cache/tmx/apt/keep")
+            assertTrue(movedBin.isFile)
+            assertTrue(movedCache.isFile)
+            assertTrue(movedBin.readText().contains("/data/data/app.pi/cache/tmx/apt"))
+            assertFalse(movedBin.readText().contains("com.termux"))
+        } finally {
+            base.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `DualSystemSwitchState keeps committed system intact until target reaches Ready`() {
+        val initial = DualSystemSwitchState(committedSystem = GuestSystem.Ubuntu)
+        assertEquals(GuestSystem.Ubuntu, initial.targetSystem)
+        assertFalse(initial.isSwitching)
+
+        // Switching Ubuntu -> Termux leaves committedSystem = Ubuntu untouched!
+        val switching = initial.beginSwitch(GuestSystem.Termux)
+        assertEquals(GuestSystem.Ubuntu, switching.committedSystem)
+        assertEquals(GuestSystem.Termux, switching.pendingSystem)
+        assertEquals(GuestSystem.Termux, switching.targetSystem)
+        assertTrue(switching.isSwitching)
+
+        // Failure on Termux offers instant return to Ubuntu (isReturnFromSwitch = true)
+        val fallback = switching.fallbackCandidate(
+            failedSystem = GuestSystem.Termux,
+            ubuntuReady = true,
+            termuxReady = false,
+            termuxSupported = true,
+        )
+        assertNotEquals(null, fallback)
+        assertEquals(GuestSystem.Ubuntu, fallback!!.system)
+        assertTrue(fallback.isReturnFromSwitch)
+        assertTrue(fallback.isAlreadyReady)
+
+        // Falling back clears pendingSystem without bricking
+        val rolledBack = switching.fallbackTo(GuestSystem.Ubuntu)
+        assertEquals(GuestSystem.Ubuntu, rolledBack.committedSystem)
+        assertEquals(null, rolledBack.pendingSystem)
+        assertFalse(rolledBack.isSwitching)
+
+        // Only commitReady() promotes Termux to committedSystem
+        val committed = switching.commitReady()
+        assertEquals(GuestSystem.Termux, committed.committedSystem)
+        assertEquals(null, committed.pendingSystem)
+        assertFalse(committed.isSwitching)
+
+        // First-install Termux failure still offers Ubuntu offline fallback
+        val firstInstall = DualSystemSwitchState(
+            committedSystem = GuestSystem.Ubuntu,
+            pendingSystem = GuestSystem.Termux,
+            hasCommittedInitialChoice = false,
+        )
+        val firstFallback = firstInstall.fallbackCandidate(
+            failedSystem = GuestSystem.Termux,
+            ubuntuReady = false,
+            termuxReady = false,
+            termuxSupported = true,
+        )
+        assertEquals(GuestSystem.Ubuntu, firstFallback?.system)
+    }
+
+    @Test
+    fun `EngineFailureClassify produces clean dual-system copy without raw markdown or cross-system jargon`() {
+        val tmxNet = EngineFailureClassify.provisioning(
+            system = GuestSystem.Termux,
+            message = "Termux 环境准备失败",
+            detail = "所有 Termux 软件源镜像同步失败",
+            cause = TermuxProvisioner.TermuxProvisionException(
+                stage = TermuxProvisioner.ProvisionStage.Toolchain,
+                reason = TermuxProvisioner.FailureReason.NetworkMirror,
+                message = "mirror timeout",
+            ),
+        )
+        assertEquals(EngineFailureKind.NetworkMirror, tmxNet.kind)
+        assertEquals(GuestSystem.Termux, tmxNet.system)
+        assertEquals(RetryMode.Plain, tmxNet.retryMode(repairAttempted = false))
+
+        val tmxToolchain = EngineFailureClassify.provisioning(
+            system = GuestSystem.Termux,
+            message = "Termux 环境准备失败",
+            detail = "dpkg-deb failed",
+            cause = TermuxProvisioner.TermuxProvisionException(
+                stage = TermuxProvisioner.ProvisionStage.Toolchain,
+                reason = TermuxProvisioner.FailureReason.ToolchainRelocation,
+                message = "dpkg-deb failed",
+            ),
+        )
+        assertEquals(EngineFailureKind.TermuxToolchain, tmxToolchain.kind)
+
+        val tmxStorage = EngineFailureClassify.provisioning(
+            system = GuestSystem.Termux,
+            message = "存储空间不足",
+            detail = "ENOSPC",
+            cause = TermuxProvisioner.TermuxProvisionException(
+                stage = TermuxProvisioner.ProvisionStage.Preflight,
+                reason = TermuxProvisioner.FailureReason.InsufficientStorage,
+                message = "not enough space",
+            ),
+        )
+        assertEquals(EngineFailureKind.InsufficientStorage, tmxStorage.kind)
+        assertEquals(null, tmxStorage.secondaryAction)
+        assertFalse(tmxStorage.rebuildOffered)
+
+        val ubuntuRuntime = EngineFailureClassify.provisioning(
+            system = GuestSystem.Ubuntu,
+            message = "Ubuntu 运行时解包失败",
+            detail = "tree audit failed",
+            cause = RuntimeProvisioner.ProvisioningException(
+                message = "missing /bin/bash",
+                failureKind = RuntimeProvisioner.FailureKind.TreeAuditFailed,
+            ),
+        )
+        assertEquals(EngineFailureKind.UbuntuRuntime, ubuntuRuntime.kind)
+        assertEquals(RetryMode.Repair, ubuntuRuntime.retryMode(repairAttempted = false))
+        assertEquals(RetryMode.Plain, ubuntuRuntime.retryMode(repairAttempted = true))
+        assertTrue(ubuntuRuntime.rebuildOffered)
+
+        val oom = EngineFailureClassify.exit(
+            exitCode = 134,
+            stderr = "FATAL ERROR: JavaScript heap out of memory",
+            detail = "exit 134",
+            system = GuestSystem.Termux,
+        )
+        assertEquals(EngineFailureKind.OutOfMemory, oom.kind)
+        assertEquals(GuestSystem.Termux, oom.system)
+        assertEquals(null, oom.secondaryAction)
+
+        // Invariant: ZERO raw Markdown `**` in any rendered failure text, and Termux never mentions 容器 / 易失树
+        val allFailures = listOf(tmxNet, tmxToolchain, tmxStorage, ubuntuRuntime, oom)
+        for (f in allFailures) {
+            val allText = listOfNotNull(f.title, f.explanation, f.footnote, f.primaryActionLabel, f.secondaryAction?.label).joinToString(" ")
+            assertFalse("Raw Markdown ** must not appear in UI copy: $allText", allText.contains("**"))
+            if (f.system == GuestSystem.Termux) {
+                assertFalse("Termux failure must not mention 容器: $allText", allText.contains("容器"))
+                assertFalse("Termux failure must not mention 易失树: $allText", allText.contains("易失树"))
+            }
+        }
     }
 }

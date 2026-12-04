@@ -1,0 +1,307 @@
+name: Build Prebuilt Termux Runtime Bundle
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'GitHub Release tag to publish termux-pi-aarch64.tar.gz to'
+        required: false
+        default: 'termux-runtime-latest'
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build-termux-bundle:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install archive tools
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq dpkg-dev xz-utils zstd curl python3
+
+      - name: Assemble & dual-relocate Termux runtime bundle (aarch64)
+        run: |
+          python3 - <<'PY'
+          import gzip
+          import hashlib
+          import os
+          import re
+          import shutil
+          import subprocess
+          import tarfile
+          import urllib.request
+          import zipfile
+
+          WORK = "/tmp/termux-bundle-work"
+          STAGE = os.path.join(WORK, "stage")
+          USR = os.path.join(STAGE, "usr")
+          DEBS = os.path.join(WORK, "debs")
+          OUT_DIR = "/tmp/termux-bundle-out"
+          shutil.rmtree(WORK, ignore_errors=True)
+          shutil.rmtree(OUT_DIR, ignore_errors=True)
+          os.makedirs(USR, exist_ok=True)
+          os.makedirs(DEBS, exist_ok=True)
+          os.makedirs(OUT_DIR, exist_ok=True)
+
+          BOOTSTRAP_URL = "https://github.com/termux/termux-packages/releases/latest/download/bootstrap-aarch64.zip"
+          REPO_BASE = "https://packages-cf.termux.dev/apt/termux-main"
+          PACKAGES_GZ_URL = f"{REPO_BASE}/dists/stable/main/binary-aarch64/Packages.gz"
+          ROOT_PKGS = ["nodejs-lts", "git", "ripgrep", "fd"]
+
+          PAIRS = [
+              ("com.termux/files", "app.pi/files/tmx"),
+              ("com.termux/cache", "app.pi/cache/tmx"),
+          ]
+          SKIP_EXTS = {
+              ".apk", ".jar", ".zip", ".aar", ".whl", ".dex", ".jmod",
+              ".png", ".jpg", ".jpeg", ".webp", ".gif",
+              ".gz", ".xz", ".bz2", ".zst", ".lz4",
+          }
+          KEEP_SUFFIXES = (b".termuxam", b".x11.")
+
+          def download(url, dest):
+              print(f"Downloading {url}")
+              req = urllib.request.Request(url, headers={"User-Agent": "PiAndroid-TermuxBuilder/1.0"})
+              with urllib.request.urlopen(req, timeout=120) as resp, open(dest, "wb") as out:
+                  shutil.copyfileobj(resp, out)
+
+          # 1. Extract official bootstrap-aarch64.zip
+          boot_zip = os.path.join(WORK, "bootstrap-aarch64.zip")
+          download(BOOTSTRAP_URL, boot_zip)
+          symlinks = []
+          with zipfile.ZipFile(boot_zip) as zf:
+              for info in zf.infolist():
+                  name = info.filename.lstrip("/")
+                  if not name:
+                      continue
+                  if name == "SYMLINKS.txt":
+                      for line in zf.read(info).decode("utf-8").splitlines():
+                          if "←" in line:
+                              target, link = line.split("←", 1)
+                              symlinks.append((target, link.lstrip("/").removeprefix("./")))
+                      continue
+                  out_path = os.path.join(USR, name)
+                  if info.is_dir():
+                      os.makedirs(out_path, exist_ok=True)
+                  else:
+                      os.makedirs(os.path.dirname(out_path), exist_ok=True)
+                      with zf.open(info) as src, open(out_path, "wb") as dst:
+                          shutil.copyfileobj(src, dst)
+                      if any(name.startswith(p) for p in ("bin/", "libexec/", "lib/apt/methods/", "lib/bash/", "lib/git-core/", "lib/gnupg/")) or name.endswith(".sh"):
+                          os.chmod(out_path, 0o755)
+
+          for target, link in symlinks:
+              if not link or ".." in link:
+                  continue
+              link_path = os.path.join(USR, link)
+              os.makedirs(os.path.dirname(link_path), exist_ok=True)
+              if os.path.lexists(link_path):
+                  os.unlink(link_path)
+              os.symlink(target, link_path)
+
+          # Read already-installed packages from bootstrap dpkg status
+          installed = set()
+          status_path = os.path.join(USR, "var/lib/dpkg/status")
+          if os.path.isfile(status_path):
+              cur_pkg = None
+              for line in open(status_path, "r", encoding="utf-8", errors="ignore"):
+                  if line.startswith("Package: "):
+                      cur_pkg = line.split(":", 1)[1].strip()
+                  elif line.startswith("Status: ") and "installed" in line and cur_pkg:
+                      installed.add(cur_pkg)
+
+          # 2. Parse Packages.gz and resolve transitive dependencies for ROOT_PKGS
+          pkg_gz = os.path.join(WORK, "Packages.gz")
+          download(PACKAGES_GZ_URL, pkg_gz)
+          raw_index = gzip.open(pkg_gz, "rt", encoding="utf-8", errors="ignore").read()
+          catalog = {}
+          for stanza in raw_index.strip().split("\n\n"):
+              fields = {}
+              for line in stanza.splitlines():
+                  if ": " in line and not line[0].isspace():
+                      k, v = line.split(": ", 1)
+                      fields[k.strip()] = v.strip()
+              if "Package" in fields and "Filename" in fields:
+                  catalog[fields["Package"]] = fields
+
+          to_install = []
+          seen = set(installed)
+          queue = list(ROOT_PKGS)
+          while queue:
+              pkg = queue.pop(0)
+              if pkg in seen:
+                  continue
+              if pkg not in catalog:
+                  raise RuntimeError(f"Package not found in Termux index: {pkg}")
+              seen.add(pkg)
+              to_install.append(pkg)
+              deps = catalog[pkg].get("Depends", "") + ", " + catalog[pkg].get("Pre-Depends", "")
+              for part in deps.split(","):
+                  part = part.strip()
+                  if not part:
+                      continue
+                  # Pick first alternative
+                  alt = part.split("|")[0].strip()
+                  dep_name = re.split(r"[\s(:]", alt)[0].strip()
+                  if dep_name and dep_name not in seen and dep_name in catalog:
+                      queue.append(dep_name)
+
+          print(f"Resolving {len(to_install)} packages: {', '.join(to_install)}")
+
+          # 3. Download and overlay each .deb payload into USR and record dpkg status
+          status_append = []
+          for pkg in to_install:
+              info = catalog[pkg]
+              deb_url = f"{REPO_BASE}/{info['Filename']}"
+              deb_file = os.path.join(DEBS, os.path.basename(info["Filename"]))
+              download(deb_url, deb_file)
+              unpack_dir = os.path.join(WORK, f"unp-{pkg}")
+              shutil.rmtree(unpack_dir, ignore_errors=True)
+              subprocess.run(["dpkg-deb", "-x", deb_file, unpack_dir], check=True)
+              ctrl_dir = os.path.join(WORK, f"ctrl-{pkg}")
+              shutil.rmtree(ctrl_dir, ignore_errors=True)
+              subprocess.run(["dpkg-deb", "-e", deb_file, ctrl_dir], check=True)
+
+              payload_usr = os.path.join(unpack_dir, "data/data/com.termux/files/usr")
+              if os.path.isdir(payload_usr):
+                  for root, dirs, files in os.walk(payload_usr):
+                      rel_root = os.path.relpath(root, payload_usr)
+                      dst_root = USR if rel_root == "." else os.path.join(USR, rel_root)
+                      os.makedirs(dst_root, exist_ok=True)
+                      for d in dirs:
+                          src_d = os.path.join(root, d)
+                          dst_d = os.path.join(dst_root, d)
+                          if os.path.islink(src_d):
+                              if os.path.lexists(dst_d):
+                                  os.unlink(dst_d)
+                              os.symlink(os.readlink(src_d), dst_d)
+                          else:
+                              os.makedirs(dst_d, exist_ok=True)
+                      for f in files:
+                          src_f = os.path.join(root, f)
+                          dst_f = os.path.join(dst_root, f)
+                          if os.path.lexists(dst_f):
+                              os.unlink(dst_f)
+                          if os.path.islink(src_f):
+                              os.symlink(os.readlink(src_f), dst_f)
+                          else:
+                              shutil.copy2(src_f, dst_f)
+
+              ctrl_file = os.path.join(ctrl_dir, "control")
+              if os.path.isfile(ctrl_file):
+                  ctrl_text = open(ctrl_file, "r", encoding="utf-8", errors="ignore").read().strip()
+                  lines = [l for l in ctrl_text.splitlines() if not l.startswith("Status:")]
+                  lines.insert(1, "Status: install ok installed")
+                  status_append.append("\n".join(lines) + "\n")
+
+          if status_append and os.path.isfile(status_path):
+              with open(status_path, "a", encoding="utf-8") as sf:
+                  sf.write("\n" + "\n".join(status_append))
+
+          # 4. Dual 16-byte in-place relocation (com.termux/files + com.termux/cache)
+          pair_bytes = [(o.encode("ascii"), t.encode("ascii")) for o, t in PAIRS]
+          files_patched = 0
+          symlinks_patched = 0
+          for root, dirs, files in os.walk(USR):
+              for name in list(dirs) + list(files):
+                  p = os.path.join(root, name)
+                  if os.path.islink(p):
+                      t = os.readlink(p)
+                      u = t
+                      for o, tr in PAIRS:
+                          u = u.replace(o, tr)
+                      if u != t:
+                          os.unlink(p)
+                          os.symlink(u, p)
+                          symlinks_patched += 1
+                  elif os.path.isfile(p):
+                      _, ext = os.path.splitext(name.lower())
+                      if ext in SKIP_EXTS:
+                          continue
+                      data = open(p, "rb").read()
+                      buf = bytearray(data)
+                      changed = False
+                      for ob, tb in pair_bytes:
+                          idx = buf.find(ob)
+                          while idx >= 0:
+                              after = idx + len(ob)
+                              if not any(buf[after:after + len(s)] == s for s in KEEP_SUFFIXES):
+                                  buf[idx:after] = tb
+                                  changed = True
+                                  idx = buf.find(ob, after)
+                              else:
+                                  idx = buf.find(ob, idx + 1)
+                      if changed:
+                          with open(p, "wb") as wf:
+                              wf.write(buf)
+                          files_patched += 1
+
+          print(f"Relocated {files_patched} files and {symlinks_patched} symlinks")
+
+          # 5. Verify critical binaries have zero leftover com.termux/files or com.termux/cache
+          for rel in ("bin/bash", "bin/apt-get", "bin/dpkg", "bin/node"):
+              full = os.path.join(USR, rel)
+              assert os.path.exists(full), f"Missing critical binary: {rel}"
+              if os.path.isfile(full) and not os.path.islink(full):
+                  raw = open(full, "rb").read()
+                  for ob, _ in pair_bytes:
+                      assert ob not in raw, f"Unrelocated {ob!r} found in {rel}"
+
+          # 6. Write explicit apt.conf
+          apt_dir = os.path.join(USR, "etc/apt")
+          os.makedirs(apt_dir, exist_ok=True)
+          prefix = "/data/data/app.pi/files/tmx/usr"
+          cache_root = "/data/data/app.pi/cache/tmx"
+          with open(os.path.join(apt_dir, "apt.conf"), "w", encoding="utf-8") as cf:
+              cf.write(
+                  f'Dir "{prefix}/";\n'
+                  f'Dir::Etc "{prefix}/etc/apt";\n'
+                  'Dir::Etc::sourcelist "sources.list";\n'
+                  'Dir::Etc::sourceparts "sources.list.d";\n'
+                  'Dir::Etc::main "apt.conf";\n'
+                  'Dir::Etc::parts "apt.conf.d";\n'
+                  f'Dir::State "{prefix}/var/lib/apt";\n'
+                  'Dir::State::lists "lists";\n'
+                  f'Dir::State::status "{prefix}/var/lib/dpkg/status";\n'
+                  f'Dir::Cache "{cache_root}/apt";\n'
+                  'Dir::Cache::archives "archives";\n'
+                  f'Dir::Log "{prefix}/var/log/apt";\n'
+                  'Acquire::Retries "3";\n'
+                  'Acquire::http::Timeout "25";\n'
+                  'Acquire::https::Timeout "25";\n'
+                  'Acquire::Languages "none";\n'
+              )
+
+          # 7. Package termux-pi-aarch64.tar.gz + .sha256
+          out_tar = os.path.join(OUT_DIR, "termux-pi-aarch64.tar.gz")
+          with tarfile.open(out_tar, "w:gz", compresslevel=6) as tf:
+              tf.add(USR, arcname="usr")
+
+          h = hashlib.sha256()
+          with open(out_tar, "rb") as f:
+              for chunk in iter(lambda: f.read(65536), b""):
+                  h.update(chunk)
+          digest = h.hexdigest()
+          with open(out_tar + ".sha256", "w", encoding="utf-8") as sf:
+              sf.write(f"{digest}  termux-pi-aarch64.tar.gz\n")
+          print(f"Built {out_tar} ({os.path.getsize(out_tar) / (1024*1024):.1f} MiB) sha256={digest}")
+          PY
+
+      - name: Publish to GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.inputs.release_tag || 'termux-runtime-latest' }}
+        run: |
+          set -euo pipefail
+          ls -lh /tmp/termux-bundle-out/
+          if ! gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release create "$TAG" --repo "${{ github.repository }}" \
+              --title "Termux Prebuilt Runtime ($TAG)" \
+              --notes "Pre-relocated Termux aarch64 runtime bundle (bootstrap + nodejs-lts + git + ripgrep + fd) for app.pi."
+          fi
+          gh release upload "$TAG" \
+            /tmp/termux-bundle-out/termux-pi-aarch64.tar.gz \
+            /tmp/termux-bundle-out/termux-pi-aarch64.tar.gz.sha256 \
+            --repo "${{ github.repository }}" --clobber

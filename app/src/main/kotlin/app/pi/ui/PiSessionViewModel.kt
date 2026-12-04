@@ -1133,46 +1133,88 @@ class PiSessionViewModel(app: Application) : AndroidViewModel(app) {
     fun liveEngineState(): PiEngineSession.EngineState? = liveEngineStateImpl()
     fun selectRuntimeEngine(engine: app.pi.runtime.GuestEngine) = selectRuntimeEngineImpl(engine)
 
-    fun chooseInitialSystem(system: app.pi.runtime.termux.GuestSystem) {
-        val application = getApplication<Application>()
-        app.pi.runtime.RuntimePreferences.get(application).setSelectedSystem(system)
-        app.pi.runtime.WorkspaceStore.invalidateCache()
-        rebuildWorkspaceScopedCaches()
-        _state.update { it.copy(boot = Boot.Idle) }
-        boot()
+    private var dualSystemState: app.pi.runtime.DualSystemSwitchState? = null
+
+    private fun ensureDualSystemState(): app.pi.runtime.DualSystemSwitchState {
+        val existing = dualSystemState
+        if (existing != null) return existing
+        val prefs = app.pi.runtime.RuntimePreferences.get(getApplication())
+        return app.pi.runtime.DualSystemSwitchState(
+            committedSystem = prefs.selectedSystem,
+            pendingSystem = null,
+            hasCommittedInitialChoice = prefs.hasChosenSystem,
+        ).also { dualSystemState = it }
     }
 
-    fun selectGuestSystem(system: app.pi.runtime.termux.GuestSystem) {
+    private fun computeFallbackOption(
+        failedSystem: app.pi.runtime.termux.GuestSystem,
+    ): app.pi.runtime.DualSystemSwitchState.FallbackOption? {
         val application = getApplication<Application>()
-        val prefs = app.pi.runtime.RuntimePreferences.get(application)
-        if (prefs.selectedSystem == system && session != null) return
+        val p = host.paths()
+        val ubuntuReady = p.layoutFor(app.pi.runtime.termux.GuestSystem.Ubuntu).isRuntimeReady()
+        val termuxReady = p.layoutFor(app.pi.runtime.termux.GuestSystem.Termux).isRuntimeReady()
+        val termuxSupported = app.pi.runtime.termux.TermuxCapability.check(
+            application.applicationInfo.targetSdkVersion,
+            android.os.Build.SUPPORTED_ABIS,
+        ).supported
+        return ensureDualSystemState().fallbackCandidate(
+            failedSystem = failedSystem,
+            ubuntuReady = ubuntuReady,
+            termuxReady = termuxReady,
+            termuxSupported = termuxSupported,
+        )
+    }
+
+    fun chooseInitialSystem(system: app.pi.runtime.termux.GuestSystem) {
+        dualSystemState = ensureDualSystemState().beginSwitch(system)
+        provisioningRepairAttempted = false
+        _state.update { it.copy(boot = Boot.Idle) }
+        boot(targetSystemOverride = system)
+    }
+
+    /**
+     * Atomic dual-system switch: prepares and boots [system] WITHOUT overwriting the persisted
+     * `RuntimePreferences.selectedSystem` until [system] actually reaches Ready.
+     *
+     * If [system] fails to prepare or start, the previously working system remains untouched on
+     * disk and the failure screen offers an instant one-tap return.
+     */
+    fun selectGuestSystem(system: app.pi.runtime.termux.GuestSystem) {
+        val cur = ensureDualSystemState()
+        if (cur.committedSystem == system && cur.pendingSystem == null && session != null) return
+        dualSystemState = cur.beginSwitch(system)
+        provisioningRepairAttempted = false
         viewModelScope.launch {
             app.pi.ui.terminal.PiTerminalManager.closeAll()
             withContext(Dispatchers.IO) { host.shutdown() }
-            prefs.setSelectedSystem(system)
-            app.pi.runtime.WorkspaceStore.invalidateCache()
-            rebuildWorkspaceScopedCaches()
-            sessionListPrimed = false
-            _sessionList.value = SessionListState()
-            runCatching { app.pi.bridge.DeviceBridgeController.refreshTokenSnapshot(application) }
-            val nextWorkspace = withContext(Dispatchers.IO) {
-                app.pi.runtime.WorkspaceStore.refresh(application).name
-            }
-            publishWorkspaceState(nextWorkspace, note = null, bumped = true)
             _state.update { it.copy(boot = Boot.Idle) }
-            boot()
+            boot(targetSystemOverride = system)
         }
+    }
+
+    /** One-tap escape hatch from a failed boot/switch back to a working or alternative system. */
+    fun fallbackToSystem(system: app.pi.runtime.termux.GuestSystem) {
+        dualSystemState = ensureDualSystemState().fallbackTo(system)
+        provisioningRepairAttempted = false
+        _state.update { it.copy(boot = Boot.Idle) }
+        boot(targetSystemOverride = system)
     }
 
     fun uninstallTermux() {
         val application = getApplication<Application>()
         val prefs = app.pi.runtime.RuntimePreferences.get(application)
-        val wasOnTermux = prefs.selectedSystem == app.pi.runtime.termux.GuestSystem.Termux
+        val wasOnTermux = prefs.selectedSystem == app.pi.runtime.termux.GuestSystem.Termux ||
+            ensureDualSystemState().targetSystem == app.pi.runtime.termux.GuestSystem.Termux
         viewModelScope.launch {
             if (wasOnTermux) {
                 app.pi.ui.terminal.PiTerminalManager.closeAll()
                 withContext(Dispatchers.IO) { host.shutdown() }
                 prefs.setSelectedSystem(app.pi.runtime.termux.GuestSystem.Ubuntu)
+                dualSystemState = app.pi.runtime.DualSystemSwitchState(
+                    committedSystem = app.pi.runtime.termux.GuestSystem.Ubuntu,
+                    pendingSystem = null,
+                    hasCommittedInitialChoice = true,
+                )
             }
             withContext(Dispatchers.IO) {
                 app.pi.runtime.termux.TermuxBootstrapInstaller.uninstall(host.paths().termux)
@@ -1187,7 +1229,7 @@ class PiSessionViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 publishWorkspaceState(nextWorkspace, note = null, bumped = true)
                 _state.update { it.copy(boot = Boot.Idle) }
-                boot()
+                boot(targetSystemOverride = app.pi.runtime.termux.GuestSystem.Ubuntu)
             }
         }
     }
@@ -1614,7 +1656,11 @@ class PiSessionViewModel(app: Application) : AndroidViewModel(app) {
      */
     private var bootInFlight: Boolean = false
 
-    fun boot(rebuild: Boolean = false, forceRepair: Boolean = false) {
+    fun boot(
+        rebuild: Boolean = false,
+        forceRepair: Boolean = false,
+        targetSystemOverride: app.pi.runtime.termux.GuestSystem? = null,
+    ) {
         if (bootInFlight || _state.value.boot is Boot.Working) return
         if (!rebuild && !forceRepair) {
             val live = session
@@ -1638,7 +1684,9 @@ class PiSessionViewModel(app: Application) : AndroidViewModel(app) {
         if (repair) provisioningRepairAttempted = true
         viewModelScope.launch {
             try {
-            if (!rebuild && !forceRepair) {
+            val switchSnapshot = ensureDualSystemState()
+            val targetSystem = targetSystemOverride ?: switchSnapshot.targetSystem
+            if (!rebuild && !forceRepair && targetSystemOverride == null && switchSnapshot.pendingSystem == null) {
                 val needsChoice = withContext(Dispatchers.IO) {
                     val application = getApplication<Application>()
                     val rPrefs = app.pi.runtime.RuntimePreferences.get(application)
@@ -1682,11 +1730,15 @@ class PiSessionViewModel(app: Application) : AndroidViewModel(app) {
             val launchOptions = launchOptions()
             reportExtensionArgsRefusal(launchOptions)
             val boot = try {
+                val application = getApplication<Application>()
                 host.boot(
-                    workspaceProvider = ::defaultWorkspace,
+                    workspaceProvider = {
+                        app.pi.runtime.WorkspaceStore.currentHostForSystem(application, targetSystem)
+                    },
                     launch = launchOptions,
                     rebuild = rebuild,
                     repair = repair,
+                    targetSystem = targetSystem,
                 ) { step ->
                     _state.update { s -> s.copy(boot = Boot.Working(step)) }
                 }
@@ -1694,10 +1746,37 @@ class PiSessionViewModel(app: Application) : AndroidViewModel(app) {
                 engineTransition = false
             }
             when (boot) {
-                is PiEngineHost.Boot.Ready -> attach(boot.session)
+                is PiEngineHost.Boot.Ready -> {
+                    val application = getApplication<Application>()
+                    val rPrefs = app.pi.runtime.RuntimePreferences.get(application)
+                    val systemChanged = rPrefs.selectedSystem != targetSystem
+                    rPrefs.setSelectedSystem(targetSystem)
+                    dualSystemState = ensureDualSystemState().commitReady()
+                    if (systemChanged) {
+                        app.pi.runtime.WorkspaceStore.invalidateCache()
+                        rebuildWorkspaceScopedCaches()
+                        sessionListPrimed = false
+                        _sessionList.value = SessionListState()
+                        runCatching { app.pi.bridge.DeviceBridgeController.refreshTokenSnapshot(application) }
+                        val nextWorkspace = withContext(Dispatchers.IO) {
+                            app.pi.runtime.WorkspaceStore.refresh(application).name
+                        }
+                        publishWorkspaceState(nextWorkspace, note = null, bumped = true)
+                    }
+                    attach(boot.session)
+                }
                 is PiEngineHost.Boot.Failed -> {
+                    val fallback = withContext(Dispatchers.IO) { computeFallbackOption(boot.system) }
                     _state.update { s -> s.copy(
-                        boot = Boot.Failed(EngineFailureClassify.provisioning(boot.message, boot.detail)),
+                        boot = Boot.Failed(
+                            failure = EngineFailureClassify.provisioning(
+                                system = boot.system,
+                                message = boot.message,
+                                detail = boot.detail,
+                                cause = boot.cause,
+                            ),
+                            fallback = fallback,
+                        ),
                     ) }
                     // There is no engine and none is coming, so the service has
                     // nothing to protect: leaving it up would keep a notification
@@ -2152,8 +2231,9 @@ class PiSessionViewModel(app: Application) : AndroidViewModel(app) {
                     val failedBoot = if (autoRestarting) {
                         null
                     } else {
+                        val fallback = withContext(Dispatchers.IO) { computeFallbackOption(host.activeSystem) }
                         Boot.Failed(
-                            EngineFailureClassify.exit(
+                            failure = EngineFailureClassify.exit(
                                 exitCode = engine.lastExitCode,
                                 stderr = capturedStderr,
                                 detail = EngineExitCause.detail(
@@ -2161,7 +2241,9 @@ class PiSessionViewModel(app: Application) : AndroidViewModel(app) {
                                     capturedStderr,
                                     extensionArgsStore.read(),
                                 ),
+                                system = host.activeSystem,
                             ),
+                            fallback = fallback,
                         )
                     }
                     _state.update { s ->

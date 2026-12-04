@@ -7,9 +7,9 @@ import app.pi.engine.AndroidHostAssetSource
 import app.pi.engine.SdkHostInstaller
 import app.pi.engine.SdkHostLaunch
 import app.pi.runtime.RuntimeProvisioner
+import app.pi.runtime.RuntimeSpaceBudget
 import app.pi.runtime.ShellQuote
 import app.pi.runtime.TarExtractor
-import app.pi.runtime.writeStampAtomically
 import java.io.BufferedInputStream
 import java.io.File
 import java.io.FileInputStream
@@ -17,39 +17,69 @@ import java.io.FileOutputStream
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
+import java.security.MessageDigest
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 
 /**
- * Complete, self-contained online + offline provisioner for the built-in Termux Second System
- * (`<files>/tmx/`).
+ * Staged, idempotent, dual-channel provisioner for the built-in Termux Second System (`<files>/tmx/`).
  *
- * ## Full Dual-System Pipeline (Zero Manual Setup)
- *  1. **Capability pre-flight**: verify arm64-v8a ABI, `targetSdk <= 28` (W^X direct exec),
- *     and exact 16-byte in-place relocation invariant (`com.termux/files` == `app.pi/files/tmx`).
- *  2. **Multi-mirror Termux bootstrap**: download official `bootstrap-aarch64.zip` with
- *     automatic mirror failover (fast CN proxies + official GitHub release), extract into
- *     `<files>/tmx/usr`, materialize `SYMLINKS.txt`, and relocate every ELF & script in-place.
- *  3. **Multi-mirror native Bionic toolchain**: configure `sources.list` with automatic mirror
- *     failover (Tsinghua TUNA / USTC / BFSU / Official Cloudflare CDN), download `nodejs-lts`
- *     (fallback `nodejs`), `git`, `ripgrep`, and `fd` via `apt-get install -y -d`, relocate every
- *     `.deb` in Kotlin via [TermuxRelocation.relocateDebTree] (`dpkg-deb -R` -> relocate ->
- *     `dpkg-deb -Znone -b`), install offline via `apt-get install -y --no-download`, clean `.deb`
- *     cache, and install the `$PREFIX/bin/node`-powered `DPkg::Pre-Install-Pkgs` hook so all
- *     future user `pkg install` commands relocate automatically.
- *  4. **Offline Pi Engine**: unpack APK-bundled pure-JS `assets/runtime/pi-engine.tgz` directly
- *     into `$PREFIX/opt/pi` and generate `$PREFIX/bin/pi` wrapper (guaranteed exact version match
- *     with `sdk-host`, zero redundant npm downloads).
- *  5. **Offline SDK Host**: install `assets/guest/sdk-host` (`host.bundle.mjs`) into
- *     `$PREFIX/opt/pi/sdk-host` and prepare isolated `$HOME/.pi/agent` + `$HOME/projects/default`.
- *  6. **End-to-end verification & atomic stamp**: verify `$PREFIX/bin/node --version` + shell
- *     execution, then write `.termux-pi-ready-stamp`.
+ * ## Two installation channels (deterministic-first, online-fallback)
+ *
+ * 1. **Prebuilt Single-Bundle Channel (preferred when published)**:
+ *    Probes GitHub Release (`termux-runtime-latest/termux-pi-aarch64.tar.gz` + `.sha256`),
+ *    downloads the single pre-relocated archive, verifies SHA-256, and extracts atomically into
+ *    a staging directory before swapping into `$PREFIX`. Avoids multi-step on-device `apt` +
+ *    `dpkg-deb` repacking entirely.
+ *
+ * 2. **Staged Idempotent Online Channel (automatic fallback)**:
+ *    Splits provisioning into independently stamped, resumable stages:
+ *      - Stage 1 (`bootstrap`): download `bootstrap-aarch64.zip` across mirrors, extract, apply
+ *        dual 16-byte relocation (`com.termux/files` + `com.termux/cache`), write `apt.conf`.
+ *        If an older `v1` bootstrap (missing cache relocation / `apt.conf`) is detected, upgrades
+ *        it in-place in ~1 second without re-downloading.
+ *      - Stage 2 (`toolchain`): clean partial cache, probe apt mirrors, download & dual-relocate
+ *        `nodejs-lts`, `git`, `ripgrep`, `fd`, install offline, install `apt` hook, stamp.
+ *      - Stage 3 (`engine`): unpack bundled `assets/runtime/pi-engine.tgz` offline, write `bin/pi`.
+ *      - Stage 4 (`sdk-host`): install `host.bundle.mjs` and user skeleton dirs.
+ *      - Stage 5 (`verify`): prove native `bash` and `node --version` execute cleanly, stamp ready.
+ *
+ * ## Data Safety & Isolation
+ *
+ *  - NEVER touches `<files>/pi/` (Ubuntu 24.04 rootfs, workspaces, sessions, or credentials).
+ *  - `rebuild = true` wipes ONLY volatile Termux system files (`usr/`, `<cache>/tmx/`, stage stamps)
+ *    and preserves `$HOME/.pi/agent` and `$HOME/projects`.
+ *  - Retry (`rebuild = false`) skips already-stamped healthy stages and resumes ONLY the failed stage.
  */
 class TermuxProvisioner(
-    private val context: Context,
+    private val appContext: Context,
     private val paths: TermuxPaths,
 ) {
-    private val appContext = context.applicationContext
+    enum class ProvisionStage(val phaseKey: String) {
+        Preflight("termux.preflight"),
+        PrebuiltBundle("termux.prebuilt"),
+        Bootstrap("termux.bootstrap"),
+        Toolchain("termux.toolchain"),
+        PiEngine("termux.engine"),
+        SdkHost("termux.sdkhost"),
+        Verify("termux.verify"),
+    }
+
+    enum class FailureReason {
+        UnsupportedDevice,
+        InsufficientStorage,
+        NetworkMirror,
+        ToolchainRelocation,
+        EnginePayload,
+        VerificationFailed,
+    }
+
+    class TermuxProvisionException(
+        val stage: ProvisionStage,
+        val reason: FailureReason,
+        message: String,
+        cause: Throwable? = null,
+    ) : RuntimeProvisioner.ProvisioningException(message, cause)
 
     data class MirrorSpec(
         val name: String,
@@ -79,6 +109,9 @@ class TermuxProvisioner(
             val currentStamp = runCatching { paths.readyStampFile.readText().trim() }.getOrNull()
             if (currentStamp == expectedStamp) {
                 paths.prepareSkeleton()
+                if (!paths.aptConfFile.isFile) {
+                    TermuxRelocation.installAptRelocationHook(paths)
+                }
                 File(paths.projectsRoot, "default").mkdirs()
                 return
             }
@@ -99,66 +132,268 @@ class TermuxProvisioner(
             )
         }
 
-        emit(0, "检查 Termux 运行条件", "验证 ABI、执行权限与 16 字节原地重定位约束", 0.1f, "termux.preflight")
+        emit(0, "检查 Termux 运行条件", "验证 ABI、存储空间与 16 字节双重定位约束", 0.15f, ProvisionStage.Preflight.phaseKey)
         val targetSdk = appContext.applicationInfo.targetSdkVersion
         val cap = TermuxCapability.check(targetSdk, Build.SUPPORTED_ABIS)
         if (!cap.supported) {
-            throw RuntimeProvisioner.ProvisioningException(
-                cap.reason ?: "当前设备或构建不支持内置 Termux 第二系统",
+            throw TermuxProvisionException(
+                stage = ProvisionStage.Preflight,
+                reason = FailureReason.UnsupportedDevice,
+                message = cap.reason ?: "当前设备或构建不支持内置 Termux 第二系统",
             )
         }
         paths.verifyRelocationInvariant()
 
+        // Reclaim leftover temporary download / staging artifacts before measuring free space.
+        cleanupStaleScratchFiles()
+
+        val needsFreshRuntime = rebuild || !TermuxBootstrapInstaller.isInstalled(paths) || !hasNativeToolchain(paths)
+        checkStorageBudget(freshRuntime = needsFreshRuntime)
+
         if (rebuild) {
-            paths.readyStampFile.delete()
-            paths.stampFile.delete()
-            if (paths.prefix.exists()) {
-                paths.prefix.deleteRecursively()
-            }
+            wipeVolatileTermuxTree()
         }
         paths.prepareSkeleton()
 
-        if (!TermuxBootstrapInstaller.isInstalled(paths)) {
-            emit(1, "下载并安装 Termux 基础系统", "自动选择最快镜像源下载 bootstrap-aarch64.zip", 0.02f, "termux.bootstrap")
-            installBootstrapMultiMirror { sub, detail ->
-                emit(1, "下载并安装 Termux 基础系统", detail, sub, "termux.bootstrap")
+        // Fast-path: if neither bootstrap nor toolchain is complete, try CI prebuilt single-bundle first.
+        var installedFromPrebuilt = false
+        if (!TermuxBootstrapInstaller.isInstalled(paths) || !isToolchainReady(paths)) {
+            if (!TermuxBootstrapInstaller.isInstalled(paths)) {
+                emit(1, "检测 Termux 预构建运行包", "优先尝试单包极速通道（失败自动回退镜像源）", 0.05f, ProvisionStage.PrebuiltBundle.phaseKey)
+                installedFromPrebuilt = tryInstallPrebuiltBundle { sub, detail ->
+                    emit(1, "下载并部署 Termux 预构建包", detail, sub, ProvisionStage.PrebuiltBundle.phaseKey)
+                }
             }
-        } else {
-            emit(1, "Termux 基础系统已就绪", "跳过重复下载，保留现有前缀", 0.99f, "termux.bootstrap")
         }
 
-        if (!hasNativeToolchain(paths)) {
-            emit(2, "安装 Termux 原生 Node.js 与工具链", "自动配置镜像源并重定位安装包", 0.05f, "termux.toolchain")
-            installNativeToolchain { sub, detail ->
-                emit(2, "安装 Termux 原生 Node.js 与工具链", detail, sub, "termux.toolchain")
+        if (!installedFromPrebuilt) {
+            // Stage 1: Bootstrap (idempotent; auto-upgrades legacy v1 stamps in-place).
+            if (!TermuxBootstrapInstaller.isInstalled(paths)) {
+                emit(1, "下载并安装 Termux 基础系统", "自动选择最快镜像源下载 bootstrap-aarch64.zip", 0.02f, ProvisionStage.Bootstrap.phaseKey)
+                installBootstrapMultiMirror { sub, detail ->
+                    emit(1, "下载并安装 Termux 基础系统", detail, sub, ProvisionStage.Bootstrap.phaseKey)
+                }
+            } else {
+                upgradeBootstrapRelocationIfNeeded { detail ->
+                    emit(1, "校验并修复 Termux 基础系统", detail, 0.75f, ProvisionStage.Bootstrap.phaseKey)
+                }
+                emit(1, "Termux 基础系统已就绪", "跳过重复下载，继续下一步", 0.99f, ProvisionStage.Bootstrap.phaseKey)
+            }
+
+            // Stage 2: Native Node.js + git + ripgrep + fd toolchain (resumable).
+            if (!isToolchainReady(paths)) {
+                emit(2, "安装 Termux 原生 Node.js 与工具链", "自动配置镜像源与缓存路径并重定位安装包", 0.05f, ProvisionStage.Toolchain.phaseKey)
+                installNativeToolchain { sub, detail ->
+                    emit(2, "安装 Termux 原生 Node.js 与工具链", detail, sub, ProvisionStage.Toolchain.phaseKey)
+                }
+            } else {
+                TermuxRelocation.installAptRelocationHook(paths)
+                emit(2, "Termux 原生工具链已就绪", "Node.js、git、ripgrep 与 fd 已安装", 0.99f, ProvisionStage.Toolchain.phaseKey)
             }
         } else {
-            TermuxRelocation.installAptRelocationHook(paths)
-            emit(2, "Termux 原生工具链已就绪", "Node.js、git、ripgrep 与 fd 已安装", 0.99f, "termux.toolchain")
+            emit(2, "Termux 原生工具链已就绪", "已通过预构建单包一键部署完成", 0.99f, ProvisionStage.Toolchain.phaseKey)
         }
 
+        // Stage 3: Bundled Pi Core Engine (offline from APK).
         val engineNeedsExtract = rebuild ||
             !File(paths.piEngineDir, "dist/bundle/index.js").isFile ||
-            readStampRevision(paths.readyStampFile) != revision
+            readStampValue(paths.engineStampFile) != revision
         if (engineNeedsExtract) {
-            emit(3, "部署 Pi 核心引擎到 Termux", "从安装包离线解包 pi-engine.tgz（免重复下载）", 0.2f, "termux.engine")
-            installBundledPiEngine()
+            emit(3, "部署 Pi 核心引擎到 Termux", "从安装包离线解包 pi-engine.tgz（免重复下载）", 0.2f, ProvisionStage.PiEngine.phaseKey)
+            installBundledPiEngine(revision)
         } else {
-            emit(3, "Pi 核心引擎已就绪", "当前版本与安装包一致", 0.99f, "termux.engine")
+            emit(3, "Pi 核心引擎已就绪", "当前版本与安装包一致", 0.99f, ProvisionStage.PiEngine.phaseKey)
         }
 
-        emit(4, "同步 SDK Host 与 Termux 工作区", "准备独立 .pi/agent 与默认项目目录", 0.4f, "termux.sdkhost")
-        SdkHostInstaller(AndroidHostAssetSource(appContext.assets)).install(paths.sdkHostDir)
+        // Stage 4: SDK Host & isolated Termux workspace skeleton.
+        emit(4, "同步 SDK Host 与 Termux 工作区", "准备独立 .pi/agent 与默认项目目录", 0.4f, ProvisionStage.SdkHost.phaseKey)
+        runCatching {
+            SdkHostInstaller(AndroidHostAssetSource(appContext.assets)).install(paths.sdkHostDir)
+        }.onFailure { err ->
+            throw TermuxProvisionException(
+                stage = ProvisionStage.SdkHost,
+                reason = FailureReason.EnginePayload,
+                message = "同步 Termux SDK Host 失败：${err.message ?: err::class.java.simpleName}",
+                cause = err,
+            )
+        }
         paths.agentDir.mkdirs()
         File(paths.projectsRoot, "default").mkdirs()
 
-        emit(5, "验证 Termux 原生运行环境", "检查 Shell 与原生 Node.js 执行能力", 0.5f, "termux.verify")
+        // Stage 5: Real end-to-end execution verification.
+        emit(5, "验证 Termux 原生运行环境", "检查 Shell 与原生 Node.js 执行能力", 0.5f, ProvisionStage.Verify.phaseKey)
         verifyReady()
 
         if (!writeStampAtomically(paths.readyStampFile, expectedStamp)) {
-            throw RuntimeProvisioner.ProvisioningException("无法写入 Termux 就绪标记：${paths.readyStampFile.path}")
+            throw TermuxProvisionException(
+                stage = ProvisionStage.Verify,
+                reason = FailureReason.VerificationFailed,
+                message = "无法写入 Termux 就绪标记：${paths.readyStampFile.path}",
+            )
         }
-        emit(5, "Termux 第二系统已就绪", "原生 Bionic 环境验证通过", 0.99f, "termux.verify")
+        emit(5, "Termux 第二系统已就绪", "原生 Bionic 环境验证通过", 0.99f, ProvisionStage.Verify.phaseKey)
+    }
+
+    /**
+     * Wipe ONLY volatile Termux system files (`usr/`, `<cache>/tmx/`, and stage stamps).
+     * Never touches `$HOME/.pi/agent`, `$HOME/projects`, or Ubuntu `<files>/pi/`.
+     */
+    private fun wipeVolatileTermuxTree() {
+        paths.readyStampFile.delete()
+        paths.engineStampFile.delete()
+        paths.toolchainStampFile.delete()
+        paths.stampFile.delete()
+        if (paths.prefix.exists()) {
+            paths.prefix.deleteRecursively()
+        }
+        if (paths.cacheRoot.exists()) {
+            paths.cacheRoot.deleteRecursively()
+        }
+    }
+
+    private fun cleanupStaleScratchFiles() {
+        paths.root.listFiles { f ->
+            f.name.startsWith(".bootstrap-download") ||
+                f.name.startsWith(".prebuilt-bundle") ||
+                f.name.startsWith(".prefix-stage")
+        }?.forEach { runCatching { it.deleteRecursively() } }
+
+        paths.aptArchivesPartialDir.listFiles()?.forEach { runCatching { it.deleteRecursively() } }
+        paths.tmp.listFiles { f -> f.name.startsWith("pi-deb-reloc-") }?.forEach {
+            runCatching { it.deleteRecursively() }
+        }
+    }
+
+    private fun checkStorageBudget(freshRuntime: Boolean) {
+        val probeDir = paths.filesDir.takeIf { it.exists() } ?: paths.filesDir.parentFile ?: return
+        val available = probeDir.usableSpace
+        if (available <= 0L) return
+        val required = if (freshRuntime) MIN_FRESH_STORAGE_BYTES else MIN_INCREMENTAL_STORAGE_BYTES
+        if (available < required) {
+            val missing = (required - available).coerceAtLeast(0L)
+            throw TermuxProvisionException(
+                stage = ProvisionStage.Preflight,
+                reason = FailureReason.InsufficientStorage,
+                message = "存储空间不足：准备 Termux 原生环境至少需要 ${RuntimeSpaceBudget.megabytes(required)} MB 可用空间，" +
+                    "当前剩余 ${RuntimeSpaceBudget.megabytes(available)} MB，还差 ${RuntimeSpaceBudget.megabytes(missing)} MB。" +
+                    "请清理出足够空间后重试。",
+            )
+        }
+    }
+
+    /**
+     * Ensure an existing bootstrap tree has BOTH `files` and `cache` 16-byte relocations and
+     * a valid `$PREFIX/etc/apt/apt.conf`. Self-heals older `v1` installs in-place without
+     * re-downloading `bootstrap-aarch64.zip`.
+     */
+    private fun upgradeBootstrapRelocationIfNeeded(onDetail: (String) -> Unit) {
+        val stamp = runCatching { paths.stampFile.readText().trim() }.getOrNull().orEmpty()
+        val needsCacheReloc = !stamp.startsWith("v2:") || !paths.aptConfFile.isFile
+        if (!needsCacheReloc) {
+            paths.prepareSkeleton()
+            return
+        }
+        onDetail("补齐缓存路径 16 字节重定位与 apt.conf…")
+        paths.prepareSkeleton()
+        TermuxRelocation.relocateTree(
+            rootDir = paths.prefix,
+            pairs = TermuxRelocation.pairsFor(paths),
+        )
+        TermuxRelocation.installAptRelocationHook(paths)
+        val newStamp = "v2:upgraded:${paths.targetMarker()}:${paths.targetCacheMarker()}"
+        writeStampAtomically(paths.stampFile, newStamp)
+    }
+
+    /**
+     * Try the CI prebuilt single-bundle fast path (`termux-pi-aarch64.tar.gz` + `.sha256`).
+     *
+     * Returns `true` if installed and verified completely, or `false` to fall back seamlessly
+     * to the staged online `apt` path (e.g. if the release asset is not published yet or unreachable).
+     */
+    private fun tryInstallPrebuiltBundle(onProgress: (Float, String) -> Unit): Boolean {
+        val mirrors = orderedPrebuiltBundleMirrors()
+        val tempTar = File(paths.root, ".prebuilt-bundle.tar.gz.part")
+        val stageRoot = File(paths.root, ".prefix-stage")
+
+        try {
+            for ((idx, mirror) in mirrors.withIndex()) {
+                val shaUrl = "${mirror.url}.sha256"
+                onProgress(0.06f + idx * 0.02f, "探测预构建包（${mirror.name}）…")
+                val expectedSha = fetchSmallText(shaUrl, connectTimeoutMs = PROBE_CONNECT_TIMEOUT_MS, readTimeoutMs = PROBE_READ_TIMEOUT_MS)
+                    ?.trim()
+                    ?.split(Regex("\\s+"))
+                    ?.firstOrNull()
+                    ?.takeIf { it.length == 64 && it.all { ch -> ch in '0'..'9' || ch in 'a'..'f' || ch in 'A'..'F' } }
+                    ?: continue
+
+                Log.i(TAG, "Found prebuilt Termux bundle via ${mirror.name}, sha256=${expectedSha.take(12)}")
+                try {
+                    downloadWithRedirects(mirror.url, tempTar) { bytesRead, contentLength ->
+                        if (contentLength > 0L) {
+                            val dlFrac = (bytesRead.toFloat() / contentLength.toFloat()).coerceIn(0f, 1f)
+                            val mbDone = bytesRead / (1024f * 1024f)
+                            val mbTotal = contentLength / (1024f * 1024f)
+                            onProgress(
+                                0.12f + dlFrac * 0.55f,
+                                String.format(Locale.US, "下载预构建运行包（%s）：%.1f / %.1f MB", mirror.name, mbDone, mbTotal),
+                            )
+                        } else {
+                            val mbDone = bytesRead / (1024f * 1024f)
+                            onProgress(
+                                0.35f,
+                                String.format(Locale.US, "下载预构建运行包（%s）：已接收 %.1f MB", mirror.name, mbDone),
+                            )
+                        }
+                    }
+
+                    onProgress(0.70f, "校验预构建包 SHA-256 完整性…")
+                    val actualSha = sha256OfFile(tempTar)
+                    if (!actualSha.equals(expectedSha, ignoreCase = true)) {
+                        Log.w(TAG, "Prebuilt bundle SHA-256 mismatch from ${mirror.name}: expected $expectedSha got $actualSha")
+                        tempTar.delete()
+                        continue
+                    }
+
+                    onProgress(0.78f, "解压预构建运行包到暂存区…")
+                    if (stageRoot.exists()) stageRoot.deleteRecursively()
+                    stageRoot.mkdirs()
+                    FileInputStream(tempTar).buffered(64 * 1024).use { stream ->
+                        TarExtractor(stageRoot).extractGzip(stream)
+                    }
+
+                    val stagedUsr = File(stageRoot, "usr").takeIf { it.isDirectory } ?: stageRoot
+                    val stagedBash = File(stagedUsr, "bin/bash")
+                    val stagedNode = File(stagedUsr, "bin/node")
+                    if (!stagedBash.exists() || !stagedNode.exists()) {
+                        Log.w(TAG, "Prebuilt bundle missing bin/bash or bin/node; falling back to online apt")
+                        stageRoot.deleteRecursively()
+                        return false
+                    }
+
+                    onProgress(0.90f, "切换并配置预构建 Termux 前缀…")
+                    if (paths.prefix.exists()) paths.prefix.deleteRecursively()
+                    if (!stagedUsr.renameTo(paths.prefix)) {
+                        stagedUsr.copyRecursively(paths.prefix, overwrite = true)
+                    }
+                    paths.prepareSkeleton()
+                    // Write explicit apt.conf & auto-relocation hook for the current package paths.
+                    TermuxRelocation.installAptRelocationHook(paths)
+
+                    writeStampAtomically(paths.stampFile, "v2:prebuilt:$actualSha")
+                    writeStampAtomically(paths.toolchainStampFile, "v2:prebuilt:$actualSha")
+                    onProgress(0.99f, "预构建 Termux 运行包部署完成")
+                    return true
+                } catch (e: Throwable) {
+                    Log.w(TAG, "Prebuilt bundle attempt failed on ${mirror.name}: ${e.message}")
+                    tempTar.delete()
+                    stageRoot.deleteRecursively()
+                }
+            }
+        } finally {
+            runCatching { tempTar.delete() }
+            runCatching { if (stageRoot.exists()) stageRoot.deleteRecursively() }
+        }
+        return false
     }
 
     private fun installBootstrapMultiMirror(onProgress: (Float, String) -> Unit) {
@@ -192,6 +427,9 @@ class TermuxProvisioner(
                     if (tempZip.length() < MIN_BOOTSTRAP_BYTES) {
                         throw IOException("文件过小（${tempZip.length()} 字节），可能被拦截或返回了错误页")
                     }
+                    if (!hasZipMagic(tempZip)) {
+                        throw IOException("下载内容不是有效的 ZIP 归档（可能镜像返回了 HTML 错误页）")
+                    }
                     downloaded = true
                     break
                 } catch (e: Throwable) {
@@ -203,19 +441,30 @@ class TermuxProvisioner(
             }
 
             if (!downloaded) {
-                throw RuntimeProvisioner.ProvisioningException(
-                    "所有 Termux 引导包镜像均下载失败，请检查网络后重试：\n" + errors.joinToString("\n"),
+                throw TermuxProvisionException(
+                    stage = ProvisionStage.Bootstrap,
+                    reason = FailureReason.NetworkMirror,
+                    message = "所有 Termux 引导包镜像均下载失败：\n" + errors.joinToString("\n"),
                 )
             }
 
-            FileInputStream(tempZip).buffered(64 * 1024).use { stream ->
-                TermuxBootstrapInstaller.installFromZipStream(
-                    paths = paths,
-                    zipStream = stream,
-                    onProgress = { progress ->
-                        val mapped = 0.60f + progress.fraction.coerceIn(0f, 1f) * 0.38f
-                        onProgress(mapped, progress.detail)
-                    },
+            try {
+                FileInputStream(tempZip).buffered(64 * 1024).use { stream ->
+                    TermuxBootstrapInstaller.installFromZipStream(
+                        paths = paths,
+                        zipStream = stream,
+                        onProgress = { progress ->
+                            val mapped = 0.60f + progress.fraction.coerceIn(0f, 1f) * 0.38f
+                            onProgress(mapped, progress.detail)
+                        },
+                    )
+                }
+            } catch (e: Throwable) {
+                throw TermuxProvisionException(
+                    stage = ProvisionStage.Bootstrap,
+                    reason = FailureReason.ToolchainRelocation,
+                    message = "解压或重定位 Termux 基础系统失败：${e.message ?: e::class.java.simpleName}",
+                    cause = e,
                 )
             }
         } finally {
@@ -224,7 +473,13 @@ class TermuxProvisioner(
     }
 
     private fun installNativeToolchain(onProgress: (Float, String) -> Unit) {
+        paths.prepareSkeleton()
+        // Always write explicit apt.conf (pointing Dir::Cache to app.pi/cache/tmx/apt) BEFORE
+        // invoking apt-get, and temporarily remove pre-install hook while we batch-relocate debs.
+        TermuxRelocation.writeAptConf(paths)
         paths.aptHookConf.delete()
+        // Clean stale partial downloads so a retry never chokes on truncated .deb files.
+        paths.aptArchivesPartialDir.listFiles()?.forEach { runCatching { it.deleteRecursively() } }
 
         val mirrors = orderedAptMirrors()
         val mirrorErrors = mutableListOf<String>()
@@ -247,8 +502,10 @@ class TermuxProvisioner(
         }
 
         if (activeMirror == null) {
-            throw RuntimeProvisioner.ProvisioningException(
-                "所有 Termux 软件源镜像同步失败：\n" + mirrorErrors.joinToString("\n"),
+            throw TermuxProvisionException(
+                stage = ProvisionStage.Toolchain,
+                reason = FailureReason.NetworkMirror,
+                message = "所有 Termux 软件源镜像同步失败：\n" + mirrorErrors.joinToString("\n"),
             )
         }
 
@@ -260,16 +517,20 @@ class TermuxProvisioner(
             ?.sortedBy { it.name }
             .orEmpty()
         if (debs.isEmpty()) {
-            throw RuntimeProvisioner.ProvisioningException("apt 未下载到任何 .deb 安装包（可能软件源索引异常）")
+            throw TermuxProvisionException(
+                stage = ProvisionStage.Toolchain,
+                reason = FailureReason.NetworkMirror,
+                message = "apt 未在 ${paths.aptArchivesDir.path} 下载到任何 .deb 安装包（软件源索引或缓存目录异常）",
+            )
         }
 
-        val targetMarker = paths.targetMarker()
+        val pairs = TermuxRelocation.pairsFor(paths)
         val workRoot = File(paths.tmp, "pi-deb-reloc-${System.currentTimeMillis()}").apply { mkdirs() }
         try {
             for ((index, deb) in debs.withIndex()) {
                 val frac = 0.50f + (index.toFloat() / debs.size.toFloat()) * 0.30f
                 onProgress(frac, "重定位安装包 (${index + 1}/${debs.size})：${deb.nameWithoutExtension.take(36)}")
-                relocateSingleDeb(deb, workRoot, targetMarker)
+                relocateSingleDeb(deb, workRoot, pairs)
             }
         } finally {
             runCatching { workRoot.deleteRecursively() }
@@ -282,8 +543,10 @@ class TermuxProvisioner(
                 "-o Dpkg::Options::=--force-confnew $pkgList && dpkg --configure -a"
         val installRes = runTermuxShell(installCmd, timeoutMs = 240_000L)
         if (installRes.exitCode != 0) {
-            throw RuntimeProvisioner.ProvisioningException(
-                "安装 Termux 工具链失败（exit ${installRes.exitCode}）：${installRes.output.takeLast(600).trim()}",
+            throw TermuxProvisionException(
+                stage = ProvisionStage.Toolchain,
+                reason = FailureReason.ToolchainRelocation,
+                message = "安装 Termux 工具链失败（exit ${installRes.exitCode}）：${installRes.output.takeLast(600).trim()}",
             )
         }
 
@@ -293,6 +556,7 @@ class TermuxProvisioner(
 
         onProgress(0.96f, "配置 apt 自动重定位钩子…")
         TermuxRelocation.installAptRelocationHook(paths)
+        writeStampAtomically(paths.toolchainStampFile, "v2:apt:${chosenPackages.joinToString(",")}")
     }
 
     private fun downloadToolchainPackages(): List<String> {
@@ -311,13 +575,28 @@ class TermuxProvisioner(
             if (res.exitCode == 0) {
                 return pkgs
             }
-            lastError = "pkgs=${pkgs.joinToString(",")}: exit=${res.exitCode} ${res.output.takeLast(300).trim()}"
+            lastError = "pkgs=${pkgs.joinToString(",")}: exit=${res.exitCode} ${res.output.takeLast(320).trim()}"
             Log.w(TAG, "Termux apt download candidate failed: $lastError")
         }
-        throw RuntimeProvisioner.ProvisioningException("下载 Termux Node.js/git 工具链失败：$lastError")
+        val reason = if (lastError.contains("Permission denied", ignoreCase = true) ||
+            lastError.contains("dpkg", ignoreCase = true)
+        ) {
+            FailureReason.ToolchainRelocation
+        } else {
+            FailureReason.NetworkMirror
+        }
+        throw TermuxProvisionException(
+            stage = ProvisionStage.Toolchain,
+            reason = reason,
+            message = "下载 Termux Node.js/git 工具链失败：$lastError",
+        )
     }
 
-    private fun relocateSingleDeb(deb: File, workRoot: File, targetMarker: String) {
+    private fun relocateSingleDeb(
+        deb: File,
+        workRoot: File,
+        pairs: List<TermuxRelocation.ReplacementPair>,
+    ) {
         val pkgDir = File(workRoot, "pkg")
         val outDeb = File(workRoot, "out.deb")
         if (pkgDir.exists()) pkgDir.deleteRecursively()
@@ -332,20 +611,26 @@ class TermuxProvisioner(
             timeoutMs = 90_000L,
         )
         if (unpackRes.exitCode != 0) {
-            throw RuntimeProvisioner.ProvisioningException(
-                "解包 ${deb.name} 失败（exit ${unpackRes.exitCode}）：${unpackRes.output.takeLast(300).trim()}",
+            // Delete corrupt .deb so the next retry downloads a fresh copy instead of repeating the failure.
+            runCatching { deb.delete() }
+            throw TermuxProvisionException(
+                stage = ProvisionStage.Toolchain,
+                reason = FailureReason.ToolchainRelocation,
+                message = "解包 ${deb.name} 失败（exit ${unpackRes.exitCode}）：${unpackRes.output.takeLast(300).trim()}",
             )
         }
 
-        TermuxRelocation.relocateDebTree(pkgDir, targetMarker)
+        TermuxRelocation.relocateDebTree(pkgDir, pairs)
 
         val repackRes = runTermuxShell(
             "dpkg-deb -Znone -b ${ShellQuote.quote(pkgPath)} ${ShellQuote.quote(outPath)}",
             timeoutMs = 90_000L,
         )
         if (repackRes.exitCode != 0) {
-            throw RuntimeProvisioner.ProvisioningException(
-                "重打包 ${deb.name} 失败（exit ${repackRes.exitCode}）：${repackRes.output.takeLast(300).trim()}",
+            throw TermuxProvisionException(
+                stage = ProvisionStage.Toolchain,
+                reason = FailureReason.ToolchainRelocation,
+                message = "重打包 ${deb.name} 失败（exit ${repackRes.exitCode}）：${repackRes.output.takeLast(300).trim()}",
             )
         }
 
@@ -356,7 +641,7 @@ class TermuxProvisioner(
         pkgDir.deleteRecursively()
     }
 
-    private fun installBundledPiEngine() {
+    private fun installBundledPiEngine(revision: String) {
         val assetPath = "runtime/${RuntimeProvisioner.ENGINE_ARCHIVE}"
         paths.piOpt.mkdirs()
         try {
@@ -366,9 +651,11 @@ class TermuxProvisioner(
                 }
             }
         } catch (e: IOException) {
-            throw RuntimeProvisioner.ProvisioningException(
-                "无法从安装包解包 Pi 引擎（$assetPath）：${e.message}",
-                e,
+            throw TermuxProvisionException(
+                stage = ProvisionStage.PiEngine,
+                reason = FailureReason.EnginePayload,
+                message = "无法从安装包解包 Pi 引擎（$assetPath）：${e.message}",
+                cause = e,
             )
         }
 
@@ -377,8 +664,10 @@ class TermuxProvisioner(
         val cliPath = when {
             cliBundle.isFile -> "${paths.canonicalPiDirPath()}/dist/bundle/cli.js"
             cliFallback.isFile -> "${paths.canonicalPiDirPath()}/dist/cli.js"
-            else -> throw RuntimeProvisioner.ProvisioningException(
-                "Termux 解包 Pi 引擎后未找到入口文件：${cliBundle.path}",
+            else -> throw TermuxProvisionException(
+                stage = ProvisionStage.PiEngine,
+                reason = FailureReason.EnginePayload,
+                message = "Termux 解包 Pi 引擎后未找到入口文件：${cliBundle.path}",
             )
         }
 
@@ -392,38 +681,50 @@ class TermuxProvisioner(
             """.trimIndent() + "\n",
         )
         piWrapper.setExecutable(true, false)
+        writeStampAtomically(paths.engineStampFile, revision)
     }
 
     private fun verifyReady() {
         val shellCheck = TermuxBootstrapInstaller.verify(paths)
         if (!shellCheck.ok) {
-            throw RuntimeProvisioner.ProvisioningException(shellCheck.detail)
-        }
-        val nodeCheck = runTermuxShell("${ShellQuote.quote(paths.canonicalNodePath())} --version", timeoutMs = 15_000L)
-        if (nodeCheck.exitCode != 0 || !nodeCheck.output.trim().startsWith("v")) {
-            throw RuntimeProvisioner.ProvisioningException(
-                "Termux 原生 Node.js 验证失败（exit ${nodeCheck.exitCode}）：${nodeCheck.output.take(240).trim()}",
+            throw TermuxProvisionException(
+                stage = ProvisionStage.Verify,
+                reason = FailureReason.VerificationFailed,
+                message = shellCheck.detail,
             )
         }
-        val bundle = File(paths.sdkHostDir, SdkHostLaunch.BUNDLE_FILE)
-        if (!bundle.isFile) {
-            throw RuntimeProvisioner.ProvisioningException("Termux sdk-host 入口缺失：${bundle.path}")
+        val nodeCheck = runTermuxShell("node --version", timeoutMs = 15_000L)
+        if (nodeCheck.exitCode != 0 || !nodeCheck.output.trim().startsWith("v")) {
+            throw TermuxProvisionException(
+                stage = ProvisionStage.Verify,
+                reason = FailureReason.VerificationFailed,
+                message = "Termux 原生 Node.js 自检失败（exit ${nodeCheck.exitCode}）：${nodeCheck.output.take(240)}",
+            )
         }
-        Log.i(TAG, "Termux Second System verified ready: node=${nodeCheck.output.trim()}")
     }
 
-    private fun writeSourcesList(repoUrl: String) {
+    private fun writeSourcesList(mirrorUrl: String) {
         paths.aptSourcesList.parentFile?.mkdirs()
-        paths.aptSourcesList.writeText(
-            "# Managed by Pi Android Termux Second System\n" +
-                "deb $repoUrl stable main\n",
-        )
-        val listDir = File(paths.etc, "apt/sources.list.d")
+        paths.aptSourcesList.writeText("deb $mirrorUrl stable main\n")
+        val listDir = paths.aptSourcesListDir
         if (listDir.isDirectory) {
             listDir.listFiles { f -> f.isFile && f.name.endsWith(".list") }?.forEach {
                 runCatching { it.delete() }
             }
         }
+    }
+
+    private fun writeStampAtomically(target: File, content: String): Boolean {
+        return runCatching {
+            target.parentFile?.mkdirs()
+            val tmp = File(target.parentFile, "${target.name}.tmp")
+            tmp.writeText(content + "\n")
+            if (!tmp.renameTo(target)) {
+                target.writeText(content + "\n")
+                tmp.delete()
+            }
+            true
+        }.getOrDefault(false)
     }
 
     private fun runTermuxShell(command: String, timeoutMs: Long): CommandResult {
@@ -465,6 +766,40 @@ class TermuxProvisioner(
         return CommandResult(exitCode = proc.exitValue(), output = outBuf.toString())
     }
 
+    private fun fetchSmallText(
+        startUrl: String,
+        connectTimeoutMs: Int,
+        readTimeoutMs: Int,
+    ): String? {
+        return runCatching {
+            var currentUrl = startUrl
+            var redirects = 0
+            while (redirects < MAX_REDIRECTS) {
+                val conn = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
+                    connectTimeout = connectTimeoutMs
+                    readTimeout = readTimeoutMs
+                    instanceFollowRedirects = false
+                    setRequestProperty("User-Agent", "PiAndroid-TermuxProvisioner/2.0")
+                    setRequestProperty("Accept", "text/plain, */*")
+                }
+                try {
+                    val code = conn.responseCode
+                    if (code in 301..308 && code != 304) {
+                        val location = conn.getHeaderField("Location") ?: return null
+                        currentUrl = URL(URL(currentUrl), location).toString()
+                        redirects++
+                        continue
+                    }
+                    if (code !in 200..299) return null
+                    return conn.inputStream.bufferedReader().use { it.readText().take(4096) }
+                } finally {
+                    conn.disconnect()
+                }
+            }
+            null
+        }.getOrNull()
+    }
+
     private fun downloadWithRedirects(
         startUrl: String,
         targetFile: File,
@@ -477,7 +812,7 @@ class TermuxProvisioner(
                 connectTimeout = CONNECT_TIMEOUT_MS
                 readTimeout = READ_TIMEOUT_MS
                 instanceFollowRedirects = false
-                setRequestProperty("User-Agent", "PiAndroid-TermuxProvisioner/1.0")
+                setRequestProperty("User-Agent", "PiAndroid-TermuxProvisioner/2.0")
                 setRequestProperty("Accept", "*/*")
             }
             try {
@@ -522,16 +857,58 @@ class TermuxProvisioner(
         throw IOException("Too many HTTP redirects (> $MAX_REDIRECTS)")
     }
 
+    private fun sha256OfFile(file: File): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        val buf = ByteArray(64 * 1024)
+        FileInputStream(file).use { input ->
+            while (true) {
+                val n = input.read(buf)
+                if (n < 0) break
+                digest.update(buf, 0, n)
+            }
+        }
+        return digest.digest().joinToString("") { "%02x".format(it) }
+    }
+
+    private fun hasZipMagic(file: File): Boolean {
+        if (file.length() < 4L) return false
+        val header = ByteArray(4)
+        FileInputStream(file).use { input ->
+            if (input.read(header) < 4) return false
+        }
+        return header[0] == 0x50.toByte() && header[1] == 0x4B.toByte()
+    }
+
     companion object {
         private const val TAG = "TermuxProvisioner"
         private const val CONNECT_TIMEOUT_MS = 20_000
         private const val READ_TIMEOUT_MS = 90_000
+        private const val PROBE_CONNECT_TIMEOUT_MS = 6_000
+        private const val PROBE_READ_TIMEOUT_MS = 8_000
         private const val MAX_REDIRECTS = 6
         private const val MIN_BOOTSTRAP_BYTES = 5L * 1024 * 1024
+        private const val MIN_FRESH_STORAGE_BYTES = 320L * 1024 * 1024
+        private const val MIN_INCREMENTAL_STORAGE_BYTES = 96L * 1024 * 1024
         private const val MAX_CAPTURED_OUTPUT = 64 * 1024
 
         private const val GITHUB_BOOTSTRAP_URL =
             TermuxBootstrapInstaller.DEFAULT_BOOTSTRAP_URL
+
+        /** CI prebuilt single-bundle release asset (pre-relocated for `app.pi`). */
+        const val PREBUILT_BUNDLE_URL: String =
+            "https://github.com/heikeyangle-code/pi-android/releases/download/termux-runtime-latest/termux-pi-aarch64.tar.gz"
+
+        val PREBUILT_MIRRORS_GLOBAL: List<MirrorSpec> = listOf(
+            MirrorSpec("GitHub Release", PREBUILT_BUNDLE_URL),
+            MirrorSpec("GHFast Mirror", "https://ghfast.top/$PREBUILT_BUNDLE_URL"),
+            MirrorSpec("GH-Proxy Mirror", "https://gh-proxy.com/$PREBUILT_BUNDLE_URL"),
+        )
+
+        val PREBUILT_MIRRORS_CN: List<MirrorSpec> = listOf(
+            MirrorSpec("GHFast 镜像", "https://ghfast.top/$PREBUILT_BUNDLE_URL"),
+            MirrorSpec("GH-Proxy 镜像", "https://gh-proxy.com/$PREBUILT_BUNDLE_URL"),
+            MirrorSpec("GitHub 官方源", PREBUILT_BUNDLE_URL),
+        )
 
         val BOOTSTRAP_MIRRORS_GLOBAL: List<MirrorSpec> = listOf(
             MirrorSpec("GitHub Official", GITHUB_BOOTSTRAP_URL),
@@ -561,6 +938,9 @@ class TermuxProvisioner(
             MirrorSpec("Termux 官方源", "https://packages-cf.termux.dev/apt/termux-main"),
         )
 
+        fun orderedPrebuiltBundleMirrors(locale: Locale = Locale.getDefault()): List<MirrorSpec> =
+            if (locale.language.equals("zh", ignoreCase = true)) PREBUILT_MIRRORS_CN else PREBUILT_MIRRORS_GLOBAL
+
         fun orderedBootstrapMirrors(locale: Locale = Locale.getDefault()): List<MirrorSpec> =
             if (locale.language.equals("zh", ignoreCase = true)) BOOTSTRAP_MIRRORS_CN else BOOTSTRAP_MIRRORS_GLOBAL
 
@@ -570,6 +950,9 @@ class TermuxProvisioner(
         fun hasNativeToolchain(paths: TermuxPaths): Boolean =
             paths.nodeBinary.isFile && paths.nodeBinary.canExecute()
 
+        fun isToolchainReady(paths: TermuxPaths): Boolean =
+            hasNativeToolchain(paths) && paths.toolchainStampFile.isFile
+
         fun isReady(paths: TermuxPaths): Boolean =
             paths.readyStampFile.isFile &&
                 TermuxBootstrapInstaller.isInstalled(paths) &&
@@ -577,12 +960,11 @@ class TermuxProvisioner(
                 File(paths.sdkHostDir, SdkHostLaunch.BUNDLE_FILE).isFile
 
         internal fun expectedReadyStamp(revision: String, apkStamp: String): String =
-            "v1|$revision|$apkStamp"
+            "v2|$revision|$apkStamp"
 
-        private fun readStampRevision(stampFile: File): String? {
+        private fun readStampValue(stampFile: File): String? {
             if (!stampFile.isFile) return null
-            val parts = runCatching { stampFile.readText().trim().split("|") }.getOrNull() ?: return null
-            return parts.getOrNull(1)
+            return runCatching { stampFile.readText().trim() }.getOrNull()?.takeIf { it.isNotEmpty() }
         }
     }
 }
