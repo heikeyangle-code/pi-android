@@ -6,8 +6,6 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGestures
@@ -104,7 +102,13 @@ import app.pi.host.ExtOverlayOptions
 import app.pi.host.ExtPanel
 import app.pi.i18n.tr
 import app.pi.ui.components.PiAutoFocus
+import app.pi.ui.components.PiDepth
+import app.pi.ui.components.PiHaptic
+import app.pi.ui.components.PiIconTile
 import app.pi.ui.components.PiSheet
+import app.pi.ui.components.piClickable
+import app.pi.ui.components.piSurface
+import app.pi.ui.theme.PiMotion
 import app.pi.ui.theme.PiShapes
 import app.pi.ui.theme.PiSpacing
 import app.pi.ui.theme.PiTheme
@@ -186,10 +190,19 @@ fun ExtensionSurfaceHost(
             val pillShape = RoundedCornerShape(10.dp)
             Row(
                 modifier = Modifier
-                    .clip(pillShape)
-                    .background(surfaceKeyBg(palette))
-                    .border(PiSpacing.hairlineThin, palette.accent.copy(alpha = 0.50f), pillShape)
-                    .clickable(role = Role.Button, onClickLabel = tr("恢复扩展界面", "Restore extension surface"), onClick = onRestore)
+                    .piSurface(
+                        depth = PiDepth.Floating,
+                        shape = pillShape,
+                        containerColor = surfaceKeyBg(palette),
+                        borderColor = palette.accent.copy(alpha = 0.50f),
+                    )
+                    .piClickable(
+                        role = Role.Button,
+                        onClickLabel = tr("恢复扩展界面", "Restore extension surface"),
+                        pressedScale = PiMotion.pressScale,
+                        haptic = PiHaptic.Tick,
+                        onClick = onRestore,
+                    )
                     .padding(start = 12.dp, end = 6.dp, top = 7.dp, bottom = 7.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -214,21 +227,23 @@ fun ExtensionSurfaceHost(
                     color = palette.accent,
                     maxLines = 1,
                 )
-                Box(
-                    modifier = Modifier
-                        .size(28.dp)
-                        .clip(CircleShape)
-                        .background(surfaceKeyBg(palette))
-                        .clickable(role = Role.Button, onClickLabel = tr("关闭扩展面板", "Close extension panel")) { onClose(id) },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.Close,
-                        contentDescription = tr("关闭", "Close"),
-                        tint = palette.muted,
-                        modifier = Modifier.size(14.dp),
-                    )
-                }
+                val closeLabel = tr("关闭扩展面板", "Close extension panel")
+                PiIconTile(
+                    icon = Icons.Filled.Close,
+                    modifier = Modifier.piClickable(
+                        role = Role.Button,
+                        onClickLabel = closeLabel,
+                        pressedScale = PiMotion.pressScaleStrong,
+                        haptic = PiHaptic.Tick,
+                        onClick = { onClose(id) },
+                    ),
+                    size = 28.dp,
+                    iconSize = 14.dp,
+                    tone = palette.muted,
+                    containerColor = surfaceKeyBg(palette),
+                    shape = CircleShape,
+                    contentDescription = tr("关闭", "Close"),
+                )
             }
         }
         return
@@ -318,12 +333,19 @@ fun ExtensionFloatingOverlayCard(
             val pillShape = RoundedCornerShape(10.dp)
             Row(
                 modifier = Modifier
-                    .clip(pillShape)
-                    .background(surfaceFloatBg(palette).copy(alpha = 0.97f))
-                    .border(PiSpacing.hairlineThin, palette.accent.copy(alpha = 0.45f), pillShape)
-                    .clickable(role = Role.Button, onClickLabel = tr("展开扩展悬浮层", "Restore floating HUD")) {
-                        collapsed = false
-                    }
+                    .piSurface(
+                        depth = PiDepth.Floating,
+                        shape = pillShape,
+                        containerColor = surfaceFloatBg(palette).copy(alpha = 0.97f),
+                        borderColor = palette.accent.copy(alpha = 0.45f),
+                    )
+                    .piClickable(
+                        role = Role.Button,
+                        onClickLabel = tr("展开扩展悬浮层", "Restore floating HUD"),
+                        pressedScale = PiMotion.pressScale,
+                        haptic = PiHaptic.Tick,
+                        onClick = { collapsed = false },
+                    )
                     .padding(start = 11.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(7.dp),
@@ -349,22 +371,23 @@ fun ExtensionFloatingOverlayCard(
                     maxLines = 1,
                 )
                 val hudBtnShape = RoundedCornerShape(8.dp)
-                Box(
-                    modifier = Modifier
-                        .size(32.dp)
-                        .clip(hudBtnShape)
-                        .background(surfaceKeyBg(palette))
-                        .border(PiSpacing.hairlineThin, palette.borderMuted.copy(alpha = 0.5f), hudBtnShape)
-                        .clickable(role = Role.Button, onClickLabel = tr("关闭悬浮层", "Close overlay")) { onClose(id) },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.Close,
-                        contentDescription = tr("关闭", "Close"),
-                        tint = palette.muted,
-                        modifier = Modifier.size(14.dp),
-                    )
-                }
+                val hudCloseLabel = tr("关闭悬浮层", "Close overlay")
+                PiIconTile(
+                    icon = Icons.Filled.Close,
+                    modifier = Modifier.piClickable(
+                        role = Role.Button,
+                        onClickLabel = hudCloseLabel,
+                        pressedScale = PiMotion.pressScaleStrong,
+                        haptic = PiHaptic.Tick,
+                        onClick = { onClose(id) },
+                    ),
+                    size = 32.dp,
+                    iconSize = 14.dp,
+                    tone = palette.muted,
+                    containerColor = surfaceKeyBg(palette),
+                    shape = hudBtnShape,
+                    contentDescription = tr("关闭", "Close"),
+                )
             }
             return@Box
         }
@@ -372,14 +395,19 @@ fun ExtensionFloatingOverlayCard(
         Column(
             modifier = Modifier
                 .widthIn(min = 196.dp, max = 312.dp)
-                .clip(cardShape)
-                .background(surfaceFloatBg(palette).copy(alpha = 0.97f))
-                .border(PiSpacing.hairlineThin, palette.accent.copy(alpha = 0.40f), cardShape)
+                .piSurface(
+                    depth = PiDepth.Floating,
+                    shape = cardShape,
+                    containerColor = surfaceFloatBg(palette).copy(alpha = 0.97f),
+                    borderColor = palette.accent.copy(alpha = 0.40f),
+                )
                 .then(
                     if (onExpand != null) {
-                        Modifier.clickable(
+                        Modifier.piClickable(
                             role = Role.Button,
                             onClickLabel = tr("展开扩展悬浮层", "Expand extension overlay"),
+                            pressedScale = PiMotion.pressScaleSubtle,
+                            haptic = PiHaptic.Click,
                             onClick = onExpand,
                         )
                     } else {
@@ -417,40 +445,38 @@ fun ExtensionFloatingOverlayCard(
                     )
                 }
                 val hudBtnShape = RoundedCornerShape(8.dp)
-                Box(
-                    modifier = Modifier
-                        .size(32.dp)
-                        .clip(hudBtnShape)
-                        .background(surfaceKeyBg(palette))
-                        .border(PiSpacing.hairlineThin, palette.borderMuted.copy(alpha = 0.5f), hudBtnShape)
-                        .clickable(role = Role.Button, onClickLabel = tr("收起悬浮层", "Collapse floating HUD")) {
-                            collapsed = true
-                        },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.Remove,
-                        contentDescription = tr("收起", "Collapse"),
-                        tint = palette.muted,
-                        modifier = Modifier.size(16.dp),
-                    )
-                }
-                Box(
-                    modifier = Modifier
-                        .size(32.dp)
-                        .clip(hudBtnShape)
-                        .background(surfaceKeyBg(palette))
-                        .border(PiSpacing.hairlineThin, palette.borderMuted.copy(alpha = 0.5f), hudBtnShape)
-                        .clickable(role = Role.Button, onClickLabel = tr("关闭悬浮层", "Close overlay")) { onClose(id) },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.Close,
-                        contentDescription = tr("关闭", "Close"),
-                        tint = palette.muted,
-                        modifier = Modifier.size(14.dp),
-                    )
-                }
+                PiIconTile(
+                    icon = Icons.Filled.Remove,
+                    modifier = Modifier.piClickable(
+                        role = Role.Button,
+                        onClickLabel = tr("收起悬浮层", "Collapse floating HUD"),
+                        pressedScale = PiMotion.pressScaleStrong,
+                        haptic = PiHaptic.Tick,
+                        onClick = { collapsed = true },
+                    ),
+                    size = 32.dp,
+                    iconSize = 16.dp,
+                    tone = palette.muted,
+                    containerColor = surfaceKeyBg(palette),
+                    shape = hudBtnShape,
+                    contentDescription = tr("收起", "Collapse"),
+                )
+                PiIconTile(
+                    icon = Icons.Filled.Close,
+                    modifier = Modifier.piClickable(
+                        role = Role.Button,
+                        onClickLabel = tr("关闭悬浮层", "Close overlay"),
+                        pressedScale = PiMotion.pressScaleStrong,
+                        haptic = PiHaptic.Tick,
+                        onClick = { onClose(id) },
+                    ),
+                    size = 32.dp,
+                    iconSize = 14.dp,
+                    tone = palette.muted,
+                    containerColor = surfaceKeyBg(palette),
+                    shape = hudBtnShape,
+                    contentDescription = tr("关闭", "Close"),
+                )
             }
             if (previewRows.isNotEmpty()) {
                 Column(
@@ -766,40 +792,40 @@ private fun SurfaceSheetBody(
                 }
                 val iconBtnShape = RoundedCornerShape(8.dp)
                 if (onMinimize != null) {
-                    Box(
-                        modifier = Modifier
-                            .size(32.dp)
-                            .clip(iconBtnShape)
-                            .background(surfaceKeyBg(palette))
-                            .border(PiSpacing.hairlineThin, palette.borderMuted.copy(alpha = 0.42f), iconBtnShape)
-                            .clickable(role = Role.Button, onClickLabel = tr("最小化去对话", "Minimize to chat"), onClick = onMinimize),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.Remove,
-                            contentDescription = tr("最小化", "Minimize"),
-                            tint = palette.muted,
-                            modifier = Modifier.size(16.dp),
-                        )
-                    }
-                }
-                val closeLabel = tr("关闭", "Close")
-                Box(
-                    modifier = Modifier
-                        .size(32.dp)
-                        .clip(iconBtnShape)
-                        .background(surfaceKeyBg(palette))
-                        .border(PiSpacing.hairlineThin, palette.borderMuted.copy(alpha = 0.42f), iconBtnShape)
-                        .clickable(role = Role.Button, onClickLabel = closeLabel, onClick = onClose),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.Close,
-                        contentDescription = closeLabel,
-                        tint = palette.muted,
-                        modifier = Modifier.size(16.dp),
+                    PiIconTile(
+                        icon = Icons.Filled.Remove,
+                        modifier = Modifier.piClickable(
+                            role = Role.Button,
+                            onClickLabel = tr("最小化去对话", "Minimize to chat"),
+                            pressedScale = PiMotion.pressScaleStrong,
+                            haptic = PiHaptic.Tick,
+                            onClick = onMinimize,
+                        ),
+                        size = 32.dp,
+                        iconSize = 16.dp,
+                        tone = palette.muted,
+                        containerColor = surfaceKeyBg(palette),
+                        shape = iconBtnShape,
+                        contentDescription = tr("最小化", "Minimize"),
                     )
                 }
+                val closeLabel = tr("关闭", "Close")
+                PiIconTile(
+                    icon = Icons.Filled.Close,
+                    modifier = Modifier.piClickable(
+                        role = Role.Button,
+                        onClickLabel = closeLabel,
+                        pressedScale = PiMotion.pressScaleStrong,
+                        haptic = PiHaptic.Tick,
+                        onClick = onClose,
+                    ),
+                    size = 32.dp,
+                    iconSize = 16.dp,
+                    tone = palette.muted,
+                    containerColor = surfaceKeyBg(palette),
+                    shape = iconBtnShape,
+                    contentDescription = closeLabel,
+                )
             }
 
             Row(
@@ -859,7 +885,6 @@ private fun SurfaceSheetBody(
                         active = copiedFlash,
                         leadingIcon = if (copiedFlash) Icons.Filled.Check else Icons.Filled.ContentCopy,
                         onClick = {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             clipboard.copy(trimEmptyEdgeLines(rows).joinToString("\n") { chromeText(it) })
                             copiedFlash = true
                         },
@@ -876,9 +901,12 @@ private fun SurfaceSheetBody(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(PiShapes.cardInner)
-                    .background(palette.infoBg)
-                    .border(PiSpacing.hairlineThin, bannerTint.copy(alpha = 0.42f), PiShapes.cardInner)
+                    .piSurface(
+                        depth = PiDepth.Flat,
+                        shape = PiShapes.cardInner,
+                        containerColor = palette.infoBg,
+                        borderColor = bannerTint.copy(alpha = 0.42f),
+                    )
                     .padding(horizontal = 10.dp, vertical = 7.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -911,9 +939,12 @@ private fun SurfaceSheetBody(
                     Modifier.heightIn(min = 120.dp, max = 440.dp)
                 },
             )
-            .clip(viewportShape)
-            .background(surfaceWellBg(palette))
-            .border(PiSpacing.hairlineThin, palette.borderMuted.copy(alpha = 0.45f), viewportShape)
+            .piSurface(
+                depth = PiDepth.Flat,
+                shape = viewportShape,
+                containerColor = surfaceWellBg(palette),
+                borderColor = palette.borderMuted.copy(alpha = 0.45f),
+            )
             .nestedScroll(ViewportScrollAbsorber)
             .onSizeChanged { size ->
                 viewportWidthPx = size.width
@@ -1049,10 +1080,7 @@ private fun SurfaceSheetBody(
                 quickShortcuts.forEach { sc ->
                     QuickLegendChip(
                         shortcut = sc,
-                        onClick = {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            onInput(surfaceId, sc.sendData)
-                        },
+                        onClick = { onInput(surfaceId, sc.sendData) },
                     )
                 }
             }
@@ -1140,10 +1168,19 @@ private fun QuickLegendChip(
     val shape = RoundedCornerShape(9.dp)
     Row(
         modifier = Modifier
-            .clip(shape)
-            .background(surfaceKeyBg(palette))
-            .border(PiSpacing.hairline, palette.borderMuted, shape)
-            .clickable(role = Role.Button, onClick = onClick)
+            .piSurface(
+                depth = PiDepth.Flat,
+                shape = shape,
+                containerColor = surfaceKeyBg(palette),
+                borderColor = palette.borderMuted,
+                borderWidth = PiSpacing.hairline,
+            )
+            .piClickable(
+                role = Role.Button,
+                pressedScale = PiMotion.pressScale,
+                haptic = PiHaptic.Tick,
+                onClick = onClick,
+            )
             .padding(horizontal = 8.dp, vertical = 5.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(5.dp),
@@ -1267,9 +1304,12 @@ private fun SurfaceControlDock(
             ) {
                 Row(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(surfaceKeyBg(palette))
-                        .border(PiSpacing.hairlineThin, palette.borderMuted.copy(alpha = 0.55f), RoundedCornerShape(10.dp)),
+                        .piSurface(
+                            depth = PiDepth.Flat,
+                            shape = RoundedCornerShape(10.dp),
+                            containerColor = surfaceKeyBg(palette),
+                            borderColor = palette.borderMuted.copy(alpha = 0.55f),
+                        ),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     CompactRepeatKey(Icons.Filled.KeyboardArrowUp, tr("上", "Up")) { onKey(SurfaceKeys.UP) }
@@ -1296,9 +1336,13 @@ private fun SurfaceControlDock(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(surfaceWellBg(palette))
-                    .border(1.dp, palette.accent.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
+                    .piSurface(
+                        depth = PiDepth.Flat,
+                        shape = RoundedCornerShape(12.dp),
+                        containerColor = surfaceWellBg(palette),
+                        borderColor = palette.accent.copy(alpha = 0.45f),
+                        borderWidth = 1.dp,
+                    )
                     .padding(start = 8.dp, end = 6.dp, top = 5.dp, bottom = 5.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -1306,13 +1350,22 @@ private fun SurfaceControlDock(
                 // 直通 / 整句 切换胶囊
                 Box(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(7.dp))
-                        .background(if (liveTyping) palette.accent.copy(alpha = 0.16f) else surfaceKeyBg(palette))
-                        .clickable(role = Role.Button) {
-                            liveTyping = !liveTyping
-                            liveField = TextFieldValue(LIVE_SENTINEL, TextRange(1))
-                            keyboard?.show()
-                        }
+                        .piSurface(
+                            depth = if (liveTyping) PiDepth.Raised else PiDepth.Flat,
+                            shape = RoundedCornerShape(7.dp),
+                            containerColor = if (liveTyping) palette.accent.copy(alpha = 0.16f) else surfaceKeyBg(palette),
+                            borderColor = if (liveTyping) palette.accent.copy(alpha = 0.40f) else palette.borderMuted.copy(alpha = 0.45f),
+                        )
+                        .piClickable(
+                            role = Role.Button,
+                            pressedScale = PiMotion.pressScale,
+                            haptic = PiHaptic.Tick,
+                            onClick = {
+                                liveTyping = !liveTyping
+                                liveField = TextFieldValue(LIVE_SENTINEL, TextRange(1))
+                                keyboard?.show()
+                            },
+                        )
                         .padding(horizontal = 7.dp, vertical = 4.dp),
                 ) {
                     Text(
@@ -1457,9 +1510,13 @@ private fun SurfaceControlDock(
             FlowRow(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(PiShapes.cardInner)
-                    .background(surfaceWellBg(palette))
-                    .border(PiSpacing.hairline, palette.borderMuted, PiShapes.cardInner)
+                    .piSurface(
+                        depth = PiDepth.Flat,
+                        shape = PiShapes.cardInner,
+                        containerColor = surfaceWellBg(palette),
+                        borderColor = palette.borderMuted,
+                        borderWidth = PiSpacing.hairline,
+                    )
                     .padding(8.dp),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -1575,9 +1632,12 @@ private fun RepeatableKeySurface(
     Box(
         modifier = Modifier
             .size(width = width, height = height)
-            .clip(shape)
-            .background(bg)
-            .border(PiSpacing.hairlineThin, border, shape)
+            .piSurface(
+                depth = PiDepth.Flat,
+                shape = shape,
+                containerColor = bg,
+                borderColor = border,
+            )
             .pointerInput(repeatable) {
                 awaitEachGesture {
                     awaitFirstDown(requireUnconsumed = false)
@@ -1648,9 +1708,12 @@ private fun GamepadActionButton(
     Box(
         modifier = modifier
             .height(54.dp)
-            .clip(shape)
-            .background(bg)
-            .border(PiSpacing.hairlineThin, border, shape)
+            .piSurface(
+                depth = PiDepth.Flat,
+                shape = shape,
+                containerColor = bg,
+                borderColor = border,
+            )
             .pointerInput(repeatable) {
                 awaitEachGesture {
                     awaitFirstDown(requireUnconsumed = false)
@@ -1749,7 +1812,6 @@ private fun DockActionButton(
     onClick: () -> Unit,
 ) {
     val palette = PiTheme.palette
-    val haptic = LocalHapticFeedback.current
     val shape = RoundedCornerShape(10.dp)
     val bg = when {
         primary -> palette.accent.copy(alpha = 0.16f)
@@ -1768,13 +1830,18 @@ private fun DockActionButton(
     Box(
         modifier = Modifier
             .height(36.dp)
-            .clip(shape)
-            .background(bg)
-            .border(PiSpacing.hairlineThin, border, shape)
-            .clickable(role = Role.Button) {
-                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                onClick()
-            }
+            .piSurface(
+                depth = if (primary) PiDepth.Raised else PiDepth.Flat,
+                shape = shape,
+                containerColor = bg,
+                borderColor = border,
+            )
+            .piClickable(
+                role = Role.Button,
+                pressedScale = PiMotion.pressScale,
+                haptic = if (primary) PiHaptic.Confirm else PiHaptic.Tick,
+                onClick = onClick,
+            )
             .padding(horizontal = 9.dp),
         contentAlignment = Alignment.Center,
     ) {
@@ -1799,21 +1866,21 @@ private fun DockActionButton(
 @Composable
 private fun SecondaryKeyChip(label: String, danger: Boolean = false, onClick: () -> Unit) {
     val palette = PiTheme.palette
-    val haptic = LocalHapticFeedback.current
     val shape = RoundedCornerShape(8.dp)
     Box(
         modifier = Modifier
-            .clip(shape)
-            .background(if (danger) palette.toolErrorBg else surfaceKeyBg(palette))
-            .border(
-                PiSpacing.hairlineThin,
-                if (danger) palette.error.copy(alpha = 0.4f) else palette.borderMuted.copy(alpha = 0.55f),
-                shape,
+            .piSurface(
+                depth = PiDepth.Flat,
+                shape = shape,
+                containerColor = if (danger) palette.toolErrorBg else surfaceKeyBg(palette),
+                borderColor = if (danger) palette.error.copy(alpha = 0.4f) else palette.borderMuted.copy(alpha = 0.55f),
             )
-            .clickable(role = Role.Button) {
-                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                onClick()
-            }
+            .piClickable(
+                role = Role.Button,
+                pressedScale = PiMotion.pressScale,
+                haptic = if (danger) PiHaptic.Reject else PiHaptic.Tick,
+                onClick = onClick,
+            )
             .padding(horizontal = 10.dp, vertical = 6.dp),
         contentAlignment = Alignment.Center,
     ) {
@@ -1849,7 +1916,13 @@ private fun MiniInputButton(
         modifier = Modifier
             .clip(shape)
             .background(bg)
-            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .piClickable(
+                enabled = enabled,
+                role = Role.Button,
+                pressedScale = PiMotion.pressScale,
+                haptic = if (primary) PiHaptic.Confirm else PiHaptic.Tick,
+                onClick = onClick,
+            )
             .padding(horizontal = 8.dp, vertical = 6.dp),
         contentAlignment = Alignment.Center,
     ) {
@@ -1883,14 +1956,18 @@ private fun SurfaceToolbarPill(
     Row(
         modifier = Modifier
             .heightIn(min = 26.dp)
-            .clip(shape)
-            .background(if (active) palette.accent.copy(alpha = 0.13f) else surfaceKeyBg(palette))
-            .border(
-                PiSpacing.hairlineThin,
-                if (active) palette.accent.copy(alpha = 0.42f) else palette.borderMuted.copy(alpha = 0.40f),
-                shape,
+            .piSurface(
+                depth = if (active) PiDepth.Raised else PiDepth.Flat,
+                shape = shape,
+                containerColor = if (active) palette.accent.copy(alpha = 0.13f) else surfaceKeyBg(palette),
+                borderColor = if (active) palette.accent.copy(alpha = 0.42f) else palette.borderMuted.copy(alpha = 0.40f),
             )
-            .clickable(role = Role.Button, onClick = onClick)
+            .piClickable(
+                role = Role.Button,
+                pressedScale = PiMotion.pressScale,
+                haptic = PiHaptic.Tick,
+                onClick = onClick,
+            )
             .padding(horizontal = 8.dp, vertical = 3.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp),

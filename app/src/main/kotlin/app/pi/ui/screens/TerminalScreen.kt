@@ -1,10 +1,6 @@
 package app.pi.ui.screens
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.LocalIndication
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -62,8 +58,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.pi.i18n.tr
+import app.pi.ui.components.PiDepth
 import app.pi.ui.components.PiDialog
-import app.pi.ui.components.piPressScale
+import app.pi.ui.components.PiHaptic
+import app.pi.ui.components.piClickable
+import app.pi.ui.components.piSurface
 import app.pi.ui.components.PiDialogAction
 import app.pi.ui.components.PiDialogActions
 import app.pi.ui.components.PiDialogBody
@@ -80,6 +79,7 @@ import app.pi.ui.terminal.TerminalViewRef
 import app.pi.ui.terminal.hideSoftKeyboard
 import app.pi.ui.terminal.showSoftKeyboard
 import app.pi.ui.terminal.toggleSoftKeyboard
+import app.pi.ui.theme.PiMotion
 import app.pi.ui.theme.PiTheme
 
 /**
@@ -414,10 +414,18 @@ private fun TerminalTabPill(
         modifier = Modifier
             .height(32.dp)
             .widthIn(min = 72.dp, max = 168.dp)
-            .clip(shape)
-            .background(bg, shape)
-            .border(if (selected) 1.dp else 0.5.dp, borderColor, shape)
-            .clickable(onClick = onSelect)
+            .piSurface(
+                depth = if (selected) PiDepth.Raised else PiDepth.Flat,
+                shape = shape,
+                containerColor = bg,
+                borderColor = borderColor,
+                borderWidth = if (selected) 1.dp else 0.5.dp,
+            )
+            .piClickable(
+                pressedScale = PiMotion.pressScale,
+                haptic = PiHaptic.Tick,
+                onClick = onSelect,
+            )
             .padding(start = 9.dp, end = if (selected) 2.dp else 9.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -444,9 +452,11 @@ private fun TerminalTabPill(
                 modifier = Modifier
                     .size(28.dp)
                     .clip(CircleShape)
-                    .clickable(
+                    .piClickable(
                         role = Role.Button,
                         onClickLabel = tr("关闭终端标签", "Close terminal tab"),
+                        pressedScale = PiMotion.pressScaleStrong,
+                        haptic = PiHaptic.Reject,
                         onClick = onClose,
                     ),
                 contentAlignment = Alignment.Center,
@@ -468,16 +478,14 @@ private fun HeaderIconButton(
     onClick: () -> Unit,
     content: @Composable () -> Unit,
 ) {
-    val btnInteraction = remember { MutableInteractionSource() }
     Box(
         modifier = Modifier
-            .piPressScale(btnInteraction, pressedScale = 0.90f)
             .size(44.dp)
             .clip(CircleShape)
-            .clickable(
-                interactionSource = btnInteraction,
-                indication = LocalIndication.current,
+            .piClickable(
                 role = Role.Button,
+                pressedScale = PiMotion.pressScaleStrong,
+                haptic = PiHaptic.Tick,
                 onClick = onClick,
             )
             .semantics { this.contentDescription = contentDescription },

@@ -39,8 +39,12 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import app.pi.ui.components.PiDepth
+import app.pi.ui.components.PiHaptic
 import app.pi.ui.components.PiType
+import app.pi.ui.components.piClickable
 import app.pi.ui.components.piPressScale
+import app.pi.ui.components.piSurface
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -105,6 +109,7 @@ import app.pi.ui.screens.SessionsScreen
 import app.pi.ui.screens.SessionsView
 import app.pi.ui.screens.TerminalScreen
 import app.pi.ui.settings.PiSettingsStack
+import app.pi.ui.theme.PiMotion
 import app.pi.ui.theme.PiSpacing
 import app.pi.ui.theme.PiTheme
 import app.pi.ui.theme.StateTone
@@ -256,7 +261,7 @@ fun PiTopBar(
     val palette = PiTheme.palette
     val hairlineAlpha = androidx.compose.animation.core.animateFloatAsState(
         targetValue = if (scrolled) 0.55f else 0f,
-        animationSpec = tween(160),
+        animationSpec = PiMotion.tweenQuick(),
         label = "topbar-hairline",
     )
     Column(
@@ -350,7 +355,7 @@ fun PiTopBarIcon(
     val accent = PiTheme.palette.accent
     val bg by animateColorAsState(
         targetValue = if (highlighted) accent.copy(alpha = 0.14f) else Color.Transparent,
-        animationSpec = tween(150),
+        animationSpec = PiMotion.tweenQuick(),
         label = "topbar-icon-bg",
     )
     val view = LocalView.current
@@ -395,7 +400,7 @@ fun PiSeg(
 ) {
     val view = LocalView.current
     val isDark = PiTheme.isDark
-    val segSpring = spring<Color>(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMedium)
+    val segSpring = PiMotion.quick<Color>()
     val trackBg = if (isDark) {
         MaterialTheme.colorScheme.surfaceContainerLow
     } else {
@@ -439,20 +444,18 @@ fun PiSeg(
                     .then(if (fillWidth) Modifier.weight(1f) else Modifier)
                     .heightIn(min = SEG_ITEM_HEIGHT)
                     .graphicsLayer { alpha = if (enabled) 1f else 0.48f }
-                    .clip(SEG_ITEM_SHAPE)
-                    .background(bg)
-                    .then(
-                        if (selected) {
-                            Modifier.border(
-                                PiSpacing.hairlineThin,
-                                activeBorder,
-                                SEG_ITEM_SHAPE,
-                            )
-                        } else {
-                            Modifier
-                        },
+                    .piSurface(
+                        depth = if (selected) PiDepth.Raised else PiDepth.Flat,
+                        shape = SEG_ITEM_SHAPE,
+                        containerColor = bg,
+                        borderColor = activeBorder,
+                        borderWidth = if (selected) PiSpacing.hairlineThin else 0.dp,
                     )
-                    .clickable(enabled = enabled) {
+                    .piClickable(
+                        enabled = enabled,
+                        pressedScale = PiMotion.pressScale,
+                        haptic = PiHaptic.None,
+                    ) {
                         if (!selected) {
                             PiTactile.tick(view)
                             onSelect(index)
@@ -752,14 +755,11 @@ fun PiRoot() {
                 targetState = current,
                 transitionSpec = {
                     val forward = targetState.ordinal > initialState.ordinal
-                    val slideSpec = spring<IntOffset>(
-                        dampingRatio = Spring.DampingRatioNoBouncy,
-                        stiffness = Spring.StiffnessMediumLow,
-                    )
-                    val fadeSpec = spring<Float>(
-                        dampingRatio = Spring.DampingRatioNoBouncy,
-                        stiffness = Spring.StiffnessMedium,
-                    )
+                    // One motion vocabulary for the whole app: a destination change is a
+                    // *large* travel, so it takes the standard spring — stiff enough to
+                    // feel immediate, damped enough not to overshoot a whole screen.
+                    val slideSpec = PiMotion.standard<IntOffset>()
+                    val fadeSpec = PiMotion.quick<Float>()
                     if (forward) {
                         (slideInHorizontally(slideSpec) { it / 6 } + fadeIn(fadeSpec))
                             .togetherWith(slideOutHorizontally(slideSpec) { -it / 12 } + fadeOut(fadeSpec))
@@ -887,14 +887,8 @@ fun PiRoot() {
                     overlayBackProgress.snapTo(0f)
                 }
             }
-            val ovSlideSpec = spring<IntOffset>(
-                dampingRatio = Spring.DampingRatioNoBouncy,
-                stiffness = Spring.StiffnessMediumLow,
-            )
-            val ovFadeSpec = spring<Float>(
-                dampingRatio = Spring.DampingRatioNoBouncy,
-                stiffness = Spring.StiffnessMedium,
-            )
+            val ovSlideSpec = PiMotion.standard<IntOffset>()
+            val ovFadeSpec = PiMotion.quick<Float>()
             AnimatedVisibility(
                 visible = overlayState != null,
                 enter = if (isSessionDrawer) {

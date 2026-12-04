@@ -616,10 +616,24 @@ private fun piTypography(
     uiFontFamily: FontFamily = PiPlexSansFamily,
     uiFontFeatures: String? = null,
 ): Typography {
-    fun TextStyle.shift(lineBreak: LineBreak = LineBreak.Simple): TextStyle = copy(
+    /**
+     * Optical tracking: the larger the size, the tighter the letters; the smaller
+     * and more "label-like", the looser.
+     *
+     * This is the one typographic adjustment that separates a type scale that was
+     * merely *picked* from one that was *set*: a 36 sp headline tracked like 12 sp
+     * body text reads as loose and cheap, and a 12 sp label tracked like a headline
+     * reads as cramped. The numbers are small on purpose — tracking that is visible
+     * as tracking is already wrong.
+     */
+    fun TextStyle.shift(
+        lineBreak: LineBreak = LineBreak.Simple,
+        tracking: Float = 0f,
+    ): TextStyle = copy(
         fontFamily = uiFontFamily,
         fontSize = (fontSize.value + textScaleDelta).coerceAtLeast(1f).sp,
         lineHeight = (lineHeight.value + textScaleDelta).coerceAtLeast(1f).sp,
+        letterSpacing = tracking.sp,
         fontFeatureSettings = uiFontFeatures,
         lineBreak = lineBreak,
     ).piPrecise()
@@ -627,31 +641,31 @@ private fun piTypography(
     return base.copy(
         displayLarge = base.displayLarge.copy(
             fontSize = 36.sp, lineHeight = 44.sp, fontWeight = FontWeight.SemiBold,
-        ).shift(LineBreak.Heading),
+        ).shift(LineBreak.Heading, tracking = -0.6f),
         displayMedium = base.displayMedium.copy(
             fontSize = 32.sp, lineHeight = 40.sp, fontWeight = FontWeight.SemiBold,
-        ).shift(LineBreak.Heading),
+        ).shift(LineBreak.Heading, tracking = -0.5f),
         displaySmall = base.displaySmall.copy(
             fontSize = 28.sp, lineHeight = 36.sp, fontWeight = FontWeight.Medium,
-        ).shift(LineBreak.Heading),
+        ).shift(LineBreak.Heading, tracking = -0.4f),
         headlineLarge = base.headlineLarge.copy(
             fontSize = 26.sp, lineHeight = 34.sp, fontWeight = FontWeight.SemiBold,
-        ).shift(LineBreak.Heading),
+        ).shift(LineBreak.Heading, tracking = -0.35f),
         headlineMedium = base.headlineMedium.copy(
             fontSize = 24.sp, lineHeight = 31.sp, fontWeight = FontWeight.SemiBold,
-        ).shift(LineBreak.Heading),
+        ).shift(LineBreak.Heading, tracking = -0.3f),
         headlineSmall = base.headlineSmall.copy(
             fontSize = 22.sp, lineHeight = 28.sp, fontWeight = FontWeight.SemiBold,
-        ).shift(LineBreak.Heading),
+        ).shift(LineBreak.Heading, tracking = -0.25f),
         titleLarge = base.titleLarge.copy(
             fontSize = 19.sp, lineHeight = 26.sp, fontWeight = FontWeight.SemiBold,
-        ).shift(LineBreak.Heading),
+        ).shift(LineBreak.Heading, tracking = -0.2f),
         titleMedium = base.titleMedium.copy(
             fontSize = 17.sp, lineHeight = 24.sp, fontWeight = FontWeight.SemiBold,
-        ).shift(LineBreak.Heading),
+        ).shift(LineBreak.Heading, tracking = -0.15f),
         titleSmall = base.titleSmall.copy(
             fontSize = 15.sp, lineHeight = 22.sp, fontWeight = FontWeight.SemiBold,
-        ).shift(LineBreak.Heading),
+        ).shift(LineBreak.Heading, tracking = -0.1f),
         bodyLarge = base.bodyLarge.copy(
             fontSize = 15.sp, lineHeight = 23.sp, fontWeight = FontWeight.Normal,
         ).shift(LineBreak.Paragraph),
@@ -663,13 +677,13 @@ private fun piTypography(
         ).shift(LineBreak.Paragraph),
         labelLarge = base.labelLarge.copy(
             fontSize = 14.sp, lineHeight = 20.sp, fontWeight = FontWeight.Medium,
-        ).shift(),
+        ).shift(tracking = 0.1f),
         labelMedium = base.labelMedium.copy(
             fontSize = 12.sp, lineHeight = 16.sp, fontWeight = FontWeight.Medium,
-        ).shift(),
+        ).shift(tracking = 0.2f),
         labelSmall = base.labelSmall.copy(
             fontSize = 12.sp, lineHeight = 16.sp, fontWeight = FontWeight.Normal,
-        ).shift(),
+        ).shift(tracking = 0.3f),
     )
 }
 

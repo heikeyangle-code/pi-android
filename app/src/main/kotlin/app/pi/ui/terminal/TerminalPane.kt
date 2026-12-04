@@ -16,8 +16,6 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -46,7 +44,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -58,6 +55,11 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import app.pi.i18n.tr
+import app.pi.ui.components.PiDepth
+import app.pi.ui.components.PiHaptic
+import app.pi.ui.components.piClickable
+import app.pi.ui.components.piSurface
+import app.pi.ui.theme.PiMotion
 import app.pi.ui.theme.PiTheme
 import com.termux.terminal.KeyHandler
 import com.termux.terminal.TerminalSession
@@ -326,9 +328,13 @@ fun TerminalPane(
                 val msg = toastMessage ?: return@AnimatedVisibility
                 Box(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(palette.chromeBg.copy(alpha = 0.95f))
-                        .border(0.5.dp, palette.border, RoundedCornerShape(8.dp))
+                        .piSurface(
+                            depth = PiDepth.Floating,
+                            shape = RoundedCornerShape(8.dp),
+                            containerColor = palette.chromeBg.copy(alpha = 0.95f),
+                            borderColor = palette.border,
+                            borderWidth = 0.5.dp,
+                        )
                         .padding(horizontal = 12.dp, vertical = 5.dp),
                 ) {
                     Text(
@@ -454,10 +460,18 @@ private fun SmallBannerButton(
     val fg = if (accent) palette.accent else palette.foreground.copy(alpha = 0.85f)
     Row(
         modifier = Modifier
-            .clip(shape)
-            .background(bg, shape)
-            .border(0.5.dp, if (accent) palette.accent.copy(alpha = 0.4f) else palette.border, shape)
-            .clickable(onClick = onClick)
+            .piSurface(
+                depth = PiDepth.Flat,
+                shape = shape,
+                containerColor = bg,
+                borderColor = if (accent) palette.accent.copy(alpha = 0.4f) else palette.border,
+                borderWidth = 0.5.dp,
+            )
+            .piClickable(
+                pressedScale = PiMotion.pressScale,
+                haptic = PiHaptic.Tick,
+                onClick = onClick,
+            )
             .padding(horizontal = 10.dp, vertical = 5.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -500,10 +514,18 @@ private fun TerminalEmptyOrErrorState(
         val shape = RoundedCornerShape(10.dp)
         Row(
             modifier = Modifier
-                .clip(shape)
-                .background(palette.accent.copy(alpha = 0.18f), shape)
-                .border(0.5.dp, palette.accent.copy(alpha = 0.5f), shape)
-                .clickable(onClick = onLaunch)
+                .piSurface(
+                    depth = PiDepth.Flat,
+                    shape = shape,
+                    containerColor = palette.accent.copy(alpha = 0.18f),
+                    borderColor = palette.accent.copy(alpha = 0.5f),
+                    borderWidth = 0.5.dp,
+                )
+                .piClickable(
+                    pressedScale = PiMotion.pressScale,
+                    haptic = PiHaptic.Confirm,
+                    onClick = onLaunch,
+                )
                 .padding(horizontal = 16.dp, vertical = 9.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {

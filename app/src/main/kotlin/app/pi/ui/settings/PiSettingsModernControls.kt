@@ -1,9 +1,7 @@
 package app.pi.ui.settings
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -16,7 +14,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -25,15 +22,20 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalView
-import app.pi.ui.components.PiTactile
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.pi.i18n.tr
 import app.pi.ui.components.EffectiveKind
+import app.pi.ui.components.PiDepth
+import app.pi.ui.components.PiHaptic
+import app.pi.ui.components.PiSectionHeader
 import app.pi.ui.components.PiType
+import app.pi.ui.components.piClickable
+import app.pi.ui.components.piSurface
 import app.pi.ui.theme.PiFontFeatures
+import app.pi.ui.theme.PiMotion
+import app.pi.ui.theme.PiShapes
 import app.pi.ui.theme.PiSpacing
 import app.pi.ui.theme.PiTheme
 import androidx.compose.ui.graphics.graphicsLayer
@@ -47,29 +49,14 @@ internal fun PiSettingsSectionHeader(
     modifier: Modifier = Modifier,
     trailing: (@Composable () -> Unit)? = null,
 ) {
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(
-                start = PiSettingsMetrics.pageHorizontal + PiSpacing.small,
-                end = PiSettingsMetrics.pageHorizontal,
-            ),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(
-            text = title,
-            style = PiTheme.text.meta.copy(fontWeight = FontWeight.Medium),
-            color = PiTheme.palette.muted,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f, fill = false),
-        )
-        if (trailing != null) {
-            Spacer(Modifier.width(8.dp))
-            trailing()
-        }
-    }
+    PiSectionHeader(
+        label = title,
+        modifier = modifier.padding(
+            start = PiSettingsMetrics.pageHorizontal + PiSpacing.small,
+            end = PiSettingsMetrics.pageHorizontal,
+        ),
+        aside = trailing,
+    )
 }
 
 /**
@@ -89,7 +76,6 @@ internal fun PiInlineSegmentRow(
     enabled: Boolean = true,
     highlighted: Boolean = false,
 ) {
-    val view = LocalView.current
     val isDark = PiTheme.isDark
     val accent = PiTheme.palette.accent
     val trackBg = if (isDark) MaterialTheme.colorScheme.surfaceContainerLow else MaterialTheme.colorScheme.surfaceContainer
@@ -162,11 +148,15 @@ internal fun PiInlineSegmentRow(
                 )
             }
         }
-        Surface(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(10.dp),
-            color = trackBg,
-            border = BorderStroke(PiSpacing.hairlineThin, trackBorder),
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .piSurface(
+                    depth = PiDepth.Flat,
+                    shape = RoundedCornerShape(10.dp),
+                    containerColor = trackBg,
+                    borderColor = trackBorder,
+                ),
         ) {
             Row(
                 modifier = Modifier
@@ -186,10 +176,12 @@ internal fun PiInlineSegmentRow(
                                 color = if (active) activeBorder else Color.Transparent,
                                 shape = RoundedCornerShape(7.dp),
                             )
-                            .clickable(enabled = enabled) {
-                                PiTactile.tick(view)
-                                onSelect(wire)
-                            }
+                            .piClickable(
+                                enabled = enabled,
+                                pressedScale = PiMotion.pressScale,
+                                haptic = PiHaptic.Tick,
+                                onClick = { onSelect(wire) },
+                            )
                             .padding(vertical = 8.dp, horizontal = 4.dp),
                         contentAlignment = Alignment.Center,
                     ) {
@@ -229,7 +221,6 @@ internal fun <T> PiInlinePresetRow(
     enabled: Boolean = true,
     highlighted: Boolean = false,
 ) {
-    val view = LocalView.current
     val palette = PiTheme.palette
     val isDark = PiTheme.isDark
     val pillBg = if (isDark) MaterialTheme.colorScheme.surfaceContainerHigh else MaterialTheme.colorScheme.surfaceContainer
@@ -281,12 +272,20 @@ internal fun <T> PiInlinePresetRow(
                     }
                 }
                 Spacer(Modifier.width(8.dp))
-                Surface(
-                    onClick = { onCustomClick?.invoke() },
-                    enabled = enabled && onCustomClick != null,
-                    shape = RoundedCornerShape(8.dp),
-                    color = pillBg,
-                    border = BorderStroke(PiSpacing.hairlineThin, MaterialTheme.colorScheme.outlineVariant),
+                Box(
+                    modifier = Modifier
+                        .piSurface(
+                            depth = PiDepth.Flat,
+                            shape = RoundedCornerShape(8.dp),
+                            containerColor = pillBg,
+                            borderColor = MaterialTheme.colorScheme.outlineVariant,
+                        )
+                        .piClickable(
+                            enabled = enabled && onCustomClick != null,
+                            pressedScale = PiMotion.pressScale,
+                            haptic = PiHaptic.Tick,
+                            onClick = { onCustomClick?.invoke() },
+                        ),
                 ) {
                     Text(
                         text = if (onCustomClick != null) "$valueText ✎" else valueText,
@@ -317,18 +316,21 @@ internal fun <T> PiInlinePresetRow(
         ) {
             presets.forEach { (value, label) ->
                 val active = selected == value
-                Surface(
-                    onClick = {
-                        PiTactile.tick(view)
-                        onSelect(value)
-                    },
-                    enabled = enabled,
-                    shape = RoundedCornerShape(9.dp),
-                    color = if (active) palette.accent.copy(alpha = 0.14f) else MaterialTheme.colorScheme.surfaceContainerLow,
-                    border = BorderStroke(
-                        if (active) 1.dp else PiSpacing.hairlineThin,
-                        if (active) palette.accent.copy(alpha = 0.55f) else MaterialTheme.colorScheme.outlineVariant,
-                    ),
+                Box(
+                    modifier = Modifier
+                        .piSurface(
+                            depth = PiDepth.Flat,
+                            shape = RoundedCornerShape(9.dp),
+                            containerColor = if (active) palette.accent.copy(alpha = 0.14f) else MaterialTheme.colorScheme.surfaceContainerLow,
+                            borderColor = if (active) palette.accent.copy(alpha = 0.55f) else MaterialTheme.colorScheme.outlineVariant,
+                            borderWidth = if (active) 1.dp else PiSpacing.hairlineThin,
+                        )
+                        .piClickable(
+                            enabled = enabled,
+                            pressedScale = PiMotion.pressScale,
+                            haptic = PiHaptic.Tick,
+                            onClick = { onSelect(value) },
+                        ),
                 ) {
                     Text(
                         text = label,
@@ -343,12 +345,20 @@ internal fun <T> PiInlinePresetRow(
                 }
             }
             if (onCustomClick != null) {
-                Surface(
-                    onClick = onCustomClick,
-                    enabled = enabled,
-                    shape = RoundedCornerShape(9.dp),
-                    color = Color.Transparent,
-                    border = BorderStroke(PiSpacing.hairlineThin, MaterialTheme.colorScheme.outlineVariant),
+                Box(
+                    modifier = Modifier
+                        .piSurface(
+                            depth = PiDepth.Flat,
+                            shape = RoundedCornerShape(9.dp),
+                            containerColor = Color.Transparent,
+                            borderColor = MaterialTheme.colorScheme.outlineVariant,
+                        )
+                        .piClickable(
+                            enabled = enabled,
+                            pressedScale = PiMotion.pressScale,
+                            haptic = PiHaptic.Tick,
+                            onClick = onCustomClick,
+                        ),
                 ) {
                     Text(
                         text = tr("自定义", "Custom"),
@@ -376,10 +386,19 @@ internal fun PiEffectivePill(
         EffectiveKind.RestartApp -> tr("重启 App", "Relaunch")
         EffectiveKind.Immediate -> return
     }
-    Surface(
-        onClick = onClick,
-        shape = RoundedCornerShape(999.dp),
-        color = PiTheme.palette.warning.copy(alpha = 0.12f),
+    Box(
+        modifier = Modifier
+            .piSurface(
+                depth = PiDepth.Flat,
+                shape = PiShapes.chip,
+                containerColor = PiTheme.palette.warning.copy(alpha = 0.12f),
+                borderWidth = 0.dp,
+            )
+            .piClickable(
+                pressedScale = PiMotion.pressScale,
+                haptic = PiHaptic.Tick,
+                onClick = onClick,
+            ),
     ) {
         Text(
             text = label,

@@ -11,18 +11,12 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.app.ActivityCompat
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
-import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -47,7 +41,6 @@ import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -78,9 +71,13 @@ import app.pi.bridge.DeviceCapabilityStore
 import app.pi.bridge.DeviceShizuku
 import app.pi.i18n.tr
 import app.pi.ui.PiTopBar
+import app.pi.ui.components.PiDepth
+import app.pi.ui.components.PiHaptic
+import app.pi.ui.components.PiIconTile
 import app.pi.ui.components.PiSecondaryButton
-import app.pi.ui.components.piPressScale
 import app.pi.ui.components.PiType
+import app.pi.ui.components.piClickable
+import app.pi.ui.components.piSurface
 import app.pi.ui.rememberPiScreenVisible
 import app.pi.ui.settings.PiSettingsCard
 import app.pi.ui.settings.PiSettingsCardShape
@@ -88,6 +85,7 @@ import app.pi.ui.settings.PiSettingsHairline
 import app.pi.ui.settings.PiSettingsMetrics
 import app.pi.ui.settings.PiSettingsSwitch
 import app.pi.ui.settings.settingsPageTopInset
+import app.pi.ui.theme.PiMotion
 import app.pi.ui.theme.PiSpacing
 import app.pi.ui.theme.PiTheme
 import kotlinx.coroutines.Dispatchers
@@ -256,11 +254,14 @@ fun DeviceCapabilityScreen(
                                     color = palette.error,
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(8.dp))
-                                        .clickable {
-                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                            DeviceCapability.entries.forEach { store.setEnabled(it, false) }
-                                            refresh()
-                                        }
+                                        .piClickable(
+                                            pressedScale = PiMotion.pressScale,
+                                            haptic = PiHaptic.Reject,
+                                            onClick = {
+                                                DeviceCapability.entries.forEach { store.setEnabled(it, false) }
+                                                refresh()
+                                            },
+                                        )
                                         .padding(horizontal = 8.dp, vertical = 4.dp),
                                 )
                             }
@@ -439,7 +440,11 @@ fun DeviceCapabilityScreen(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clickable { diagnosticsExpanded = !diagnosticsExpanded }
+                                .piClickable(
+                                    pressedScale = PiMotion.pressScaleSubtle,
+                                    haptic = PiHaptic.Click,
+                                    onClick = { diagnosticsExpanded = !diagnosticsExpanded },
+                                )
                                 .padding(horizontal = 16.dp, vertical = 14.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -464,7 +469,7 @@ fun DeviceCapabilityScreen(
                             }
                             val chevronRotation by animateFloatAsState(
                                 targetValue = if (diagnosticsExpanded) 180f else 0f,
-                                animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMedium),
+                                animationSpec = PiMotion.quick(),
                                 label = "diag-chevron",
                             )
                             Icon(
@@ -477,11 +482,11 @@ fun DeviceCapabilityScreen(
                         AnimatedVisibility(
                             visible = diagnosticsExpanded,
                             enter = expandVertically(
-                                animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow),
-                            ) + fadeIn(tween(150)),
+                                animationSpec = PiMotion.gentle(),
+                            ) + fadeIn(PiMotion.tweenQuick()),
                             exit = shrinkVertically(
-                                animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMedium),
-                            ) + fadeOut(tween(120)),
+                                animationSpec = PiMotion.quick(),
+                            ) + fadeOut(PiMotion.tweenFast()),
                         ) {
                             Column {
                                 PiSettingsHairline()
@@ -556,20 +561,14 @@ private fun CapabilityGroupCard(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                Surface(
+                PiIconTile(
+                    icon = icon,
+                    size = 36.dp,
+                    iconSize = 20.dp,
                     shape = PiSettingsCardShape,
-                    color = if (state.usable) palette.accent.copy(alpha = 0.14f) else palette.selectedBg,
-                    modifier = Modifier.size(36.dp),
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = icon,
-                            contentDescription = null,
-                            tint = if (state.usable) palette.accent else palette.muted,
-                            modifier = Modifier.size(20.dp),
-                        )
-                    }
-                }
+                    tone = if (state.usable) palette.accent else palette.muted,
+                    contentDescription = null,
+                )
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(
                         text = title,
@@ -597,16 +596,21 @@ private fun CapabilityGroupCard(
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 for (tool in tools) {
-                    Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f),
-                        border = BorderStroke(0.5.dp, palette.borderMuted.copy(alpha = 0.55f)),
+                    Box(
+                        modifier = Modifier
+                            .piSurface(
+                                depth = PiDepth.Flat,
+                                shape = RoundedCornerShape(8.dp),
+                                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f),
+                                borderColor = palette.borderMuted,
+                                borderWidth = 0.5.dp,
+                            )
+                            .padding(horizontal = 8.dp, vertical = 3.dp),
                     ) {
                         Text(
                             text = tool,
                             style = PiTheme.text.monoSmall,
                             color = palette.text.copy(alpha = 0.86f),
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
                         )
                     }
                 }
@@ -614,13 +618,12 @@ private fun CapabilityGroupCard(
             AnimatedVisibility(
                 visible = state.enabled,
                 enter = expandVertically(
-                    animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow),
-                ) + fadeIn(tween(150)),
+                    animationSpec = PiMotion.gentle(),
+                ) + fadeIn(PiMotion.tweenQuick()),
                 exit = shrinkVertically(
-                    animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMedium),
-                ) + fadeOut(tween(120)),
+                    animationSpec = PiMotion.quick(),
+                ) + fadeOut(PiMotion.tweenFast()),
             ) {
-                val pauseInteraction = remember { MutableInteractionSource() }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -640,11 +643,13 @@ private fun CapabilityGroupCard(
                         style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
                         color = palette.accent,
                         modifier = Modifier
-                            .piPressScale(pauseInteraction, pressedScale = 0.94f)
                             .clip(RoundedCornerShape(8.dp))
-                            .clickable(interactionSource = pauseInteraction, indication = null) {
-                                onSessionPause(state.enabledForSession)
-                            }
+                            .piClickable(
+                                indication = null,
+                                pressedScale = PiMotion.pressScale,
+                                haptic = PiHaptic.Tick,
+                                onClick = { onSessionPause(state.enabledForSession) },
+                            )
                             .padding(horizontal = 8.dp, vertical = 4.dp),
                     )
                 }

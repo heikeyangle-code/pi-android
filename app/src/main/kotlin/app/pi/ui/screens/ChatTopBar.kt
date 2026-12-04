@@ -80,9 +80,14 @@ import app.pi.i18n.tr
 import app.pi.ui.PiEngineStatusDot
 import app.pi.ui.chat.ChatAction
 import app.pi.ui.chat.activity.ActivityDisplayMode
+import app.pi.ui.components.PiDepth
+import app.pi.ui.components.PiHaptic
 import app.pi.ui.components.PiSheet
 import app.pi.ui.components.PiType
+import app.pi.ui.components.piClickable
 import app.pi.ui.components.piPressScale
+import app.pi.ui.components.piSurface
+import app.pi.ui.theme.PiMotion
 import app.pi.ui.theme.PiSpacing
 import app.pi.ui.theme.PiTheme
 import app.pi.ui.theme.engineStateTone
@@ -362,55 +367,20 @@ private fun FloatingTopCapsule(
 ) {
     val palette = PiTheme.palette
     val isDark = PiTheme.isDark
-    val capsuleShape = RoundedCornerShape(21.dp)
-    val surfaceBrush = remember(palette.cardBg, palette.pageBg, isDark) {
-        if (isDark) {
-            Brush.verticalGradient(
-                colors = listOf(
-                    lerp(palette.cardBg, Color.White, 0.085f).copy(alpha = 0.96f),
-                    palette.cardBg.copy(alpha = 0.94f),
-                ),
-            )
-        } else {
-            Brush.verticalGradient(
-                colors = listOf(
-                    lerp(palette.cardBg, Color.White, 0.55f).copy(alpha = 0.98f),
-                    lerp(palette.cardBg, palette.pageBg, 0.16f).copy(alpha = 0.96f),
-                ),
-            )
-        }
-    }
-    val rimBrush = remember(palette.borderMuted, isDark, scrolled) {
-        if (isDark) {
-            Brush.verticalGradient(
-                colors = listOf(
-                    Color.White.copy(alpha = if (scrolled) 0.19f else 0.15f),
-                    palette.borderMuted.copy(alpha = if (scrolled) 0.42f else 0.30f),
-                ),
-            )
-        } else {
-            Brush.verticalGradient(
-                colors = listOf(
-                    Color.White.copy(alpha = 0.95f),
-                    palette.borderMuted.copy(alpha = if (scrolled) 0.55f else 0.38f),
-                ),
-            )
-        }
-    }
-    val shadowTint = remember(isDark) {
-        Color.Black.copy(alpha = if (isDark) 0.55f else 0.18f)
-    }
     Box(
-        modifier = modifier
-            .shadow(
-                elevation = if (scrolled) 7.dp else 3.dp,
-                shape = capsuleShape,
-                ambientColor = shadowTint,
-                spotColor = shadowTint,
-            )
-            .clip(capsuleShape)
-            .background(surfaceBrush)
-            .border(width = 0.75.dp, brush = rimBrush, shape = capsuleShape),
+        modifier = modifier.piSurface(
+            depth = PiDepth.Floating,
+            shape = RoundedCornerShape(21.dp),
+            containerColor = palette.cardBg,
+            // The capsule is the one surface whose depth is a *state*: it sharpens
+            // as the transcript scrolls under it, so the level's own numbers are
+            // overridden here instead of forking a second material implementation.
+            elevation = if (scrolled) 7.dp else 3.dp,
+            shadowAlpha = if (isDark) 0.55f else 0.18f,
+            rimTopAlpha = if (isDark) (if (scrolled) 0.19f else 0.15f) else 0.95f,
+            borderWidth = 0.75.dp,
+            surfaceAlpha = if (isDark) 0.95f else 0.97f,
+        ),
     ) {
         content()
     }
@@ -789,16 +759,20 @@ private fun PromptJumpButton(
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
-    val isDark = PiTheme.isDark
-    val shape = RoundedCornerShape(10.dp)
-    val bg = if (isDark) MaterialTheme.colorScheme.surfaceContainerHighest else Color.White
-    val borderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = if (isDark) 0.55f else 0.80f)
     Row(
         modifier = modifier
-            .clip(shape)
-            .background(bg)
-            .border(PiSpacing.hairlineThin, borderColor, shape)
-            .clickable(role = Role.Button, onClickLabel = label, onClick = onClick)
+            .piSurface(
+                depth = PiDepth.Flat,
+                shape = RoundedCornerShape(10.dp),
+                containerColor = app.pi.ui.components.PiSheetChromeMetrics.sheetControlBg,
+            )
+            .piClickable(
+                role = Role.Button,
+                onClickLabel = label,
+                pressedScale = PiMotion.pressScale,
+                haptic = PiHaptic.Tick,
+                onClick = onClick,
+            )
             .padding(vertical = 8.dp, horizontal = 10.dp),
         horizontalArrangement = Arrangement.Center,
         verticalAlignment = Alignment.CenterVertically,
@@ -827,41 +801,31 @@ private fun QuickTile(
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
-    val isDark = PiTheme.isDark
-    val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
-    val shape = RoundedCornerShape(14.dp)
-    val borderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = if (isDark) 0.50f else 0.72f)
     Column(
         modifier = modifier
-            .clip(shape)
-            .background(app.pi.ui.components.PiSheetChromeMetrics.sheetCardBg)
-            .border(PiSpacing.hairlineThin, borderColor, shape)
-            .clickable(
+            .piSurface(
+                depth = PiDepth.Card,
+                shape = RoundedCornerShape(14.dp),
+                containerColor = app.pi.ui.components.PiSheetChromeMetrics.sheetCardBg,
+            )
+            .piClickable(
                 role = Role.Button,
                 onClickLabel = label,
-                onClick = {
-                    haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
-                    onClick()
-                },
+                pressedScale = PiMotion.pressScale,
+                haptic = PiHaptic.Tick,
+                onClick = onClick,
             )
             .padding(vertical = 12.dp, horizontal = 8.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(7.dp),
     ) {
-        Box(
-            modifier = Modifier
-                .size(34.dp)
-                .clip(RoundedCornerShape(10.dp))
-                .background(app.pi.ui.components.PiSheetChromeMetrics.sheetControlBg),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                modifier = Modifier.size(18.dp),
-                tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.84f),
-            )
-        }
+        app.pi.ui.components.PiIconTile(
+            icon = icon,
+            size = 34.dp,
+            iconSize = 18.dp,
+            containerColor = app.pi.ui.components.PiSheetChromeMetrics.sheetControlBg,
+            contentDescription = null,
+        )
         Text(
             text = label,
             style = PiTheme.text.meta.copy(fontWeight = FontWeight.Medium),
@@ -877,9 +841,6 @@ private fun ActionGroupCard(
     title: String,
     content: @Composable () -> Unit,
 ) {
-    val isDark = PiTheme.isDark
-    val shape = RoundedCornerShape(14.dp)
-    val borderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = if (isDark) 0.50f else 0.72f)
     Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
         Text(
             text = title,
@@ -887,12 +848,11 @@ private fun ActionGroupCard(
             style = PiTheme.text.meta.copy(fontWeight = FontWeight.Medium),
             color = PiTheme.palette.muted,
         )
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(shape)
-                .background(app.pi.ui.components.PiSheetChromeMetrics.sheetCardBg)
-                .border(PiSpacing.hairlineThin, borderColor, shape),
+        app.pi.ui.components.PiCard(
+            modifier = Modifier.fillMaxWidth(),
+            depth = PiDepth.Card,
+            shape = RoundedCornerShape(14.dp),
+            containerColor = app.pi.ui.components.PiSheetChromeMetrics.sheetCardBg,
         ) {
             content()
         }
@@ -911,7 +871,11 @@ private fun SheetActionRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick)
+            .piClickable(
+                pressedScale = PiMotion.pressScaleSubtle,
+                haptic = PiHaptic.Click,
+                onClick = onClick,
+            )
             .padding(horizontal = 14.dp, vertical = 11.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),

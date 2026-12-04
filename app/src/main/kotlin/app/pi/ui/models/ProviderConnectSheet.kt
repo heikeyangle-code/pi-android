@@ -1,9 +1,5 @@
 package app.pi.ui.models
 
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -25,7 +21,6 @@ import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -37,7 +32,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -46,12 +40,18 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.pi.host.HostAuth
 import app.pi.i18n.tr
+import app.pi.ui.components.PiDepth
+import app.pi.ui.components.PiHaptic
+import app.pi.ui.components.PiIconTile
 import app.pi.ui.components.PiSheet
 import app.pi.ui.components.PiSpinner
+import app.pi.ui.components.piClickable
+import app.pi.ui.components.piSurface
 import app.pi.ui.settings.PiEditorField
 import app.pi.ui.settings.PiSettingsChip
 import app.pi.ui.settings.PiSettingsDialog
 import app.pi.ui.settings.PiSettingsMetrics
+import app.pi.ui.theme.PiMotion
 import app.pi.ui.theme.PiShapes
 import app.pi.ui.theme.PiSpacing
 import app.pi.ui.theme.PiTheme
@@ -291,14 +291,21 @@ internal fun ProviderSheet(
             note?.let { n ->
                 item(key = "note", contentType = "info_note") {
                     val tone = if (noteWarning) palette.warning else palette.success
-                    Surface(
-                        onClick = { note = null },
+                    Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = PiSettingsMetrics.pageHorizontal),
-                        shape = RoundedCornerShape(12.dp),
-                        color = tone.copy(alpha = 0.09f),
-                        border = BorderStroke(PiSpacing.hairlineThin, tone.copy(alpha = 0.35f)),
+                            .padding(horizontal = PiSettingsMetrics.pageHorizontal)
+                            .piSurface(
+                                depth = PiDepth.Card,
+                                shape = RoundedCornerShape(12.dp),
+                                containerColor = tone.copy(alpha = 0.09f),
+                                borderColor = tone,
+                            )
+                            .piClickable(
+                                pressedScale = PiMotion.pressScaleSubtle,
+                                haptic = PiHaptic.Click,
+                                onClick = { note = null },
+                            ),
                     ) {
                         Text(
                             n,
@@ -320,26 +327,13 @@ internal fun ProviderSheet(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                             ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(36.dp)
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-                                        .border(
-                                            PiSpacing.hairlineThin,
-                                            if (provider.usingOAuth) palette.accent.copy(alpha = 0.42f)
-                                            else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f),
-                                            RoundedCornerShape(10.dp),
-                                        ),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Icon(
-                                        imageVector = if (isSub) Icons.Filled.VerifiedUser else Icons.Filled.Language,
-                                        contentDescription = null,
-                                        tint = if (provider.usingOAuth) palette.accent else MaterialTheme.colorScheme.onSurface,
-                                        modifier = Modifier.size(18.dp),
-                                    )
-                                }
+                                PiIconTile(
+                                    icon = if (isSub) Icons.Filled.VerifiedUser else Icons.Filled.Language,
+                                    size = 36.dp,
+                                    iconSize = 18.dp,
+                                    tone = if (provider.usingOAuth) palette.accent else null,
+                                    contentDescription = null,
+                                )
                                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
@@ -429,25 +423,12 @@ internal fun ProviderSheet(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                             ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(36.dp)
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-                                        .border(
-                                            PiSpacing.hairlineThin,
-                                            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f),
-                                            RoundedCornerShape(10.dp),
-                                        ),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Filled.Key,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.onSurface,
-                                        modifier = Modifier.size(18.dp),
-                                    )
-                                }
+                                PiIconTile(
+                                    icon = Icons.Filled.Key,
+                                    size = 36.dp,
+                                    iconSize = 18.dp,
+                                    contentDescription = null,
+                                )
                                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
@@ -496,39 +477,44 @@ internal fun ProviderSheet(
                                     },
                                     secret = true,
                                     labelTrailing = {
-                                        Surface(
-                                            onClick = {
-                                                val pasted = clipboard.readText()?.trim().orEmpty()
-                                                if (pasted.isNotEmpty()) {
-                                                    key = pasted
-                                                    note = tr("已从剪贴板填入 API Key，点下方按钮保存。", "Pasted API key from clipboard. Tap Save below.")
-                                                    noteWarning = false
-                                                } else {
-                                                    note = tr("剪贴板里没有可粘贴的文本。", "Clipboard is empty.")
-                                                    noteWarning = true
-                                                }
-                                            },
-                                            shape = RoundedCornerShape(7.dp),
-                                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                            border = BorderStroke(PiSpacing.hairlineThin, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)),
+                                        Row(
+                                            modifier = Modifier
+                                                .piSurface(
+                                                    depth = PiDepth.Flat,
+                                                    shape = RoundedCornerShape(7.dp),
+                                                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                                    borderColor = MaterialTheme.colorScheme.outlineVariant,
+                                                )
+                                                .piClickable(
+                                                    pressedScale = PiMotion.pressScale,
+                                                    haptic = PiHaptic.Tick,
+                                                    onClick = {
+                                                        val pasted = clipboard.readText()?.trim().orEmpty()
+                                                        if (pasted.isNotEmpty()) {
+                                                            key = pasted
+                                                            note = tr("已从剪贴板填入 API Key，点下方按钮保存。", "Pasted API key from clipboard. Tap Save below.")
+                                                            noteWarning = false
+                                                        } else {
+                                                            note = tr("剪贴板里没有可粘贴的文本。", "Clipboard is empty.")
+                                                            noteWarning = true
+                                                        }
+                                                    },
+                                                )
+                                                .padding(horizontal = 8.dp, vertical = 3.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
                                         ) {
-                                            Row(
-                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                            ) {
-                                                Icon(
-                                                    Icons.Filled.ContentPaste,
-                                                    contentDescription = null,
-                                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                    modifier = Modifier.size(13.dp),
-                                                )
-                                                Text(
-                                                    tr("粘贴", "Paste"),
-                                                    style = PiTheme.text.meta.copy(fontWeight = FontWeight.Medium),
-                                                    color = MaterialTheme.colorScheme.onSurface,
-                                                )
-                                            }
+                                            Icon(
+                                                Icons.Filled.ContentPaste,
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.size(13.dp),
+                                            )
+                                            Text(
+                                                tr("粘贴", "Paste"),
+                                                style = PiTheme.text.meta.copy(fontWeight = FontWeight.Medium),
+                                                color = MaterialTheme.colorScheme.onSurface,
+                                            )
                                         }
                                     },
                                     onChange = { key = it },
@@ -647,32 +633,24 @@ internal fun ProviderSheet(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clickable {
-                                    if (custom != null) onEditCustom(custom) else onOverrideBuiltin()
-                                }
+                                .piClickable(
+                                    pressedScale = PiMotion.pressScaleSubtle,
+                                    haptic = PiHaptic.Click,
+                                    onClick = {
+                                        if (custom != null) onEditCustom(custom) else onOverrideBuiltin()
+                                    },
+                                )
                                 .padding(horizontal = ModelsCardPadding, vertical = 13.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(34.dp)
-                                    .clip(RoundedCornerShape(9.dp))
-                                    .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-                                    .border(
-                                        PiSpacing.hairlineThin,
-                                        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f),
-                                        RoundedCornerShape(9.dp),
-                                    ),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Icon(
-                                    Icons.Filled.Tune,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.onSurface,
-                                    modifier = Modifier.size(17.dp),
-                                )
-                            }
+                            PiIconTile(
+                                icon = Icons.Filled.Tune,
+                                size = 34.dp,
+                                iconSize = 17.dp,
+                                shape = RoundedCornerShape(9.dp),
+                                contentDescription = null,
+                            )
                             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
@@ -721,30 +699,23 @@ internal fun ProviderSheet(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clickable { confirmLogout = true }
+                                    .piClickable(
+                                        pressedScale = PiMotion.pressScaleSubtle,
+                                        haptic = PiHaptic.Reject,
+                                        onClick = { confirmLogout = true },
+                                    )
                                     .padding(horizontal = ModelsCardPadding, vertical = 13.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                             ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(34.dp)
-                                        .clip(RoundedCornerShape(9.dp))
-                                        .background(palette.error.copy(alpha = 0.08f))
-                                        .border(
-                                            PiSpacing.hairlineThin,
-                                            palette.error.copy(alpha = 0.28f),
-                                            RoundedCornerShape(9.dp),
-                                        ),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Icon(
-                                        Icons.AutoMirrored.Filled.Logout,
-                                        contentDescription = null,
-                                        tint = palette.error,
-                                        modifier = Modifier.size(17.dp),
-                                    )
-                                }
+                                PiIconTile(
+                                    icon = Icons.AutoMirrored.Filled.Logout,
+                                    size = 34.dp,
+                                    iconSize = 17.dp,
+                                    shape = RoundedCornerShape(9.dp),
+                                    tone = palette.error,
+                                    contentDescription = null,
+                                )
                                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
                                     Text(
                                         if (provider.usingOAuth) tr("退出登录", "Sign Out") else tr("移除已保存凭据", "Remove Saved Credentials"),
@@ -804,8 +775,12 @@ internal fun ProviderSheet(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = PiSettingsMetrics.pageHorizontal)
-                            .clip(sliceShape)
-                            .background(MaterialTheme.colorScheme.surfaceContainerLow),
+                            .piSurface(
+                                depth = PiDepth.Flat,
+                                shape = sliceShape,
+                                containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                                borderWidth = 0.dp,
+                            ),
                     ) {
                         if (!isFirst) ModelsDivider()
                         ModelRow(
@@ -940,11 +915,15 @@ private fun LoginProgress(
             }
         }
         l.code?.let { code ->
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                shape = PiShapes.card,
-                color = app.pi.ui.components.PiSheetChromeMetrics.sheetCardBg,
-                border = BorderStroke(0.5.dp, palette.borderAccent.copy(alpha = 0.55f)),
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .piSurface(
+                        depth = PiDepth.Card,
+                        shape = PiShapes.card,
+                        containerColor = app.pi.ui.components.PiSheetChromeMetrics.sheetCardBg,
+                        borderColor = palette.borderAccent,
+                    ),
             ) {
                 Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(tr("设备验证码", "Device Verification Code"), style = PiTheme.text.meta, color = palette.muted)
@@ -986,13 +965,20 @@ private fun LoginProgress(
                         Text(pr.message, style = PiTheme.text.prose.copy(fontWeight = FontWeight.Medium), color = palette.text)
                     }
                     pr.options.forEach { opt ->
-                        Surface(
+                        Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clickable { onAnswer(pr, opt.id) },
-                            shape = PiShapes.card,
-                            color = app.pi.ui.components.PiSheetChromeMetrics.sheetCardBg,
-                            border = BorderStroke(0.5.dp, palette.borderMuted.copy(alpha = 0.65f)),
+                                .piSurface(
+                                    depth = PiDepth.Card,
+                                    shape = PiShapes.card,
+                                    containerColor = app.pi.ui.components.PiSheetChromeMetrics.sheetCardBg,
+                                    borderColor = palette.borderMuted,
+                                )
+                                .piClickable(
+                                    pressedScale = PiMotion.pressScaleSubtle,
+                                    haptic = PiHaptic.Click,
+                                    onClick = { onAnswer(pr, opt.id) },
+                                ),
                         ) {
                             Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                 Text(opt.label, style = PiTheme.text.prose.copy(fontWeight = FontWeight.Medium), color = palette.text)
@@ -1033,9 +1019,17 @@ private fun LoginProgress(
                         trailing = {
                             Box(
                                 modifier = Modifier
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .background(palette.accent.copy(alpha = 0.12f))
-                                    .clickable(onClick = onPastePrompt)
+                                    .piSurface(
+                                        depth = PiDepth.Flat,
+                                        shape = RoundedCornerShape(6.dp),
+                                        containerColor = palette.accent.copy(alpha = 0.12f),
+                                        borderWidth = 0.dp,
+                                    )
+                                    .piClickable(
+                                        pressedScale = PiMotion.pressScale,
+                                        haptic = PiHaptic.Tick,
+                                        onClick = onPastePrompt,
+                                    )
                                     .padding(horizontal = 8.dp, vertical = 3.dp),
                             ) {
                                 Text(
@@ -1058,11 +1052,15 @@ private fun LoginProgress(
             }
         }
         l.error?.let {
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(10.dp),
-                color = palette.error.copy(alpha = 0.10f),
-                border = BorderStroke(0.5.dp, palette.error.copy(alpha = 0.35f)),
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .piSurface(
+                        depth = PiDepth.Flat,
+                        shape = RoundedCornerShape(10.dp),
+                        containerColor = palette.error.copy(alpha = 0.10f),
+                        borderColor = palette.error,
+                    ),
             ) {
                 Text(
                     it,

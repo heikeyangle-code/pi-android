@@ -2,7 +2,6 @@ package app.pi.ui.extension
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -10,7 +9,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -22,8 +20,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.foundation.LocalIndication
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
@@ -48,10 +44,8 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
@@ -68,9 +62,15 @@ import app.pi.ui.blocks.BlockCardRowPadding
 import app.pi.ui.blocks.ExpandLabel
 import app.pi.ui.blocks.toggleContent
 import app.pi.ui.components.LocalPiSheetDismiss
+import app.pi.ui.components.PiDepth
+import app.pi.ui.components.PiHaptic
+import app.pi.ui.components.PiIconTile
+import app.pi.ui.components.PiSectionHeader
 import app.pi.ui.components.PiSheet
-import app.pi.ui.components.piPressScale
 import app.pi.ui.components.PiType
+import app.pi.ui.components.piClickable
+import app.pi.ui.components.piSurface
+import app.pi.ui.theme.PiMotion
 import app.pi.ui.theme.PiSpacing
 import app.pi.ui.theme.PiTheme
 import kotlinx.coroutines.delay
@@ -93,7 +93,6 @@ fun ExtensionFooterStatusStrip(
 ) {
     if (statuses.isEmpty()) return
     val palette = PiTheme.palette
-    val haptic = LocalHapticFeedback.current
     val pillShape = RoundedCornerShape(8.dp)
     Row(
         modifier = modifier
@@ -114,10 +113,19 @@ fun ExtensionFooterStatusStrip(
                 val text = remember(st.text) { chromeSpans(st.text) }
                 Row(
                     modifier = Modifier
-                        .clip(pillShape)
-                        .background(palette.cardBg)
-                        .border(PiSpacing.hairlineThin, palette.borderMuted.copy(alpha = 0.45f), pillShape)
-                        .clickable(role = Role.Button, onClickLabel = tr("打开扩展中心", "Open extensions"), onClick = onOpenHub)
+                        .piSurface(
+                            depth = PiDepth.Flat,
+                            shape = pillShape,
+                            containerColor = palette.cardBg,
+                            borderColor = palette.borderMuted.copy(alpha = 0.45f),
+                        )
+                        .piClickable(
+                            role = Role.Button,
+                            onClickLabel = tr("打开扩展中心", "Open extensions"),
+                            pressedScale = PiMotion.pressScale,
+                            haptic = PiHaptic.Tick,
+                            onClick = onOpenHub,
+                        )
                         .padding(horizontal = 8.dp, vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(5.dp),
@@ -140,24 +148,22 @@ fun ExtensionFooterStatusStrip(
             }
         }
         val hideLabel = tr("收起状态栏", "Hide status bar")
-        Box(
-            modifier = Modifier
-                .size(26.dp)
-                .clip(CircleShape)
-                .background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f))
-                .clickable(role = Role.Button, onClickLabel = hideLabel) {
-                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    onHide()
-                },
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(
-                imageVector = Icons.Rounded.VisibilityOff,
-                contentDescription = hideLabel,
-                modifier = Modifier.size(13.dp),
-                tint = palette.muted,
-            )
-        }
+        PiIconTile(
+            icon = Icons.Rounded.VisibilityOff,
+            modifier = Modifier.piClickable(
+                role = Role.Button,
+                onClickLabel = hideLabel,
+                pressedScale = PiMotion.pressScaleStrong,
+                haptic = PiHaptic.Tick,
+                onClick = onHide,
+            ),
+            size = 26.dp,
+            iconSize = 13.dp,
+            tone = palette.muted,
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f),
+            shape = CircleShape,
+            contentDescription = hideLabel,
+        )
     }
 }
 
@@ -259,7 +265,6 @@ fun ExtensionWidgetsSheet(
 ) {
     val palette = PiTheme.palette
     val clipboard = rememberPiClipboard()
-    val haptic = LocalHapticFeedback.current
     val statusEntries = remember(statuses) { statusRows(statuses.map { it.key to it.text }) }
     val panelCount = widgets.size + (if (header != null) 1 else 0) + (if (footer != null) 1 else 0)
     val subtitle = buildList {
@@ -299,16 +304,15 @@ fun ExtensionWidgetsSheet(
                 }
                 val closeLabel = tr("关闭", "Close")
                 val sheetDismiss = LocalPiSheetDismiss.current
-                val closeInteraction = remember { MutableInteractionSource() }
                 Box(
                     modifier = Modifier
-                        .piPressScale(closeInteraction, pressedScale = 0.92f)
                         .size(34.dp)
                         .clip(CircleShape)
-                        .clickable(
-                            interactionSource = closeInteraction,
-                            indication = LocalIndication.current,
+                        .piClickable(
+                            role = Role.Button,
                             onClickLabel = closeLabel,
+                            pressedScale = PiMotion.pressScaleStrong,
+                            haptic = PiHaptic.Tick,
                             onClick = { (sheetDismiss ?: onDismiss)() },
                         ),
                     contentAlignment = Alignment.Center,
@@ -334,9 +338,12 @@ fun ExtensionWidgetsSheet(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(noticeShape)
-                            .background(palette.infoBg)
-                            .border(PiSpacing.hairlineThin, palette.borderMuted.copy(alpha = 0.5f), noticeShape)
+                            .piSurface(
+                                depth = PiDepth.Flat,
+                                shape = noticeShape,
+                                containerColor = palette.infoBg,
+                                borderColor = palette.borderMuted.copy(alpha = 0.5f),
+                            )
                             .padding(horizontal = 10.dp, vertical = 7.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -390,9 +397,12 @@ fun ExtensionWidgetsSheet(
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clip(rowShape)
-                                    .background(palette.cardBg)
-                                    .border(PiSpacing.hairlineThin, palette.borderMuted.copy(alpha = 0.45f), rowShape)
+                                    .piSurface(
+                                        depth = PiDepth.Card,
+                                        shape = rowShape,
+                                        containerColor = palette.cardBg,
+                                        borderColor = palette.borderMuted.copy(alpha = 0.45f),
+                                    )
                                     .padding(horizontal = 12.dp, vertical = 9.dp),
                                 verticalArrangement = Arrangement.spacedBy(4.dp),
                             ) {
@@ -420,10 +430,13 @@ fun ExtensionWidgetsSheet(
                                         modifier = Modifier
                                             .size(28.dp)
                                             .clip(CircleShape)
-                                            .clickable(role = Role.Button, onClickLabel = copyLabel) {
-                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                clipboard.copy(chromeText(entry.text))
-                                            },
+                                            .piClickable(
+                                                role = Role.Button,
+                                                onClickLabel = copyLabel,
+                                                pressedScale = PiMotion.pressScaleStrong,
+                                                haptic = PiHaptic.Tick,
+                                                onClick = { clipboard.copy(chromeText(entry.text)) },
+                                            ),
                                         contentAlignment = Alignment.Center,
                                     ) {
                                         Icon(
@@ -540,14 +553,21 @@ fun ExtensionWidgetsSheet(
                             val desc = sc.description?.takeIf { it.isNotBlank() }
                             Row(
                                 modifier = Modifier
-                                    .clip(chipShape)
-                                    .background(palette.cardBg)
-                                    .border(PiSpacing.hairlineThin, palette.borderMuted.copy(alpha = 0.55f), chipShape)
-                                    .clickable(role = Role.Button) {
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        onDismiss()
-                                        onTriggerShortcut(sc.key)
-                                    }
+                                    .piSurface(
+                                        depth = PiDepth.Card,
+                                        shape = chipShape,
+                                        containerColor = palette.cardBg,
+                                        borderColor = palette.borderMuted.copy(alpha = 0.55f),
+                                    )
+                                    .piClickable(
+                                        role = Role.Button,
+                                        pressedScale = PiMotion.pressScale,
+                                        haptic = PiHaptic.Tick,
+                                        onClick = {
+                                            onDismiss()
+                                            onTriggerShortcut(sc.key)
+                                        },
+                                    )
                                     .padding(horizontal = 10.dp, vertical = 7.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -603,33 +623,23 @@ private fun HubSectionHeader(
     count: Int,
     hint: String? = null,
 ) {
-    val palette = PiTheme.palette
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        Text(
-            text = title,
-            style = PiTheme.text.meta.copy(fontWeight = FontWeight.SemiBold),
-            color = palette.muted,
-        )
-        Text(
-            text = count.toString(),
-            style = PiTheme.text.monoSmall,
-            color = palette.dim,
-        )
-        if (hint != null) {
-            Spacer(Modifier.weight(1f))
-            Text(
-                text = hint,
-                style = PiTheme.text.meta,
-                color = palette.dim,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-    }
+    PiSectionHeader(
+        label = title,
+        count = count.toString(),
+        aside = if (hint == null) {
+            null
+        } else {
+            {
+                Text(
+                    text = hint,
+                    style = PiTheme.text.meta,
+                    color = PiTheme.palette.dim,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        },
+    )
 }
 
 /**
@@ -668,9 +678,12 @@ fun ExtensionWorkingStrip(
         modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = PiSpacing.composerPageMargin, vertical = 3.dp)
-            .clip(pillShape)
-            .background(palette.cardBg)
-            .border(0.5.dp, palette.borderMuted.copy(alpha = 0.55f), pillShape)
+            .piSurface(
+                depth = PiDepth.Floating,
+                shape = pillShape,
+                containerColor = palette.cardBg,
+                borderColor = palette.borderMuted.copy(alpha = 0.55f),
+            )
             .padding(horizontal = 11.dp, vertical = 6.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -712,7 +725,6 @@ internal fun ExtensionPanelCard(
 ) {
     val palette = PiTheme.palette
     val clipboard = rememberPiClipboard()
-    val haptic = LocalHapticFeedback.current
     var expanded by remember { mutableStateOf(false) }
     val rows = remember(lines) { trimEmptyEdgeLines(panelRows(lines)) }
     if (rows.isEmpty()) return
@@ -727,7 +739,12 @@ internal fun ExtensionPanelCard(
             .then(
                 when {
                     canExpand -> Modifier.toggleContent(expanded, { expanded = !expanded })
-                    onInteract != null -> Modifier.clickable(role = Role.Button, onClick = onInteract)
+                    onInteract != null -> Modifier.piClickable(
+                        role = Role.Button,
+                        pressedScale = PiMotion.pressScaleSubtle,
+                        haptic = PiHaptic.Click,
+                        onClick = onInteract,
+                    )
                     else -> Modifier
                 },
             ),
@@ -762,10 +779,13 @@ internal fun ExtensionPanelCard(
                             modifier = Modifier
                                 .size(28.dp)
                                 .clip(CircleShape)
-                                .clickable(role = Role.Button, onClickLabel = copyLabel) {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    clipboard.copy(rows.joinToString("\n") { chromeText(it) })
-                                },
+                                .piClickable(
+                                    role = Role.Button,
+                                    onClickLabel = copyLabel,
+                                    pressedScale = PiMotion.pressScaleStrong,
+                                    haptic = PiHaptic.Tick,
+                                    onClick = { clipboard.copy(rows.joinToString("\n") { chromeText(it) }) },
+                                ),
                             contentAlignment = Alignment.Center,
                         ) {
                             Icon(
@@ -938,18 +958,22 @@ private fun InteractPill(
     label: String = tr("操控", "Interact"),
 ) {
     val palette = PiTheme.palette
-    val haptic = LocalHapticFeedback.current
     val shape = RoundedCornerShape(7.dp)
     Row(
         modifier = Modifier
             .heightIn(min = 28.dp)
-            .clip(shape)
-            .background(palette.accent.copy(alpha = 0.14f))
-            .border(PiSpacing.hairlineThin, palette.accent.copy(alpha = 0.38f), shape)
-            .clickable(role = Role.Button) {
-                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                onClick()
-            }
+            .piSurface(
+                depth = PiDepth.Raised,
+                shape = shape,
+                containerColor = palette.accent.copy(alpha = 0.14f),
+                borderColor = palette.accent.copy(alpha = 0.38f),
+            )
+            .piClickable(
+                role = Role.Button,
+                pressedScale = PiMotion.pressScale,
+                haptic = PiHaptic.Tick,
+                onClick = onClick,
+            )
             .padding(horizontal = 9.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -972,23 +996,23 @@ private fun InteractPill(
 @Composable
 private fun VisibilityTogglePill(hidden: Boolean, onClick: () -> Unit) {
     val palette = PiTheme.palette
-    val haptic = LocalHapticFeedback.current
     val shape = RoundedCornerShape(7.dp)
     val neutralBg = remember(palette) { lerp(palette.cardBg, palette.text, 0.05f) }
     Row(
         modifier = Modifier
             .heightIn(min = 26.dp)
-            .clip(shape)
-            .background(if (!hidden) palette.accent.copy(alpha = 0.11f) else neutralBg)
-            .border(
-                PiSpacing.hairlineThin,
-                if (!hidden) palette.accent.copy(alpha = 0.34f) else palette.borderMuted.copy(alpha = 0.5f),
-                shape,
+            .piSurface(
+                depth = if (!hidden) PiDepth.Raised else PiDepth.Flat,
+                shape = shape,
+                containerColor = if (!hidden) palette.accent.copy(alpha = 0.11f) else neutralBg,
+                borderColor = if (!hidden) palette.accent.copy(alpha = 0.34f) else palette.borderMuted.copy(alpha = 0.5f),
             )
-            .clickable(role = Role.Button) {
-                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                onClick()
-            }
+            .piClickable(
+                role = Role.Button,
+                pressedScale = PiMotion.pressScale,
+                haptic = PiHaptic.Tick,
+                onClick = onClick,
+            )
             .padding(horizontal = 9.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -1011,26 +1035,23 @@ private fun VisibilityTogglePill(hidden: Boolean, onClick: () -> Unit) {
 @Composable
 private fun HideWidgetPill(onClick: () -> Unit) {
     val palette = PiTheme.palette
-    val haptic = LocalHapticFeedback.current
     val hideLabel = tr("收纳进扩展中心", "Hide to Extensions")
-    Box(
-        modifier = Modifier
-            .size(26.dp)
-            .clip(CircleShape)
-            .background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f))
-            .clickable(role = Role.Button, onClickLabel = hideLabel) {
-                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                onClick()
-            },
-        contentAlignment = Alignment.Center,
-    ) {
-        Icon(
-            imageVector = Icons.Rounded.VisibilityOff,
-            contentDescription = hideLabel,
-            tint = palette.muted,
-            modifier = Modifier.size(13.dp),
-        )
-    }
+    PiIconTile(
+        icon = Icons.Rounded.VisibilityOff,
+        modifier = Modifier.piClickable(
+            role = Role.Button,
+            onClickLabel = hideLabel,
+            pressedScale = PiMotion.pressScaleStrong,
+            haptic = PiHaptic.Tick,
+            onClick = onClick,
+        ),
+        size = 26.dp,
+        iconSize = 13.dp,
+        tone = palette.muted,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f),
+        shape = CircleShape,
+        contentDescription = hideLabel,
+    )
 }
 
 @Composable

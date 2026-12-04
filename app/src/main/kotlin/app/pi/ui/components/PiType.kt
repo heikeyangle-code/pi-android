@@ -65,6 +65,7 @@ object PiType {
                 fontSize = (15 + shift).sp,
                 lineHeight = (23 + shift).sp,
                 fontWeight = FontWeight.Medium,
+                letterSpacing = (-0.1).sp,
             )
         }
 
@@ -78,6 +79,7 @@ object PiType {
                 fontSize = (17 + shift).sp,
                 lineHeight = (24 + shift).sp,
                 fontWeight = FontWeight.SemiBold,
+                letterSpacing = (-0.15).sp,
                 lineBreak = LineBreak.Heading,
             )
         }
@@ -97,6 +99,7 @@ object PiType {
                 fontSize = (16 + shift).sp,
                 lineHeight = (22 + shift).sp,
                 fontWeight = FontWeight.SemiBold,
+                letterSpacing = (-0.15).sp,
                 lineBreak = LineBreak.Heading,
             )
         }
@@ -117,6 +120,7 @@ object PiType {
                 fontSize = (13 + shift).sp,
                 lineHeight = (18 + shift).sp,
                 fontWeight = FontWeight.Medium,
+                letterSpacing = 0.1.sp,
             )
         }
 }

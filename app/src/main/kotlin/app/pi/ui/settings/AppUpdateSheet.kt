@@ -2,13 +2,11 @@ package app.pi.ui.settings
 
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -28,7 +26,6 @@ import androidx.compose.material.icons.filled.SystemUpdate
 import app.pi.ui.components.PiSpinner
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -50,13 +47,22 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import app.pi.i18n.tr
+import app.pi.ui.components.PiCard
+import app.pi.ui.components.PiDepth
+import app.pi.ui.components.PiHaptic
+import app.pi.ui.components.PiIconTile
+import app.pi.ui.components.PiSectionHeader
 import app.pi.ui.components.PiSheet
 import app.pi.ui.components.PiType
+import app.pi.ui.components.piClickable
+import app.pi.ui.components.piSurface
 import app.pi.ui.models.DestructiveAction
 import app.pi.ui.models.PrimaryAction
 import app.pi.ui.models.SecondaryAction
 import app.pi.ui.models.TagPill
 import app.pi.ui.render.PiMarkdownText
+import app.pi.ui.theme.PiMotion
+import app.pi.ui.theme.PiShapes
 import app.pi.ui.theme.PiSpacing
 import app.pi.ui.theme.PiTheme
 import app.pi.update.AppUpdater
@@ -181,25 +187,14 @@ internal fun AppUpdateSheet(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(40.dp)
-                        .clip(RoundedCornerShape(11.dp))
-                        .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-                        .border(
-                            PiSpacing.hairlineThin,
-                            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f),
-                            RoundedCornerShape(11.dp),
-                        ),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.SystemUpdate,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.size(20.dp),
-                    )
-                }
+                PiIconTile(
+                    icon = Icons.Filled.SystemUpdate,
+                    size = 40.dp,
+                    iconSize = 20.dp,
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    shape = RoundedCornerShape(11.dp),
+                    depth = PiDepth.Flat,
+                )
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(
                         text = tr("应用更新", "App Update"),
@@ -223,7 +218,11 @@ internal fun AppUpdateSheet(
                             .size(36.dp)
                             .clip(CircleShape)
                             .background(app.pi.ui.components.PiSheetChromeMetrics.sheetControlBg)
-                            .clickable { runCheck(force = true) },
+                            .piClickable(
+                                pressedScale = PiMotion.pressScaleStrong,
+                                haptic = PiHaptic.Tick,
+                                onClick = { runCheck(force = true) },
+                            ),
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(
@@ -237,14 +236,15 @@ internal fun AppUpdateSheet(
             }
 
             error?.let { msg ->
-                Surface(
+                PiCard(
                     modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(12.dp),
-                    color = palette.error.copy(alpha = 0.10f),
-                    border = BorderStroke(0.5.dp, palette.error.copy(alpha = 0.35f)),
+                    depth = PiDepth.Card,
+                    shape = PiShapes.cardInner,
+                    containerColor = palette.error.copy(alpha = 0.10f),
+                    borderColor = palette.error.copy(alpha = 0.35f),
+                    contentPadding = PaddingValues(12.dp),
                 ) {
                     Column(
-                        modifier = Modifier.padding(12.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         Text(msg, style = PiTheme.text.meta.copy(fontWeight = FontWeight.Medium), color = palette.error)
@@ -266,224 +266,226 @@ internal fun AppUpdateSheet(
             if (res != null) {
                 val latest = res.latest
                 val asset = res.matchedAsset
-                Surface(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(16.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerLow,
-                    border = BorderStroke(
-                        0.5.dp,
-                        if (res.hasUpdate) palette.borderAccent.copy(alpha = 0.55f) else palette.borderMuted.copy(alpha = 0.55f),
-                    ),
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .piSurface(
+                            depth = PiDepth.Card,
+                            shape = PiShapes.card,
+                            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                            borderColor = if (res.hasUpdate) palette.borderAccent.copy(alpha = 0.55f) else palette.borderMuted.copy(alpha = 0.55f),
+                        )
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    Column(
-                        modifier = Modifier.padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        if (latest == null) {
+                    if (latest == null) {
+                        Text(
+                            tr("暂未在 GitHub 仓库发现已发布的版本。", "No published releases found on GitHub yet."),
+                            style = PiTheme.text.prose,
+                            color = palette.text,
+                        )
+                    } else if (res.hasUpdate) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
                             Text(
-                                tr("暂未在 GitHub 仓库发现已发布的版本。", "No published releases found on GitHub yet."),
-                                style = PiTheme.text.prose,
+                                tr("发现新版本 v${latest.version}", "New Version v${latest.version}"),
+                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
                                 color = palette.text,
+                                modifier = Modifier.weight(1f),
                             )
-                        } else if (res.hasUpdate) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
+                            TagPill(tr("可升级", "Update Ready"), tone = palette.success)
+                        }
+                        val metaParts = buildList {
+                            latest.publishedAt?.let { add(it) }
+                            asset?.let {
+                                add(it.name)
+                                if (it.sizeBytes > 0L) add(AppUpdater.formatBytes(it.sizeBytes))
+                                if (it.sha256 != null) add("SHA-256")
+                            }
+                        }
+                        if (metaParts.isNotEmpty()) {
+                            Text(
+                                metaParts.joinToString(" · "),
+                                style = PiTheme.text.meta,
+                                color = palette.dim,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    } else {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.CheckCircle,
+                                contentDescription = null,
+                                tint = palette.success,
+                                modifier = Modifier.size(20.dp),
+                            )
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                 Text(
-                                    tr("发现新版本 v${latest.version}", "New Version v${latest.version}"),
-                                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                                    tr("当前已是最新版本（v$currentVer）", "You're up to date (v$currentVer)"),
+                                    style = PiTheme.text.prose.copy(fontWeight = FontWeight.SemiBold),
                                     color = palette.text,
-                                    modifier = Modifier.weight(1f),
                                 )
-                                TagPill(tr("可升级", "Update Ready"), tone = palette.success)
-                            }
-                            val metaParts = buildList {
-                                latest.publishedAt?.let { add(it) }
-                                asset?.let {
-                                    add(it.name)
-                                    if (it.sizeBytes > 0L) add(AppUpdater.formatBytes(it.sizeBytes))
-                                    if (it.sha256 != null) add("SHA-256")
-                                }
-                            }
-                            if (metaParts.isNotEmpty()) {
                                 Text(
-                                    metaParts.joinToString(" · "),
+                                    tr("最新线上版本：${latest.tagName}${latest.publishedAt?.let { " · $it" }.orEmpty()}", "Latest GitHub release: ${latest.tagName}${latest.publishedAt?.let { " · $it" }.orEmpty()}"),
                                     style = PiTheme.text.meta,
                                     color = palette.dim,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis,
                                 )
-                            }
-                        } else {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Filled.CheckCircle,
-                                    contentDescription = null,
-                                    tint = palette.success,
-                                    modifier = Modifier.size(20.dp),
-                                )
-                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                    Text(
-                                        tr("当前已是最新版本（v$currentVer）", "You're up to date (v$currentVer)"),
-                                        style = PiTheme.text.prose.copy(fontWeight = FontWeight.SemiBold),
-                                        color = palette.text,
-                                    )
-                                    Text(
-                                        tr("最新线上版本：${latest.tagName}${latest.publishedAt?.let { " · $it" }.orEmpty()}", "Latest GitHub release: ${latest.tagName}${latest.publishedAt?.let { " · $it" }.orEmpty()}"),
-                                        style = PiTheme.text.meta,
-                                        color = palette.dim,
-                                    )
-                                }
                             }
                         }
+                    }
 
-                        // 下载进度条
-                        val prog = progress
-                        if (downloading && prog != null) {
-                            val targetFraction = prog.fraction ?: 0.15f
-                            val animatedFraction by animateFloatAsState(
-                                targetValue = targetFraction,
-                                animationSpec = tween(120),
-                                label = "apkDownloadProgress",
-                            )
-                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                ) {
-                                    Text(
-                                        tr("正在下载更新包…", "Downloading update APK…"),
-                                        style = PiTheme.text.meta.copy(fontWeight = FontWeight.Medium),
-                                        color = palette.accent,
-                                    )
-                                    Text(
-                                        if (prog.totalBytes > 0L) {
-                                            "${AppUpdater.formatBytes(prog.downloadedBytes)} / ${AppUpdater.formatBytes(prog.totalBytes)}"
-                                        } else {
-                                            AppUpdater.formatBytes(prog.downloadedBytes)
-                                        },
-                                        style = PiTheme.text.monoSmall,
-                                        color = palette.muted,
-                                    )
-                                }
+                    // 下载进度条
+                    val prog = progress
+                    if (downloading && prog != null) {
+                        val targetFraction = prog.fraction ?: 0.15f
+                        val animatedFraction by animateFloatAsState(
+                            targetValue = targetFraction,
+                            animationSpec = tween(120),
+                            label = "apkDownloadProgress",
+                        )
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text(
+                                    tr("正在下载更新包…", "Downloading update APK…"),
+                                    style = PiTheme.text.meta.copy(fontWeight = FontWeight.Medium),
+                                    color = palette.accent,
+                                )
+                                Text(
+                                    if (prog.totalBytes > 0L) {
+                                        "${AppUpdater.formatBytes(prog.downloadedBytes)} / ${AppUpdater.formatBytes(prog.totalBytes)}"
+                                    } else {
+                                        AppUpdater.formatBytes(prog.downloadedBytes)
+                                    },
+                                    style = PiTheme.text.monoSmall,
+                                    color = palette.muted,
+                                )
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(6.dp)
+                                    .clip(CircleShape)
+                                    .background(MaterialTheme.colorScheme.surfaceContainerHighest),
+                            ) {
                                 Box(
                                     modifier = Modifier
-                                        .fillMaxWidth()
+                                        .fillMaxWidth(animatedFraction)
                                         .height(6.dp)
                                         .clip(CircleShape)
-                                        .background(MaterialTheme.colorScheme.surfaceContainerHighest),
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxWidth(animatedFraction)
-                                            .height(6.dp)
-                                            .clip(CircleShape)
-                                            .background(palette.accent),
-                                    )
-                                }
+                                        .background(palette.accent),
+                                )
                             }
                         }
+                    }
 
-                        // 待授权提示
-                        if (waitingPermissionForApk != null && !AppUpdater.canInstallPackages(context)) {
+                    // 待授权提示
+                    if (waitingPermissionForApk != null && !AppUpdater.canInstallPackages(context)) {
+                        Text(
+                            tr(
+                                "更新包已下载完毕。请在系统设置中开启「允许来自此来源的应用」，返回后将自动启动安装。",
+                                "APK downloaded. Enable \"Allow from this source\" in system settings — installation will start automatically on return.",
+                            ),
+                            style = PiTheme.text.meta,
+                            color = palette.warning,
+                        )
+                    }
+
+                    // 操作按钮组
+                    when {
+                        downloading -> {
+                            DestructiveAction(
+                                text = tr("取消下载", "Cancel Download"),
+                                fullWidth = true,
+                                onClick = {
+                                    downloadJob?.cancel()
+                                    downloadJob = null
+                                    progress = null
+                                },
+                            )
+                        }
+                        readyApk?.isFile == true -> {
+                            PrimaryAction(
+                                text = if (AppUpdater.canInstallPackages(context)) {
+                                    tr("立即覆盖安装 v${latest?.version.orEmpty()}", "Install v${latest?.version.orEmpty()} Now")
+                                } else {
+                                    tr("授权并安装更新", "Grant Permission & Install")
+                                },
+                                fullWidth = true,
+                                onClick = { readyApk?.let(::triggerInstall) },
+                            )
+                        }
+                        res.hasUpdate && asset != null -> {
+                            PrimaryAction(
+                                text = tr(
+                                    "下载并安装更新${if (asset.sizeBytes > 0L) "（${AppUpdater.formatBytes(asset.sizeBytes)}）" else ""}",
+                                    "Download & Install${if (asset.sizeBytes > 0L) " (${AppUpdater.formatBytes(asset.sizeBytes)})" else ""}",
+                                ),
+                                fullWidth = true,
+                                onClick = {
+                                    error = null
+                                    progress = AppUpdater.DownloadProgress(0L, asset.sizeBytes)
+                                    downloadJob = scope.launch {
+                                        AppUpdater.downloadApk(context, asset) { p ->
+                                            progress = p
+                                        }.onSuccess { file ->
+                                            readyApk = file
+                                            triggerInstall(file)
+                                        }.onFailure { err ->
+                                            if (err !is CancellationException) {
+                                                error = err.message ?: tr("下载失败", "Download failed")
+                                            }
+                                        }
+                                        downloadJob = null
+                                    }
+                                },
+                            )
+                        }
+                        res.hasUpdate && asset == null -> {
+                            val variant = AppUpdater.expectedVariantLabel(res.targetSdk)
                             Text(
                                 tr(
-                                    "更新包已下载完毕。请在系统设置中开启「允许来自此来源的应用」，返回后将自动启动安装。",
-                                    "APK downloaded. Enable \"Allow from this source\" in system settings — installation will start automatically on return.",
+                                    "此版本暂未上传匹配当前变体（$variant）的安装包，请前往 GitHub Release 页面查看。",
+                                    "No compatible $variant APK found in this release. Check the GitHub Release page.",
                                 ),
                                 style = PiTheme.text.meta,
                                 color = palette.warning,
                             )
                         }
+                    }
 
-                        // 操作按钮组
-                        when {
-                            downloading -> {
-                                DestructiveAction(
-                                    text = tr("取消下载", "Cancel Download"),
-                                    fullWidth = true,
-                                    onClick = {
-                                        downloadJob?.cancel()
-                                        downloadJob = null
-                                        progress = null
-                                    },
+                    if (latest != null) {
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .piClickable(
+                                    pressedScale = PiMotion.pressScaleSubtle,
+                                    haptic = PiHaptic.Click,
+                                    onClick = { runCatching { uriHandler.openUri(latest.htmlUrl) } },
                                 )
-                            }
-                            readyApk?.isFile == true -> {
-                                PrimaryAction(
-                                    text = if (AppUpdater.canInstallPackages(context)) {
-                                        tr("立即覆盖安装 v${latest?.version.orEmpty()}", "Install v${latest?.version.orEmpty()} Now")
-                                    } else {
-                                        tr("授权并安装更新", "Grant Permission & Install")
-                                    },
-                                    fullWidth = true,
-                                    onClick = { readyApk?.let(::triggerInstall) },
-                                )
-                            }
-                            res.hasUpdate && asset != null -> {
-                                PrimaryAction(
-                                    text = tr(
-                                        "下载并安装更新${if (asset.sizeBytes > 0L) "（${AppUpdater.formatBytes(asset.sizeBytes)}）" else ""}",
-                                        "Download & Install${if (asset.sizeBytes > 0L) " (${AppUpdater.formatBytes(asset.sizeBytes)})" else ""}",
-                                    ),
-                                    fullWidth = true,
-                                    onClick = {
-                                        error = null
-                                        progress = AppUpdater.DownloadProgress(0L, asset.sizeBytes)
-                                        downloadJob = scope.launch {
-                                            AppUpdater.downloadApk(context, asset) { p ->
-                                                progress = p
-                                            }.onSuccess { file ->
-                                                readyApk = file
-                                                triggerInstall(file)
-                                            }.onFailure { err ->
-                                                if (err !is CancellationException) {
-                                                    error = err.message ?: tr("下载失败", "Download failed")
-                                                }
-                                            }
-                                            downloadJob = null
-                                        }
-                                    },
-                                )
-                            }
-                            res.hasUpdate && asset == null -> {
-                                val variant = AppUpdater.expectedVariantLabel(res.targetSdk)
-                                Text(
-                                    tr(
-                                        "此版本暂未上传匹配当前变体（$variant）的安装包，请前往 GitHub Release 页面查看。",
-                                        "No compatible $variant APK found in this release. Check the GitHub Release page.",
-                                    ),
-                                    style = PiTheme.text.meta,
-                                    color = palette.warning,
-                                )
-                            }
-                        }
-
-                        if (latest != null) {
-                            Row(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .clickable { runCatching { uriHandler.openUri(latest.htmlUrl) } }
-                                    .padding(vertical = 2.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            ) {
-                                Text(
-                                    tr("在浏览器查看 GitHub Release 页面", "View release on GitHub"),
-                                    style = PiTheme.text.meta,
-                                    color = palette.mdLink,
-                                )
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Filled.OpenInNew,
-                                    contentDescription = null,
-                                    tint = palette.mdLink,
-                                    modifier = Modifier.size(13.dp),
-                                )
-                            }
+                                .padding(vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Text(
+                                tr("在浏览器查看 GitHub Release 页面", "View release on GitHub"),
+                                style = PiTheme.text.meta,
+                                color = palette.mdLink,
+                            )
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.OpenInNew,
+                                contentDescription = null,
+                                tint = palette.mdLink,
+                                modifier = Modifier.size(13.dp),
+                            )
                         }
                     }
                 }
@@ -491,17 +493,19 @@ internal fun AppUpdateSheet(
                 // 更新日志卡片（原生 Markdown 富渲染）
                 if (latest != null && latest.notes.isNotBlank()) {
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text(
-                            tr("更新日志 · ${latest.tagName}", "Release Notes · ${latest.tagName}"),
-                            style = PiTheme.text.meta.copy(fontWeight = FontWeight.SemiBold),
-                            color = palette.muted,
+                        PiSectionHeader(
+                            label = tr("更新日志 · ${latest.tagName}", "Release Notes · ${latest.tagName}"),
                             modifier = Modifier.padding(start = 4.dp),
                         )
-                        Surface(
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(16.dp),
-                            color = MaterialTheme.colorScheme.surfaceContainerLow,
-                            border = BorderStroke(0.5.dp, palette.borderMuted.copy(alpha = 0.55f)),
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .piSurface(
+                                    depth = PiDepth.Card,
+                                    shape = PiShapes.card,
+                                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                                    borderColor = palette.borderMuted.copy(alpha = 0.55f),
+                                ),
                         ) {
                             Box(modifier = Modifier.padding(14.dp)) {
                                 PiMarkdownText(markdown = latest.notes)

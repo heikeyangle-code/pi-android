@@ -1,9 +1,5 @@
 package app.pi.ui.models
 
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -27,7 +23,6 @@ import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -39,9 +34,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -53,8 +46,13 @@ import app.pi.models.ProviderForm
 import app.pi.protocol.PiResponses
 import app.pi.ui.PiTopBar
 import app.pi.ui.PiTopBarIcon
+import app.pi.ui.components.PiDepth
+import app.pi.ui.components.PiHaptic
+import app.pi.ui.components.PiIconTile
 import app.pi.ui.components.PiPrimaryButton
 import app.pi.ui.components.PiSpinner
+import app.pi.ui.components.piClickable
+import app.pi.ui.components.piSurface
 import app.pi.ui.settings.G_MODELS_SCREEN
 import app.pi.ui.settings.McpSegmentedTrack
 import app.pi.ui.settings.PiInfoNote
@@ -72,6 +70,7 @@ import app.pi.ui.settings.current
 import app.pi.ui.settings.display
 import app.pi.ui.settings.settingsPageTopInset
 import app.pi.ui.settings.textIn
+import app.pi.ui.theme.PiMotion
 import app.pi.ui.theme.PiSpacing
 import app.pi.ui.theme.PiTheme
 import kotlinx.coroutines.async
@@ -105,7 +104,6 @@ fun ModelsScreen(
     initialOpenScoped: Boolean = false,
 ) {
     val scope = rememberCoroutineScope()
-    val haptic = LocalHapticFeedback.current
     val isZh = PiLocale.isZh
     var reload by remember { mutableStateOf(0) }
     var data by remember { mutableStateOf<Data?>(null) }
@@ -361,26 +359,14 @@ fun ModelsScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(40.dp)
-                                    .clip(RoundedCornerShape(11.dp))
-                                    .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-                                    .border(
-                                        PiSpacing.hairlineThin,
-                                        if (current != null) palette.accent.copy(alpha = 0.42f)
-                                        else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f),
-                                        RoundedCornerShape(11.dp),
-                                    ),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Icon(
-                                    Icons.Filled.AutoAwesome,
-                                    contentDescription = null,
-                                    tint = if (current != null) palette.accent else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(20.dp),
-                                )
-                            }
+                            PiIconTile(
+                                icon = Icons.Filled.AutoAwesome,
+                                size = 40.dp,
+                                iconSize = 20.dp,
+                                shape = RoundedCornerShape(11.dp),
+                                tone = if (current != null) palette.accent else null,
+                                contentDescription = null,
+                            )
                             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                 Text(
                                     if (current != null) tr("当前会话模型", "Current Session Model") else tr("尚未选择模型", "No Model Selected"),
@@ -490,32 +476,34 @@ fun ModelsScreen(
                             )
                         },
                         trailing = {
-                            Surface(
-                                onClick = {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    form = FormRequest(ProviderForm(api = "openai-completions"), isNew = true)
-                                },
-                                shape = RoundedCornerShape(8.dp),
-                                color = MaterialTheme.colorScheme.surfaceContainerLow,
-                                border = BorderStroke(PiSpacing.hairlineThin, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.72f)),
+                            Row(
+                                modifier = Modifier
+                                    .piSurface(
+                                        depth = PiDepth.Flat,
+                                        shape = RoundedCornerShape(8.dp),
+                                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                                        borderColor = MaterialTheme.colorScheme.outlineVariant,
+                                    )
+                                    .piClickable(
+                                        pressedScale = PiMotion.pressScale,
+                                        haptic = PiHaptic.Tick,
+                                        onClick = { form = FormRequest(ProviderForm(api = "openai-completions"), isNew = true) },
+                                    )
+                                    .padding(horizontal = 9.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(3.dp),
                             ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(3.dp),
-                                ) {
-                                    Icon(
-                                        Icons.Filled.Add,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.onSurface,
-                                        modifier = Modifier.size(14.dp),
-                                    )
-                                    Text(
-                                        tr("自定义", "Custom"),
-                                        style = PiTheme.text.meta.copy(fontWeight = FontWeight.Medium),
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                    )
-                                }
+                                Icon(
+                                    Icons.Filled.Add,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.size(14.dp),
+                                )
+                                Text(
+                                    tr("自定义", "Custom"),
+                                    style = PiTheme.text.meta.copy(fontWeight = FontWeight.Medium),
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                )
                             }
                         },
                     )
@@ -557,8 +545,17 @@ fun ModelsScreen(
                             Column(
                                 Modifier
                                     .fillMaxWidth()
-                                    .background(palette.error.copy(alpha = 0.08f))
-                                    .clickable { modelsJsonOpen = true }
+                                    .piSurface(
+                                        depth = PiDepth.Flat,
+                                        shape = RectangleShape,
+                                        containerColor = palette.error.copy(alpha = 0.08f),
+                                        borderWidth = 0.dp,
+                                    )
+                                    .piClickable(
+                                        pressedScale = PiMotion.pressScaleSubtle,
+                                        haptic = PiHaptic.Click,
+                                        onClick = { modelsJsonOpen = true },
+                                    )
                                     .padding(ModelsCardPadding),
                                 verticalArrangement = Arrangement.spacedBy(3.dp),
                             ) {
@@ -616,10 +613,11 @@ fun ModelsScreen(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clickable {
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        showAllProviders = !showAllProviders
-                                    }
+                                    .piClickable(
+                                        pressedScale = PiMotion.pressScaleSubtle,
+                                        haptic = PiHaptic.Click,
+                                        onClick = { showAllProviders = !showAllProviders },
+                                    )
                                     .padding(horizontal = ModelsCardPadding, vertical = 11.dp),
                                 horizontalArrangement = Arrangement.Center,
                                 verticalAlignment = Alignment.CenterVertically,
@@ -812,7 +810,11 @@ fun ModelsScreen(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clickable { noticesExpanded = !noticesExpanded }
+                                    .piClickable(
+                                        pressedScale = PiMotion.pressScaleSubtle,
+                                        haptic = PiHaptic.Click,
+                                        onClick = { noticesExpanded = !noticesExpanded },
+                                    )
                                     .padding(horizontal = ModelsCardPadding, vertical = 13.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -1132,31 +1134,24 @@ private fun ActionRow(
     Row(
         Modifier
             .fillMaxWidth()
-            .clickable(enabled = enabled, onClick = onClick)
+            .piClickable(
+                enabled = enabled,
+                pressedScale = PiMotion.pressScaleSubtle,
+                haptic = PiHaptic.Click,
+                onClick = onClick,
+            )
             .padding(horizontal = ModelsCardPadding, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         if (icon != null) {
-            Box(
-                modifier = Modifier
-                    .size(38.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-                    .border(
-                        PiSpacing.hairlineThin,
-                        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f),
-                        RoundedCornerShape(10.dp),
-                    ),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = null,
-                    tint = fg,
-                    modifier = Modifier.size(18.dp),
-                )
-            }
+            PiIconTile(
+                icon = icon,
+                size = 38.dp,
+                iconSize = 18.dp,
+                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                contentDescription = null,
+            )
         }
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(title, style = PiTheme.text.prose.copy(fontWeight = FontWeight.Medium), color = fg)

@@ -3,10 +3,7 @@ package app.pi.ui.resources
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -44,7 +41,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -58,8 +54,13 @@ import app.pi.packages.PiResourceCatalog.Type
 import app.pi.ui.PiSeg
 import app.pi.ui.PiTopBar
 import app.pi.ui.PiTopBarIcon
+import app.pi.ui.components.PiDepth
+import app.pi.ui.components.PiHaptic
+import app.pi.ui.components.PiIconTile
 import app.pi.ui.components.PiSecondaryButton
 import app.pi.ui.components.PiSheet
+import app.pi.ui.components.piClickable
+import app.pi.ui.components.piSurface
 import app.pi.ui.models.ModelsCard
 import app.pi.ui.models.ModelsCardPadding
 import app.pi.ui.models.ModelsDivider
@@ -71,6 +72,7 @@ import app.pi.ui.settings.PiInfoNote
 import app.pi.ui.settings.PiSettingsMetrics
 import app.pi.ui.settings.PiSettingsToggleRow
 import app.pi.ui.settings.settingsPageTopInset
+import app.pi.ui.theme.PiMotion
 import app.pi.ui.theme.PiSpacing
 import app.pi.ui.theme.PiTheme
 import kotlinx.coroutines.launch
@@ -421,30 +423,18 @@ private fun HubRow(
     Row(
         Modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick)
+            .piClickable(pressedScale = PiMotion.pressScaleSubtle, haptic = PiHaptic.Click, onClick = onClick)
             .padding(horizontal = ModelsCardPadding, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Box(
-            modifier = Modifier
-                .size(34.dp)
-                .clip(shape)
-                .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-                .border(
-                    PiSpacing.hairlineThin,
-                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f),
-                    shape,
-                ),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurface,
-                modifier = Modifier.size(17.dp),
-            )
-        }
+        PiIconTile(
+            icon = icon,
+            size = 34.dp,
+            iconSize = 17.dp,
+            shape = shape,
+            contentDescription = null,
+        )
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(
                 title,
@@ -499,25 +489,13 @@ private fun TrustCard(model: ResourcesModel, onSettingsSynced: () -> Unit) {
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(34.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(tone.copy(alpha = 0.12f))
-                            .border(
-                                PiSpacing.hairlineThin,
-                                tone.copy(alpha = 0.35f),
-                                RoundedCornerShape(10.dp),
-                            ),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            imageVector = if (st.trusted) Icons.Filled.VerifiedUser else Icons.Filled.GppMaybe,
-                            contentDescription = null,
-                            tint = tone,
-                            modifier = Modifier.size(19.dp),
-                        )
-                    }
+                    PiIconTile(
+                        icon = if (st.trusted) Icons.Filled.VerifiedUser else Icons.Filled.GppMaybe,
+                        size = 34.dp,
+                        iconSize = 19.dp,
+                        tone = tone,
+                        contentDescription = null,
+                    )
                     Text(
                         PiProjectTrust.headline(st),
                         style = PiTheme.text.prose.copy(fontWeight = FontWeight.SemiBold),
@@ -639,9 +617,18 @@ private fun DefaultTrustPolicyList(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(if (selected) palette.accent.copy(alpha = 0.12f) else palette.cardBg)
-                    .clickable(enabled = enabled) { onPick(wire) }
+                    .piSurface(
+                        depth = if (selected) PiDepth.Raised else PiDepth.Card,
+                        shape = RoundedCornerShape(10.dp),
+                        containerColor = if (selected) palette.accent.copy(alpha = 0.12f) else palette.cardBg,
+                        borderColor = if (selected) palette.accent else null,
+                    )
+                    .piClickable(
+                        enabled = enabled,
+                        pressedScale = PiMotion.pressScaleSubtle,
+                        haptic = PiHaptic.Click,
+                        onClick = { onPick(wire) },
+                    )
                     .padding(horizontal = 12.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),

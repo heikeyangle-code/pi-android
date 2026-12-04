@@ -1,9 +1,6 @@
 package app.pi.ui.resources
 
-import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -15,7 +12,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.automirrored.filled.Article
@@ -39,7 +35,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
@@ -56,6 +51,9 @@ import app.pi.runtime.PtyLauncher
 import app.pi.ui.PiSeg
 import app.pi.ui.PiTopBar
 import app.pi.ui.PiTopBarIcon
+import app.pi.ui.components.PiHaptic
+import app.pi.ui.components.PiIconTile
+import app.pi.ui.components.piClickable
 import app.pi.ui.models.ModelsCard
 import app.pi.ui.models.ModelsCardPadding
 import app.pi.ui.models.ModelsDivider
@@ -66,6 +64,7 @@ import app.pi.ui.settings.PiInfoNote
 import app.pi.ui.settings.PiSettingsMetrics
 import app.pi.ui.settings.PiSettingsStore
 import app.pi.ui.settings.settingsPageTopInset
+import app.pi.ui.theme.PiMotion
 import app.pi.ui.theme.PiSpacing
 import app.pi.ui.theme.PiTheme
 import kotlinx.coroutines.Dispatchers
@@ -619,25 +618,18 @@ private fun PromptSlotRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick)
+            .piClickable(pressedScale = PiMotion.pressScaleSubtle, haptic = PiHaptic.Click, onClick = onClick)
             .padding(horizontal = ModelsCardPadding, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(11.dp),
     ) {
-        Box(
-            modifier = Modifier
-                .size(34.dp)
-                .clip(RoundedCornerShape(10.dp))
-                .background(iconTint.copy(alpha = 0.14f)),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(
-                imageVector = if (exists) icon else Icons.Filled.Add,
-                contentDescription = null,
-                tint = iconTint,
-                modifier = Modifier.size(17.dp),
-            )
-        }
+        PiIconTile(
+            icon = if (exists) icon else Icons.Filled.Add,
+            size = 34.dp,
+            iconSize = 17.dp,
+            tone = iconTint,
+            contentDescription = null,
+        )
         Column(
             modifier = Modifier.weight(1f),
             verticalArrangement = Arrangement.spacedBy(2.dp),

@@ -13,12 +13,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithCache
-import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import app.pi.ui.settings.PiSettingsMetrics
@@ -33,9 +28,7 @@ import app.pi.ui.settings.PiSettingsMetrics
 internal object PiSheetChromeMetrics {
 
     /**
-     * 顶部圆角 16（只圆上面两个角）：弹层是独立一档，不跟卡片/输入的 8/10 走。
-     *
-     * 自绘外壳用它裁面板（`clip`）；M3 外壳把它喂给 `shape` 参数。
+     * 顶部圆角 24（只圆上面两个角）：弹层是独立一档，不跟卡片/输入的 8/10 走。
      */
     val topRadius: Dp = 24.dp
 
@@ -149,83 +142,32 @@ fun PiSheetHandle(modifier: Modifier = Modifier) {
 }
 
 /**
- * 弹层外壳的**视觉部分**：底色 + 顶部圆角 + 可选 1px 上沿 + content 槽。
+ * 弹层外壳的**视觉部分**：材质（[PiDepth.Overlay]：柔和环境阴影 + 纵向微光泽 + 顶部高光描边）
+ * + 顶部圆角 + content 槽。
  *
  * 它只负责看起来像不像同一个弹层：不接管手势、不接管动画、不接管高度。要不要
- * `Dialog`、要不要 `ModalBottomSheet`、面板能长多高、下滑怎么关，全部由调用方决定 ——
- * 这里的 `content` 就是一个普通的内容槽。
+ * `Dialog`、面板能长多高、下滑怎么关，全部由调用方决定 —— 这里的 `content` 就是一个普通的
+ * 内容槽。
  *
- * ## 为什么没有那条 1px 上沿（统一为没有）
+ * ## 为什么材质在这里，而不是每个弹层自己画
  *
- * 稿子（`workspace-final.html:514-532`）的 `.b-sheet` 有一条 `border-top:1px`，自绘
- * 外壳当年照抄了它。**这一轮统一时把它去掉了**，理由有两条：
+ * 弹层是全 App 唯一「整块浮在内容之上」的窗口级表面。它原来只有一块纯色底 + 一条 1px 上沿，
+ * 与对话顶栏那两颗已经长出阴影与高光的胶囊不是同一种材质 —— 同一个 App 里两种浮起方式。
+ * 现在它走 [piSurface]，与胶囊、菜单、对话框共用同一套深度参数。
  *
- *  1. M3 那套（聊天六个弹层、设置三处）从来没有这条线。弹层的底是
- *     `surfaceContainerHigh`，它与页面的分界已经由「遮罩压暗 + 上面两个圆角」给出；
- *     再加一条 1px 的亮线，自绘面板就比别的弹层多一个框，并排打开时最扎眼的就是它。
- *  2. 「一致」只能两边一起加或一起不加。一起加等于改掉 App 里已经稳定的全部 M3 弹层，
- *     收益是一条线，成本是九个弹层的观感都动一遍 —— 不成比例。所以统一为没有。
- *
- * [topEdge] 参数仍然保留，因为「有没有上沿」本来就是视觉壳的职责：将来设计若重新要它，
- * 应该只在这一处打开，而不是回到 `WsSheet` 里再写一份贴着圆角的描边（原来那份是靠
- * 把线描在圆角内半径上才没被 `clip` 切掉半个像素的，重写一次就得再想一遍）。
- *
- * @param modifier 外壳自身的修饰符（宽度之类）。
- * @param topEdge 上沿描边色；`null`（默认，也是目前唯一的取值）= 不画。目前唯一的调用方
- *   是 `WsSheet`，它传的就是默认值 —— 两个壳统一为「没有上沿」，理由见上面。
+ * @param modifier 外壳自身的修饰符（宽度、位移、手势之类）。
  */
 @Composable
 internal fun PiSheetChromeFrame(
     modifier: Modifier = Modifier,
-    topEdge: Color? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    val edge = if (topEdge == null) Modifier else Modifier.piSheetTopEdge(topEdge)
     Column(
-        modifier = modifier
-            // 顺序与自绘外壳原来那串一致：先按形状裁，再铺底色，最后描边（描边要在裁
-            // 之后，否则 1px 的外半边会被裁掉）。
-            .clip(PiSheetChromeMetrics.shape)
-            .background(PiSheetChromeMetrics.containerColor)
-            .then(edge),
+        modifier = modifier.piSurface(
+            depth = PiDepth.Overlay,
+            shape = PiSheetChromeMetrics.shape,
+            containerColor = PiSheetChromeMetrics.containerColor,
+        ),
         content = content,
     )
-}
-
-/**
- * 面板上沿 1px：**只画上面一条**，并且贴着两个上圆角走（`Modifier.border()` 是四面一起
- * 画的，这里要的只是一条线）。
- *
- * 中心线往里让半个线宽：`clip` 会把描边的外半边切掉，不让的话 1px 只剩 0.5px。
- * 半径同步减去这半个线宽，弧线才和圆角的切线接得上。
- *
- * 目前没有调用方传 [PiSheetChromeFrame.topEdge]，但这条线留在壳里而不是删掉，理由见
- * [PiSheetChromeFrame] 的 KDoc。
- */
-private fun Modifier.piSheetTopEdge(color: Color): Modifier = drawWithCache {
-    val half = PiSettingsMetrics.hairline.toPx() / 2f
-    val radius = (PiSheetChromeMetrics.topRadius.toPx() - half)
-        .coerceAtLeast(0f)
-        .coerceAtMost(size.height / 2f)
-    val top = Path().apply {
-        moveTo(half, half + radius)
-        arcTo(Rect(half, half, half + 2f * radius, half + 2f * radius), 180f, 90f, false)
-        lineTo(size.width - half - radius, half)
-        arcTo(
-            Rect(
-                size.width - half - 2f * radius,
-                half,
-                size.width - half,
-                half + 2f * radius,
-            ),
-            270f,
-            90f,
-            false,
-        )
-    }
-    val stroke = Stroke(width = PiSettingsMetrics.hairline.toPx())
-    onDrawWithContent {
-        drawContent()
-        drawPath(top, color, style = stroke)
-    }
 }

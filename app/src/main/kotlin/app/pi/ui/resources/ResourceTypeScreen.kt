@@ -1,7 +1,6 @@
 package app.pi.ui.resources
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -15,7 +14,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
@@ -23,7 +21,6 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -45,9 +42,13 @@ import app.pi.packages.PiResourceCatalog.SourceKind
 import app.pi.packages.PiResourceCatalog.Type
 import app.pi.ui.PiSeg
 import app.pi.ui.PiTopBar
+import app.pi.ui.components.PiDepth
+import app.pi.ui.components.PiHaptic
 import app.pi.ui.components.PiSecondaryButton
 import app.pi.ui.components.PiSheet
 import app.pi.ui.components.PiType
+import app.pi.ui.components.piClickable
+import app.pi.ui.components.piSurface
 import app.pi.ui.models.ModelsCard
 import app.pi.ui.models.ModelsCardPadding
 import app.pi.ui.models.ModelsDivider
@@ -57,6 +58,7 @@ import app.pi.ui.models.TagRow
 import app.pi.ui.settings.PiInfoNote
 import app.pi.ui.settings.PiSettingsMetrics
 import app.pi.ui.settings.PiSettingsSwitch
+import app.pi.ui.theme.PiMotion
 import app.pi.ui.theme.PiSpacing
 import app.pi.ui.theme.PiTheme
 import kotlinx.coroutines.launch
@@ -267,7 +269,10 @@ private fun ResourceRowView(
         else -> palette.warning
     }
     Row(
-        Modifier.fillMaxWidth().clickable(onClick = onOpen).padding(horizontal = ModelsCardPadding, vertical = 11.dp),
+        Modifier
+            .fillMaxWidth()
+            .piClickable(pressedScale = PiMotion.pressScaleSubtle, haptic = PiHaptic.Click, onClick = onOpen)
+            .padding(horizontal = ModelsCardPadding, vertical = 11.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
@@ -323,27 +328,32 @@ private fun OverrideChip(item: PiResourceCatalog.Item, effective: Boolean, enabl
     val fg = tone ?: MaterialTheme.colorScheme.onSurfaceVariant
     val bg = tone?.copy(alpha = 0.12f) ?: MaterialTheme.colorScheme.surfaceContainerHigh
     val border = tone?.copy(alpha = 0.36f) ?: MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)
-    Surface(
-        onClick = onClick,
-        enabled = enabled,
-        shape = RoundedCornerShape(9.dp),
-        color = bg,
-        border = BorderStroke(PiSpacing.hairlineThin, border),
-        modifier = Modifier.graphicsLayer { alpha = if (enabled) 1f else 0.45f },
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            Text(glyph, style = PiTheme.text.monoSmall.copy(fontWeight = FontWeight.SemiBold), color = fg)
-            Text(
-                word,
-                style = PiTheme.text.meta.copy(fontWeight = if (tone != null) FontWeight.SemiBold else FontWeight.Medium),
-                color = fg,
-                maxLines = 1,
+    Row(
+        modifier = Modifier
+            .graphicsLayer { alpha = if (enabled) 1f else 0.45f }
+            .piSurface(
+                depth = PiDepth.Flat,
+                shape = RoundedCornerShape(9.dp),
+                containerColor = bg,
+                borderColor = border,
             )
-        }
+            .piClickable(
+                enabled = enabled,
+                pressedScale = PiMotion.pressScale,
+                haptic = PiHaptic.Tick,
+                onClick = onClick,
+            )
+            .padding(horizontal = 10.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Text(glyph, style = PiTheme.text.monoSmall.copy(fontWeight = FontWeight.SemiBold), color = fg)
+        Text(
+            word,
+            style = PiTheme.text.meta.copy(fontWeight = if (tone != null) FontWeight.SemiBold else FontWeight.Medium),
+            color = fg,
+            maxLines = 1,
+        )
     }
 }
 

@@ -55,6 +55,7 @@ import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import app.pi.ui.theme.PiMotion
 import app.pi.ui.theme.PiTheme
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -98,10 +99,6 @@ fun PiSheet(
 ) {
     val currentOnDismiss by rememberUpdatedState(onDismiss)
     val isDark = PiTheme.isDark
-    val palette = PiTheme.palette
-    val topEdgeColor = remember(palette.borderMuted, isDark) {
-        palette.borderMuted.copy(alpha = if (isDark) 0.72f else 0.48f)
-    }
     var dismissTrigger by remember { mutableStateOf<(() -> Unit)?>(null) }
 
     Dialog(
@@ -134,10 +131,7 @@ fun PiSheet(
                 try {
                     enter.animateTo(
                         targetValue = 1f,
-                        animationSpec = spring(
-                            dampingRatio = 0.88f,
-                            stiffness = 520f,
-                        ),
+                        animationSpec = PiMotion.standard(),
                     )
                 } finally {
                     enter.snapTo(1f)
@@ -164,8 +158,8 @@ fun PiSheet(
                             initialValue = dragOffsetPx,
                             targetValue = target,
                             animationSpec = tween(
-                                durationMillis = 120,
-                                easing = FastOutLinearInEasing,
+                                durationMillis = PiMotion.durationFast,
+                                easing = PiMotion.accelerate,
                             ),
                         ) { value, _ ->
                             dragOffsetPx = value
@@ -178,10 +172,7 @@ fun PiSheet(
                     animate(
                         initialValue = dragOffsetPx,
                         targetValue = 0f,
-                        animationSpec = spring(
-                            dampingRatio = Spring.DampingRatioNoBouncy,
-                            stiffness = Spring.StiffnessMediumLow,
-                        ),
+                        animationSpec = PiMotion.gentle(),
                     ) { value, _ ->
                         dragOffsetPx = value
                     }
@@ -214,10 +205,7 @@ fun PiSheet(
                     animate(
                         initialValue = dragOffsetPx,
                         targetValue = 0f,
-                        animationSpec = spring(
-                            dampingRatio = Spring.DampingRatioNoBouncy,
-                            stiffness = Spring.StiffnessMediumLow,
-                        ),
+                        animationSpec = PiMotion.gentle(),
                     ) { value, _ ->
                         dragOffsetPx = value
                     }
@@ -334,7 +322,6 @@ fun PiSheet(
                             }
                         }
                     },
-                topEdge = topEdgeColor,
             ) {
                 PiSheetHandle()
                 CompositionLocalProvider(LocalPiSheetDismiss provides animatedDismiss) {

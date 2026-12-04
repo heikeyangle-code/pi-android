@@ -58,7 +58,12 @@ import app.pi.protocol.TranscriptItem
 import app.pi.protocol.UserMessage
 import app.pi.ui.chat.TailFollow
 import app.pi.ui.chat.earlierRowHeightPx
+import app.pi.ui.components.PiDepth
+import app.pi.ui.components.PiHaptic
+import app.pi.ui.components.piClickable
+import app.pi.ui.components.piSurface
 import app.pi.ui.render.LocalPiMarkdownImmediate
+import app.pi.ui.theme.PiMotion
 import app.pi.ui.theme.PiSpacing
 import app.pi.ui.theme.PiTheme
 import app.pi.ui.theme.contrastOn
@@ -98,7 +103,11 @@ internal fun EarlierRowsRow(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick)
+            .piClickable(
+                pressedScale = PiMotion.pressScaleSubtle,
+                haptic = PiHaptic.Click,
+                onClick = onClick,
+            )
             .padding(vertical = EARLIER_ROW_PADDING),
         horizontalArrangement = Arrangement.Center,
         verticalAlignment = Alignment.CenterVertically,
@@ -308,11 +317,15 @@ internal fun ChatEmptyWelcome(
                 )
             },
         ) {
-            androidx.compose.material3.Surface(
-                shape = emblemOuterShape,
-                color = cardBg,
-                shadowElevation = if (isDark) 0.dp else 6.dp,
-                border = androidx.compose.foundation.BorderStroke(PiSpacing.hairlineThin, hairline),
+            Box(
+                modifier = Modifier.piSurface(
+                    depth = PiDepth.Raised,
+                    shape = emblemOuterShape,
+                    containerColor = cardBg,
+                    borderColor = hairline,
+                    borderWidth = PiSpacing.hairlineThin,
+                ),
+                propagateMinConstraints = true,
             ) {
                 androidx.compose.foundation.Image(
                     painter = androidx.compose.ui.res.painterResource(id = app.pi.R.drawable.pi_welcome_emblem),

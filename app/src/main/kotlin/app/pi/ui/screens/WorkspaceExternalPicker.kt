@@ -9,9 +9,6 @@ import android.os.storage.StorageManager
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -30,18 +27,22 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.sp
 import app.pi.ui.components.PiAutoFocus
+import app.pi.ui.components.PiDepth
 import app.pi.ui.components.PiDialog
 import app.pi.ui.components.PiDialogAction
 import app.pi.ui.components.PiDialogActions
 import app.pi.ui.components.PiDialogBody
 import app.pi.ui.components.PiDialogTitle
+import app.pi.ui.components.PiHaptic
+import app.pi.ui.components.piClickable
+import app.pi.ui.components.piSurface
+import app.pi.ui.theme.PiMotion
 import app.pi.ui.theme.PiSpacing
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -498,12 +499,12 @@ private fun ExternalNewFolderDialog(
                 .fillMaxWidth()
                 .padding(top = PiSettingsMetrics.cardPadding)
                 .height(52.dp)
-                .clip(RoundedCornerShape(WsShape.medium))
-                .background(MaterialTheme.colorScheme.surfaceContainerLow)
-                .border(
-                    PiSettingsMetrics.hairline,
-                    if (problem != null) PiTheme.palette.error else PiTheme.palette.borderAccent,
-                    RoundedCornerShape(WsShape.medium),
+                .piSurface(
+                    depth = PiDepth.Flat,
+                    shape = RoundedCornerShape(WsShape.medium),
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                    borderColor = if (problem != null) PiTheme.palette.error else PiTheme.palette.borderAccent,
+                    borderWidth = PiSettingsMetrics.hairline,
                 ),
             contentAlignment = Alignment.CenterStart,
         ) {
@@ -564,7 +565,17 @@ private fun PickerCrumb(text: String, current: Boolean, onClick: () -> Unit) {
     Text(
         text,
         modifier = Modifier
-            .then(if (current) Modifier else Modifier.clickable(onClick = onClick))
+            .then(
+                if (current) {
+                    Modifier
+                } else {
+                    Modifier.piClickable(
+                        pressedScale = PiMotion.pressScaleSubtle,
+                        haptic = PiHaptic.Click,
+                        onClick = onClick,
+                    )
+                },
+            )
             .padding(vertical = PiSpacing.inline),
         style = PiTheme.text.monoSmall.let {
             if (current) it.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold) else it

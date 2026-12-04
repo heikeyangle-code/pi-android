@@ -1,7 +1,6 @@
 package app.pi.ui.settings
 
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -19,7 +18,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.RestartAlt
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -37,6 +35,11 @@ import app.pi.i18n.PiLocale
 import app.pi.i18n.tr
 import app.pi.ui.PiTopBar
 import app.pi.ui.components.EffectiveKind
+import app.pi.ui.components.PiDepth
+import app.pi.ui.components.PiHaptic
+import app.pi.ui.components.piClickable
+import app.pi.ui.components.piSurface
+import app.pi.ui.theme.PiMotion
 import app.pi.ui.theme.PiSpacing
 import app.pi.ui.theme.PiTheme
 import kotlinx.serialization.json.JsonArray
@@ -237,55 +240,59 @@ internal fun PackageCommandOptionsScreen(
                         }
                     }
                     AnimatedVisibility(visible = argsDirty && onRestartEngine != null) {
-                        Surface(
+                        Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = PiSettingsMetrics.pageHorizontal),
-                            shape = PiSettingsCardShape,
-                            color = palette.warning.copy(alpha = 0.08f),
-                            border = BorderStroke(PiSpacing.hairlineThin, palette.warning.copy(alpha = 0.35f)),
+                                .padding(horizontal = PiSettingsMetrics.pageHorizontal)
+                                .piSurface(
+                                    depth = PiDepth.Card,
+                                    shape = PiSettingsCardShape,
+                                    containerColor = palette.warning.copy(alpha = 0.08f),
+                                    borderColor = palette.warning.copy(alpha = 0.35f),
+                                )
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
+                            Text(
+                                text = tr(
+                                    "扩展启动参数已保存，重启引擎后才会传给新进程。",
+                                    "Extension startup flags saved. Restart the engine to apply them.",
+                                ),
+                                modifier = Modifier.weight(1f),
+                                style = PiTheme.text.meta,
+                                color = palette.warning,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
                             Row(
                                 modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                                    .piSurface(
+                                        depth = PiDepth.Flat,
+                                        shape = RoundedCornerShape(8.dp),
+                                        containerColor = palette.warning.copy(alpha = 0.16f),
+                                        borderWidth = 0.dp,
+                                    )
+                                    .piClickable(
+                                        pressedScale = PiMotion.pressScale,
+                                        haptic = PiHaptic.Confirm,
+                                        onClick = { onRestartEngine?.invoke() },
+                                    )
+                                    .padding(horizontal = 10.dp, vertical = 6.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
-                                Text(
-                                    text = tr(
-                                        "扩展启动参数已保存，重启引擎后才会传给新进程。",
-                                        "Extension startup flags saved. Restart the engine to apply them.",
-                                    ),
-                                    modifier = Modifier.weight(1f),
-                                    style = PiTheme.text.meta,
-                                    color = palette.warning,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis,
+                                Icon(
+                                    imageVector = Icons.Filled.RestartAlt,
+                                    contentDescription = null,
+                                    tint = palette.warning,
+                                    modifier = Modifier.size(15.dp),
                                 )
-                                Surface(
-                                    onClick = { onRestartEngine?.invoke() },
-                                    shape = RoundedCornerShape(8.dp),
-                                    color = palette.warning.copy(alpha = 0.16f),
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Filled.RestartAlt,
-                                            contentDescription = null,
-                                            tint = palette.warning,
-                                            modifier = Modifier.size(15.dp),
-                                        )
-                                        Spacer(Modifier.width(4.dp))
-                                        Text(
-                                            text = tr("重启引擎", "Restart"),
-                                            style = PiTheme.text.meta.copy(fontWeight = FontWeight.SemiBold),
-                                            color = palette.warning,
-                                        )
-                                    }
-                                }
+                                Spacer(Modifier.width(4.dp))
+                                Text(
+                                    text = tr("重启引擎", "Restart"),
+                                    style = PiTheme.text.meta.copy(fontWeight = FontWeight.SemiBold),
+                                    color = palette.warning,
+                                )
                             }
                         }
                     }

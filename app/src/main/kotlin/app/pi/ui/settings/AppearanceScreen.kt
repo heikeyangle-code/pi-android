@@ -13,7 +13,6 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -59,9 +58,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
@@ -74,13 +71,19 @@ import androidx.compose.ui.unit.sp
 import app.pi.i18n.PiLocale
 import app.pi.i18n.tr
 import app.pi.ui.PiTopBar
+import app.pi.ui.components.PiDepth
+import app.pi.ui.components.PiHaptic
 import app.pi.ui.components.PiType
+import app.pi.ui.components.piClickable
+import app.pi.ui.components.piSurface
 import app.pi.ui.theme.PiFontFeatures
 import app.pi.ui.theme.PiGeistMonoFamily
 import app.pi.ui.theme.PiJetBrainsMonoFamily
+import app.pi.ui.theme.PiMotion
 import app.pi.ui.theme.PiPalette
 import app.pi.ui.theme.PiPlexSansFamily
 import app.pi.ui.theme.PiProseFamily
+import app.pi.ui.theme.PiShapes
 import app.pi.ui.theme.PiSpacing
 import app.pi.ui.theme.PiTheme
 import app.pi.ui.theme.PiThemeEntry
@@ -114,7 +117,6 @@ fun AppearanceScreen(
     onSettingWritten: (String) -> Unit,
     onBack: () -> Unit,
 ) {
-    val haptic = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
     val systemDark = isSystemInDarkTheme()
     val listState = rememberLazyListState()
@@ -171,13 +173,11 @@ fun AppearanceScreen(
     }
 
     fun writeStr(key: String, value: String) {
-        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
         store.write(key, JsonPrimitive(value))
         onSettingWritten(key)
     }
 
     fun writeBool(key: String, value: Boolean) {
-        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
         store.write(key, JsonPrimitive(value))
         onSettingWritten(key)
     }
@@ -347,12 +347,15 @@ fun AppearanceScreen(
                     }
 
                     if (!themeError.isNullOrBlank()) {
-                        Surface(
+                        Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = PiSettingsMetrics.pageHorizontal),
-                            shape = RoundedCornerShape(12.dp),
-                            color = PiTheme.palette.toolErrorBg,
+                                .padding(horizontal = PiSettingsMetrics.pageHorizontal)
+                                .piSurface(
+                                    depth = PiDepth.Card,
+                                    shape = PiShapes.cardInner,
+                                    containerColor = PiTheme.palette.toolErrorBg,
+                                ),
                         ) {
                             Text(
                                 text = themeError,
@@ -370,13 +373,17 @@ fun AppearanceScreen(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clickable {
-                                    if (followSystem) {
-                                        writeStr("theme", if (systemDark) darkSlot else lightSlot)
-                                    } else {
-                                        enableFollowSystem()
-                                    }
-                                }
+                                .piClickable(
+                                    pressedScale = PiMotion.pressScaleSubtle,
+                                    haptic = PiHaptic.Click,
+                                    onClick = {
+                                        if (followSystem) {
+                                            writeStr("theme", if (systemDark) darkSlot else lightSlot)
+                                        } else {
+                                            enableFollowSystem()
+                                        }
+                                    },
+                                )
                                 .padding(
                                     horizontal = PiSettingsMetrics.rowPaddingHorizontal,
                                     vertical = PiSettingsMetrics.rowPaddingVertical,
@@ -699,7 +706,6 @@ fun AppearanceScreen(
                             ),
                             selected = thinkingDisplay,
                             onSelect = { mode ->
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 when (mode) {
                                     "hidden" -> {
                                         store.write("hideThinkingBlock", JsonPrimitive(true))
@@ -734,7 +740,6 @@ fun AppearanceScreen(
                             ),
                             selected = toolDisplayMode,
                             onSelect = { mode ->
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 writeStr(app.pi.ui.chat.activity.ActivityDisplayMode.SETTING_KEY, mode)
                             },
                         )
@@ -1244,14 +1249,22 @@ private fun ThemeGalleryCard(
     val borderColor = if (selected) PiTheme.palette.accent else MaterialTheme.colorScheme.outlineVariant
     val borderWidth = if (selected) 2.dp else PiSpacing.hairline
 
-    Surface(
-        onClick = onSelect,
+    Column(
         modifier = Modifier
             .width(132.dp)
-            .height(106.dp),
-        shape = cardShape,
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        border = BorderStroke(borderWidth, borderColor),
+            .height(106.dp)
+            .piSurface(
+                depth = if (selected) PiDepth.Raised else PiDepth.Card,
+                shape = cardShape,
+                containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                borderColor = borderColor,
+                borderWidth = borderWidth,
+            )
+            .piClickable(
+                pressedScale = PiMotion.pressScale,
+                haptic = PiHaptic.Tick,
+                onClick = onSelect,
+            ),
     ) {
         Column(Modifier.fillMaxSize()) {
             // Miniature UI swatch area
@@ -1337,7 +1350,12 @@ private fun ThemeGalleryCard(
                             .align(Alignment.TopEnd)
                             .size(34.dp)
                             .clip(CircleShape)
-                            .clickable(onClickLabel = tr("删除主题", "Delete theme"), onClick = onDelete),
+                            .piClickable(
+                                onClickLabel = tr("删除主题", "Delete theme"),
+                                pressedScale = PiMotion.pressScaleStrong,
+                                haptic = PiHaptic.Reject,
+                                onClick = onDelete,
+                            ),
                         contentAlignment = Alignment.Center,
                     ) {
                         Box(
@@ -1413,19 +1431,23 @@ private fun ThemeStudioHeroCard(
             Color(0xFFA7C080), // Everforest Sage
         )
     }
-    Surface(
-        onClick = onOpenStudio,
-        modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(PiSettingsMetrics.cardRadius),
-        color = MaterialTheme.colorScheme.surfaceContainer,
-        border = BorderStroke(PiSpacing.hairlineThin, MaterialTheme.colorScheme.outlineVariant),
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .piSurface(
+                depth = PiDepth.Raised,
+                shape = RoundedCornerShape(PiSettingsMetrics.cardRadius),
+                containerColor = MaterialTheme.colorScheme.surfaceContainer,
+                borderColor = MaterialTheme.colorScheme.outlineVariant,
+            )
+            .piClickable(
+                pressedScale = PiMotion.pressScaleSubtle,
+                haptic = PiHaptic.Click,
+                onClick = onOpenStudio,
+            )
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -1513,7 +1535,6 @@ private fun ThemeStudioHeroCard(
                     )
                 }
             }
-        }
     }
 }
 
@@ -1585,43 +1606,48 @@ private fun PairSlotChip(
 ) {
     val bg = if (active) PiTheme.palette.selectedBg else MaterialTheme.colorScheme.surfaceContainer
     val border = if (active) PiTheme.palette.accent else MaterialTheme.colorScheme.outlineVariant
-    Surface(
-        onClick = onClick,
-        modifier = modifier,
-        shape = RoundedCornerShape(10.dp),
-        color = bg,
-        border = BorderStroke(if (active) 1.5.dp else PiSpacing.hairlineThin, border),
-    ) {
-        Column(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(2.dp),
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp),
-            ) {
-                Text(
-                    text = label,
-                    style = PiTheme.text.meta,
-                    color = if (active) PiTheme.palette.accent else MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                if (isLiveNow) {
-                    Box(
-                        modifier = Modifier
-                            .size(6.dp)
-                            .clip(CircleShape)
-                            .background(PiTheme.palette.success),
-                    )
-                }
-            }
-            Text(
-                text = themeName,
-                style = PiTheme.text.monoSmall.copy(fontWeight = FontWeight.Medium),
-                color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+    Column(
+        modifier = modifier
+            .piSurface(
+                depth = if (active) PiDepth.Raised else PiDepth.Flat,
+                shape = RoundedCornerShape(10.dp),
+                containerColor = bg,
+                borderColor = border,
+                borderWidth = if (active) 1.5.dp else PiSpacing.hairlineThin,
             )
+            .piClickable(
+                pressedScale = PiMotion.pressScale,
+                haptic = PiHaptic.Tick,
+                onClick = onClick,
+            )
+            .padding(horizontal = 10.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            Text(
+                text = label,
+                style = PiTheme.text.meta,
+                color = if (active) PiTheme.palette.accent else MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            if (isLiveNow) {
+                Box(
+                    modifier = Modifier
+                        .size(6.dp)
+                        .clip(CircleShape)
+                        .background(PiTheme.palette.success),
+                )
+            }
         }
+        Text(
+            text = themeName,
+            style = PiTheme.text.monoSmall.copy(fontWeight = FontWeight.Medium),
+            color = MaterialTheme.colorScheme.onSurface,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 
@@ -1638,20 +1664,25 @@ private fun FontChoiceTile(
 ) {
     val bg = if (selected) PiTheme.palette.selectedBg else MaterialTheme.colorScheme.surfaceContainer
     val border = if (selected) PiTheme.palette.accent else MaterialTheme.colorScheme.outlineVariant
-    Surface(
-        onClick = onClick,
-        modifier = modifier,
-        shape = RoundedCornerShape(12.dp),
-        color = bg,
-        border = BorderStroke(if (selected) 1.5.dp else PiSpacing.hairlineThin, border),
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .piSurface(
+                depth = if (selected) PiDepth.Raised else PiDepth.Flat,
+                shape = RoundedCornerShape(12.dp),
+                containerColor = bg,
+                borderColor = border,
+                borderWidth = if (selected) 1.5.dp else PiSpacing.hairlineThin,
+            )
+            .piClickable(
+                pressedScale = PiMotion.pressScale,
+                haptic = PiHaptic.Tick,
+                onClick = onClick,
+            )
+            .padding(horizontal = 10.dp, vertical = 10.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 10.dp, vertical = 10.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
             Text(
                 text = sample,
                 style = PiTheme.text.prose.copy(
@@ -1687,7 +1718,6 @@ private fun FontChoiceTile(
                     )
                 }
             }
-        }
     }
 }
 
@@ -1739,45 +1769,49 @@ private fun InlineSegmentRow(
                 )
             }
         }
-        Surface(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(10.dp),
-            color = trackBg,
-            border = BorderStroke(PiSpacing.hairlineThin, trackBorder),
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .piSurface(
+                    depth = PiDepth.Flat,
+                    shape = RoundedCornerShape(10.dp),
+                    containerColor = trackBg,
+                    borderColor = trackBorder,
+                )
+                .padding(3.dp),
+            horizontalArrangement = Arrangement.spacedBy(3.dp),
         ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(3.dp),
-                horizontalArrangement = Arrangement.spacedBy(3.dp),
-            ) {
-                options.forEach { (wire, label) ->
-                    val active = wire == selected
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .clip(RoundedCornerShape(7.dp))
-                            .background(if (active) activeBg else Color.Transparent)
-                            .border(
-                                width = if (active) PiSpacing.hairlineThin else 0.dp,
-                                color = if (active) activeBorder else Color.Transparent,
-                                shape = RoundedCornerShape(7.dp),
-                            )
-                            .clickable(enabled = enabled) { onSelect(wire) }
-                            .padding(vertical = 8.dp, horizontal = 4.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text = label,
-                            style = PiTheme.text.meta.copy(
-                                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
-                                fontFeatureSettings = PiFontFeatures.TABULAR,
-                            ),
-                            color = if (active) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
+            options.forEach { (wire, label) ->
+                val active = wire == selected
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(7.dp))
+                        .background(if (active) activeBg else Color.Transparent)
+                        .border(
+                            width = if (active) PiSpacing.hairlineThin else 0.dp,
+                            color = if (active) activeBorder else Color.Transparent,
+                            shape = RoundedCornerShape(7.dp),
                         )
-                    }
+                        .piClickable(
+                            enabled = enabled,
+                            pressedScale = PiMotion.pressScale,
+                            haptic = PiHaptic.Tick,
+                            onClick = { onSelect(wire) },
+                        )
+                        .padding(vertical = 8.dp, horizontal = 4.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = label,
+                        style = PiTheme.text.meta.copy(
+                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                            fontFeatureSettings = PiFontFeatures.TABULAR,
+                        ),
+                        color = if (active) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
             }
         }
@@ -1796,7 +1830,12 @@ private fun AppearanceSwitchRow(
         modifier = Modifier
             .fillMaxWidth()
             .graphicsLayer { alpha = if (enabled) 1f else 0.48f }
-            .clickable(enabled = enabled) { onCheckedChange(!checked) }
+            .piClickable(
+                enabled = enabled,
+                pressedScale = PiMotion.pressScaleSubtle,
+                haptic = PiHaptic.Click,
+                onClick = { onCheckedChange(!checked) },
+            )
             .padding(
                 horizontal = PiSettingsMetrics.rowPaddingHorizontal,
                 vertical = PiSettingsMetrics.rowPaddingVertical,

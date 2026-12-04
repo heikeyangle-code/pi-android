@@ -16,9 +16,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Matrix
 import android.util.Base64
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -37,7 +35,6 @@ import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -53,8 +50,13 @@ import androidx.compose.ui.unit.dp
 import app.pi.i18n.tr
 import app.pi.protocol.PiImage
 import app.pi.ui.chat.PiFileMentions
+import app.pi.ui.components.PiDepth
+import app.pi.ui.components.PiHaptic
 import app.pi.ui.components.PiSheet
 import app.pi.ui.components.PiType
+import app.pi.ui.components.piClickable
+import app.pi.ui.components.piSurface
+import app.pi.ui.theme.PiMotion
 import app.pi.ui.theme.PiShapes
 import app.pi.ui.theme.PiSpacing
 import app.pi.ui.theme.PiTheme
@@ -359,20 +361,29 @@ internal fun AttachmentThumb(
         }
     }
     val palette = PiTheme.palette
-    val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
     Box(
         modifier = Modifier
             .padding(end = 8.dp, top = 4.dp)
             .size(ATTACHMENT_THUMB_SIZE + 8.dp),
     ) {
-        Surface(
+        Box(
             modifier = Modifier
                 .align(Alignment.BottomStart)
                 .size(ATTACHMENT_THUMB_SIZE)
-                .clickable(onClickLabel = tr("预览第 ${index + 1} 张图片", "Preview image ${index + 1}"), onClick = onPreview),
-            shape = androidx.compose.foundation.shape.RoundedCornerShape(12.dp),
-            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-            border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                .piSurface(
+                    depth = PiDepth.Flat,
+                    shape = androidx.compose.foundation.shape.RoundedCornerShape(12.dp),
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    borderColor = MaterialTheme.colorScheme.outlineVariant,
+                    borderWidth = 1.dp,
+                )
+                .piClickable(
+                    onClickLabel = tr("预览第 ${index + 1} 张图片", "Preview image ${index + 1}"),
+                    pressedScale = PiMotion.pressScale,
+                    haptic = PiHaptic.Tick,
+                    onClick = onPreview,
+                ),
+            propagateMinConstraints = true,
         ) {
             Box(contentAlignment = Alignment.Center) {
                 val decoded = bitmap
@@ -392,16 +403,22 @@ internal fun AttachmentThumb(
                 }
             }
         }
-        Surface(
-            onClick = {
-                haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
-                onRemove()
-            },
+        Box(
             modifier = Modifier
                 .align(Alignment.TopEnd)
-                .size(22.dp),
-            shape = androidx.compose.foundation.shape.CircleShape,
-            color = palette.error,
+                .size(22.dp)
+                .piSurface(
+                    depth = PiDepth.Flat,
+                    shape = androidx.compose.foundation.shape.CircleShape,
+                    containerColor = palette.error,
+                    borderWidth = 0.dp,
+                )
+                .piClickable(
+                    pressedScale = PiMotion.pressScaleStrong,
+                    haptic = PiHaptic.Reject,
+                    onClick = onRemove,
+                ),
+            propagateMinConstraints = true,
         ) {
             Box(contentAlignment = Alignment.Center) {
                 Icon(
@@ -933,17 +950,22 @@ private fun AttachmentSourceTile(
     onClick: () -> Unit,
 ) {
     val palette = PiTheme.palette
-    val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
     val shape = RoundedCornerShape(14.dp)
-    Surface(
-        onClick = {
-            haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
-            onClick()
-        },
-        modifier = modifier,
-        shape = shape,
-        color = app.pi.ui.components.PiSheetChromeMetrics.sheetCardBg,
-        border = BorderStroke(PiSpacing.hairlineThin, palette.borderMuted.copy(alpha = 0.55f)),
+    Box(
+        modifier = modifier
+            .piSurface(
+                depth = PiDepth.Card,
+                shape = shape,
+                containerColor = app.pi.ui.components.PiSheetChromeMetrics.sheetCardBg,
+                borderColor = palette.borderMuted.copy(alpha = 0.55f),
+                borderWidth = PiSpacing.hairlineThin,
+            )
+            .piClickable(
+                pressedScale = PiMotion.pressScaleSubtle,
+                haptic = PiHaptic.Click,
+                onClick = onClick,
+            ),
+        propagateMinConstraints = true,
     ) {
         Column(
             modifier = Modifier.padding(horizontal = 13.dp, vertical = 12.dp),

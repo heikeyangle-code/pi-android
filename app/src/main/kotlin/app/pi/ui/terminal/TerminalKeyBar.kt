@@ -3,7 +3,6 @@ package app.pi.ui.terminal
 import android.os.SystemClock
 import android.view.KeyEvent
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
@@ -26,15 +25,16 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.pi.ui.components.PiDepth
+import app.pi.ui.components.PiTactile
+import app.pi.ui.components.piSurface
 import com.termux.terminal.KeyHandler
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -201,7 +201,7 @@ private fun ExtraKeyCap(
     onDoubleTap: (() -> Unit)?,
     onLongPress: (() -> Unit)?,
 ) {
-    val haptic = LocalHapticFeedback.current
+    val view = LocalView.current
     val scope = rememberCoroutineScope()
     val currentOnTap by rememberUpdatedState(onTap)
     val currentOnDoubleTap by rememberUpdatedState(onDoubleTap)
@@ -233,12 +233,12 @@ private fun ExtraKeyCap(
     Box(
         modifier = modifier
             .height(36.dp)
-            .clip(shape)
-            .background(bg, shape)
-            .border(
-                width = if (modifierState.isActive || pressed) 1.dp else 0.5.dp,
-                color = borderColor,
+            .piSurface(
+                depth = PiDepth.Flat,
                 shape = shape,
+                containerColor = bg,
+                borderColor = borderColor,
+                borderWidth = if (modifierState.isActive || pressed) 1.dp else 0.5.dp,
             )
             .pointerInput(key.id, isArrow) {
                 awaitEachGesture {
@@ -251,7 +251,7 @@ private fun ExtraKeyCap(
                             delay(ARROW_REPEAT_INITIAL_MS)
                             secondaryFired = true
                             while (true) {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                PiTactile.tick(view)
                                 currentOnTap()
                                 delay(ARROW_REPEAT_INTERVAL_MS)
                             }
@@ -259,7 +259,7 @@ private fun ExtraKeyCap(
                         currentOnLongPress != null -> scope.launch {
                             delay(LONG_PRESS_THRESHOLD_MS)
                             secondaryFired = true
-                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            PiTactile.longPress(view)
                             currentOnLongPress?.invoke()
                         }
                         else -> null
@@ -267,7 +267,7 @@ private fun ExtraKeyCap(
 
                     // For repeatable arrows, fire the first step immediately on down for snappy cursor control.
                     if (isArrow) {
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        PiTactile.tick(view)
                         currentOnTap()
                     }
 
@@ -282,15 +282,15 @@ private fun ExtraKeyCap(
                             val now = SystemClock.uptimeMillis()
                             if (currentModState == ModifierState.Armed && now - lastStickyTapMs <= STICKY_DOUBLE_TAP_WINDOW_MS) {
                                 lastStickyTapMs = 0L
-                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                PiTactile.longPress(view)
                                 doubleTapHandler()
                             } else {
                                 lastStickyTapMs = now
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                PiTactile.tick(view)
                                 currentOnTap()
                             }
                         } else {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            PiTactile.tick(view)
                             currentOnTap()
                         }
                     }

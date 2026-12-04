@@ -1,9 +1,6 @@
 package app.pi.ui.resources
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -32,7 +29,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.SolidColor
@@ -44,6 +40,10 @@ import app.pi.packages.PiResourceCatalog.Parsed
 import app.pi.packages.PiResourceFile
 import app.pi.ui.PiTopBar
 import app.pi.ui.components.PiAutoFocus
+import app.pi.ui.components.PiDepth
+import app.pi.ui.components.PiHaptic
+import app.pi.ui.components.piClickable
+import app.pi.ui.components.piSurface
 import app.pi.ui.models.PrimaryAction
 import app.pi.ui.models.TagRow
 import app.pi.ui.settings.PiEditorField
@@ -221,21 +221,23 @@ internal fun ResourceFileEditor(
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxWidth()
-                            .clip(editorShape)
-                            .background(MaterialTheme.colorScheme.surfaceContainerLow)
-                            .border(
-                                width = PiSettingsMetrics.hairline,
-                                color = if (focused) palette.borderAccent else MaterialTheme.colorScheme.outlineVariant,
+                            .piSurface(
+                                depth = PiDepth.Flat,
                                 shape = editorShape,
+                                containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                                borderColor = if (focused) palette.borderAccent else MaterialTheme.colorScheme.outlineVariant,
+                                borderWidth = PiSettingsMetrics.hairline,
                             )
-                            .clickable(
+                            .piClickable(
                                 enabled = d.writable,
-                                interactionSource = remember { MutableInteractionSource() },
                                 indication = null,
-                            ) {
-                                runCatching { editorFocus.requestFocus() }
-                                keyboard?.show()
-                            }
+                                pressedScale = 1f,
+                                haptic = PiHaptic.None,
+                                onClick = {
+                                    runCatching { editorFocus.requestFocus() }
+                                    keyboard?.show()
+                                },
+                            )
                             .verticalScroll(editorScroll)
                             .padding(horizontal = 12.dp, vertical = 12.dp),
                     ) {

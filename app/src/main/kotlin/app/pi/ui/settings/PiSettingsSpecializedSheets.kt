@@ -1,6 +1,5 @@
 package app.pi.ui.settings
 
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -39,6 +38,9 @@ import app.pi.ui.components.PiSheet
 import app.pi.ui.components.PiSheetActionBar
 import app.pi.ui.components.PiTextAction
 import app.pi.ui.components.PiType
+import app.pi.ui.components.PiHaptic
+import app.pi.ui.components.piClickable
+import app.pi.ui.theme.PiMotion
 import app.pi.ui.theme.PiSpacing
 import app.pi.ui.theme.PiTheme
 import kotlinx.serialization.json.Json
@@ -313,7 +315,11 @@ fun PiCompactionOverridesSheet(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clickable { beginEdit(needle, items.firstOrNull { it.modelKey == needle }) }
+                                .piClickable(
+                                    pressedScale = PiMotion.pressScaleSubtle,
+                                    haptic = PiHaptic.Click,
+                                    onClick = { beginEdit(needle, items.firstOrNull { it.modelKey == needle }) },
+                                )
                                 .padding(vertical = PiOptionRowPadding),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
@@ -329,7 +335,11 @@ fun PiCompactionOverridesSheet(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clickable { beginEdit(key, items.firstOrNull { it.modelKey == key }) }
+                                .piClickable(
+                                    pressedScale = PiMotion.pressScaleSubtle,
+                                    haptic = PiHaptic.Click,
+                                    onClick = { beginEdit(key, items.firstOrNull { it.modelKey == key }) },
+                                )
                                 .padding(vertical = PiOptionRowPadding),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -390,7 +400,11 @@ fun PiCompactionOverridesSheet(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clickable { beginEdit(item.modelKey, item) }
+                                    .piClickable(
+                                        pressedScale = PiMotion.pressScaleSubtle,
+                                        haptic = PiHaptic.Click,
+                                        onClick = { beginEdit(item.modelKey, item) },
+                                    )
                                     .padding(vertical = PiOptionRowPadding),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {

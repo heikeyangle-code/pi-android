@@ -34,14 +34,16 @@ import app.pi.i18n.tr
 import app.pi.ui.PiTopBar
 import app.pi.ui.PiTopBarIcon
 import app.pi.ui.components.PiSecondaryButton
+import app.pi.ui.components.PiHaptic
+import app.pi.ui.components.piClickable
 import app.pi.ui.models.ModelsCardPadding
 import app.pi.ui.models.TagPill
+import app.pi.ui.theme.PiMotion
 import app.pi.ui.theme.PiSpacing
 import app.pi.ui.theme.PiTheme
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonPrimitive
-import androidx.compose.foundation.clickable
 
 private val BUILTIN_CORE_TOOLS = setOf("read", "bash", "edit", "write", "grep", "find", "ls", "powershell")
 private val BUILTIN_EXT_TOOLS = setOf("codemode", "tool_search", "mcp")
@@ -532,7 +534,12 @@ private fun ToolGroupCard(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clickable(enabled = togglingName == null) { onToggle(tool, !tool.active) }
+                            .piClickable(
+                                enabled = togglingName == null,
+                                pressedScale = PiMotion.pressScaleSubtle,
+                                haptic = PiHaptic.Click,
+                                onClick = { onToggle(tool, !tool.active) },
+                            )
                             .padding(horizontal = ModelsCardPadding, vertical = 11.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp),

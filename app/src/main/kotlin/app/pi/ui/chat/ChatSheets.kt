@@ -1,10 +1,8 @@
 package app.pi.ui.chat
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -29,7 +27,6 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Icon
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -44,17 +41,22 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.lerp
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.pi.i18n.tr
 import app.pi.protocol.PiResponses
+import app.pi.ui.components.PiCard
+import app.pi.ui.components.PiDepth
+import app.pi.ui.components.PiHaptic
 import app.pi.ui.components.PiSheet
 import app.pi.ui.components.PiSheetChromeMetrics
 import app.pi.ui.components.PiSpinner
 import app.pi.ui.components.PiType
+import app.pi.ui.components.piClickable
+import app.pi.ui.components.piSurface
+import app.pi.ui.theme.PiMotion
 import app.pi.ui.theme.PiSpacing
 import app.pi.ui.theme.PiTheme
 import app.pi.ui.theme.contrastOn
@@ -74,7 +76,6 @@ fun ModelPickerSheet(
     onManageScopedModels: (() -> Unit)? = null,
 ) {
     val palette = PiTheme.palette
-    val haptic = LocalHapticFeedback.current
     var filter by remember(initialFilter) { mutableStateOf(initialFilter) }
     var persistAsDefault by remember { mutableStateOf(false) }
     val tokens = remember(filter) {
@@ -112,10 +113,20 @@ fun ModelPickerSheet(
                 Box(
                     modifier = Modifier
                         .size(32.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(PiSheetChromeMetrics.sheetControlBg)
-                        .border(0.5.dp, palette.borderMuted.copy(alpha = 0.55f), RoundedCornerShape(8.dp))
-                        .clickable(enabled = !busy, onClickLabel = tr("刷新模型目录", "Refresh models"), onClick = onRefresh),
+                        .piSurface(
+                            depth = PiDepth.Flat,
+                            shape = RoundedCornerShape(8.dp),
+                            containerColor = PiSheetChromeMetrics.sheetControlBg,
+                            borderColor = palette.borderMuted.copy(alpha = 0.55f),
+                        )
+                        .piClickable(
+                            enabled = !busy,
+                            role = Role.Button,
+                            onClickLabel = tr("刷新模型目录", "Refresh models"),
+                            pressedScale = PiMotion.pressScaleStrong,
+                            haptic = PiHaptic.Tick,
+                            onClick = onRefresh,
+                        ),
                     contentAlignment = Alignment.Center,
                 ) {
                     if (busy) {
@@ -135,10 +146,7 @@ fun ModelPickerSheet(
                 }
                 PersistTogglePill(
                     persistAsDefault = persistAsDefault,
-                    onToggle = {
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        persistAsDefault = !persistAsDefault
-                    },
+                    onToggle = { persistAsDefault = !persistAsDefault },
                 )
             }
 
@@ -147,12 +155,12 @@ fun ModelPickerSheet(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(42.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(PiSheetChromeMetrics.sheetCardBg)
-                    .border(
-                        width = if (filter.isNotEmpty()) 1.dp else 0.5.dp,
-                        color = if (filter.isNotEmpty()) palette.border else palette.borderMuted.copy(alpha = 0.55f),
+                    .piSurface(
+                        depth = PiDepth.Flat,
                         shape = RoundedCornerShape(10.dp),
+                        containerColor = PiSheetChromeMetrics.sheetCardBg,
+                        borderColor = if (filter.isNotEmpty()) palette.border else palette.borderMuted.copy(alpha = 0.55f),
+                        borderWidth = if (filter.isNotEmpty()) 1.dp else 0.5.dp,
                     )
                     .padding(horizontal = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -190,9 +198,18 @@ fun ModelPickerSheet(
                     Box(
                         modifier = Modifier
                             .size(22.dp)
-                            .clip(CircleShape)
-                            .background(PiSheetChromeMetrics.sheetControlBg)
-                            .clickable { filter = "" },
+                            .piSurface(
+                                depth = PiDepth.Flat,
+                                shape = CircleShape,
+                                containerColor = PiSheetChromeMetrics.sheetControlBg,
+                                borderWidth = 0.dp,
+                            )
+                            .piClickable(
+                                role = Role.Button,
+                                pressedScale = PiMotion.pressScaleStrong,
+                                haptic = PiHaptic.Tick,
+                                onClick = { filter = "" },
+                            ),
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(
@@ -206,43 +223,44 @@ fun ModelPickerSheet(
             }
 
             if (shown.isEmpty()) {
-                Surface(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(12.dp),
-                    color = PiSheetChromeMetrics.sheetCardBg,
-                    border = BorderStroke(0.5.dp, palette.borderMuted.copy(alpha = 0.55f)),
-                ) {
-                    Column(
-                        modifier = Modifier.padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Text(
-                            if (busy) {
-                                tr("正在读取模型列表…", "Loading models…")
-                            } else if (query.isNotEmpty()) {
-                                tr("没有匹配「$filter」的可用模型。", "No models matching \"$filter\".")
-                            } else {
-                                tr(
-                                    "还没有可用模型。先登录订阅账号或配置 API Key，连接后立即生效，无需重启引擎。",
-                                    "No available models yet. Sign in to a subscription or configure an API key — changes take effect immediately.",
-                                )
-                            },
-                            style = PiTheme.text.prose,
-                            color = palette.muted,
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .piSurface(
+                            depth = PiDepth.Card,
+                            shape = RoundedCornerShape(12.dp),
+                            containerColor = PiSheetChromeMetrics.sheetCardBg,
+                            borderColor = palette.borderMuted.copy(alpha = 0.55f),
                         )
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            if (onManageProviders != null) {
-                                SheetActionPill(
-                                    text = tr("连接供应商与订阅", "Connect Providers"),
-                                    primary = true,
-                                    onClick = {
-                                        onDismiss()
-                                        onManageProviders()
-                                    },
-                                )
-                            }
-                            SheetActionPill(text = tr("刷新列表", "Refresh"), primary = false, onClick = onRefresh)
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Text(
+                        if (busy) {
+                            tr("正在读取模型列表…", "Loading models…")
+                        } else if (query.isNotEmpty()) {
+                            tr("没有匹配「$filter」的可用模型。", "No models matching \"$filter\".")
+                        } else {
+                            tr(
+                                "还没有可用模型。先登录订阅账号或配置 API Key，连接后立即生效，无需重启引擎。",
+                                "No available models yet. Sign in to a subscription or configure an API key — changes take effect immediately.",
+                            )
+                        },
+                        style = PiTheme.text.prose,
+                        color = palette.muted,
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (onManageProviders != null) {
+                            SheetActionPill(
+                                text = tr("连接供应商与订阅", "Connect Providers"),
+                                primary = true,
+                                onClick = {
+                                    onDismiss()
+                                    onManageProviders()
+                                },
+                            )
                         }
+                        SheetActionPill(text = tr("刷新列表", "Refresh"), primary = false, onClick = onRefresh)
                     }
                 }
             } else {
@@ -286,10 +304,7 @@ fun ModelPickerSheet(
                             ModelRow(
                                 model = model,
                                 selected = model.id == current?.id && model.provider == current.provider,
-                                onClick = {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    onPick(model, persistAsDefault)
-                                },
+                                onClick = { onPick(model, persistAsDefault) },
                             )
                         }
                     }
@@ -353,23 +368,26 @@ fun ModelPickerSheet(
 private fun ModelRow(model: PiResponses.ModelInfo, selected: Boolean, onClick: () -> Unit) {
     val palette = PiTheme.palette
     val baseBg = PiSheetChromeMetrics.sheetCardBg
-    Surface(
-        onClick = onClick,
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(11.dp),
-        color = if (selected) lerp(baseBg, palette.accent, 0.055f) else baseBg,
-        border = BorderStroke(
-            width = if (selected) 1.dp else 0.5.dp,
-            color = if (selected) palette.accent.copy(alpha = 0.45f) else palette.borderMuted.copy(alpha = 0.55f),
-        ),
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .piSurface(
+                depth = if (selected) PiDepth.Raised else PiDepth.Card,
+                shape = RoundedCornerShape(11.dp),
+                containerColor = if (selected) lerp(baseBg, palette.accent, 0.055f) else baseBg,
+                borderColor = if (selected) palette.accent.copy(alpha = 0.45f) else palette.borderMuted.copy(alpha = 0.55f),
+                borderWidth = if (selected) 1.dp else 0.5.dp,
+            )
+            .piClickable(
+                role = Role.Button,
+                pressedScale = PiMotion.pressScaleSubtle,
+                haptic = PiHaptic.Click,
+                onClick = onClick,
+            )
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(
                     model.name,
@@ -418,7 +436,6 @@ private fun ModelRow(model: PiResponses.ModelInfo, selected: Boolean, onClick: (
                     )
                 }
             }
-        }
     }
 }
 
@@ -448,7 +465,6 @@ fun ThinkingPickerSheet(
     onDismiss: () -> Unit,
 ) {
     val palette = PiTheme.palette
-    val haptic = LocalHapticFeedback.current
     var persistAsDefault by remember { mutableStateOf(false) }
     PiSheet(onDismiss = onDismiss) {
         Column(
@@ -471,10 +487,7 @@ fun ThinkingPickerSheet(
                 }
                 PersistTogglePill(
                     persistAsDefault = persistAsDefault,
-                    onToggle = {
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        persistAsDefault = !persistAsDefault
-                    },
+                    onToggle = { persistAsDefault = !persistAsDefault },
                 )
             }
             Column(
@@ -506,75 +519,76 @@ fun ThinkingPickerSheet(
                         "max" -> tr("最大思考预算，全面深度分析", "Maximum thinking budget for thorough analysis")
                         else -> null
                     }
-                    Surface(
-                        onClick = {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            onPick(level, persistAsDefault)
-                            onDismiss()
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(11.dp),
-                        color = if (selected) lerp(baseBg, levelColor, 0.06f) else baseBg,
-                        border = BorderStroke(
-                            width = if (selected) 1.dp else 0.5.dp,
-                            color = if (selected) levelColor.copy(alpha = 0.50f) else palette.borderMuted.copy(alpha = 0.55f),
-                        ),
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .piSurface(
+                                depth = if (selected) PiDepth.Raised else PiDepth.Card,
+                                shape = RoundedCornerShape(11.dp),
+                                containerColor = if (selected) lerp(baseBg, levelColor, 0.06f) else baseBg,
+                                borderColor = if (selected) levelColor.copy(alpha = 0.50f) else palette.borderMuted.copy(alpha = 0.55f),
+                                borderWidth = if (selected) 1.dp else 0.5.dp,
+                            )
+                            .piClickable(
+                                role = Role.Button,
+                                pressedScale = PiMotion.pressScaleSubtle,
+                                haptic = PiHaptic.Click,
+                                onClick = {
+                                    onPick(level, persistAsDefault)
+                                    onDismiss()
+                                },
+                            )
+                            .padding(horizontal = 12.dp, vertical = 11.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 11.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        ) {
-                            Canvas(modifier = Modifier.size(10.dp)) {
-                                val center = Offset(size.width * 0.5f, size.height * 0.5f)
-                                if (isOff) {
-                                    val strokePx = 1.5.dp.toPx()
-                                    drawCircle(
-                                        color = palette.muted.copy(alpha = 0.72f),
-                                        radius = (size.minDimension - strokePx) * 0.46f,
-                                        center = center,
-                                        style = Stroke(width = strokePx),
-                                    )
-                                } else {
-                                    drawCircle(
-                                        color = levelColor,
-                                        radius = size.minDimension * 0.46f,
-                                        center = center,
-                                    )
-                                }
-                            }
-                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Text(
-                                    thinkingLabelOf(level),
-                                    style = PiType.rowTitle.copy(fontWeight = FontWeight.SemiBold),
-                                    color = palette.text,
+                        Canvas(modifier = Modifier.size(10.dp)) {
+                            val center = Offset(size.width * 0.5f, size.height * 0.5f)
+                            if (isOff) {
+                                val strokePx = 1.5.dp.toPx()
+                                drawCircle(
+                                    color = palette.muted.copy(alpha = 0.72f),
+                                    radius = (size.minDimension - strokePx) * 0.46f,
+                                    center = center,
+                                    style = Stroke(width = strokePx),
                                 )
-                                if (desc != null) {
-                                    Text(
-                                        desc,
-                                        style = PiTheme.text.meta,
-                                        color = palette.muted,
-                                    )
-                                }
+                            } else {
+                                drawCircle(
+                                    color = levelColor,
+                                    radius = size.minDimension * 0.46f,
+                                    center = center,
+                                )
                             }
-                            if (selected) {
-                                val checkBg = if (isOff) palette.text else levelColor
-                                Box(
-                                    modifier = Modifier
-                                        .size(22.dp)
-                                        .clip(CircleShape)
-                                        .background(checkBg),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Filled.Check,
-                                        contentDescription = null,
-                                        tint = palette.contrastOn(checkBg),
-                                        modifier = Modifier.size(13.dp),
-                                    )
-                                }
+                        }
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                thinkingLabelOf(level),
+                                style = PiType.rowTitle.copy(fontWeight = FontWeight.SemiBold),
+                                color = palette.text,
+                            )
+                            if (desc != null) {
+                                Text(
+                                    desc,
+                                    style = PiTheme.text.meta,
+                                    color = palette.muted,
+                                )
+                            }
+                        }
+                        if (selected) {
+                            val checkBg = if (isOff) palette.text else levelColor
+                            Box(
+                                modifier = Modifier
+                                    .size(22.dp)
+                                    .clip(CircleShape)
+                                    .background(checkBg),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Check,
+                                    contentDescription = null,
+                                    tint = palette.contrastOn(checkBg),
+                                    modifier = Modifier.size(13.dp),
+                                )
                             }
                         }
                     }
@@ -591,34 +605,38 @@ fun ThinkingPickerSheet(
 private fun PersistTogglePill(persistAsDefault: Boolean, onToggle: () -> Unit) {
     val palette = PiTheme.palette
     val baseBg = PiSheetChromeMetrics.sheetControlBg
-    Surface(
-        onClick = onToggle,
-        shape = RoundedCornerShape(8.dp),
-        color = if (persistAsDefault) lerp(baseBg, palette.accent, 0.10f) else baseBg,
-        border = BorderStroke(
-            width = if (persistAsDefault) 0.75.dp else 0.5.dp,
-            color = if (persistAsDefault) palette.accent.copy(alpha = 0.45f) else palette.borderMuted.copy(alpha = 0.55f),
-        ),
+    Row(
+        modifier = Modifier
+            .piSurface(
+                depth = PiDepth.Raised,
+                shape = RoundedCornerShape(8.dp),
+                containerColor = if (persistAsDefault) lerp(baseBg, palette.accent, 0.10f) else baseBg,
+                borderColor = if (persistAsDefault) palette.accent.copy(alpha = 0.45f) else palette.borderMuted.copy(alpha = 0.55f),
+                borderWidth = if (persistAsDefault) 0.75.dp else 0.5.dp,
+            )
+            .piClickable(
+                role = Role.Button,
+                pressedScale = PiMotion.pressScale,
+                haptic = PiHaptic.Tick,
+                onClick = onToggle,
+            )
+            .padding(horizontal = 10.dp, vertical = 5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            if (persistAsDefault) {
-                Icon(
-                    imageVector = Icons.Filled.Check,
-                    contentDescription = null,
-                    modifier = Modifier.size(13.dp),
-                    tint = palette.accent,
-                )
-            }
-            Text(
-                if (persistAsDefault) tr("设为默认", "Set Default") else tr("仅本次会话", "This Session"),
-                style = PiTheme.text.meta.copy(fontWeight = FontWeight.Medium),
-                color = if (persistAsDefault) palette.text else palette.muted,
+        if (persistAsDefault) {
+            Icon(
+                imageVector = Icons.Filled.Check,
+                contentDescription = null,
+                modifier = Modifier.size(13.dp),
+                tint = palette.accent,
             )
         }
+        Text(
+            if (persistAsDefault) tr("设为默认", "Set Default") else tr("仅本次会话", "This Session"),
+            style = PiTheme.text.meta.copy(fontWeight = FontWeight.Medium),
+            color = if (persistAsDefault) palette.text else palette.muted,
+        )
     }
 }
 
@@ -631,11 +649,12 @@ internal fun SheetCardSection(title: String, content: @Composable () -> Unit) {
             color = PiTheme.palette.muted,
             modifier = Modifier.padding(start = 4.dp),
         )
-        Surface(
+        PiCard(
             modifier = Modifier.fillMaxWidth(),
+            depth = PiDepth.Card,
             shape = RoundedCornerShape(12.dp),
-            color = PiSheetChromeMetrics.sheetCardBg,
-            border = BorderStroke(0.5.dp, PiTheme.palette.borderMuted.copy(alpha = 0.55f)),
+            containerColor = PiSheetChromeMetrics.sheetCardBg,
+            borderColor = PiTheme.palette.borderMuted.copy(alpha = 0.55f),
         ) {
             Column(Modifier.fillMaxWidth()) { content() }
         }
@@ -650,25 +669,31 @@ internal fun SheetActionPill(
     modifier: Modifier = Modifier,
 ) {
     val palette = PiTheme.palette
-    Surface(
-        onClick = onClick,
-        modifier = modifier,
-        shape = RoundedCornerShape(9.dp),
-        color = if (primary) palette.accent else PiSheetChromeMetrics.sheetControlBg,
-        border = if (primary) null else BorderStroke(0.5.dp, palette.borderMuted.copy(alpha = 0.55f)),
-    ) {
-        Box(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-            contentAlignment = Alignment.Center,
-        ) {
-            Text(
-                text = text,
-                style = PiTheme.text.meta.copy(fontWeight = FontWeight.SemiBold),
-                color = if (primary) palette.contrastOn(palette.accent) else palette.text,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+    Box(
+        modifier = modifier
+            .piSurface(
+                depth = if (primary) PiDepth.Raised else PiDepth.Flat,
+                shape = RoundedCornerShape(9.dp),
+                containerColor = if (primary) palette.accent else PiSheetChromeMetrics.sheetControlBg,
+                borderColor = if (primary) palette.accent else palette.borderMuted.copy(alpha = 0.55f),
+                borderWidth = if (primary) 0.dp else 0.5.dp,
             )
-        }
+            .piClickable(
+                role = Role.Button,
+                pressedScale = PiMotion.pressScale,
+                haptic = if (primary) PiHaptic.Confirm else PiHaptic.Tick,
+                onClick = onClick,
+            )
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = text,
+            style = PiTheme.text.meta.copy(fontWeight = FontWeight.SemiBold),
+            color = if (primary) palette.contrastOn(palette.accent) else palette.text,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 

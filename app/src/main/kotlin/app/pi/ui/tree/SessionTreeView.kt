@@ -3,8 +3,6 @@ package app.pi.ui.tree
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -12,7 +10,6 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -50,7 +47,6 @@ import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -76,8 +72,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
@@ -91,8 +86,15 @@ import app.pi.session.tree.TreeModel
 import app.pi.session.tree.TreeRow
 import app.pi.session.tree.TreeTone
 import app.pi.ui.chat.BranchSummaryChoice
+import app.pi.ui.components.PiCard
+import app.pi.ui.components.PiDepth
 import app.pi.ui.components.PiEmptyState
+import app.pi.ui.components.PiHaptic
+import app.pi.ui.components.PiIconTile
 import app.pi.ui.components.PiSheet
+import app.pi.ui.components.piClickable
+import app.pi.ui.components.piSurface
+import app.pi.ui.theme.PiMotion
 import app.pi.ui.theme.PiPalette
 import app.pi.ui.theme.PiShapes
 import app.pi.ui.theme.PiSpacing
@@ -378,17 +380,16 @@ private fun localizedTypeTitle(raw: String): String = when (raw) {
 
 @Composable
 private fun TreeFilterPill(text: String, active: Boolean, onClick: () -> Unit) {
-    val haptics = LocalHapticFeedback.current
     val isDark = PiTheme.isDark
     val shape = RoundedCornerShape(999.dp)
     val bg by animateColorAsState(
         targetValue = if (active) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.surfaceContainerLow,
-        animationSpec = spring(stiffness = Spring.StiffnessMedium),
+        animationSpec = PiMotion.tweenQuick(),
         label = "tree-pill-bg",
     )
     val fg by animateColorAsState(
         targetValue = if (active) MaterialTheme.colorScheme.surface else MaterialTheme.colorScheme.onSurfaceVariant,
-        animationSpec = spring(stiffness = Spring.StiffnessMedium),
+        animationSpec = PiMotion.tweenQuick(),
         label = "tree-pill-fg",
     )
     val borderColor = if (active) {
@@ -396,15 +397,24 @@ private fun TreeFilterPill(text: String, active: Boolean, onClick: () -> Unit) {
     } else {
         MaterialTheme.colorScheme.outlineVariant.copy(alpha = if (isDark) 0.55f else 0.72f)
     }
-    Surface(
-        modifier = Modifier.heightIn(min = 30.dp),
-        shape = shape,
-        color = bg,
-        border = if (!active) androidx.compose.foundation.BorderStroke(PiSpacing.hairlineThin, borderColor) else null,
-        onClick = {
-            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-            onClick()
-        },
+    Box(
+        modifier = Modifier
+            .heightIn(min = 30.dp)
+            .piSurface(
+                depth = if (active) PiDepth.Raised else PiDepth.Flat,
+                shape = shape,
+                containerColor = bg,
+                borderColor = borderColor,
+                borderWidth = if (active) 0.dp else PiSpacing.hairlineThin,
+            )
+            .piClickable(
+                role = Role.Button,
+                pressedScale = PiMotion.pressScale,
+                haptic = PiHaptic.Tick,
+                onClick = onClick,
+            ),
+        contentAlignment = Alignment.Center,
+        propagateMinConstraints = true,
     ) {
         Box(
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
@@ -423,19 +433,27 @@ private fun TreeFilterPill(text: String, active: Boolean, onClick: () -> Unit) {
 @Composable
 private fun MiniJumpIcon(icon: ImageVector, contentDescription: String, onClick: () -> Unit) {
     val isDark = PiTheme.isDark
-    Surface(
-        modifier = Modifier.size(26.dp),
-        shape = CircleShape,
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        border = androidx.compose.foundation.BorderStroke(
-            PiSpacing.hairlineThin,
-            MaterialTheme.colorScheme.outlineVariant.copy(alpha = if (isDark) 0.50f else 0.70f),
-        ),
-        onClick = onClick,
+    Box(
+        modifier = Modifier
+            .size(26.dp)
+            .piSurface(
+                depth = PiDepth.Flat,
+                shape = CircleShape,
+                containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                borderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = if (isDark) 0.50f else 0.70f),
+                borderWidth = PiSpacing.hairlineThin,
+            )
+            .piClickable(
+                role = Role.Button,
+                onClickLabel = contentDescription,
+                pressedScale = PiMotion.pressScaleStrong,
+                haptic = PiHaptic.Tick,
+                onClick = onClick,
+            ),
+        contentAlignment = Alignment.Center,
+        propagateMinConstraints = true,
     ) {
-        Box(contentAlignment = Alignment.Center) {
-            Icon(icon, contentDescription = contentDescription, modifier = Modifier.size(16.dp), tint = PiTheme.palette.muted)
-        }
+        Icon(icon, contentDescription = contentDescription, modifier = Modifier.size(16.dp), tint = PiTheme.palette.muted)
     }
 }
 
@@ -444,17 +462,19 @@ private fun TreeSearchField(query: String, onQuery: (String) -> Unit) {
     val focus = remember { FocusRequester() }
     val isDark = PiTheme.isDark
     LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
-    Surface(
+    Box(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = PiSpacing.pageHorizontal, vertical = 4.dp)
-            .height(40.dp),
-        shape = RoundedCornerShape(12.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        border = androidx.compose.foundation.BorderStroke(
-            PiSpacing.hairlineThin,
-            MaterialTheme.colorScheme.outlineVariant.copy(alpha = if (isDark) 0.55f else 0.75f),
-        ),
+            .height(40.dp)
+            .piSurface(
+                depth = PiDepth.Flat,
+                shape = RoundedCornerShape(12.dp),
+                containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                borderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = if (isDark) 0.55f else 0.75f),
+                borderWidth = PiSpacing.hairlineThin,
+            ),
+        propagateMinConstraints = true,
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 12.dp),
@@ -486,7 +506,11 @@ private fun TreeSearchField(query: String, onQuery: (String) -> Unit) {
                     modifier = Modifier
                         .size(28.dp)
                         .clip(CircleShape)
-                        .clickable(onClickLabel = tr("清除", "Clear")) { onQuery("") },
+                        .piClickable(
+                            onClickLabel = tr("清除", "Clear"),
+                            pressedScale = PiMotion.pressScaleStrong,
+                            haptic = PiHaptic.Tick,
+                        ) { onQuery("") },
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(Icons.Filled.Close, contentDescription = tr("清除", "Clear"), modifier = Modifier.size(16.dp), tint = PiTheme.palette.muted)
@@ -503,8 +527,12 @@ private fun SummaryBanner(label: String, onAbort: () -> Unit) {
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = PiSpacing.pageHorizontal, vertical = 4.dp)
-            .clip(RoundedCornerShape(10.dp))
-            .background(p.warning.copy(alpha = 0.12f))
+            .piSurface(
+                depth = PiDepth.Flat,
+                shape = RoundedCornerShape(10.dp),
+                containerColor = p.warning.copy(alpha = 0.12f),
+                borderColor = p.warning.copy(alpha = 0.42f),
+            )
             .padding(horizontal = 12.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -512,9 +540,17 @@ private fun SummaryBanner(label: String, onAbort: () -> Unit) {
         Text(
             tr("停止摘要", "Abort"),
             modifier = Modifier
-                .clip(CircleShape)
-                .background(p.warning.copy(alpha = 0.18f))
-                .clickable(onClick = onAbort)
+                .piSurface(
+                    depth = PiDepth.Flat,
+                    shape = CircleShape,
+                    containerColor = p.warning.copy(alpha = 0.18f),
+                    borderColor = p.warning.copy(alpha = 0.5f),
+                )
+                .piClickable(
+                    pressedScale = PiMotion.pressScale,
+                    haptic = PiHaptic.Reject,
+                    onClick = onAbort,
+                )
                 .padding(horizontal = 10.dp, vertical = 4.dp),
             style = PiTheme.text.meta.copy(fontWeight = FontWeight.SemiBold),
             color = p.warning,
@@ -558,7 +594,11 @@ private fun TreeRowView(row: TreeRow, showStamps: Boolean, onClick: () -> Unit, 
             .padding(horizontal = 8.dp)
             .clip(RoundedCornerShape(10.dp))
             .background(if (item.isLeaf) p.accent.copy(alpha = 0.10f) else Color.Transparent)
-            .clickable(onClick = onClick)
+            .piClickable(
+                pressedScale = PiMotion.pressScaleSubtle,
+                haptic = PiHaptic.Click,
+                onClick = onClick,
+            )
             .drawBehind {
                 val stroke = 1.4.dp.toPx()
                 val unit = LEVEL.toPx()
@@ -607,8 +647,10 @@ private fun TreeRowView(row: TreeRow, showStamps: Boolean, onClick: () -> Unit, 
                 .size(width = FOLD_SLOT, height = ROW_MIN)
                 .then(
                     if (item.foldable || item.folded) {
-                        Modifier.clickable(
+                        Modifier.piClickable(
                             onClickLabel = if (item.folded) tr("展开分支", "Expand branch") else tr("折叠分支", "Collapse branch"),
+                            pressedScale = PiMotion.pressScaleStrong,
+                            haptic = PiHaptic.Tick,
                             onClick = onToggleFold,
                         )
                     } else {
@@ -619,20 +661,14 @@ private fun TreeRowView(row: TreeRow, showStamps: Boolean, onClick: () -> Unit, 
         ) {
             when {
                 item.foldable || item.folded -> {
-                    Box(
-                        modifier = Modifier
-                            .size(20.dp)
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(if (item.folded) p.accent.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surfaceContainerHigh),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            imageVector = if (item.folded) Icons.AutoMirrored.Filled.KeyboardArrowRight else Icons.Filled.ExpandMore,
-                            contentDescription = null,
-                            modifier = Modifier.size(14.dp),
-                            tint = if (item.folded) p.accent else p.muted,
-                        )
-                    }
+                    PiIconTile(
+                        icon = if (item.folded) Icons.AutoMirrored.Filled.KeyboardArrowRight else Icons.Filled.ExpandMore,
+                        size = 20.dp,
+                        iconSize = 14.dp,
+                        tone = if (item.folded) p.accent else null,
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        shape = RoundedCornerShape(6.dp),
+                    )
                 }
                 item.isLeaf -> {
                     Box(
@@ -821,8 +857,11 @@ private fun EntrySheet(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(app.pi.ui.components.PiSheetChromeMetrics.sheetCardBg)
+                    .piSurface(
+                        depth = PiDepth.Flat,
+                        shape = RoundedCornerShape(12.dp),
+                        containerColor = app.pi.ui.components.PiSheetChromeMetrics.sheetCardBg,
+                    )
                     .padding(horizontal = 12.dp, vertical = 10.dp),
             ) {
                 Text(
@@ -841,11 +880,11 @@ private fun EntrySheet(
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     when (currentStep) {
                         Step.Actions -> {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(14.dp))
-                                    .background(app.pi.ui.components.PiSheetChromeMetrics.sheetCardBg),
+                            PiCard(
+                                modifier = Modifier.fillMaxWidth(),
+                                depth = PiDepth.Card,
+                                shape = RoundedCornerShape(14.dp),
+                                containerColor = app.pi.ui.components.PiSheetChromeMetrics.sheetCardBg,
                             ) {
                                 var hasRow = false
                                 fun dividerIfNeeded() = hasRow
@@ -922,11 +961,11 @@ private fun EntrySheet(
                         Step.SummaryChoice -> {
                             Text(tr("要摘要被放弃的那一段吗？", "Summarize abandoned branch?"), style = PiTheme.text.prose.copy(fontWeight = FontWeight.SemiBold), color = p.text)
                             Text(tr("摘要会调用一次模型，可随时中止；关闭面板回到树。", "Summarizing calls the model and can be aborted; dismiss to return to tree."), style = PiTheme.text.meta, color = p.muted)
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(14.dp))
-                                    .background(app.pi.ui.components.PiSheetChromeMetrics.sheetCardBg),
+                            PiCard(
+                                modifier = Modifier.fillMaxWidth(),
+                                depth = PiDepth.Card,
+                                shape = RoundedCornerShape(14.dp),
+                                containerColor = app.pi.ui.components.PiSheetChromeMetrics.sheetCardBg,
                             ) {
                                 ActionRow(tr("不摘要", "No summary"), tr("直接切换，不消耗 token", "Switch immediately without using tokens")) { onNavigate(BranchSummaryChoice.NoSummary, null) }
                                 SheetRowDivider(indent = 12.dp)
@@ -1016,30 +1055,27 @@ private fun ActionRow(
     } else {
         app.pi.ui.components.PiSheetChromeMetrics.sheetControlBg
     }
-    val resolvedTint = if (isWarningOrError) tint else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.84f)
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick)
+            .piClickable(
+                pressedScale = PiMotion.pressScaleSubtle,
+                haptic = PiHaptic.Click,
+                onClick = onClick,
+            )
             .padding(horizontal = 12.dp, vertical = 11.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         if (icon != null) {
-            Box(
-                modifier = Modifier
-                    .size(30.dp)
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(iconWellBg),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = null,
-                    tint = resolvedTint,
-                    modifier = Modifier.size(16.dp),
-                )
-            }
+            PiIconTile(
+                icon = icon,
+                size = 30.dp,
+                iconSize = 16.dp,
+                tone = if (isWarningOrError) tint else null,
+                containerColor = iconWellBg,
+                shape = RoundedCornerShape(8.dp),
+            )
         }
         Column(Modifier.weight(1f)) {
             Text(title, style = PiTheme.text.prose.copy(fontWeight = FontWeight.Medium), color = PiTheme.palette.text)
@@ -1054,19 +1090,24 @@ private fun TextBox(value: String, onChange: (String) -> Unit, placeholder: Stri
     val keyboard = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
     app.pi.ui.components.PiAutoFocus(focus)
     val boxMin = if (singleLine) 42.dp else 108.dp
-    Surface(
+    Box(
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = boxMin)
-            .clickable(
-                interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
+            .piSurface(
+                depth = PiDepth.Flat,
+                shape = PiShapes.cardInner,
+                containerColor = app.pi.ui.components.PiSheetChromeMetrics.sheetCardBg,
+            )
+            .piClickable(
                 indication = null,
+                pressedScale = PiMotion.pressScaleSubtle,
+                haptic = PiHaptic.None,
             ) {
                 runCatching { focus.requestFocus() }
                 keyboard?.show()
             },
-        shape = PiShapes.cardInner,
-        color = app.pi.ui.components.PiSheetChromeMetrics.sheetCardBg,
+        propagateMinConstraints = true,
     ) {
         Box(Modifier.fillMaxWidth().heightIn(min = boxMin).padding(12.dp)) {
             if (value.isEmpty()) Text(placeholder, style = PiTheme.text.meta, color = PiTheme.palette.dim)

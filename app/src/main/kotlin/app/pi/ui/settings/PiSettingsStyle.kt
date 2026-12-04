@@ -34,11 +34,16 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import app.pi.i18n.tr
 import app.pi.ui.components.EffectiveKind
+import app.pi.ui.components.PiDepth
 import app.pi.ui.components.PiDialog
 import app.pi.ui.components.PiDialogAction
 import app.pi.ui.components.PiDialogActions
 import app.pi.ui.components.PiDialogBody
 import app.pi.ui.components.PiDialogTitle
+import app.pi.ui.components.PiHaptic
+import app.pi.ui.components.piClickable
+import app.pi.ui.components.piSurface
+import app.pi.ui.theme.PiMotion
 import app.pi.ui.theme.PiShapes
 import app.pi.ui.theme.PiSpacing
 import app.pi.ui.theme.PiTheme
@@ -251,15 +256,21 @@ internal fun PiSettingsCard(
     border: BorderStroke? = null,
     content: @Composable () -> Unit,
 ) {
-    Surface(
+    // A `BorderStroke` carries a brush; every caller passes a solid colour, so the
+    // rim colour is read back out of it rather than forcing a signature change.
+    val explicitRim = (border?.brush as? androidx.compose.ui.graphics.SolidColor)?.value
+    Column(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = PiSettingsMetrics.pageHorizontal),
-        shape = PiShapes.card,
-        border = border ?: BorderStroke(PiSpacing.hairlineThin, PiTheme.palette.borderMuted.copy(alpha = 0.45f)),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
+            .padding(horizontal = PiSettingsMetrics.pageHorizontal)
+            .piSurface(
+                depth = PiDepth.Card,
+                shape = PiShapes.card,
+                containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                borderColor = explicitRim ?: PiTheme.palette.borderMuted,
+            ),
     ) {
-        Column { content() }
+        content()
     }
 }
 
@@ -273,7 +284,6 @@ internal fun PiSettingsChip(
     /** 忙碌的行（例如正在安装）上置灰并吞掉点击，避免“看着能点却没反应”。 */
     enabled: Boolean = true,
 ) {
-    val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
     val palette = PiTheme.palette
     val chipShape = RoundedCornerShape(8.dp)
     val bg by animateColorAsState(
@@ -282,7 +292,7 @@ internal fun PiSettingsChip(
         } else {
             palette.cardBg
         },
-        animationSpec = tween(140),
+        animationSpec = PiMotion.tweenQuick(),
         label = "chipBg",
     )
     val borderColor by animateColorAsState(
@@ -291,7 +301,7 @@ internal fun PiSettingsChip(
         } else {
             palette.borderMuted.copy(alpha = 0.70f)
         },
-        animationSpec = tween(140),
+        animationSpec = PiMotion.tweenQuick(),
         label = "chipBorder",
     )
     val fg = if (active) palette.accent else palette.text.copy(alpha = 0.82f)
@@ -302,10 +312,12 @@ internal fun PiSettingsChip(
             .clip(chipShape)
             .background(bg)
             .border(if (active) 1.dp else PiSpacing.hairlineThin, borderColor, chipShape)
-            .clickable(enabled = enabled) {
-                haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
-                onClick()
-            }
+            .piClickable(
+                enabled = enabled,
+                pressedScale = PiMotion.pressScale,
+                haptic = PiHaptic.Tick,
+                onClick = onClick,
+            )
             .padding(horizontal = 11.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(PiSettingsMetrics.badgeGap, Alignment.CenterHorizontally),

@@ -2,10 +2,7 @@ package app.pi.ui.chat
 
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -20,7 +17,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
@@ -29,7 +25,6 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -42,6 +37,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -59,9 +55,14 @@ import app.pi.ui.components.PiDialogAction
 import app.pi.ui.components.PiDialogActions
 import app.pi.ui.components.PiDialogBody
 import app.pi.ui.components.PiDialogTitle
+import app.pi.ui.components.PiDepth
+import app.pi.ui.components.PiHaptic
 import app.pi.ui.components.PiSheet
 import app.pi.ui.components.PiSwitchRow
 import app.pi.ui.components.PiType
+import app.pi.ui.components.piClickable
+import app.pi.ui.components.piSurface
+import app.pi.ui.theme.PiMotion
 import app.pi.ui.theme.PiSpacing
 import app.pi.ui.theme.PiTheme
 import app.pi.ui.theme.contrastOn
@@ -174,23 +175,29 @@ fun SessionToolsSheet(
                         "retry.enabled" to tr("网络与重试设置 →", "Network & Retry →"),
                     )
                     links.forEach { (key, label) ->
-                        Surface(
-                            onClick = {
-                                onDismiss()
-                                onOpenSettings(key)
-                            },
-                            shape = RoundedCornerShape(9.dp),
-                            color = app.pi.ui.components.PiSheetChromeMetrics.sheetCardBg,
-                            border = BorderStroke(PiSpacing.hairlineThin, palette.borderMuted.copy(alpha = 0.55f)),
-                        ) {
-                            Text(
-                                text = label,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                style = PiTheme.text.meta.copy(fontWeight = FontWeight.Medium),
-                                color = palette.muted,
-                                maxLines = 1,
-                            )
-                        }
+                        Text(
+                            text = label,
+                            modifier = Modifier
+                                .piSurface(
+                                    depth = PiDepth.Flat,
+                                    shape = RoundedCornerShape(9.dp),
+                                    containerColor = app.pi.ui.components.PiSheetChromeMetrics.sheetCardBg,
+                                    borderColor = palette.borderMuted.copy(alpha = 0.55f),
+                                )
+                                .piClickable(
+                                    role = Role.Button,
+                                    pressedScale = PiMotion.pressScale,
+                                    haptic = PiHaptic.Tick,
+                                    onClick = {
+                                        onDismiss()
+                                        onOpenSettings(key)
+                                    },
+                                )
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                            style = PiTheme.text.meta.copy(fontWeight = FontWeight.Medium),
+                            color = palette.muted,
+                            maxLines = 1,
+                        )
                     }
                 }
             }
@@ -207,7 +214,6 @@ private fun QueueModeRow(
     onPick: (QueueMode) -> Unit,
 ) {
     val isDark = PiTheme.isDark
-    val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
     val trackBg = if (isDark) MaterialTheme.colorScheme.surfaceContainerLow else MaterialTheme.colorScheme.surfaceContainer
     val activeBg = if (isDark) MaterialTheme.colorScheme.surfaceContainerHighest else Color.White
     val trackBorder = MaterialTheme.colorScheme.outlineVariant.copy(alpha = if (isDark) 0.55f else 0.72f)
@@ -230,51 +236,56 @@ private fun QueueModeRow(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
-        Surface(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(10.dp),
-            color = trackBg,
-            border = BorderStroke(PiSpacing.hairlineThin, trackBorder),
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(3.dp),
-                horizontalArrangement = Arrangement.spacedBy(3.dp),
-            ) {
-                val options = listOf(
-                    QueueMode.OneAtATime to tr("逐条投递", "One at a time"),
-                    QueueMode.All to tr("合并全部", "All at once"),
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .piSurface(
+                    depth = PiDepth.Flat,
+                    shape = RoundedCornerShape(10.dp),
+                    containerColor = trackBg,
+                    borderColor = trackBorder,
                 )
-                options.forEach { (mode, label) ->
-                    val active = current == mode
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .clip(RoundedCornerShape(7.dp))
-                            .background(if (active) activeBg else Color.Transparent)
-                            .border(
-                                width = if (active) PiSpacing.hairlineThin else 0.dp,
-                                color = if (active) activeBorder else Color.Transparent,
-                                shape = RoundedCornerShape(7.dp),
-                            )
-                            .clickable {
-                                if (!active) {
-                                    haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
-                                    onPick(mode)
-                                }
-                            }
-                            .padding(vertical = 8.dp, horizontal = 6.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            label,
-                            style = PiTheme.text.meta.copy(
-                                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
-                            ),
-                            color = if (active) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                .padding(3.dp),
+            horizontalArrangement = Arrangement.spacedBy(3.dp),
+        ) {
+            val options = listOf(
+                QueueMode.OneAtATime to tr("逐条投递", "One at a time"),
+                QueueMode.All to tr("合并全部", "All at once"),
+            )
+            options.forEach { (mode, label) ->
+                val active = current == mode
+                val itemShape = RoundedCornerShape(7.dp)
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .then(
+                            if (active) {
+                                Modifier.piSurface(
+                                    depth = PiDepth.Raised,
+                                    shape = itemShape,
+                                    containerColor = activeBg,
+                                    borderColor = activeBorder,
+                                )
+                            } else {
+                                Modifier
+                            },
                         )
-                    }
+                        .piClickable(
+                            role = Role.RadioButton,
+                            pressedScale = PiMotion.pressScale,
+                            haptic = PiHaptic.Tick,
+                            onClick = { if (!active) onPick(mode) },
+                        )
+                        .padding(vertical = 8.dp, horizontal = 6.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        label,
+                        style = PiTheme.text.meta.copy(
+                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                        ),
+                        color = if (active) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
             }
         }
@@ -308,22 +319,23 @@ fun ForkPickerSheet(
                 )
             }
             if (messages.isEmpty()) {
-                Surface(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(14.dp),
-                    color = app.pi.ui.components.PiSheetChromeMetrics.sheetCardBg,
-                    border = BorderStroke(PiSpacing.hairlineThin, palette.borderMuted.copy(alpha = 0.55f)),
-                ) {
-                    Text(
-                        tr(
-                            "当前会话还没有可分叉的用户消息。先发送一条消息落盘后再试。",
-                            "No forkable user messages yet. Send a message first.",
-                        ),
-                        modifier = Modifier.padding(14.dp),
-                        style = PiTheme.text.prose,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
+                Text(
+                    tr(
+                        "当前会话还没有可分叉的用户消息。先发送一条消息落盘后再试。",
+                        "No forkable user messages yet. Send a message first.",
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .piSurface(
+                            depth = PiDepth.Card,
+                            shape = RoundedCornerShape(14.dp),
+                            containerColor = app.pi.ui.components.PiSheetChromeMetrics.sheetCardBg,
+                            borderColor = palette.borderMuted.copy(alpha = 0.55f),
+                        )
+                        .padding(14.dp),
+                    style = PiTheme.text.prose,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             } else {
                 LazyColumn(
                     modifier = Modifier
@@ -332,52 +344,56 @@ fun ForkPickerSheet(
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     itemsIndexed(messages, key = { _, m -> m.entryId }, contentType = { _, _ -> "fork_message" }) { index, message ->
-                        Surface(
-                            onClick = {
-                                onPick(message.entryId)
-                                onDismiss()
-                            },
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(11.dp),
-                            color = palette.cardBg,
-                            border = BorderStroke(PiSpacing.hairlineThin, palette.borderMuted),
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .piSurface(
+                                    depth = PiDepth.Card,
+                                    shape = RoundedCornerShape(11.dp),
+                                    containerColor = palette.cardBg,
+                                    borderColor = palette.borderMuted,
+                                )
+                                .piClickable(
+                                    role = Role.Button,
+                                    pressedScale = PiMotion.pressScaleSubtle,
+                                    haptic = PiHaptic.Click,
+                                    onClick = {
+                                        onPick(message.entryId)
+                                        onDismiss()
+                                    },
+                                )
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalAlignment = Alignment.Top,
                         ) {
-                            Row(
+                            Box(
                                 modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                verticalAlignment = Alignment.Top,
+                                    .size(26.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(palette.accent.copy(alpha = 0.14f)),
+                                contentAlignment = Alignment.Center,
                             ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(26.dp)
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .background(palette.accent.copy(alpha = 0.14f)),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Text(
-                                        text = "${index + 1}",
-                                        style = PiTheme.text.monoSmall.copy(fontWeight = FontWeight.SemiBold),
-                                        color = palette.accent,
-                                    )
-                                }
-                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                                    Text(
-                                        message.text.ifBlank { tr("（空消息）", "(empty message)") },
-                                        style = PiTheme.text.prose,
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                        maxLines = 3,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                    Text(
-                                        message.entryId,
-                                        style = PiTheme.text.monoSmall,
-                                        color = palette.dim,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
+                                Text(
+                                    text = "${index + 1}",
+                                    style = PiTheme.text.monoSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = palette.accent,
+                                )
+                            }
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                Text(
+                                    message.text.ifBlank { tr("（空消息）", "(empty message)") },
+                                    style = PiTheme.text.prose,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 3,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    message.entryId,
+                                    style = PiTheme.text.monoSmall,
+                                    color = palette.dim,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
                             }
                         }
                     }
@@ -407,9 +423,13 @@ fun RenameSessionDialog(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(44.dp)
-                .clip(RoundedCornerShape(10.dp))
-                .background(palette.cardBg)
-                .border(1.dp, palette.accent.copy(alpha = 0.55f), RoundedCornerShape(10.dp))
+                .piSurface(
+                    depth = PiDepth.Flat,
+                    shape = RoundedCornerShape(10.dp),
+                    containerColor = palette.cardBg,
+                    borderColor = palette.accent.copy(alpha = 0.55f),
+                    borderWidth = 1.dp,
+                )
                 .padding(start = 12.dp, end = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -451,8 +471,13 @@ fun RenameSessionDialog(
                 Box(
                     modifier = Modifier
                         .size(32.dp)
-                        .clip(CircleShape)
-                        .clickable(onClickLabel = tr("清空", "Clear")) { name = "" },
+                        .piClickable(
+                            role = Role.Button,
+                            onClickLabel = tr("清空", "Clear"),
+                            pressedScale = PiMotion.pressScaleStrong,
+                            haptic = PiHaptic.Tick,
+                            onClick = { name = "" },
+                        ),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
@@ -638,32 +663,42 @@ internal fun ActiveSystemPromptSheet(
                     val chips = listOf("all" to tr("全部", "All")) + sections.map { it.id to it.label }
                     chips.forEach { (id, label) ->
                         val active = selectedSection == id
-                        Surface(
-                            onClick = { selectedSection = id },
-                            shape = RoundedCornerShape(8.dp),
-                            color = if (active) palette.accent else palette.cardBg,
-                            border = if (active) null else BorderStroke(PiSpacing.hairlineThin, palette.borderMuted),
-                        ) {
-                            Text(
-                                text = label,
-                                modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp),
-                                style = PiTheme.text.meta.copy(fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal),
-                                color = if (active) palette.contrastOn(palette.accent) else MaterialTheme.colorScheme.onSurface,
-                                maxLines = 1,
-                            )
-                        }
+                        Text(
+                            text = label,
+                            modifier = Modifier
+                                .piSurface(
+                                    depth = if (active) PiDepth.Raised else PiDepth.Flat,
+                                    shape = RoundedCornerShape(8.dp),
+                                    containerColor = if (active) palette.accent else palette.cardBg,
+                                    borderColor = if (active) palette.accent else palette.borderMuted,
+                                    borderWidth = if (active) 0.dp else PiSpacing.hairlineThin,
+                                )
+                                .piClickable(
+                                    role = Role.Button,
+                                    pressedScale = PiMotion.pressScale,
+                                    haptic = PiHaptic.Tick,
+                                    onClick = { selectedSection = id },
+                                )
+                                .padding(horizontal = 11.dp, vertical = 5.dp),
+                            style = PiTheme.text.meta.copy(fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal),
+                            color = if (active) palette.contrastOn(palette.accent) else MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                        )
                     }
                 }
             }
 
             // 正文卡片
-            Surface(
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .weight(1f),
-                shape = RoundedCornerShape(14.dp),
-                color = palette.cardBg,
-                border = BorderStroke(PiSpacing.hairlineThin, palette.borderMuted.copy(alpha = 0.65f)),
+                    .weight(1f)
+                    .piSurface(
+                        depth = PiDepth.Flat,
+                        shape = RoundedCornerShape(14.dp),
+                        containerColor = palette.cardBg,
+                        borderColor = palette.borderMuted.copy(alpha = 0.65f),
+                    ),
             ) {
                 when {
                     loading -> Box(
@@ -792,13 +827,16 @@ internal fun ChangelogSheet(
                 )
             }
 
-            Surface(
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .weight(1f),
-                shape = RoundedCornerShape(12.dp),
-                color = palette.cardBg,
-                border = BorderStroke(PiSpacing.hairlineThin, palette.borderMuted),
+                    .weight(1f)
+                    .piSurface(
+                        depth = PiDepth.Card,
+                        shape = RoundedCornerShape(12.dp),
+                        containerColor = palette.cardBg,
+                        borderColor = palette.borderMuted,
+                    ),
             ) {
                 when {
                     loading -> Box(
@@ -914,45 +952,48 @@ internal fun LogoutPickerSheet(
             }
 
             when {
-                loading -> Surface(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(12.dp),
-                    color = palette.cardBg,
-                    border = BorderStroke(PiSpacing.hairlineThin, palette.borderMuted),
-                ) {
-                    Text(
-                        text = tr("正在读取已登录的服务商…", "Loading signed-in providers…"),
-                        modifier = Modifier.padding(16.dp),
-                        style = PiTheme.text.meta,
-                        color = palette.muted,
-                    )
-                }
-                error != null -> Surface(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(12.dp),
-                    color = palette.cardBg,
-                    border = BorderStroke(PiSpacing.hairlineThin, palette.borderMuted),
-                ) {
-                    Text(
-                        text = error.orEmpty(),
-                        modifier = Modifier.padding(16.dp),
-                        style = PiTheme.text.meta,
-                        color = palette.warning,
-                    )
-                }
-                providers.isEmpty() -> Surface(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(12.dp),
-                    color = palette.cardBg,
-                    border = BorderStroke(PiSpacing.hairlineThin, palette.borderMuted),
-                ) {
-                    Text(
-                        text = tr("当前没有已保存登录凭据的服务商。", "No providers currently have saved login credentials."),
-                        modifier = Modifier.padding(16.dp),
-                        style = PiTheme.text.prose,
-                        color = palette.muted,
-                    )
-                }
+                loading -> Text(
+                    text = tr("正在读取已登录的服务商…", "Loading signed-in providers…"),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .piSurface(
+                            depth = PiDepth.Card,
+                            shape = RoundedCornerShape(12.dp),
+                            containerColor = palette.cardBg,
+                            borderColor = palette.borderMuted,
+                        )
+                        .padding(16.dp),
+                    style = PiTheme.text.meta,
+                    color = palette.muted,
+                )
+                error != null -> Text(
+                    text = error.orEmpty(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .piSurface(
+                            depth = PiDepth.Card,
+                            shape = RoundedCornerShape(12.dp),
+                            containerColor = palette.cardBg,
+                            borderColor = palette.borderMuted,
+                        )
+                        .padding(16.dp),
+                    style = PiTheme.text.meta,
+                    color = palette.warning,
+                )
+                providers.isEmpty() -> Text(
+                    text = tr("当前没有已保存登录凭据的服务商。", "No providers currently have saved login credentials."),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .piSurface(
+                            depth = PiDepth.Card,
+                            shape = RoundedCornerShape(12.dp),
+                            containerColor = palette.cardBg,
+                            borderColor = palette.borderMuted,
+                        )
+                        .padding(16.dp),
+                    style = PiTheme.text.prose,
+                    color = palette.muted,
+                )
                 else -> Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -967,62 +1008,67 @@ internal fun LogoutPickerSheet(
                             provider.usingOAuth -> "OAuth"
                             else -> "API Key"
                         }
-                        Surface(
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(11.dp),
-                            color = palette.cardBg,
-                            border = BorderStroke(PiSpacing.hairlineThin, palette.borderMuted),
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .piSurface(
+                                    depth = PiDepth.Card,
+                                    shape = RoundedCornerShape(11.dp),
+                                    containerColor = palette.cardBg,
+                                    borderColor = palette.borderMuted,
+                                )
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(3.dp),
                             ) {
-                                Column(
-                                    modifier = Modifier.weight(1f),
-                                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 ) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    ) {
-                                        Text(
-                                            text = provider.name,
-                                            style = PiType.rowTitle.copy(fontWeight = FontWeight.SemiBold),
-                                            color = palette.text,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                        MiniBadge(badgeLabel, palette.accent)
-                                    }
                                     Text(
-                                        text = provider.id,
-                                        style = PiTheme.text.monoSmall,
-                                        color = palette.dim,
+                                        text = provider.name,
+                                        style = PiType.rowTitle.copy(fontWeight = FontWeight.SemiBold),
+                                        color = palette.text,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                     )
+                                    MiniBadge(badgeLabel, palette.accent)
                                 }
-                                Surface(
-                                    onClick = {
-                                        if (busyId != null) return@Surface
-                                        confirmingLogout = provider
-                                    },
-                                    enabled = busyId == null,
-                                    shape = RoundedCornerShape(8.dp),
-                                    color = palette.error.copy(alpha = 0.12f),
-                                    border = BorderStroke(PiSpacing.hairlineThin, palette.error.copy(alpha = 0.40f)),
-                                ) {
-                                    Text(
-                                        text = if (signingOut) tr("退出中…", "Signing out…") else tr("退出登录", "Log Out"),
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                        style = PiTheme.text.meta.copy(fontWeight = FontWeight.SemiBold),
-                                        color = palette.error,
-                                    )
-                                }
+                                Text(
+                                    text = provider.id,
+                                    style = PiTheme.text.monoSmall,
+                                    color = palette.dim,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
                             }
+                            Text(
+                                text = if (signingOut) tr("退出中…", "Signing out…") else tr("退出登录", "Log Out"),
+                                modifier = Modifier
+                                    .piSurface(
+                                        depth = PiDepth.Raised,
+                                        shape = RoundedCornerShape(8.dp),
+                                        containerColor = palette.error.copy(alpha = 0.12f),
+                                        borderColor = palette.error.copy(alpha = 0.40f),
+                                    )
+                                    .piClickable(
+                                        enabled = busyId == null,
+                                        role = Role.Button,
+                                        pressedScale = PiMotion.pressScale,
+                                        haptic = PiHaptic.Reject,
+                                        onClick = {
+                                            if (busyId != null) return@piClickable
+                                            confirmingLogout = provider
+                                        },
+                                    )
+                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                                style = PiTheme.text.meta.copy(fontWeight = FontWeight.SemiBold),
+                                color = palette.error,
+                            )
                         }
                     }
                 }

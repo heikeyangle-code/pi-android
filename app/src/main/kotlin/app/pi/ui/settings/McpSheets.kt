@@ -6,7 +6,6 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -32,7 +31,6 @@ import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -42,9 +40,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
@@ -53,10 +50,16 @@ import androidx.compose.ui.unit.dp
 import app.pi.i18n.tr
 import app.pi.packages.PiMcpConfig
 import app.pi.packages.PiMcpStatus
+import app.pi.ui.components.PiDepth
+import app.pi.ui.components.PiHaptic
 import app.pi.ui.components.PiPrimaryButton
 import app.pi.ui.components.PiSecondaryButton
 import app.pi.ui.components.PiSheet
 import app.pi.ui.components.PiType
+import app.pi.ui.components.piClickable
+import app.pi.ui.components.piSurface
+import app.pi.ui.theme.PiMotion
+import app.pi.ui.theme.PiShapes
 import app.pi.ui.theme.PiSpacing
 import app.pi.ui.theme.PiTheme
 import kotlinx.serialization.json.Json
@@ -134,7 +137,11 @@ private fun McpLabeledField(
                         modifier = Modifier
                             .size(28.dp)
                             .clip(RoundedCornerShape(8.dp))
-                            .clickable { revealed = !revealed },
+                            .piClickable(
+                                pressedScale = PiMotion.pressScaleStrong,
+                                haptic = PiHaptic.Tick,
+                                onClick = { revealed = !revealed },
+                            ),
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(
@@ -164,37 +171,40 @@ private val PaddingValuesSingleLine = androidx.compose.foundation.layout.Padding
 @Composable
 private fun McpInlinePasteChip(onPaste: (String) -> Unit) {
     val context = LocalContext.current
-    val haptic = LocalHapticFeedback.current
-    Surface(
-        onClick = {
-            val cm = context.getSystemService(ClipboardManager::class.java)
-            val clip = cm?.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(context)?.toString()?.trim().orEmpty()
-            if (clip.isNotEmpty()) {
-                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                onPaste(clip)
-            }
-        },
-        shape = RoundedCornerShape(7.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-        border = BorderStroke(PiSpacing.hairlineThin, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)),
+    Row(
+        modifier = Modifier
+            .piSurface(
+                depth = PiDepth.Flat,
+                shape = RoundedCornerShape(7.dp),
+                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                borderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f),
+            )
+            .piClickable(
+                pressedScale = PiMotion.pressScale,
+                haptic = PiHaptic.Tick,
+                onClick = {
+                    val cm = context.getSystemService(ClipboardManager::class.java)
+                    val clip = cm?.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(context)?.toString()?.trim().orEmpty()
+                    if (clip.isNotEmpty()) {
+                        onPaste(clip)
+                    }
+                },
+            )
+            .padding(horizontal = 8.dp, vertical = 3.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            Icon(
-                Icons.Filled.ContentPaste,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(13.dp),
-            )
-            Text(
-                tr("粘贴", "Paste"),
-                style = PiTheme.text.meta.copy(fontWeight = FontWeight.Medium),
-                color = MaterialTheme.colorScheme.onSurface,
-            )
-        }
+        Icon(
+            Icons.Filled.ContentPaste,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(13.dp),
+        )
+        Text(
+            tr("粘贴", "Paste"),
+            style = PiTheme.text.meta.copy(fontWeight = FontWeight.Medium),
+            color = MaterialTheme.colorScheme.onSurface,
+        )
     }
 }
 
@@ -221,7 +231,6 @@ internal fun McpEditSheet(
     onDelete: (() -> Unit)?,
 ) {
     val palette = PiTheme.palette
-    val haptic = LocalHapticFeedback.current
     var draft by remember(initial) { mutableStateOf(initial) }
     var authMode by remember(initial) {
         val initialMode = when {
@@ -452,53 +461,59 @@ internal fun McpEditSheet(
                                 }
                             }
                             // 折叠的 OAuth 预注册客户端与回调参数
-                            Surface(
-                                modifier = Modifier.fillMaxWidth(),
-                                shape = RoundedCornerShape(10.dp),
-                                color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.55f),
-                                border = BorderStroke(PiSpacing.hairlineThin, fieldBorder),
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .piSurface(
+                                        depth = PiDepth.Flat,
+                                        shape = RoundedCornerShape(10.dp),
+                                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.55f),
+                                        borderColor = fieldBorder,
+                                    ),
                             ) {
-                                Column {
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clickable { oauthAdvanced = !oauthAdvanced }
-                                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    ) {
-                                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
-                                            Text(
-                                                text = tr("OAuth 客户端与回调参数（可选）", "OAuth Client & Callback Options (Optional)"),
-                                                style = PiTheme.text.meta.copy(fontWeight = FontWeight.Medium),
-                                                color = MaterialTheme.colorScheme.onSurface,
-                                            )
-                                            Text(
-                                                text = tr("默认自动登记；仅服务器要求预注册 Client ID 或固定端口时填写", "Auto by default; only set for pre-registered clients or fixed ports"),
-                                                style = PiTheme.text.meta,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                            )
-                                        }
-                                        Icon(
-                                            imageVector = if (oauthAdvanced) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
-                                            contentDescription = null,
-                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            modifier = Modifier.size(18.dp),
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .piClickable(
+                                            pressedScale = PiMotion.pressScaleSubtle,
+                                            haptic = PiHaptic.Click,
+                                            onClick = { oauthAdvanced = !oauthAdvanced },
+                                        )
+                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                                        Text(
+                                            text = tr("OAuth 客户端与回调参数（可选）", "OAuth Client & Callback Options (Optional)"),
+                                            style = PiTheme.text.meta.copy(fontWeight = FontWeight.Medium),
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                        )
+                                        Text(
+                                            text = tr("默认自动登记；仅服务器要求预注册 Client ID 或固定端口时填写", "Auto by default; only set for pre-registered clients or fixed ports"),
+                                            style = PiTheme.text.meta,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
                                         )
                                     }
-                                    if (oauthAdvanced) {
-                                        HorizontalDivider(
-                                            thickness = PiSpacing.hairlineThin,
-                                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
-                                        )
-                                        Column(
-                                            modifier = Modifier.padding(12.dp),
-                                            verticalArrangement = Arrangement.spacedBy(10.dp),
-                                        ) {
-                                            McpOauthFields(draft = draft, onChange = { draft = it })
-                                        }
+                                    Icon(
+                                        imageVector = if (oauthAdvanced) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
+                                if (oauthAdvanced) {
+                                    HorizontalDivider(
+                                        thickness = PiSpacing.hairlineThin,
+                                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
+                                    )
+                                    Column(
+                                        modifier = Modifier.padding(12.dp),
+                                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                                    ) {
+                                        McpOauthFields(draft = draft, onChange = { draft = it })
                                     }
                                 }
                             }
@@ -610,37 +625,37 @@ internal fun McpEditSheet(
                                     "hidden" -> tr("连接但不暴露", "Connect only")
                                     else -> ""
                                 }
-                                Surface(
-                                    onClick = {
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        draft = draft.copy(exposure = option)
-                                    },
-                                    modifier = Modifier.weight(1f),
-                                    shape = RoundedCornerShape(10.dp),
-                                    color = if (selected) palette.accent.copy(alpha = 0.11f) else fieldBg,
-                                    border = BorderStroke(
-                                        width = if (selected) 1.dp else PiSpacing.hairlineThin,
-                                        color = if (selected) palette.accent.copy(alpha = 0.60f) else fieldBorder,
-                                    ),
+                                Column(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .piSurface(
+                                            depth = if (selected) PiDepth.Raised else PiDepth.Flat,
+                                            shape = RoundedCornerShape(10.dp),
+                                            containerColor = if (selected) palette.accent.copy(alpha = 0.11f) else fieldBg,
+                                            borderColor = if (selected) palette.accent.copy(alpha = 0.60f) else fieldBorder,
+                                            borderWidth = if (selected) 1.dp else PiSpacing.hairlineThin,
+                                        )
+                                        .piClickable(
+                                            pressedScale = PiMotion.pressScale,
+                                            haptic = PiHaptic.Tick,
+                                            onClick = { draft = draft.copy(exposure = option) },
+                                        )
+                                        .padding(horizontal = 11.dp, vertical = 9.dp),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp),
                                 ) {
-                                    Column(
-                                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 9.dp),
-                                        verticalArrangement = Arrangement.spacedBy(2.dp),
-                                    ) {
-                                        Text(
-                                            mcpExposureShortLabel(option),
-                                            style = PiType.rowTitle.copy(fontWeight = FontWeight.SemiBold),
-                                            color = if (selected) palette.accent else MaterialTheme.colorScheme.onSurface,
-                                            maxLines = 1,
-                                        )
-                                        Text(
-                                            subtitle,
-                                            style = PiTheme.text.meta,
-                                            color = if (selected) palette.accent.copy(alpha = 0.85f) else MaterialTheme.colorScheme.onSurfaceVariant,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                    }
+                                    Text(
+                                        mcpExposureShortLabel(option),
+                                        style = PiType.rowTitle.copy(fontWeight = FontWeight.SemiBold),
+                                        color = if (selected) palette.accent else MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                    )
+                                    Text(
+                                        subtitle,
+                                        style = PiTheme.text.meta,
+                                        color = if (selected) palette.accent.copy(alpha = 0.85f) else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
                                 }
                             }
                         }
@@ -663,7 +678,11 @@ internal fun McpEditSheet(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clickable { advanced = !advanced }
+                        .piClickable(
+                            pressedScale = PiMotion.pressScaleSubtle,
+                            haptic = PiHaptic.Click,
+                            onClick = { advanced = !advanced },
+                        )
                         .padding(horizontal = 14.dp, vertical = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -800,25 +819,31 @@ internal fun McpEditSheet(
             }
 
             if (showProblem && problem != null) {
-                Surface(
+                Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = PiSettingsMetrics.pageHorizontal),
-                    shape = RoundedCornerShape(10.dp),
-                    color = palette.error.copy(alpha = 0.08f),
-                    border = BorderStroke(PiSpacing.hairlineThin, palette.error.copy(alpha = 0.35f)),
+                        .padding(horizontal = PiSettingsMetrics.pageHorizontal)
+                        .piSurface(
+                            depth = PiDepth.Card,
+                            shape = RoundedCornerShape(10.dp),
+                            containerColor = palette.error.copy(alpha = 0.08f),
+                            borderColor = palette.error.copy(alpha = 0.35f),
+                        ),
                 ) {
                     Text(problem, style = PiTheme.text.meta, color = palette.error, modifier = Modifier.padding(11.dp))
                 }
             }
             saveError?.takeIf { it.isNotBlank() }?.let { err ->
-                Surface(
+                Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = PiSettingsMetrics.pageHorizontal),
-                    shape = RoundedCornerShape(10.dp),
-                    color = palette.error.copy(alpha = 0.08f),
-                    border = BorderStroke(PiSpacing.hairlineThin, palette.error.copy(alpha = 0.35f)),
+                        .padding(horizontal = PiSettingsMetrics.pageHorizontal)
+                        .piSurface(
+                            depth = PiDepth.Card,
+                            shape = RoundedCornerShape(10.dp),
+                            containerColor = palette.error.copy(alpha = 0.08f),
+                            borderColor = palette.error.copy(alpha = 0.35f),
+                        ),
                 ) {
                     Text(err, style = PiTheme.text.meta, color = palette.error, modifier = Modifier.padding(11.dp))
                 }
@@ -826,35 +851,35 @@ internal fun McpEditSheet(
         }
 
         // ---- 吸底操作栏 ----
-        Surface(
-            modifier = Modifier.fillMaxWidth(),
-            color = MaterialTheme.colorScheme.surfaceContainerLow,
-            border = BorderStroke(PiSpacing.hairlineThin, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.50f)),
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = PiSettingsMetrics.pageHorizontal, vertical = 10.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                if (onDelete != null) {
-                    PiSecondaryButton(
-                        label = tr("删除", "Delete"),
-                        tone = palette.error,
-                        onClick = { confirmDelete = true },
-                    )
-                }
-                PiSecondaryButton(
-                    label = tr("取消", "Cancel"),
-                    onClick = onDismiss,
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .piSurface(
+                    depth = PiDepth.Floating,
+                    shape = RectangleShape,
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                    borderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.50f),
                 )
-                PiPrimaryButton(
-                    label = tr("保存配置", "Save"),
-                    modifier = Modifier.weight(1f),
-                    onClick = { if (problem == null) onSave(effectiveDraft) else showProblem = true },
+                .padding(horizontal = PiSettingsMetrics.pageHorizontal, vertical = 10.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (onDelete != null) {
+                PiSecondaryButton(
+                    label = tr("删除", "Delete"),
+                    tone = palette.error,
+                    onClick = { confirmDelete = true },
                 )
             }
+            PiSecondaryButton(
+                label = tr("取消", "Cancel"),
+                onClick = onDismiss,
+            )
+            PiPrimaryButton(
+                label = tr("保存配置", "Save"),
+                modifier = Modifier.weight(1f),
+                onClick = { if (problem == null) onSave(effectiveDraft) else showProblem = true },
+            )
         }
     }
 
@@ -972,7 +997,6 @@ internal fun McpImportSheet(
     onImport: (text: String, fallbackName: String) -> Unit,
 ) {
     val context = LocalContext.current
-    val haptic = LocalHapticFeedback.current
     var text by remember { mutableStateOf("") }
     var fallbackName by remember { mutableStateOf("imported") }
     var readError by remember { mutableStateOf<String?>(null) }
@@ -1044,7 +1068,6 @@ internal fun McpImportSheet(
                         val cm = context.getSystemService(ClipboardManager::class.java)
                         val clip = cm?.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(context)?.toString()
                         if (!clip.isNullOrBlank()) {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             text = clip
                             readError = null
                         }
@@ -1062,7 +1085,6 @@ internal fun McpImportSheet(
                             val el = Json.parseToJsonElement(text.trim())
                             text = mcpPrettyJson.encodeToString(JsonElement.serializer(), el)
                             readError = null
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         }.onFailure {
                             readError = tr("JSON 语法有误，无法格式化", "Invalid JSON syntax; cannot format")
                         }
@@ -1093,71 +1115,72 @@ internal fun McpImportSheet(
             readError?.let { Text(it, style = PiTheme.text.meta, color = palette.error) }
             preview.error?.let { Text(it, style = PiTheme.text.meta, color = palette.error) }
             if (preview.entries.isNotEmpty()) {
-                Surface(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(12.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerLow,
-                    border = BorderStroke(PiSpacing.hairlineThin, palette.accent.copy(alpha = 0.40f)),
-                ) {
-                    Column(
-                        modifier = Modifier.padding(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        Text(
-                            tr("识别到 ${preview.entries.size} 个服务器", "Detected ${preview.entries.size} server(s)"),
-                            style = PiTheme.text.meta.copy(fontWeight = FontWeight.SemiBold),
-                            color = palette.accent,
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .piSurface(
+                            depth = PiDepth.Card,
+                            shape = PiShapes.cardInner,
+                            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                            borderColor = palette.accent.copy(alpha = 0.40f),
                         )
-                        preview.entries.forEach { entry ->
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                Text(
-                                    entry.name,
-                                    style = PiTheme.text.monoSmall.copy(fontWeight = FontWeight.SemiBold),
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                )
-                                Text(
-                                    if (entry.isHttp) "HTTP" else "STDIO",
-                                    style = PiTheme.text.monoSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f),
-                                )
-                            }
+                        .padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        tr("识别到 ${preview.entries.size} 个服务器", "Detected ${preview.entries.size} server(s)"),
+                        style = PiTheme.text.meta.copy(fontWeight = FontWeight.SemiBold),
+                        color = palette.accent,
+                    )
+                    preview.entries.forEach { entry ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                entry.name,
+                                style = PiTheme.text.monoSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                            Text(
+                                if (entry.isHttp) "HTTP" else "STDIO",
+                                style = PiTheme.text.monoSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
                         }
                     }
                 }
             }
         }
-        Surface(
-            modifier = Modifier.fillMaxWidth(),
-            color = MaterialTheme.colorScheme.surfaceContainerLow,
-            border = BorderStroke(PiSpacing.hairlineThin, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.50f)),
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .piSurface(
+                    depth = PiDepth.Floating,
+                    shape = RectangleShape,
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                    borderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.50f),
+                )
+                .padding(horizontal = PiSettingsMetrics.pageHorizontal, vertical = 10.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = PiSettingsMetrics.pageHorizontal, vertical = 10.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                PiSecondaryButton(
-                    label = tr("取消", "Cancel"),
-                    onClick = onDismiss,
-                )
-                val canImport = text.isNotBlank() && preview.error == null && preview.entries.isNotEmpty()
-                PiPrimaryButton(
-                    label = if (preview.entries.size > 1) tr("导入 ${preview.entries.size} 个", "Import ${preview.entries.size}")
-                    else tr("导入", "Import"),
-                    enabled = canImport,
-                    modifier = Modifier.weight(1f),
-                    onClick = { onImport(text, fallbackName.trim().ifEmpty { "imported" }) },
-                )
-            }
+            PiSecondaryButton(
+                label = tr("取消", "Cancel"),
+                onClick = onDismiss,
+            )
+            val canImport = text.isNotBlank() && preview.error == null && preview.entries.isNotEmpty()
+            PiPrimaryButton(
+                label = if (preview.entries.size > 1) tr("导入 ${preview.entries.size} 个", "Import ${preview.entries.size}")
+                else tr("导入", "Import"),
+                enabled = canImport,
+                modifier = Modifier.weight(1f),
+                onClick = { onImport(text, fallbackName.trim().ifEmpty { "imported" }) },
+            )
         }
     }
 }

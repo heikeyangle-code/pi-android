@@ -53,6 +53,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import app.pi.ui.theme.PiMotion
 import app.pi.ui.theme.PiTheme
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -146,14 +147,14 @@ fun PiDialog(
                     if (animEnabled) {
                         enter.animateTo(
                             targetValue = 0f,
-                            animationSpec = tween(durationMillis = 110, easing = FastOutLinearInEasing),
+                            animationSpec = tween(durationMillis = PiMotion.durationFast, easing = PiMotion.accelerate),
                         )
                     }
                     currentOnDismiss()
                     delay(180L)
                     enter.animateTo(
                         targetValue = 1f,
-                        animationSpec = spring(dampingRatio = 0.86f, stiffness = Spring.StiffnessMedium),
+                        animationSpec = PiMotion.standard(),
                     )
                 } finally {
                     dismissing = false
@@ -170,10 +171,7 @@ fun PiDialog(
         LaunchedEffect(Unit) {
             if (animEnabled) {
                 try {
-                    enter.animateTo(
-                        1f,
-                        spring(dampingRatio = 0.86f, stiffness = Spring.StiffnessMedium),
-                    )
+                    enter.animateTo(1f, PiMotion.standard())
                 } finally {
                     if (!dismissing) enter.snapTo(1f)
                 }
@@ -222,10 +220,15 @@ fun PiDialog(
                                 awaitPointerEvent()
                             }
                         }
-                    },
-                shape = PiDialogShape,
-                color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                border = BorderStroke(PiDialogHairline, PiTheme.palette.borderMuted),
+                    }
+                    .piSurface(
+                        depth = PiDepth.Overlay,
+                        shape = PiDialogShape,
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        borderColor = PiTheme.palette.borderMuted,
+                        borderWidth = PiDialogHairline,
+                    ),
+                color = Color.Transparent,
             ) {
                 Column(modifier = Modifier.padding(PiDialogContentPadding), content = content)
             }
@@ -349,7 +352,7 @@ fun PiDialogAction(
     val interactionSource = remember { MutableInteractionSource() }
     Box(
         modifier = modifier
-            .piPressScale(interactionSource, pressedScale = 0.96f, enabled = enabled)
+            .piPressScale(interactionSource, pressedScale = PiMotion.pressScale, enabled = enabled)
             .clip(PiDialogActionShape)
             .background(bg)
             .clickable(

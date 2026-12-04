@@ -1,8 +1,6 @@
 package app.pi.ui.chat
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -22,19 +20,24 @@ import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.pi.i18n.tr
 import app.pi.ui.BashRun
+import app.pi.ui.components.PiDepth
+import app.pi.ui.components.PiHaptic
+import app.pi.ui.components.PiIconTile
+import app.pi.ui.components.piClickable
+import app.pi.ui.components.piSurface
+import app.pi.ui.theme.PiMotion
 import app.pi.ui.theme.PiPalette
 import app.pi.ui.theme.PiTheme
 
@@ -56,13 +59,17 @@ fun BashPanel(
     val recessedBg = androidx.compose.ui.graphics.lerp(palette.pageBg, palette.cardBg, 0.35f)
     val cardBorder = if (run.running) accent.copy(alpha = 0.45f) else palette.borderMuted.copy(alpha = 0.60f)
 
-    Surface(
-        modifier = modifier.fillMaxWidth(),
-        color = palette.cardBg,
-        shape = RoundedCornerShape(13.dp),
-        border = BorderStroke(0.5.dp, cardBorder),
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .piSurface(
+                depth = if (run.running) PiDepth.Raised else PiDepth.Card,
+                shape = RoundedCornerShape(13.dp),
+                containerColor = palette.cardBg,
+                borderColor = cardBorder,
+                borderWidth = 0.5.dp,
+            ),
     ) {
-        Column(Modifier.fillMaxWidth()) {
             // 顶部命令头：干净底色 + 语义色 `$` 前缀 + 运行转环 + 细框操作钮
             Row(
                 modifier = Modifier
@@ -93,75 +100,79 @@ fun BashPanel(
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
-                Surface(
-                    shape = RoundedCornerShape(6.dp),
-                    color = recessedBg,
-                    border = BorderStroke(0.5.dp, palette.borderMuted.copy(alpha = 0.50f)),
-                ) {
-                    Text(
-                        text = scopeLabel,
-                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                        style = PiTheme.text.monoSmall,
-                        color = if (run.excludeFromContext) palette.muted else accent,
-                        maxLines = 1,
-                    )
-                }
+                Text(
+                    text = scopeLabel,
+                    modifier = Modifier
+                        .piSurface(
+                            depth = PiDepth.Flat,
+                            shape = RoundedCornerShape(6.dp),
+                            containerColor = recessedBg,
+                            borderColor = palette.borderMuted.copy(alpha = 0.50f),
+                        )
+                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                    style = PiTheme.text.monoSmall,
+                    color = if (run.excludeFromContext) palette.muted else accent,
+                    maxLines = 1,
+                )
                 if (run.output.isNotEmpty()) {
                     val context = androidx.compose.ui.platform.LocalContext.current
                     val copyLabel = tr("复制输出", "Copy output")
-                    Box(
-                        modifier = Modifier
-                            .size(28.dp)
-                            .clip(CircleShape)
-                            .background(recessedBg)
-                            .clickable(onClickLabel = copyLabel) {
+                    PiIconTile(
+                        icon = Icons.Filled.ContentCopy,
+                        modifier = Modifier.piClickable(
+                            role = Role.Button,
+                            onClickLabel = copyLabel,
+                            pressedScale = PiMotion.pressScaleStrong,
+                            haptic = PiHaptic.Tick,
+                            onClick = {
                                 val cm = context.getSystemService(android.content.ClipboardManager::class.java)
                                 cm?.setPrimaryClip(android.content.ClipData.newPlainText("bash", run.output))
                             },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            Icons.Filled.ContentCopy,
-                            contentDescription = copyLabel,
-                            tint = palette.muted,
-                            modifier = Modifier.size(13.dp),
-                        )
-                    }
+                        ),
+                        size = 28.dp,
+                        iconSize = 13.dp,
+                        tone = palette.muted,
+                        containerColor = recessedBg,
+                        shape = CircleShape,
+                        contentDescription = copyLabel,
+                    )
                 }
                 if (run.running) {
                     val stopLabel = tr("停止命令", "Stop command")
-                    Box(
-                        modifier = Modifier
-                            .size(28.dp)
-                            .clip(CircleShape)
-                            .background(palette.error.copy(alpha = 0.14f))
-                            .clickable(onClickLabel = stopLabel, onClick = onAbort),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            Icons.Filled.Stop,
-                            contentDescription = stopLabel,
-                            tint = palette.error,
-                            modifier = Modifier.size(15.dp),
-                        )
-                    }
+                    PiIconTile(
+                        icon = Icons.Filled.Stop,
+                        modifier = Modifier.piClickable(
+                            role = Role.Button,
+                            onClickLabel = stopLabel,
+                            pressedScale = PiMotion.pressScaleStrong,
+                            haptic = PiHaptic.Reject,
+                            onClick = onAbort,
+                        ),
+                        size = 28.dp,
+                        iconSize = 15.dp,
+                        tone = palette.error,
+                        containerColor = recessedBg,
+                        shape = CircleShape,
+                        contentDescription = stopLabel,
+                    )
                 } else {
                     val closeLabel = tr("关闭输出", "Close output")
-                    Box(
-                        modifier = Modifier
-                            .size(28.dp)
-                            .clip(CircleShape)
-                            .background(recessedBg)
-                            .clickable(onClickLabel = closeLabel, onClick = onDismiss),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            Icons.Filled.Close,
-                            contentDescription = closeLabel,
-                            tint = palette.muted,
-                            modifier = Modifier.size(14.dp),
-                        )
-                    }
+                    PiIconTile(
+                        icon = Icons.Filled.Close,
+                        modifier = Modifier.piClickable(
+                            role = Role.Button,
+                            onClickLabel = closeLabel,
+                            pressedScale = PiMotion.pressScaleStrong,
+                            haptic = PiHaptic.Tick,
+                            onClick = onDismiss,
+                        ),
+                        size = 28.dp,
+                        iconSize = 14.dp,
+                        tone = palette.muted,
+                        containerColor = recessedBg,
+                        shape = CircleShape,
+                        contentDescription = closeLabel,
+                    )
                 }
             }
 
@@ -210,7 +221,6 @@ fun BashPanel(
                     )
                 }
             }
-        }
     }
 }
 

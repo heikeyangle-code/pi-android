@@ -1,6 +1,5 @@
 package app.pi.ui.settings
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -31,7 +30,6 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -54,7 +52,9 @@ import androidx.compose.ui.unit.sp
 import app.pi.i18n.tr
 import app.pi.ui.components.EffectiveKind
 import app.pi.ui.components.PiAutoFocus
+import app.pi.ui.components.PiDepth
 import app.pi.ui.components.PiDivider
+import app.pi.ui.components.PiHaptic
 import app.pi.ui.components.PiIconSquareButton
 import app.pi.ui.components.PiPrimaryButton
 import app.pi.ui.components.PiSecondaryButton
@@ -64,6 +64,9 @@ import app.pi.ui.components.PiSheetChromeMetrics
 import app.pi.ui.components.PiSlider
 import app.pi.ui.components.PiTextAction
 import app.pi.ui.components.PiType
+import app.pi.ui.components.piClickable
+import app.pi.ui.components.piSurface
+import app.pi.ui.theme.PiMotion
 import app.pi.ui.theme.PiShapes
 import app.pi.ui.theme.PiSpacing
 import app.pi.ui.theme.PiTheme
@@ -229,10 +232,14 @@ fun PiOptionPickerSheet(
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(10.dp))
                             .background(if (selected) PiTheme.palette.selectedBg else Color.Transparent)
-                            .clickable {
-                                onPick(option.wire)
-                                onDismiss()
-                            }
+                            .piClickable(
+                                pressedScale = PiMotion.pressScaleSubtle,
+                                haptic = PiHaptic.Click,
+                                onClick = {
+                                    onPick(option.wire)
+                                    onDismiss()
+                                },
+                            )
                             .padding(
                                 start = PiSettingsMetrics.pageHorizontal,
                                 end = PiSettingsMetrics.pageHorizontal,
@@ -1040,29 +1047,31 @@ private fun numberQuickPresetsFor(key: String): List<Pair<Int, String>> = when (
 @Composable
 internal fun PiChoiceChip(label: String, selected: Boolean, onClick: () -> Unit) {
     val palette = PiTheme.palette
-    Surface(
+    Row(
         modifier = Modifier
             .padding(end = PiSpacing.inline)
             .height(28.dp)
-            .clickable(onClick = onClick),
-        shape = RoundedCornerShape(8.dp),
-        color = if (selected) palette.accent.copy(alpha = 0.14f) else PiSheetChromeMetrics.sheetCardBg,
-        border = BorderStroke(
-            if (selected) 1.dp else PiSpacing.hairlineThin,
-            if (selected) palette.accent.copy(alpha = 0.5f) else MaterialTheme.colorScheme.outline.copy(alpha = 0.65f),
-        ),
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                label,
-                style = PiTheme.text.monoSmall,
-                color = if (selected) palette.accent else MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+            .piSurface(
+                depth = PiDepth.Flat,
+                shape = RoundedCornerShape(8.dp),
+                containerColor = if (selected) palette.accent.copy(alpha = 0.14f) else PiSheetChromeMetrics.sheetCardBg,
+                borderColor = if (selected) palette.accent.copy(alpha = 0.5f) else MaterialTheme.colorScheme.outline.copy(alpha = 0.65f),
+                borderWidth = if (selected) 1.dp else PiSpacing.hairlineThin,
             )
-        }
+            .piClickable(
+                pressedScale = PiMotion.pressScale,
+                haptic = PiHaptic.Tick,
+                onClick = onClick,
+            )
+            .padding(horizontal = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            label,
+            style = PiTheme.text.monoSmall,
+            color = if (selected) palette.accent else MaterialTheme.colorScheme.onSurface,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }

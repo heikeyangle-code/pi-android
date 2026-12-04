@@ -1,8 +1,6 @@
 package app.pi.ui.settings
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -17,13 +15,11 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
@@ -34,8 +30,13 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import app.pi.ui.components.EffectiveKind
+import app.pi.ui.components.PiCard
+import app.pi.ui.components.PiDepth
+import app.pi.ui.components.PiHaptic
+import app.pi.ui.components.PiIconTile
 import app.pi.ui.components.PiType
-import app.pi.ui.theme.PiSpacing
+import app.pi.ui.components.piClickable
+import app.pi.ui.theme.PiMotion
 import app.pi.ui.theme.PiTheme
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalView
@@ -199,30 +200,15 @@ internal fun PiSettingsEntryRow(
         if (leadingIcon != null) {
             val palette = PiTheme.palette
             val semantic = leadingTint == palette.error || leadingTint == palette.warning
-            val wellShape = RoundedCornerShape(10.dp)
-            Box(
-                modifier = Modifier
-                    .size(34.dp)
-                    .clip(wellShape)
-                    .background(
-                        if (semantic && leadingTint != null) leadingTint.copy(alpha = 0.12f)
-                        else MaterialTheme.colorScheme.surfaceContainerHigh,
-                    )
-                    .border(
-                        PiSpacing.hairlineThin,
-                        if (semantic && leadingTint != null) leadingTint.copy(alpha = 0.35f)
-                        else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f),
-                        wellShape,
-                    ),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    leadingIcon,
-                    contentDescription = null,
-                    tint = if (semantic && leadingTint != null) leadingTint else MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.size(17.dp),
-                )
-            }
+            PiIconTile(
+                icon = leadingIcon,
+                size = 34.dp,
+                iconSize = 17.dp,
+                tone = if (semantic) leadingTint else null,
+                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                shape = RoundedCornerShape(10.dp),
+                depth = PiDepth.Flat,
+            )
         }
         RowBody(
             title = title,
@@ -248,7 +234,12 @@ private fun PiSettingsRowShell(
             .background(if (highlighted) PiTheme.palette.selectedBg else Color.Transparent)
             .then(
                 if (onClick != null) {
-                    Modifier.clickable(enabled = enabled, onClick = onClick)
+                    Modifier.piClickable(
+                        enabled = enabled,
+                        pressedScale = PiMotion.pressScaleSubtle,
+                        haptic = PiHaptic.Click,
+                        onClick = onClick,
+                    )
                 } else {
                     Modifier
                 },
@@ -307,7 +298,11 @@ private fun RowScope.RowBody(
             if (effective != null && effective != EffectiveKind.Immediate && onExplainEffect != null) {
                 PiSettingsEffectiveBadge(
                     kind = effective,
-                    modifier = Modifier.clickable(onClick = onExplainEffect),
+                    modifier = Modifier.piClickable(
+                        pressedScale = PiMotion.pressScale,
+                        haptic = PiHaptic.Tick,
+                        onClick = onExplainEffect,
+                    ),
                 )
             }
         }
@@ -344,12 +339,13 @@ fun PiInfoNote(
     tone: Color? = null,
     horizontalInset: Dp = PiSettingsMetrics.pageHorizontal,
 ) {
-    Surface(
+    PiCard(
         modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = horizontalInset, vertical = PiSettingsMetrics.notePaddingVertical),
+        depth = PiDepth.Card,
         shape = PiSettingsCardShape,
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
     ) {
         Text(
             text,
