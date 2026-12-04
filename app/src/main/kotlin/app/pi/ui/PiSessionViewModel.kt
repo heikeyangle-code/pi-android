@@ -1640,8 +1640,8 @@ class PiSessionViewModel(app: Application) : AndroidViewModel(app) {
             try {
             if (!rebuild && !forceRepair) {
                 val needsChoice = withContext(Dispatchers.IO) {
-                    val app = getApplication<Application>()
-                    val rPrefs = app.pi.runtime.RuntimePreferences.get(app)
+                    val application = getApplication<Application>()
+                    val rPrefs = app.pi.runtime.RuntimePreferences.get(application)
                     val p = host.paths()
                     !rPrefs.hasChosenSystem &&
                         !p.stampFile().isFile &&
