@@ -85,22 +85,16 @@ fun ThinkingBlockBlock(
     } else {
         null
     }
-    val turn by animateFloatAsState(
-        targetValue = if (expanded) 90f else 0f,
-        animationSpec = app.pi.ui.theme.PiMotion.spatialFast(),
-        label = "think-chevron",
-    )
+    val turn by animateFloatAsState(if (expanded) 90f else 0f, tween(160), label = "think-chevron")
     val muted = palette.muted
 
     BlockColumn(modifier) {
-        ToggleContent(
-            expanded = expanded,
-            onToggle = { expanded = !expanded },
-            modifier = Modifier.clip(androidx.compose.foundation.shape.RoundedCornerShape(10.dp)),
-        ) {
+        ToggleContent(expanded = expanded, onToggle = { expanded = !expanded }) {
             Column(Modifier.fillMaxWidth()) {
                 Row(
-                    modifier = Modifier.padding(vertical = 4.dp),
+                    modifier = Modifier
+                        .clip(androidx.compose.foundation.shape.RoundedCornerShape(8.dp))
+                        .padding(vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {

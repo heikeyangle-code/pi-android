@@ -1,6 +1,5 @@
 package app.pi.ui.render.rich
 
-import app.pi.ui.components.copyText
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -29,8 +28,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalClipboard
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -101,7 +101,7 @@ fun PiCsvTableView(
     // 读者的「源码 / 表」选择：滚出屏幕再回来必须还在，所以是 rememberSaveable。
     var mode by rememberSaveable(source, format, initialMode) { mutableStateOf(initialMode) }
 
-    val clipboard = LocalClipboard.current
+    val clipboard = LocalClipboardManager.current
     var feedback by remember { mutableStateOf<String?>(null) }
     if (feedback != null) {
         LaunchedEffect(feedback) {
@@ -134,7 +134,7 @@ fun PiCsvTableView(
             PiCsvTableBody(
                 table = table,
                 onCopyCell = { cell ->
-                    clipboard.copyText(cell)
+                    clipboard.setText(AnnotatedString(cell))
                     feedback = tr("已复制单元格", "Cell copied")
                 },
             )

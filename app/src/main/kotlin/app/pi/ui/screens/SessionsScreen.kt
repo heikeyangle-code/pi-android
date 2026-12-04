@@ -3,7 +3,6 @@
 
 package app.pi.ui.screens
 
-import app.pi.ui.theme.PiHaptics
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
@@ -392,13 +391,16 @@ fun SessionsScreen(
             modifier = Modifier.weight(1f).fillMaxWidth(),
             transitionSpec = {
                 val toTree = targetState == SessionsView.Tree
-                val slideSpec = app.pi.ui.theme.PiMotion.spatialDefault<IntOffset>()
+                val slideSpec = spring<IntOffset>(
+                    dampingRatio = Spring.DampingRatioNoBouncy,
+                    stiffness = Spring.StiffnessMediumLow,
+                )
                 if (toTree) {
-                    (slideInHorizontally(slideSpec) { it / 10 } + fadeIn(app.pi.ui.theme.PiMotion.effectsFast()))
-                        .togetherWith(slideOutHorizontally(slideSpec) { -it / 10 } + fadeOut(app.pi.ui.theme.PiMotion.effectsFast()))
+                    (slideInHorizontally(slideSpec) { it / 10 } + fadeIn(tween(170)))
+                        .togetherWith(slideOutHorizontally(slideSpec) { -it / 10 } + fadeOut(tween(130)))
                 } else {
-                    (slideInHorizontally(slideSpec) { -it / 10 } + fadeIn(app.pi.ui.theme.PiMotion.effectsFast()))
-                        .togetherWith(slideOutHorizontally(slideSpec) { it / 10 } + fadeOut(app.pi.ui.theme.PiMotion.effectsFast()))
+                    (slideInHorizontally(slideSpec) { -it / 10 } + fadeIn(tween(170)))
+                        .togetherWith(slideOutHorizontally(slideSpec) { it / 10 } + fadeOut(tween(130)))
                 }
             },
             label = "sessions-view-switch",
@@ -517,8 +519,8 @@ fun SessionsScreen(
 
                     AnimatedVisibility(
                         visible = listSearchOpen,
-                        enter = fadeIn(app.pi.ui.theme.PiMotion.effectsFast()) + expandVertically(app.pi.ui.theme.PiMotion.spatialFast()),
-                        exit = fadeOut(app.pi.ui.theme.PiMotion.effectsFast()) + shrinkVertically(app.pi.ui.theme.PiMotion.spatialFast()),
+                        enter = fadeIn(tween(150)) + expandVertically(tween(180)),
+                        exit = fadeOut(tween(120)) + shrinkVertically(tween(150)),
                     ) {
                         SessionSearchField(
                             query = list.query.query,
@@ -620,7 +622,7 @@ fun SessionsScreen(
                                             forkedFrom = forkParentNames[summary.file.absolutePath],
                                             workspaceTag = wsLabel,
                                             onOpen = {
-                                                PiHaptics.tap(haptics)
+                                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                                 if (!isActive) session.switchSession(summary)
                                                 onOpenChat()
                                             },
@@ -641,7 +643,7 @@ fun SessionsScreen(
                                                 collapsed = collapsed,
                                                 alone = collapsed,
                                                 onToggle = {
-                                                    PiHaptics.tap(haptics)
+                                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                                     collapsedGroups = if (group.cwd in collapsedGroups) {
                                                         collapsedGroups - group.cwd
                                                     } else {
@@ -685,7 +687,7 @@ fun SessionsScreen(
                                                 showPath = list.showPath,
                                                 forkedFrom = if (tree) null else forkParentNames[summary.file.absolutePath],
                                                 onOpen = {
-                                                    PiHaptics.tap(haptics)
+                                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                                     if (!isActive) session.switchSession(summary)
                                                     onOpenChat()
                                                 },
@@ -1272,11 +1274,7 @@ private fun WorkspaceGroupHeader(
     alone: Boolean,
     onToggle: () -> Unit,
 ) {
-    val angle by animateFloatAsState(
-        targetValue = if (collapsed) 0f else 90f,
-        animationSpec = app.pi.ui.theme.PiMotion.spatialFast(),
-        label = "group-chevron",
-    )
+    val angle by animateFloatAsState(if (collapsed) 0f else 90f, tween(180), label = "group-chevron")
     val accent = PiTheme.palette.accent
     val shape = sessionCardShape(first = true, last = alone)
     Column(
@@ -1400,7 +1398,7 @@ private fun SessionFilterPill(
             null
         },
         onClick = {
-            PiHaptics.tap(haptics)
+            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
             onClick()
         },
     ) {
@@ -1486,7 +1484,7 @@ private fun SessionActionRow(
         modifier = Modifier
             .fillMaxWidth()
             .clickable(enabled = enabled) {
-                PiHaptics.tap(haptics)
+                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 onClick()
             }
             .padding(horizontal = 14.dp, vertical = 12.dp),

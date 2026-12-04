@@ -29,7 +29,7 @@ import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import app.pi.ui.theme.piSpecularBorder
+import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -330,7 +330,7 @@ internal fun ScrollArrowButton(
     val pressed by interaction.collectIsPressedAsState()
     val scale by animateFloatAsState(
         targetValue = if (pressed) 0.92f else 1f,
-        animationSpec = app.pi.ui.theme.PiMotion.spatialFast(),
+        animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessHigh),
         label = "scrollBtnScale",
     )
     val hasUnread = unreadCount > 0
@@ -341,10 +341,9 @@ internal fun ScrollArrowButton(
     }
     val smoothAlpha by animateFloatAsState(
         targetValue = targetAlpha,
-        animationSpec = app.pi.ui.theme.PiMotion.effectsDefault(),
+        animationSpec = androidx.compose.animation.core.tween(240),
         label = "scrollBtnAlpha",
     )
-    val isDark = PiTheme.isDark
     val shape = RoundedCornerShape(999.dp)
     val containerBg = if (hasUnread) palette.accent else palette.cardBg.copy(alpha = 0.94f)
     val borderColor = if (hasUnread) palette.accent else palette.borderMuted.copy(alpha = 0.72f)
@@ -358,25 +357,23 @@ internal fun ScrollArrowButton(
             }
             .clip(shape)
             .background(containerBg)
-            .then(
-                if (hasUnread) {
-                    Modifier.border(width = PiSpacing.hairlineThin, color = borderColor, shape = shape)
-                } else {
-                    Modifier.piSpecularBorder(shape = shape, isDark = isDark, borderColor = borderColor)
-                },
+            .border(
+                width = PiSpacing.hairlineThin,
+                color = borderColor,
+                shape = shape,
             )
             .clickable(
                 interactionSource = interaction,
-                indication = app.pi.ui.theme.PiTactileIndication(color = fg),
+                indication = ripple(color = palette.accent),
                 onClickLabel = label,
                 onClick = {
-                    app.pi.ui.theme.PiHaptics.tap(haptic)
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                     onClick()
                 },
             )
             .padding(
-                horizontal = if (hasUnread) 11.dp else 9.dp,
-                vertical = 8.dp,
+                horizontal = if (hasUnread) 11.dp else 8.dp,
+                vertical = 7.dp,
             ),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp),

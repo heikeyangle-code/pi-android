@@ -7,15 +7,12 @@ import android.graphics.BitmapRegionDecoder
 import android.graphics.Rect
 import android.util.Base64
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.FastOutLinearInEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -47,14 +44,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
@@ -286,17 +281,13 @@ internal fun PiImageViewerSurface(
     onDismiss: () -> Unit,
     onMessage: (String) -> Unit,
     showFloatingControls: Boolean = true,
-    dragToDismiss: Boolean = showFloatingControls,
 ) {
     val palette = PiTheme.palette
     val context = LocalContext.current
-    val haptic = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
-    val currentOnDismiss by rememberUpdatedState(onDismiss)
     // 一次保存还没落地时不再接第二次点按：`export` 是同步写盘，连点两下会写两份同名文件
     // （`safeName` 不含序号，第二份是"（1）"还是覆盖由系统说了算）。
     var saving by remember(image.cacheKey) { mutableStateOf(false) }
-    val dismissDragY = remember(image.cacheKey) { Animatable(0f) }
 
     fun saveToDownloads() {
         if (saving) return
@@ -311,17 +302,11 @@ internal fun PiImageViewerSurface(
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
-            .drawBehind {
-                val denom = (size.height * 0.38f).coerceAtLeast(1f)
-                val p = (kotlin.math.abs(dismissDragY.value) / denom).coerceIn(0f, 1f)
-                drawRect(palette.pageBg.copy(alpha = (1f - 0.72f * p).coerceIn(0.24f, 1f)))
-            },
+            .background(palette.pageBg),
     ) {
         val density = LocalDensity.current
         val boxWidthPx = constraints.maxWidth
         val boxHeightPx = constraints.maxHeight
-        val dismissThresholdPx = with(density) { 110.dp.toPx() }
-        val dismissFlingVelocityPx = with(density) { 960.dp.toPx() }
 
         val decodeState by produceState<ViewerDecodeState>(ViewerDecodeState.Pending, image.cacheKey, boxWidthPx, boxHeightPx) {
             val result = withContext(Dispatchers.IO) {
@@ -523,101 +508,11 @@ internal fun PiImageViewerSurface(
                         // surface —— 组合里的每一个输入（`image.cacheKey`、源图头部、块的位置）都
                         // 不必每帧重算，这也正是"动画期间不做任何别的事"的实现方式。
                         .graphicsLayer {
-                            val dy = dismissDragY.value
-                            val dismissProgress = if (dy != 0f && boxHeightPx > 0) {
-                                (kotlin.math.abs(dy) / (boxHeightPx * 0.45f)).coerceIn(0f, 1f)
-                            } else {
-                                0f
-                            }
-                            val dismissScale = 1f - 0.14f * dismissProgress
-                            scaleX = scale.value * dismissScale
-                            scaleY = scale.value * dismissScale
+                            scaleX = scale.value
+                            scaleY = scale.value
                             translationX = panX.value
-                            translationY = panY.value + dy
+                            translationY = panY.value
                         }
-                        // 1× 垂直下拉关闭：仅在未放大且单指纵向拖动超过 touchSlop 时接管，
-                        // 双指捏合、双击缩放与放大态平移 100% 零冲突。
-                        .then(
-                            if (dragToDismiss) {
-                                Modifier.pointerInput(image.cacheKey, dismissThresholdPx, boxHeightPx) {
-                                    val slop = viewConfiguration.touchSlop
-                                    awaitEachGesture {
-                                        val down = awaitFirstDown(requireUnconsumed = false)
-                                        if (scale.value > MIN_SCALE + 0.02f || animating) return@awaitEachGesture
-                                        val pointerId = down.id
-                                        var dragging = false
-                                        var crossed = false
-                                        var lastY = down.position.y
-                                        var lastTime = down.uptimeMillis
-                                        var velocityY = 0f
-                                        while (true) {
-                                            val event = awaitPointerEvent()
-                                            if (event.changes.count { it.pressed } > 1) {
-                                                if (dragging) {
-                                                    scope.launch {
-                                                        dismissDragY.animateTo(0f, app.pi.ui.theme.PiMotion.spatialDefault())
-                                                    }
-                                                }
-                                                return@awaitEachGesture
-                                            }
-                                            val change = event.changes.firstOrNull { it.id == pointerId } ?: break
-                                            if (!change.pressed) {
-                                                if (dragging) {
-                                                    val currentY = dismissDragY.value
-                                                    val shouldDismiss = kotlin.math.abs(currentY) >= dismissThresholdPx ||
-                                                        (kotlin.math.abs(velocityY) >= dismissFlingVelocityPx && kotlin.math.abs(currentY) > slop)
-                                                    if (shouldDismiss) {
-                                                        val dir = if (currentY < 0f) -1f else 1f
-                                                        val exitY = dir * (boxHeightPx * 0.55f).coerceAtLeast(dismissThresholdPx * 2f)
-                                                        scope.launch {
-                                                            dismissDragY.animateTo(
-                                                                exitY,
-                                                                tween(125, easing = FastOutLinearInEasing),
-                                                            )
-                                                            currentOnDismiss()
-                                                        }
-                                                    } else {
-                                                        scope.launch {
-                                                            dismissDragY.animateTo(0f, app.pi.ui.theme.PiMotion.spatialDefault())
-                                                        }
-                                                    }
-                                                }
-                                                return@awaitEachGesture
-                                            }
-                                            val dx = change.position.x - down.position.x
-                                            val dy = change.position.y - down.position.y
-                                            if (!dragging) {
-                                                if (kotlin.math.abs(dy) > slop && kotlin.math.abs(dy) > kotlin.math.abs(dx) * 1.25f) {
-                                                    dragging = true
-                                                } else if (kotlin.math.abs(dx) > slop) {
-                                                    return@awaitEachGesture
-                                                }
-                                            }
-                                            if (dragging) {
-                                                change.consume()
-                                                val dt = (change.uptimeMillis - lastTime).coerceAtLeast(1L)
-                                                velocityY = (change.position.y - lastY) * 1000f / dt
-                                                lastY = change.position.y
-                                                lastTime = change.uptimeMillis
-                                                val absDy = kotlin.math.abs(dy)
-                                                if (absDy >= dismissThresholdPx && !crossed) {
-                                                    crossed = true
-                                                    app.pi.ui.theme.PiHaptics.threshold(haptic)
-                                                } else if (absDy < dismissThresholdPx * 0.85f && crossed) {
-                                                    crossed = false
-                                                }
-                                                scope.launch { dismissDragY.snapTo(dy) }
-                                            }
-                                        }
-                                        if (dragging) {
-                                            scope.launch { dismissDragY.animateTo(0f, app.pi.ui.theme.PiMotion.spatialDefault()) }
-                                        }
-                                    }
-                                }
-                            } else {
-                                Modifier
-                            },
-                        )
                         // Pinch and drag. Declared before the tap detector so a
                         // gesture that becomes a transform is claimed by this one
                         // and the tap detector only ever sees real taps.
@@ -776,11 +671,7 @@ internal fun PiImageViewerSurface(
                 modifier = Modifier
                     .align(Alignment.TopEnd)
                     .statusBarsPadding()
-                    .padding(PiSpacing.pageHorizontal)
-                    .graphicsLayer {
-                        val p = (kotlin.math.abs(dismissDragY.value) / dismissThresholdPx).coerceIn(0f, 1f)
-                        alpha = (1f - p * 1.35f).coerceIn(0f, 1f)
-                    },
+                    .padding(PiSpacing.pageHorizontal),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {

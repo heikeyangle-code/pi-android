@@ -1,16 +1,14 @@
 package app.pi.ui.settings
 
-import androidx.activity.compose.PredictiveBackHandler
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
-import app.pi.ui.theme.PiMotion
-import app.pi.ui.theme.piPredictiveBackPreview
-import kotlinx.coroutines.CancellationException
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
@@ -397,38 +395,26 @@ fun PiSettingsStack(
     }
     val hostActions: Map<String, () -> Unit> = emptyMap()
 
-    val backProgress = remember { Animatable(0f) }
-    val backScope = rememberCoroutineScope()
-    PredictiveBackHandler(enabled = true) { progress ->
-        try {
-            progress.collect { backEvent ->
-                backProgress.snapTo(backEvent.progress)
-            }
-            if (mcp) {
-                mcp = false
-            } else if (licenses) {
-                licenses = false
-            } else if (runtimeScreen) {
-                runtimeScreen = false
-            } else if (modelFlow) {
-                modelFlow = false
-                modelsInitialProvider = null
-                modelsInitialScoped = false
-            } else if (deviceCapabilities) {
-                deviceCapabilities = false
-            } else if (groupId != null || highlightKey != null) {
-                groupId = null
-                highlightKey = null
-            } else if (resources) {
-                resources = false
-            } else {
-                onBack()
-            }
-            backProgress.snapTo(0f)
-        } catch (_: CancellationException) {
-            backScope.launch {
-                backProgress.animateTo(0f, PiMotion.spatialFast())
-            }
+    BackHandler(enabled = true) {
+        if (mcp) {
+            mcp = false
+        } else if (licenses) {
+            licenses = false
+        } else if (runtimeScreen) {
+            runtimeScreen = false
+        } else if (modelFlow) {
+            modelFlow = false
+            modelsInitialProvider = null
+            modelsInitialScoped = false
+        } else if (deviceCapabilities) {
+            deviceCapabilities = false
+        } else if (groupId != null || highlightKey != null) {
+            groupId = null
+            highlightKey = null
+        } else if (resources) {
+            resources = false
+        } else {
+            onBack()
         }
     }
 
@@ -461,21 +447,18 @@ fun PiSettingsStack(
             routeInitialized = true
         }
     }
-    Box(
-        Modifier
-            .fillMaxSize()
-            .piPredictiveBackPreview { backProgress.value },
-    ) {
+    Box(Modifier.fillMaxSize()) {
         AnimatedContent(
             targetState = routeKey,
             transitionSpec = {
                 val forward = targetState.second >= initialState.second
+                val ease = FastOutSlowInEasing
                 if (forward) {
-                    (slideInHorizontally(PiMotion.spatialDefault()) { it / 5 } + fadeIn(PiMotion.effectsFast()))
-                        .togetherWith(slideOutHorizontally(PiMotion.spatialDefault()) { -it / 12 } + fadeOut(PiMotion.effectsFast()))
+                    (slideInHorizontally(tween(200, easing = ease)) { it / 5 } + fadeIn(tween(170)))
+                        .togetherWith(slideOutHorizontally(tween(170, easing = ease)) { -it / 12 } + fadeOut(tween(130)))
                 } else {
-                    (slideInHorizontally(PiMotion.spatialDefault()) { -it / 12 } + fadeIn(PiMotion.effectsFast()))
-                        .togetherWith(slideOutHorizontally(PiMotion.spatialDefault()) { it / 5 } + fadeOut(PiMotion.effectsFast()))
+                    (slideInHorizontally(tween(200, easing = ease)) { -it / 12 } + fadeIn(tween(170)))
+                        .togetherWith(slideOutHorizontally(tween(170, easing = ease)) { it / 5 } + fadeOut(tween(130)))
                 }
             },
             label = "settings-stack",

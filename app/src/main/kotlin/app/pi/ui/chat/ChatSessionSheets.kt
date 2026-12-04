@@ -1,7 +1,5 @@
 package app.pi.ui.chat
 
-import app.pi.ui.theme.PiHaptics
-import app.pi.ui.components.copyText
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.foundation.BorderStroke
@@ -269,7 +267,7 @@ private fun QueueModeRow(
                             )
                             .clickable {
                                 if (!active) {
-                                    PiHaptics.tap(haptic)
+                                    haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
                                     onPick(mode)
                                 }
                             }
@@ -540,7 +538,7 @@ internal fun ActiveSystemPromptSheet(
     onDismiss: () -> Unit,
 ) {
     val palette = PiTheme.palette
-    val clipboard = androidx.compose.ui.platform.LocalClipboard.current
+    val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
     var loading by remember { mutableStateOf(true) }
     var promptText by remember { mutableStateOf<String?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -621,7 +619,7 @@ internal fun ActiveSystemPromptSheet(
                     primary = false,
                     onClick = {
                         if (visibleText.isNotEmpty()) {
-                            clipboard.copyText(visibleText)
+                            clipboard.setText(androidx.compose.ui.text.AnnotatedString(visibleText))
                             copied = true
                         }
                     },

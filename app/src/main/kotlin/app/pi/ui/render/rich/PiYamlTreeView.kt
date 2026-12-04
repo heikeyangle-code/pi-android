@@ -1,6 +1,5 @@
 package app.pi.ui.render.rich
 
-import app.pi.ui.components.copyText
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -18,7 +17,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalClipboard
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.dp
 import app.pi.i18n.tr
 import app.pi.ui.theme.PiTheme
@@ -79,7 +79,7 @@ fun PiYamlTreeView(
     // 读者的「源码 / 树」选择：滚出屏幕再回来必须还在。
     var mode by rememberSaveable(source, initialMode) { mutableStateOf(initialMode) }
 
-    val clipboard = LocalClipboard.current
+    val clipboard = LocalClipboardManager.current
     var feedback by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(feedback) {
         if (feedback != null) {
@@ -111,7 +111,7 @@ fun PiYamlTreeView(
             PiYamlTreeBody(
                 root = tree.root,
                 onCopy = { text, label ->
-                    clipboard.copyText(text)
+                    clipboard.setText(AnnotatedString(text))
                     feedback = tr("已复制$label", "Copied $label")
                 },
             )

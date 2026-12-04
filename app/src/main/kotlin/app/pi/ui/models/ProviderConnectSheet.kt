@@ -1,7 +1,5 @@
 package app.pi.ui.models
 
-import app.pi.ui.components.copyText
-import app.pi.ui.components.readPlainText
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -42,8 +40,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.platform.LocalClipboard
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
@@ -102,7 +101,7 @@ internal fun ProviderSheet(
     onOverrideBuiltin: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
-    val clipboard = LocalClipboard.current
+    val clipboard = LocalClipboardManager.current
     val uri = LocalUriHandler.current
 
     // 按 provider.id 做 key，避免同 sheet 实例切换不同供应商时残留输入。
@@ -394,17 +393,17 @@ internal fun ProviderSheet(
                                     promptText = promptText,
                                     onPromptText = { promptText = it },
                                     onPastePrompt = {
-                                        val pasted = clipboard.readPlainText()?.trim().orEmpty()
+                                        val pasted = clipboard.getText()?.text?.trim().orEmpty()
                                         if (pasted.isNotEmpty()) promptText = pasted
                                     },
                                     onOpenUrl = { openExternalUrl(it) },
                                     onCopy = { value ->
-                                        clipboard.copyText(value)
+                                        clipboard.setText(AnnotatedString(value))
                                         note = tr("已复制到剪贴板。", "Copied to clipboard.")
                                         noteWarning = false
                                     },
                                     onCopyAndOpen = { code, url ->
-                                        clipboard.copyText(code)
+                                        clipboard.setText(AnnotatedString(code))
                                         note = tr("验证码已复制，正在打开验证页面…", "Code copied. Opening verification page…")
                                         noteWarning = false
                                         openExternalUrl(url)
@@ -502,7 +501,7 @@ internal fun ProviderSheet(
                                     labelTrailing = {
                                         Surface(
                                             onClick = {
-                                                val pasted = clipboard.readPlainText()?.trim().orEmpty()
+                                                val pasted = clipboard.getText()?.text?.trim().orEmpty()
                                                 if (pasted.isNotEmpty()) {
                                                     key = pasted
                                                     note = tr("已从剪贴板填入 API Key，点下方按钮保存。", "Pasted API key from clipboard. Tap Save below.")

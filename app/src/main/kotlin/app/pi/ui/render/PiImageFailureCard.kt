@@ -1,6 +1,5 @@
 package app.pi.ui.render
 
-import app.pi.ui.components.copyText
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -26,7 +25,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.platform.LocalClipboard
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -51,7 +51,7 @@ internal fun PiImageFailureCard(
     modifier: Modifier = Modifier,
 ) {
     val palette = PiTheme.palette
-    val clipboard = LocalClipboard.current
+    val clipboard = LocalClipboardManager.current
     var copied by remember { mutableStateOf(false) }
     LaunchedEffect(copied) {
         if (copied) {
@@ -71,7 +71,7 @@ internal fun PiImageFailureCard(
             .then(
                 if (full != null) {
                     Modifier.clickable(onClickLabel = tr("复制图片地址", "Copy image URL")) {
-                        clipboard.copyText(full)
+                        clipboard.setText(AnnotatedString(full))
                         copied = true
                     }
                 } else {

@@ -1,6 +1,5 @@
 package app.pi.ui.device
 
-import app.pi.ui.theme.PiHaptics
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
@@ -68,6 +67,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
@@ -260,7 +260,7 @@ fun DeviceCapabilityScreen(
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(8.dp))
                                         .clickable {
-                                            PiHaptics.tap(haptic)
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                             DeviceCapability.entries.forEach { store.setEnabled(it, false) }
                                             refresh()
                                         }
@@ -297,7 +297,7 @@ fun DeviceCapabilityScreen(
                     },
                     badgeOk = snapshot.mediaFullGranted,
                     onToggle = { enabled ->
-                        PiHaptics.tap(haptic)
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         store.setEnabled(DeviceCapability.MediaLibrary, enabled)
                         refresh()
                     },
@@ -336,7 +336,7 @@ fun DeviceCapabilityScreen(
                     badge = tr("Media3 1.11 · 芯片硬编", "Media3 1.11 · HW Codec"),
                     badgeOk = true,
                     onToggle = { enabled ->
-                        PiHaptics.tap(haptic)
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         store.setEnabled(DeviceCapability.VideoEngine, enabled)
                         refresh()
                     },
@@ -364,7 +364,7 @@ fun DeviceCapabilityScreen(
                     },
                     badgeOk = snapshot.agslSupported,
                     onToggle = { enabled ->
-                        PiHaptics.tap(haptic)
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         store.setEnabled(DeviceCapability.GpuRenderer, enabled)
                         refresh()
                     },
@@ -411,7 +411,7 @@ fun DeviceCapabilityScreen(
                     badge = shizukuBadge,
                     badgeOk = shizukuReady,
                     onToggle = { enabled ->
-                        PiHaptics.tap(haptic)
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         store.setEnabled(DeviceCapability.ShizukuShell, enabled)
                         refresh()
                     },

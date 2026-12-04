@@ -1,6 +1,5 @@
 package app.pi.ui.blocks
 
-import app.pi.ui.components.copyText
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
@@ -33,7 +32,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.platform.LocalClipboard
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
@@ -372,11 +371,7 @@ internal fun ToolHeader(
     } else {
         null
     }
-    val chevronAngle = animateFloatAsState(
-        targetValue = if (expanded) 90f else 0f,
-        animationSpec = app.pi.ui.theme.PiMotion.spatialFast(),
-        label = "tool-chevron",
-    )
+    val chevronAngle = animateFloatAsState(if (expanded) 90f else 0f, tween(160), label = "tool-chevron")
 
     Row(
         modifier = modifier
@@ -593,13 +588,13 @@ internal fun ToolNotice(
     modifier: Modifier = Modifier,
 ) {
     val palette = PiTheme.palette
-    val clipboard = LocalClipboard.current
+    val clipboard = LocalClipboardManager.current
     val target = copyOnTap
     val tap = if (target == null) {
         Modifier
     } else {
         Modifier.clickable(onClickLabel = tr("复制完整输出路径", "Copy full output path")) {
-            clipboard.copyText(target)
+            clipboard.setText(AnnotatedString(target))
         }
     }
     Text(
@@ -652,7 +647,7 @@ internal fun ToolCard(
             color = toolContainerColor(state, palette),
             // LazyColumn 内不挂 animateContentSize：运行中流式输出与收起锚点（anchor.onCollapse）
             // 都不再被 160ms 高度动画拉扯，展开/收起大工具输出零掉帧、零回跳。
-            innerModifier = if (expandable) Modifier.toggleContent(expanded, onToggle) else Modifier,
+            modifier = if (expandable) Modifier.toggleContent(expanded, onToggle) else Modifier,
             // 已结束的工具卡去掉彩色描边，纯靠语义色底 + 左侧状态圆点自然分层（干净克制、对齐官方 Pi）；
             // 仅在运行中保留一层极轻细边突出活跃态，结束后自动消隐。
             borderColor = if (state == ToolState.Running) stateAccent.copy(alpha = 0.28f) else null,
@@ -692,17 +687,17 @@ internal fun ToolActionMenu(
     fullOutputPath: String?,
     content: @Composable () -> Unit,
 ) {
-    val clipboard = LocalClipboard.current
+    val clipboard = LocalClipboardManager.current
     BlockActionMenu(
         actions = buildList {
             if (command != null) {
-                add(BlockAction(tr("复制命令", "Copy command")) { clipboard.copyText(command) })
+                add(BlockAction(tr("复制命令", "Copy command")) { clipboard.setText(AnnotatedString(command)) })
             }
             if (output.isNotEmpty()) {
-                add(BlockAction(tr("复制输出", "Copy output")) { clipboard.copyText(output) })
+                add(BlockAction(tr("复制输出", "Copy output")) { clipboard.setText(AnnotatedString(output)) })
             }
             if (fullOutputPath != null) {
-                add(BlockAction(tr("复制完整输出路径", "Copy full output path")) { clipboard.copyText(fullOutputPath) })
+                add(BlockAction(tr("复制完整输出路径", "Copy full output path")) { clipboard.setText(AnnotatedString(fullOutputPath)) })
             }
         },
         content = content,

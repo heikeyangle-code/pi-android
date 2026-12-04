@@ -1,6 +1,5 @@
 package app.pi.ui.render
 
-import app.pi.ui.theme.PiHaptics
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -29,6 +28,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.unit.dp
 import app.pi.i18n.tr
@@ -536,7 +536,7 @@ internal fun PiDetailsCardShell(
                         Modifier.clickable(
                             onClickLabel = if (expanded) tr("收起详情", "Collapse details") else tr("展开详情", "Expand details"),
                         ) {
-                            PiHaptics.tap(haptic)
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             val next = !expanded
                             rowAnchor?.onBeforeNestedToggle()
                             expanded = next

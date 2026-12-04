@@ -230,7 +230,7 @@ fun ToolCallBlock(
                 ToolRailFrame {
                     BlockCard(
                         color = palette.cardBg,
-                        innerModifier = Modifier.toggleContent(expanded, { expanded = !expanded }),
+                        modifier = Modifier.toggleContent(expanded, { expanded = !expanded }),
                         borderColor = null,
                         padding = ToolCardRowPadding,
                         shape = TOOL_CARD_SHAPE,

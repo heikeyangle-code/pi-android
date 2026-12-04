@@ -1,30 +1,24 @@
 package app.pi.ui.screens
 
-import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.exclude
 import androidx.compose.foundation.layout.ime
-import androidx.compose.foundation.layout.imeNestedScroll
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.statusBars
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.onSizeChanged
 import app.pi.engine.PiEngineSession
 import app.pi.i18n.tr
-import app.pi.ui.components.copyText
 import app.pi.ui.extension.ExtensionHubShortcut
 import app.pi.ui.extension.ExtensionWidgetsSheet
 import app.pi.ui.extension.stripAnsiControls
@@ -241,7 +235,6 @@ fun ChatScreen(
 
 
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun ChatBody(
     state: PiSessionViewModel.UiState,
@@ -481,7 +474,7 @@ internal fun ChatBody(
     // it" for an image, "stream it into the workspace" for anything else — belong
     // off it.
     val pickerScope = rememberCoroutineScope()
-    val clipboard = androidx.compose.ui.platform.LocalClipboard.current
+    val clipboardManager = androidx.compose.ui.platform.LocalClipboardManager.current
     var attachmentSheetOpen by remember { mutableStateOf(false) }
 
     // 统一处理单选/多选/剪贴板粘贴来的 URI：逐个在 IO 线程流式拷贝或按模型档位压缩，
@@ -1651,7 +1644,7 @@ internal fun ChatBody(
             ChatAction.OpenSessions -> onOpenSessions()
             ChatAction.ReloadResources -> session.reloadResources()
             ChatAction.BugReport -> session.generateBugReport(args.takeIf { it.isNotBlank() }) { text ->
-                clipboard.copyText(text)
+                clipboardManager.setText(androidx.compose.ui.text.AnnotatedString(text))
                 session.notifyUser(
                     tr(
                         "问题报告已复制（${text.length} 字），可以直接粘贴发给 pi 开发者。",
@@ -1702,12 +1695,7 @@ internal fun ChatBody(
     val openSessionsLatest by rememberUpdatedState(onOpenSessions)
     val chatSwipeHaptic = LocalHapticFeedback.current
     val swipeEdgeGuardPx = with(density) { 24.dp.toPx() }
-    val swipeTriggerPx = with(density) { 68.dp.toPx() }
-    val swipeMaxPeekPx = with(density) { 26.dp.toPx() }
-    val swipePeekX = remember { Animatable(0f) }
-    val screenWidthDp = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp.dp
-    val readableHorizontalPad = ((screenWidthDp - PiSpacing.maxReadableWidth) / 2)
-        .coerceAtLeast(0.dp) + PiSpacing.pageHorizontal
+    val swipeTriggerPx = with(density) { 64.dp.toPx() }
 
     // 全高无界聊天画布：从屏幕最顶端（状态栏下方）一路铺到最底端（手势条区域），
     // 顶部双悬浮胶囊与底部悬浮工作台上下对称叠在柔和渐隐羽化层之上。
@@ -1716,7 +1704,7 @@ internal fun ChatBody(
             .fillMaxSize()
             .imePadding()
             .clipToBounds()
-            .pointerInput(swipeEdgeGuardPx, swipeTriggerPx, swipeMaxPeekPx) {
+            .pointerInput(swipeEdgeGuardPx, swipeTriggerPx) {
                 val slop = viewConfiguration.touchSlop
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = true, pass = PointerEventPass.Main)
@@ -1724,48 +1712,25 @@ internal fun ChatBody(
                     val maxStartX = size.width * 0.48f
                     if (startX < swipeEdgeGuardPx || startX > maxStartX) return@awaitEachGesture
                     val pointerId = down.id
-                    var peeking = false
-                    try {
-                        while (true) {
-                            val event = awaitPointerEvent(PointerEventPass.Main)
-                            if (event.changes.size > 1) return@awaitEachGesture
-                            val change = event.changes.firstOrNull { it.id == pointerId } ?: return@awaitEachGesture
-                            if (!change.pressed || change.isConsumed) return@awaitEachGesture
-                            val dx = change.position.x - down.position.x
-                            val dy = change.position.y - down.position.y
-                            if (dx < -slop) return@awaitEachGesture
-                            if (!peeking && abs(dy) > slop && abs(dy) > dx * 0.9f) return@awaitEachGesture
-                            if (!peeking && dx > slop && dx > abs(dy) * 1.4f) {
-                                peeking = true
-                            }
-                            if (peeking) {
-                                change.consume()
-                                val peek = app.pi.ui.theme.PiRubberBand.damp(
-                                    (dx - slop).coerceAtLeast(0f),
-                                    swipeMaxPeekPx,
-                                )
-                                pickerScope.launch { swipePeekX.snapTo(peek) }
-                                if (dx >= swipeTriggerPx && dx > abs(dy) * 1.45f) {
-                                    focus.clearFocus(force = true)
-                                    keyboard?.hide()
-                                    app.pi.ui.theme.PiHaptics.threshold(chatSwipeHaptic)
-                                    openSessionsLatest()
-                                    return@awaitEachGesture
-                                }
-                            }
-                        }
-                    } finally {
-                        if (peeking) {
-                            pickerScope.launch {
-                                swipePeekX.animateTo(0f, app.pi.ui.theme.PiMotion.spatialFast())
-                            }
+                    while (true) {
+                        val event = awaitPointerEvent(PointerEventPass.Main)
+                        if (event.changes.size > 1) return@awaitEachGesture
+                        val change = event.changes.firstOrNull { it.id == pointerId } ?: return@awaitEachGesture
+                        if (!change.pressed || change.isConsumed) return@awaitEachGesture
+                        val dx = change.position.x - down.position.x
+                        val dy = change.position.y - down.position.y
+                        if (dx < -slop) return@awaitEachGesture
+                        if (abs(dy) > slop && abs(dy) > dx * 0.9f) return@awaitEachGesture
+                        if (dx >= swipeTriggerPx && dx > abs(dy) * 1.6f) {
+                            change.consume()
+                            focus.clearFocus(force = true)
+                            keyboard?.hide()
+                            chatSwipeHaptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            openSessionsLatest()
+                            return@awaitEachGesture
                         }
                     }
                 }
-            }
-            .graphicsLayer {
-                val x = swipePeekX.value
-                if (x > 0.5f) translationX = x
             },
     ) {
             if (emptyTranscript) {
@@ -1901,13 +1866,12 @@ internal fun ChatBody(
                 state = listState,
                 modifier = Modifier
                     .fillMaxSize()
-                    .imeNestedScroll()
                     .onGloballyPositioned { coords ->
                         listTopInWindowRef[0] = coords.positionInWindow().y
                     },
                 contentPadding = PaddingValues(
-                    start = readableHorizontalPad,
-                    end = readableHorizontalPad,
+                    start = PiSpacing.pageHorizontal,
+                    end = PiSpacing.pageHorizontal,
                     top = topChromeHeightDp + 8.dp + earlierBand,
                     bottom = listBottomPad,
                 ),
@@ -2261,8 +2225,8 @@ internal fun ChatBody(
 
                 androidx.compose.animation.AnimatedVisibility(
                     visible = searchOpen,
-                    enter = androidx.compose.animation.expandVertically(app.pi.ui.theme.PiMotion.spatialFast()) + fadeIn(app.pi.ui.theme.PiMotion.effectsFast()),
-                    exit = androidx.compose.animation.shrinkVertically(app.pi.ui.theme.PiMotion.spatialFast()) + fadeOut(app.pi.ui.theme.PiMotion.effectsFast()),
+                    enter = androidx.compose.animation.expandVertically(tween(170)) + fadeIn(tween(150)),
+                    exit = androidx.compose.animation.shrinkVertically(tween(140)) + fadeOut(tween(120)),
                 ) {
                     SearchBar(
                         query = searchQuery,
@@ -2300,8 +2264,8 @@ internal fun ChatBody(
                 // 官方 headerContainer（`ctx.ui.setHeader`）：悬于顶栏胶囊下方，软键盘弹出时平滑让位。
                 androidx.compose.animation.AnimatedVisibility(
                     visible = !imeVisible && visibleHeader != null,
-                    enter = androidx.compose.animation.expandVertically(app.pi.ui.theme.PiMotion.spatialFast()) + fadeIn(app.pi.ui.theme.PiMotion.effectsFast()),
-                    exit = androidx.compose.animation.shrinkVertically(app.pi.ui.theme.PiMotion.spatialFast()) + fadeOut(app.pi.ui.theme.PiMotion.effectsFast()),
+                    enter = androidx.compose.animation.expandVertically(tween(150)) + fadeIn(tween(130)),
+                    exit = androidx.compose.animation.shrinkVertically(tween(130)) + fadeOut(tween(110)),
                 ) {
                     visibleHeader?.let { hdr ->
                         ExtensionWidgetStack(
@@ -2340,7 +2304,6 @@ internal fun ChatBody(
                 argContext = argContext,
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
-                    .widthIn(max = PiSpacing.maxReadableWidth)
                     .padding(bottom = dockHeightDp + 4.dp),
             )
 
@@ -2348,7 +2311,6 @@ internal fun ChatBody(
             Column(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
-                    .widthIn(max = PiSpacing.maxReadableWidth)
                     .fillMaxWidth()
                     .onSizeChanged { size ->
                         if (size.height > 0 && size.height != dockHeightPx) {
@@ -2677,8 +2639,8 @@ internal fun ChatBody(
                 // 官方 footer 状态条（`ctx.ui.setStatus`）：无自定义 setFooter 接管时默认显示在输入框最底部，支持一键收起。
                 androidx.compose.animation.AnimatedVisibility(
                     visible = !imeVisible && showFooterStatuses,
-                    enter = androidx.compose.animation.expandVertically(app.pi.ui.theme.PiMotion.spatialFast()) + fadeIn(app.pi.ui.theme.PiMotion.effectsFast()),
-                    exit = androidx.compose.animation.shrinkVertically(app.pi.ui.theme.PiMotion.spatialFast()) + fadeOut(app.pi.ui.theme.PiMotion.effectsFast()),
+                    enter = androidx.compose.animation.expandVertically(tween(150)) + fadeIn(tween(130)),
+                    exit = androidx.compose.animation.shrinkVertically(tween(130)) + fadeOut(tween(110)),
                 ) {
                     app.pi.ui.extension.ExtensionFooterStatusStrip(
                         statuses = state.ext.statuses,

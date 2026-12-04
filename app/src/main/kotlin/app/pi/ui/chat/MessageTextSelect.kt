@@ -1,7 +1,5 @@
 package app.pi.ui.chat
 
-import app.pi.ui.theme.PiHaptics
-import app.pi.ui.components.copyText
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -55,9 +53,11 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.platform.LocalClipboard
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.TextFieldValue
@@ -306,7 +306,7 @@ internal fun MessageTextSelectDialog(
     onDismiss: () -> Unit,
 ) {
     val palette = PiTheme.palette
-    val clipboard = LocalClipboard.current
+    val clipboard = LocalClipboardManager.current
     val haptic = LocalHapticFeedback.current
 
     val blocks = remember(text) { splitSelectableBlocks(text) }
@@ -345,15 +345,15 @@ internal fun MessageTextSelectDialog(
 
     fun copyAndClose(content: String) {
         if (content.isEmpty()) return
-        clipboard.copyText(content)
-        PiHaptics.tap(haptic)
+        clipboard.setText(AnnotatedString(content))
+        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
         onDismiss()
     }
 
     fun quoteAndClose(content: String) {
         if (content.isEmpty() || actions == null) return
         actions.quote(quoted(content))
-        PiHaptics.tap(haptic)
+        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
         onDismiss()
     }
 
@@ -405,7 +405,7 @@ internal fun MessageTextSelectDialog(
                                         chipShape,
                                     )
                                     .clickable(role = Role.Button) {
-                                        PiHaptics.tap(haptic)
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                         plainMode = !plainMode
                                     }
                                     .padding(horizontal = 11.dp, vertical = 6.dp),
@@ -441,7 +441,7 @@ internal fun MessageTextSelectDialog(
                         modifier = Modifier
                             .clip(RoundedCornerShape(8.dp))
                             .clickable(role = Role.Button) {
-                                PiHaptics.tap(haptic)
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 if (selectTab == 0) {
                                     if (isAllSelected) {
                                         tfv = tfv.copy(selection = TextRange(0))
@@ -525,7 +525,7 @@ internal fun MessageTextSelectDialog(
                                 displayText = blockText,
                                 selected = selected,
                                 onToggle = {
-                                    PiHaptics.tap(haptic)
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     selectedBlockIndices = if (selected) {
                                         selectedBlockIndices - block.index
                                     } else {

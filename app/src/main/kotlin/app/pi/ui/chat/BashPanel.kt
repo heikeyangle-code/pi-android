@@ -106,90 +106,61 @@ fun BashPanel(
                         maxLines = 1,
                     )
                 }
-                val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
                 if (run.output.isNotEmpty()) {
                     val context = androidx.compose.ui.platform.LocalContext.current
                     val copyLabel = tr("复制输出", "Copy output")
                     Box(
                         modifier = Modifier
-                            .size(36.dp)
+                            .size(28.dp)
                             .clip(CircleShape)
+                            .background(recessedBg)
                             .clickable(onClickLabel = copyLabel) {
-                                app.pi.ui.theme.PiHaptics.tap(haptic)
                                 val cm = context.getSystemService(android.content.ClipboardManager::class.java)
                                 cm?.setPrimaryClip(android.content.ClipData.newPlainText("bash", run.output))
                             },
                         contentAlignment = Alignment.Center,
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .size(28.dp)
-                                .clip(CircleShape)
-                                .background(recessedBg),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(
-                                Icons.Filled.ContentCopy,
-                                contentDescription = copyLabel,
-                                tint = palette.muted,
-                                modifier = Modifier.size(13.dp),
-                            )
-                        }
+                        Icon(
+                            Icons.Filled.ContentCopy,
+                            contentDescription = copyLabel,
+                            tint = palette.muted,
+                            modifier = Modifier.size(13.dp),
+                        )
                     }
                 }
                 if (run.running) {
                     val stopLabel = tr("停止命令", "Stop command")
                     Box(
                         modifier = Modifier
-                            .size(36.dp)
+                            .size(28.dp)
                             .clip(CircleShape)
-                            .clickable(onClickLabel = stopLabel) {
-                                app.pi.ui.theme.PiHaptics.reject(haptic)
-                                onAbort()
-                            },
+                            .background(palette.error.copy(alpha = 0.14f))
+                            .clickable(onClickLabel = stopLabel, onClick = onAbort),
                         contentAlignment = Alignment.Center,
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .size(28.dp)
-                                .clip(CircleShape)
-                                .background(palette.error.copy(alpha = 0.14f)),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(
-                                Icons.Filled.Stop,
-                                contentDescription = stopLabel,
-                                tint = palette.error,
-                                modifier = Modifier.size(15.dp),
-                            )
-                        }
+                        Icon(
+                            Icons.Filled.Stop,
+                            contentDescription = stopLabel,
+                            tint = palette.error,
+                            modifier = Modifier.size(15.dp),
+                        )
                     }
                 } else {
                     val closeLabel = tr("关闭输出", "Close output")
                     Box(
                         modifier = Modifier
-                            .size(36.dp)
+                            .size(28.dp)
                             .clip(CircleShape)
-                            .clickable(onClickLabel = closeLabel) {
-                                app.pi.ui.theme.PiHaptics.tap(haptic)
-                                onDismiss()
-                            },
+                            .background(recessedBg)
+                            .clickable(onClickLabel = closeLabel, onClick = onDismiss),
                         contentAlignment = Alignment.Center,
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .size(28.dp)
-                                .clip(CircleShape)
-                                .background(recessedBg),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(
-                                Icons.Filled.Close,
-                                contentDescription = closeLabel,
-                                tint = palette.muted,
-                                modifier = Modifier.size(14.dp),
-                            )
-                        }
+                        Icon(
+                            Icons.Filled.Close,
+                            contentDescription = closeLabel,
+                            tint = palette.muted,
+                            modifier = Modifier.size(14.dp),
+                        )
                     }
                 }
             }

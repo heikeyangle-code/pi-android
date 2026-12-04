@@ -79,7 +79,7 @@ fun CompactionBlock(
         BlockCard(
             color = palette.customMessageBg,
             borderColor = palette.customMessageLabel.copy(alpha = 0.20f),
-            innerModifier = Modifier.toggleContent(expanded, { expanded = !expanded }),
+            modifier = Modifier.toggleContent(expanded, { expanded = !expanded }),
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),

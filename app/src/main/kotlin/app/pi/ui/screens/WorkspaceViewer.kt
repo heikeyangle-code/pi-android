@@ -1036,11 +1036,11 @@ private fun CodeBody(
         AnimatedVisibility(
             visible = searchOpen,
             enter = expandVertically(
-                animationSpec = app.pi.ui.theme.PiMotion.spatialFast(),
-            ) + fadeIn(app.pi.ui.theme.PiMotion.effectsFast()),
+                animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow),
+            ) + fadeIn(tween(150)),
             exit = shrinkVertically(
-                animationSpec = app.pi.ui.theme.PiMotion.spatialFast(),
-            ) + fadeOut(app.pi.ui.theme.PiMotion.effectsFast()),
+                animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMedium),
+            ) + fadeOut(tween(120)),
         ) {
             Column {
                 Row(

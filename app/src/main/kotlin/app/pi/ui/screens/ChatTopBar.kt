@@ -1,6 +1,5 @@
 package app.pi.ui.screens
 
-import app.pi.ui.theme.PiHaptics
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -51,6 +50,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -147,7 +147,6 @@ internal fun ChatTopBar(
             contentAlignment = Alignment.CenterStart,
         ) {
             val sessionInteraction = remember { MutableInteractionSource() }
-            val topHaptic = androidx.compose.ui.platform.LocalHapticFeedback.current
             FloatingTopCapsule(
                 scrolled = scrolled,
                 modifier = Modifier.piPressScale(sessionInteraction, pressedScale = 0.975f),
@@ -157,11 +156,10 @@ internal fun ChatTopBar(
                         .height(42.dp)
                         .clickable(
                             interactionSource = sessionInteraction,
-                            indication = app.pi.ui.theme.PiTactileIndication(color = palette.text),
+                            indication = ripple(color = palette.text),
                             role = Role.Button,
                             onClickLabel = tr("打开会话列表", "Open sessions"),
                         ) {
-                            app.pi.ui.theme.PiHaptics.tap(topHaptic)
                             hideIme()
                             onOpenSessions()
                         }
@@ -425,22 +423,18 @@ private fun FloatingCapsuleAction(
     content: @Composable () -> Unit,
 ) {
     val palette = PiTheme.palette
-    val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
     val actionInteraction = remember { MutableInteractionSource() }
     Box(
         modifier = Modifier
             .piPressScale(actionInteraction, pressedScale = 0.90f)
-            .size(36.dp)
+            .size(34.dp)
             .clip(CircleShape)
             .clickable(
                 interactionSource = actionInteraction,
-                indication = app.pi.ui.theme.PiTactileIndication(color = palette.text),
+                indication = ripple(bounded = true, color = palette.text),
                 role = Role.Button,
                 onClickLabel = contentDescription,
-                onClick = {
-                    app.pi.ui.theme.PiHaptics.tap(haptic)
-                    onClick()
-                },
+                onClick = onClick,
             ),
         contentAlignment = Alignment.Center,
     ) {
@@ -566,7 +560,7 @@ private fun ChatCommandCenterSheet(
                                 .clickable(
                                     onClickLabel = tr("打开项目与文件", "Open project & files"),
                                     onClick = {
-                                        PiHaptics.tap(haptic)
+                                        haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
                                         onOpenWorkspace()
                                     },
                                 )
@@ -681,7 +675,7 @@ private fun ChatCommandCenterSheet(
                     selectedMode = toolDisplayMode,
                     onSelect = { mode ->
                         if (ActivityDisplayMode.normalize(toolDisplayMode) != mode) {
-                            PiHaptics.tap(haptic)
+                            haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
                             onSelectToolDisplayMode(mode)
                         }
                     },
@@ -705,7 +699,7 @@ private fun ChatCommandCenterSheet(
                         label = tr("上一条提问", "Prev prompt"),
                         modifier = Modifier.weight(1f),
                         onClick = {
-                            PiHaptics.tap(haptic)
+                            haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
                             onJumpQuestion(false)
                         },
                     )
@@ -714,7 +708,7 @@ private fun ChatCommandCenterSheet(
                         label = tr("下一条提问", "Next prompt"),
                         modifier = Modifier.weight(1f),
                         onClick = {
-                            PiHaptics.tap(haptic)
+                            haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
                             onJumpQuestion(true)
                         },
                     )
@@ -846,7 +840,7 @@ private fun QuickTile(
                 role = Role.Button,
                 onClickLabel = label,
                 onClick = {
-                    PiHaptics.tap(haptic)
+                    haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
                     onClick()
                 },
             )

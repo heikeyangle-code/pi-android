@@ -1,8 +1,6 @@
 package app.pi.ui.settings
 
-import androidx.activity.compose.PredictiveBackHandler
-import androidx.compose.animation.core.Animatable
-import androidx.compose.foundation.layout.Box
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
@@ -20,20 +18,13 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import app.pi.i18n.tr
 import app.pi.ui.PiTopBar
-import app.pi.ui.components.copyText
-import app.pi.ui.theme.PiHaptics
-import app.pi.ui.theme.PiMotion
 import app.pi.ui.theme.PiTheme
-import app.pi.ui.theme.piPredictiveBackPreview
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ContentCopy
@@ -83,28 +74,16 @@ fun LicensesScreen(
     }
     var open by remember { mutableStateOf<LicenceNotice?>(null) }
     var query by remember { mutableStateOf("") }
-    val backProgress = remember { Animatable(0f) }
-    val backScope = rememberCoroutineScope()
 
-    PredictiveBackHandler(enabled = open != null) { progress ->
-        try {
-            progress.collect { backProgress.snapTo(it.progress) }
-            open = null
-            backProgress.snapTo(0f)
-        } catch (_: CancellationException) {
-            backScope.launch { backProgress.animateTo(0f, PiMotion.spatialFast()) }
-        }
-    }
+    BackHandler(enabled = open != null) { open = null }
 
     val current = open
     if (current != null) {
-        Box(Modifier.fillMaxSize().piPredictiveBackPreview { backProgress.value }) {
-            LicenceTextScreen(
-                notice = current,
-                contentPadding = contentPadding,
-                onBack = { open = null },
-            )
-        }
+        LicenceTextScreen(
+            notice = current,
+            contentPadding = contentPadding,
+            onBack = { open = null },
+        )
         return
     }
 
@@ -206,7 +185,7 @@ private fun LicenceTextScreen(
         value = withContext(Dispatchers.IO) { readAsset(context, notice.file) }
     }
     val bodyScroll = rememberScrollState()
-    val clipboard = androidx.compose.ui.platform.LocalClipboard.current
+    val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
     val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
     var copied by remember(notice.file) { mutableStateOf(false) }
     Column(Modifier.fillMaxSize().settingsPageTopInset(contentPadding)) {
@@ -219,8 +198,8 @@ private fun LicenceTextScreen(
                 if (copyable != null) {
                     app.pi.ui.PiTopBarIcon(
                         onClick = {
-                            clipboard.copyText(copyable)
-                            PiHaptics.tap(haptic)
+                            clipboard.setText(androidx.compose.ui.text.AnnotatedString(copyable))
+                            haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
                             copied = true
                         },
                         contentDescription = if (copied) tr("已复制许可文本", "License text copied") else tr("复制许可文本", "Copy license text"),

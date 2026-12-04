@@ -1,6 +1,5 @@
 package app.pi.ui.terminal
 
-import app.pi.ui.theme.PiHaptics
 import android.os.SystemClock
 import android.view.KeyEvent
 import androidx.compose.foundation.background
@@ -252,7 +251,7 @@ private fun ExtraKeyCap(
                             delay(ARROW_REPEAT_INITIAL_MS)
                             secondaryFired = true
                             while (true) {
-                                PiHaptics.tick(haptic)
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 currentOnTap()
                                 delay(ARROW_REPEAT_INTERVAL_MS)
                             }
@@ -268,7 +267,7 @@ private fun ExtraKeyCap(
 
                     // For repeatable arrows, fire the first step immediately on down for snappy cursor control.
                     if (isArrow) {
-                        PiHaptics.tick(haptic)
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         currentOnTap()
                     }
 
@@ -287,11 +286,11 @@ private fun ExtraKeyCap(
                                 doubleTapHandler()
                             } else {
                                 lastStickyTapMs = now
-                                PiHaptics.tick(haptic)
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 currentOnTap()
                             }
                         } else {
-                            PiHaptics.tick(haptic)
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             currentOnTap()
                         }
                     }

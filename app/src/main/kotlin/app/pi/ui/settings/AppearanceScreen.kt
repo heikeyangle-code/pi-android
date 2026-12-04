@@ -1,6 +1,5 @@
 package app.pi.ui.settings
 
-import app.pi.ui.theme.PiHaptics
 import android.content.ClipboardManager
 import android.net.Uri
 import android.provider.OpenableColumns
@@ -61,6 +60,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.SpanStyle
@@ -171,13 +171,13 @@ fun AppearanceScreen(
     }
 
     fun writeStr(key: String, value: String) {
-        PiHaptics.tap(haptic)
+        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
         store.write(key, JsonPrimitive(value))
         onSettingWritten(key)
     }
 
     fun writeBool(key: String, value: Boolean) {
-        PiHaptics.tap(haptic)
+        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
         store.write(key, JsonPrimitive(value))
         onSettingWritten(key)
     }
@@ -699,7 +699,7 @@ fun AppearanceScreen(
                             ),
                             selected = thinkingDisplay,
                             onSelect = { mode ->
-                                PiHaptics.tap(haptic)
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 when (mode) {
                                     "hidden" -> {
                                         store.write("hideThinkingBlock", JsonPrimitive(true))
@@ -734,7 +734,7 @@ fun AppearanceScreen(
                             ),
                             selected = toolDisplayMode,
                             onSelect = { mode ->
-                                PiHaptics.tap(haptic)
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 writeStr(app.pi.ui.chat.activity.ActivityDisplayMode.SETTING_KEY, mode)
                             },
                         )

@@ -1,7 +1,5 @@
 package app.pi.ui.settings
 
-import app.pi.ui.theme.PiHaptics
-import app.pi.ui.components.copyText
 import android.os.Build
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -58,9 +56,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.platform.LocalClipboard
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -125,7 +124,7 @@ fun RuntimeEngineScreen(
     onRebuildRuntime: () -> Unit,
 ) {
     val context = LocalContext.current
-    val clipboard = LocalClipboard.current
+    val clipboard = LocalClipboardManager.current
     val haptics = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
     val palette = PiTheme.palette
@@ -213,7 +212,7 @@ fun RuntimeEngineScreen(
             )
             return
         }
-        PiHaptics.tap(haptics)
+        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
         restarting = true
         scope.launch {
             val outcome = handler(tr("在引擎与运行环境页手动重启", "Manual restart from Engine & Runtime"), allowInterrupt)
@@ -231,7 +230,7 @@ fun RuntimeEngineScreen(
 
     fun runToolSelfCheck() {
         if (toolProbeRunning) return
-        PiHaptics.tap(haptics)
+        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
         val target = liveEngine ?: statuses[selectedEngine]?.engine ?: GuestEngine.Proot
         toolProbeRunning = true
         toolProbeEngine = target
@@ -272,7 +271,7 @@ fun RuntimeEngineScreen(
 
     fun clearRuntimeCaches() {
         if (clearingCache) return
-        PiHaptics.tap(haptics)
+        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
         clearingCache = true
         scope.launch {
             val res = withContext(Dispatchers.IO) {
@@ -314,7 +313,7 @@ fun RuntimeEngineScreen(
                     icon = Icons.Filled.Refresh,
                     contentDescription = tr("刷新状态", "Refresh status"),
                     onClick = {
-                        PiHaptics.tap(haptics)
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         reportText = null
                         refreshEpoch++
                         storageEpoch++
@@ -493,7 +492,7 @@ fun RuntimeEngineScreen(
                                 enabled = !restarting && !runtimeSwitch.inFlight,
                                 onClick = {
                                     if (canStartOnly) {
-                                        PiHaptics.tap(haptics)
+                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                         onStartEngine()
                                         setNotice(tr("已触发引擎启动。", "Engine startup requested."))
                                     } else if (isTurnRunning()) {
@@ -534,7 +533,7 @@ fun RuntimeEngineScreen(
                     clearingCache = clearingCache,
                     runtimeUnpacked = fastFacts?.runtimeUnpacked != false,
                     onRescan = {
-                        PiHaptics.tap(haptics)
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         storageEpoch++
                     },
                     onClearCaches = ::clearRuntimeCaches,
@@ -605,7 +604,7 @@ fun RuntimeEngineScreen(
                                 expanded = expanded,
                                 onSelect = {
                                     if (!runtimeSwitch.inFlight) {
-                                        PiHaptics.tap(haptics)
+                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                         onSelectEngine(engine)
                                         refreshEpoch++
                                     }
@@ -615,7 +614,7 @@ fun RuntimeEngineScreen(
                                 },
                                 onReprobe = {
                                     if (!runtimeSwitch.inFlight) {
-                                        PiHaptics.tap(haptics)
+                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                         onSelectEngine(engine)
                                         refreshEpoch++
                                     }
@@ -866,10 +865,10 @@ fun RuntimeEngineScreen(
                                 label = tr("复制", "Copy"),
                                 enabled = !reportBusy,
                                 onClick = {
-                                    PiHaptics.tap(haptics)
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     scope.launch {
                                         val text = ensureReport()
-                                        clipboard.copyText(text)
+                                        clipboard.setText(AnnotatedString(text))
                                         setNotice(tr("已复制脱敏诊断报告到剪贴板。", "Redacted diagnostics report copied."))
                                     }
                                 },
@@ -880,7 +879,7 @@ fun RuntimeEngineScreen(
                                 label = tr("分享", "Share"),
                                 enabled = !reportBusy,
                                 onClick = {
-                                    PiHaptics.tap(haptics)
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     scope.launch {
                                         val text = ensureReport()
                                         val name = DiagnosticsExport.fileName()
@@ -916,7 +915,7 @@ fun RuntimeEngineScreen(
                                 .clip(RoundedCornerShape(10.dp))
                                 .background(MaterialTheme.colorScheme.surfaceContainerHigh)
                                 .clickable(enabled = !reportBusy) {
-                                    PiHaptics.tap(haptics)
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     scope.launch {
                                         val text = ensureReport()
                                         val name = DiagnosticsExport.fileName()
@@ -1038,7 +1037,7 @@ fun RuntimeEngineScreen(
             confirmationLabel = tr("开始修复", "Repair"),
             onConfirm = {
                 confirmRepair = false
-                PiHaptics.tap(haptics)
+                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 onRepairRuntime()
             },
             dismissalLabel = tr("取消", "Cancel"),

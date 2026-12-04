@@ -58,9 +58,9 @@ import app.pi.ui.blocks.BlockColumn
 import app.pi.ui.blocks.BlockRenderer
 import app.pi.ui.blocks.DiffStatsBadges
 import app.pi.ui.blocks.LocalInActivitySpine
+import app.pi.ui.blocks.ToggleContent
 import app.pi.ui.blocks.ToolImages
 import app.pi.ui.blocks.formatDuration
-import app.pi.ui.blocks.toggleContent
 import app.pi.ui.blocks.toolBlocked
 import app.pi.ui.theme.PiTheme
 
@@ -110,7 +110,7 @@ fun ActivityGroupBlock(
     }
     val chevronAngle by animateFloatAsState(
         targetValue = if (expanded) 90f else 0f,
-        animationSpec = app.pi.ui.theme.PiMotion.spatialFast(),
+        animationSpec = tween(160),
         label = "activity-chevron",
     )
 
@@ -141,17 +141,17 @@ fun ActivityGroupBlock(
 
     BlockColumn(modifier) {
         Column(modifier = Modifier.fillMaxWidth()) {
-            // Top summary bar: clipped before toggleContent so press sheen fits ACTIVITY_BAR_SHAPE
-            // while holding viewport anchor & tail-follow rock-steady with zero jump.
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(ACTIVITY_BAR_SHAPE)
-                    .background(containerBg)
-                    .border(0.5.dp, borderColor, ACTIVITY_BAR_SHAPE)
-                    .toggleContent(expanded, { expanded = !expanded })
-                    .padding(horizontal = 12.dp, vertical = 9.dp),
-            ) {
+            // Top summary bar: wrapped in ToggleContent so expanding/collapsing holds viewport
+            // anchor & tail-follow rock-steady with zero jump.
+            ToggleContent(expanded = expanded, onToggle = { expanded = !expanded }) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(ACTIVITY_BAR_SHAPE)
+                        .background(containerBg)
+                        .border(0.5.dp, borderColor, ACTIVITY_BAR_SHAPE)
+                        .padding(horizontal = 12.dp, vertical = 9.dp),
+                ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
@@ -227,6 +227,7 @@ fun ActivityGroupBlock(
                         )
                     }
                 }
+            }
 
             // Surface screenshots / returned tool images even while the process trace is collapsed.
             if (!expanded && summary.images.isNotEmpty()) {

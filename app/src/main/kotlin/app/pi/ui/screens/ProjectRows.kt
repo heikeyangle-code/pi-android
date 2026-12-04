@@ -1,6 +1,5 @@
 package app.pi.ui.screens
 
-import app.pi.ui.theme.PiHaptics
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
@@ -283,7 +282,7 @@ internal fun WorkspaceEntryRow(
             },
             trail = if (selectionMode) null else { { WsMoreButton(onClick = onMenu) } },
             onClick = {
-                if (selectionMode) PiHaptics.tap(haptics)
+                if (selectionMode) haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 onOpen()
             },
             onLongClick = if (onLongPress != null) {
@@ -488,12 +487,12 @@ internal fun WorkspaceFilterField(
                         val active = scope == searchScope
                         val tabBg by animateColorAsState(
                             targetValue = if (active) activeBg else Color.Transparent,
-                            animationSpec = app.pi.ui.theme.PiMotion.effectsFast(),
+                            animationSpec = tween(140),
                             label = "ws-scope-bg",
                         )
                         val tabText by animateColorAsState(
                             targetValue = if (active) MaterialTheme.colorScheme.onSurface else palette.muted,
-                            animationSpec = app.pi.ui.theme.PiMotion.effectsFast(),
+                            animationSpec = tween(140),
                             label = "ws-scope-fg",
                         )
                         Surface(
@@ -503,7 +502,7 @@ internal fun WorkspaceFilterField(
                             border = if (active) BorderStroke(PiSpacing.hairlineThin, activeBorder) else null,
                             onClick = {
                                 if (!active) {
-                                    app.pi.ui.theme.PiHaptics.tick(haptics)
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     onSelectScope(scope)
                                 }
                             },
@@ -647,7 +646,7 @@ internal fun WorkspaceInlineSearchSortBar(
                     text = if (allSelected) tr("取消全选", "Deselect all") else tr("全选", "Select all"),
                     solid = false,
                     onClick = {
-                        PiHaptics.tap(haptics)
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         onSelectAll()
                     },
                 )
@@ -657,7 +656,7 @@ internal fun WorkspaceInlineSearchSortBar(
                     text = tr("完成", "Done"),
                     solid = true,
                     onClick = {
-                        PiHaptics.tap(haptics)
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         onToggleSelectionMode()
                     },
                 )
@@ -681,7 +680,7 @@ internal fun WorkspaceInlineSearchSortBar(
         if (changedCount > 0) {
             Surface(
                 onClick = {
-                    PiHaptics.tap(haptics)
+                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                     onOpenChanges()
                 },
                 modifier = Modifier.padding(start = 4.dp),
@@ -715,7 +714,7 @@ internal fun WorkspaceInlineSearchSortBar(
                 contentDescription = tr("多选文件", "Select multiple files"),
                 active = false,
                 onClick = {
-                    PiHaptics.tap(haptics)
+                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                     onToggleSelectionMode()
                 },
             )
@@ -729,7 +728,7 @@ internal fun WorkspaceInlineSearchSortBar(
             },
             active = hideDotFiles,
             onClick = {
-                PiHaptics.tap(haptics)
+                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 onToggleDotFiles()
             },
         )
@@ -778,7 +777,7 @@ internal fun WorkspaceInlineSearchSortBar(
             contentDescription = tr("搜索文件与内容", "Search files & content"),
             active = filterOpen || filterActive,
             onClick = {
-                PiHaptics.tap(haptics)
+                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 onToggleFilter()
             },
         )
@@ -793,27 +792,19 @@ private fun ToolbarIconButton(
     onClick: () -> Unit,
 ) {
     val palette = PiTheme.palette
-    val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
     val interactionSource = remember { MutableInteractionSource() }
     val bgColor by animateColorAsState(
         targetValue = if (active) palette.accent.copy(alpha = 0.12f) else Color.Transparent,
-        animationSpec = app.pi.ui.theme.PiMotion.effectsFast(),
+        animationSpec = tween(140),
         label = "ws-toolbar-bg",
     )
     Box(
         modifier = Modifier
             .piPressScale(interactionSource, pressedScale = 0.92f)
-            .size(36.dp)
+            .size(34.dp)
             .clip(RoundedCornerShape(9.dp))
             .background(bgColor)
-            .clickable(
-                interactionSource = interactionSource,
-                indication = androidx.compose.foundation.LocalIndication.current,
-                onClickLabel = contentDescription,
-            ) {
-                app.pi.ui.theme.PiHaptics.tap(haptic)
-                onClick()
-            },
+            .clickable(interactionSource = interactionSource, indication = null, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
         Icon(

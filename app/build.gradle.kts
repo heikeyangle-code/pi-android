@@ -71,8 +71,6 @@ android {
             storePassword = System.getenv("PI_KEYSTORE_PASSWORD") ?: "android"
             keyAlias = System.getenv("PI_KEY_ALIAS") ?: "pi"
             keyPassword = System.getenv("PI_KEY_PASSWORD") ?: "android"
-            enableV2Signing = true
-            enableV3Signing = true
         }
     }
 

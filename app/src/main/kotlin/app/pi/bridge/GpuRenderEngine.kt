@@ -1281,6 +1281,7 @@ object GpuRenderEngine {
                         target.settings.apply {
                             javaScriptEnabled = true
                             domStorageEnabled = true
+                            databaseEnabled = true
                             mediaPlaybackRequiresUserGesture = false
                             allowContentAccess = false
                             allowFileAccess = false

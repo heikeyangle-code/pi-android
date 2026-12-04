@@ -1,6 +1,5 @@
 package app.pi.ui.models
 
-import app.pi.ui.theme.PiHaptics
 import android.content.ClipboardManager
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -44,6 +43,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
@@ -326,7 +326,7 @@ internal fun ProviderFormSheet(
                                         val pasted = cm?.primaryClip?.takeIf { it.itemCount > 0 }
                                             ?.getItemAt(0)?.coerceToText(context)?.toString()?.trim().orEmpty()
                                         if (pasted.isNotEmpty()) {
-                                            PiHaptics.tap(haptic)
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                             f = f.copy(apiKey = pasted)
                                         }
                                     },
@@ -480,7 +480,7 @@ internal fun ProviderFormSheet(
                                                 "Endpoint returned 0 models (${result.endpoint}). You can still add models manually.",
                                             )
                                         } else {
-                                            PiHaptics.tap(haptic)
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                             probeResult = result
                                         }
                                     }.onFailure { err ->

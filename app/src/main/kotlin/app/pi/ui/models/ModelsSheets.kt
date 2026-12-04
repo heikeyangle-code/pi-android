@@ -1,6 +1,5 @@
 package app.pi.ui.models
 
-import app.pi.ui.theme.PiHaptics
 import android.content.ClipboardManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -49,6 +48,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
@@ -122,7 +122,7 @@ private fun SheetSmallIconButton(
                 shape,
             )
             .clickable(enabled = enabled) {
-                PiHaptics.tap(haptic)
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 onClick()
             },
         contentAlignment = Alignment.Center,
@@ -1146,7 +1146,7 @@ internal fun ModelsJsonImportSheet(
                         val pasted = cm?.primaryClip?.takeIf { it.itemCount > 0 }
                             ?.getItemAt(0)?.coerceToText(context)?.toString().orEmpty()
                         if (pasted.isNotBlank()) {
-                            PiHaptics.tap(haptic)
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             error = null
                             text = pasted
                         }
@@ -1163,7 +1163,7 @@ internal fun ModelsJsonImportSheet(
                             val el = Json.parseToJsonElement(text.trim())
                             prettyModelsJson.encodeToString(kotlinx.serialization.json.JsonElement.serializer(), el)
                         }.onSuccess { formatted ->
-                            PiHaptics.tap(haptic)
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             error = null
                             text = formatted
                         }.onFailure {

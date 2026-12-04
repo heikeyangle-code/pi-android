@@ -1,6 +1,5 @@
 package app.pi.ui.render.rich.svg
 
-import app.pi.ui.theme.PiHaptics
 import android.graphics.Bitmap
 import android.graphics.Paint
 import android.graphics.Picture
@@ -68,6 +67,8 @@ import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.PointerInputScope
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -417,7 +418,7 @@ fun PiMermaidView(
                     if (onImageClick != null) {
                         Surface(
                             onClick = {
-                                PiHaptics.tap(haptic)
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 scope.launch {
                                     val exported = withContext(Dispatchers.Default) {
                                         encodeMermaidReadyToPiImage(image, palette.cardBg.toArgb())

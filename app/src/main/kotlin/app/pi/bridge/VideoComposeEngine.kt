@@ -640,12 +640,13 @@ object VideoComposeEngine {
                                 activeTransformer.set(null)
                                 cleanupResources(deleteOutput = false, safeToRecycleBitmaps = true)
 
-                                val safeDurationMs =
-                                    if (exportResult.approximateDurationMs != C.TIME_UNSET && exportResult.approximateDurationMs >= 0L) {
+                                val safeDurationMs = when {
+                                    exportResult.durationMs != C.TIME_UNSET && exportResult.durationMs >= 0L ->
+                                        exportResult.durationMs
+                                    exportResult.approximateDurationMs != C.TIME_UNSET && exportResult.approximateDurationMs >= 0L ->
                                         exportResult.approximateDurationMs
-                                    } else {
-                                        0L
-                                    }
+                                    else -> 0L
+                                }
                                 val result = JSONObject().apply {
                                     put("path", MediaPathResolver.toGuestPath(appContext, outFile))
                                     put("hostPath", outFile.absolutePath)

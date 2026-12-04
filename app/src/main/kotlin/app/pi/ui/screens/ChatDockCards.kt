@@ -65,14 +65,10 @@ internal fun ChatDockStatusAndWidgets(
     }
 
     Column(modifier = Modifier.fillMaxWidth()) {
-        val dockEnter = androidx.compose.animation.expandVertically(app.pi.ui.theme.PiMotion.spatialFast()) +
-            androidx.compose.animation.fadeIn(app.pi.ui.theme.PiMotion.effectsFast())
-        val dockExit = androidx.compose.animation.shrinkVertically(app.pi.ui.theme.PiMotion.spatialFast()) +
-            androidx.compose.animation.fadeOut(app.pi.ui.theme.PiMotion.effectsFast())
         androidx.compose.animation.AnimatedVisibility(
             visible = state.meta.compacting,
-            enter = dockEnter,
-            exit = dockExit,
+            enter = androidx.compose.animation.expandVertically(androidx.compose.animation.core.tween(170)) + androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(150)),
+            exit = androidx.compose.animation.shrinkVertically(androidx.compose.animation.core.tween(140)) + androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(120)),
         ) {
             StatusActionRow(
                 text = tr("正在压缩上下文…", "Compacting context…"),
@@ -82,8 +78,8 @@ internal fun ChatDockStatusAndWidgets(
         }
         androidx.compose.animation.AnimatedVisibility(
             visible = state.meta.retrying,
-            enter = dockEnter,
-            exit = dockExit,
+            enter = androidx.compose.animation.expandVertically(androidx.compose.animation.core.tween(170)) + androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(150)),
+            exit = androidx.compose.animation.shrinkVertically(androidx.compose.animation.core.tween(140)) + androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(120)),
         ) {
             val attempt = state.meta.retryAttempt.coerceAtLeast(1)
             StatusActionRow(
@@ -94,8 +90,8 @@ internal fun ChatDockStatusAndWidgets(
         }
         androidx.compose.animation.AnimatedVisibility(
             visible = state.queueSteering > 0 || state.queueFollowUp > 0,
-            enter = dockEnter,
-            exit = dockExit,
+            enter = androidx.compose.animation.expandVertically(androidx.compose.animation.core.tween(170)) + androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(150)),
+            exit = androidx.compose.animation.shrinkVertically(androidx.compose.animation.core.tween(140)) + androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(120)),
         ) {
             QueueRow(
                 steering = state.queueSteering,
@@ -114,8 +110,8 @@ internal fun ChatDockStatusAndWidgets(
         val exported = state.exported
         androidx.compose.animation.AnimatedVisibility(
             visible = exported != null,
-            enter = dockEnter,
-            exit = dockExit,
+            enter = androidx.compose.animation.expandVertically(androidx.compose.animation.core.tween(170)) + androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(150)),
+            exit = androidx.compose.animation.shrinkVertically(androidx.compose.animation.core.tween(140)) + androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(120)),
         ) {
             exported?.let { exp ->
                 ExportDeliveryRow(
@@ -153,8 +149,10 @@ internal fun ChatDockStatusAndWidgets(
         // 官方 widgetContainerAbove：默认直接显示（进度条/Todo/调试器第一时间可见），软键盘弹起时平滑让位
         androidx.compose.animation.AnimatedVisibility(
             visible = !imeVisible && aboveWidgets.isNotEmpty(),
-            enter = dockEnter,
-            exit = dockExit,
+            enter = androidx.compose.animation.expandVertically(androidx.compose.animation.core.tween(150)) +
+                androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(130)),
+            exit = androidx.compose.animation.shrinkVertically(androidx.compose.animation.core.tween(130)) +
+                androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(110)),
         ) {
             ExtensionWidgetStack(
                 widgets = aboveWidgets,
@@ -166,8 +164,8 @@ internal fun ChatDockStatusAndWidgets(
 
         androidx.compose.animation.AnimatedVisibility(
             visible = state.bash != null,
-            enter = dockEnter,
-            exit = dockExit,
+            enter = androidx.compose.animation.expandVertically(androidx.compose.animation.core.tween(170)) + androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(150)),
+            exit = androidx.compose.animation.shrinkVertically(androidx.compose.animation.core.tween(140)) + androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(120)),
         ) {
             state.bash?.let { bashRun ->
                 BashPanel(
@@ -181,8 +179,8 @@ internal fun ChatDockStatusAndWidgets(
 
         androidx.compose.animation.AnimatedVisibility(
             visible = attachments.isNotEmpty(),
-            enter = dockEnter,
-            exit = dockExit,
+            enter = androidx.compose.animation.expandVertically(androidx.compose.animation.core.tween(160)) + androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(140)),
+            exit = androidx.compose.animation.shrinkVertically(androidx.compose.animation.core.tween(130)) + androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(110)),
         ) {
             Row(
                 Modifier

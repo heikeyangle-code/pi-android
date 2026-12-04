@@ -1,7 +1,5 @@
 package app.pi.ui.tree
 
-import app.pi.ui.theme.PiHaptics
-import app.pi.ui.components.copyText
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
@@ -82,8 +80,10 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.platform.LocalClipboard
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
@@ -210,8 +210,8 @@ fun SessionTreeView(
 
         AnimatedVisibility(
             visible = searchOpen,
-            enter = fadeIn(app.pi.ui.theme.PiMotion.effectsFast()) + expandVertically(app.pi.ui.theme.PiMotion.spatialFast()),
-            exit = fadeOut(app.pi.ui.theme.PiMotion.effectsFast()) + shrinkVertically(app.pi.ui.theme.PiMotion.spatialFast()),
+            enter = fadeIn(tween(150)) + expandVertically(tween(180)),
+            exit = fadeOut(tween(120)) + shrinkVertically(tween(150)),
         ) {
             TreeSearchField(
                 query = query,
@@ -407,7 +407,7 @@ private fun TreeFilterPill(text: String, active: Boolean, onClick: () -> Unit) {
         color = bg,
         border = if (!active) androidx.compose.foundation.BorderStroke(PiSpacing.hairlineThin, borderColor) else null,
         onClick = {
-            PiHaptics.tap(haptics)
+            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
             onClick()
         },
     ) {
@@ -791,7 +791,7 @@ private fun EntrySheet(
     var instructions by remember(item.id) { mutableStateOf("") }
     val fullText = item.copyText ?: (item.head + item.text)
     var replacement by remember(item.id) { mutableStateOf(item.copyText.orEmpty()) }
-    val clipboard = LocalClipboard.current
+    val clipboard = LocalClipboardManager.current
     val p = PiTheme.palette
 
     PiSheet(onDismiss = onDismiss) {
@@ -840,10 +840,7 @@ private fun EntrySheet(
             }
             AnimatedContent(
                 targetState = step,
-                transitionSpec = {
-                    fadeIn(app.pi.ui.theme.PiMotion.effectsFast())
-                        .togetherWith(fadeOut(app.pi.ui.theme.PiMotion.effectsFast()))
-                },
+                transitionSpec = { fadeIn(tween(150)).togetherWith(fadeOut(tween(110))) },
                 label = "tree-sheet-step",
             ) { currentStep ->
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -923,7 +920,7 @@ private fun EntrySheet(
                                         hint = null,
                                         icon = Icons.Filled.ContentCopy,
                                         tint = p.muted,
-                                    ) { clipboard.copyText(fullText); onDismiss() }
+                                    ) { clipboard.setText(AnnotatedString(fullText)); onDismiss() }
                                 }
                             }
                         }

@@ -1,6 +1,5 @@
 package app.pi.ui.screens
 
-import app.pi.ui.theme.PiHaptics
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -68,6 +67,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
@@ -489,7 +489,7 @@ private fun MenuAction(
         modifier = Modifier
             .fillMaxWidth()
             .clickable {
-                PiHaptics.tap(haptics)
+                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 onClick()
             }
             .padding(
@@ -589,7 +589,7 @@ private fun NewChoice(
         modifier = Modifier
             .fillMaxWidth()
             .clickable {
-                PiHaptics.tap(haptics)
+                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 onClick()
             }
             .padding(
@@ -713,7 +713,7 @@ internal fun WorkspaceNameDialog(
                             border = if (selected) BorderStroke(PiSpacing.hairlineThin, activeBorder) else null,
                             onClick = {
                                 if (!selected) {
-                                    PiHaptics.tap(haptics)
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     newInDevice = isDevice
                                 }
                             },
@@ -1190,7 +1190,7 @@ internal fun WorkspaceLocationSheet(
                     .clip(RoundedCornerShape(9.dp))
                     .background(PiSheetChromeMetrics.sheetControlBg)
                     .clickable {
-                        PiHaptics.tap(haptic)
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         copyToClipboard(context, currentPath)
                         onCopyPath(prettyCurrent)
                     },
@@ -1311,7 +1311,7 @@ private fun QuickLocationTile(
         color = bg,
         border = BorderStroke(if (item.active) 1.dp else PiSpacing.hairlineThin, borderColor),
         onClick = {
-            PiHaptics.tap(haptics)
+            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
             item.onClick()
         },
     ) {
@@ -1443,7 +1443,7 @@ internal fun WorkspaceClipboardBar(
                 shape = RoundedCornerShape(999.dp),
                 color = MaterialTheme.colorScheme.onSurface,
                 onClick = {
-                    PiHaptics.tap(haptics)
+                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                     onPaste()
                 },
             ) {
@@ -1578,7 +1578,7 @@ private fun BatchDockAction(
             .alpha(if (enabled) 1f else 0.36f)
             .clip(RoundedCornerShape(10.dp))
             .clickable(enabled = enabled) {
-                PiHaptics.tap(haptics)
+                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 onClick()
             }
             .padding(vertical = 6.dp),
@@ -1744,7 +1744,7 @@ private fun PropertyPathRow(
         modifier = Modifier
             .fillMaxWidth()
             .clickable {
-                PiHaptics.tap(haptics)
+                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 onCopy()
             }
             .padding(horizontal = PiSettingsMetrics.rowPaddingHorizontal, vertical = 10.dp),

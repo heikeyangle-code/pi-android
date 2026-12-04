@@ -1,6 +1,5 @@
 package app.pi.ui.screens
 
-import app.pi.ui.theme.PiHaptics
 import android.animation.ValueAnimator
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
@@ -57,6 +56,7 @@ import androidx.compose.material.icons.rounded.History
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -637,7 +637,7 @@ internal fun Composer(
                                 indication = LocalIndication.current,
                                 onClickLabel = tr("召回上一条消息（长按查看历史）", "Recall last prompt (long-press for history)"),
                                 onClick = {
-                                    PiHaptics.tap(haptic)
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     onRecallLastPrompt()
                                 },
                                 onLongClickLabel = if (onOpenPromptHistory != null) tr("打开历史消息", "Open prompt history") else null,
@@ -668,11 +668,11 @@ internal fun Composer(
                         canSteer = canSteer,
                         canFollowUp = canFollowUp,
                         onSteer = {
-                            app.pi.ui.theme.PiHaptics.tap(haptic)
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             onSteer()
                         },
                         onFollowUp = {
-                            app.pi.ui.theme.PiHaptics.tap(haptic)
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             onFollowUp()
                         },
                     )
@@ -683,7 +683,7 @@ internal fun Composer(
                 val stopPressed by stopInteraction.collectIsPressedAsState()
                 val stopScale by animateFloatAsState(
                     targetValue = if (stopPressed) 0.91f else 1f,
-                    animationSpec = app.pi.ui.theme.PiMotion.spatialFast(),
+                    animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessHigh),
                     label = "stopScale",
                 )
                 val stopCoreBg = palette.text
@@ -698,11 +698,11 @@ internal fun Composer(
                         .clip(CircleShape)
                         .clickable(
                             interactionSource = stopInteraction,
-                            indication = app.pi.ui.theme.PiTactileIndication(color = stopCoreFg),
+                            indication = ripple(color = stopCoreFg),
                             role = Role.Button,
                             onClickLabel = tr("停止生成", "Stop generating"),
                             onClick = {
-                                app.pi.ui.theme.PiHaptics.reject(haptic)
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                 onStop()
                             },
                         ),
@@ -739,7 +739,7 @@ internal fun Composer(
                         hasPayload -> 1f
                         else -> 0.95f
                     },
-                    animationSpec = app.pi.ui.theme.PiMotion.spatialFast(),
+                    animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMedium),
                     label = "sendScale",
                 )
                 val sendBg by animateColorAsState(
@@ -748,7 +748,7 @@ internal fun Composer(
                         hasPayload -> palette.text
                         else -> lerp(palette.pageBg, palette.cardBg, 0.35f)
                     },
-                    animationSpec = app.pi.ui.theme.PiMotion.effectsFast(),
+                    animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMedium),
                     label = "sendBtnBg",
                 )
                 val sendFg = when {
@@ -767,12 +767,12 @@ internal fun Composer(
                         .background(sendBg)
                         .clickable(
                             interactionSource = sendInteraction,
-                            indication = app.pi.ui.theme.PiTactileIndication(color = sendFg),
+                            indication = ripple(color = sendFg),
                             enabled = hasPayload,
                             role = Role.Button,
                             onClickLabel = if (isBash) tr("运行命令", "Run command") else tr("发送", "Send"),
                             onClick = {
-                                app.pi.ui.theme.PiHaptics.confirm(haptic)
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 onSend()
                             },
                         ),
@@ -814,7 +814,7 @@ private fun UnifiedModelThinkingCapsule(
 
     Row(
         modifier = Modifier
-            .height(30.dp)
+            .height(28.dp)
             .clip(shape)
             .background(capsuleBg)
             .border(0.5.dp, hairline, shape),
@@ -826,15 +826,12 @@ private fun UnifiedModelThinkingCapsule(
                 .widthIn(max = 176.dp)
                 .combinedClickable(
                     interactionSource = remember { MutableInteractionSource() },
-                    indication = app.pi.ui.theme.PiTactileIndication(color = palette.text),
+                    indication = ripple(color = palette.text),
                     onClickLabel = tr("选择模型", "Select model"),
-                    onClick = {
-                        app.pi.ui.theme.PiHaptics.tap(haptic)
-                        onOpenModel()
-                    },
+                    onClick = onOpenModel,
                     onLongClickLabel = tr("切换到下一个模型", "Cycle to next model"),
                     onLongClick = {
-                        app.pi.ui.theme.PiHaptics.longPress(haptic)
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                         onCycleModel()
                     },
                 )
@@ -867,18 +864,18 @@ private fun UnifiedModelThinkingCapsule(
                     .fillMaxHeight()
                     .combinedClickable(
                         interactionSource = remember { MutableInteractionSource() },
-                        indication = app.pi.ui.theme.PiTactileIndication(color = palette.text),
+                        indication = ripple(color = palette.text),
                         onClickLabel = tr(
                             "切换思考等级：${thinkingLabelOf(thinkingLevel)}",
                             "Cycle thinking level: ${thinkingLabelOf(thinkingLevel)}",
                         ),
                         onClick = {
-                            app.pi.ui.theme.PiHaptics.tick(haptic)
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             onCycleThinking()
                         },
                         onLongClickLabel = tr("选择思考等级", "Select thinking level"),
                         onLongClick = {
-                            app.pi.ui.theme.PiHaptics.longPress(haptic)
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                             onPickThinking()
                         },
                     )
@@ -915,7 +912,6 @@ private fun ContextUsageMeter(
     onClick: () -> Unit,
 ) {
     val palette = PiTheme.palette
-    val haptic = LocalHapticFeedback.current
     val percent = usage?.percent
     val labelColor = when {
         percent == null -> palette.muted
@@ -925,16 +921,13 @@ private fun ContextUsageMeter(
     }
     Row(
         modifier = Modifier
-            .height(32.dp)
+            .height(28.dp)
             .clip(RoundedCornerShape(8.dp))
             .clickable(
                 onClickLabel = tr("查看上下文与用量", "View context and usage"),
-                onClick = {
-                    app.pi.ui.theme.PiHaptics.tap(haptic)
-                    onClick()
-                },
+                onClick = onClick,
             )
-            .padding(horizontal = 6.dp),
+            .padding(horizontal = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(5.dp),
     ) {
@@ -972,7 +965,6 @@ private fun ComposerExtensionChip(
     onLongClick: (() -> Unit)? = null,
 ) {
     val palette = PiTheme.palette
-    val haptic = LocalHapticFeedback.current
     val shape = RoundedCornerShape(9.dp)
     val capsuleBg = lerp(palette.pageBg, palette.cardBg, 0.35f)
     val borderColor = if (chip.hasInteractive) {
@@ -985,26 +977,18 @@ private fun ComposerExtensionChip(
     Row(
         modifier = Modifier
             .piPressScale(chipInteraction, pressedScale = 0.95f)
-            .height(30.dp)
+            .height(28.dp)
             .widthIn(max = 148.dp)
             .clip(shape)
             .background(capsuleBg)
             .border(0.5.dp, borderColor, shape)
             .combinedClickable(
                 interactionSource = chipInteraction,
-                indication = app.pi.ui.theme.PiTactileIndication(color = palette.text),
+                indication = ripple(color = palette.text),
                 onClickLabel = tr("打开扩展中心", "Open extensions"),
-                onClick = {
-                    app.pi.ui.theme.PiHaptics.tap(haptic)
-                    onClick()
-                },
+                onClick = onClick,
                 onLongClickLabel = if (onLongClick != null) tr("直接操控扩展面板", "Interact with extension panel") else null,
-                onLongClick = onLongClick?.let { action ->
-                    {
-                        app.pi.ui.theme.PiHaptics.longPress(haptic)
-                        action()
-                    }
-                },
+                onLongClick = onLongClick,
             )
             .padding(horizontal = 8.dp),
         verticalAlignment = Alignment.CenterVertically,

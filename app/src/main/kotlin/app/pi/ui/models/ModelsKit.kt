@@ -1,6 +1,5 @@
 package app.pi.ui.models
 
-import app.pi.ui.theme.PiHaptics
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -39,6 +38,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -542,7 +542,7 @@ internal fun PrimaryAction(
             .clip(shape)
             .background(if (enabled) palette.accent else MaterialTheme.colorScheme.surfaceContainerHigh)
             .clickable(enabled = enabled) {
-                PiHaptics.tap(haptic)
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 onClick()
             }
             .padding(horizontal = 16.dp, vertical = if (fullWidth) 10.dp else 8.dp),
@@ -576,7 +576,7 @@ internal fun SecondaryAction(
             .background(MaterialTheme.colorScheme.surfaceContainerHigh)
             .border(PiSpacing.hairlineThin, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.72f), shape)
             .clickable(enabled = enabled) {
-                PiHaptics.tap(haptic)
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 onClick()
             }
             .padding(horizontal = 14.dp, vertical = if (fullWidth) 9.dp else 8.dp),
@@ -615,7 +615,7 @@ internal fun DestructiveAction(
                 shape,
             )
             .clickable(enabled = enabled) {
-                PiHaptics.tap(haptic)
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 onClick()
             }
             .padding(horizontal = 14.dp, vertical = if (fullWidth) 9.dp else 8.dp),

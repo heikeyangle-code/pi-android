@@ -611,7 +611,7 @@ internal fun showSoftKeyboard(context: Context, view: TerminalView) {
         WindowInsetsControllerCompat(window, view).show(WindowInsetsCompat.Type.ime())
     }
     val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
-    imm?.showSoftInput(view, 0)
+    imm?.showSoftInput(view, InputMethodManager.SHOW_IMPLICIT)
 }
 
 internal fun hideSoftKeyboard(context: Context, view: TerminalView?) {

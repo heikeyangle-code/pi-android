@@ -2,7 +2,6 @@
 
 package app.pi.ui.theme
 
-import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.LocalTextSelectionColors
 import androidx.compose.foundation.text.selection.TextSelectionColors
@@ -75,9 +74,6 @@ object PiSpacing {
 
     /** 统一顶栏高度：56dp（所有屏含对话、文件查看器、设置、会话共用同一高度）。 */
     val topBarHeight = 56.dp
-
-    /** 折叠屏 / 平板 / 横屏下的最大舒适阅读列宽（竖屏手机宽度 < 760dp 时无影响）。 */
-    val maxReadableWidth = 760.dp
 
     // ------------------------------------------------------ 悬浮输入框 (composer)
     //
@@ -718,12 +714,10 @@ fun PiTheme(
             typography = typography,
             shapes = shapes,
         ) {
-            CompositionLocalProvider(LocalIndication provides PiTactileIndication.Default) {
-                androidx.compose.material3.ProvideTextStyle(
-                    value = typography.bodyLarge,
-                    content = content,
-                )
-            }
+            androidx.compose.material3.ProvideTextStyle(
+                value = typography.bodyLarge,
+                content = content,
+            )
         }
     }
 }

@@ -342,7 +342,7 @@ internal fun PiTreeChevron(
 ) {
     val angle by androidx.compose.animation.core.animateFloatAsState(
         targetValue = if (expanded) 90f else 0f,
-        animationSpec = app.pi.ui.theme.PiMotion.spatialFast(),
+        animationSpec = androidx.compose.animation.core.tween(140),
         label = "tree-chevron",
     )
     Box(
