@@ -488,8 +488,8 @@ class RuntimeAndTermuxTest {
             TermuxRelocation.installAptRelocationHook(paths)
             assertTrue("apt.conf must be created", paths.aptConfFile.isFile)
             val aptConf = paths.aptConfFile.readText()
-            assertTrue(aptConf.contains("Dir::Cache "${paths.canonicalCacheRootPath()}/apt";"))
-            assertTrue(aptConf.contains("Dir::Cache::archives "archives";"))
+            assertTrue(aptConf.contains("Dir::Cache \"${paths.canonicalCacheRootPath()}/apt\";"))
+            assertTrue(aptConf.contains("Dir::Cache::archives \"archives\";"))
             assertFalse("apt.conf must not reference com.termux", aptConf.contains("com.termux/"))
 
             val helper = paths.debRelocateHelper.readText()
