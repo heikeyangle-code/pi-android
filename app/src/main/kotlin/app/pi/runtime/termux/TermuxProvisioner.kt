@@ -517,6 +517,12 @@ class TermuxProvisioner(
             ?.sortedBy { it.name }
             .orEmpty()
         if (debs.isEmpty()) {
+            if (paths.nodeBinary.isFile) {
+                onProgress(0.96f, "配置 apt 自动重定位钩子…")
+                TermuxRelocation.installAptRelocationHook(paths)
+                writeStampAtomically(paths.toolchainStampFile, "v2:apt:${chosenPackages.joinToString(",")}")
+                return
+            }
             throw TermuxProvisionException(
                 stage = ProvisionStage.Toolchain,
                 reason = FailureReason.NetworkMirror,
@@ -537,10 +543,12 @@ class TermuxProvisioner(
         }
 
         onProgress(0.84f, "正在安装已重定位的原生工具链…")
-        val pkgList = chosenPackages.joinToString(" ")
-        val installCmd =
-            "DEBIAN_FRONTEND=noninteractive apt-get install -y --no-download " +
-                "-o Dpkg::Options::=--force-confnew $pkgList && dpkg --configure -a"
+        // Repacking with `dpkg-deb -Znone -b` changes every .deb's file size and SHA256 relative
+        // to the upstream `Packages` index, so `apt-get install --no-download` always rejects the
+        // relocated archives with "Unable to fetch some archives". Install the relocated .deb
+        // files directly via `dpkg -i` (which unpacks all archives together, then configures in
+        // dependency order without validating remote index hashes).
+        val installCmd = buildOfflineDebInstallCommand(debs)
         val installRes = runTermuxShell(installCmd, timeoutMs = 240_000L)
         if (installRes.exitCode != 0) {
             throw TermuxProvisionException(
@@ -568,6 +576,7 @@ class TermuxProvisioner(
         )
         var lastError = ""
         for (pkgs in candidates) {
+            clearCachedDebArchives()
             val cmd = "DEBIAN_FRONTEND=noninteractive apt-get install -y -d " +
                 "-o Acquire::Retries=2 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 " +
                 pkgs.joinToString(" ")
@@ -590,6 +599,15 @@ class TermuxProvisioner(
             reason = reason,
             message = "下载 Termux Node.js/git 工具链失败：$lastError",
         )
+    }
+
+    private fun clearCachedDebArchives() {
+        paths.aptArchivesDir.listFiles { f -> f.isFile && f.name.endsWith(".deb") }?.forEach {
+            runCatching { it.delete() }
+        }
+        paths.aptArchivesPartialDir.listFiles()?.forEach {
+            runCatching { it.deleteRecursively() }
+        }
     }
 
     private fun relocateSingleDeb(
@@ -880,6 +898,22 @@ class TermuxProvisioner(
     }
 
     companion object {
+        /**
+         * Build the offline install command for relocated `.deb` archives.
+         *
+         * Must invoke `dpkg -i` directly rather than `apt-get install --no-download`: repacking
+         * relocated `.deb` files alters their byte size and SHA256, which causes `apt-get` to
+         * reject them against the remote `Packages` index.
+         */
+        internal fun buildOfflineDebInstallCommand(debFiles: List<File>): String {
+            require(debFiles.isNotEmpty()) { "debFiles must not be empty" }
+            val quotedPaths = debFiles.joinToString(" ") { deb ->
+                ShellQuote.quote(TermuxPaths.normalizeAndroidDataPath(deb.path))
+            }
+            return "DEBIAN_FRONTEND=noninteractive dpkg --force-confdef --force-confnew -i $quotedPaths && " +
+                "DEBIAN_FRONTEND=noninteractive dpkg --configure -a"
+        }
+
         private const val TAG = "TermuxProvisioner"
         private const val CONNECT_TIMEOUT_MS = 20_000
         private const val READ_TIMEOUT_MS = 90_000

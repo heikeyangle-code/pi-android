@@ -682,4 +682,19 @@ class RuntimeAndTermuxTest {
             unpacked.deleteRecursively()
         }
     }
+
+    @Test
+    fun `TermuxProvisioner installs relocated debs via dpkg rather than apt-get --no-download`() {
+        val cmd = TermuxProvisioner.buildOfflineDebInstallCommand(
+            listOf(
+                File("/data/user/0/app.pi/cache/tmx/apt/archives/nodejs-lts_24.23.0_aarch64.deb"),
+                File("/data/user/0/app.pi/cache/tmx/apt/archives/git_2.49.0_aarch64.deb"),
+            ),
+        )
+        assertFalse("Must not use apt-get --no-download on repacked debs", cmd.contains("apt-get"))
+        assertTrue(cmd.contains("dpkg --force-confdef --force-confnew -i "))
+        assertTrue(cmd.contains("/data/data/app.pi/cache/tmx/apt/archives/nodejs-lts_24.23.0_aarch64.deb"))
+        assertTrue(cmd.contains("/data/data/app.pi/cache/tmx/apt/archives/git_2.49.0_aarch64.deb"))
+        assertTrue(cmd.endsWith("dpkg --configure -a"))
+    }
 }
