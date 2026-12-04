@@ -327,6 +327,7 @@ private fun PiSessionViewModel.afterWorkspaceChanged(name: String, engine: PiEng
 internal fun PiSessionViewModel.rebuildWorkspaceScopedCaches() {
     settingsStoreCache = null
     mentionSourceCache = null
+    sessionLibraryCache = null
 }
 
 /**
@@ -344,9 +345,9 @@ internal fun PiSessionViewModel.publishWorkspaceState(name: String, note: String
     val entry = runCatching { WorkspaceStore.existing(app, name) }.getOrNull()
     val owned = WorkspaceStore.isOwned(name)
     val guestPath = entry?.guestPath ?: if (owned) {
-        "${GuestWorkspacePath.PROJECTS_ROOT_GUEST}/$name"
+        "${host.paths().guestProjectsRoot()}/$name"
     } else {
-        GuestWorkspacePath.hostToGuest(guestRootfs(), File(name))
+        host.paths().hostToGuest(File(name))
     }
     val displayName = entry?.displayName ?: WorkspaceChoice.displayName(name, null)
     val revision = current.revision + if (bumped) 1 else 0

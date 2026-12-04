@@ -16,7 +16,7 @@ import java.util.zip.ZipInputStream
  * ## Installation Pipeline
  *  1. Verify exact 16-byte relocation invariant (`com.termux/files` == `app.pi/files/tmx`).
  *  2. Stream-extract official Termux `bootstrap-aarch64.zip` into a clean `<files>/tmx/usr`
- *     directory (strict Zip-Slip guard; never touches `<files>/pi/` Debian rootfs!).
+ *     directory (strict Zip-Slip guard; never touches `<files>/pi/` Ubuntu rootfs!).
  *  3. Materialize Termux's `SYMLINKS.txt` entries (`target←linkPath`) while rewriting any
  *     embedded `com.termux/files` target to `app.pi/files/tmx`.
  *  4. Mark executables (`bin/`, `libexec/`, `lib/apt/methods/`, `lib/bash/`, `lib/git-core/`).
@@ -80,7 +80,7 @@ object TermuxBootstrapInstaller {
     /**
      * Install the Termux second system from an official `bootstrap-aarch64.zip` [zipStream].
      *
-     * Does NOT touch `<files>/pi/` (Debian rootfs or user workspaces). If [expectedSha256] is
+     * Does NOT touch `<files>/pi/` (Ubuntu rootfs or user workspaces). If [expectedSha256] is
      * provided and mismatches the stream digest, throws [IOException] and cleans up `<files>/tmx/usr`.
      */
     fun installFromZipStream(
@@ -271,7 +271,7 @@ object TermuxBootstrapInstaller {
 
     /**
      * Uninstall ONLY the Termux second system (`<files>/tmx`).
-     * Never touches Debian `<files>/pi/` rootfs, sessions, or workspaces.
+     * Never touches Ubuntu `<files>/pi/` rootfs, sessions, or workspaces.
      */
     fun uninstall(paths: TermuxPaths, keepHome: Boolean = false): Boolean {
         return if (keepHome) {

@@ -9,14 +9,14 @@ import java.util.TimeZone
  * ## Isolation Contract (Zero Cross-System Leakage)
  *
  * Processes launched in Termux run natively on Android Bionic (no `proot`, no `proroot`, no
- * `tawcroot`, no `chroot`, no Debian glibc). This builder constructs a clean environment from
- * scratch — NEVER inheriting Debian's `/opt/node`, `/usr/share/zoneinfo` (`TZDIR`),
+ * `tawcroot`, no `chroot`, no Ubuntu glibc). This builder constructs a clean environment from
+ * scratch — NEVER inheriting Ubuntu's `/opt/node`, `/usr/share/zoneinfo` (`TZDIR`),
  * `PROOT_*`, `PROROOT_*`, or `LD_LIBRARY_PATH` pointing at glibc libraries.
  */
 object TermuxEnvironment {
 
-    /** Keys explicitly stripped if a caller merges host env into a Termux process. */
-    val FORBIDDEN_DEBIAN_KEYS: Set<String> = setOf(
+    /** Keys explicitly stripped if a caller merges host/Ubuntu env into a Termux process. */
+    val FORBIDDEN_UBUNTU_KEYS: Set<String> = setOf(
         "PROOT_TMP_DIR",
         "PROOT_LOADER",
         "PROOT_L2S_DIR",
@@ -35,8 +35,7 @@ object TermuxEnvironment {
      * Build the clean Termux environment map for [paths].
      *
      * Relocated Termux binaries already carry `DT_RUNPATH=/data/data/app.pi/files/tmx/usr/lib`,
-     * so we avoid overriding host system binaries with `LD_LIBRARY_PATH` unless a caller passes
-     * an explicit override.
+     * so host Android binaries keep working without `LD_LIBRARY_PATH` conflicts.
      */
     fun environment(
         paths: TermuxPaths,
@@ -64,17 +63,14 @@ object TermuxEnvironment {
             put("APT_CONFIG", "$prefix/etc/apt/apt.conf")
             put("TZ", TimeZone.getDefault().id)
             for ((k, v) in extra) {
-                if (k !in FORBIDDEN_DEBIAN_KEYS) {
+                if (k !in FORBIDDEN_UBUNTU_KEYS) {
                     put(k, v)
                 }
             }
         }
     }
 
-    /**
-     * Native shell command inside Termux (`$PREFIX/bin/bash -c <command>`).
-     * Falls back to `$PREFIX/bin/sh` if `bash` is not yet installed.
-     */
+    /** Native shell command inside Termux (`$PREFIX/bin/bash -c <command>`). */
     fun buildShellCommand(
         paths: TermuxPaths,
         command: String,
@@ -84,27 +80,23 @@ object TermuxEnvironment {
         return listOf(shell, "-c", command)
     }
 
-    /**
-     * Native interactive login shell for the Termux terminal tab (`$PREFIX/bin/bash -l`).
-     */
+    /** Native interactive shell for the Termux terminal tab (`$PREFIX/bin/bash -i`). */
     fun buildInteractiveShell(paths: TermuxPaths): List<String> {
         val bash = File(paths.bin, "bash")
         return if (bash.exists()) {
-            listOf(bash.path, "-l")
+            listOf(bash.path, "-i")
         } else {
             listOf(File(paths.bin, "sh").path)
         }
     }
 
-    /**
-     * Native direct exec (e.g., `$PREFIX/bin/node $PREFIX/opt/pi/sdk-host/host.bundle.mjs ...`).
-     */
+    /** Native direct exec (e.g. `$PREFIX/bin/node $PREFIX/opt/pi/sdk-host/host.bundle.mjs ...`). */
     fun buildDirectCommand(guestArgv: List<String>): List<String> {
         require(guestArgv.isNotEmpty()) { "Termux direct argv must not be empty" }
         return guestArgv.toList()
     }
 
-    /** Apply the isolated environment to a [ProcessBuilder], clearing inherited host/Debian keys. */
+    /** Apply the isolated environment to a [ProcessBuilder], clearing inherited host/Ubuntu keys. */
     fun configureProcessBuilder(
         builder: ProcessBuilder,
         paths: TermuxPaths,

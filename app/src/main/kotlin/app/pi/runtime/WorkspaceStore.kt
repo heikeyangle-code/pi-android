@@ -129,7 +129,7 @@ object WorkspaceStore {
     fun refresh(context: Context): WorkspaceChoice.Current {
         val resolved = resolve(context)
         val dir = if (isOwned(resolved.name)) File(root(context), resolved.name) else File(resolved.name)
-        GuestWorkspacePath.adoptGuestPath(GuestWorkspacePath.hostToGuest(rootfs(context), dir))
+        GuestWorkspacePath.adoptGuestPath(pathsOf(context).hostToGuest(dir))
         if (resolved.note != null && resolved.requested != null) {
             writeCurrent(context, resolved.name)
         }
@@ -427,7 +427,7 @@ object WorkspaceStore {
         name = name,
         label = label ?: name,
         host = dir,
-        guestPath = GuestWorkspacePath.hostToGuest(rootfs(context), dir),
+        guestPath = pathsOf(context).hostToGuest(dir),
         isCurrent = name == current,
         external = external,
         available = available,
@@ -497,9 +497,13 @@ object WorkspaceStore {
 
     private class Scope(val rootKey: String, val store: PiSettingsFileStore)
 
+    fun invalidateCache() {
+        scope = null
+    }
+
     private fun store(context: Context): PiSettingsFileStore {
         val paths = pathsOf(context)
-        val rootKey = paths.rootfs.absolutePath
+        val rootKey = "${paths.activeSystem.name}:${paths.agentDir.absolutePath}"
         val cached = scope
         if (cached != null && cached.rootKey == rootKey) return cached.store
         val created = PiSettingsFileStore(globalFile = File(paths.agentDir, "settings.json"))

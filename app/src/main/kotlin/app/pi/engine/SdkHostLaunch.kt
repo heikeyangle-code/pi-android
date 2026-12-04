@@ -38,8 +38,9 @@ object SdkHostLaunch {
         piDir: String = GUEST_PI_DIR,
         entry: String = GUEST_ENTRY,
         androidExtensions: Boolean = true,
+        node: String = NODE,
     ): List<String> = buildList {
-        add(NODE)
+        add(node)
         add(entry)
         add("--cwd"); add(cwd)
         add("--agent-dir"); add(agentDir)
@@ -61,6 +62,7 @@ object SdkHostLaunch {
         piDir: String = GUEST_PI_DIR,
         entry: String = GUEST_ENTRY,
         androidExtensions: Boolean = true,
+        node: String = NODE,
     ): String = "exec " + argv(
         cwd = cwd,
         agentDir = agentDir,
@@ -69,5 +71,6 @@ object SdkHostLaunch {
         piDir = piDir,
         entry = entry,
         androidExtensions = androidExtensions,
-    ).joinToString(" ") { arg -> if (arg == NODE) arg else ShellQuote.quote(arg) }
+        node = node,
+    ).joinToString(" ") { arg -> if (arg == node) arg else ShellQuote.quote(arg) }
 }

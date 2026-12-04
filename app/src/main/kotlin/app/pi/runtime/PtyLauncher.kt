@@ -1,6 +1,9 @@
 package app.pi.runtime
 
 import android.content.Context
+import app.pi.runtime.termux.GuestSystem
+import app.pi.runtime.termux.TermuxEnvironment
+import app.pi.runtime.termux.TermuxPaths
 import java.io.File
 
 /**
@@ -32,6 +35,7 @@ object PtyLauncher {
         val engine: GuestEngine,
         val prorootTmp: File?,
         val launchToken: String?,
+        val system: GuestSystem = GuestSystem.Ubuntu,
     )
 
     fun prepareDirectPty(
@@ -41,6 +45,9 @@ object PtyLauncher {
         allowProroot: Boolean = true,
     ): DirectPtyPlan {
         val paths = pathsFor(context)
+        if (paths.activeSystem == GuestSystem.Termux) {
+            return prepareTermuxDirectPty(context, paths, guestCwdOverride, command)
+        }
         val storage = android.os.Environment.getExternalStorageDirectory()
         val workspace = workspaceHost(context)
         val projectGuestPath = GuestWorkspacePath.hostToGuest(paths.rootfs, workspace)
@@ -114,6 +121,59 @@ object PtyLauncher {
             engine = plan.engine,
             prorootTmp = if (plan.engine == GuestEngine.Proroot) paths.prorootTmp else null,
             launchToken = plan.launchToken,
+        )
+    }
+
+    private fun prepareTermuxDirectPty(
+        context: Context,
+        paths: PiPaths,
+        guestCwdOverride: String?,
+        command: String,
+    ): DirectPtyPlan {
+        val termux = paths.termux
+        termux.prepareSkeleton()
+        val workspace = workspaceHost(context).apply { mkdirs() }
+        val targetDir = guestCwdOverride
+            ?.trim()
+            ?.takeIf { it.startsWith("/") }
+            ?.let { File(it) }
+            ?.takeIf { it.isDirectory }
+            ?: workspace
+        val targetGuestCwd = TermuxPaths.normalizeAndroidDataPath(targetDir.absolutePath)
+
+        val bash = File(termux.bin, "bash")
+        val shell = if (bash.exists()) bash else File(termux.bin, "sh")
+        val inner = command.trim()
+        val argv = if (inner.isEmpty() || inner == DEFAULT_COMMAND) {
+            if (bash.exists()) arrayOf(shell.path, "-i") else arrayOf(shell.path)
+        } else {
+            arrayOf(shell.path, "-c", "exec $inner")
+        }
+
+        val agentDir = termux.canonicalAgentDirPath()
+        val envMap = TermuxEnvironment.environment(
+            termux,
+            extra = mapOf(
+                "PI_CODING_AGENT_DIR" to agentDir,
+                "PI_CODING_AGENT_SESSION_DIR" to "$agentDir/sessions",
+                "PI_ANDROID_BRIDGE_FILE" to termux.canonicalBridgeFilePath(),
+                "NODE_COMPILE_CACHE" to "${termux.canonicalPrefixPath()}/tmp/pi-node-compile-cache",
+                "PI_TUI_ESC_TIMEOUT" to "150",
+                "PI_HYPERLINKS" to "0",
+                "PI_IMAGE_PROTOCOL" to "none",
+                "PI_SKIP_VERSION_CHECK" to "1",
+            ),
+        )
+        return DirectPtyPlan(
+            executablePath = shell.path,
+            hostCwd = targetDir.absolutePath,
+            argv = argv,
+            env = envMap.entries.map { (k, v) -> "$k=$v" }.toTypedArray(),
+            guestCwd = targetGuestCwd,
+            engine = GuestEngine.Proot,
+            prorootTmp = null,
+            launchToken = null,
+            system = GuestSystem.Termux,
         )
     }
 

@@ -319,6 +319,10 @@ class PiEngineHost(private val appContext: Context) {
     var activeEngine: app.pi.runtime.GuestEngine? = null
         private set
 
+    @Volatile
+    var activeSystem: app.pi.runtime.termux.GuestSystem = app.pi.runtime.termux.GuestSystem.Ubuntu
+        private set
+
     /**
      * Which of pi's two SDK entries this process was launched on.
      *
@@ -377,8 +381,9 @@ class PiEngineHost(private val appContext: Context) {
         data class Failed(val message: String, val detail: String? = null) : Restart
     }
 
-    /** Where the guest keeps pi's home. Mirrors a desktop install exactly. */
-    val guestAgentDir: String = "/root/.pi/agent"
+    /** Where the active guest system keeps pi's home (`PI_CODING_AGENT_DIR`). */
+    val guestAgentDir: String
+        get() = paths.guestAgentDir()
 
     /**
      * The pre-spawn options the current engine was started with, replayed by
@@ -461,7 +466,17 @@ class PiEngineHost(private val appContext: Context) {
                 publish(null)
             }
 
-            // 1. Runtime payload.
+            if (paths.activeSystem == app.pi.runtime.termux.GuestSystem.Termux) {
+                return@withContext bootTermuxLocked(
+                    revision = revision,
+                    workspaceProvider = workspaceProvider,
+                    onStep = onStep,
+                    launch = launch,
+                    rebuild = rebuild,
+                )
+            }
+
+            // 1. Runtime payload (Ubuntu 24.04 container).
             val provisioned = provisioner.ensureReady(
                 revision = revision,
                 rebuild = rebuild,
@@ -758,6 +773,7 @@ class PiEngineHost(private val appContext: Context) {
 
             spawned.fold(
                 onSuccess = { session ->
+                    activeSystem = app.pi.runtime.termux.GuestSystem.Ubuntu
                     activeEngine = actualEngine
                     if (firstPlan.usingExperimental && actualEngine == firstPlan.engine) {
                         selection.recordEngineSuccess()
@@ -1038,11 +1054,118 @@ class PiEngineHost(private val appContext: Context) {
      * restart, never a deletion.
      */
     private fun stampMatches(revision: String): Boolean {
+        if (paths.activeSystem == app.pi.runtime.termux.GuestSystem.Termux) {
+            return app.pi.runtime.termux.TermuxProvisioner.isReady(paths.termux)
+        }
         if (!paths.rootfs.isDirectory) return false
-        // First line only: the stamp's second line is the `audited` marker
-        // (`PiPaths.stampRevision`), and comparing the whole text would refuse every
-        // restart on a tree that has been verified.
         return paths.stampRevision() == revision
+    }
+
+    private suspend fun bootTermuxLocked(
+        revision: String,
+        workspaceProvider: () -> File,
+        onStep: (RuntimeProvisioner.Step) -> Unit,
+        launch: PiLaunchOptions,
+        rebuild: Boolean,
+    ): Boot = withContext(Dispatchers.IO) {
+        val termuxPaths = paths.termux
+        val provisionError = runCatching {
+            app.pi.runtime.termux.TermuxProvisioner(appContext, termuxPaths).ensureReady(
+                revision = revision,
+                apkStamp = apkStamp(),
+                rebuild = rebuild,
+                onStep = onStep,
+            )
+        }.exceptionOrNull()
+        if (provisionError != null) {
+            return@withContext Boot.Failed(
+                message = "Termux 环境准备失败",
+                detail = provisionError.message ?: provisionError::class.java.simpleName,
+            )
+        }
+
+        runCatching { DeviceBridgeController.start(appContext) }
+            .onFailure { lastBridgeError = it.message }
+
+        val workspace = workspaceProvider()
+        workspace.mkdirs()
+        val guestWorkspace = paths.hostToGuest(workspace)
+
+        val engineDir = termuxPaths.piEngineDir
+        val entry = when {
+            File(engineDir, EngineEntry.Bundled.relativePath).isFile -> EngineEntry.Bundled
+            File(engineDir, EngineEntry.Unpacked.relativePath).isFile -> EngineEntry.Unpacked
+            else -> return@withContext Boot.Failed(
+                message = "Termux Pi 引擎未就绪",
+                detail = "在 ${engineDir.path} 下未找到 dist/bundle/index.js 或 dist/index.js",
+            )
+        }
+        lastEngineEntry = entry
+        launchOptions = launch
+
+        val agentDir = termuxPaths.canonicalAgentDirPath()
+        val sessionDir = "$agentDir/sessions"
+        val guestArgv = SdkHostLaunch.argv(
+            cwd = guestWorkspace,
+            agentDir = agentDir,
+            sessionDir = sessionDir,
+            piDir = termuxPaths.canonicalPiDirPath(),
+            entry = termuxPaths.canonicalSdkHostEntryPath(),
+            androidExtensions = true,
+            node = termuxPaths.canonicalNodePath(),
+        )
+
+        val extraEnv = mapOf(
+            "PI_CODING_AGENT_DIR" to agentDir,
+            "PI_CODING_AGENT_SESSION_DIR" to sessionDir,
+            "PI_ANDROID_BRIDGE_FILE" to termuxPaths.canonicalBridgeFilePath(),
+            "NODE_COMPILE_CACHE" to "${termuxPaths.canonicalPrefixPath()}/tmp/pi-node-compile-cache",
+            "PI_SKIP_VERSION_CHECK" to "1",
+        ) + launch.environment()
+
+        val env = app.pi.runtime.termux.TermuxEnvironment.environment(termuxPaths, extraEnv)
+        val spawned = runCatching {
+            PiEngineSession.spawn(
+                argv = guestArgv,
+                env = env,
+                cwd = workspace,
+                scope = scope,
+            )
+        }
+        spawned.fold(
+            onSuccess = { session ->
+                activeSystem = app.pi.runtime.termux.GuestSystem.Termux
+                activeEngine = null
+                session.onRecordProblem = { message -> Log.w(TAG, message) }
+                engineLaunch = null
+                exitWatcherJob?.cancel()
+                exitWatcherJob = scope.launch {
+                    val end = session.state.first {
+                        it == PiEngineSession.EngineState.Stopped ||
+                            it == PiEngineSession.EngineState.Failed
+                    }
+                    if (end == PiEngineSession.EngineState.Failed) {
+                        app.pi.runtime.PiCrashStore.recordEngineExit(
+                            paths = paths,
+                            engineName = "Termux",
+                            exitCode = session.lastExitCode,
+                            state = end.name,
+                            stderrTail = session.stderrSnapshot(),
+                        )
+                    }
+                }
+                publish(session)
+                session.startHost(launch.toOpenArgs(sessionDir = sessionDir))
+                Boot.Ready(session)
+            },
+            onFailure = { error ->
+                publish(null)
+                Boot.Failed(
+                    message = "无法在 Termux 中启动 Pi 引擎",
+                    detail = "${error::class.java.simpleName}: ${error.message}",
+                )
+            },
+        )
     }
 
     /**
@@ -1101,7 +1224,7 @@ class PiEngineHost(private val appContext: Context) {
      * drifted apart before.
      */
     private fun guestPathFor(host: File): String =
-        GuestWorkspacePath.hostToGuest(paths.rootfs, host)
+        paths.hostToGuest(host)
 
     companion object {
         /** Log tag for the proroot launch/reap bookkeeping; nothing else in here logs. */

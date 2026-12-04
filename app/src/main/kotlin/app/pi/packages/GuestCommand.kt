@@ -155,6 +155,9 @@ class GuestCommand(private val layout: AgentLayout) {
          */
         onOutput: ((String) -> Unit)? = null,
     ): Outcome {
+        if (layout.paths.activeSystem == app.pi.runtime.termux.GuestSystem.Termux) {
+            return runInTermux(guestCommand, cwd, timeoutMs, extraEnv, onOutput)
+        }
         val selection = RuntimeSelection.of(layout.paths)
         val binds = bindList()
         val env = ENV + agentDirEnv() + extraEnv
@@ -183,6 +186,61 @@ class GuestCommand(private val layout: AgentLayout) {
         // failed `npm install` would let a broken runtime look healthy.
         if (plan.usingExperimental && first.outcome.launchError == null) selection.recordEngineSuccess()
         return first.outcome.copy(notes = plan.notes)
+    }
+
+    private fun runInTermux(
+        guestCommand: String,
+        cwd: String,
+        timeoutMs: Long,
+        extraEnv: Map<String, String>,
+        onOutput: ((String) -> Unit)?,
+    ): Outcome {
+        val termux = layout.paths.termux
+        val argv = app.pi.runtime.termux.TermuxEnvironment.buildShellCommand(termux, guestCommand)
+        val env = ENV + agentDirEnv() + extraEnv
+        val workDir = java.io.File(cwd).takeIf { it.isDirectory }
+            ?: layout.hostWorkspace.apply { mkdirs() }
+        val process = try {
+            val builder = app.pi.runtime.termux.TermuxEnvironment.configureProcessBuilder(
+                ProcessBuilder(argv),
+                paths = termux,
+                cwd = workDir,
+                extraEnv = env,
+            )
+            app.pi.runtime.PersistentProcessSpawner.start(builder)
+        } catch (error: Throwable) {
+            return Outcome(
+                argv = argv,
+                guestCommand = guestCommand,
+                exitCode = null,
+                stdout = "",
+                stderr = "",
+                timedOut = false,
+                launchError = "${error::class.java.simpleName}: ${error.message}",
+            )
+        }
+        val out = StringBuilder()
+        val err = StringBuilder()
+        val outOverflow = AtomicBoolean(false)
+        val errOverflow = AtomicBoolean(false)
+        val outThread = pump(process.inputStream, out, outOverflow, onOutput)
+        val errThread = pump(process.errorStream, err, errOverflow, onOutput)
+        val finished = process.waitFor(timeoutMs, TimeUnit.MILLISECONDS)
+        if (!finished) {
+            process.destroyForcibly()
+            process.waitFor(5, TimeUnit.SECONDS)
+        }
+        outThread.join(READER_JOIN_MS)
+        errThread.join(READER_JOIN_MS)
+        return Outcome(
+            argv = argv,
+            guestCommand = guestCommand,
+            exitCode = if (finished) runCatching { process.exitValue() }.getOrNull() else null,
+            stdout = synchronized(out) { out.toString() },
+            stderr = synchronized(err) { err.toString() },
+            timedOut = !finished,
+            outputTruncated = outOverflow.get() || errOverflow.get(),
+        )
     }
 
     /** One attempt, plus the launch handle whose pid only a proroot launch has. */

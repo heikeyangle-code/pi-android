@@ -77,6 +77,10 @@ import app.pi.runtime.ProrootProbeNarrative
 import app.pi.runtime.RuntimeChoice
 import app.pi.runtime.RuntimePreferences
 import app.pi.runtime.RuntimeSelection
+import app.pi.runtime.termux.GuestSystem
+import app.pi.runtime.termux.TermuxBootstrapInstaller
+import app.pi.runtime.termux.TermuxCapability
+import app.pi.runtime.termux.TermuxProvisioner
 import app.pi.ui.PiTopBar
 import app.pi.ui.PiTopBarIcon
 import app.pi.ui.components.PiSpinner
@@ -111,6 +115,9 @@ fun RuntimeEngineScreen(
     store: PiSettingsStore,
     freshness: Int = 0,
     onSettingWritten: (String) -> Unit,
+    activeSystem: () -> GuestSystem = { GuestSystem.Ubuntu },
+    onSelectSystem: (GuestSystem) -> Unit = {},
+    onUninstallTermux: () -> Unit = {},
     activeEngine: () -> GuestEngine?,
     engineState: () -> PiEngineSession.EngineState?,
     engineDiagnostics: () -> EngineDiagnostics?,
@@ -169,6 +176,13 @@ fun RuntimeEngineScreen(
     var confirmRestart by remember { mutableStateOf(false) }
     var confirmRepair by remember { mutableStateOf(false) }
     var confirmRebuild by remember { mutableStateOf(false) }
+    var confirmUninstallTermux by remember { mutableStateOf(false) }
+    var termuxInstalled by remember { mutableStateOf(false) }
+    var termuxReady by remember { mutableStateOf(false) }
+    val termuxCap = remember(context) {
+        TermuxCapability.check(context.applicationInfo.targetSdkVersion, Build.SUPPORTED_ABIS)
+    }
+    val selectedSystem = activeSystem()
 
     // 1) 快路径元数据（< 5ms）：绝不等待 3 万文件遍历，进页立刻渲染版本、服务状态、运行时与保活开关。
     LaunchedEffect(refreshEpoch, runtimeSwitch, freshness, PiLocale.isZh) {
@@ -181,6 +195,11 @@ fun RuntimeEngineScreen(
         fastFacts = loaded.fast
         selectedEngine = loaded.selected
         statuses = loaded.statuses
+        val (tInstalled, tReady) = withContext(Dispatchers.IO) {
+            TermuxBootstrapInstaller.isInstalled(paths.termux) to TermuxProvisioner.isReady(paths.termux)
+        }
+        termuxInstalled = tInstalled
+        termuxReady = tReady
     }
 
     // 2) 异步单遍硬链接去重磁盘统计：独立协程运行，仅更新「存储与环境占用」卡。
@@ -431,7 +450,9 @@ fun RuntimeEngineScreen(
                                 color = palette.text,
                                 modifier = Modifier.weight(1f),
                             )
-                            if (liveEngine != null) {
+                            if (selectedSystem == GuestSystem.Termux) {
+                                TagPill("Termux Native", tone = statusColor)
+                            } else if (liveEngine != null) {
                                 TagPill(liveEngine.name.lowercase(), tone = statusColor)
                             }
                             if (startupText != null) {
@@ -542,10 +563,94 @@ fun RuntimeEngineScreen(
             }
 
             // ------------------------------------------------------------------
-            // 3. 容器运行时选择（三张交互式单选卡）
+            // 2.5 双系统环境（Ubuntu 24.04 容器 vs 内置 Termux 原生第二系统）
+            // ------------------------------------------------------------------
+            item(key = "label:dual-system") {
+                ModelsSectionLabel(tr("双系统环境", "Dual-System Environment"), Modifier.padding(top = 10.dp))
+            }
+            item(key = "dual-system-card") {
+                val ubuntuReady = fastFacts?.runtimeUnpacked == true
+                ModelsCard {
+                    Column(Modifier.fillMaxWidth()) {
+                        DualSystemRow(
+                            title = "Ubuntu 24.04",
+                            subtitle = tr(
+                                "离线内置 glibc 容器 · 独立目录 <files>/pi · 默认 tawcroot（支持 4 种容器引擎）",
+                                "Offline glibc container · Isolated <files>/pi · Default tawcroot (4 engines)",
+                            ),
+                            badge = when {
+                                selectedSystem == GuestSystem.Ubuntu -> tr("当前运行", "Active")
+                                ubuntuReady -> tr("已安装", "Installed")
+                                else -> tr("离线内置", "Built-in")
+                            },
+                            badgeTone = if (selectedSystem == GuestSystem.Ubuntu) palette.accent else palette.muted,
+                            selected = selectedSystem == GuestSystem.Ubuntu,
+                            enabled = true,
+                            onClick = {
+                                if (selectedSystem != GuestSystem.Ubuntu) {
+                                    PiHaptics.tap(haptics)
+                                    onSelectSystem(GuestSystem.Ubuntu)
+                                }
+                            },
+                        )
+                        ModelsDivider()
+                        DualSystemRow(
+                            title = tr("Termux 原生第二系统", "Termux Native Second System"),
+                            subtitle = if (termuxCap.supported) {
+                                tr(
+                                    "零容器 Android Bionic 原生执行 · 独立目录 <files>/tmx · 多镜像自动装 Node.js/git/rg/fd + Pi SDK",
+                                    "Zero-container Android Bionic · Isolated <files>/tmx · Multi-mirror Node.js/git/rg/fd + Pi SDK",
+                                )
+                            } else {
+                                termuxCap.reason ?: tr("需要 sideload28 构建", "Requires sideload28 build")
+                            },
+                            badge = when {
+                                !termuxCap.supported -> tr("需 sideload28", "sideload28 only")
+                                selectedSystem == GuestSystem.Termux -> tr("当前运行", "Active")
+                                termuxReady -> tr("已就绪", "Ready")
+                                termuxInstalled -> tr("待补齐工具链", "Incomplete")
+                                else -> tr("一键联网安装", "Online Install")
+                            },
+                            badgeTone = when {
+                                !termuxCap.supported -> palette.warning
+                                selectedSystem == GuestSystem.Termux -> palette.accent
+                                termuxReady -> palette.success
+                                else -> palette.muted
+                            },
+                            selected = selectedSystem == GuestSystem.Termux,
+                            enabled = termuxCap.supported,
+                            onClick = {
+                                if (termuxCap.supported && selectedSystem != GuestSystem.Termux) {
+                                    PiHaptics.tap(haptics)
+                                    onSelectSystem(GuestSystem.Termux)
+                                }
+                            },
+                            trailingActionLabel = if (termuxInstalled || termuxReady) {
+                                tr("卸载 Termux", "Uninstall")
+                            } else {
+                                null
+                            },
+                            onTrailingAction = {
+                                PiHaptics.tap(haptics)
+                                confirmUninstallTermux = true
+                            },
+                        )
+                    }
+                }
+            }
+
+            // ------------------------------------------------------------------
+            // 3. 容器运行时选择（Ubuntu 下展示四选一；Termux 下展示原生运行说明）
             // ------------------------------------------------------------------
             item(key = "label:runtime") {
-                ModelsSectionLabel(tr("容器运行时", "Container Runtime"), Modifier.padding(top = 10.dp))
+                ModelsSectionLabel(
+                    if (selectedSystem == GuestSystem.Termux) {
+                        tr("Termux 原生运行时", "Termux Native Runtime")
+                    } else {
+                        tr("容器运行时（Ubuntu 24.04）", "Container Runtime (Ubuntu 24.04)")
+                    },
+                    Modifier.padding(top = 10.dp),
+                )
             }
 
             if (runtimeSwitch.inFlight) {
@@ -589,6 +694,51 @@ fun RuntimeEngineScreen(
             }
 
             item(key = "runtime-cards") {
+                if (selectedSystem == GuestSystem.Termux) {
+                    ModelsCard {
+                        Column(
+                            modifier = Modifier.padding(ModelsCardPadding),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.CheckCircle,
+                                    contentDescription = null,
+                                    tint = palette.success,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Text(
+                                    tr("直接运行在 Android Bionic（无需容器引擎）", "Running natively on Android Bionic (no container)"),
+                                    style = PiTheme.text.prose.copy(fontWeight = FontWeight.SemiBold),
+                                    color = palette.text,
+                                )
+                            }
+                            Text(
+                                tr(
+                                    "Termux 第二系统通过 16 字节原地重定位（com.termux/files → app.pi/files/tmx）直接执行原生 ARM64 二进制，不经 proot / tawcroot 转译。
+" +
+                                        "• 隔离数据：~/.pi/agent 与 ~/projects 独立存放于 <files>/tmx/home
+" +
+                                        "• 共享扩展：全部 Android 原生扩展（媒体、剪辑、GPU 着色器、无头浏览器、Shizuku）与公共存储（/sdcard）完整可用
+" +
+                                        "• 自动重定位：终端中执行 pkg install / apt install 时会自动完成 .deb 重定位",
+                                    "Termux Second System runs native ARM64 Bionic binaries via exact 16-byte relocation (com.termux/files -> app.pi/files/tmx) with zero container translation.
+" +
+                                        "• Isolated data: ~/.pi/agent and ~/projects live in <files>/tmx/home
+" +
+                                        "• Shared Android bridge: Media, Video Edit, GPU Shaders, Headless Browser, Shizuku & /sdcard work identically
+" +
+                                        "• Auto-relocation: future pkg/apt installs relocate .deb archives automatically",
+                                ),
+                                style = PiTheme.text.meta,
+                                color = palette.muted,
+                            )
+                        }
+                    }
+                } else {
                 ModelsCard {
                     Column(Modifier.fillMaxWidth()) {
                         val orderedEngines = listOf(GuestEngine.Tawcroot, GuestEngine.Proot, GuestEngine.Proroot, GuestEngine.Chroot)
@@ -625,6 +775,7 @@ fun RuntimeEngineScreen(
                             )
                         }
                     }
+                }
                 }
             }
 
@@ -1045,6 +1196,39 @@ fun RuntimeEngineScreen(
             },
             dismissalLabel = tr("取消", "Cancel"),
             onDismissButton = { confirmRepair = false },
+        )
+    }
+
+    if (confirmUninstallTermux) {
+        PiSettingsDialog(
+            onDismissRequest = { confirmUninstallTermux = false },
+            title = tr("卸载内置 Termux 第二系统", "Uninstall Built-in Termux"),
+            body = tr(
+                "会删除独立的 Termux 系统目录（<files>/tmx，含其内部安装的 pkg 包、Termux 会话与 Termux 项目）。
+
+" +
+                    "• 绝不触碰：Ubuntu 24.04 系统、Ubuntu 项目、会话与登录凭证，以及手机共享存储（/sdcard）
+" +
+                    "• 若当前正处于 Termux，将自动切回 Ubuntu 24.04。",
+                "Deletes ONLY the isolated Termux tree (<files>/tmx, including its pkg installs, sessions, and projects).
+
+" +
+                    "• Untouched: Ubuntu 24.04, Ubuntu projects/sessions/credentials, and shared storage (/sdcard)
+" +
+                    "• If currently on Termux, Pi will automatically switch back to Ubuntu 24.04.",
+            ),
+            confirmationLabel = tr("确认卸载", "Uninstall"),
+            confirmationTone = palette.error,
+            onConfirm = {
+                confirmUninstallTermux = false
+                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                onUninstallTermux()
+                refreshEpoch++
+                storageEpoch++
+                setNotice(tr("已卸载内置 Termux 第二系统。", "Built-in Termux uninstalled."))
+            },
+            dismissalLabel = tr("取消", "Cancel"),
+            onDismissButton = { confirmUninstallTermux = false },
         )
     }
 
@@ -1794,4 +1978,81 @@ private fun formatStartupMs(ms: Long?): String? = when {
     ms == null -> null
     ms < 1000L -> "${ms}ms"
     else -> String.format(Locale.US, "%.1fs", ms / 1000.0)
+}
+
+
+@Composable
+private fun DualSystemRow(
+    title: String,
+    subtitle: String,
+    badge: String,
+    badgeTone: Color,
+    selected: Boolean,
+    enabled: Boolean,
+    onClick: () -> Unit,
+    trailingActionLabel: String? = null,
+    onTrailingAction: (() -> Unit)? = null,
+) {
+    val palette = PiTheme.palette
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(ModelsCardPadding),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .size(18.dp)
+                .clip(CircleShape)
+                .background(if (selected) palette.accent else Color.Transparent)
+                .border(
+                    width = 1.5.dp,
+                    color = if (selected) palette.accent else palette.muted.copy(alpha = 0.5f),
+                    shape = CircleShape,
+                ),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (selected) {
+                Box(
+                    modifier = Modifier
+                        .size(7.dp)
+                        .clip(CircleShape)
+                        .background(palette.contrastOn(palette.accent)),
+                )
+            }
+        }
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = title,
+                    style = PiTheme.text.prose.copy(fontWeight = FontWeight.SemiBold),
+                    color = if (enabled) palette.text else palette.muted,
+                )
+                TagPill(badge, tone = badgeTone)
+            }
+            Text(
+                text = subtitle,
+                style = PiTheme.text.meta,
+                color = palette.muted,
+            )
+            if (trailingActionLabel != null && onTrailingAction != null) {
+                Text(
+                    text = trailingActionLabel,
+                    style = PiTheme.text.meta.copy(fontWeight = FontWeight.Medium),
+                    color = palette.error,
+                    modifier = Modifier
+                        .padding(top = 2.dp)
+                        .clickable(onClick = onTrailingAction),
+                )
+            }
+        }
+    }
 }

@@ -55,16 +55,23 @@ class RuntimePreferences private constructor(context: Context) {
             return stored ?: RuntimeChoice.DEFAULT_ENGINE
         }
 
-    /** Active top-level system environment: Linux (Debian rootfs) or built-in Termux. */
+    /** Active top-level system environment: Ubuntu 24.04 container or built-in Termux native. */
     val selectedSystem: GuestSystem
-        get() {
-            val stored = prefs.getString(KEY_SYSTEM, null)
-                ?.let { name -> GuestSystem.entries.firstOrNull { it.name.equals(name, ignoreCase = true) } }
-            return stored ?: GuestSystem.Linux
-        }
+        get() = GuestSystem.fromStoredName(prefs.getString(KEY_SYSTEM, null)) ?: GuestSystem.Ubuntu
+
+    /** Whether the user has completed the initial dual-system selection (or explicitly switched). */
+    val hasChosenSystem: Boolean
+        get() = prefs.getBoolean(KEY_SYSTEM_CHOSEN, false) || prefs.contains(KEY_SYSTEM)
 
     fun setSelectedSystem(system: GuestSystem) {
-        prefs.edit().putString(KEY_SYSTEM, system.name).apply()
+        prefs.edit()
+            .putString(KEY_SYSTEM, system.name)
+            .putBoolean(KEY_SYSTEM_CHOSEN, true)
+            .apply()
+    }
+
+    fun markSystemChosen() {
+        prefs.edit().putBoolean(KEY_SYSTEM_CHOSEN, true).apply()
     }
 
     /** Consecutive proroot launches that failed before doing any work. */
@@ -89,8 +96,11 @@ class RuntimePreferences private constructor(context: Context) {
         /** 四选一的引擎键，值是 [GuestEngine.name]。 */
         const val KEY_ENGINE = "runtime.engine"
 
-        /** 双系统环境键（Linux / Termux），值是 [GuestSystem.name]。 */
+        /** 双系统环境键（Ubuntu / Termux），值是 [GuestSystem.name]。 */
         const val KEY_SYSTEM = "runtime.system"
+
+        /** 首次安装时用户是否已完成系统选择。 */
+        const val KEY_SYSTEM_CHOSEN = "runtime.systemChosen"
 
         /** The consecutive-failure counter's key inside [PREFS_NAME]. */
         const val KEY_FAILURES = "proroot.failures"

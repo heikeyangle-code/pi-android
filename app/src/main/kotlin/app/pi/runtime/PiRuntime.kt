@@ -1,5 +1,7 @@
 package app.pi.runtime
 
+import app.pi.runtime.termux.GuestSystem
+import app.pi.runtime.termux.TermuxPaths
 import java.io.File
 
 /**
@@ -25,37 +27,65 @@ import java.io.File
  *
  * [persist] stays outside: it is this app's own boot audit, which the guest never sees.
  */
-class PiPaths(private val filesDir: File, private val nativeLibDir: File) {
+class PiPaths(
+    private val filesDir: File,
+    private val nativeLibDir: File,
+    private val systemOverride: GuestSystem? = null,
+) {
 
-    /**
-     * `<files>/pi` — this app's own side of the durable area.
-     *
-     * It used to hold pi's home as well; what is left is [persist]. Kept as a directory so
-     * the app-private layout stays legible.
-     */
+    /** Isolated built-in Termux Second System layout (`<files>/tmx/`). */
+    val termux: TermuxPaths = TermuxPaths(filesDir)
+
+    /** Currently active top-level system: Ubuntu 24.04 container or native Termux. */
+    val activeSystem: GuestSystem
+        get() = systemOverride ?: RuntimePreferences.shared()?.selectedSystem ?: GuestSystem.Ubuntu
+
+    /** `<files>/pi` — this app's own side of the durable area. */
     val home: File = File(filesDir, "pi")
 
-    /**
-     * pi's `PI_CODING_AGENT_DIR`: `<rootfs>/root/.pi/agent`, which **is** the guest's
-     * `/root/.pi/agent`.
-     *
-     * Not bound any more — the guest reaches it through the rootfs prefix, and the app
-     * reads and writes the very same directory through this accessor. That is the whole
-     * point of the accessor existing: the earlier design had the guest on
-     * `<rootfs>/root/.pi/agent` while the app addressed `<files>/pi/.pi/agent`, so the
-     * settings/sessions/credentials the app read were never the ones pi wrote.
-     */
-    val agentDir: File get() = File(rootfs, DurableLayout.AGENT_IN_ROOTFS)
+    /** Ubuntu-specific `PI_CODING_AGENT_DIR`: `<rootfs>/root/.pi/agent`. */
+    val ubuntuAgentDir: File get() = File(rootfs, DurableLayout.AGENT_IN_ROOTFS)
+
+    /** Ubuntu-specific sandbox projects root: `<rootfs>/root/projects`. */
+    val ubuntuProjectsRoot: File get() = File(rootfs, DurableLayout.PROJECTS_IN_ROOTFS)
 
     /**
-     * The sandbox projects root: `<rootfs>/root/projects`, which **is** the guest's
-     * `/root/projects` (`~/projects`, since guest `HOME=/root`).
-     *
-     * Lives inside the rootfs so every sandbox project resolves natively with **no bind**,
-     * keeping `git`, `npm`, `gcc`, and `scandir`/`mkstemp` fast and defect-free under all
-     * container engines, and preserved across runtime rebuilds by [DurablePreserve].
+     * Active system's `PI_CODING_AGENT_DIR`:
+     *  - Ubuntu: `<rootfs>/root/.pi/agent` (guest `/root/.pi/agent`, zero-bind)
+     *  - Termux: `<files>/tmx/home/.pi/agent` (native `$HOME/.pi/agent`, fully isolated)
      */
-    val projectsRoot: File get() = File(rootfs, DurableLayout.PROJECTS_IN_ROOTFS)
+    val agentDir: File
+        get() = if (activeSystem == GuestSystem.Termux) termux.agentDir else ubuntuAgentDir
+
+    /**
+     * Active system's sandbox projects root:
+     *  - Ubuntu: `<rootfs>/root/projects` (guest `/root/projects`)
+     *  - Termux: `<files>/tmx/home/projects` (native `$HOME/projects`, fully isolated)
+     */
+    val projectsRoot: File
+        get() = if (activeSystem == GuestSystem.Termux) termux.projectsRoot else ubuntuProjectsRoot
+
+    fun guestHome(): String =
+        if (activeSystem == GuestSystem.Termux) termux.canonicalHomePath() else "/root"
+
+    fun guestAgentDir(): String =
+        if (activeSystem == GuestSystem.Termux) termux.canonicalAgentDirPath() else "/root/.pi/agent"
+
+    fun guestProjectsRoot(): String =
+        if (activeSystem == GuestSystem.Termux) termux.canonicalProjectsRootPath() else GuestWorkspacePath.PROJECTS_ROOT_GUEST
+
+    fun guestBridgeFile(): String =
+        if (activeSystem == GuestSystem.Termux) termux.canonicalBridgeFilePath() else "/root/.pi/device-bridge.json"
+
+    fun hostBridgeFile(): File =
+        if (activeSystem == GuestSystem.Termux) termux.bridgeFile else File(rootfs, "root/.pi/device-bridge.json")
+
+    fun hostToGuest(host: File): String =
+        if (activeSystem == GuestSystem.Termux) {
+            TermuxPaths.normalizeAndroidDataPath(host.absolutePath)
+        } else {
+            GuestWorkspacePath.hostToGuest(rootfs, host)
+        }
 
     /**
      * This app's own durable directory: `<files>/pi/persist`.

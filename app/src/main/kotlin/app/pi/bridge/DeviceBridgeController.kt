@@ -225,12 +225,17 @@ object DeviceBridgeController {
         }.toString(2)
 
         val targets = mutableListOf<File>()
-        // 1. Host-side agent dir (guest path only if the engine binds it).
         targets.add(File(paths.agentDir, TOKEN_FILE_NAME))
-        // 2. Inside the rootfs: always guest-visible at /root/.pi/...
         val rootfsRoot = File(paths.rootfs, "root/.pi")
         if (paths.rootfs.isDirectory) {
             targets.add(File(rootfsRoot, TOKEN_FILE_NAME))
+            val ubuntuAgentToken = File(paths.ubuntuAgentDir, TOKEN_FILE_NAME)
+            if (ubuntuAgentToken !in targets) targets.add(ubuntuAgentToken)
+        }
+        if (paths.termux.root.isDirectory || paths.activeSystem == app.pi.runtime.termux.GuestSystem.Termux) {
+            targets.add(paths.termux.bridgeFile)
+            val termuxAgentToken = File(paths.termux.agentDir, TOKEN_FILE_NAME)
+            if (termuxAgentToken !in targets) targets.add(termuxAgentToken)
         }
 
         val written = mutableListOf<String>()

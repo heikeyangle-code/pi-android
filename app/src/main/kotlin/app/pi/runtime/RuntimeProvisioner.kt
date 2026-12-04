@@ -1949,8 +1949,8 @@ class RuntimeProvisioner(
         // `paths.projectsRoot` are the *same* two spellings `PiPaths.guestConfigTargets()`
         // checks, so "the function that writes them" and "the function that asks whether they
         // are missing" cannot drift into two different directories.
-        paths.agentDir.mkdirs()
-        paths.projectsRoot.mkdirs()
+        paths.ubuntuAgentDir.mkdirs()
+        paths.ubuntuProjectsRoot.mkdirs()
     }
 
     /**
@@ -2481,7 +2481,7 @@ class RuntimeProvisioner(
 
         private const val UBUNTU_BASE = "ubuntu-base$PAYLOAD_SUFFIX"
         private const val NODE_ARCHIVE = "node$PAYLOAD_SUFFIX"
-        private const val ENGINE_ARCHIVE = "pi-engine$PAYLOAD_SUFFIX"
+        const val ENGINE_ARCHIVE = "pi-engine$PAYLOAD_SUFFIX"
         private const val RIPGREP_ARCHIVE = "ripgrep$PAYLOAD_SUFFIX"
         private const val FD_ARCHIVE = "fd$PAYLOAD_SUFFIX"
         private const val GIT_ARCHIVE = "git$PAYLOAD_SUFFIX"

@@ -5,11 +5,16 @@ import app.pi.runtime.termux.TermuxBootstrapInstaller
 import app.pi.runtime.termux.TermuxCapability
 import app.pi.runtime.termux.TermuxEnvironment
 import app.pi.runtime.termux.TermuxPaths
+import app.pi.bridge.GuestPathMapping
+import app.pi.bridge.GuestPathRoots
+import app.pi.engine.SdkHostLaunch
+import app.pi.runtime.termux.TermuxProvisioner
 import app.pi.runtime.termux.TermuxRelocation
 import app.pi.ui.settings.RuntimeSwitchAction
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -225,7 +230,7 @@ class RuntimeAndTermuxTest {
     }
 
     @Test
-    fun `TermuxEnvironment isolates environment and strips Debian and proot keys`() {
+    fun `TermuxEnvironment isolates environment and strips Ubuntu and proot keys`() {
         val paths = TermuxPaths(File("/data/data/app.pi/files"))
         val env = TermuxEnvironment.environment(
             paths = paths,
@@ -243,15 +248,17 @@ class RuntimeAndTermuxTest {
         assertFalse(env.containsKey("PROOT_TMP_DIR"))
         assertFalse(env.containsKey("TZDIR"))
         assertFalse(env.containsKey("NODE_OPTIONS"))
-        assertEquals(GuestSystem.Linux, GuestSystem.entries.first())
+        assertEquals(GuestSystem.Ubuntu, GuestSystem.entries.first())
+        assertEquals(GuestSystem.Ubuntu, GuestSystem.fromStoredName("Linux"))
+        assertEquals(GuestSystem.Termux, GuestSystem.fromStoredName("Termux"))
     }
 
     @Test
-    fun `TermuxBootstrapInstaller installs, relocates, blocks zip-slip, and uninstalls without touching Debian`() {
+    fun `TermuxBootstrapInstaller installs, relocates, blocks zip-slip, and uninstalls without touching Ubuntu`() {
         val filesDir = Files.createTempDirectory("pi-tmx-install-test").toFile()
         try {
-            // Create a sibling Debian marker file to prove uninstall never touches `<files>/pi/`
-            val debianMarker = File(filesDir, "pi/runtime/rootfs/etc/os-release").apply {
+            // Create a sibling Ubuntu marker file to prove uninstall never touches `<files>/pi/`
+            val ubuntuMarker = File(filesDir, "pi/runtime/rootfs/etc/os-release").apply {
                 parentFile.mkdirs()
                 writeText("Ubuntu")
             }
@@ -291,14 +298,99 @@ class RuntimeAndTermuxTest {
             assertTrue("Zip-Slip must throw IOException", slipBlocked)
             assertFalse(File(filesDir, "tmx/escaped.txt").exists())
 
-            // Uninstall deletes `<files>/tmx` cleanly and leaves Debian intact
+            // Uninstall deletes `<files>/tmx` cleanly and leaves Ubuntu intact
             assertTrue(TermuxBootstrapInstaller.uninstall(paths))
             assertFalse(paths.root.exists())
-            assertTrue("Debian rootfs must remain untouched", debianMarker.isFile)
-            assertEquals("Ubuntu", debianMarker.readText())
+            assertTrue("Ubuntu rootfs must remain untouched", ubuntuMarker.isFile)
+            assertEquals("Ubuntu", ubuntuMarker.readText())
         } finally {
             filesDir.deleteRecursively()
         }
+    }
+
+
+    @Test
+    fun `TermuxRelocation relocateDebTree moves data tree and patches ELFs in-place`() {
+        val unpacked = Files.createTempDirectory("pi-deb-reloc-test").toFile()
+        try {
+            val origBin = File(unpacked, "data/data/com.termux/files/usr/bin/node").apply {
+                parentFile.mkdirs()
+                writeBytes("ELF /data/data/com.termux/files/usr/lib ".toByteArray(Charsets.US_ASCII))
+            }
+            val origLen = origBin.length()
+            val control = File(unpacked, "DEBIAN/postinst").apply {
+                parentFile.mkdirs()
+                writeText("#!/data/data/com.termux/files/usr/bin/sh
+echo ok
+")
+            }
+
+            val report = TermuxRelocation.relocateDebTree(unpacked)
+
+            assertFalse(File(unpacked, "data/data/com.termux/files").exists())
+            val movedBin = File(unpacked, "data/data/app.pi/files/tmx/usr/bin/node")
+            assertTrue("Moved binary must exist under app.pi/files/tmx", movedBin.isFile)
+            assertEquals("ELF length must remain invariant", origLen, movedBin.length())
+            assertTrue(
+                String(movedBin.readBytes(), Charsets.US_ASCII).contains("/data/data/app.pi/files/tmx/usr/lib"),
+            )
+            assertTrue(control.readText().contains("/data/data/app.pi/files/tmx/usr/bin/sh"))
+            assertTrue(report.filesPatched >= 2)
+        } finally {
+            unpacked.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `PiPaths dual-system isolation, GuestPathMapping, WorkspaceChoice, and SdkHostLaunch work for Termux`() {
+        val filesDir = File("/data/data/app.pi/files")
+        val libDir = File("/data/app/app.pi/lib/arm64")
+
+        val ubuntu = PiPaths(filesDir, libDir, systemOverride = GuestSystem.Ubuntu)
+        val termux = PiPaths(filesDir, libDir, systemOverride = GuestSystem.Termux)
+
+        assertEquals(File(ubuntu.rootfs, "root/.pi/agent"), ubuntu.agentDir)
+        assertEquals(File(filesDir, "tmx/home/.pi/agent"), termux.agentDir)
+        assertNotEquals(ubuntu.agentDir, termux.agentDir)
+        assertNotEquals(ubuntu.projectsRoot, termux.projectsRoot)
+
+        assertEquals("/root", ubuntu.guestHome())
+        assertEquals("/data/data/app.pi/files/tmx/home", termux.guestHome())
+        assertEquals("/root/.pi/agent", ubuntu.guestAgentDir())
+        assertEquals("/data/data/app.pi/files/tmx/home/.pi/agent", termux.guestAgentDir())
+        assertEquals("/root/.pi/device-bridge.json", ubuntu.guestBridgeFile())
+        assertEquals("/data/data/app.pi/files/tmx/home/.pi/device-bridge.json", termux.guestBridgeFile())
+
+        val roots = GuestPathRoots(
+            rootfs = ubuntu.rootfs.path,
+            agentDir = termux.agentDir.path,
+            workspaceHost = File(termux.projectsRoot, "default").path,
+            storage = "/storage/emulated/0",
+        )
+        val tmxImage = "/data/data/app.pi/files/tmx/home/projects/default/out.png"
+        val mapped = GuestPathMapping.candidates(listOf(tmxImage), roots)
+        assertEquals(listOf(tmxImage), mapped)
+
+        assertEquals(
+            "demo-app",
+            WorkspaceChoice.nameForGuestCwd("/data/data/app.pi/files/tmx/home/projects/demo-app"),
+        )
+        assertEquals(
+            "default",
+            WorkspaceChoice.nameForGuestCwd("/data/user/0/app.pi/files/tmx/home/projects/default"),
+        )
+
+        val argv = SdkHostLaunch.argv(
+            cwd = "/data/data/app.pi/files/tmx/home/projects/default",
+            agentDir = termux.termux.canonicalAgentDirPath(),
+            piDir = termux.termux.canonicalPiDirPath(),
+            entry = termux.termux.canonicalSdkHostEntryPath(),
+            node = termux.termux.canonicalNodePath(),
+        )
+        assertEquals("/data/data/app.pi/files/tmx/usr/bin/node", argv.first())
+        assertTrue(argv.contains("--android-extensions"))
+        assertTrue(TermuxProvisioner.BOOTSTRAP_MIRRORS_CN.size >= 4)
+        assertTrue(TermuxProvisioner.APT_MIRRORS_CN.size >= 4)
     }
 
     private fun buildZip(entries: Map<String, ByteArray>): ByteArray {

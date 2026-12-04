@@ -191,13 +191,44 @@ object TermuxRelocation {
     }
 
     /**
-     * Install the `apt` `DPkg::Pre-Install-Pkgs` hook inside `$PREFIX/etc/apt/apt.conf.d/99-pi-relocate`
-     * and the companion relocation script `$PREFIX/bin/pi-relocate-deb`.
+     * Relocate an unpacked Termux `.deb` tree (`dpkg-deb -R <deb> <unpackedDir>`):
+     *  1. Moves `<unpackedDir>/data/data/com.termux/files` -> `<unpackedDir>/data/data/<targetMarker>`
+     *     so `dpkg` unpacks payload files into our isolated Termux prefix.
+     *  2. Runs binary-safe [relocateTree] across the entire unpacked `.deb` (including `DEBIAN/`
+     *     maintainer scripts, ELF binaries, shared libraries, and symlinks).
+     */
+    fun relocateDebTree(
+        unpackedDir: File,
+        targetMarker: String = TermuxPaths.targetMarkerFor(),
+        originalMarker: String = TermuxPaths.ORIGINAL_MARKER,
+    ): Report {
+        val origTree = File(unpackedDir, "data/data/$originalMarker")
+        val targetTree = File(unpackedDir, "data/data/$targetMarker")
+        if (origTree.exists()) {
+            targetTree.parentFile?.mkdirs()
+            if (!origTree.renameTo(targetTree)) {
+                Files.move(origTree.toPath(), targetTree.toPath())
+            }
+            val origParent = origTree.parentFile
+            if (origParent != null && origParent.isDirectory && origParent.listFiles().isNullOrEmpty()) {
+                origParent.delete()
+            }
+        }
+        return relocateTree(
+            rootDir = unpackedDir,
+            targetMarker = targetMarker,
+            originalMarker = originalMarker,
+        )
+    }
+
+    /**
+     * Install `DPkg::Pre-Install-Pkgs` hook into `$PREFIX/etc/apt/apt.conf.d/99-pi-relocate`.
      *
-     * Whenever a user runs `pkg install` or `apt install` inside the Termux second system, `apt`
-     * feeds downloaded `.deb` filenames to `pi-relocate-deb` on stdin before `dpkg` unpacks them.
-     * The helper unpacks `data.tar.*` in a scratch dir, relocates `com.termux/files` ->
-     * `app.pi/files/tmx` in-place, and repacks the `.deb` seamlessly.
+     * Uses `$PREFIX/bin/node` (guaranteed present once Termux Pi provisioning completes!) as a
+     * fast, 100% binary-safe relocator (with `python3` fallback), renaming `data/data/com.termux/files`
+     * -> `data/data/app.pi/files/tmx`, patching every ELF, script, and symlink inside every future
+     * `pkg install` / `apt install` `.deb` before `dpkg` unpacks it, and repacking with `-Znone`
+     * for instant mobile speed.
      */
     fun installAptRelocationHook(paths: TermuxPaths) {
         paths.verifyRelocationInvariant()
@@ -220,8 +251,62 @@ object TermuxRelocation {
               cleanup() { rm -rf "${'$'}work"; }
               trap cleanup EXIT
               dpkg-deb -R "${'$'}deb" "${'$'}work/pkg"
-              # Rewrite symlinks & files inside unpacked package tree
-              if command -v python3 >/dev/null 2>&1; then
+              # 1. Move data/data/com.termux/files -> data/data/$targetMarker so dpkg installs into our prefix
+              if [ -d "${'$'}work/pkg/data/data/${'$'}ORIG" ]; then
+                mkdir -p "${'$'}(dirname "${'$'}work/pkg/data/data/${'$'}TARG")"
+                mv "${'$'}work/pkg/data/data/${'$'}ORIG" "${'$'}work/pkg/data/data/${'$'}TARG"
+                rmdir "${'$'}work/pkg/data/data/com.termux" 2>/dev/null || true
+              fi
+              # 2. Binary-safe in-place relocation using guaranteed Termux Node.js (or python3 fallback)
+              if [ -x "$prefix/bin/node" ]; then
+                "$prefix/bin/node" - "${'$'}work/pkg" "${'$'}ORIG" "${'$'}TARG" <<'NODE'
+            const fs = require("fs");
+            const path = require("path");
+            const [root, origStr, targStr] = process.argv.slice(2);
+            const orig = Buffer.from(origStr, "ascii");
+            const targ = Buffer.from(targStr, "ascii");
+            const skip = new Set([".apk",".jar",".zip",".aar",".whl",".dex",".jmod",".png",".jpg",".jpeg",".webp",".gif",".gz",".xz",".bz2",".zst",".lz4"]);
+            const keepSuffixes = [Buffer.from(".termuxam", "ascii"), Buffer.from(".x11.", "ascii")];
+            function hasKeepSuffix(buf, after) {
+              for (const suf of keepSuffixes) {
+                if (after + suf.length <= buf.length && buf.subarray(after, after + suf.length).equals(suf)) return true;
+              }
+              return false;
+            }
+            function walk(dir) {
+              for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+                const full = path.join(dir, ent.name);
+                if (ent.isSymbolicLink()) {
+                  const target = fs.readlinkSync(full);
+                  if (target.includes(origStr)) {
+                    fs.unlinkSync(full);
+                    fs.symlinkSync(target.split(origStr).join(targStr), full);
+                  }
+                } else if (ent.isDirectory()) {
+                  walk(full);
+                } else if (ent.isFile()) {
+                  const ext = path.extname(ent.name).toLowerCase();
+                  if (skip.has(ext)) continue;
+                  const buf = fs.readFileSync(full);
+                  let idx = buf.indexOf(orig);
+                  if (idx < 0) continue;
+                  let changed = false;
+                  while (idx >= 0) {
+                    if (!hasKeepSuffix(buf, idx + orig.length)) {
+                      targ.copy(buf, idx);
+                      changed = true;
+                      idx = buf.indexOf(orig, idx + orig.length);
+                    } else {
+                      idx = buf.indexOf(orig, idx + 1);
+                    }
+                  }
+                  if (changed) fs.writeFileSync(full, buf);
+                }
+              }
+            }
+            walk(root);
+            NODE
+              elif command -v python3 >/dev/null 2>&1; then
                 python3 - "${'$'}work/pkg" "${'$'}ORIG" "${'$'}TARG" <<'PY'
             import os, sys
             root, orig, targ = sys.argv[1], sys.argv[2].encode(), sys.argv[3].encode()
@@ -245,27 +330,14 @@ object TermuxRelocation {
                             with open(p, 'wb') as f:
                                 f.write(data.replace(orig, targ))
             PY
-              else
-                # Pure POSIX fallback using perl or sed/find for text scripts and symlinks
-                find "${'$'}work/pkg" -type l | while IFS= read -r link; do
-                  tgt="${'$'}(readlink "${'$'}link")"
-                  case "${'$'}tgt" in
-                    *"${'$'}ORIG"*)
-                      newtgt="${'$'}(printf '%s' "${'$'}tgt" | sed "s|${'$'}ORIG|${'$'}TARG|g")"
-                      ln -sfn "${'$'}newtgt" "${'$'}link"
-                      ;;
-                  esac
-                done
-                if command -v perl >/dev/null 2>&1; then
-                  find "${'$'}work/pkg" -type f -exec perl -pi -e "s|\Q${'$'}ORIG\E|${'$'}TARG|g" {} + 2>/dev/null || true
-                fi
               fi
-              dpkg-deb -b --root-owner-group "${'$'}work/pkg" "${'$'}work/out.deb" >/dev/null
+              dpkg-deb -Znone -b "${'$'}work/pkg" "${'$'}work/out.deb" >/dev/null
               mv -f "${'$'}work/out.deb" "${'$'}deb"
               rm -rf "${'$'}work"
               trap - EXIT
             done
-        """.trimIndent() + "\n"
+        """.trimIndent() + "
+"
 
         paths.debRelocateHelper.writeText(helperScript)
         paths.debRelocateHelper.setExecutable(true, false)
@@ -273,7 +345,8 @@ object TermuxRelocation {
         val aptConf = """
             // Auto-relocate upstream Termux .deb packages to $targetMarker before dpkg unpacks.
             DPkg::Pre-Install-Pkgs { "$prefix/bin/pi-relocate-deb"; };
-        """.trimIndent() + "\n"
+        """.trimIndent() + "
+"
         paths.aptHookConf.writeText(aptConf)
     }
 

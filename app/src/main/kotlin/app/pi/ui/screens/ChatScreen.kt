@@ -216,13 +216,14 @@ fun ChatScreen(
     // `PiSessionViewModel.pendingPrompts` and replay it the moment a session
     // attaches, so the composer is usable before the engine exists.
     val boot = state.boot
-    if (boot is Boot.Working || boot is Boot.Failed) {
+    if (boot is Boot.ChooseSystem || boot is Boot.Working || boot is Boot.Failed) {
         BootScreen(
             boot = boot,
             onRetry = { session.boot() },
             // The explicit repair path (`ensureReady(rebuild = true)`), reachable from
             // this one button and nowhere else. A plain retry never deletes anything.
             onRebuild = { session.boot(rebuild = true) },
+            onChooseSystem = { chosen -> session.chooseInitialSystem(chosen) },
             modifier = Modifier.padding(
                 top = contentPadding.calculateTopPadding(),
                 bottom = bottomInset,

@@ -75,8 +75,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.pi.R
 import app.pi.i18n.tr
+import android.os.Build
 import app.pi.runtime.RuntimeProvisioner
 import app.pi.runtime.RuntimeProvisioner.InstallMode
+import app.pi.runtime.termux.GuestSystem
+import app.pi.runtime.termux.TermuxCapability
 import app.pi.ui.Boot
 import app.pi.ui.components.PiSpinner
 import app.pi.ui.components.PiType
@@ -98,6 +101,7 @@ fun BootScreen(
     onRetry: () -> Unit,
     onRebuild: () -> Unit,
     modifier: Modifier = Modifier,
+    onChooseSystem: (GuestSystem) -> Unit = {},
 ) {
     val palette = PiTheme.palette
     val haptic = LocalHapticFeedback.current
@@ -125,6 +129,69 @@ fun BootScreen(
             Spacer(Modifier.height(22.dp))
 
             when (boot) {
+                Boot.ChooseSystem -> {
+                    val ctx = LocalContext.current
+                    val termuxCap = remember(ctx) {
+                        TermuxCapability.check(
+                            ctx.applicationInfo.targetSdkVersion,
+                            Build.SUPPORTED_ABIS,
+                        )
+                    }
+                    BootHeading(tr("选择 Pi 运行系统", "Choose your Pi system"))
+                    Spacer(Modifier.height(8.dp))
+                    BootSubtitle(
+                        tr(
+                            "两套系统数据与工具链完全独立，之后随时可在「设置 → 引擎与运行环境」中切换或共存。",
+                            "Both systems are completely isolated and can be switched or installed side-by-side anytime in Settings → Engine & Runtime.",
+                        ),
+                    )
+                    Spacer(Modifier.height(20.dp))
+                    FirstInstallSystemCard(
+                        title = "Ubuntu 24.04",
+                        badge = tr("推荐 · 离线内置", "Recommended · Offline"),
+                        badgeTone = palette.accent,
+                        description = tr(
+                            "安装包内置完整 Ubuntu 24.04 与 Node.js / git / rg / fd，默认 tawcroot 引擎，另可选 proot / proroot / Root chroot，无需联网即可完成部署。",
+                            "Built-in offline Ubuntu 24.04 with Node.js, git, rg, fd and Pi SDK. Uses tawcroot by default (plus proot / proroot / Root chroot).",
+                        ),
+                        actionLabel = tr("安装并进入 Ubuntu 24.04", "Install Ubuntu 24.04"),
+                        enabled = true,
+                        highlighted = true,
+                        onClick = {
+                            PiHaptics.tap(haptic)
+                            onChooseSystem(GuestSystem.Ubuntu)
+                        },
+                    )
+                    Spacer(Modifier.height(12.dp))
+                    FirstInstallSystemCard(
+                        title = tr("Termux 原生第二系统", "Built-in Termux Native"),
+                        badge = if (termuxCap.supported) {
+                            tr("零容器 · 多镜像在线", "Zero Container · Online")
+                        } else {
+                            tr("需 sideload28 构建", "Requires sideload28")
+                        },
+                        badgeTone = if (termuxCap.supported) palette.success else palette.warning,
+                        description = if (termuxCap.supported) {
+                            tr(
+                                "直接运行在 Android Bionic 原生环境，零容器转译开销；自动从多镜像源下载官方 Termux 引导包与 Node.js / git / rg / fd，并离线部署 Pi 引擎与全部原生扩展。",
+                                "Runs natively on Android Bionic with zero container overhead. Auto-downloads official Termux bootstrap & Node.js/git/rg/fd via multi-mirror, with offline Pi SDK & all Android native extensions.",
+                            )
+                        } else {
+                            termuxCap.reason ?: tr(
+                                "当前安装包受 Android W^X 限制，请安装 sideload28（targetSdk 28）版本以启用内置 Termux。",
+                                "Blocked by Android W^X on this APK; install the sideload28 (targetSdk 28) build to enable built-in Termux.",
+                            )
+                        },
+                        actionLabel = tr("联网部署并进入 Termux", "Install & Launch Termux"),
+                        enabled = termuxCap.supported,
+                        highlighted = false,
+                        onClick = {
+                            PiHaptics.tap(haptic)
+                            onChooseSystem(GuestSystem.Termux)
+                        },
+                    )
+                }
+
                 Boot.Idle -> {
                     BootHeading(tr("准备本地 Pi 运行环境", "Ready to set up Pi"))
                     Spacer(Modifier.height(8.dp))
@@ -147,7 +214,8 @@ fun BootScreen(
 
                 is Boot.Working -> {
                     val step = boot.step
-                    val (heading, subtitle) = modeCopy(step.mode)
+                    val isTermux = step.phaseKey?.startsWith("termux.") == true
+                    val (heading, subtitle) = modeCopy(step.mode, isTermux)
                     BootHeading(heading)
                     Spacer(Modifier.height(6.dp))
                     BootSubtitle(subtitle)
@@ -155,10 +223,17 @@ fun BootScreen(
                     ProvisionProgressCard(step = step)
                     Spacer(Modifier.height(16.dp))
                     Text(
-                        text = tr(
-                            "本地离线运行 · 无需 Root · 请保持前台直至就绪",
-                            "100% local & offline · No root · Keep app in foreground",
-                        ),
+                        text = if (isTermux) {
+                            tr(
+                                "Termux 原生 Bionic · 自动多镜像源 · 请保持前台直至就绪",
+                                "Termux Native Bionic · Auto multi-mirror · Keep app in foreground",
+                            )
+                        } else {
+                            tr(
+                                "Ubuntu 24.04 本地离线 · 无需 Root · 请保持前台直至就绪",
+                                "Ubuntu 24.04 local & offline · No root · Keep app in foreground",
+                            )
+                        },
                         style = PiTheme.text.meta,
                         color = palette.muted,
                         textAlign = TextAlign.Center,
@@ -331,12 +406,22 @@ private fun ProvisionProgressCard(step: RuntimeProvisioner.Step) {
     val percent = (animatedProgress * 100f).roundToInt().coerceIn(0, 100)
     val activeStage = stageIndexFor(step)
 
-    val stages = listOf(
-        tr("校验运行包与存储空间", "Verify packages & storage"),
-        tr("解压 Linux 环境与工具链", "Unpack Linux & toolchain"),
-        tr("部署官方 Pi SDK 引擎", "Deploy official Pi SDK"),
-        tr("环境自检并启动引擎", "Self-check & launch engine"),
-    )
+    val isTermux = step.phaseKey?.startsWith("termux.") == true
+    val stages = if (isTermux) {
+        listOf(
+            tr("检查运行条件与重定位约束", "Check capability & relocation"),
+            tr("多镜像下载 Termux 与工具链", "Download Termux & toolchain"),
+            tr("离线部署 Pi SDK 与宿主", "Deploy Pi SDK & host offline"),
+            tr("验证原生环境并启动引擎", "Verify native env & launch"),
+        )
+    } else {
+        listOf(
+            tr("校验运行包与存储空间", "Verify packages & storage"),
+            tr("解压 Ubuntu 24.04 与工具链", "Unpack Ubuntu 24.04 & toolchain"),
+            tr("部署官方 Pi SDK 引擎", "Deploy official Pi SDK"),
+            tr("环境自检并启动引擎", "Self-check & launch engine"),
+        )
+    }
 
     Surface(
         modifier = Modifier.fillMaxWidth(),
@@ -551,11 +636,82 @@ private fun MilestoneRow(
     }
 }
 
+@Composable
+private fun FirstInstallSystemCard(
+    title: String,
+    badge: String,
+    badgeTone: Color,
+    description: String,
+    actionLabel: String,
+    enabled: Boolean,
+    highlighted: Boolean,
+    onClick: () -> Unit,
+) {
+    val palette = PiTheme.palette
+    val shape = RoundedCornerShape(16.dp)
+    val borderColor = if (highlighted) {
+        palette.accent.copy(alpha = 0.45f)
+    } else {
+        MaterialTheme.colorScheme.outlineVariant
+    }
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = shape,
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        border = BorderStroke(if (highlighted) 1.dp else PiSpacing.hairlineThin, borderColor),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = title,
+                    style = PiType.rowTitle.copy(fontWeight = FontWeight.SemiBold),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.weight(1f),
+                )
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(badgeTone.copy(alpha = 0.14f))
+                        .padding(horizontal = 8.dp, vertical = 3.dp),
+                ) {
+                    Text(
+                        text = badge,
+                        style = PiTheme.text.meta.copy(fontWeight = FontWeight.Medium),
+                        color = badgeTone,
+                    )
+                }
+            }
+            Text(
+                text = description,
+                style = PiTheme.text.meta,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            if (enabled) {
+                BootButton(
+                    label = actionLabel,
+                    onClick = onClick,
+                    icon = Icons.AutoMirrored.Filled.ArrowForward,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        }
+    }
+}
+
 private fun stageIndexFor(step: RuntimeProvisioner.Step): Int = when (step.phaseKey) {
-    "audit", "migrate", "prepare", "rebuild" -> 0
-    "ubuntu", "node", "rg", "fd", "git", "runtime" -> 1
-    "engine", "configure", "finalize" -> 2
-    "selfcheck", "launch" -> 3
+    "audit", "migrate", "prepare", "rebuild", "termux.preflight" -> 0
+    "ubuntu", "node", "rg", "fd", "git", "runtime", "termux.bootstrap", "termux.toolchain" -> 1
+    "engine", "configure", "finalize", "termux.engine", "termux.sdkhost" -> 2
+    "selfcheck", "launch", "termux.verify" -> 3
     else -> when {
         step.fraction < 0.20f -> 0
         step.fraction < 0.62f -> 1
@@ -564,11 +720,18 @@ private fun stageIndexFor(step: RuntimeProvisioner.Step): Int = when (step.phase
     }
 }
 
-private fun modeCopy(mode: InstallMode): Pair<String, String> = when (mode) {
-    InstallMode.FirstInstall -> tr("正在配置 Pi 本地环境", "Setting up Pi") to tr(
-        "首次启动会在本机离线解压 Linux 与官方 Pi 引擎，完成后日常启动只需数秒。",
-        "First launch unpacks local Linux and the official Pi engine offline. Future launches take seconds.",
-    )
+private fun modeCopy(mode: InstallMode, isTermux: Boolean = false): Pair<String, String> = when (mode) {
+    InstallMode.FirstInstall -> if (isTermux) {
+        tr("正在部署 Termux 原生第二系统", "Setting up Termux Native") to tr(
+            "正在自动从多镜像源下载官方引导包与 Node.js 工具链，并离线部署 Pi 引擎与原生扩展。",
+            "Downloading official Termux bootstrap & Node.js toolchain via multi-mirror and deploying Pi SDK offline.",
+        )
+    } else {
+        tr("正在配置 Ubuntu 24.04 运行环境", "Setting up Ubuntu 24.04") to tr(
+            "首次启动会在本机离线解压 Ubuntu 24.04 与官方 Pi 引擎，完成后日常启动只需数秒。",
+            "First launch unpacks local Ubuntu 24.04 and the official Pi engine offline. Future launches take seconds.",
+        )
+    }
     InstallMode.Update -> tr("正在更新 Pi 运行环境", "Updating Pi runtime") to tr(
         "仅增量覆盖变更组件，你的工作区、会话记录与自定义环境均完整保留。",
         "Incrementally updating changed components while preserving all workspaces, sessions, and packages.",
