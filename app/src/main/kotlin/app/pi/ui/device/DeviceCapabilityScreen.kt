@@ -88,6 +88,7 @@ import app.pi.ui.settings.settingsPageTopInset
 import app.pi.ui.theme.PiMotion
 import app.pi.ui.theme.PiSpacing
 import app.pi.ui.theme.PiTheme
+import app.pi.ui.theme.piStagger
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -200,6 +201,7 @@ fun DeviceCapabilityScreen(
     }
 
     val listState = rememberLazyListState()
+    val played = remember { mutableSetOf<Any>() }
     val scrolled by remember(listState) { computedStateOf { listState.canScrollBackward } }
     val allStates = listOf(snapshot.mediaLibrary, snapshot.videoEngine, snapshot.gpuRenderer, snapshot.shizukuShell)
     val usableCount = allStates.count { it.usable }
@@ -217,7 +219,7 @@ fun DeviceCapabilityScreen(
             verticalArrangement = Arrangement.spacedBy(PiSettingsMetrics.groupGap),
         ) {
             item(key = "hero", contentType = "hero_card") {
-                PiSettingsCard {
+                PiSettingsCard(modifier = Modifier.piStagger(index = 0, key = "hero", played = played)) {
                     Column(
                         modifier = Modifier.fillMaxWidth().padding(16.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -280,6 +282,7 @@ fun DeviceCapabilityScreen(
 
             item(key = "cap-media-library", contentType = "cap_card") {
                 CapabilityGroupCard(
+                    modifier = Modifier.piStagger(index = 1, key = "cap-media-library", played = played),
                     icon = Icons.Rounded.PhotoLibrary,
                     title = tr("相册与素材库", "Media Library"),
                     summary = tr(
@@ -323,6 +326,7 @@ fun DeviceCapabilityScreen(
 
             item(key = "cap-video-engine", contentType = "cap_card") {
                 CapabilityGroupCard(
+                    modifier = Modifier.piStagger(index = 2, key = "cap-video-engine", played = played),
                     icon = Icons.Rounded.MovieCreation,
                     title = tr("硬件视频剪辑", "Hardware Video Engine"),
                     summary = tr(
@@ -347,6 +351,7 @@ fun DeviceCapabilityScreen(
 
             item(key = "cap-gpu-renderer", contentType = "cap_card") {
                 CapabilityGroupCard(
+                    modifier = Modifier.piStagger(index = 3, key = "cap-gpu-renderer", played = played),
                     icon = Icons.Rounded.AutoAwesome,
                     title = tr("GPU 与网页渲染", "GPU & Web Renderer"),
                     summary = tr(
@@ -398,6 +403,7 @@ fun DeviceCapabilityScreen(
                     else -> null
                 }
                 CapabilityGroupCard(
+                    modifier = Modifier.piStagger(index = 4, key = "cap-shizuku-shell", played = played),
                     icon = Icons.Rounded.Terminal,
                     title = tr("Shizuku 设备 Shell", "Shizuku Device Shell"),
                     summary = tr(
@@ -435,7 +441,7 @@ fun DeviceCapabilityScreen(
             }
 
             item(key = "diagnostics", contentType = "diagnostics_card") {
-                PiSettingsCard {
+                PiSettingsCard(modifier = Modifier.piStagger(index = 5, key = "diagnostics", played = played)) {
                     Column(Modifier.fillMaxWidth()) {
                         Row(
                             modifier = Modifier
@@ -549,9 +555,10 @@ private fun CapabilityGroupCard(
     onSessionPause: (Boolean) -> Unit,
     actionLabel: String? = null,
     onAction: (() -> Unit)? = null,
+    modifier: Modifier = Modifier,
 ) {
     val palette = PiTheme.palette
-    PiSettingsCard {
+    PiSettingsCard(modifier = modifier) {
         Column(
             modifier = Modifier.fillMaxWidth().padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),

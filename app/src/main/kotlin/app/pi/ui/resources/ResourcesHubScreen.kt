@@ -77,6 +77,7 @@ import app.pi.ui.theme.PiTwoPane
 import app.pi.ui.theme.piWidthClass
 import app.pi.ui.theme.PiSpacing
 import app.pi.ui.theme.PiTheme
+import app.pi.ui.theme.piStagger
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonPrimitive
 import app.pi.ui.components.PiSkeletonCard
@@ -247,17 +248,18 @@ private fun Hub(
         actions = { PiTopBarIcon(onClick = { model.refresh() }, contentDescription = tr("刷新", "Refresh"), icon = Icons.Filled.Refresh) },
     )
     val ov = overview(model.loaded, model.snapshot, model.effectiveLayer)
+    val played = remember { mutableSetOf<Any>() }
     LazyColumn(
         state = listState,
         modifier = Modifier.weight(1f).fillMaxWidth(),
         contentPadding = PaddingValues(bottom = contentPadding.calculateBottomPadding() + PiSpacing.scrollBottom),
         verticalArrangement = Arrangement.spacedBy(PiSettingsMetrics.groupGap),
     ) {
-        model.error?.let { item { PiInfoNote(it, tone = PiTheme.palette.error) } }
+        model.error?.let { item { PiInfoNote(it, modifier = Modifier.piStagger(index = 0, key = "error", played = played), tone = PiTheme.palette.error) } }
 
         if (model.pendingReload) {
             item(key = "pending-reload", contentType = "banner_card") {
-                ModelsCard(accent = true) {
+                ModelsCard(modifier = Modifier.piStagger(index = 1, key = "pending-reload", played = played), accent = true) {
                     Row(
                         Modifier.fillMaxWidth().padding(ModelsCardPadding),
                         verticalAlignment = Alignment.CenterVertically,
@@ -273,7 +275,7 @@ private fun Hub(
             }
         }
 
-        item(key = "trust-card", contentType = "trust_card") { TrustCard(model, onSettingsSynced) }
+        item(key = "trust-card", contentType = "trust_card") { TrustCard(model, onSettingsSynced, Modifier.piStagger(index = 2, key = "trust-card", played = played)) }
 
         item(key = "layer-seg", contentType = "seg_bar") {
             PiSeg(
@@ -286,13 +288,18 @@ private fun Hub(
                     }
                 },
                 fillWidth = true,
-                modifier = Modifier.padding(horizontal = PiSettingsMetrics.pageHorizontal),
+                modifier = Modifier
+                    .piStagger(index = 3, key = "layer-seg", played = played)
+                    .padding(horizontal = PiSettingsMetrics.pageHorizontal),
             )
         }
 
         item(key = "loaded-resources", contentType = "hub_section") {
             val palette = PiTheme.palette
-            Column(verticalArrangement = Arrangement.spacedBy(PiSpacing.small)) {
+            Column(
+                modifier = Modifier.piStagger(index = 4, key = "loaded-resources", played = played),
+                verticalArrangement = Arrangement.spacedBy(PiSpacing.small),
+            ) {
                 ModelsSectionLabel(
                     if (!model.hasLoaded) tr("读取中…", "Loading…")
                     else if (model.effectiveLayer == Layer.Project) tr("pi 已加载 · 本项目视图", "Loaded by Pi · Project View")
@@ -339,7 +346,10 @@ private fun Hub(
         }
 
         item(key = "packages-section", contentType = "hub_section") {
-            Column(verticalArrangement = Arrangement.spacedBy(PiSpacing.small)) {
+            Column(
+                modifier = Modifier.piStagger(index = 5, key = "packages-section", played = played),
+                verticalArrangement = Arrangement.spacedBy(PiSpacing.small),
+            ) {
                 ModelsSectionLabel(tr("扩展包", "Packages"))
                 ModelsCard {
                     HubRow(
@@ -354,7 +364,10 @@ private fun Hub(
         }
 
         item(key = "flags-section", contentType = "hub_section") {
-            Column(verticalArrangement = Arrangement.spacedBy(PiSpacing.small)) {
+            Column(
+                modifier = Modifier.piStagger(index = 6, key = "flags-section", played = played),
+                verticalArrangement = Arrangement.spacedBy(PiSpacing.small),
+            ) {
                 ModelsSectionLabel(tr("参数与选项", "Flags & Options"))
                 ModelsCard {
                     Column {
@@ -392,7 +405,10 @@ private fun Hub(
             }
         if (problems.isNotEmpty()) {
             item(key = "problems", contentType = "diagnostics_card") {
-                Column(verticalArrangement = Arrangement.spacedBy(PiSpacing.small)) {
+                Column(
+                    modifier = Modifier.piStagger(index = 7, key = "problems", played = played),
+                    verticalArrangement = Arrangement.spacedBy(PiSpacing.small),
+                ) {
                     ModelsSectionLabel(tr("pi 报告的问题 · ${problems.size}", "Issues Reported by Pi · ${problems.size}"))
                     ModelsCard {
                         Column(Modifier.padding(ModelsCardPadding), verticalArrangement = Arrangement.spacedBy(PiSpacing.small)) {
@@ -487,13 +503,13 @@ private fun HubRow(
  * 改的是官方信任库，改完宿主会让会话重载，所以卡上不用再提示「重启」。
  */
 @Composable
-private fun TrustCard(model: ResourcesModel, onSettingsSynced: () -> Unit) {
+private fun TrustCard(model: ResourcesModel, onSettingsSynced: () -> Unit, modifier: Modifier = Modifier) {
     val st = model.trust
     var expanded by remember { mutableStateOf(false) }
     var policyExpanded by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
-    Column(verticalArrangement = Arrangement.spacedBy(PiSpacing.small)) {
+    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(PiSpacing.small)) {
         ModelsSectionLabel(tr("项目信任", "Project Trust"))
         ModelsCard(accent = st != null && !st.trusted) {
             Column(Modifier.padding(ModelsCardPadding), verticalArrangement = Arrangement.spacedBy(PiSpacing.small)) {

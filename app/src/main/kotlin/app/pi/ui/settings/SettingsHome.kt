@@ -29,6 +29,7 @@ import app.pi.i18n.tr
 import app.pi.ui.PiTopBar
 import app.pi.ui.theme.PiSpacing
 import app.pi.ui.theme.PiTheme
+import app.pi.ui.theme.piStagger
 import app.pi.update.AppUpdater
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -87,6 +88,7 @@ fun SettingsHome(
     }
 
     val listState = androidx.compose.foundation.lazy.rememberLazyListState()
+    val played = remember { mutableSetOf<Any>() }
     val scrolled by remember(listState) {
         androidx.compose.runtime.computedStateOf { listState.canScrollBackward }
     }
@@ -106,13 +108,15 @@ fun SettingsHome(
                     value = query,
                     onValueChange = { query = it },
                     placeholder = tr("搜索设置、功能、MCP 或键名", "Search settings, features, MCP, or key"),
-                    modifier = Modifier.padding(horizontal = PiSettingsMetrics.pageHorizontal),
+                    modifier = Modifier
+                        .piStagger(index = 0, key = "search", played = played)
+                        .padding(horizontal = PiSettingsMetrics.pageHorizontal),
                 )
             }
             if (q.isNotEmpty()) {
                 if (customHits.isEmpty() && settingHits.isEmpty()) {
                     item(key = "no-hits", contentType = "empty") {
-                        PiSettingsCard {
+                        PiSettingsCard(modifier = Modifier.piStagger(index = 1, key = "no-hits", played = played)) {
                             PiSettingsEntryRow(
                                 title = tr("没有匹配的设置", "No matching settings"),
                                 supporting = tr("换个词，或清空搜索看分组。", "Try another term, or clear search to browse groups."),
@@ -121,7 +125,7 @@ fun SettingsHome(
                     }
                 } else {
                     item(key = "hits", contentType = "hits") {
-                        PiSettingsCard {
+                        PiSettingsCard(modifier = Modifier.piStagger(index = 1, key = "hits", played = played)) {
                             var rendered = 0
                             customHits.forEach { hit ->
                                 if (rendered > 0) PiSettingsHairline()
@@ -161,11 +165,15 @@ fun SettingsHome(
                 ids: List<String>,
                 lead: List<HomeEntry> = emptyList(),
                 tint: androidx.compose.ui.graphics.Color = palette.accent,
+                index: Int,
             ) {
                 val groups = ids.mapNotNull { id -> PiSettingsCatalog.groups.firstOrNull { it.id == id } }
                 if (groups.isEmpty() && lead.isEmpty()) return
                 item(key = "section:$sectionKey", contentType = "section") {
-                    Column(verticalArrangement = Arrangement.spacedBy(PiSettingsMetrics.groupHeaderGap)) {
+                    Column(
+                        modifier = Modifier.piStagger(index = index, key = "section:$sectionKey", played = played),
+                        verticalArrangement = Arrangement.spacedBy(PiSettingsMetrics.groupHeaderGap),
+                    ) {
                         HomeSectionLabel(label)
                         PiSettingsCard {
                             var first = true
@@ -214,15 +222,19 @@ fun SettingsHome(
                         )
                     },
                 ),
+                index = 1,
             )
-            groupSection("ext-tools", tr("扩展与工具", "Extensions & Tools"), listOf("resources", "tools"), tint = palette.success)
-            groupSection("chat-prompts", tr("对话与外观", "Chat & Appearance"), listOf("prompts", "messages", "compaction", "retry", "appearance"), tint = palette.mdLink)
+            groupSection("ext-tools", tr("扩展与工具", "Extensions & Tools"), listOf("resources", "tools"), tint = palette.success, index = 2)
+            groupSection("chat-prompts", tr("对话与外观", "Chat & Appearance"), listOf("prompts", "messages", "compaction", "retry", "appearance"), tint = palette.mdLink, index = 3)
 
             item(key = "section:system", contentType = "section") {
                 val currentVer = remember(context) { AppUpdater.installedVersionName(context) }
                 val hasNew = updateOutcome?.hasUpdate == true
                 val newVer = updateOutcome?.latest?.version
-                Column(verticalArrangement = Arrangement.spacedBy(PiSettingsMetrics.groupHeaderGap)) {
+                Column(
+                    modifier = Modifier.piStagger(index = 4, key = "section:system", played = played),
+                    verticalArrangement = Arrangement.spacedBy(PiSettingsMetrics.groupHeaderGap),
+                ) {
                     HomeSectionLabel(tr("系统与工具", "System & Tools"))
                     PiSettingsCard {
                         var hasPrev = false

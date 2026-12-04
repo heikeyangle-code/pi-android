@@ -35,25 +35,47 @@ import kotlinx.coroutines.delay
 /**
  * A list item's entrance: fade + rise, delayed by its position.
  *
- * The delay is capped ([maxDelayMillis]) so a 400-row list does not take four
- * seconds to finish appearing — beyond the first screenful the wave is no longer
- * perceptible and the items simply arrive.
+ * ## Why the caller owns [played]
  *
- * @param key the item's identity. The animation runs once per key: a row that
- *   scrolls back into view is already there, and a row that is re-composed with a
- *   new key (a refreshed list) gets its entrance again.
+ * A `LazyColumn` disposes the items that scroll out of view, so an entrance that
+ * is remembered *inside* the item would replay every time the user scrolls back —
+ * a list that re-animates itself is a list that never feels settled. The set is
+ * owned by the list (one `remember` above the `items` block) and lives as long as
+ * the list does, so each key animates exactly once.
+ *
+ * ## Why only the first screenful
+ *
+ * Beyond [maxIndex] the wave is no longer perceptible — the user is scrolling, not
+ * arriving — and animating every item that scrolls into view during a fling costs
+ * frames for an effect nobody is looking at. So the entrance is a first impression,
+ * not a scroll behaviour.
+ *
+ * @param index the item's index in the list.
+ * @param key the item's stable identity; the same key never animates twice.
+ * @param played the list's set of keys that have already entered.
  */
 @Composable
 fun Modifier.piStagger(
     index: Int,
-    key: Any? = null,
+    key: Any?,
+    played: MutableSet<Any>,
+    maxIndex: Int = 9,
     stepMillis: Long = 26L,
     maxDelayMillis: Long = 240L,
 ): Modifier {
     val animEnabled = remember { ValueAnimator.areAnimatorsEnabled() }
-    val progress = remember(key, index) { Animatable(if (animEnabled) 0f else 1f) }
-    LaunchedEffect(key, index) {
-        if (!animEnabled) return@LaunchedEffect
+    val shouldPlay = animEnabled && index <= maxIndex && key != null && key !in played
+    val progress = remember(key) { Animatable(if (shouldPlay) 0f else 1f) }
+    // Keyed on the item's identity **only**. Keying it on `shouldPlay` as well was a
+    // bug: the moment the effect adds the key to `played`, the next recomposition
+    // (a settings row that reads a store, a model card that re-reads its provider)
+    // recomputes `shouldPlay` as false, which restarts the effect, which returns
+    // early and **cancels the in-flight `animateTo`** — leaving the row stuck
+    // half-transparent and half-risen. The decision is made once, when the item
+    // first composes, and from then on only the animation runs.
+    LaunchedEffect(key) {
+        if (!shouldPlay) return@LaunchedEffect
+        played += key
         delay((index * stepMillis).coerceAtMost(maxDelayMillis))
         progress.animateTo(1f, PiMotion.standard())
     }
