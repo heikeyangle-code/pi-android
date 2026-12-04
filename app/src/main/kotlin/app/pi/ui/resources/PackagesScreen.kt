@@ -201,7 +201,7 @@ internal fun PackagesScreen(
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             // ---- 1. 顶部概览与更新控制卡（高频操作置顶） ----
-            item(key = "overview") {
+            item(key = "overview", contentType = "overview") {
                 val updateCount = updates?.size ?: 0
                 ModelsCard(accent = updateCount > 0) {
                     Column(
@@ -321,7 +321,7 @@ internal fun PackagesScreen(
 
             // ---- 2. 进行中 / 完成 / 失败状态卡 ----
             if (busy != null || log.isNotEmpty() || result != null || failure != null) {
-                item(key = "activity") {
+                item(key = "activity", contentType = "activity") {
                     val isErr = failure != null
                     val isOk = busy == null && failure == null && result != null
                     val borderTone = when {
@@ -432,7 +432,7 @@ internal fun PackagesScreen(
             // ---- 3. 失败包警告 ----
             val failures = model.snapshot?.failures.orEmpty()
             if (failures.isNotEmpty()) {
-                item(key = "pkg-failures") {
+                item(key = "pkg-failures", contentType = "failures") {
                     Surface(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -460,7 +460,7 @@ internal fun PackagesScreen(
 
             // ---- 4. 空状态 ----
             if (packages != null && list.isEmpty()) {
-                item(key = "empty") {
+                item(key = "empty", contentType = "empty") {
                     ModelsCard {
                         Column(
                             modifier = Modifier
@@ -495,11 +495,11 @@ internal fun PackagesScreen(
 
             // ---- 5. 已安装包列表 ----
             if (list.isNotEmpty()) {
-                item(key = "list-header") {
+                item(key = "list-header", contentType = "header") {
                     ModelsSectionLabel(tr("已配置扩展包（${list.size}）", "Configured Packages (${list.size})"))
                 }
                 val snapshotGroups = model.snapshot?.let { it.global + it.project }.orEmpty()
-                items(list, key = { it.scope + ":" + it.source }) { p ->
+                items(list, key = { it.scope + ":" + it.source }, contentType = { "package_card" }) { p ->
                     val info = p.info
                     val view = if (info != null) {
                         sourceView(p.source, info.kind, info.name, info.version, info.pinned)

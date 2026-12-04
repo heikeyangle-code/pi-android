@@ -72,12 +72,12 @@ fun SlashPalette(
                     val group = command.source
                     val count = matches.count { it.source == group }
                     val isFirstGroup = previous == null
-                    item(key = "group:${group.name}") {
+                    item(key = "group:${group.name}", contentType = "group_hdr") {
                         SlashPaletteGroupHeader(group, count, showTopDivider = !isFirstGroup)
                     }
                     previous = group
                 }
-                item(key = "${command.source.name}:${command.name}:$idx") {
+                item(key = "${command.source.name}:${command.name}:$idx", contentType = "command_row") {
                     SlashPaletteRow(
                         command = command,
                         onClick = {

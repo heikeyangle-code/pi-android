@@ -41,7 +41,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
@@ -346,7 +345,7 @@ private fun PiMenuRow(item: PiMenuItem, showSymbolSlot: Boolean, onDismiss: () -
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .alpha(if (item.enabled) 1f else 0.45f)
+            .graphicsLayer { alpha = if (item.enabled) 1f else 0.45f }
             .background(
                 if (pressed && item.enabled) {
                     MaterialTheme.colorScheme.surfaceContainerHighest
@@ -561,7 +560,7 @@ fun PiSwitchRow(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .alpha(if (enabled) 1f else 0.45f)
+            .graphicsLayer { alpha = if (enabled) 1f else 0.45f }
             .toggleable(
                 value = checked,
                 enabled = enabled,

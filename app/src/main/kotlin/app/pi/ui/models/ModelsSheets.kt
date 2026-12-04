@@ -45,7 +45,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -72,6 +71,7 @@ import app.pi.ui.theme.PiTheme
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
+import androidx.compose.ui.graphics.graphicsLayer
 
 /** 懒加载列表卡片切片：首/末项圆角 + 统一 surfaceContainerLow 底色 + 内部发丝分隔。 */
 @Composable
@@ -113,7 +113,7 @@ private fun SheetSmallIconButton(
     Box(
         modifier = Modifier
             .size(30.dp)
-            .alpha(if (enabled) 1f else 0.32f)
+            .graphicsLayer { alpha = if (enabled) 1f else 0.32f }
             .clip(shape)
             .background(if (destructive) palette.error.copy(alpha = 0.08f) else MaterialTheme.colorScheme.surfaceContainerHigh)
             .border(
@@ -173,10 +173,10 @@ internal fun ModelPickerSheet(
             contentPadding = PaddingValues(bottom = 14.dp),
         ) {
             groups.forEach { g ->
-                item(key = "h:${g.providerId}") {
+                item(key = "h:${g.providerId}", contentType = "provider_hdr") {
                     ModelsSectionLabel("${g.providerName} · ${g.models.size}", Modifier.padding(top = 12.dp, bottom = 6.dp))
                 }
-                itemsIndexed(g.models, key = { _, m -> "${m.provider}/${m.id}" }) { idx, m ->
+                itemsIndexed(g.models, key = { _, m -> "${m.provider}/${m.id}" }, contentType = { _, _ -> "model_row" }) { idx, m ->
                     LazyCardSlice(isFirst = idx == 0, isLast = idx == g.models.lastIndex) {
                         ModelRow(
                             model = m,
@@ -188,7 +188,7 @@ internal fun ModelPickerSheet(
                 }
             }
             if (groups.isEmpty()) {
-                item(key = "none") {
+                item(key = "none", contentType = "empty") {
                     Text(
                         if (models.isEmpty()) tr("还没有可用的模型——先连接一个供应商。", "No models available yet — connect a provider first.")
                         else tr("没有匹配「${query.trim()}」的模型。", "No models matching \"${query.trim()}\"."),
@@ -474,13 +474,13 @@ internal fun ScopedModelsSheet(
             contentPadding = PaddingValues(bottom = 14.dp),
         ) {
             if (selectedKeys.isNotEmpty() && query.isBlank()) {
-                item(key = "selected-head") {
+                item(key = "selected-head", contentType = "section_hdr") {
                     ModelsSectionLabel(
                         tr("已选顺序（${selectedKeys.size}）", "Selected Order (${selectedKeys.size})"),
                         Modifier.padding(top = 12.dp, bottom = 6.dp),
                     )
                 }
-                items(selectedKeys.size, key = { idx -> "sel:${selectedKeys[idx]}" }) { idx ->
+                items(selectedKeys.size, key = { idx -> "sel:${selectedKeys[idx]}" }, contentType = { "selected_model" }) { idx ->
                     val key = selectedKeys[idx]
                     val info = modelByKey[key]
                     LazyCardSlice(isFirst = idx == 0, isLast = idx == selectedKeys.lastIndex) {
@@ -533,7 +533,7 @@ internal fun ScopedModelsSheet(
             filtered.forEach { g ->
                 val providerKeys = g.models.map { "${it.provider}/${it.id}" }
                 val allIn = providerKeys.isNotEmpty() && providerKeys.all { it in selectedSet }
-                item(key = "grp:${g.providerId}") {
+                item(key = "grp:${g.providerId}", contentType = "provider_hdr") {
                     ModelsSectionLabel(
                         "${g.providerName} · ${g.models.size}",
                         modifier = Modifier.padding(top = 14.dp, bottom = 6.dp),
@@ -546,7 +546,7 @@ internal fun ScopedModelsSheet(
                         },
                     )
                 }
-                itemsIndexed(g.models, key = { _, m -> "m:${m.provider}/${m.id}" }) { idx, m ->
+                itemsIndexed(g.models, key = { _, m -> "m:${m.provider}/${m.id}" }, contentType = { _, _ -> "model_row" }) { idx, m ->
                     val key = "${m.provider}/${m.id}"
                     val checked = key in selectedSet
                     LazyCardSlice(isFirst = idx == 0, isLast = idx == g.models.lastIndex) {
@@ -560,7 +560,7 @@ internal fun ScopedModelsSheet(
                 }
             }
             if (filtered.isEmpty()) {
-                item(key = "empty") {
+                item(key = "empty", contentType = "empty") {
                     Text(
                         if (models.isEmpty()) tr("还没有可用模型——先连接一个供应商。", "No models available yet — connect a provider first.")
                         else tr("没有匹配「${query.trim()}」的模型。", "No models matching \"${query.trim()}\"."),
@@ -705,13 +705,13 @@ internal fun ModelThinkingLevelsSheet(
                 contentPadding = PaddingValues(bottom = 14.dp),
             ) {
                 if (orphanOverrides.isNotEmpty() && query.isBlank()) {
-                    item(key = "orphan-head") {
+                    item(key = "orphan-head", contentType = "section_hdr") {
                         ModelsSectionLabel(
                             tr("其他已配置覆盖（未连接供应商）", "Other Configured Overrides (Disconnected Providers)"),
                             Modifier.padding(top = 6.dp, bottom = 6.dp),
                         )
                     }
-                    itemsIndexed(orphanOverrides, key = { _, e -> "orphan:${e.key}" }) { idx, (key, lvl) ->
+                    itemsIndexed(orphanOverrides, key = { _, e -> "orphan:${e.key}" }, contentType = { _, _ -> "orphan_row" }) { idx, (key, lvl) ->
                         LazyCardSlice(isFirst = idx == 0, isLast = idx == orphanOverrides.lastIndex) {
                             Row(
                                 modifier = Modifier
@@ -755,7 +755,7 @@ internal fun ModelThinkingLevelsSheet(
                 }
 
                 if (reasoningModels.isNotEmpty()) {
-                    item(key = "reasoning-head") {
+                    item(key = "reasoning-head", contentType = "section_hdr") {
                         ModelsSectionLabel(
                             tr("支持推理的模型（${reasoningModels.size}）", "Reasoning Models (${reasoningModels.size})"),
                             Modifier.padding(top = 10.dp, bottom = 6.dp),
@@ -763,7 +763,7 @@ internal fun ModelThinkingLevelsSheet(
                     }
                 }
 
-                itemsIndexed(reasoningModels, key = { _, m -> "${m.provider.orEmpty()}/${m.id}" }) { idx, m ->
+                itemsIndexed(reasoningModels, key = { _, m -> "${m.provider.orEmpty()}/${m.id}" }, contentType = { _, _ -> "reasoning_row" }) { idx, m ->
                     val key = "${m.provider.orEmpty()}/${m.id}"
                     val currentLvl = liveOverrides[key]
                     val pLabel = providerNames[m.provider.orEmpty()] ?: m.provider.orEmpty()
@@ -820,7 +820,7 @@ internal fun ModelThinkingLevelsSheet(
                     }
                 }
                 if (reasoningModels.isEmpty()) {
-                    item(key = "no-reasoning") {
+                    item(key = "no-reasoning", contentType = "empty") {
                         Text(
                             if (models.isEmpty()) tr("还没有可用模型——先连接一个供应商。", "No models available yet — connect a provider first.")
                             else tr("没有找到支持推理的模型。", "No reasoning models found."),
@@ -878,7 +878,7 @@ internal fun ModelThinkingLevelsSheet(
                 contentPadding = PaddingValues(bottom = 14.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                item(key = "follow-default") {
+                item(key = "follow-default", contentType = "default_option") {
                     val isSelected = currentLvl == null
                     Surface(
                         onClick = {
@@ -937,7 +937,7 @@ internal fun ModelThinkingLevelsSheet(
                         }
                     }
                 }
-                itemsIndexed(levels, key = { _, lvl -> lvl }) { _, lvl ->
+                itemsIndexed(levels, key = { _, lvl -> lvl }, contentType = { _, _ -> "level_row" }) { _, lvl ->
                     val meta = officialThinkingMeta(lvl)
                     val activeLevel = currentLvl == lvl
                     Surface(

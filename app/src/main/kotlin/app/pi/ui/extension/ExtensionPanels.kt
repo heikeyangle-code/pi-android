@@ -50,11 +50,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
@@ -76,6 +74,7 @@ import app.pi.ui.components.PiType
 import app.pi.ui.theme.PiSpacing
 import app.pi.ui.theme.PiTheme
 import kotlinx.coroutines.delay
+import app.pi.ui.components.rememberPiClipboard
 
 const val HIDE_KEY_HEADER = "__ext_header__"
 const val HIDE_KEY_FOOTER = "__ext_footer__"
@@ -259,7 +258,7 @@ fun ExtensionWidgetsSheet(
     onOpenCustomEditor: (() -> Unit)? = null,
 ) {
     val palette = PiTheme.palette
-    val clipboard = LocalClipboardManager.current
+    val clipboard = rememberPiClipboard()
     val haptic = LocalHapticFeedback.current
     val statusEntries = remember(statuses) { statusRows(statuses.map { it.key to it.text }) }
     val panelCount = widgets.size + (if (header != null) 1 else 0) + (if (footer != null) 1 else 0)
@@ -423,7 +422,7 @@ fun ExtensionWidgetsSheet(
                                             .clip(CircleShape)
                                             .clickable(role = Role.Button, onClickLabel = copyLabel) {
                                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                clipboard.setText(AnnotatedString(chromeText(entry.text)))
+                                                clipboard.copy(chromeText(entry.text))
                                             },
                                         contentAlignment = Alignment.Center,
                                     ) {
@@ -712,7 +711,7 @@ internal fun ExtensionPanelCard(
     allowInnerVerticalScroll: Boolean = true,
 ) {
     val palette = PiTheme.palette
-    val clipboard = LocalClipboardManager.current
+    val clipboard = rememberPiClipboard()
     val haptic = LocalHapticFeedback.current
     var expanded by remember { mutableStateOf(false) }
     val rows = remember(lines) { trimEmptyEdgeLines(panelRows(lines)) }
@@ -765,7 +764,7 @@ internal fun ExtensionPanelCard(
                                 .clip(CircleShape)
                                 .clickable(role = Role.Button, onClickLabel = copyLabel) {
                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    clipboard.setText(AnnotatedString(rows.joinToString("\n") { chromeText(it) }))
+                                    clipboard.copy(rows.joinToString("\n") { chromeText(it) })
                                 },
                             contentAlignment = Alignment.Center,
                         ) {

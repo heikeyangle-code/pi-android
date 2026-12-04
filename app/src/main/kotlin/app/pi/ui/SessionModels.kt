@@ -15,6 +15,7 @@ import app.pi.service.PiEngineService
 import app.pi.ui.theme.PiTypographyProfile
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
+import androidx.compose.runtime.Immutable
 
 /** 会话页的数据模型：启动态、工作区、导航请求、输入草稿、偏好等。从 PiSessionViewModel.kt 拆出（同包，无行为变化）。 */
 
@@ -26,6 +27,7 @@ import kotlinx.coroutines.flow.first
  * and nesting it would force every call site to qualify through the ViewModel
  * for no benefit.
  */
+@Immutable
 sealed interface Boot {
     data object Idle : Boot
 
@@ -85,6 +87,7 @@ sealed interface Boot {
  * is never bumped for a switch that failed or was refused, because nothing about
  * the session changed.
  */
+@Immutable
 data class WorkspaceState(
     /** The current project's identity (directory name under `/root/projects`, or absolute host path). */
     val name: String = WorkspaceStore.DEFAULT_NAME,
@@ -114,6 +117,7 @@ data class WorkspaceState(
  *
  * @see PiSessionViewModel.switchWorkspace
  */
+@Immutable
 sealed interface WorkspaceSwitch {
     /**
      * The engine is now running in [name].
@@ -169,6 +173,7 @@ sealed interface WorkspaceSwitch {
  * consumer was the chat composer's
  * terminal chip — removed with the chip when the terminal became a settings row.
  */
+@Immutable
 sealed interface NavRequest {
     /**
      * Open the session list over the current destination — **and nothing else**.
@@ -245,6 +250,7 @@ sealed interface NavRequest {
  * therefore assembled from both: deltas from the event stream, the final fields
  * from the awaited response.
  */
+@Immutable
 data class BashRun(
     val command: String,
     /** pi's `!!` prefix: the output is not added to the model's context. */
@@ -279,12 +285,14 @@ data class BashRun(
  * [ExportedFile.path] 是 App 私有目录里的绝对路径，**从不渲染**：用户可见文案不出现内部目录。
  * [ExportedFile.name] 是用户看得到的文件名，也是交付时用的 Download 文件名。
  */
+@Immutable
 data class ExportedSession(val files: List<ExportedFile>) {
     /** 行上显示的那一行：两份的文件名并排，`.html` / `.jsonl` 一眼分清。 */
     val name: String get() = files.joinToString(" ＋ ") { it.name }
 }
 
 /** [ExportedSession] 里的一份产物（HTML 或那份逐字节复制的会话文件）。 */
+@Immutable
 data class ExportedFile(
     /** 文件名，也是交付时的 Download 文件名。 */
     val name: String,
@@ -329,6 +337,7 @@ data class ExportedFile(
  * position, the same way a file offset is, and it is dropped whenever the
  * transcript comes from somewhere else ([UiState.history] becomes null).
  */
+@Immutable
 data class HistoryCursor(
     /**
      * Byte offset in the session file of the **first** entry [UiState.transcript]
@@ -370,6 +379,7 @@ data class HistoryCursor(
     val showsEarlierRow: Boolean get() = !reachedStart
 }
 
+@Immutable
 data class UiPrefs(
     /**
      * Complete modular editorial typography profile resolved once from `app.appearance.fontSize`,

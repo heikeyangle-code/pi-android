@@ -53,7 +53,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextAlign
@@ -64,6 +63,7 @@ import app.pi.ui.render.rich.FenceInfo
 import app.pi.ui.theme.PiPalette
 import app.pi.ui.theme.PiTheme
 import kotlinx.coroutines.delay
+import app.pi.ui.components.rememberPiClipboard
 
 /**
  * 代码块增强：文件名/语言、复制反馈、行号、折叠、自动换行。
@@ -122,7 +122,7 @@ internal fun PiRichCodeBlock(
         if (!isDiff) shownHighlighted else piDiffTinted(shownHighlighted, palette)
     }
 
-    val clipboard = LocalClipboardManager.current
+    val clipboard = rememberPiClipboard()
     LaunchedEffect(copied) {
         if (copied) {
             delay(1200)
@@ -155,7 +155,7 @@ internal fun PiRichCodeBlock(
                 palette = palette,
                 copied = copied,
                 onCopy = {
-                    clipboard.setText(AnnotatedString(code))
+                    clipboard.copy(code)
                     copied = true
                 },
                 status = if (lineCount > 1) tr("$lineCount 行", "$lineCount lines") else null,
@@ -386,7 +386,7 @@ internal fun PiRichCardFrame(
     menu: List<PiCardMenuItem> = emptyList(),
     content: @Composable () -> Unit,
 ) {
-    val clipboard = LocalClipboardManager.current
+    val clipboard = rememberPiClipboard()
     var copied by remember { mutableStateOf(false) }
     LaunchedEffect(copied) {
         if (copied) {
@@ -412,7 +412,7 @@ internal fun PiRichCardFrame(
                 palette = palette,
                 copied = copied,
                 onCopy = {
-                    clipboard.setText(AnnotatedString(code))
+                    clipboard.copy(code)
                     copied = true
                 },
                 status = shownStatus,

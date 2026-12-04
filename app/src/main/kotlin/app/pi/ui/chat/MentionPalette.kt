@@ -46,7 +46,7 @@ fun MentionPalette(
                 .heightIn(max = 260.dp)
                 .padding(vertical = 4.dp),
         ) {
-            itemsIndexed(candidates, key = { idx, it -> "$idx:${it.value}" }) { _, item ->
+            itemsIndexed(candidates, key = { idx, it -> "$idx:${it.value}" }, contentType = { _, _ -> "mention_row" }) { _, item ->
                 MentionPaletteRow(
                     item = item,
                     onClick = {

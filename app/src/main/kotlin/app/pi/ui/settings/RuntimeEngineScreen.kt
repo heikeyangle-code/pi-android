@@ -56,10 +56,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -98,6 +96,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import java.io.File
 import java.util.Locale
+import app.pi.ui.components.rememberPiClipboard
 
 /**
  * 「引擎与运行环境」专页：
@@ -131,7 +130,7 @@ fun RuntimeEngineScreen(
     onRebuildRuntime: () -> Unit,
 ) {
     val context = LocalContext.current
-    val clipboard = LocalClipboardManager.current
+    val clipboard = rememberPiClipboard()
     val haptics = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
     val palette = PiTheme.palette
@@ -353,7 +352,7 @@ fun RuntimeEngineScreen(
             // 顶部即时操作反馈条
             val notice = bannerText
             if (notice != null) {
-                item(key = "banner") {
+                item(key = "banner", contentType = "banner") {
                     val tone = if (bannerIsWarning) palette.warning else palette.accent
                     Surface(
                         modifier = Modifier
@@ -388,7 +387,7 @@ fun RuntimeEngineScreen(
             // ------------------------------------------------------------------
             // 1. 实时引擎状态主卡（毫秒级快读，绝不阻塞）
             // ------------------------------------------------------------------
-            item(key = "hero") {
+            item(key = "hero", contentType = "hero") {
                 val isHealthy = liveState == PiEngineSession.EngineState.Ready ||
                     liveState == PiEngineSession.EngineState.Busy
                 val statusColor = when (liveState) {
@@ -544,10 +543,10 @@ fun RuntimeEngineScreen(
             // ------------------------------------------------------------------
             // 2. 存储与环境占用（全新重做：单遍硬链接去重 + 4 项可视化拆解 + 一键清缓存）
             // ------------------------------------------------------------------
-            item(key = "label:storage") {
+            item(key = "label:storage", contentType = "label") {
                 ModelsSectionLabel(tr("存储与环境占用", "Storage & Disk Usage"), Modifier.padding(top = 10.dp))
             }
-            item(key = "storage-card") {
+            item(key = "storage-card", contentType = "card") {
                 RuntimeStorageCard(
                     breakdown = storage,
                     scanning = storageScanning,
@@ -564,10 +563,10 @@ fun RuntimeEngineScreen(
             // ------------------------------------------------------------------
             // 2.5 双系统环境（Ubuntu 24.04 容器 vs 内置 Termux 原生第二系统）
             // ------------------------------------------------------------------
-            item(key = "label:dual-system") {
+            item(key = "label:dual-system", contentType = "label") {
                 ModelsSectionLabel(tr("双系统环境", "Dual-System Environment"), Modifier.padding(top = 10.dp))
             }
-            item(key = "dual-system-card") {
+            item(key = "dual-system-card", contentType = "card") {
                 val ubuntuReady = fastFacts?.runtimeUnpacked == true
                 ModelsCard {
                     Column(Modifier.fillMaxWidth()) {
@@ -641,7 +640,7 @@ fun RuntimeEngineScreen(
             // ------------------------------------------------------------------
             // 3. 容器运行时选择（Ubuntu 下展示四选一；Termux 下展示原生运行说明）
             // ------------------------------------------------------------------
-            item(key = "label:runtime") {
+            item(key = "label:runtime", contentType = "label") {
                 ModelsSectionLabel(
                     if (selectedSystem == GuestSystem.Termux) {
                         tr("Termux 原生运行时", "Termux Native Runtime")
@@ -653,7 +652,7 @@ fun RuntimeEngineScreen(
             }
 
             if (runtimeSwitch.inFlight) {
-                item(key = "switch-progress") {
+                item(key = "switch-progress", contentType = "progress") {
                     val switchTarget = when (runtimeSwitch) {
                         RuntimeSwitchAction.Step.RestartingToProot -> RuntimeSwitchAction.Target.Proot
                         RuntimeSwitchAction.Step.RestartingToProroot -> RuntimeSwitchAction.Target.Proroot
@@ -692,7 +691,7 @@ fun RuntimeEngineScreen(
                 }
             }
 
-            item(key = "runtime-cards") {
+            item(key = "runtime-cards", contentType = "card") {
                 if (selectedSystem == GuestSystem.Termux) {
                     ModelsCard {
                         Column(
@@ -775,10 +774,10 @@ fun RuntimeEngineScreen(
             // ------------------------------------------------------------------
             // 4. 进程与保活设置
             // ------------------------------------------------------------------
-            item(key = "label:process") {
+            item(key = "label:process", contentType = "label") {
                 ModelsSectionLabel(tr("进程与设备环境", "Process & Environment"), Modifier.padding(top = 10.dp))
             }
-            item(key = "process-card") {
+            item(key = "process-card", contentType = "card") {
                 ModelsCard {
                     Column(Modifier.fillMaxWidth()) {
                         InfoFactRow(
@@ -802,12 +801,12 @@ fun RuntimeEngineScreen(
             // ------------------------------------------------------------------
             // 5. 诊断与日志（引擎退出后依然完整可用）
             // ------------------------------------------------------------------
-            item(key = "label:diag") {
+            item(key = "label:diag", contentType = "label") {
                 ModelsSectionLabel(tr("诊断与排障", "Diagnostics & Troubleshooting"), Modifier.padding(top = 10.dp))
             }
 
             if (lastExit != null || failures.isNotEmpty()) {
-                item(key = "exit-card") {
+                item(key = "exit-card", contentType = "card") {
                     val cause = lastExit?.let { EngineExitCause.summary(it.exitCode, it.stderr) }
                     val stderrText = lastExit?.stderr?.trim().orEmpty()
                     ModelsCard {
@@ -911,7 +910,7 @@ fun RuntimeEngineScreen(
             }
 
             if (toolProbeReport != null || toolProbeRunning) {
-                item(key = "tool-probe-card") {
+                item(key = "tool-probe-card", contentType = "card") {
                     val report = toolProbeReport
                     ModelsCard {
                         Column(
@@ -969,7 +968,7 @@ fun RuntimeEngineScreen(
                 }
             }
 
-            item(key = "report-card") {
+            item(key = "report-card", contentType = "card") {
                 ModelsCard {
                     Column(
                         modifier = Modifier.padding(ModelsCardPadding),
@@ -1015,7 +1014,7 @@ fun RuntimeEngineScreen(
                                     haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     scope.launch {
                                         val text = ensureReport()
-                                        clipboard.setText(AnnotatedString(text))
+                                        clipboard.copy(text)
                                         setNotice(tr("已复制脱敏诊断报告到剪贴板。", "Redacted diagnostics report copied."))
                                     }
                                 },
@@ -1107,10 +1106,10 @@ fun RuntimeEngineScreen(
             // ------------------------------------------------------------------
             // 6. 安全维护与修复（克制单色图标井 + 仅高危项用红）
             // ------------------------------------------------------------------
-            item(key = "label:maintenance") {
+            item(key = "label:maintenance", contentType = "label") {
                 ModelsSectionLabel(tr("维护与修复", "Maintenance & Repair"), Modifier.padding(top = 10.dp))
             }
-            item(key = "maintenance-card") {
+            item(key = "maintenance-card", contentType = "card") {
                 ModelsCard {
                     Column(Modifier.fillMaxWidth()) {
                         MaintenanceActionRow(

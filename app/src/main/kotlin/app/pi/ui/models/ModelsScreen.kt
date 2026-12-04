@@ -79,6 +79,8 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import app.pi.ui.components.PiSkeletonCard
+import app.pi.ui.components.rememberPiShimmerPhase
 
 /**
  * 模型、供应商与推理设置（100% 对齐 Pi 1.6.1 `ModelRuntime` 单一供应商注册表与 `SettingsManager` 语义）：
@@ -274,14 +276,28 @@ fun ModelsScreen(
             if (loaded) {
                 PiInfoNote(tr("引擎没有在运行，这一页读不到模型与供应商。启动后再来。", "Engine is not running, so models and providers cannot be loaded. Start the engine and try again."))
             } else {
-                Box(
-                    modifier = Modifier.fillMaxSize(),
-                    contentAlignment = Alignment.Center,
+                val shimmer = rememberPiShimmerPhase()
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(
+                            horizontal = PiSettingsMetrics.pageHorizontal,
+                            vertical = PiSpacing.small * 2,
+                        ),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    PiSpinner(
-                        size = 26.dp,
-                        strokeWidth = 2.2.dp,
-                        color = PiTheme.palette.accent,
+                    PiSkeletonCard(
+                        rows = 2,
+                        phase = shimmer,
+                        showLeading = true,
+                        leadingRound = true,
+                        showTrailing = true,
+                    )
+                    PiSkeletonCard(
+                        rows = 4,
+                        phase = shimmer,
+                        showLeading = true,
+                        showTrailing = true,
                     )
                 }
             }
@@ -308,7 +324,7 @@ fun ModelsScreen(
             verticalArrangement = Arrangement.spacedBy(PiSpacing.small),
         ) {
             notice?.let { n ->
-                item(key = "notice") {
+                item(key = "notice", contentType = "notice") {
                     ModelsCard(onClick = { notice = null }) {
                         Column(Modifier.padding(ModelsCardPadding), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text(n, style = PiTheme.text.prose, color = PiTheme.palette.warning)
@@ -319,7 +335,7 @@ fun ModelsScreen(
             }
 
             refresh?.let { r ->
-                item(key = "refresh-banner") {
+                item(key = "refresh-banner", contentType = "banner") {
                     ModelsCard(onClick = { refresh = null }) {
                         Column(Modifier.padding(ModelsCardPadding), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                             Text(
@@ -337,7 +353,7 @@ fun ModelsScreen(
             }
 
             // ---- 1. 当前模型与即时思考等级 ----
-            item(key = "current") {
+            item(key = "current", contentType = "current_model") {
                 val palette = PiTheme.palette
                 ModelsCard(accent = current != null) {
                     Column(Modifier.padding(ModelsCardPadding), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -456,7 +472,7 @@ fun ModelsScreen(
             }
 
             // ---- 2. 统一供应商（订阅账号 + OAuth 网页授权 + API Key + 云凭证 + 自定义 models.json 整合为一处） ----
-            item(key = "providers-header") {
+            item(key = "providers-header", contentType = "section_header") {
                 Column(
                     modifier = Modifier.padding(top = 10.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -530,7 +546,7 @@ fun ModelsScreen(
                 }
             }
 
-            item(key = "providers-card") {
+            item(key = "providers-card", contentType = "providers_card") {
                 val palette = PiTheme.palette
                 val canCollapse = filter == ProviderFilter.All && query.isBlank() &&
                     (unified.hiddenCount > 0 || (showAllProviders && unified.totalMatched > buildUnifiedProviders(facts, "", ProviderFilter.All, expanded = false).visible.size))
@@ -646,8 +662,8 @@ fun ModelsScreen(
             }
 
             // ---- 3. 推理、作用域与缓存（100% 对齐 Pi 1.6.1 SDK） ----
-            item(key = "l:reasoning") { ModelsSectionLabel(tr("推理、作用域与缓存", "Reasoning, Scoped Models & Caching"), Modifier.padding(top = 10.dp)) }
-            item(key = "c:reasoning") {
+            item(key = "l:reasoning", contentType = "section_label") { ModelsSectionLabel(tr("推理、作用域与缓存", "Reasoning, Scoped Models & Caching"), Modifier.padding(top = 10.dp)) }
+            item(key = "c:reasoning", contentType = "reasoning_card") {
                 var noticesExpanded by rememberSaveable { mutableStateOf(false) }
 
                 ModelsCard {

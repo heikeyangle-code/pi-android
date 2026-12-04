@@ -32,7 +32,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
@@ -53,6 +52,7 @@ import app.pi.ui.theme.StateTone
 import app.pi.ui.theme.stateToneColor
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import app.pi.ui.components.rememberPiClipboard
 
 /**
  * The chrome the per-tool blocks share with the generic tool card.
@@ -588,13 +588,13 @@ internal fun ToolNotice(
     modifier: Modifier = Modifier,
 ) {
     val palette = PiTheme.palette
-    val clipboard = LocalClipboardManager.current
+    val clipboard = rememberPiClipboard()
     val target = copyOnTap
     val tap = if (target == null) {
         Modifier
     } else {
         Modifier.clickable(onClickLabel = tr("复制完整输出路径", "Copy full output path")) {
-            clipboard.setText(AnnotatedString(target))
+            clipboard.copy(target)
         }
     }
     Text(
@@ -687,17 +687,17 @@ internal fun ToolActionMenu(
     fullOutputPath: String?,
     content: @Composable () -> Unit,
 ) {
-    val clipboard = LocalClipboardManager.current
+    val clipboard = rememberPiClipboard()
     BlockActionMenu(
         actions = buildList {
             if (command != null) {
-                add(BlockAction(tr("复制命令", "Copy command")) { clipboard.setText(AnnotatedString(command)) })
+                add(BlockAction(tr("复制命令", "Copy command")) { clipboard.copy(command) })
             }
             if (output.isNotEmpty()) {
-                add(BlockAction(tr("复制输出", "Copy output")) { clipboard.setText(AnnotatedString(output)) })
+                add(BlockAction(tr("复制输出", "Copy output")) { clipboard.copy(output) })
             }
             if (fullOutputPath != null) {
-                add(BlockAction(tr("复制完整输出路径", "Copy full output path")) { clipboard.setText(AnnotatedString(fullOutputPath)) })
+                add(BlockAction(tr("复制完整输出路径", "Copy full output path")) { clipboard.copy(fullOutputPath) })
             }
         },
         content = content,

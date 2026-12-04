@@ -73,6 +73,7 @@ import app.pi.ui.components.PiType
 import app.pi.ui.theme.PiSpacing
 import app.pi.ui.theme.PiTheme
 import app.pi.ui.theme.contrastOn
+import app.pi.ui.components.rememberPiClipboard
 
 /** 队列与自动容错策略面板：不再与右上角命令中心重复堆叠会话操作，专注 Steering / Follow-up 队列策略与自动压缩/重试开关。 */
 @Composable
@@ -538,7 +539,7 @@ internal fun ActiveSystemPromptSheet(
     onDismiss: () -> Unit,
 ) {
     val palette = PiTheme.palette
-    val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
+    val clipboard = rememberPiClipboard()
     var loading by remember { mutableStateOf(true) }
     var promptText by remember { mutableStateOf<String?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -619,7 +620,7 @@ internal fun ActiveSystemPromptSheet(
                     primary = false,
                     onClick = {
                         if (visibleText.isNotEmpty()) {
-                            clipboard.setText(androidx.compose.ui.text.AnnotatedString(visibleText))
+                            clipboard.copy(visibleText)
                             copied = true
                         }
                     },

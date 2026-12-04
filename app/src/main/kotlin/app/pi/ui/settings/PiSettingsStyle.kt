@@ -31,7 +31,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role
@@ -47,6 +46,7 @@ import app.pi.ui.components.PiDialogTitle
 import app.pi.ui.theme.PiShapes
 import app.pi.ui.theme.PiSpacing
 import app.pi.ui.theme.PiTheme
+import androidx.compose.ui.graphics.graphicsLayer
 
 /**
  * The settings surfaces' v2 geometry and the components the settings screens
@@ -331,7 +331,7 @@ internal fun PiSettingsChip(
     val fg = if (active) palette.accent else palette.text.copy(alpha = 0.82f)
     Row(
         modifier = modifier
-            .alpha(if (enabled) 1f else 0.45f)
+            .graphicsLayer { alpha = if (enabled) 1f else 0.45f }
             .height(32.dp)
             .clip(chipShape)
             .background(bg)

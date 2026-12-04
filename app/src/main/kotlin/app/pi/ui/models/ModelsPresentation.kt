@@ -7,6 +7,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
+import androidx.compose.runtime.Immutable
 
 /*
  * 「模型与供应商」页的**全部判断**，不含 Compose、不含宿主类型：页面只负责把这里算好的东西画出来。
@@ -48,6 +49,7 @@ enum class Connection {
 }
 
 /** 页面用的供应商读数（与 SDK `ModelRuntime.getProviders()` + `models.json` 一一对齐，不拆成割裂的多套分区）。 */
+@Immutable
 data class ProviderFacts(
     val id: String,
     val name: String,
@@ -107,6 +109,7 @@ enum class ProviderFilter {
         }
 }
 
+@Immutable
 data class ProviderFilterCounts(
     val all: Int,
     val connected: Int,
@@ -121,6 +124,7 @@ data class ProviderFilterCounts(
     }
 }
 
+@Immutable
 data class UnifiedProvidersView(
     val visible: List<ProviderFacts>,
     val hiddenCount: Int,
@@ -244,6 +248,7 @@ fun avatarInitial(name: String): String =
 // ------------------------------------------------------------------ 模型
 
 /** 页面用的模型读数（由 `PiResponses.ModelInfo` 一对一映射，不依赖它）。 */
+@Immutable
 data class ModelFacts(
     val provider: String,
     val id: String,
@@ -292,6 +297,7 @@ fun capabilityTags(m: ModelFacts): List<String> = listOfNotNull(
 fun searchModels(models: List<ModelFacts>, providerNames: Map<String, String>, query: String): List<ModelFacts> =
     models.filter { matches(query, it.title, it.id, providerNames[it.provider] ?: it.provider) }
 
+@Immutable
 data class ModelGroup(val providerId: String, val providerName: String, val models: List<ModelFacts>)
 
 /**
@@ -329,6 +335,7 @@ enum class UseScope(val persist: Boolean) {
 // ------------------------------------------------------------------ 刷新结果
 
 /** `auth.refreshModels` 的结果：SDK 的 `{ aborted, errors: Map<providerId, Error> }`，宿主已摊成对象。 */
+@Immutable
 data class RefreshSummary(val aborted: Boolean, val errors: Map<String, String>) {
     val ok: Boolean get() = !aborted && errors.isEmpty()
 }
@@ -383,6 +390,7 @@ fun checkNewProviderId(id: String, customIds: Set<String>, knownIds: Set<String>
 }
 
 /** 常用的协议（`api`，对齐 `@earendil-works/pi-ai` `KnownApi`），其余走自由输入。 */
+@Immutable
 data class ApiChoice(val api: String, val label: String)
 
 val COMMON_APIS: List<ApiChoice>

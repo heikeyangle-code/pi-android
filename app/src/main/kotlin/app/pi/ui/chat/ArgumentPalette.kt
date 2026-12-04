@@ -65,7 +65,7 @@ fun ArgumentPalette(
             }
             if (completions.isNotEmpty()) {
                 LazyColumn(Modifier.heightIn(max = 260.dp).padding(vertical = 4.dp)) {
-                    itemsIndexed(completions, key = { idx, it -> "$idx:${it.value}" }) { _, item ->
+                    itemsIndexed(completions, key = { idx, it -> "$idx:${it.value}" }, contentType = { _, _ -> "arg_completion" }) { _, item ->
                         Column(
                             Modifier
                                 .fillMaxWidth()
@@ -118,7 +118,7 @@ fun ExtensionAutocompletePalette(
         border = BorderStroke(PiSpacing.hairlineThin, PiTheme.palette.borderMuted.copy(alpha = 0.60f)),
     ) {
         LazyColumn(Modifier.heightIn(max = 260.dp).padding(vertical = 4.dp)) {
-            itemsIndexed(items, key = { idx, it -> "$idx:${it.value}" }) { _, item ->
+            itemsIndexed(items, key = { idx, it -> "$idx:${it.value}" }, contentType = { _, _ -> "arg_item" }) { _, item ->
                 Column(
                     Modifier
                         .fillMaxWidth()

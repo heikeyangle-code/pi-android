@@ -43,10 +43,8 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -57,6 +55,7 @@ import app.pi.ui.components.PiType
 import app.pi.ui.theme.PiShapes
 import app.pi.ui.theme.PiSpacing
 import app.pi.ui.theme.PiTheme
+import app.pi.ui.components.rememberPiClipboard
 
 class MessageActions(
     val quote: (String) -> Unit,
@@ -150,7 +149,7 @@ private fun MessageActionSheet(
     onDismiss: () -> Unit,
 ) {
     val actions = LocalMessageActions.current
-    val clipboard = LocalClipboardManager.current
+    val clipboard = rememberPiClipboard()
     val haptic = LocalHapticFeedback.current
     val palette = PiTheme.palette
     var mode by remember { mutableStateOf(Mode.Menu) }
@@ -194,7 +193,7 @@ private fun MessageActionSheet(
                             tint = palette.accent,
                             modifier = Modifier.weight(1f),
                         ) {
-                            clipboard.setText(AnnotatedString(text))
+                            clipboard.copy(text)
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             onDismiss()
                         }

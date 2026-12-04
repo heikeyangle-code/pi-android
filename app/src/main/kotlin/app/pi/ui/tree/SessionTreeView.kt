@@ -66,7 +66,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusRequester
@@ -81,9 +80,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
@@ -105,6 +102,8 @@ import app.pi.ui.theme.PiShapes
 import app.pi.ui.theme.PiSpacing
 import app.pi.ui.theme.PiTheme
 import kotlinx.coroutines.launch
+import app.pi.ui.components.rememberPiClipboard
+import androidx.compose.ui.graphics.graphicsLayer
 
 /**
  * 官方 Pi `/tree` 移动端会话树视图：
@@ -662,7 +661,7 @@ private fun TreeRowView(row: TreeRow, showStamps: Boolean, onClick: () -> Unit, 
         Column(
             modifier = Modifier
                 .weight(1f)
-                .alpha(if (item.hiddenFromContext) 0.52f else 1f)
+                .graphicsLayer { alpha = if (item.hiddenFromContext) 0.52f else 1f }
                 .padding(vertical = ROW_PAD, horizontal = 2.dp),
             verticalArrangement = Arrangement.spacedBy(3.dp),
         ) {
@@ -791,7 +790,7 @@ private fun EntrySheet(
     var instructions by remember(item.id) { mutableStateOf("") }
     val fullText = item.copyText ?: (item.head + item.text)
     var replacement by remember(item.id) { mutableStateOf(item.copyText.orEmpty()) }
-    val clipboard = LocalClipboardManager.current
+    val clipboard = rememberPiClipboard()
     val p = PiTheme.palette
 
     PiSheet(onDismiss = onDismiss) {
@@ -920,7 +919,7 @@ private fun EntrySheet(
                                         hint = null,
                                         icon = Icons.Filled.ContentCopy,
                                         tint = p.muted,
-                                    ) { clipboard.setText(AnnotatedString(fullText)); onDismiss() }
+                                    ) { clipboard.copy(fullText); onDismiss() }
                                 }
                             }
                         }

@@ -61,7 +61,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -98,6 +97,7 @@ import java.io.File
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import androidx.compose.ui.graphics.graphicsLayer
 
 // ================================================================ 浮层：切换工作区
 
@@ -1575,7 +1575,7 @@ private fun BatchDockAction(
     val fg = if (destructive) PiTheme.palette.error else MaterialTheme.colorScheme.onSurface
     Column(
         modifier = modifier
-            .alpha(if (enabled) 1f else 0.36f)
+            .graphicsLayer { alpha = if (enabled) 1f else 0.36f }
             .clip(RoundedCornerShape(10.dp))
             .clickable(enabled = enabled) {
                 haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)

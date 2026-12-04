@@ -161,6 +161,7 @@ import app.pi.ui.theme.PiSpacing
 import app.pi.ui.theme.PiTheme
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import app.pi.ui.components.rememberPiClipboard
 
 /**
  * Conversation screen (`ChatScreen`).
@@ -476,7 +477,7 @@ internal fun ChatBody(
     // it" for an image, "stream it into the workspace" for anything else — belong
     // off it.
     val pickerScope = rememberCoroutineScope()
-    val clipboardManager = androidx.compose.ui.platform.LocalClipboardManager.current
+    val clipboardManager = rememberPiClipboard()
     var attachmentSheetOpen by remember { mutableStateOf(false) }
 
     // 统一处理单选/多选/剪贴板粘贴来的 URI：逐个在 IO 线程流式拷贝或按模型档位压缩，
@@ -1646,7 +1647,7 @@ internal fun ChatBody(
             ChatAction.OpenSessions -> onOpenSessions()
             ChatAction.ReloadResources -> session.reloadResources()
             ChatAction.BugReport -> session.generateBugReport(args.takeIf { it.isNotBlank() }) { text ->
-                clipboardManager.setText(androidx.compose.ui.text.AnnotatedString(text))
+                clipboardManager.copy(text)
                 session.notifyUser(
                     tr(
                         "问题报告已复制（${text.length} 字），可以直接粘贴发给 pi 开发者。",

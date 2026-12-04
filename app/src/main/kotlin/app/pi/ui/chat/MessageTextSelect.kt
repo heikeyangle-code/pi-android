@@ -54,10 +54,8 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.TextFieldValue
@@ -73,6 +71,7 @@ import app.pi.ui.theme.PiSpacing
 import app.pi.ui.components.ConfigurePiDialogWindow
 import app.pi.ui.theme.PiTheme
 import app.pi.ui.theme.contrastOn
+import app.pi.ui.components.rememberPiClipboard
 
 internal enum class SelectableBlockKind {
     Heading,
@@ -306,7 +305,7 @@ internal fun MessageTextSelectDialog(
     onDismiss: () -> Unit,
 ) {
     val palette = PiTheme.palette
-    val clipboard = LocalClipboardManager.current
+    val clipboard = rememberPiClipboard()
     val haptic = LocalHapticFeedback.current
 
     val blocks = remember(text) { splitSelectableBlocks(text) }
@@ -345,7 +344,7 @@ internal fun MessageTextSelectDialog(
 
     fun copyAndClose(content: String) {
         if (content.isEmpty()) return
-        clipboard.setText(AnnotatedString(content))
+        clipboard.copy(content)
         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
         onDismiss()
     }

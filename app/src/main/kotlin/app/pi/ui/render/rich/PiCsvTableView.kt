@@ -28,9 +28,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -42,6 +40,7 @@ import androidx.compose.ui.unit.dp
 import app.pi.i18n.tr
 import app.pi.ui.theme.PiTheme
 import kotlinx.coroutines.delay
+import app.pi.ui.components.rememberPiClipboard
 
 /**
  * The Compose **CSV/TSV data table** (`§九` of
@@ -101,7 +100,7 @@ fun PiCsvTableView(
     // 读者的「源码 / 表」选择：滚出屏幕再回来必须还在，所以是 rememberSaveable。
     var mode by rememberSaveable(source, format, initialMode) { mutableStateOf(initialMode) }
 
-    val clipboard = LocalClipboardManager.current
+    val clipboard = rememberPiClipboard()
     var feedback by remember { mutableStateOf<String?>(null) }
     if (feedback != null) {
         LaunchedEffect(feedback) {
@@ -134,7 +133,7 @@ fun PiCsvTableView(
             PiCsvTableBody(
                 table = table,
                 onCopyCell = { cell ->
-                    clipboard.setText(AnnotatedString(cell))
+                    clipboard.copy(cell)
                     feedback = tr("已复制单元格", "Cell copied")
                 },
             )

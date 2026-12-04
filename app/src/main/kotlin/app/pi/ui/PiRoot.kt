@@ -65,7 +65,6 @@ import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
@@ -432,7 +431,7 @@ fun PiSeg(
                 modifier = Modifier
                     .then(if (fillWidth) Modifier.weight(1f) else Modifier)
                     .heightIn(min = SEG_ITEM_HEIGHT)
-                    .alpha(if (enabled) 1f else 0.48f)
+                    .graphicsLayer { alpha = if (enabled) 1f else 0.48f }
                     .clip(SEG_ITEM_SHAPE)
                     .background(bg)
                     .then(

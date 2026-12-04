@@ -89,12 +89,10 @@ import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -114,6 +112,7 @@ import app.pi.ui.theme.PiTheme
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.abs
+import app.pi.ui.components.rememberPiClipboard
 
 private enum class SurfaceControlMode { Gamepad, Keyboard }
 
@@ -572,7 +571,7 @@ private fun SurfaceSheetBody(
     val palette = PiTheme.palette
     val density = LocalDensity.current
     val haptic = LocalHapticFeedback.current
-    val clipboard = LocalClipboardManager.current
+    val clipboard = rememberPiClipboard()
     val measurer = rememberTextMeasurer()
 
     var fitWidth by remember(surfaceId) { mutableStateOf(true) }
@@ -862,7 +861,7 @@ private fun SurfaceSheetBody(
                         leadingIcon = if (copiedFlash) Icons.Filled.Check else Icons.Filled.ContentCopy,
                         onClick = {
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            clipboard.setText(AnnotatedString(trimEmptyEdgeLines(rows).joinToString("\n") { chromeText(it) }))
+                            clipboard.copy(trimEmptyEdgeLines(rows).joinToString("\n") { chromeText(it) })
                             copiedFlash = true
                         },
                     )

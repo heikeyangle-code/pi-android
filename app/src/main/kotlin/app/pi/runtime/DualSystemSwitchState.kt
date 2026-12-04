@@ -1,6 +1,7 @@
 package app.pi.runtime
 
 import app.pi.runtime.termux.GuestSystem
+import androidx.compose.runtime.Immutable
 
 /**
  * Atomic dual-system switching state machine (pure logic, unit-tested on bare JVM).
@@ -17,6 +18,7 @@ import app.pi.runtime.termux.GuestSystem
  *  - If [committedSystem] itself fails (including first-install Termux on an offline device),
  *    [fallbackCandidate] offers the alternative system so the user is never trapped.
  */
+@Immutable
 data class DualSystemSwitchState(
     /** Last system committed to `RuntimePreferences` (the safe baseline). */
     val committedSystem: GuestSystem,
@@ -94,6 +96,7 @@ data class DualSystemSwitchState(
         }
     }
 
+    @Immutable
     data class FallbackOption(
         val system: GuestSystem,
         val isAlreadyReady: Boolean,

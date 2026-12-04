@@ -12,12 +12,14 @@ import app.pi.ui.blocks.shortenToolPathForPhone
 import app.pi.ui.blocks.toolBlocked
 import app.pi.ui.render.TranscriptGap
 import kotlinx.serialization.json.JsonPrimitive
+import androidx.compose.runtime.Immutable
 
 /**
  * Presentation-layer row projected from [TranscriptItem]s.
  *
  * Pure read-only projection: never mutates `TranscriptReducer` or `TranscriptItem`.
  */
+@Immutable
 sealed interface ChatRow {
     val key: String
 
@@ -51,6 +53,7 @@ enum class ActiveStepKind {
 }
 
 /** Pre-computed semantic summary for one collapsed [ChatRow.ActivityGroup]. */
+@Immutable
 data class ActivitySummary(
     val stepCount: Int,
     val thinkingCount: Int,

@@ -26,6 +26,7 @@ import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
+import androidx.compose.runtime.Immutable
 
 /** File classification used by both the directory browser and [WorkspaceViewer]. */
 internal enum class WorkspaceEntryKind {
@@ -41,6 +42,7 @@ internal enum class WorkspaceEntryKind {
 }
 
 /** One entry in a directory listing or recursive search hit. */
+@Immutable
 internal data class WorkspaceEntry(
     val name: String,
     val path: String,
@@ -54,6 +56,7 @@ internal data class WorkspaceEntry(
 }
 
 /** One entry previewed inside a ZIP / JAR / APK / AAR archive. */
+@Immutable
 internal data class ArchiveEntryInfo(
     val path: String,
     val isDirectory: Boolean,
@@ -62,6 +65,7 @@ internal data class ArchiveEntryInfo(
 )
 
 /** Outcome of opening a file in [WorkspaceViewer]. */
+@Immutable
 internal sealed interface WorkspaceOpen {
     data class Text(
         val lines: List<String>,
@@ -1216,6 +1220,7 @@ internal object WorkspaceFiles {
         GuestWorkspacePath.relativeToWorkspace(path, guestWorkspace)
 }
 
+@Immutable
 internal data class WorkspacePendingWrite(
     val path: String,
     val action: ProjectFileAction,
@@ -1223,6 +1228,7 @@ internal data class WorkspacePendingWrite(
     val at: Long,
 )
 
+@Immutable
 internal data class ContentHit(
     val path: String,
     val lineNumber: Int,
@@ -1230,6 +1236,7 @@ internal data class ContentHit(
     val entry: WorkspaceEntry,
 )
 
+@Immutable
 internal data class FileProperties(
     val name: String,
     val hostPath: String,

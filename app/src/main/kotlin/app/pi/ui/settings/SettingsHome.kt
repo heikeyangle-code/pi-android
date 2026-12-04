@@ -101,7 +101,7 @@ fun SettingsHome(
             ),
             verticalArrangement = Arrangement.spacedBy(PiSettingsMetrics.groupGap),
         ) {
-            item(key = "search") {
+            item(key = "search", contentType = "search") {
                 app.pi.ui.models.ModelsSearchBar(
                     value = query,
                     onValueChange = { query = it },
@@ -111,7 +111,7 @@ fun SettingsHome(
             }
             if (q.isNotEmpty()) {
                 if (customHits.isEmpty() && settingHits.isEmpty()) {
-                    item(key = "no-hits") {
+                    item(key = "no-hits", contentType = "empty") {
                         PiSettingsCard {
                             PiSettingsEntryRow(
                                 title = tr("没有匹配的设置", "No matching settings"),
@@ -120,7 +120,7 @@ fun SettingsHome(
                         }
                     }
                 } else {
-                    item(key = "hits") {
+                    item(key = "hits", contentType = "hits") {
                         PiSettingsCard {
                             var rendered = 0
                             customHits.forEach { hit ->
@@ -164,7 +164,7 @@ fun SettingsHome(
             ) {
                 val groups = ids.mapNotNull { id -> PiSettingsCatalog.groups.firstOrNull { it.id == id } }
                 if (groups.isEmpty() && lead.isEmpty()) return
-                item(key = "section:$sectionKey") {
+                item(key = "section:$sectionKey", contentType = "section") {
                     Column(verticalArrangement = Arrangement.spacedBy(PiSettingsMetrics.groupHeaderGap)) {
                         HomeSectionLabel(label)
                         PiSettingsCard {
@@ -218,7 +218,7 @@ fun SettingsHome(
             groupSection("ext-tools", tr("扩展与工具", "Extensions & Tools"), listOf("resources", "tools"), tint = palette.success)
             groupSection("chat-prompts", tr("对话与外观", "Chat & Appearance"), listOf("prompts", "messages", "compaction", "retry", "appearance"), tint = palette.mdLink)
 
-            item(key = "section:system") {
+            item(key = "section:system", contentType = "section") {
                 val currentVer = remember(context) { AppUpdater.installedVersionName(context) }
                 val hasNew = updateOutcome?.hasUpdate == true
                 val newVer = updateOutcome?.latest?.version

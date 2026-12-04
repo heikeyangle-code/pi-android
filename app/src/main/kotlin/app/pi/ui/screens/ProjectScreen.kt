@@ -74,6 +74,8 @@ import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import app.pi.ui.components.PiSkeletonListRow
+import app.pi.ui.components.rememberPiShimmerPhase
 
 /**
  * Workspace & project files screen (`ProjectScreen`).
@@ -864,7 +866,7 @@ fun ProjectScreen(
                 ),
             ) {
                 if (engineDown) {
-                    item(key = "engine-down-notice") {
+                    item(key = "engine-down-notice", contentType = "notice") {
                         WsNotice(
                             text = tr("引擎未运行：文件仍可直接浏览、编辑与新建。", "Engine is not running: you can still browse, edit, and create files."),
                             tone = StateTone.Warning,
@@ -873,10 +875,10 @@ fun ProjectScreen(
                     }
                 }
                 workspaceState.note?.let { note ->
-                    item(key = "workspace-note") { WsNotice(text = note, tone = StateTone.Warning, glyph = "!") }
+                    item(key = "workspace-note", contentType = "notice") { WsNotice(text = note, tone = StateTone.Warning, glyph = "!") }
                 }
 
-                item(key = "files-bar") {
+                item(key = "files-bar", contentType = "toolbar") {
                     WorkspaceInlineSearchSortBar(
                         fileCount = when {
                             listingError != null -> null
@@ -924,7 +926,7 @@ fun ProjectScreen(
                 val error = listingError
                 val entries = listing
                 if (error != null) {
-                    item(key = "dir-error") {
+                    item(key = "dir-error", contentType = "dir_error") {
                         WsErrBlock(
                             title = tr("读不到这个目录", "Unable to Read Directory"),
                             message = error.reason,
@@ -936,16 +938,18 @@ fun ProjectScreen(
                         )
                     }
                 } else if (entries == null) {
-                    item(key = "dir-loading") {
+                    item(key = "dir-loading", contentType = "dir_skeleton") {
+                        val shimmer = rememberPiShimmerPhase()
                         WsCardSlice(index = 0, lastIndex = 0) {
-                            WsRow(
-                                title = tr("正在读这个目录…", "Reading directory…"),
-                                lead = { FolderGlyph() },
-                            )
+                            Column(Modifier.fillMaxWidth()) {
+                                PiSkeletonListRow(phase = shimmer, titleFraction = 0.56f, subtitleFraction = 0.34f)
+                                PiSkeletonListRow(phase = shimmer, titleFraction = 0.68f, subtitleFraction = 0.40f)
+                                PiSkeletonListRow(phase = shimmer, titleFraction = 0.46f, subtitleFraction = 0.28f)
+                            }
                         }
                     }
                 } else if (entries.isEmpty()) {
-                    item(key = "dir-empty") {
+                    item(key = "dir-empty", contentType = "dir_empty") {
                         WsCardSlice(index = 0, lastIndex = 0) {
                             Column(
                                 modifier = Modifier
@@ -1005,7 +1009,7 @@ fun ProjectScreen(
                     }
                 } else {
                     if (filtering) {
-                        item(key = "entry-filter") {
+                        item(key = "entry-filter", contentType = "filter") {
                             WorkspaceFilterField(
                                 value = filterText,
                                 onChange = { filterText = it },
@@ -1023,19 +1027,17 @@ fun ProjectScreen(
 
                     if (isContentSearchActive) {
                         if (recursiveSearching) {
-                            item(key = "entry-content-loading") {
-                                Text(
-                                    tr("正在全文检索「${filterText.trim()}」…", "Searching file contents for \"${filterText.trim()}\"…"),
-                                    modifier = Modifier.padding(
-                                        horizontal = PiSettingsMetrics.pageHorizontal,
-                                        vertical = 14.dp,
-                                    ),
-                                    style = PiTheme.text.meta,
-                                    color = PiTheme.palette.muted,
-                                )
+                            item(key = "entry-content-loading", contentType = "search_skeleton") {
+                                val shimmer = rememberPiShimmerPhase()
+                                WsCardSlice(index = 0, lastIndex = 0) {
+                                    Column(Modifier.fillMaxWidth()) {
+                                        PiSkeletonListRow(phase = shimmer, titleFraction = 0.62f, subtitleFraction = 0.44f)
+                                        PiSkeletonListRow(phase = shimmer, titleFraction = 0.50f, subtitleFraction = 0.36f)
+                                    }
+                                }
                             }
                         } else if (contentHits.isEmpty()) {
-                            item(key = "entry-content-empty") {
+                            item(key = "entry-content-empty", contentType = "empty_msg") {
                                 Text(
                                     tr("没有包含「${filterText.trim()}」的文本内容。", "No file contents matching \"${filterText.trim()}\"."),
                                     modifier = Modifier.padding(
@@ -1048,7 +1050,7 @@ fun ProjectScreen(
                             }
                         } else {
                             contentHits.forEachIndexed { index, hit ->
-                                item(key = "hit:${hit.path}:${hit.lineNumber}:$index") {
+                                item(key = "hit:${hit.path}:${hit.lineNumber}:$index", contentType = "content_hit") {
                                     Box(Modifier.animateItem()) {
                                         val hitFile = File(searchRoot, hit.path)
                                         val hitCanonical = if (insideWorkspace) {
@@ -1086,19 +1088,17 @@ fun ProjectScreen(
                     } else {
                         val shown = if (isNamesSearchActive) recursiveHits else sortedEntries
                         if (isNamesSearchActive && recursiveSearching) {
-                            item(key = "entry-recursive-loading") {
-                                Text(
-                                    tr("正在搜索文件名「${filterText.trim()}」…", "Searching file names for \"${filterText.trim()}\"…"),
-                                    modifier = Modifier.padding(
-                                        horizontal = PiSettingsMetrics.pageHorizontal,
-                                        vertical = 14.dp,
-                                    ),
-                                    style = PiTheme.text.meta,
-                                    color = PiTheme.palette.muted,
-                                )
+                            item(key = "entry-recursive-loading", contentType = "search_skeleton") {
+                                val shimmer = rememberPiShimmerPhase()
+                                WsCardSlice(index = 0, lastIndex = 0) {
+                                    Column(Modifier.fillMaxWidth()) {
+                                        PiSkeletonListRow(phase = shimmer, titleFraction = 0.58f, subtitleFraction = 0.36f)
+                                        PiSkeletonListRow(phase = shimmer, titleFraction = 0.46f, subtitleFraction = 0.30f)
+                                    }
+                                }
                             }
                         } else if (shown.isEmpty()) {
-                            item(key = "entry-filter-empty") {
+                            item(key = "entry-filter-empty", contentType = "empty_msg") {
                                 Text(
                                     tr("没有名字里带「${filterText.trim()}」的项。", "No items matching \"${filterText.trim()}\"."),
                                     modifier = Modifier.padding(
@@ -1112,7 +1112,7 @@ fun ProjectScreen(
                         }
                         shown.forEachIndexed { index, entry ->
                             val itemKey = if (isNamesSearchActive) "rec:${entry.path}" else "entry:${entry.path}"
-                            item(key = itemKey) {
+                            item(key = itemKey, contentType = "file_entry") {
                                 Box(Modifier.animateItem()) {
                                     val entryFile = if (isNamesSearchActive) File(searchRoot, entry.path) else File(currentDir, entry.name)
                                     val entryCanonical = remember(isNamesSearchActive, insideWorkspace, workspaceCanonicalPath, currentCanonicalDirPath, entry.path, entry.name) {
@@ -1196,7 +1196,7 @@ fun ProjectScreen(
 
                         val foldedAway = if (showIgnored) 0 else entries.count { it.isDirectory && it.name in PI_IGNORED_DIRS }
                         if (foldedAway > 0 && filterText.isBlank()) {
-                            item(key = "folded-ignored") {
+                            item(key = "folded-ignored", contentType = "folded_footer") {
                                 Spacer(Modifier.height(8.dp))
                                 WsCardSlice(index = 0, lastIndex = 0) {
                                     WsRow(
@@ -1212,7 +1212,7 @@ fun ProjectScreen(
 
                 // Show `.pi Project Config` quick cards ONLY at the project root (never in subfolders or SD storage).
                 if (atProjectRoot && !filtering) {
-                    item(key = "resources-footer") {
+                    item(key = "resources-footer", contentType = "resources_footer") {
                         WsSectionHeader(label = tr(".pi 项目配置", ".pi Project Config"))
                         Row(
                             modifier = Modifier

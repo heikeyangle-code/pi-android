@@ -50,7 +50,6 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
@@ -72,6 +71,7 @@ import app.pi.ui.settings.PiEditorField
 import app.pi.ui.settings.PiSettingsMetrics
 import app.pi.ui.theme.PiSpacing
 import app.pi.ui.theme.PiTheme
+import app.pi.ui.components.rememberPiClipboard
 
 /**
  * 扩展阻塞式交互弹窗宿主（对应 Pi SDK `ctx.ui.select` / `confirm` / `input` / `editor`）。
@@ -397,7 +397,7 @@ private fun EditorSheetContent(
     onAnswer: (String, ExtensionAnswer) -> Unit,
 ) {
     val lines = remember(draft) { if (draft.isEmpty()) 0 else draft.count { it == '\n' } + 1 }
-    val clipboard = LocalClipboardManager.current
+    val clipboard = rememberPiClipboard()
     val haptic = LocalHapticFeedback.current
 
     Column(
@@ -445,7 +445,7 @@ private fun EditorSheetContent(
                         .background(PiTheme.palette.accent.copy(alpha = 0.12f))
                         .clickable(role = Role.Button) {
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            val clip = clipboard.getText()?.text
+                            val clip = clipboard.readText()
                             if (!clip.isNullOrEmpty()) onDraftChange(if (draft.isEmpty()) clip else draft + clip)
                         }
                         .padding(horizontal = 11.dp, vertical = 6.dp),

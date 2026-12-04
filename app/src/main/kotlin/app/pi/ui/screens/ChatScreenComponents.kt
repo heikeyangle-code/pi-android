@@ -49,8 +49,6 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import app.pi.protocol.TranscriptItem
@@ -62,6 +60,8 @@ import app.pi.ui.theme.PiSpacing
 import app.pi.ui.theme.PiTheme
 import app.pi.ui.theme.contrastOn
 import kotlinx.coroutines.delay
+import androidx.compose.ui.platform.LocalView
+import app.pi.ui.components.PiTactile
 
 /** `Icon`'s default box, which is what the 「加载更早」 row's glyph measures at. */
 private val EARLIER_ROW_ICON = 24.dp
@@ -325,7 +325,7 @@ internal fun ScrollArrowButton(
     dimmed: Boolean = false,
 ) {
     val palette = PiTheme.palette
-    val haptic = LocalHapticFeedback.current
+    val view = LocalView.current
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val scale by animateFloatAsState(
@@ -367,7 +367,7 @@ internal fun ScrollArrowButton(
                 indication = ripple(color = palette.accent),
                 onClickLabel = label,
                 onClick = {
-                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    PiTactile.tick(view)
                     onClick()
                 },
             )

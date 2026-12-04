@@ -32,7 +32,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -61,6 +60,7 @@ import app.pi.ui.settings.PiSettingsSwitch
 import app.pi.ui.theme.PiSpacing
 import app.pi.ui.theme.PiTheme
 import kotlinx.coroutines.launch
+import androidx.compose.ui.graphics.graphicsLayer
 
 /**
  * 一类资源（扩展 / 技能 / 提示模板 / 主题）的列表：**开关清单**（pi 的 `pi config`，含没开的）按来源分段，
@@ -184,10 +184,10 @@ internal fun ResourceTypeScreen(
                 item { PiInfoNote(if (query.isBlank()) emptyHint(type) else tr("没有匹配「$query」的${type.label}。", "No ${type.label} matching \"$query\".")) }
             }
             sections.forEach { section ->
-                item(key = "s:${section.group.key}") {
+                item(key = "s:${section.group.key}", contentType = "resource_section") {
                     Column(verticalArrangement = Arrangement.spacedBy(PiSpacing.small)) {
                         ModelsSectionLabel(sectionTitle(section))
-                        ModelsCard(modifier = Modifier.alpha(if (section.inherited) 0.75f else 1f)) {
+                        ModelsCard(modifier = Modifier.graphicsLayer { alpha = if (section.inherited) 0.75f else 1f }) {
                             Column {
                                 section.rows.forEachIndexed { i, row ->
                                     if (i > 0) ModelsDivider()
@@ -329,7 +329,7 @@ private fun OverrideChip(item: PiResourceCatalog.Item, effective: Boolean, enabl
         shape = RoundedCornerShape(9.dp),
         color = bg,
         border = BorderStroke(PiSpacing.hairlineThin, border),
-        modifier = Modifier.alpha(if (enabled) 1f else 0.45f),
+        modifier = Modifier.graphicsLayer { alpha = if (enabled) 1f else 0.45f },
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),

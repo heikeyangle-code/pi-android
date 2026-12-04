@@ -1,8 +1,10 @@
 package app.pi.ui.screens
 
 import app.pi.i18n.tr
+import androidx.compose.runtime.Immutable
 
 /** One file this session touched, as the project screen shows it. */
+@Immutable
 internal data class ProjectFile(
     /** pi's argument spelling, i.e. the path it was handed — not a host path. */
     val path: String,

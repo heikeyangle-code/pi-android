@@ -109,6 +109,8 @@ import app.pi.ui.theme.PiSpacing
 import app.pi.ui.theme.PiTheme
 import app.pi.ui.theme.contrastOn
 import java.util.Locale
+import androidx.compose.ui.platform.LocalView
+import app.pi.ui.components.PiTactile
 
 private const val COMPOSER_BORDER_MS = 160
 private const val COMPOSER_FADE_MS = 160
@@ -176,6 +178,7 @@ internal fun Composer(
 ) {
     val palette = PiTheme.palette
     val haptic = LocalHapticFeedback.current
+    val view = LocalView.current
     val isBash = bashModeOf(draft)
     val isBashExcluded = bashExcludedOf(draft)
 
@@ -637,7 +640,7 @@ internal fun Composer(
                                 indication = LocalIndication.current,
                                 onClickLabel = tr("召回上一条消息（长按查看历史）", "Recall last prompt (long-press for history)"),
                                 onClick = {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    PiTactile.tick(view)
                                     onRecallLastPrompt()
                                 },
                                 onLongClickLabel = if (onOpenPromptHistory != null) tr("打开历史消息", "Open prompt history") else null,
@@ -668,11 +671,11 @@ internal fun Composer(
                         canSteer = canSteer,
                         canFollowUp = canFollowUp,
                         onSteer = {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            PiTactile.confirm(view)
                             onSteer()
                         },
                         onFollowUp = {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            PiTactile.confirm(view)
                             onFollowUp()
                         },
                     )
@@ -702,7 +705,7 @@ internal fun Composer(
                             role = Role.Button,
                             onClickLabel = tr("停止生成", "Stop generating"),
                             onClick = {
-                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                PiTactile.reject(view)
                                 onStop()
                             },
                         ),
@@ -772,7 +775,7 @@ internal fun Composer(
                             role = Role.Button,
                             onClickLabel = if (isBash) tr("运行命令", "Run command") else tr("发送", "Send"),
                             onClick = {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                PiTactile.confirm(view)
                                 onSend()
                             },
                         ),

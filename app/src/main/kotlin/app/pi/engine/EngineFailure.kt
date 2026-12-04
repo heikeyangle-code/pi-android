@@ -4,6 +4,7 @@ import app.pi.i18n.tr
 import app.pi.runtime.RuntimeProvisioner
 import app.pi.runtime.termux.GuestSystem
 import app.pi.runtime.termux.TermuxProvisioner
+import androidx.compose.runtime.Immutable
 
 /**
  * Dual-system-aware failure classification for the boot and recovery screen.
@@ -49,6 +50,7 @@ enum class EngineFailureKind {
 /**
  * Structured presentation model rendered by `BootScreen` on `Boot.Failed`.
  */
+@Immutable
 data class EngineFailure(
     val kind: EngineFailureKind,
     val system: GuestSystem = GuestSystem.Ubuntu,

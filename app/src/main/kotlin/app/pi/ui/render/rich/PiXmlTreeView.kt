@@ -17,7 +17,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -26,6 +25,7 @@ import androidx.compose.ui.unit.dp
 import app.pi.i18n.tr
 import app.pi.ui.theme.PiTheme
 import kotlinx.coroutines.delay
+import app.pi.ui.components.rememberPiClipboard
 
 /**
  * The Compose **XML tree** (`§七.2` of `docs/plans/rich-rendering-upgrade.md`).
@@ -72,7 +72,7 @@ fun PiXmlTreeView(
     val tree = result as? XmlTreeResult.Tree
     var mode by rememberSaveable(source, initialMode) { mutableStateOf(initialMode) }
 
-    val clipboard = LocalClipboardManager.current
+    val clipboard = rememberPiClipboard()
     var feedback by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(feedback) {
         if (feedback != null) {
@@ -104,7 +104,7 @@ fun PiXmlTreeView(
             PiXmlTreeBody(
                 root = tree.root,
                 onCopy = { text, label ->
-                    clipboard.setText(AnnotatedString(text))
+                    clipboard.copy(text)
                     feedback = tr("已复制$label", "Copied $label")
                 },
             )

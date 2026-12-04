@@ -21,7 +21,6 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
@@ -37,6 +36,7 @@ import app.pi.ui.components.PiType
 import app.pi.ui.theme.PiFontFeatures
 import app.pi.ui.theme.PiSpacing
 import app.pi.ui.theme.PiTheme
+import androidx.compose.ui.graphics.graphicsLayer
 
 /**
  * Quiet section header shared across dedicated modern settings screens.
@@ -99,7 +99,7 @@ internal fun PiInlineSegmentRow(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .alpha(if (enabled) 1f else 0.48f)
+            .graphicsLayer { alpha = if (enabled) 1f else 0.48f }
             .then(
                 if (highlighted) {
                     Modifier.drawBehind {
@@ -236,7 +236,7 @@ internal fun <T> PiInlinePresetRow(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .alpha(if (enabled) 1f else 0.48f)
+            .graphicsLayer { alpha = if (enabled) 1f else 0.48f }
             .then(
                 if (highlighted) {
                     Modifier.drawBehind {

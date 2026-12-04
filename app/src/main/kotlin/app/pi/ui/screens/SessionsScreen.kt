@@ -141,6 +141,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
+import app.pi.ui.components.PiSkeletonCard
+import app.pi.ui.components.PiTactile
+import app.pi.ui.components.rememberPiShimmerPhase
+import androidx.compose.ui.platform.LocalView
 
 private data class SessionsOverlaySlice(
     val sessionFile: String?,
@@ -190,6 +194,7 @@ fun SessionsScreen(
 ) {
     val list by session.sessionList.collectAsStateWithLifecycle()
     val haptics = LocalHapticFeedback.current
+    val hostView = LocalView.current
     // 仅订阅会话列表/会话树所需字段，避免后台流式生成逐 token 触发整张覆盖层重组。
     val sessionSlice by remember(session) {
         session.state.map { it.toSessionsOverlaySlice() }.distinctUntilChanged()
@@ -605,7 +610,7 @@ fun SessionsScreen(
                             ) {
                                 if (searching) {
                                     // 对照官方 SDK：搜索态严格保留相关度/时间平铺排序，不打散分组。
-                                    itemsIndexed(rows, key = { _, r -> r.file.absolutePath }) { index, summary ->
+                                    itemsIndexed(rows, key = { _, r -> r.file.absolutePath }, contentType = { _, _ -> "session_row" }) { index, summary ->
                                         val isActive = summary.isCurrent || (activeFile != null && summary.file.name == activeFile)
                                         val wsLabel = WorkspaceChoice.sessionGroupLabel(
                                             summary.cwd.trimEnd('/'),
@@ -622,7 +627,7 @@ fun SessionsScreen(
                                             forkedFrom = forkParentNames[summary.file.absolutePath],
                                             workspaceTag = wsLabel,
                                             onOpen = {
-                                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                PiTactile.click(hostView)
                                                 if (!isActive) session.switchSession(summary)
                                                 onOpenChat()
                                             },
@@ -635,7 +640,7 @@ fun SessionsScreen(
                                 } else {
                                     visibleGroups.forEach { group ->
                                         val collapsed = group.cwd in collapsedGroups
-                                        item(key = "hdr:${group.cwd}") {
+                                        item(key = "hdr:${group.cwd}", contentType = "group_hdr") {
                                             WorkspaceGroupHeader(
                                                 label = group.label,
                                                 count = group.rows.size,
@@ -643,7 +648,7 @@ fun SessionsScreen(
                                                 collapsed = collapsed,
                                                 alone = collapsed,
                                                 onToggle = {
-                                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                    PiTactile.tick(hostView)
                                                     collapsedGroups = if (group.cwd in collapsedGroups) {
                                                         collapsedGroups - group.cwd
                                                     } else {
@@ -653,11 +658,11 @@ fun SessionsScreen(
                                             )
                                         }
                                         if (collapsed) {
-                                            item(key = "gap:${group.cwd}") { Spacer(Modifier.height(10.dp)) }
+                                            item(key = "gap:${group.cwd}", contentType = "group_gap") { Spacer(Modifier.height(10.dp)) }
                                             return@forEach
                                         }
                                         if (group.rows.isEmpty()) {
-                                            item(key = "empty:${group.cwd}") {
+                                            item(key = "empty:${group.cwd}", contentType = "group_empty") {
                                                 Text(
                                                     tr("这个项目还没有会话", "No sessions in this project yet"),
                                                     modifier = Modifier
@@ -676,7 +681,7 @@ fun SessionsScreen(
                                                 )
                                             }
                                         }
-                                        itemsIndexed(group.rows, key = { _, r -> r.file.absolutePath }) { index, summary ->
+                                        itemsIndexed(group.rows, key = { _, r -> r.file.absolutePath }, contentType = { _, _ -> "session_row" }) { index, summary ->
                                             val isActive = summary.isCurrent || (activeFile != null && summary.file.name == activeFile)
                                             SessionListRow(
                                                 summary = summary,
@@ -687,7 +692,7 @@ fun SessionsScreen(
                                                 showPath = list.showPath,
                                                 forkedFrom = if (tree) null else forkParentNames[summary.file.absolutePath],
                                                 onOpen = {
-                                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                    PiTactile.click(hostView)
                                                     if (!isActive) session.switchSession(summary)
                                                     onOpenChat()
                                                 },
@@ -697,7 +702,7 @@ fun SessionsScreen(
                                                 },
                                             )
                                         }
-                                        item(key = "gap:${group.cwd}") { Spacer(Modifier.height(10.dp)) }
+                                        item(key = "gap:${group.cwd}", contentType = "group_gap") { Spacer(Modifier.height(10.dp)) }
                                     }
                                 }
                             }
@@ -1427,16 +1432,37 @@ private fun SessionFilterPill(
 
 @Composable
 private fun SessionsLoading(loaded: Int, total: Int) {
-    SessionsEmpty(
-        icon = Icons.Rounded.Schedule,
-        title = tr("正在读取会话…", "Loading sessions…"),
-        body = if (total > 0) {
-            tr("已读 $loaded/$total 个会话文件，读到的会陆续出现。", "Loaded $loaded/$total session files; results appear as they load.")
-        } else {
-            tr("正在打开会话目录，首次加载后再次打开即刻呈现。", "Opening session directory; reopening is instant once cached.")
-        },
-        progress = if (total > 0) (loaded.toFloat() / total).coerceIn(0f, 1f) else null,
-    )
+    val shimmer = rememberPiShimmerPhase()
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = PiSettingsMetrics.pageHorizontal, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        if (total > 0) {
+            Text(
+                text = tr(
+                    "正在读取会话 $loaded/$total…",
+                    "Loading sessions $loaded/$total…",
+                ),
+                style = PiTheme.text.meta.copy(fontFeatureSettings = "tnum"),
+                color = PiTheme.palette.muted,
+                modifier = Modifier.padding(horizontal = 4.dp),
+            )
+        }
+        PiSkeletonCard(
+            rows = 3,
+            phase = shimmer,
+            showLeading = false,
+            showTrailing = true,
+        )
+        PiSkeletonCard(
+            rows = 2,
+            phase = shimmer,
+            showLeading = false,
+            showTrailing = true,
+        )
+    }
 }
 
 @Composable

@@ -76,6 +76,7 @@ import app.pi.ui.theme.PiSpacing
 import app.pi.ui.theme.PiTheme
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonPrimitive
+import app.pi.ui.components.PiSkeletonCard
 
 /**
  * 「扩展与资源」——资源管理的**唯一**入口。
@@ -707,12 +708,16 @@ private fun ExtensionFlagsSheet(
             error?.let { Text(it, style = PiTheme.text.meta, color = PiTheme.palette.error) }
             val list = flags
             if (list == null) {
-                Text(tr("读取中…", "Loading…"), style = PiTheme.text.meta, color = PiTheme.palette.muted)
+                PiSkeletonCard(rows = 3, showLeading = false)
             } else if (list.isEmpty()) {
                 Text(tr("当前已加载的扩展没有声明任何 --flag 参数。", "No loaded extensions declare any --flag options."), style = PiTheme.text.meta, color = PiTheme.palette.muted)
             } else {
                 LazyColumn(verticalArrangement = Arrangement.spacedBy(PiSpacing.small)) {
-                    items(list.size) { i ->
+                    items(
+                        count = list.size,
+                        key = { i -> list[i].name },
+                        contentType = { i -> if (list[i].isBoolean) "flag_bool" else "flag_text" },
+                    ) { i ->
                         val f = list[i]
                         if (f.isBoolean) {
                             PiSettingsToggleRow(

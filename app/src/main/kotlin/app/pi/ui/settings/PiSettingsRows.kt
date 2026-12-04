@@ -28,8 +28,6 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -39,6 +37,9 @@ import app.pi.ui.components.EffectiveKind
 import app.pi.ui.components.PiType
 import app.pi.ui.theme.PiSpacing
 import app.pi.ui.theme.PiTheme
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalView
+import app.pi.ui.components.PiTactile
 
 /**
  * Unified settings rows:
@@ -60,17 +61,17 @@ fun PiSettingRow(
 ) {
     when (setting.kind) {
         PiRowKind.Switch -> {
-            val haptic = LocalHapticFeedback.current
+            val view = LocalView.current
             PiSettingsRowShell(
                 highlighted = highlighted,
                 modifier = modifier
-                    .alpha(if (enabled) 1f else 0.45f)
+                    .graphicsLayer { alpha = if (enabled) 1f else 0.45f }
                     .toggleable(
                         value = checked,
                         enabled = enabled,
                         role = Role.Switch,
                         onValueChange = { next ->
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            PiTactile.toggle(view, next)
                             onToggle(next)
                         },
                     ),
@@ -153,17 +154,17 @@ internal fun PiSettingsToggleRow(
     enabled: Boolean = true,
     supportingTone: Color? = null,
 ) {
-    val haptic = LocalHapticFeedback.current
+    val view = LocalView.current
     PiSettingsRowShell(
         highlighted = false,
         modifier = modifier
-            .alpha(if (enabled) 1f else 0.45f)
+            .graphicsLayer { alpha = if (enabled) 1f else 0.45f }
             .toggleable(
                 value = checked,
                 enabled = enabled,
                 role = Role.Switch,
                 onValueChange = { next ->
-                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    PiTactile.toggle(view, next)
                     onCheckedChange(next)
                 },
             ),

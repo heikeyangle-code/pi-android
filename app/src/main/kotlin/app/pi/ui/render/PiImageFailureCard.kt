@@ -25,14 +25,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.platform.LocalClipboardManager
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.pi.i18n.tr
 import app.pi.ui.theme.PiTheme
 import kotlinx.coroutines.delay
+import app.pi.ui.components.rememberPiClipboard
 
 /**
  * 图片取不到字节时画的占位：Markdown 图片与 HTML `<img>` 共用，和其它卡片同一套语言
@@ -51,7 +50,7 @@ internal fun PiImageFailureCard(
     modifier: Modifier = Modifier,
 ) {
     val palette = PiTheme.palette
-    val clipboard = LocalClipboardManager.current
+    val clipboard = rememberPiClipboard()
     var copied by remember { mutableStateOf(false) }
     LaunchedEffect(copied) {
         if (copied) {
@@ -71,7 +70,7 @@ internal fun PiImageFailureCard(
             .then(
                 if (full != null) {
                     Modifier.clickable(onClickLabel = tr("复制图片地址", "Copy image URL")) {
-                        clipboard.setText(AnnotatedString(full))
+                        clipboard.copy(full)
                         copied = true
                     }
                 } else {

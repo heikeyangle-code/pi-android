@@ -33,9 +33,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.lerp
-import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -46,6 +44,7 @@ import app.pi.ui.extension.chromeSpans
 import app.pi.ui.extension.chromeText
 import app.pi.ui.theme.PiTheme
 import kotlinx.coroutines.delay
+import app.pi.ui.components.rememberPiClipboard
 
 private const val COLLAPSE_LINE_LIMIT = 4
 private const val COLLAPSE_CHAR_LIMIT = 180
@@ -63,7 +62,7 @@ fun NoticeBlock(
     showTimestamps: Boolean = false,
 ) {
     val palette = PiTheme.palette
-    val clipboard = LocalClipboardManager.current
+    val clipboard = rememberPiClipboard()
     val displayRaw = item.text.ifEmpty { tr("（无内容）", "(Empty)") }
     val spans = remember(displayRaw) { chromeSpans(displayRaw) }
     val plainText = remember(item.text) { chromeText(item.text) }
@@ -83,7 +82,7 @@ fun NoticeBlock(
 
     val copyPlainText: () -> Unit = {
         if (plainText.isNotEmpty()) {
-            clipboard.setText(AnnotatedString(plainText))
+            clipboard.copy(plainText)
             copied = true
         }
     }

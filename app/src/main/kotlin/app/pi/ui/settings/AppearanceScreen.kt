@@ -57,7 +57,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -95,6 +94,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonPrimitive
+import androidx.compose.ui.graphics.graphicsLayer
 
 /**
  * 现代 Material 3 外观设置专页：
@@ -1708,7 +1708,7 @@ private fun InlineSegmentRow(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .alpha(if (enabled) 1f else 0.48f)
+            .graphicsLayer { alpha = if (enabled) 1f else 0.48f }
             .padding(
                 horizontal = PiSettingsMetrics.rowPaddingHorizontal,
                 vertical = 11.dp,
@@ -1795,7 +1795,7 @@ private fun AppearanceSwitchRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .alpha(if (enabled) 1f else 0.48f)
+            .graphicsLayer { alpha = if (enabled) 1f else 0.48f }
             .clickable(enabled = enabled) { onCheckedChange(!checked) }
             .padding(
                 horizontal = PiSettingsMetrics.rowPaddingHorizontal,

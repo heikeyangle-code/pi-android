@@ -28,6 +28,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ContentCopy
+import app.pi.ui.components.rememberPiClipboard
 
 /**
  * Third-party licence notices for what this app distributes.
@@ -185,7 +186,7 @@ private fun LicenceTextScreen(
         value = withContext(Dispatchers.IO) { readAsset(context, notice.file) }
     }
     val bodyScroll = rememberScrollState()
-    val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
+    val clipboard = rememberPiClipboard()
     val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
     var copied by remember(notice.file) { mutableStateOf(false) }
     Column(Modifier.fillMaxSize().settingsPageTopInset(contentPadding)) {
@@ -198,7 +199,7 @@ private fun LicenceTextScreen(
                 if (copyable != null) {
                     app.pi.ui.PiTopBarIcon(
                         onClick = {
-                            clipboard.setText(androidx.compose.ui.text.AnnotatedString(copyable))
+                            clipboard.copy(copyable)
                             haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
                             copied = true
                         },
