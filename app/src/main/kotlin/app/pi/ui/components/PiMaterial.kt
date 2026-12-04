@@ -140,7 +140,8 @@ fun piMaterialSpec(depth: PiDepth): PiMaterialSpec {
  * @param containerColor the surface's own colour. The gradient lifts *from* it,
  *   so a caller never has to compute a lighter top stop.
  * @param borderColor overrides the bottom rim colour (a semantic tone for a
- *   selected or destructive surface); `null` uses `borderMuted`.
+ *   selected or destructive surface) and is used **as given**, alpha included;
+ *   `null` uses `borderMuted` at the level's own strength.
  * @param borderWidth the rim's width; 0.dp draws no rim at all.
  * @param shadowColor tints the shadow — a filled accent button casts an accent
  *   glow instead of a grey one. `null` is black.
@@ -176,7 +177,11 @@ fun Modifier.piSurface(
         )
     }
     val rimBrush = remember(palette.borderMuted, borderColor, resolvedRimTop, spec.rimBottomAlpha) {
-        val bottom = (borderColor ?: palette.borderMuted).copy(alpha = spec.rimBottomAlpha)
+        // An explicit rim colour is used **as given**. The level's own bottom alpha
+        // exists to keep the *default* hairline quiet; a caller that passes an
+        // accent or error rim has already chosen its strength, and multiplying it
+        // again would silently halve every selected / destructive border in the app.
+        val bottom = borderColor ?: palette.borderMuted.copy(alpha = spec.rimBottomAlpha)
         val top = Color.White.copy(alpha = resolvedRimTop)
         Brush.verticalGradient(colors = listOf(top, bottom))
     }
