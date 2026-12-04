@@ -900,6 +900,28 @@ object VideoComposeEngine {
         return JSONObject()
     }
 
+    /**
+     * Checks via Android's [MediaMetadataRetriever] whether [uri] actually contains an audio track.
+     * Note: AOSP returns `"yes"` when present and `null` (not `"no"`) when absent — so if the
+     * container is a valid video (`HAS_VIDEO == "yes"`) with `HAS_AUDIO != "yes"`, it is video-only
+     * (e.g. `shader_render` / `web_render` output) and must be treated as silence in audio-only passes.
+     */
+    private fun probeHasAudioTrack(context: Context, uri: Uri): Boolean {
+        val mmr = MediaMetadataRetriever()
+        return try {
+            mmr.setDataSource(context, uri)
+            val hasAudio = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_AUDIO)
+            if (hasAudio.equals("yes", ignoreCase = true)) return true
+            val hasVideo = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_VIDEO)
+            if (hasVideo.equals("yes", ignoreCase = true)) return false
+            true
+        } catch (_: Throwable) {
+            true
+        } finally {
+            runCatching { mmr.release() }
+        }
+    }
+
     private fun buildPrimaryAudioOnlySequenceForAnalysis(context: Context, clipsJson: JSONArray): EditedMediaItemSequence? {
         val seqBuilder = EditedMediaItemSequence.Builder(setOf(C.TRACK_TYPE_AUDIO))
         var added = 0
@@ -911,7 +933,8 @@ object VideoComposeEngine {
             val isImage = isImageSource(context, uri, source, clip) || clip.has("freezeAtMs")
             val removeAudio = clip.optBoolean("removeAudio", false)
             val gapMs = clip.optLong("gapMs", 0L).coerceAtLeast(0L)
-            if (isImage || removeAudio) {
+            val hasAudio = !isImage && !removeAudio && probeHasAudioTrack(context, uri)
+            if (isImage || removeAudio || !hasAudio) {
                 val dur = if (isImage) {
                     clip.optLong("durationMs", DEFAULT_IMAGE_DURATION_MS).coerceAtLeast(100L)
                 } else {
@@ -1032,10 +1055,11 @@ object VideoComposeEngine {
                 val clipUri = MediaPathResolver.resolveInputUri(context, rawSrc)
                 val clipIsImage = isImageSource(context, clipUri, rawSrc, clip) || clip.has("freezeAtMs")
                 val clipRemovesAudio = clip.optBoolean("removeAudio", false)
-                if (clipIsImage || clipRemovesAudio) {
+                val clipHasAudio = !clipIsImage && !clipRemovesAudio && probeHasAudioTrack(context, clipUri)
+                if (clipIsImage || clipRemovesAudio || !clipHasAudio) {
                     // In audio-only mode (2-pass LUFS pre-pass or audio-only container export),
-                    // image/freeze/muted clips contribute silence rather than crashing Media3's
-                    // invariant that an EditedMediaItem cannot remove both video and audio.
+                    // image/freeze/muted/video-only clips contribute silence rather than crashing
+                    // Media3's AssetLoader or violating !removeVideo || !removeAudio.
                     pendingAudioOnlyGapMs += slot.leadingGapMs + clipTimingInputs[i].durationMs
                     continue
                 }
