@@ -224,18 +224,13 @@ object DeviceBridgeController {
             put("endpoints", JSONArray(DeviceBridgeRouter.ENDPOINTS))
         }.toString(2)
 
-        val targets = mutableListOf<File>()
-        targets.add(File(paths.agentDir, TOKEN_FILE_NAME))
-        val rootfsRoot = File(paths.rootfs, "root/.pi")
-        if (paths.rootfs.isDirectory) {
-            targets.add(File(rootfsRoot, TOKEN_FILE_NAME))
-            val ubuntuAgentToken = File(paths.ubuntuAgentDir, TOKEN_FILE_NAME)
-            if (ubuntuAgentToken !in targets) targets.add(ubuntuAgentToken)
-        }
-        if (paths.termux.root.isDirectory || paths.activeSystem == app.pi.runtime.termux.GuestSystem.Termux) {
-            targets.add(paths.termux.bridgeFile)
-            val termuxAgentToken = File(paths.termux.agentDir, TOKEN_FILE_NAME)
-            if (termuxAgentToken !in targets) targets.add(termuxAgentToken)
+        val targets = buildList {
+            add(File(paths.agentDir, TOKEN_FILE_NAME))
+            for (sysLayout in paths.allLayouts()) {
+                for (candidate in sysLayout.bridgeTokenFiles()) {
+                    if (candidate !in this) add(candidate)
+                }
+            }
         }
 
         val written = mutableListOf<String>()

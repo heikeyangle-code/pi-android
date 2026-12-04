@@ -5,8 +5,6 @@ import app.pi.engine.PiEngineHost
 import app.pi.runtime.GuestWorkspacePath
 import app.pi.runtime.PiPaths
 import app.pi.runtime.PiProjectConfig
-import app.pi.runtime.termux.GuestSystem
-import app.pi.runtime.termux.TermuxProvisioner
 import java.io.File
 
 /**
@@ -86,24 +84,9 @@ class AgentLayout(
      */
     fun ensureAgentMirrorDir(): Boolean = agentMirrorDir.isDirectory || agentMirrorDir.mkdirs()
 
-    val guestEngineCli: String
-        get() = if (paths.activeSystem == GuestSystem.Termux) {
-            val bundle = File(paths.termux.piEngineDir, "dist/bundle/cli.js")
-            if (bundle.isFile) {
-                "${paths.termux.canonicalPiDirPath()}/dist/bundle/cli.js"
-            } else {
-                "${paths.termux.canonicalPiDirPath()}/dist/cli.js"
-            }
-        } else {
-            "${PiEngineHost.ENGINE_GUEST_ROOT}/node_modules/${PiEngineHost.PI_PACKAGE}/dist/cli.js"
-        }
+    val guestEngineCli: String get() = paths.layout().guestEngineCli
 
-    val guestNode: String
-        get() = if (paths.activeSystem == GuestSystem.Termux) {
-            paths.termux.canonicalNodePath()
-        } else {
-            "/opt/node/bin/node"
-        }
+    val guestNode: String get() = paths.layout().guestNode
 
     /**
      * The host-side `<cwd>/.pi` for this workspace — pi's project config directory,
@@ -115,18 +98,9 @@ class AgentLayout(
      */
     fun hostProjectConfigDir(): File = PiProjectConfig.root(hostWorkspace)
 
-    fun runtimeReady(): Boolean = if (paths.activeSystem == GuestSystem.Termux) {
-        TermuxProvisioner.isReady(paths.termux)
-    } else {
-        paths.rootfs.isDirectory && paths.prootBinary().isFile && paths.prootLoader().isFile
-    }
+    fun runtimeReady(): Boolean = paths.layout().isRuntimeReady()
 
-    fun engineInstalled(): Boolean = if (paths.activeSystem == GuestSystem.Termux) {
-        File(paths.termux.piEngineDir, "dist/bundle/cli.js").isFile ||
-            File(paths.termux.piEngineDir, "dist/cli.js").isFile
-    } else {
-        File(paths.rootfs, guestEngineCli.removePrefix("/")).isFile
-    }
+    fun engineInstalled(): Boolean = paths.layout().isEngineInstalled()
 
     companion object {
         /** pi 在 guest 里的家目录（会话树等界面把它缩成 `~`，同 SDK `shortenHomePath`）。 */

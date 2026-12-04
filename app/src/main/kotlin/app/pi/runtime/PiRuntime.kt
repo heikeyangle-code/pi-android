@@ -54,38 +54,33 @@ class PiPaths(
      *  - Ubuntu: `<rootfs>/root/.pi/agent` (guest `/root/.pi/agent`, zero-bind)
      *  - Termux: `<files>/tmx/home/.pi/agent` (native `$HOME/.pi/agent`, fully isolated)
      */
-    val agentDir: File
-        get() = if (activeSystem == GuestSystem.Termux) termux.agentDir else ubuntuAgentDir
+    /** Single factory returning the polymorphic [ActiveSystemLayout] for [activeSystem]. */
+    fun layout(): ActiveSystemLayout = when (activeSystem) {
+        GuestSystem.Ubuntu -> UbuntuSystemLayout(this)
+        GuestSystem.Termux -> TermuxSystemLayout(this)
+    }
+
+    /** Both system layouts (used when syncing shared host resources like bridge tokens). */
+    fun allLayouts(): List<ActiveSystemLayout> = listOf(
+        UbuntuSystemLayout(this),
+        TermuxSystemLayout(this),
+    )
+
+    val agentDir: File get() = layout().hostAgentDir
 
     /**
      * Active system's sandbox projects root:
      *  - Ubuntu: `<rootfs>/root/projects` (guest `/root/projects`)
      *  - Termux: `<files>/tmx/home/projects` (native `$HOME/projects`, fully isolated)
      */
-    val projectsRoot: File
-        get() = if (activeSystem == GuestSystem.Termux) termux.projectsRoot else ubuntuProjectsRoot
+    val projectsRoot: File get() = layout().hostProjectsRoot
 
-    fun guestHome(): String =
-        if (activeSystem == GuestSystem.Termux) termux.canonicalHomePath() else "/root"
-
-    fun guestAgentDir(): String =
-        if (activeSystem == GuestSystem.Termux) termux.canonicalAgentDirPath() else "/root/.pi/agent"
-
-    fun guestProjectsRoot(): String =
-        if (activeSystem == GuestSystem.Termux) termux.canonicalProjectsRootPath() else GuestWorkspacePath.PROJECTS_ROOT_GUEST
-
-    fun guestBridgeFile(): String =
-        if (activeSystem == GuestSystem.Termux) termux.canonicalBridgeFilePath() else "/root/.pi/device-bridge.json"
-
-    fun hostBridgeFile(): File =
-        if (activeSystem == GuestSystem.Termux) termux.bridgeFile else File(rootfs, "root/.pi/device-bridge.json")
-
-    fun hostToGuest(host: File): String =
-        if (activeSystem == GuestSystem.Termux) {
-            TermuxPaths.normalizeAndroidDataPath(host.absolutePath)
-        } else {
-            GuestWorkspacePath.hostToGuest(rootfs, host)
-        }
+    fun guestHome(): String = layout().guestHome
+    fun guestAgentDir(): String = layout().guestAgentDir
+    fun guestProjectsRoot(): String = layout().guestProjectsRoot
+    fun guestBridgeFile(): String = layout().guestBridgeFile
+    fun hostBridgeFile(): File = layout().hostBridgeFile
+    fun hostToGuest(host: File): String = layout().hostToGuest(host)
 
     /**
      * This app's own durable directory: `<files>/pi/persist`.

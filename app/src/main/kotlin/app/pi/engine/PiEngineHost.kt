@@ -466,14 +466,16 @@ class PiEngineHost(private val appContext: Context) {
                 publish(null)
             }
 
-            if (paths.activeSystem == app.pi.runtime.termux.GuestSystem.Termux) {
-                return@withContext bootTermuxLocked(
+            when (val activeLayout = paths.layout()) {
+                is app.pi.runtime.TermuxSystemLayout -> return@withContext bootTermuxLocked(
+                    activeLayout = activeLayout,
                     revision = revision,
                     workspaceProvider = workspaceProvider,
                     onStep = onStep,
                     launch = launch,
                     rebuild = rebuild,
                 )
+                is app.pi.runtime.UbuntuSystemLayout -> Unit
             }
 
             // 1. Runtime payload (Ubuntu 24.04 container).
@@ -1053,22 +1055,18 @@ class PiEngineHost(private val appContext: Context) {
      * per-payload state at all. If the two ever disagree the consequence is a refused
      * restart, never a deletion.
      */
-    private fun stampMatches(revision: String): Boolean {
-        if (paths.activeSystem == app.pi.runtime.termux.GuestSystem.Termux) {
-            return app.pi.runtime.termux.TermuxProvisioner.isReady(paths.termux)
-        }
-        if (!paths.rootfs.isDirectory) return false
-        return paths.stampRevision() == revision
-    }
+    private fun stampMatches(revision: String): Boolean =
+        paths.layout().isStampCurrent(revision)
 
     private suspend fun bootTermuxLocked(
+        activeLayout: app.pi.runtime.TermuxSystemLayout,
         revision: String,
         workspaceProvider: () -> File,
         onStep: (RuntimeProvisioner.Step) -> Unit,
         launch: PiLaunchOptions,
         rebuild: Boolean,
     ): Boot = withContext(Dispatchers.IO) {
-        val termuxPaths = paths.termux
+        val termuxPaths = activeLayout.termux
         val provisionError = runCatching {
             app.pi.runtime.termux.TermuxProvisioner(appContext, termuxPaths).ensureReady(
                 revision = revision,
@@ -1134,7 +1132,7 @@ class PiEngineHost(private val appContext: Context) {
         }
         spawned.fold(
             onSuccess = { session ->
-                activeSystem = app.pi.runtime.termux.GuestSystem.Termux
+                activeSystem = activeLayout.system
                 activeEngine = null
                 session.onRecordProblem = { message -> Log.w(TAG, message) }
                 engineLaunch = null

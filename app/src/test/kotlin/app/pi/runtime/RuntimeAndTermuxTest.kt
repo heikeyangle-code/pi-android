@@ -402,4 +402,22 @@ class RuntimeAndTermuxTest {
         }
         return out.toByteArray()
     }
+
+    @Test
+    fun `ActiveSystemLayout polymorphically resolves Ubuntu vs Termux without caller branches`() {
+        val filesDir = File("/data/data/app.pi/files")
+        val libDir = File("/data/app/app.pi/lib/arm64")
+
+        val ubuntuLayout = PiPaths(filesDir, libDir, systemOverride = GuestSystem.Ubuntu).layout()
+        val termuxLayout = PiPaths(filesDir, libDir, systemOverride = GuestSystem.Termux).layout()
+
+        assertTrue(ubuntuLayout is UbuntuSystemLayout)
+        assertTrue(termuxLayout is TermuxSystemLayout)
+        assertEquals("/root", ubuntuLayout.guestHome)
+        assertEquals("/data/data/app.pi/files/tmx/home", termuxLayout.guestHome)
+        assertEquals("/opt/node/bin/node", ubuntuLayout.guestNode)
+        assertEquals("/data/data/app.pi/files/tmx/usr/bin/node", termuxLayout.guestNode)
+        assertEquals(null, ubuntuLayout.nativeCommandPlan("echo hi", "/root", emptyMap()))
+        assertNotEquals(null, termuxLayout.nativeCommandPlan("echo hi", termuxLayout.guestHome, emptyMap()))
+    }
 }

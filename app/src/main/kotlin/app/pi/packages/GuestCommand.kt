@@ -155,8 +155,14 @@ class GuestCommand(private val layout: AgentLayout) {
          */
         onOutput: ((String) -> Unit)? = null,
     ): Outcome {
-        if (layout.paths.activeSystem == app.pi.runtime.termux.GuestSystem.Termux) {
-            return runInTermux(guestCommand, cwd, timeoutMs, extraEnv, onOutput)
+        val nativePlan = layout.paths.layout().nativeCommandPlan(
+            guestCommand = guestCommand,
+            cwd = cwd,
+            extraEnv = ENV + agentDirEnv() + extraEnv,
+            fallbackWorkDir = layout.hostWorkspace,
+        )
+        if (nativePlan != null) {
+            return runNativePlan(nativePlan, guestCommand, timeoutMs, onOutput)
         }
         val selection = RuntimeSelection.of(layout.paths)
         val binds = bindList()
@@ -188,26 +194,15 @@ class GuestCommand(private val layout: AgentLayout) {
         return first.outcome.copy(notes = plan.notes)
     }
 
-    private fun runInTermux(
+    private fun runNativePlan(
+        plan: app.pi.runtime.ActiveSystemLayout.NativeCommandPlan,
         guestCommand: String,
-        cwd: String,
         timeoutMs: Long,
-        extraEnv: Map<String, String>,
         onOutput: ((String) -> Unit)?,
     ): Outcome {
-        val termux = layout.paths.termux
-        val argv = app.pi.runtime.termux.TermuxEnvironment.buildShellCommand(termux, guestCommand)
-        val env = ENV + agentDirEnv() + extraEnv
-        val workDir = java.io.File(cwd).takeIf { it.isDirectory }
-            ?: layout.hostWorkspace.apply { mkdirs() }
+        val argv = plan.argv
         val process = try {
-            val builder = app.pi.runtime.termux.TermuxEnvironment.configureProcessBuilder(
-                ProcessBuilder(argv),
-                paths = termux,
-                cwd = workDir,
-                extraEnv = env,
-            )
-            app.pi.runtime.PersistentProcessSpawner.start(builder)
+            app.pi.runtime.PersistentProcessSpawner.start(plan.builder)
         } catch (error: Throwable) {
             return Outcome(
                 argv = argv,

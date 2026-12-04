@@ -43,11 +43,20 @@ object PtyLauncher {
         guestCwdOverride: String? = null,
         command: String = DEFAULT_COMMAND,
         allowProroot: Boolean = true,
+    ): DirectPtyPlan = pathsFor(context).layout().prepareDirectPty(
+        context = context,
+        guestCwdOverride = guestCwdOverride,
+        command = command,
+        allowProroot = allowProroot,
+    )
+
+    internal fun prepareUbuntuDirectPty(
+        context: Context,
+        paths: PiPaths,
+        guestCwdOverride: String?,
+        command: String,
+        allowProroot: Boolean,
     ): DirectPtyPlan {
-        val paths = pathsFor(context)
-        if (paths.activeSystem == GuestSystem.Termux) {
-            return prepareTermuxDirectPty(context, paths, guestCwdOverride, command)
-        }
         val storage = android.os.Environment.getExternalStorageDirectory()
         val workspace = workspaceHost(context)
         val projectGuestPath = GuestWorkspacePath.hostToGuest(paths.rootfs, workspace)
@@ -124,7 +133,7 @@ object PtyLauncher {
         )
     }
 
-    private fun prepareTermuxDirectPty(
+    internal fun prepareTermuxDirectPty(
         context: Context,
         paths: PiPaths,
         guestCwdOverride: String?,
