@@ -908,11 +908,22 @@ object VideoComposeEngine {
             val source = clip.optString("source").trim()
             if (source.isEmpty()) continue
             val uri = MediaPathResolver.resolveInputUri(context, source)
-            val isImage = isImageSource(context, uri, source, clip)
+            val isImage = isImageSource(context, uri, source, clip) || clip.has("freezeAtMs")
             val removeAudio = clip.optBoolean("removeAudio", false)
             val gapMs = clip.optLong("gapMs", 0L).coerceAtLeast(0L)
             if (isImage || removeAudio) {
-                val dur = clip.optLong("durationMs", DEFAULT_IMAGE_DURATION_MS).coerceAtLeast(100L)
+                val dur = if (isImage) {
+                    clip.optLong("durationMs", DEFAULT_IMAGE_DURATION_MS).coerceAtLeast(100L)
+                } else {
+                    val speed = clip.optDouble("speed", 1.0).toFloat().takeIf { !it.isNaN() && it > 0f } ?: 1f
+                    val sMs = if (clip.has("startMs")) clip.optLong("startMs", -1L) else -1L
+                    val eMs = when {
+                        clip.has("endMs") -> clip.optLong("endMs", -1L)
+                        clip.has("durationMs") -> (if (sMs >= 0L) sMs else 0L) + clip.optLong("durationMs", 0L)
+                        else -> -1L
+                    }
+                    resolveEffectiveDurationMs(context, uri, clip, sMs, eMs, speed).coerceAtLeast(100L)
+                }
                 seqBuilder.addGap((gapMs + dur) * 1000L)
                 continue
             }
@@ -1012,9 +1023,23 @@ object VideoComposeEngine {
         val clipPreBlurTargetSize = if (!hasMultiTrackVideoCompositor) explicitTargetOutSize else null
 
         val primaryClips = ArrayList<Pair<Long, ClipBuildResult>>(clipsJson.length())
+        var pendingAudioOnlyGapMs = 0L
         for (i in 0 until clipsJson.length()) {
             val clip = clipsJson.optJSONObject(i)!!
             val slot = timelinePlan.slots[i]
+            if (forceRemoveVideo) {
+                val rawSrc = clip.optString("source").trim()
+                val clipUri = MediaPathResolver.resolveInputUri(context, rawSrc)
+                val clipIsImage = isImageSource(context, clipUri, rawSrc, clip) || clip.has("freezeAtMs")
+                val clipRemovesAudio = clip.optBoolean("removeAudio", false)
+                if (clipIsImage || clipRemovesAudio) {
+                    // In audio-only mode (2-pass LUFS pre-pass or audio-only container export),
+                    // image/freeze/muted clips contribute silence rather than crashing Media3's
+                    // invariant that an EditedMediaItem cannot remove both video and audio.
+                    pendingAudioOnlyGapMs += slot.leadingGapMs + clipTimingInputs[i].durationMs
+                    continue
+                }
+            }
             val transitionVideoEffects = slot.shaderAttachments.map { att ->
                 val glEffect = PiGlEffects.TransitionMaskGlEffect(
                     kind = att.kind,
@@ -1042,7 +1067,9 @@ object VideoComposeEngine {
                 extraAudioFadeOutMs = slot.audioFadeOutMs,
                 forceEqualPowerFade = slot.audioFadeInMs > 0L || slot.audioFadeOutMs > 0L,
             )
-            primaryClips.add(slot.leadingGapMs to builtClip)
+            val effectiveLeadingGapMs = slot.leadingGapMs + pendingAudioOnlyGapMs
+            pendingAudioOnlyGapMs = 0L
+            primaryClips.add(effectiveLeadingGapMs to builtClip)
         }
         val estimatedPrimaryDurationMs = timelinePlan.totalDurationMs
 
@@ -1081,12 +1108,14 @@ object VideoComposeEngine {
                 allRemoveAudio -> setOf(C.TRACK_TYPE_VIDEO)
                 else -> setOf(C.TRACK_TYPE_VIDEO, C.TRACK_TYPE_AUDIO)
             }
-            val primarySeqBuilder = EditedMediaItemSequence.Builder(primaryTrackTypes)
-            for ((gapMs, builtClip) in primaryClips) {
-                if (gapMs > 0L) primarySeqBuilder.addGap(gapMs * 1000L)
-                primarySeqBuilder.addItem(builtClip.item)
+            if (primaryClips.isNotEmpty()) {
+                val primarySeqBuilder = EditedMediaItemSequence.Builder(primaryTrackTypes)
+                for ((gapMs, builtClip) in primaryClips) {
+                    if (gapMs > 0L) primarySeqBuilder.addGap(gapMs * 1000L)
+                    primarySeqBuilder.addItem(builtClip.item)
+                }
+                sequences.add(primarySeqBuilder.build())
             }
-            sequences.add(primarySeqBuilder.build())
         }
 
         var hasExtraAudioTracks = false
@@ -1275,8 +1304,9 @@ object VideoComposeEngine {
         val transmuxVideo = !allRemoveVideo && outputSpec.optBoolean("transmuxVideo", false)
         val transmuxAudio = outputSpec.optBoolean("transmuxAudio", false)
 
-        val firstVideoClip = allVideoClips.firstOrNull() ?: primaryClips.first().second
-        val firstClipUri = firstVideoClip.uri
+        val firstClipUri = allVideoClips.firstOrNull()?.uri
+            ?: primaryClips.firstOrNull()?.second?.uri
+            ?: MediaPathResolver.resolveInputUri(context, clipsJson.optJSONObject(0)!!.optString("source").trim())
         val isMultiClipVideo = allVideoClips.size > 1 || trackOverlayMap.isNotEmpty()
         val enforceUniformCanvas = isMultiClipVideo && !transmuxVideo && !allRemoveVideo
 
@@ -1429,6 +1459,11 @@ object VideoComposeEngine {
             )
         }
 
+        if (sequences.isEmpty()) {
+            throw DeviceActionException(
+                DeviceDenial(DeviceDenial.BAD_REQUEST, "当前时间线不包含任何可分析或导出的有效音轨。"),
+            )
+        }
         val compBuilder = Composition.Builder(sequences)
         if (trackOverlayMap.isNotEmpty()) {
             val defaultSettings = StaticOverlaySettings.Builder().build()
