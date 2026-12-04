@@ -20,6 +20,7 @@ sealed interface ActiveSystemLayout {
     val system: GuestSystem
     val paths: PiPaths
 
+    val hostHome: File
     val hostAgentDir: File
     val hostProjectsRoot: File
     val hostBridgeFile: File
@@ -71,6 +72,7 @@ internal class UbuntuSystemLayout(
 ) : ActiveSystemLayout {
     override val system: GuestSystem = GuestSystem.Ubuntu
 
+    override val hostHome: File get() = File(paths.rootfs, "root")
     override val hostAgentDir: File get() = paths.ubuntuAgentDir
     override val hostProjectsRoot: File get() = paths.ubuntuProjectsRoot
     override val hostBridgeFile: File get() = File(paths.rootfs, "root/.pi/device-bridge.json")
@@ -134,6 +136,7 @@ internal class TermuxSystemLayout(
 
     override val system: GuestSystem = GuestSystem.Termux
 
+    override val hostHome: File get() = termux.home
     override val hostAgentDir: File get() = termux.agentDir
     override val hostProjectsRoot: File get() = termux.projectsRoot
     override val hostBridgeFile: File get() = termux.bridgeFile

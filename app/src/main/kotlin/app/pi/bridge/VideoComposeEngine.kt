@@ -1612,9 +1612,14 @@ object VideoComposeEngine {
         if (applyTransform) {
             val rotation = clip.optDouble("rotation", 0.0).toFloat()
             val scale = clip.optDouble("scale", 1.0).toFloat()
+            if (scale.isNaN() || scale == 0f) {
+                throw DeviceActionException(
+                    DeviceDenial(DeviceDenial.BAD_REQUEST, "$label.scale 不能为 0 或 NaN（推荐 0.05..4，负值可镜像翻转）。"),
+                )
+            }
             if (rotation != 0f || scale != 1f) {
                 appliedRotation = rotation
-                if (scale > 0f && !scale.isNaN()) appliedScale = scale
+                appliedScale = kotlin.math.abs(scale)
                 videoEffects.add(
                     ScaleAndRotateTransformation.Builder()
                         .setRotationDegrees(rotation)

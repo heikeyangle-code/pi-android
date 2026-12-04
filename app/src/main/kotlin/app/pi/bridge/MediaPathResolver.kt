@@ -32,11 +32,14 @@ object MediaPathResolver {
 
     private fun roots(context: Context, fallbackWorkspaceHost: String? = null): GuestPathRoots {
         val paths = piPaths(context)
+        val activeLayout = paths.layout()
         return GuestPathRoots(
             rootfs = paths.rootfs.absolutePath,
-            agentDir = paths.agentDir.absolutePath,
+            agentDir = activeLayout.hostAgentDir.absolutePath,
             workspaceHost = DeviceWorkspace.shellPath() ?: fallbackWorkspaceHost,
             storage = "/storage/emulated/0",
+            homeHost = activeLayout.hostHome.absolutePath,
+            ubuntuAgentDir = paths.ubuntuAgentDir.absolutePath,
         )
     }
 
@@ -53,6 +56,7 @@ object MediaPathResolver {
             DeviceWorkspace.shellPath()?.let { add(File(it)) }
             add(paths.rootfs)
             add(paths.termux.home)
+            add(paths.termux.usr)
             add(paths.termux.tmp)
             add(File(context.cacheDir, FALLBACK_OUT_SUBDIR))
             add(File(context.filesDir, FALLBACK_OUT_SUBDIR))

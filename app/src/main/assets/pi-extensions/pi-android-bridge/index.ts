@@ -84,8 +84,8 @@ const MEDIA_NAMESPACE = {
 	aliases: ["media", "android"],
 	description: "On-device Android gallery, video editing, GPU rendering, headless browser, and Shizuku tools.",
 	instructions: [
-		"Paths: workspace-relative paths, /root/... paths, and MediaStore content:// URIs all work (leading @ is stripped automatically).",
-		"Deferred tools discoverable via tool_search: web_browser, web_render, shader_render.",
+		"Paths: workspace-relative, ~/..., absolute guest/phone (/sdcard/...) paths, and MediaStore content:// URIs all work (leading @ stripped).",
+		"Call tool_search first before invoking deferred tools directly: web_browser, web_render, shader_render.",
 	].join("\n"),
 };
 
@@ -137,7 +137,7 @@ const MediaLibraryParams = Type.Object(
 		startMs: Type.Optional(Type.Number()),
 		endMs: Type.Optional(Type.Number()),
 		computeBeats: Type.Optional(Type.Boolean({ description: "analyze_audio: BPM/beats (def true)" })),
-		threshold: Type.Optional(Type.Number({ description: "scene_cuts: 0.05..0.95 (def 0.36)" })),
+		threshold: Type.Optional(Type.Number({ description: "scene_cuts: 0.10..0.90 (def 0.36)" })),
 		contactSheet: Type.Optional(Type.Boolean({ description: "scene_cuts: also render shot grid" })),
 	},
 	{
@@ -197,23 +197,23 @@ const ClipSpec = Type.Object(
 		maintainPitch: Type.Optional(Type.Boolean()),
 		removeAudio: Type.Optional(Type.Boolean()),
 		removeVideo: Type.Optional(Type.Boolean()),
-		rotation: Type.Optional(Type.Number()),
-		scale: Type.Optional(Type.Number()),
-		alpha: Type.Optional(Type.Number()),
+		rotation: Type.Optional(Type.Number({ description: "deg (def 0)" })),
+		scale: Type.Optional(Type.Number({ description: "multiplier (def 1)" })),
+		alpha: Type.Optional(Type.Number({ description: "0..1 (def 1)" })),
 		crop: Type.Optional(Type.Array(Type.Number(), { description: "[left,right,bottom,top] NDC -1..1" })),
-		contrast: Type.Optional(Type.Number()),
-		brightness: Type.Optional(Type.Number()),
-		blur: Type.Optional(Type.Number()),
+		contrast: Type.Optional(Type.Number({ description: "-1..1 (def 0)" })),
+		brightness: Type.Optional(Type.Number({ description: "-1..1 (def 0)" })),
+		blur: Type.Optional(Type.Number({ description: "sigma 0..50 (def 0)" })),
 		blurBackground: Type.Optional(Type.Any({ description: "same as blurBackground" })),
 		motion: Type.Optional(
 			Type.Any({
 				description: "{fromScale,toScale,fromX,toX,fromY,toY,fromRotation,toRotation,durationMs?,easing?,keyframes?}",
 			}),
 		),
-		rgb: Type.Optional(Type.Record(Type.String(), Type.Number(), { description: "{r,g,b}" })),
-		hue: Type.Optional(Type.Number()),
-		saturation: Type.Optional(Type.Number()),
-		lightness: Type.Optional(Type.Number()),
+		rgb: Type.Optional(Type.Record(Type.String(), Type.Number(), { description: "{r,g,b} 0..4 (def 1)" })),
+		hue: Type.Optional(Type.Number({ description: "deg (def 0)" })),
+		saturation: Type.Optional(Type.Number({ description: "-100..100 (def 0)" })),
+		lightness: Type.Optional(Type.Number({ description: "-100..100 (def 0)" })),
 		grayscale: Type.Optional(Type.Boolean()),
 		invert: Type.Optional(Type.Boolean()),
 		lut: Type.Optional(Type.String({ description: ".cube or HaldCLUT PNG" })),
@@ -221,7 +221,7 @@ const ClipSpec = Type.Object(
 		chromaKey: Type.Optional(Type.Any({ description: "same as chromaKey" })),
 		lumaKey: Type.Optional(Type.Any({ description: "same as lumaKey" })),
 		mask: Type.Optional(Type.Any({ description: "same as mask" })),
-		gain: Type.Optional(Type.Number()),
+		gain: Type.Optional(Type.Number({ description: "0..4 linear (def 1)" })),
 		fadeInMs: Type.Optional(Type.Number()),
 		fadeOutMs: Type.Optional(Type.Number()),
 		fadeCurve: Type.Optional(FadeCurveMode),
@@ -237,13 +237,13 @@ const ClipSpec = Type.Object(
 
 const LayoutSpec = Type.Object(
 	{
-		x: Type.Optional(Type.Number()),
-		y: Type.Optional(Type.Number()),
+		x: Type.Optional(Type.Number({ description: "NDC -1..1" })),
+		y: Type.Optional(Type.Number({ description: "NDC -1..1 (+y up)" })),
 		overlayAnchorX: Type.Optional(Type.Number()),
 		overlayAnchorY: Type.Optional(Type.Number()),
-		scale: Type.Optional(Type.Number()),
-		alpha: Type.Optional(Type.Number()),
-		rotation: Type.Optional(Type.Number()),
+		scale: Type.Optional(Type.Number({ description: "0.05..4 (def 1)" })),
+		alpha: Type.Optional(Type.Number({ description: "0..1 (def 1)" })),
+		rotation: Type.Optional(Type.Number({ description: "deg" })),
 		startMs: Type.Optional(Type.Number()),
 		endMs: Type.Optional(Type.Number()),
 		fadeInMs: Type.Optional(Type.Number()),
@@ -265,13 +265,13 @@ const VideoTrackSpec = Type.Object(
 		loop: Type.Optional(Type.Boolean()),
 		removeAudio: Type.Optional(Type.Boolean()),
 		removeVideo: Type.Optional(Type.Boolean()),
-		x: Type.Optional(Type.Number()),
-		y: Type.Optional(Type.Number()),
+		x: Type.Optional(Type.Number({ description: "NDC -1..1" })),
+		y: Type.Optional(Type.Number({ description: "NDC -1..1 (+y up)" })),
 		overlayAnchorX: Type.Optional(Type.Number()),
 		overlayAnchorY: Type.Optional(Type.Number()),
-		scale: Type.Optional(Type.Number({ description: "def 0.5" })),
-		alpha: Type.Optional(Type.Number()),
-		rotation: Type.Optional(Type.Number()),
+		scale: Type.Optional(Type.Number({ description: "0.05..4 (def 0.5)" })),
+		alpha: Type.Optional(Type.Number({ description: "0..1 (def 1)" })),
+		rotation: Type.Optional(Type.Number({ description: "deg" })),
 		keyframes: Type.Optional(KeyframesArray),
 	},
 	{
@@ -287,7 +287,7 @@ const AudioTrackSpec = Type.Object(
 		endMs: Type.Optional(Type.Number()),
 		gapMs: Type.Optional(Type.Number()),
 		loop: Type.Optional(Type.Boolean()),
-		gain: Type.Optional(Type.Number()),
+		gain: Type.Optional(Type.Number({ description: "0..4 linear (def 1)" })),
 		fadeInMs: Type.Optional(Type.Number()),
 		fadeOutMs: Type.Optional(Type.Number()),
 		fadeCurve: Type.Optional(FadeCurveMode),
@@ -316,13 +316,13 @@ const OverlaySpec = Type.Object(
 		highlightColor: Type.Optional(Type.String({ description: "#RRGGBB (def #FFD43B)" })),
 		highlightBgColor: Type.Optional(Type.String({ description: "#AARRGGBB pill bg" })),
 		animation: Type.Optional(StringEnum(["none", "pop", "slide_up", "fade", "karaoke_fill"] as const)),
-		x: Type.Optional(Type.Number()),
-		y: Type.Optional(Type.Number({ description: "NDC -1..1 (subtitles def -0.78)" })),
+		x: Type.Optional(Type.Number({ description: "NDC -1..1" })),
+		y: Type.Optional(Type.Number({ description: "NDC -1..1 (+y up; subtitles def -0.78)" })),
 		overlayAnchorX: Type.Optional(Type.Number()),
 		overlayAnchorY: Type.Optional(Type.Number()),
-		scale: Type.Optional(Type.Number()),
-		alpha: Type.Optional(Type.Number()),
-		rotation: Type.Optional(Type.Number()),
+		scale: Type.Optional(Type.Number({ description: "0.05..4 (def 1)" })),
+		alpha: Type.Optional(Type.Number({ description: "0..1 (def 1)" })),
+		rotation: Type.Optional(Type.Number({ description: "deg" })),
 		color: Type.Optional(Type.String()),
 		strokeColor: Type.Optional(Type.String()),
 		strokeWidth: Type.Optional(Type.Number()),
@@ -356,7 +356,7 @@ const VideoComposeParams = Type.Object(
 		audio: Type.Optional(
 			Type.Object(
 				{
-					gain: Type.Optional(Type.Number()),
+					gain: Type.Optional(Type.Number({ description: "0..4 linear (def 1)" })),
 					fadeInMs: Type.Optional(Type.Number()),
 					fadeOutMs: Type.Optional(Type.Number()),
 					fadeCurve: Type.Optional(FadeCurveMode),
@@ -402,24 +402,24 @@ const VideoComposeParams = Type.Object(
 		output: Type.Optional(
 			Type.Object({
 				path: Type.Optional(Type.String()),
-				container: Type.Optional(StringEnum(["mp4", "fmp4", "m4a", "aac", "ogg", "webm", "wav"] as const)),
+				container: Type.Optional(StringEnum(["mp4", "fmp4", "m4a", "aac", "ogg", "webm", "wav"] as const, { description: "m4a/aac/ogg/wav auto audio-only export" })),
 				width: Type.Optional(Type.Number()),
 				height: Type.Optional(Type.Number()),
 				layout: Type.Optional(StringEnum(["scale_to_fit", "scale_to_fit_with_crop", "stretch"] as const)),
 				resampling: Type.Optional(StringEnum(["default", "lanczos"] as const)),
 				frameRate: Type.Optional(Type.Number()),
-				bitrate: Type.Optional(Type.Number()),
+				bitrate: Type.Optional(Type.Number({ description: "bps 200000..100000000 (e.g. 10000000)" })),
 				bitrateMode: Type.Optional(StringEnum(["vbr", "cbr"] as const)),
 				iFrameIntervalSec: Type.Optional(Type.Number()),
 				maxBFrames: Type.Optional(Type.Number()),
-				audioBitrate: Type.Optional(Type.Number()),
+				audioBitrate: Type.Optional(Type.Number({ description: "bps 32000..512000 (e.g. 192000)" })),
 				codecDbLite: Type.Optional(Type.Boolean()),
 				videoMime: Type.Optional(StringEnum(["h264", "hevc", "av1", "vp9", "vp8"] as const)),
 				audioMime: Type.Optional(StringEnum(["aac", "opus", "vorbis"] as const)),
 				hdrMode: Type.Optional(StringEnum(["keep", "tone_map_sdr", "tone_map_mediacodec", "force_sdr"] as const)),
 				retainUltraHdr: Type.Optional(Type.Boolean()),
-				transmuxVideo: Type.Optional(Type.Boolean()),
-				transmuxAudio: Type.Optional(Type.Boolean()),
+				transmuxVideo: Type.Optional(Type.Boolean({ description: "lossless copy (concat/audio-swap; no video fx/resize/transitions)" })),
+				transmuxAudio: Type.Optional(Type.Boolean({ description: "lossless copy (single audio track; no audio fx/mix/transitions)" })),
 				mp4EditListTrim: Type.Optional(Type.Boolean({ description: "single-clip pure trim only" })),
 				portraitEncoding: Type.Optional(Type.Boolean()),
 				resumeFromPath: Type.Optional(Type.String({ description: "mp4 only: Transformer.resume()" })),
@@ -530,8 +530,8 @@ const WebRenderParams = Type.Object({
 	width: Type.Optional(Type.Number()),
 	height: Type.Optional(Type.Number()),
 	fps: Type.Optional(Type.Number()),
-	durationMs: Type.Optional(Type.Number()),
-	timeMs: Type.Optional(Type.Number()),
+	durationMs: Type.Optional(Type.Number({ description: "video: ms" })),
+	timeMs: Type.Optional(Type.Number({ description: "image: timestamp in ms" })),
 	waitMs: Type.Optional(Type.Number()),
 	waitForSelector: Type.Optional(Type.String()),
 	evalJs: Type.Optional(Type.String({ description: "JS expression/statements (Promises are awaited)" })),
@@ -549,7 +549,7 @@ const WebRenderParams = Type.Object({
 	requireHardware: Type.Optional(Type.Boolean({ description: "fail fast instead of falling back to software WebView when Activity is backgrounded (use for WebGL/Three.js)" })),
 	initScript: Type.Optional(Type.String({ description: "JS injected before page scripts via official WebViewCompat.addDocumentStartJavaScript" })),
 	codec: Type.Optional(StringEnum(["h264", "hevc"] as const)),
-	bitrate: Type.Optional(Type.Number()),
+	bitrate: Type.Optional(Type.Number({ description: "bps 500000..80000000 (def 10000000)" })),
 	bitrateMode: Type.Optional(StringEnum(["vbr", "cbr", "cq"] as const)),
 	iFrameIntervalSec: Type.Optional(Type.Number()),
 	audio: Type.Optional(RenderAudioMuxSpec),
@@ -583,10 +583,10 @@ const ShaderRenderParams = Type.Object({
 	width: Type.Optional(Type.Number()),
 	height: Type.Optional(Type.Number()),
 	fps: Type.Optional(Type.Number()),
-	durationMs: Type.Optional(Type.Number()),
-	timeSec: Type.Optional(Type.Number()),
+	durationMs: Type.Optional(Type.Number({ description: "video: ms" })),
+	timeSec: Type.Optional(Type.Number({ description: "image: timestamp in sec" })),
 	codec: Type.Optional(StringEnum(["h264", "hevc"] as const)),
-	bitrate: Type.Optional(Type.Number()),
+	bitrate: Type.Optional(Type.Number({ description: "bps 500000..80000000 (def 10000000)" })),
 	bitrateMode: Type.Optional(StringEnum(["vbr", "cbr", "cq"] as const)),
 	iFrameIntervalSec: Type.Optional(Type.Number()),
 	audio: Type.Optional(RenderAudioMuxSpec),
@@ -721,8 +721,8 @@ export default async function (pi: ExtensionAPI) {
 		description: "Browse device gallery and albums, inspect media tracks/HDR/EXIF, edit or strip EXIF, extract video frames/thumbnails/contact sheets, detect scene cuts (HSV Bhattacharyya), analyze audio (ITU-R BS.1770-5 LUFS/TruePeak/BPM/VAD/waveform), import into workspace, or save to gallery.",
 		promptSnippet: "Browse gallery, inspect media/EXIF, extract frames/contact sheets, detect scene cuts, analyze LUFS/BPM/silence, import or save",
 		promptGuidelines: [
-			"In media_library, pass inlineImage=true with action=\"frames\" (or thumbnail=true), \"contact_sheet\", or \"scene_cuts\" (with contactSheet=true) to view extracted frames directly.",
-			"Use media_library(action=\"analyze_audio\") before voice/BGM editing to inspect LUFS, True-Peak dBTP, BPM, beat timestamps, and speech/silence intervals.",
+			"Before editing long videos, start with contact_sheet (saves ~90% vision tokens) + scene_cuts + analyze_audio (LUFS/TruePeak/BPM/speech-silence) instead of extracting frames blindly.",
+			"Pass inlineImage=true with action=\"frames\" (or thumbnail=true), \"contact_sheet\", or \"scene_cuts\" to view images directly.",
 		],
 		namespace: MEDIA_NAMESPACE,
 		exposure: "direct",
@@ -741,6 +741,9 @@ export default async function (pi: ExtensionAPI) {
 			if (obj.action === "analyzeAudio" || obj.action === "audio_analyze") obj.action = "analyze_audio";
 			if (obj.action === "contactSheet") obj.action = "contact_sheet";
 			if (obj.action === "sceneCuts") obj.action = "scene_cuts";
+			if (obj.action === "scene_cuts" && obj.inlineImage === true && obj.contactSheet === undefined) {
+				obj.contactSheet = true;
+			}
 			const unifiedSource =
 				(typeof obj.source === "string" && obj.source.trim()) ||
 				(typeof obj.path === "string" && obj.path.trim()) ||
@@ -850,8 +853,8 @@ export default async function (pi: ExtensionAPI) {
 		description: "Studio hardware video/audio editor via Media3 Transformer 1.11.1: 19 dual-lane transitions, 3-way Cinema color grade + ACES + 3D LUT, Chroma/Luma key, SDF shape masks, freeze frame, CSS cubic-bezier/spring/bounce keyframes, word-level Karaoke subtitles, 2-pass ITU-R BS.1770-5 LUFS normalization + parametric EQ/de-esser/compressor/multiband/limiter/Wiener denoise/Freeverb/Dynamic EQ auto-ducking, mp4/fmp4/m4a/aac/ogg/webm/wav export, resume, and instant CompositionPlayer live drafts.",
 		promptSnippet: "Edit, grade, transition, master audio, burn karaoke subtitles, and hardware-encode video/audio or instant live drafts",
 		promptGuidelines: [
-			"Prefer video_compose over CPU ffmpeg for video/audio editing, transitions, grading, keying, mastering, subtitles, and multi-container export.",
-			"In video_compose, pass output.previewOnly=true to save an instant .pi-comp.json draft that plays in real time inside Pi Android's Media3 CompositionPlayer without waiting for encoding.",
+			"Use video_compose (100+ fps hardware) for all video/audio editing, concat, subtitles, grading, keying, mastering, audio swap, and audio-only export (m4a/aac/ogg/wav)—never re-render existing video via web_render or CPU ffmpeg.",
+			"Fast paths: transmuxVideo=true for lossless concat or audio swap (no video fx/resize/transitions); add transmuxAudio=true only for untouched single-track audio; mp4EditListTrim=true for single-clip trim; previewOnly=true for instant .pi-comp.json draft.",
 		],
 		namespace: MEDIA_NAMESPACE,
 		exposure: "direct",
@@ -962,7 +965,7 @@ export default async function (pi: ExtensionAPI) {
 		outputSchema: GenericResultSchema,
 		prepareArguments(raw) {
 			if (!raw || typeof raw !== "object") return raw as Static<typeof ShizukuParams>;
-			const obj = { ...(raw as Record<string, unknown>) };
+			const obj = normalizePathFields(raw as Record<string, unknown>, ["cwd"]);
 			if (!obj.action) obj.action = "exec";
 			return obj as Static<typeof ShizukuParams>;
 		},
@@ -1054,7 +1057,7 @@ export default async function (pi: ExtensionAPI) {
 			outputSchema: GenericResultSchema,
 			prepareArguments(raw) {
 				if (!raw || typeof raw !== "object") return raw as Static<typeof WebBrowserParams>;
-				return normalizePathFields(raw as Record<string, unknown>, ["outputPath", "htmlPath"]) as Static<typeof WebBrowserParams>;
+				return normalizePathFields(raw as Record<string, unknown>, ["outputPath", "htmlPath", "url"]) as Static<typeof WebBrowserParams>;
 			},
 			renderCall(args, theme) {
 				const action = typeof args?.action === "string" ? args.action : "…";
@@ -1104,8 +1107,8 @@ export default async function (pi: ExtensionAPI) {
 			description: "Render HTML/SVG/Canvas/WebGL/local <video> or URLs offscreen to frame-accurate MP4 video (via window.__renderAt(timeMs), with optional zero-reencode audio muxing), PNG/JPG/WebP image, DOM extract, or vector PDF.",
 			promptSnippet: "Render HTML/Canvas/WebGL/local <video> or URLs to MP4 (with optional audio), image, DOM extract, or PDF",
 			promptGuidelines: [
-				"For web_render MP4 animation, define window.__renderAt(timeMs) to render that exact timestamp directly (do not run an independent requestAnimationFrame loop; return false on unchanged hold frames to reuse the previous GPU texture without waiting); set requireHardware=true for WebGL/Three.js scenes.",
-				"In web_render local HTML (html/htmlPath), HTTP 206 Range seeking is supported for workspace, phone (/sdcard/...), and MediaStore videos via relative paths, /sdcard/..., /root/..., or /media?src=<path-or-content-uri> (use muted playsinline and await seeked inside window.__renderAt).",
+				"Use web_render only for HTML/CSS/SVG/Canvas/WebGL rendering (never to edit existing videos; prefer shader_render for pure GPU effects). mode=\"image\" cold-starts WebView (~5s); for multi-frame checks use web_browser(open) + eval + screenshot. Pass inlineImage=true to view image renders.",
+				"For MP4 animation, define window.__renderAt(timeMs) (no rAF loop; return false on hold frames); set requireHardware=true for WebGL/Three.js. Local HTML supports HTTP 206 Range video seeking via relative paths, absolute paths (/sdcard/...), or /media?src=<path-or-content-uri> (muted playsinline + await seeked).",
 			],
 			namespace: MEDIA_NAMESPACE,
 			exposure,
@@ -1115,7 +1118,7 @@ export default async function (pi: ExtensionAPI) {
 			outputSchema: GenericResultSchema,
 			prepareArguments(raw) {
 				if (!raw || typeof raw !== "object") return raw as Static<typeof WebRenderParams>;
-				const obj = normalizePathFields(raw as Record<string, unknown>, ["htmlPath", "outputPath"]);
+				const obj = normalizePathFields(raw as Record<string, unknown>, ["htmlPath", "outputPath", "url"]);
 				if ("audio" in obj) obj.audio = normalizeRenderAudioArg(obj.audio);
 				return obj as Static<typeof WebRenderParams>;
 			},
@@ -1164,7 +1167,7 @@ export default async function (pi: ExtensionAPI) {
 			description: "Render GPU images (PNG/JPG/WebP) or MP4 video (with optional zero-reencode audio muxing) from single- or multi-pass AGSL shaders (Android 13+) with uniform inputs, textures, and blur.",
 			promptSnippet: "Render GPU images or MP4 video (with optional audio) using AGSL shaders (Android 13+)",
 			promptGuidelines: [
-				"In shader_render, write standard AGSL with half4 main(float2 fragCoord); uResolution and uTime are bound automatically.",
+				"Prefer shader_render over web_render for pure GPU math/lighting/particle effects (zero browser overhead). Write standard AGSL half4 main(float2 fragCoord) with auto-bound uResolution and uTime (sec); pass inlineImage=true to view image renders.",
 			],
 			namespace: MEDIA_NAMESPACE,
 			exposure,

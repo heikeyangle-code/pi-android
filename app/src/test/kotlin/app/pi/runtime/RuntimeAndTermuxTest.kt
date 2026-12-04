@@ -420,4 +420,27 @@ class RuntimeAndTermuxTest {
         assertEquals(null, ubuntuLayout.nativeCommandPlan("echo hi", "/root", emptyMap()))
         assertNotEquals(null, termuxLayout.nativeCommandPlan("echo hi", termuxLayout.guestHome, emptyMap()))
     }
+
+    @Test
+    fun `GuestPathMapping expands tilde per active system and isolates ubuntuAgentDir from Termux`() {
+        val termuxRoots = GuestPathRoots(
+            rootfs = "/data/data/app.pi/files/pi/runtime/rootfs",
+            agentDir = "/data/data/app.pi/files/tmx/home/.pi/agent",
+            workspaceHost = "/data/data/app.pi/files/tmx/home/projects/demo",
+            storage = "/storage/emulated/0",
+            homeHost = "/data/data/app.pi/files/tmx/home",
+            ubuntuAgentDir = "/data/data/app.pi/files/pi/runtime/rootfs/root/.pi/agent",
+        )
+        val tildeCandidates = GuestPathMapping.candidates(listOf("~/clip.mp4"), termuxRoots)
+        assertEquals("/data/data/app.pi/files/tmx/home/clip.mp4", tildeCandidates.first())
+
+        val ubuntuAgentCandidates = GuestPathMapping.candidates(listOf("/root/.pi/agent/settings.json"), termuxRoots)
+        assertEquals("/data/data/app.pi/files/pi/runtime/rootfs/root/.pi/agent/settings.json", ubuntuAgentCandidates.first())
+        assertFalse(ubuntuAgentCandidates.any { "/tmx/" in it })
+
+        val endpoints = app.pi.bridge.DeviceBridgeRouter.ENDPOINTS
+        assertTrue("/app/media/analyze_audio" in endpoints)
+        assertTrue("/app/media/contact_sheet" in endpoints)
+        assertTrue("/app/media/scene_cuts" in endpoints)
+    }
 }

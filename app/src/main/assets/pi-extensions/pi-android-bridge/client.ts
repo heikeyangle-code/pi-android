@@ -44,6 +44,7 @@ export interface JobStatus {
 	stage: string;
 	output?: Record<string, unknown>;
 	error?: string;
+	updatedAtMs?: number;
 }
 
 export interface InlineImageContent {
@@ -76,8 +77,6 @@ const CANDIDATE_PATHS = (): string[] => {
 	paths.push(
 		join(homedir(), ".pi", "agent", "device-bridge.json"),
 		join(homedir(), ".pi", "device-bridge.json"),
-		"/root/.pi/device-bridge.json",
-		"/root/.pi/agent/device-bridge.json",
 	);
 	return paths;
 };
