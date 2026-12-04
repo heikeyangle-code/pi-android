@@ -1,8 +1,6 @@
 package app.pi.ui.chat
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -26,13 +24,13 @@ import androidx.compose.material.icons.filled.Info
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -43,9 +41,14 @@ import app.pi.protocol.PiResponses
 import app.pi.protocol.TokenUsage
 import app.pi.ui.PiSessionViewModel
 import app.pi.ui.components.PiContextRing
+import app.pi.ui.components.PiDepth
+import app.pi.ui.components.PiHaptic
 import app.pi.ui.components.PiSheet
 import app.pi.ui.components.PiType
+import app.pi.ui.components.piClickable
 import app.pi.ui.components.piFormatTokens
+import app.pi.ui.components.piSurface
+import app.pi.ui.theme.PiMotion
 import app.pi.ui.theme.PiSpacing
 import app.pi.ui.theme.PiTheme
 import app.pi.ui.theme.contrastOn
@@ -87,32 +90,40 @@ fun ContextSheet(
                         color = MaterialTheme.colorScheme.onSurface,
                     )
                     if (onCompact != null) {
-                        Surface(
-                            onClick = {
-                                val note = compactInstructions.trim().takeIf { it.isNotEmpty() }
-                                onDismiss()
-                                onCompact(note)
-                            },
-                            shape = RoundedCornerShape(999.dp),
-                            color = palette.accent,
+                        Row(
+                            modifier = Modifier
+                                .piSurface(
+                                    depth = PiDepth.Raised,
+                                    shape = RoundedCornerShape(999.dp),
+                                    containerColor = palette.accent,
+                                    borderColor = palette.accent,
+                                    borderWidth = 0.dp,
+                                )
+                                .piClickable(
+                                    role = Role.Button,
+                                    pressedScale = PiMotion.pressScale,
+                                    haptic = PiHaptic.Confirm,
+                                    onClick = {
+                                        val note = compactInstructions.trim().takeIf { it.isNotEmpty() }
+                                        onDismiss()
+                                        onCompact(note)
+                                    },
+                                )
+                                .padding(horizontal = 11.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Filled.Compress,
-                                    contentDescription = null,
-                                    tint = palette.contrastOn(palette.accent),
-                                    modifier = Modifier.size(14.dp),
-                                )
-                                Text(
-                                    text = tr("压缩上下文", "Compact"),
-                                    style = PiTheme.text.meta.copy(fontWeight = FontWeight.SemiBold),
-                                    color = palette.contrastOn(palette.accent),
-                                )
-                            }
+                            Icon(
+                                imageVector = Icons.Filled.Compress,
+                                contentDescription = null,
+                                tint = palette.contrastOn(palette.accent),
+                                modifier = Modifier.size(14.dp),
+                            )
+                            Text(
+                                text = tr("压缩上下文", "Compact"),
+                                style = PiTheme.text.meta.copy(fontWeight = FontWeight.SemiBold),
+                                color = palette.contrastOn(palette.accent),
+                            )
                         }
                     }
                 }
@@ -137,69 +148,80 @@ fun ContextSheet(
                             modelContextWindow = state.meta.model?.contextWindow,
                         )
                         if (onCompact != null) {
-                            Surface(
-                                modifier = Modifier.fillMaxWidth(),
-                                shape = RoundedCornerShape(14.dp),
-                                color = app.pi.ui.components.PiSheetChromeMetrics.sheetCardBg,
-                                border = BorderStroke(PiSpacing.hairlineThin, palette.borderMuted.copy(alpha = 0.52f)),
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .piSurface(
+                                        depth = PiDepth.Card,
+                                        shape = RoundedCornerShape(14.dp),
+                                        containerColor = app.pi.ui.components.PiSheetChromeMetrics.sheetCardBg,
+                                        borderColor = palette.borderMuted.copy(alpha = 0.52f),
+                                    )
+                                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                Column(
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
-                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
                                 ) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                    ) {
+                                    Text(
+                                        text = tr("压缩保留重点（可选，同 /compact 指令）", "Compaction focus (optional, same as /compact)"),
+                                        style = PiTheme.text.meta,
+                                        color = palette.muted,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    if (!showInstructionsInput && compactInstructions.isEmpty()) {
                                         Text(
-                                            text = tr("压缩保留重点（可选，同 /compact 指令）", "Compaction focus (optional, same as /compact)"),
-                                            style = PiTheme.text.meta,
-                                            color = palette.muted,
-                                            modifier = Modifier.weight(1f),
-                                        )
-                                        if (!showInstructionsInput && compactInstructions.isEmpty()) {
-                                            Surface(
-                                                onClick = { showInstructionsInput = true },
-                                                shape = RoundedCornerShape(8.dp),
-                                                color = app.pi.ui.components.PiSheetChromeMetrics.sheetControlBg,
-                                                border = BorderStroke(0.5.dp, palette.borderMuted.copy(alpha = 0.5f)),
-                                            ) {
-                                                Text(
-                                                    text = tr("填写", "Add"),
-                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                                                    style = PiTheme.text.meta.copy(fontWeight = FontWeight.Medium),
-                                                    color = palette.text,
-                                                )
-                                            }
-                                        }
-                                    }
-                                    if (showInstructionsInput || compactInstructions.isNotEmpty()) {
-                                        androidx.compose.foundation.text.BasicTextField(
-                                            value = compactInstructions,
-                                            onValueChange = { compactInstructions = it },
+                                            text = tr("填写", "Add"),
                                             modifier = Modifier
-                                                .fillMaxWidth()
-                                                .background(palette.pageBg.copy(alpha = 0.65f), RoundedCornerShape(9.dp))
-                                                .border(PiSpacing.hairlineThin, palette.borderMuted.copy(alpha = 0.65f), RoundedCornerShape(9.dp))
-                                                .padding(horizontal = 10.dp, vertical = 8.dp),
-                                            textStyle = PiTheme.text.meta.copy(color = palette.text),
-                                            cursorBrush = androidx.compose.ui.graphics.SolidColor(palette.accent),
-                                            maxLines = 3,
-                                            decorationBox = { inner ->
-                                                Box {
-                                                    if (compactInstructions.isEmpty()) {
-                                                        Text(
-                                                            text = tr("例如：保留已确认的接口字段与未完成待办…", "e.g. Keep confirmed API schema and open TODOs…"),
-                                                            style = PiTheme.text.meta,
-                                                            color = palette.dim,
-                                                        )
-                                                    }
-                                                    inner()
-                                                }
-                                            },
+                                                .piSurface(
+                                                    depth = PiDepth.Flat,
+                                                    shape = RoundedCornerShape(8.dp),
+                                                    containerColor = app.pi.ui.components.PiSheetChromeMetrics.sheetControlBg,
+                                                    borderColor = palette.borderMuted.copy(alpha = 0.5f),
+                                                )
+                                                .piClickable(
+                                                    role = Role.Button,
+                                                    pressedScale = PiMotion.pressScale,
+                                                    haptic = PiHaptic.Tick,
+                                                    onClick = { showInstructionsInput = true },
+                                                )
+                                                .padding(horizontal = 8.dp, vertical = 3.dp),
+                                            style = PiTheme.text.meta.copy(fontWeight = FontWeight.Medium),
+                                            color = palette.text,
                                         )
                                     }
+                                }
+                                if (showInstructionsInput || compactInstructions.isNotEmpty()) {
+                                    androidx.compose.foundation.text.BasicTextField(
+                                        value = compactInstructions,
+                                        onValueChange = { compactInstructions = it },
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .piSurface(
+                                                depth = PiDepth.Flat,
+                                                shape = RoundedCornerShape(9.dp),
+                                                containerColor = palette.pageBg.copy(alpha = 0.65f),
+                                                borderColor = palette.borderMuted.copy(alpha = 0.65f),
+                                            )
+                                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                                        textStyle = PiTheme.text.meta.copy(color = palette.text),
+                                        cursorBrush = androidx.compose.ui.graphics.SolidColor(palette.accent),
+                                        maxLines = 3,
+                                        decorationBox = { inner ->
+                                            Box {
+                                                if (compactInstructions.isEmpty()) {
+                                                    Text(
+                                                        text = tr("例如：保留已确认的接口字段与未完成待办…", "e.g. Keep confirmed API schema and open TODOs…"),
+                                                        style = PiTheme.text.meta,
+                                                        color = palette.dim,
+                                                    )
+                                                }
+                                                inner()
+                                            }
+                                        },
+                                    )
                                 }
                             }
                         }
@@ -218,34 +240,38 @@ fun ContextSheet(
                             lastMessage = state.lastUsage,
                         )
                         if (onOpenCompactionSettings != null) {
-                            Surface(
-                                onClick = {
-                                    onDismiss()
-                                    onOpenCompactionSettings()
-                                },
-                                modifier = Modifier.fillMaxWidth(),
-                                shape = RoundedCornerShape(12.dp),
-                                color = app.pi.ui.components.PiSheetChromeMetrics.sheetCardBg,
-                                border = BorderStroke(PiSpacing.hairlineThin, palette.borderMuted.copy(alpha = 0.52f)),
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .piSurface(
+                                        depth = PiDepth.Card,
+                                        shape = RoundedCornerShape(12.dp),
+                                        containerColor = app.pi.ui.components.PiSheetChromeMetrics.sheetCardBg,
+                                        borderColor = palette.borderMuted.copy(alpha = 0.52f),
+                                    )
+                                    .piClickable(
+                                        role = Role.Button,
+                                        pressedScale = PiMotion.pressScaleSubtle,
+                                        haptic = PiHaptic.Click,
+                                        onClick = {
+                                            onDismiss()
+                                            onOpenCompactionSettings()
+                                        },
+                                    )
+                                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
                             ) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 14.dp, vertical = 10.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                ) {
-                                    Text(
-                                        text = tr("调整自动压缩阈值与保留窗口", "Configure auto-compaction & reserve window"),
-                                        style = PiTheme.text.meta.copy(fontWeight = FontWeight.Medium),
-                                        color = palette.muted,
-                                    )
-                                    Text(
-                                        text = "→",
-                                        style = PiTheme.text.meta.copy(fontWeight = FontWeight.SemiBold),
-                                        color = palette.muted,
-                                    )
-                                }
+                                Text(
+                                    text = tr("调整自动压缩阈值与保留窗口", "Configure auto-compaction & reserve window"),
+                                    style = PiTheme.text.meta.copy(fontWeight = FontWeight.Medium),
+                                    color = palette.muted,
+                                )
+                                Text(
+                                    text = "→",
+                                    style = PiTheme.text.meta.copy(fontWeight = FontWeight.SemiBold),
+                                    color = palette.muted,
+                                )
                             }
                         }
                     }
@@ -309,13 +335,17 @@ fun SessionStatsSheet(
                         },
                         lastMessage = state.lastUsage,
                     )
-                    Surface(
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(16.dp),
-                        color = app.pi.ui.components.PiSheetChromeMetrics.sheetCardBg,
-                        border = BorderStroke(PiSpacing.hairlineThin, PiTheme.palette.borderMuted.copy(alpha = 0.50f)),
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .piSurface(
+                                depth = PiDepth.Card,
+                                shape = RoundedCornerShape(16.dp),
+                                containerColor = app.pi.ui.components.PiSheetChromeMetrics.sheetCardBg,
+                                borderColor = PiTheme.palette.borderMuted.copy(alpha = 0.50f),
+                            )
+                            .padding(horizontal = 14.dp, vertical = 6.dp),
                     ) {
-                        Column(Modifier.padding(horizontal = 14.dp, vertical = 6.dp)) {
                             StatLine(tr("会话名称", "Name"), state.meta.sessionName ?: tr("未命名", "Untitled"))
                             HorizontalDivider(thickness = 0.5.dp, color = PiTheme.palette.borderMuted.copy(alpha = 0.45f))
                             StatLine(tr("会话 ID", "Session ID"), stats.sessionId ?: state.meta.sessionId ?: "—", mono = true)
@@ -350,7 +380,6 @@ fun SessionStatsSheet(
                                     "${stats.toolCalls} calls · ${stats.toolResults} results",
                                 ),
                             )
-                        }
                     }
                 }
                 Spacer(Modifier.height(8.dp))
@@ -378,53 +407,53 @@ private fun ContextBlock(
     val borderColor = elevatedTone?.copy(alpha = 0.48f) ?: palette.borderMuted.copy(alpha = 0.55f)
     val headlineColor = elevatedTone ?: palette.text
 
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
-        color = app.pi.ui.components.PiSheetChromeMetrics.sheetCardBg,
-        border = BorderStroke(if (elevatedTone != null) 0.75.dp else 0.5.dp, borderColor),
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(14.dp),
-        ) {
-            PiContextRing(
-                percent = percent,
-                diameter = SHEET_RING_DIAMETER,
-                stroke = SHEET_RING_STROKE,
-                placeholderStyle = PiTheme.text.monoSmall,
-                neutral = true,
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .piSurface(
+                depth = if (elevatedTone != null) PiDepth.Raised else PiDepth.Card,
+                shape = RoundedCornerShape(16.dp),
+                containerColor = app.pi.ui.components.PiSheetChromeMetrics.sheetCardBg,
+                borderColor = borderColor,
+                borderWidth = if (elevatedTone != null) 0.75.dp else 0.5.dp,
             )
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                Text(
-                    text = percent?.let { String.format(Locale.US, "%.1f", it) + "%" } ?: "—",
-                    style = PiTheme.text.mono.copy(fontSize = 20.sp, fontWeight = FontWeight.Bold),
-                    color = headlineColor,
+            .padding(14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        PiContextRing(
+            percent = percent,
+            diameter = SHEET_RING_DIAMETER,
+            stroke = SHEET_RING_STROKE,
+            placeholderStyle = PiTheme.text.monoSmall,
+            neutral = true,
+        )
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+            Text(
+                text = percent?.let { String.format(Locale.US, "%.1f", it) + "%" } ?: "—",
+                style = PiTheme.text.mono.copy(fontSize = 20.sp, fontWeight = FontWeight.Bold),
+                color = headlineColor,
+            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                MiniBadge(
+                    text = if (autoCompaction) tr("自动压缩开", "Auto-compact ON") else tr("自动压缩关", "Auto-compact OFF"),
+                    tone = if (autoCompaction) palette.success else palette.muted,
                 )
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
+                if (autoRetry != null) {
                     MiniBadge(
-                        text = if (autoCompaction) tr("自动压缩开", "Auto-compact ON") else tr("自动压缩关", "Auto-compact OFF"),
-                        tone = if (autoCompaction) palette.success else palette.muted,
+                        text = if (autoRetry) tr("自动重试开", "Auto-retry ON") else tr("自动重试关", "Auto-retry OFF"),
+                        tone = if (autoRetry) palette.muted else palette.dim,
                     )
-                    if (autoRetry != null) {
-                        MiniBadge(
-                            text = if (autoRetry) tr("自动重试开", "Auto-retry ON") else tr("自动重试关", "Auto-retry OFF"),
-                            tone = if (autoRetry) palette.muted else palette.dim,
-                        )
-                    }
                 }
-                Text(
-                    text = contextWindowLine(usage, modelContextWindow),
-                    style = PiTheme.text.monoSmall,
-                    color = palette.muted,
-                )
             }
+            Text(
+                text = contextWindowLine(usage, modelContextWindow),
+                style = PiTheme.text.monoSmall,
+                color = palette.muted,
+            )
         }
     }
 }
@@ -450,46 +479,44 @@ private fun UsageBlock(turn: TokenUsage?, session: TokenUsage?, lastMessage: Tok
             color = palette.muted,
             modifier = Modifier.padding(start = 4.dp),
         )
-        Surface(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(14.dp),
-            color = app.pi.ui.components.PiSheetChromeMetrics.sheetCardBg,
-            border = BorderStroke(PiSpacing.hairlineThin, palette.borderMuted.copy(alpha = 0.50f)),
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(IntrinsicSize.Min)
-                    .padding(12.dp),
-            ) {
-                UsageColumn(tr("本轮", "This Turn"), turn, Modifier.weight(1f), cumulative = false)
-                Spacer(Modifier.width(10.dp))
-                Box(
-                    Modifier
-                        .width(0.5.dp)
-                        .fillMaxHeight()
-                        .background(palette.borderMuted.copy(alpha = 0.45f)),
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .piSurface(
+                    depth = PiDepth.Flat,
+                    shape = RoundedCornerShape(14.dp),
+                    containerColor = app.pi.ui.components.PiSheetChromeMetrics.sheetCardBg,
+                    borderColor = palette.borderMuted.copy(alpha = 0.50f),
                 )
-                Spacer(Modifier.width(10.dp))
-                UsageColumn(tr("本会话累计", "Session Total"), session, Modifier.weight(1f), cumulative = true)
-            }
-        }
-        Surface(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(14.dp),
-            color = app.pi.ui.components.PiSheetChromeMetrics.sheetCardBg,
-            border = BorderStroke(PiSpacing.hairlineThin, palette.borderMuted.copy(alpha = 0.50f)),
+                .height(IntrinsicSize.Min)
+                .padding(12.dp),
         ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                HitRateRow(tr("缓存命中率（最后一条回复）", "Cache Hit Rate (Last Reply)"), lastMessageHitRate(lastMessage))
-                HorizontalDivider(thickness = 0.5.dp, color = palette.borderMuted.copy(alpha = 0.45f))
-                HitRateRow(tr("缓存命中率（本会话累计）", "Cache Hit Rate (Session Total)"), cumulativeHitRate(session))
-            }
+            UsageColumn(tr("本轮", "This Turn"), turn, Modifier.weight(1f), cumulative = false)
+            Spacer(Modifier.width(10.dp))
+            Box(
+                Modifier
+                    .width(0.5.dp)
+                    .fillMaxHeight()
+                    .background(palette.borderMuted.copy(alpha = 0.45f)),
+            )
+            Spacer(Modifier.width(10.dp))
+            UsageColumn(tr("本会话累计", "Session Total"), session, Modifier.weight(1f), cumulative = true)
+        }
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .piSurface(
+                    depth = PiDepth.Flat,
+                    shape = RoundedCornerShape(14.dp),
+                    containerColor = app.pi.ui.components.PiSheetChromeMetrics.sheetCardBg,
+                    borderColor = palette.borderMuted.copy(alpha = 0.50f),
+                )
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            HitRateRow(tr("缓存命中率（最后一条回复）", "Cache Hit Rate (Last Reply)"), lastMessageHitRate(lastMessage))
+            HorizontalDivider(thickness = 0.5.dp, color = palette.borderMuted.copy(alpha = 0.45f))
+            HitRateRow(tr("缓存命中率（本会话累计）", "Cache Hit Rate (Session Total)"), cumulativeHitRate(session))
         }
     }
 }

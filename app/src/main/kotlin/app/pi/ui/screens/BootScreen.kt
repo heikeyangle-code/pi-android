@@ -11,12 +11,10 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -48,7 +46,6 @@ import app.pi.runtime.DualSystemSwitchState
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -84,8 +81,15 @@ import app.pi.runtime.RuntimeProvisioner.InstallMode
 import app.pi.runtime.termux.GuestSystem
 import app.pi.runtime.termux.TermuxCapability
 import app.pi.ui.Boot
+import app.pi.ui.components.PiCard
+import app.pi.ui.components.PiDepth
+import app.pi.ui.components.PiHaptic
+import app.pi.ui.components.PiIconTile
 import app.pi.ui.components.PiSpinner
 import app.pi.ui.components.PiType
+import app.pi.ui.components.piClickable
+import app.pi.ui.components.piSurface
+import app.pi.ui.theme.PiMotion
 import app.pi.ui.theme.PiSpacing
 import app.pi.ui.theme.PiTheme
 import app.pi.ui.theme.contrastOn
@@ -339,21 +343,13 @@ private fun BootEmblem(
     val innerShape = RoundedCornerShape(19.dp)
 
     if (failed) {
-        Surface(
+        PiIconTile(
+            icon = Icons.Filled.ErrorOutline,
+            size = 68.dp,
+            iconSize = 30.dp,
+            tone = palette.error,
             shape = outerShape,
-            color = palette.error.copy(alpha = 0.10f),
-            border = BorderStroke(PiSpacing.hairlineThin, palette.error.copy(alpha = 0.35f)),
-            modifier = Modifier.size(68.dp),
-        ) {
-            Box(contentAlignment = Alignment.Center) {
-                Icon(
-                    imageVector = Icons.Filled.ErrorOutline,
-                    contentDescription = null,
-                    tint = palette.error,
-                    modifier = Modifier.size(30.dp),
-                )
-            }
-        }
+        )
         return
     }
 
@@ -411,11 +407,16 @@ private fun BootEmblem(
                     },
             )
         }
-        Surface(
-            shape = outerShape,
-            color = MaterialTheme.colorScheme.surfaceContainerLow,
-            shadowElevation = if (isDark) 0.dp else 5.dp,
-            border = BorderStroke(PiSpacing.hairlineThin, MaterialTheme.colorScheme.outlineVariant),
+        Box(
+            modifier = Modifier
+                .piSurface(
+                    depth = PiDepth.Raised,
+                    shape = outerShape,
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                    borderColor = MaterialTheme.colorScheme.outlineVariant,
+                    borderWidth = PiSpacing.hairlineThin,
+                ),
+            propagateMinConstraints = true,
         ) {
             Image(
                 painter = painterResource(id = R.drawable.pi_welcome_emblem),
@@ -459,11 +460,12 @@ private fun ProvisionProgressCard(step: RuntimeProvisioner.Step) {
         )
     }
 
-    Surface(
+    PiCard(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(18.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        border = BorderStroke(PiSpacing.hairlineThin, MaterialTheme.colorScheme.outlineVariant),
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+        borderColor = MaterialTheme.colorScheme.outlineVariant,
+        borderWidth = PiSpacing.hairlineThin,
     ) {
         Column(
             modifier = Modifier
@@ -690,11 +692,13 @@ private fun FirstInstallSystemCard(
     } else {
         MaterialTheme.colorScheme.outlineVariant
     }
-    Surface(
+    PiCard(
         modifier = Modifier.fillMaxWidth(),
+        depth = if (highlighted) PiDepth.Raised else PiDepth.Card,
         shape = shape,
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        border = BorderStroke(if (highlighted) 1.dp else PiSpacing.hairlineThin, borderColor),
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+        borderColor = borderColor,
+        borderWidth = if (highlighted) 1.dp else PiSpacing.hairlineThin,
     ) {
         Column(
             modifier = Modifier
@@ -814,10 +818,15 @@ private fun BootFailureHeaderBadge(
         GuestSystem.Termux -> tr("Termux 原生", "Termux Native")
     }
     val text = if (!stageLabel.isNullOrBlank()) "$systemLabel · $stageLabel" else systemLabel
-    Surface(
-        shape = RoundedCornerShape(999.dp),
-        color = palette.error.copy(alpha = 0.08f),
-        border = BorderStroke(PiSpacing.hairlineThin, palette.error.copy(alpha = 0.24f)),
+    Box(
+        modifier = Modifier.piSurface(
+            depth = PiDepth.Flat,
+            shape = RoundedCornerShape(999.dp),
+            containerColor = palette.error.copy(alpha = 0.08f),
+            borderColor = palette.error.copy(alpha = 0.24f),
+            borderWidth = PiSpacing.hairlineThin,
+        ),
+        propagateMinConstraints = true,
     ) {
         Text(
             text = text,
@@ -834,16 +843,16 @@ private fun BootFailureHeaderBadge(
 private fun BootFailureCard(failure: EngineFailure) {
     val palette = PiTheme.palette
     val context = LocalContext.current
-    val view = LocalView.current
     var copied by remember(failure) { mutableStateOf(false) }
     var detailsExpanded by remember(failure) { mutableStateOf(false) }
     val hasDetail = !failure.detail.isNullOrBlank()
 
-    Surface(
+    PiCard(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(16.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        border = BorderStroke(PiSpacing.hairlineThin, MaterialTheme.colorScheme.outlineVariant),
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+        borderColor = MaterialTheme.colorScheme.outlineVariant,
+        borderWidth = PiSpacing.hairlineThin,
     ) {
         Column(
             modifier = Modifier
@@ -868,10 +877,11 @@ private fun BootFailureCard(failure: EngineFailure) {
                         modifier = Modifier
                             .weight(1f)
                             .clip(RoundedCornerShape(8.dp))
-                            .clickable(role = Role.Button) {
-                                PiTactile.tick(view)
-                                detailsExpanded = !detailsExpanded
-                            }
+                            .piClickable(
+                                role = Role.Button,
+                                pressedScale = PiMotion.pressScale,
+                                haptic = PiHaptic.Tick,
+                            ) { detailsExpanded = !detailsExpanded }
                             .padding(vertical = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -897,8 +907,11 @@ private fun BootFailureCard(failure: EngineFailure) {
                         modifier = Modifier
                             .clip(RoundedCornerShape(8.dp))
                             .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-                            .clickable(role = Role.Button) {
-                                PiTactile.tick(view)
+                            .piClickable(
+                                role = Role.Button,
+                                pressedScale = PiMotion.pressScale,
+                                haptic = PiHaptic.Tick,
+                            ) {
                                 val dump = buildString {
                                     append("[")
                                     append(failure.system.name)
@@ -971,15 +984,24 @@ private fun BootFallbackButton(
             else -> tr("改用 Termux 原生", "Use Termux Native")
         }
     }
-    Surface(
+    Box(
         modifier = Modifier
             .fillMaxWidth()
             .height(44.dp)
-            .clip(shape)
-            .clickable(role = Role.Button, onClick = onClick),
-        shape = shape,
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        border = BorderStroke(PiSpacing.hairlineThin, palette.accent.copy(alpha = 0.42f)),
+            .piSurface(
+                depth = PiDepth.Flat,
+                shape = shape,
+                containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                borderColor = palette.accent.copy(alpha = 0.42f),
+                borderWidth = PiSpacing.hairlineThin,
+            )
+            .piClickable(
+                role = Role.Button,
+                pressedScale = PiMotion.pressScale,
+                haptic = PiHaptic.Click,
+                onClick = onClick,
+            ),
+        propagateMinConstraints = true,
     ) {
         Row(
             modifier = Modifier
@@ -1022,15 +1044,23 @@ private fun BootButton(
     val shape = RoundedCornerShape(12.dp)
     val bg = if (destructive) palette.error.copy(alpha = 0.12f) else palette.accent
     val fg = if (destructive) palette.error else palette.contrastOn(palette.accent)
-    val border = if (destructive) BorderStroke(PiSpacing.hairlineThin, palette.error.copy(alpha = 0.38f)) else null
-    Surface(
+    Box(
         modifier = modifier
             .height(44.dp)
-            .clip(shape)
-            .clickable(role = Role.Button, onClick = onClick),
-        shape = shape,
-        color = bg,
-        border = border,
+            .piSurface(
+                depth = if (destructive) PiDepth.Flat else PiDepth.Raised,
+                shape = shape,
+                containerColor = bg,
+                borderColor = if (destructive) palette.error.copy(alpha = 0.38f) else null,
+                borderWidth = if (destructive) PiSpacing.hairlineThin else 0.dp,
+            )
+            .piClickable(
+                role = Role.Button,
+                pressedScale = PiMotion.pressScale,
+                haptic = if (destructive) PiHaptic.Reject else PiHaptic.Confirm,
+                onClick = onClick,
+            ),
+        propagateMinConstraints = true,
     ) {
         Row(
             modifier = Modifier

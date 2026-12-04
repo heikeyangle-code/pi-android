@@ -1,9 +1,7 @@
 package app.pi.ui.chat
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -53,8 +51,6 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
@@ -66,6 +62,11 @@ import androidx.compose.ui.window.DialogProperties
 import app.pi.i18n.tr
 import app.pi.ui.PiSeg
 import app.pi.ui.PiTopBar
+import app.pi.ui.components.PiDepth
+import app.pi.ui.components.PiHaptic
+import app.pi.ui.components.piClickable
+import app.pi.ui.components.piSurface
+import app.pi.ui.theme.PiMotion
 import app.pi.ui.theme.PiSpacing
 import app.pi.ui.components.ConfigurePiDialogWindow
 import app.pi.ui.theme.PiTheme
@@ -305,7 +306,6 @@ internal fun MessageTextSelectDialog(
 ) {
     val palette = PiTheme.palette
     val clipboard = rememberPiClipboard()
-    val haptic = LocalHapticFeedback.current
 
     val blocks = remember(text) { splitSelectableBlocks(text) }
     val hasMarkdown = remember(text) { hasMarkdownFormatting(text) }
@@ -344,14 +344,12 @@ internal fun MessageTextSelectDialog(
     fun copyAndClose(content: String) {
         if (content.isEmpty()) return
         clipboard.copy(content)
-        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
         onDismiss()
     }
 
     fun quoteAndClose(content: String) {
         if (content.isEmpty() || actions == null) return
         actions.quote(quoted(content))
-        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
         onDismiss()
     }
 
@@ -395,17 +393,18 @@ internal fun MessageTextSelectDialog(
                                 color = activeFg,
                                 modifier = Modifier
                                     .padding(end = 6.dp)
-                                    .clip(chipShape)
-                                    .background(activeBg)
-                                    .border(
-                                        PiSpacing.hairlineThin,
-                                        if (plainMode) palette.accent.copy(alpha = 0.45f) else palette.borderMuted.copy(alpha = 0.5f),
-                                        chipShape,
+                                    .piSurface(
+                                        depth = if (plainMode) PiDepth.Raised else PiDepth.Flat,
+                                        shape = chipShape,
+                                        containerColor = activeBg,
+                                        borderColor = if (plainMode) palette.accent.copy(alpha = 0.45f) else palette.borderMuted.copy(alpha = 0.5f),
                                     )
-                                    .clickable(role = Role.Button) {
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        plainMode = !plainMode
-                                    }
+                                    .piClickable(
+                                        role = Role.Button,
+                                        pressedScale = PiMotion.pressScale,
+                                        haptic = PiHaptic.Tick,
+                                        onClick = { plainMode = !plainMode },
+                                    )
                                     .padding(horizontal = 11.dp, vertical = 6.dp),
                             )
                         }
@@ -437,24 +436,27 @@ internal fun MessageTextSelectDialog(
                         style = PiTheme.text.meta.copy(fontWeight = FontWeight.SemiBold),
                         color = palette.accent,
                         modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
-                            .clickable(role = Role.Button) {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                if (selectTab == 0) {
-                                    if (isAllSelected) {
-                                        tfv = tfv.copy(selection = TextRange(0))
+                            .piClickable(
+                                role = Role.Button,
+                                pressedScale = PiMotion.pressScale,
+                                haptic = PiHaptic.Tick,
+                                onClick = {
+                                    if (selectTab == 0) {
+                                        if (isAllSelected) {
+                                            tfv = tfv.copy(selection = TextRange(0))
+                                        } else {
+                                            tfv = tfv.copy(selection = TextRange(0, displayText.length))
+                                            runCatching { freeFocusRequester.requestFocus() }
+                                        }
                                     } else {
-                                        tfv = tfv.copy(selection = TextRange(0, displayText.length))
-                                        runCatching { freeFocusRequester.requestFocus() }
+                                        selectedBlockIndices = if (isAllSelected) {
+                                            emptySet()
+                                        } else {
+                                            blocks.mapTo(LinkedHashSet()) { it.index }
+                                        }
                                     }
-                                } else {
-                                    selectedBlockIndices = if (isAllSelected) {
-                                        emptySet()
-                                    } else {
-                                        blocks.mapTo(LinkedHashSet()) { it.index }
-                                    }
-                                }
-                            }
+                                },
+                            )
                             .padding(horizontal = 8.dp, vertical = 6.dp),
                     )
                 }
@@ -523,7 +525,6 @@ internal fun MessageTextSelectDialog(
                                 displayText = blockText,
                                 selected = selected,
                                 onToggle = {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     selectedBlockIndices = if (selected) {
                                         selectedBlockIndices - block.index
                                     } else {
@@ -627,10 +628,19 @@ private fun SelectableBlockCard(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(shape)
-            .background(bg)
-            .border(borderWidth, borderColor, shape)
-            .clickable(onClick = onToggle)
+            .piSurface(
+                depth = if (selected) PiDepth.Raised else PiDepth.Card,
+                shape = shape,
+                containerColor = bg,
+                borderColor = borderColor,
+                borderWidth = borderWidth,
+            )
+            .piClickable(
+                role = Role.Button,
+                pressedScale = PiMotion.pressScaleSubtle,
+                haptic = PiHaptic.None,
+                onClick = onToggle,
+            )
             .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
@@ -670,9 +680,18 @@ private fun SelectableBlockCard(
             )
             Row(
                 modifier = Modifier
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-                    .clickable(role = Role.Button, onClick = onQuickCopy)
+                    .piSurface(
+                        depth = PiDepth.Flat,
+                        shape = RoundedCornerShape(8.dp),
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        borderWidth = 0.dp,
+                    )
+                    .piClickable(
+                        role = Role.Button,
+                        pressedScale = PiMotion.pressScale,
+                        haptic = PiHaptic.Confirm,
+                        onClick = onQuickCopy,
+                    )
                     .padding(horizontal = 8.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -699,8 +718,12 @@ private fun SelectableBlockCard(
                 color = MaterialTheme.colorScheme.onSurface,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(MaterialTheme.colorScheme.surfaceContainer)
+                    .piSurface(
+                        depth = PiDepth.Flat,
+                        shape = RoundedCornerShape(10.dp),
+                        containerColor = MaterialTheme.colorScheme.surfaceContainer,
+                        borderWidth = 0.dp,
+                    )
                     .padding(horizontal = 10.dp, vertical = 8.dp),
             )
         } else {
@@ -729,34 +752,39 @@ private fun SelectDockButton(
     val palette = PiTheme.palette
     val bg = if (primary) palette.accent else MaterialTheme.colorScheme.surfaceContainerHigh
     val fg = if (primary) palette.contrastOn(palette.accent) else MaterialTheme.colorScheme.onSurface
-    Surface(
-        onClick = onClick,
-        modifier = modifier.height(42.dp),
-        shape = RoundedCornerShape(12.dp),
-        color = bg,
-        border = if (primary) null else BorderStroke(PiSpacing.hairlineThin, palette.borderMuted.copy(alpha = 0.55f)),
+    Row(
+        modifier = modifier
+            .height(42.dp)
+            .piSurface(
+                depth = if (primary) PiDepth.Raised else PiDepth.Flat,
+                shape = RoundedCornerShape(12.dp),
+                containerColor = bg,
+                borderColor = if (primary) palette.accent else palette.borderMuted.copy(alpha = 0.55f),
+                borderWidth = if (primary) 0.dp else PiSpacing.hairlineThin,
+            )
+            .piClickable(
+                role = Role.Button,
+                pressedScale = PiMotion.pressScale,
+                haptic = if (primary) PiHaptic.Confirm else PiHaptic.Tick,
+                onClick = onClick,
+            )
+            .padding(horizontal = 12.dp),
+        horizontalArrangement = Arrangement.Center,
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(horizontal = 12.dp),
-            horizontalArrangement = Arrangement.Center,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                modifier = Modifier.size(16.dp),
-                tint = fg,
-            )
-            Spacer(Modifier.width(6.dp))
-            Text(
-                text = label,
-                style = PiTheme.text.meta.copy(fontWeight = FontWeight.SemiBold),
-                color = fg,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            modifier = Modifier.size(16.dp),
+            tint = fg,
+        )
+        Spacer(Modifier.width(6.dp))
+        Text(
+            text = label,
+            style = PiTheme.text.meta.copy(fontWeight = FontWeight.SemiBold),
+            color = fg,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }

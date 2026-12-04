@@ -1,8 +1,5 @@
 package app.pi.ui.resources
 
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -32,7 +29,6 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -45,7 +41,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -56,12 +51,15 @@ import app.pi.i18n.tr
 import app.pi.packages.PiResourceCatalog
 import app.pi.ui.PiSeg
 import app.pi.ui.PiTopBar
+import app.pi.ui.components.PiDepth
 import app.pi.ui.components.PiIconSquareButton
+import app.pi.ui.components.PiIconTile
 import app.pi.ui.components.PiPrimaryButton
 import app.pi.ui.components.PiSecondaryButton
 import app.pi.ui.components.PiSheet
 import app.pi.ui.components.PiSpinner
 import app.pi.ui.components.PiType
+import app.pi.ui.components.piSurface
 import app.pi.ui.models.ModelsCard
 import app.pi.ui.models.ModelsCardPadding
 import app.pi.ui.models.ModelsDivider
@@ -214,30 +212,13 @@ internal fun PackagesScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
-                            val iconTone = if (updateCount > 0) palette.accent else MaterialTheme.colorScheme.onSurface
-                            Box(
-                                modifier = Modifier
-                                    .size(38.dp)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(
-                                        if (updateCount > 0) palette.accent.copy(alpha = 0.12f)
-                                        else MaterialTheme.colorScheme.surfaceContainerHigh,
-                                    )
-                                    .border(
-                                        PiSpacing.hairlineThin,
-                                        if (updateCount > 0) palette.accent.copy(alpha = 0.32f)
-                                        else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f),
-                                        RoundedCornerShape(10.dp),
-                                    ),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Icon(
-                                    Icons.Filled.Inventory2,
-                                    contentDescription = null,
-                                    tint = iconTone,
-                                    modifier = Modifier.size(19.dp),
-                                )
-                            }
+                            PiIconTile(
+                                icon = Icons.Filled.Inventory2,
+                                size = 38.dp,
+                                iconSize = 19.dp,
+                                tone = if (updateCount > 0) palette.accent else null,
+                                contentDescription = null,
+                            )
                             Column(
                                 modifier = Modifier.weight(1f),
                                 verticalArrangement = Arrangement.spacedBy(2.dp),
@@ -329,13 +310,16 @@ internal fun PackagesScreen(
                         isOk -> palette.success.copy(alpha = 0.35f)
                         else -> palette.accent.copy(alpha = 0.32f)
                     }
-                    Surface(
+                    Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = PiSettingsMetrics.pageHorizontal),
-                        shape = RoundedCornerShape(14.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainerLow,
-                        border = BorderStroke(PiSpacing.hairlineThin, borderTone),
+                            .padding(horizontal = PiSettingsMetrics.pageHorizontal)
+                            .piSurface(
+                                depth = PiDepth.Card,
+                                shape = RoundedCornerShape(14.dp),
+                                containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                                borderColor = borderTone,
+                            ),
                     ) {
                         Column(
                             modifier = Modifier
@@ -399,14 +383,15 @@ internal fun PackagesScreen(
                                 }
                             }
                             if (log.isNotEmpty()) {
-                                Surface(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    shape = RoundedCornerShape(9.dp),
-                                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                    border = BorderStroke(
-                                        PiSpacing.hairlineThin,
-                                        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
-                                    ),
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .piSurface(
+                                            depth = PiDepth.Flat,
+                                            shape = RoundedCornerShape(9.dp),
+                                            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                            borderColor = MaterialTheme.colorScheme.outlineVariant,
+                                        ),
                                 ) {
                                     Column(
                                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
@@ -433,13 +418,16 @@ internal fun PackagesScreen(
             val failures = model.snapshot?.failures.orEmpty()
             if (failures.isNotEmpty()) {
                 item(key = "pkg-failures", contentType = "failures") {
-                    Surface(
+                    Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = PiSettingsMetrics.pageHorizontal),
-                        shape = RoundedCornerShape(14.dp),
-                        color = palette.error.copy(alpha = 0.08f),
-                        border = BorderStroke(PiSpacing.hairlineThin, palette.error.copy(alpha = 0.35f)),
+                            .padding(horizontal = PiSettingsMetrics.pageHorizontal)
+                            .piSurface(
+                                depth = PiDepth.Flat,
+                                shape = RoundedCornerShape(14.dp),
+                                containerColor = palette.error.copy(alpha = 0.08f),
+                                borderColor = palette.error,
+                            ),
                     ) {
                         Column(
                             modifier = Modifier.padding(ModelsCardPadding),
@@ -562,39 +550,17 @@ internal fun PackagesScreen(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                                 ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(34.dp)
-                                            .clip(RoundedCornerShape(10.dp))
-                                            .background(
-                                                when {
-                                                    update != null -> palette.accent.copy(alpha = 0.12f)
-                                                    p.installedPath == null -> palette.error.copy(alpha = 0.10f)
-                                                    else -> MaterialTheme.colorScheme.surfaceContainerHigh
-                                                },
-                                            )
-                                            .border(
-                                                PiSpacing.hairlineThin,
-                                                when {
-                                                    update != null -> palette.accent.copy(alpha = 0.30f)
-                                                    p.installedPath == null -> palette.error.copy(alpha = 0.30f)
-                                                    else -> MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)
-                                                },
-                                                RoundedCornerShape(10.dp),
-                                            ),
-                                        contentAlignment = Alignment.Center,
-                                    ) {
-                                        Icon(
-                                            iconVec,
-                                            contentDescription = null,
-                                            tint = when {
-                                                update != null -> palette.accent
-                                                p.installedPath == null -> palette.error
-                                                else -> MaterialTheme.colorScheme.onSurface
-                                            },
-                                            modifier = Modifier.size(17.dp),
-                                        )
-                                    }
+                                    PiIconTile(
+                                        icon = iconVec,
+                                        size = 34.dp,
+                                        iconSize = 17.dp,
+                                        tone = when {
+                                            update != null -> palette.accent
+                                            p.installedPath == null -> palette.error
+                                            else -> null
+                                        },
+                                        contentDescription = null,
+                                    )
                                     Column(
                                         modifier = Modifier.weight(1f),
                                         verticalArrangement = Arrangement.spacedBy(2.dp),
@@ -787,14 +753,15 @@ private fun InstallPackageSheet(
                 )
                 val v = inspected?.let { sourceView(source, it.kind, it.name, it.version, it.pinned) }
                 if (v != null) {
-                    Surface(
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(10.dp),
-                        color = if (v.warning != null) palette.warning.copy(alpha = 0.08f) else MaterialTheme.colorScheme.surfaceContainerHigh,
-                        border = BorderStroke(
-                            PiSpacing.hairlineThin,
-                            if (v.warning != null) palette.warning.copy(alpha = 0.35f) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
-                        ),
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .piSurface(
+                                depth = PiDepth.Card,
+                                shape = RoundedCornerShape(10.dp),
+                                containerColor = if (v.warning != null) palette.warning.copy(alpha = 0.08f) else MaterialTheme.colorScheme.surfaceContainerHigh,
+                                borderColor = if (v.warning != null) palette.warning else MaterialTheme.colorScheme.outlineVariant,
+                            ),
                     ) {
                         Column(
                             modifier = Modifier.padding(10.dp),

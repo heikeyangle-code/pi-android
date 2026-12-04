@@ -172,26 +172,27 @@ fun PiSkeletonCard(
     val palette = PiTheme.palette
     val titleWidths = remember { floatArrayOf(0.56f, 0.72f, 0.48f, 0.64f, 0.52f) }
     val subWidths = remember { floatArrayOf(0.36f, 0.44f, 0.30f, 0.38f, 0.32f) }
-    Surface(
-        modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(cornerRadius),
-        color = palette.cardBg,
-        border = BorderStroke(PiSpacing.hairlineThin, palette.borderMuted.copy(alpha = 0.68f)),
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .piSurface(
+                depth = PiDepth.Card,
+                shape = RoundedCornerShape(cornerRadius),
+                containerColor = palette.cardBg,
+            ),
     ) {
-        Column(Modifier.fillMaxWidth()) {
-            for (i in 0 until rows) {
-                if (i > 0) {
-                    PiDivider(startInset = if (showLeading) 48.dp else 14.dp)
-                }
-                PiSkeletonListRow(
-                    phase = phase,
-                    showLeading = showLeading,
-                    leadingRound = leadingRound,
-                    titleFraction = titleWidths[i % titleWidths.size],
-                    subtitleFraction = subWidths[i % subWidths.size],
-                    showTrailing = showTrailing,
-                )
+        for (i in 0 until rows) {
+            if (i > 0) {
+                PiDivider(startInset = if (showLeading) 48.dp else 14.dp)
             }
+            PiSkeletonListRow(
+                phase = phase,
+                showLeading = showLeading,
+                leadingRound = leadingRound,
+                titleFraction = titleWidths[i % titleWidths.size],
+                subtitleFraction = subWidths[i % subWidths.size],
+                showTrailing = showTrailing,
+            )
         }
     }
 }

@@ -27,15 +27,11 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -134,13 +130,16 @@ import app.pi.ui.blocks.PiImageViewerSource
 import app.pi.ui.blocks.PiImageViewerSurface
 import app.pi.ui.blocks.PiMediaPlayerSurface
 import app.pi.ui.components.ConfigurePiDialogWindow
+import app.pi.ui.components.PiDepth
 import app.pi.ui.components.PiDialog
 import app.pi.ui.components.PiDialogAction
 import app.pi.ui.components.PiDialogActions
 import app.pi.ui.components.PiDialogBody
 import app.pi.ui.components.PiDialogTitle
+import app.pi.ui.components.PiHaptic
 import app.pi.ui.components.PiType
-import app.pi.ui.components.piPressScale
+import app.pi.ui.components.piClickable
+import app.pi.ui.components.piSurface
 import app.pi.ui.render.PiCodeLanguage
 import app.pi.ui.render.PiCodeSpan
 import app.pi.ui.render.PiFastCodeHighlighter
@@ -149,6 +148,7 @@ import app.pi.ui.render.color
 import app.pi.ui.theme.PiPalette
 import app.pi.ui.render.rich.svg.PiWebViewBootstrap
 import app.pi.ui.settings.PiSettingsMetrics
+import app.pi.ui.theme.PiMotion
 import app.pi.ui.theme.PiSpacing
 import app.pi.ui.theme.PiTheme
 import app.pi.ui.theme.StateChip
@@ -596,7 +596,11 @@ private fun ViewerTopBar(
                 Modifier
                     .size(PiSpacing.chatTopBarAction)
                     .clip(CircleShape)
-                    .clickable(onClick = onBack),
+                    .piClickable(
+                        pressedScale = PiMotion.pressScaleStrong,
+                        haptic = PiHaptic.Tick,
+                        onClick = onBack,
+                    ),
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
@@ -644,19 +648,22 @@ private fun ViewerTopBar(
                 )
 
                 editing -> {
-                    Surface(
-                        onClick = onSave,
-                        enabled = dirty,
-                        shape = RoundedCornerShape(999.dp),
-                        color = if (dirty) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.surfaceContainerLow,
-                        border = if (!dirty) {
-                            BorderStroke(
-                                PiSpacing.hairlineThin,
-                                palette.borderMuted.copy(alpha = 0.65f),
+                    Box(
+                        modifier = Modifier
+                            .piSurface(
+                                depth = if (dirty) PiDepth.Raised else PiDepth.Flat,
+                                shape = RoundedCornerShape(999.dp),
+                                containerColor = if (dirty) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.surfaceContainerLow,
+                                borderColor = if (dirty) null else palette.borderMuted.copy(alpha = 0.65f),
+                                borderWidth = if (dirty) 0.dp else PiSpacing.hairlineThin,
                             )
-                        } else {
-                            null
-                        },
+                            .piClickable(
+                                enabled = dirty,
+                                pressedScale = PiMotion.pressScale,
+                                haptic = PiHaptic.Confirm,
+                                onClick = onSave,
+                            ),
+                        propagateMinConstraints = true,
                     ) {
                         Text(
                             tr("保存", "Save"),
@@ -670,16 +677,23 @@ private fun ViewerTopBar(
 
                 else -> {
                     val isDark = PiTheme.isDark
-                    val pillBorder = BorderStroke(
-                        PiSpacing.hairlineThin,
-                        palette.borderMuted.copy(alpha = if (isDark) 0.55f else 0.72f),
-                    )
+                    val pillBorderColor = palette.borderMuted.copy(alpha = if (isDark) 0.55f else 0.72f)
                     if (hasPreviewToggle) {
-                        Surface(
-                            onClick = onToggleRichPreview,
-                            shape = RoundedCornerShape(999.dp),
-                            color = MaterialTheme.colorScheme.surfaceContainerLow,
-                            border = pillBorder,
+                        Box(
+                            modifier = Modifier
+                                .piSurface(
+                                    depth = PiDepth.Flat,
+                                    shape = RoundedCornerShape(999.dp),
+                                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                                    borderColor = pillBorderColor,
+                                    borderWidth = PiSpacing.hairlineThin,
+                                )
+                                .piClickable(
+                                    pressedScale = PiMotion.pressScale,
+                                    haptic = PiHaptic.Tick,
+                                    onClick = onToggleRichPreview,
+                                ),
+                            propagateMinConstraints = true,
                         ) {
                             Text(
                                 if (richPreview) tr("源码", "Source") else tr("预览", "Preview"),
@@ -691,11 +705,21 @@ private fun ViewerTopBar(
                         }
                     }
                     if (onMention != null) {
-                        Surface(
-                            onClick = onMention,
-                            shape = RoundedCornerShape(999.dp),
-                            color = MaterialTheme.colorScheme.surfaceContainerLow,
-                            border = pillBorder,
+                        Box(
+                            modifier = Modifier
+                                .piSurface(
+                                    depth = PiDepth.Flat,
+                                    shape = RoundedCornerShape(999.dp),
+                                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                                    borderColor = pillBorderColor,
+                                    borderWidth = PiSpacing.hairlineThin,
+                                )
+                                .piClickable(
+                                    pressedScale = PiMotion.pressScale,
+                                    haptic = PiHaptic.Tick,
+                                    onClick = onMention,
+                                ),
+                            propagateMinConstraints = true,
                         ) {
                             Text(
                                 "@",
@@ -707,10 +731,20 @@ private fun ViewerTopBar(
                         }
                     }
                     if (canEdit) {
-                        Surface(
-                            onClick = onEdit,
-                            shape = RoundedCornerShape(999.dp),
-                            color = MaterialTheme.colorScheme.onSurface,
+                        Box(
+                            modifier = Modifier
+                                .piSurface(
+                                    depth = PiDepth.Raised,
+                                    shape = RoundedCornerShape(999.dp),
+                                    containerColor = MaterialTheme.colorScheme.onSurface,
+                                    borderWidth = 0.dp,
+                                )
+                                .piClickable(
+                                    pressedScale = PiMotion.pressScale,
+                                    haptic = PiHaptic.Click,
+                                    onClick = onEdit,
+                                ),
+                            propagateMinConstraints = true,
                         ) {
                             Text(
                                 tr("编辑", "Edit"),
@@ -1082,7 +1116,11 @@ private fun CodeBody(
                         Modifier
                             .size(32.dp)
                             .clip(CircleShape)
-                            .clickable(enabled = matchingLineIndices.isNotEmpty()) { stepSearch(-1) },
+                            .piClickable(
+                                enabled = matchingLineIndices.isNotEmpty(),
+                                pressedScale = PiMotion.pressScaleStrong,
+                                haptic = PiHaptic.Tick,
+                            ) { stepSearch(-1) },
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(Icons.Rounded.KeyboardArrowUp, contentDescription = tr("上一处", "Previous"), modifier = Modifier.size(18.dp), tint = palette.muted)
@@ -1091,7 +1129,11 @@ private fun CodeBody(
                         Modifier
                             .size(32.dp)
                             .clip(CircleShape)
-                            .clickable(enabled = matchingLineIndices.isNotEmpty()) { stepSearch(1) },
+                            .piClickable(
+                                enabled = matchingLineIndices.isNotEmpty(),
+                                pressedScale = PiMotion.pressScaleStrong,
+                                haptic = PiHaptic.Tick,
+                            ) { stepSearch(1) },
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(Icons.Rounded.KeyboardArrowDown, contentDescription = tr("下一处", "Next"), modifier = Modifier.size(18.dp), tint = palette.muted)
@@ -1100,7 +1142,10 @@ private fun CodeBody(
                         Modifier
                             .size(32.dp)
                             .clip(CircleShape)
-                            .clickable {
+                            .piClickable(
+                                pressedScale = PiMotion.pressScaleStrong,
+                                haptic = PiHaptic.Tick,
+                            ) {
                                 searchOpen = false
                                 searchQuery = ""
                             },
@@ -1293,13 +1338,16 @@ private fun ViewerStripButton(
     onClick: () -> Unit,
 ) {
     val palette = PiTheme.palette
-    val interactionSource = remember { MutableInteractionSource() }
     Row(
         modifier = Modifier
-            .piPressScale(interactionSource, pressedScale = 0.94f)
             .clip(RoundedCornerShape(8.dp))
             .background(if (active) palette.accent.copy(alpha = 0.14f) else Color.Transparent)
-            .clickable(interactionSource = interactionSource, indication = null, onClick = onClick)
+            .piClickable(
+                pressedScale = PiMotion.pressScale,
+                haptic = PiHaptic.Tick,
+                indication = null,
+                onClick = onClick,
+            )
             .padding(horizontal = 7.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -1563,13 +1611,18 @@ private fun PdfPageCard(
     }
 
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Surface(
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .aspectRatio(aspect.coerceIn(0.35f, 3.0f)),
-            shape = RoundedCornerShape(10.dp),
-            color = Color.White,
-            border = BorderStroke(PiSpacing.hairlineThin, palette.borderMuted.copy(alpha = 0.55f)),
+                .aspectRatio(aspect.coerceIn(0.35f, 3.0f))
+                .piSurface(
+                    depth = PiDepth.Card,
+                    shape = RoundedCornerShape(10.dp),
+                    containerColor = Color.White,
+                    borderColor = palette.borderMuted.copy(alpha = 0.55f),
+                    borderWidth = PiSpacing.hairlineThin,
+                ),
+            propagateMinConstraints = true,
         ) {
             val bmp = rendered
             if (bmp != null && !bmp.isRecycled) {
@@ -1680,14 +1733,22 @@ private fun SvgPreviewBody(file: File) {
                     translationY = offsetY,
                 ),
         )
-        Surface(
-            onClick = { darkCanvas = !darkCanvas },
+        Box(
             modifier = Modifier
                 .align(Alignment.BottomEnd)
-                .padding(16.dp),
-            shape = RoundedCornerShape(999.dp),
-            color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.92f),
-            border = BorderStroke(PiSpacing.hairlineThin, palette.borderMuted.copy(alpha = 0.6f)),
+                .padding(16.dp)
+                .piSurface(
+                    depth = PiDepth.Floating,
+                    shape = RoundedCornerShape(999.dp),
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.92f),
+                    borderColor = palette.borderMuted.copy(alpha = 0.6f),
+                    borderWidth = PiSpacing.hairlineThin,
+                )
+                .piClickable(
+                    pressedScale = PiMotion.pressScale,
+                    haptic = PiHaptic.Tick,
+                ) { darkCanvas = !darkCanvas },
+            propagateMinConstraints = true,
         ) {
             Row(
                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
@@ -1992,18 +2053,19 @@ private fun EditorBody(
                     Modifier
                         .fillMaxWidth()
                         .heightIn(min = minCard)
-                        .clip(RoundedCornerShape(WsShape.medium))
-                        .clickable(
-                            interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
-                            indication = null,
-                            enabled = !saving,
-                        ) { runCatching { editorFocus.requestFocus() } }
-                        .background(MaterialTheme.colorScheme.surfaceContainerLow)
-                        .border(
-                            PiSettingsMetrics.hairline,
-                            PiTheme.palette.borderAccent,
-                            RoundedCornerShape(WsShape.medium),
+                        .piSurface(
+                            depth = PiDepth.Flat,
+                            shape = RoundedCornerShape(WsShape.medium),
+                            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                            borderColor = PiTheme.palette.borderAccent,
+                            borderWidth = PiSettingsMetrics.hairline,
                         )
+                        .piClickable(
+                            enabled = !saving,
+                            pressedScale = PiMotion.pressScaleSubtle,
+                            haptic = PiHaptic.None,
+                            indication = null,
+                        ) { runCatching { editorFocus.requestFocus() } }
                         .padding(PiSettingsMetrics.cardPadding),
                 ) {
                     if (showLines) {
@@ -2138,7 +2200,12 @@ private fun EditorKey(label: String, enabled: Boolean, active: Boolean = false, 
         Modifier
             .height(44.dp)
             .widthIn(min = 44.dp)
-            .clickable(enabled = enabled, onClick = onClick)
+            .piClickable(
+                enabled = enabled,
+                pressedScale = PiMotion.pressScale,
+                haptic = PiHaptic.Tick,
+                onClick = onClick,
+            )
             .padding(horizontal = 8.dp),
         contentAlignment = Alignment.Center,
     ) {

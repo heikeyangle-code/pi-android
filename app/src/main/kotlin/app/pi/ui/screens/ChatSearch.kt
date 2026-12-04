@@ -4,8 +4,6 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -23,7 +21,6 @@ import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.runtime.Composable
@@ -52,6 +49,11 @@ import app.pi.protocol.TranscriptItem
 import app.pi.protocol.UserMessage
 import app.pi.ui.PiSessionViewModel
 import app.pi.ui.chat.mergeRestoredQueue
+import app.pi.ui.components.PiDepth
+import app.pi.ui.components.PiHaptic
+import app.pi.ui.components.piClickable
+import app.pi.ui.components.piSurface
+import app.pi.ui.theme.PiMotion
 import app.pi.ui.theme.PiTheme
 
 /** 对话内查找：命中扫描与查找条。从 ChatScreen.kt 拆出。 */
@@ -198,17 +200,19 @@ internal fun SearchBar(
     } else {
         "${cursor.coerceIn(0, matchCount - 1) + 1} / $matchCount"
     }
-    Surface(
+    Box(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 4.dp),
-        shape = RoundedCornerShape(14.dp),
-        color = palette.cardBg.copy(alpha = 0.96f),
-        border = androidx.compose.foundation.BorderStroke(
-            width = if (query.isNotEmpty()) 1.dp else 0.5.dp,
-            color = if (query.isNotEmpty()) palette.border else palette.borderMuted.copy(alpha = 0.60f),
-        ),
-        shadowElevation = 1.dp,
+            .padding(horizontal = 12.dp, vertical = 4.dp)
+            .piSurface(
+                depth = PiDepth.Floating,
+                shape = RoundedCornerShape(14.dp),
+                containerColor = palette.cardBg.copy(alpha = 0.96f),
+                borderColor = if (query.isNotEmpty()) palette.border else palette.borderMuted.copy(alpha = 0.60f),
+                borderWidth = if (query.isNotEmpty()) 1.dp else 0.5.dp,
+                elevation = 1.dp,
+            ),
+        propagateMinConstraints = true,
     ) {
         Row(
             modifier = Modifier
@@ -284,7 +288,12 @@ internal fun SearchBar(
                     .size(28.dp)
                     .clip(CircleShape)
                     .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-                    .clickable(onClickLabel = tr("关闭查找", "Close search"), onClick = onClose),
+                    .piClickable(
+                        onClickLabel = tr("关闭查找", "Close search"),
+                        pressedScale = PiMotion.pressScaleStrong,
+                        haptic = PiHaptic.Tick,
+                        onClick = onClose,
+                    ),
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
@@ -314,7 +323,18 @@ private fun SearchNavButton(
                 if (enabled) MaterialTheme.colorScheme.surfaceContainerHigh
                 else MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.45f),
             )
-            .then(if (enabled) Modifier.clickable(onClickLabel = label, onClick = onClick) else Modifier),
+            .then(
+                if (enabled) {
+                    Modifier.piClickable(
+                        onClickLabel = label,
+                        pressedScale = PiMotion.pressScaleStrong,
+                        haptic = PiHaptic.Tick,
+                        onClick = onClick,
+                    )
+                } else {
+                    Modifier
+                },
+            ),
         contentAlignment = Alignment.Center,
     ) {
         Icon(

@@ -1,9 +1,7 @@
 package app.pi.ui.settings
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -24,7 +22,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -38,8 +35,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -48,15 +44,21 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.pi.i18n.tr
+import app.pi.ui.components.PiDepth
 import app.pi.ui.components.PiDivider
+import app.pi.ui.components.PiHaptic
 import app.pi.ui.components.PiPrimaryButton
 import app.pi.ui.components.PiSecondaryButton
 import app.pi.ui.components.PiSheet
 import app.pi.ui.components.PiSheetActionBar
 import app.pi.ui.components.PiSheetChromeMetrics
 import app.pi.ui.components.PiSlider
+import app.pi.ui.components.PiTactile
 import app.pi.ui.components.PiType
+import app.pi.ui.components.piClickable
+import app.pi.ui.components.piSurface
 import app.pi.ui.theme.PiImportedTheme
+import app.pi.ui.theme.PiMotion
 import app.pi.ui.theme.PiPalette
 import app.pi.ui.theme.PiSpacing
 import app.pi.ui.theme.PiTheme
@@ -91,7 +93,7 @@ internal fun PiThemeStudioSheet(
     onSavedPair: ((light: PiImportedTheme, dark: PiImportedTheme) -> Unit)? = null,
     onDismiss: () -> Unit,
 ) {
-    val haptic = LocalHapticFeedback.current
+    val view = LocalView.current
     val scope = rememberCoroutineScope()
 
     var isDark by remember { mutableStateOf(initialDark) }
@@ -210,7 +212,6 @@ internal fun PiThemeStudioSheet(
                                 active = isDark,
                                 onClick = {
                                     if (!isDark) {
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                         isDark = true
                                         val p = activePreset
                                         if (p != null) {
@@ -228,7 +229,6 @@ internal fun PiThemeStudioSheet(
                                 active = !isDark,
                                 onClick = {
                                     if (isDark) {
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                         isDark = false
                                         val p = activePreset
                                         if (p != null) {
@@ -253,55 +253,55 @@ internal fun PiThemeStudioSheet(
                             val picked = activePreset?.id == preset.id
                             val pCanvas = preset.canvasFor(isDark)
                             val pDot = PiThemeStudio.presetDotColor(preset, isDark)
-                            Surface(
-                                onClick = {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    applyMasterPreset(preset, dark = isDark)
-                                },
-                                shape = RoundedCornerShape(10.dp),
-                                color = if (picked) PiTheme.palette.selectedBg else MaterialTheme.colorScheme.surfaceContainer,
-                                border = BorderStroke(
-                                    width = if (picked) 1.5.dp else PiSpacing.hairlineThin,
-                                    color = if (picked) PiTheme.palette.accent else MaterialTheme.colorScheme.outlineVariant,
-                                ),
+                            Row(
+                                modifier = Modifier
+                                    .piSurface(
+                                        depth = if (picked) PiDepth.Raised else PiDepth.Flat,
+                                        shape = RoundedCornerShape(10.dp),
+                                        containerColor = if (picked) PiTheme.palette.selectedBg else MaterialTheme.colorScheme.surfaceContainer,
+                                        borderColor = if (picked) PiTheme.palette.accent else MaterialTheme.colorScheme.outlineVariant,
+                                        borderWidth = if (picked) 1.5.dp else PiSpacing.hairlineThin,
+                                    )
+                                    .piClickable(
+                                        pressedScale = PiMotion.pressScale,
+                                        haptic = PiHaptic.Tick,
+                                        onClick = { applyMasterPreset(preset, dark = isDark) },
+                                    )
+                                    .padding(horizontal = 10.dp, vertical = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
                                 Row(
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                                    modifier = Modifier
+                                        .height(18.dp)
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .background(pCanvas.pageBg)
+                                        .border(0.75.dp, pCanvas.borderMuted, RoundedCornerShape(6.dp))
+                                        .padding(horizontal = 3.dp),
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(2.5.dp),
                                 ) {
-                                    Row(
+                                    Box(
                                         modifier = Modifier
-                                            .height(18.dp)
-                                            .clip(RoundedCornerShape(6.dp))
-                                            .background(pCanvas.pageBg)
-                                            .border(0.75.dp, pCanvas.borderMuted, RoundedCornerShape(6.dp))
-                                            .padding(horizontal = 3.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(2.5.dp),
-                                    ) {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(6.dp)
-                                                .clip(CircleShape)
-                                                .background(pCanvas.userMessageBg),
-                                        )
-                                        Box(
-                                            modifier = Modifier
-                                                .size(7.dp)
-                                                .clip(CircleShape)
-                                                .background(pDot),
-                                        )
-                                    }
-                                    Text(
-                                        text = preset.label,
-                                        style = PiTheme.text.meta.copy(
-                                            fontWeight = if (picked) FontWeight.SemiBold else FontWeight.Normal,
-                                        ),
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                        maxLines = 1,
+                                            .size(6.dp)
+                                            .clip(CircleShape)
+                                            .background(pCanvas.userMessageBg),
+                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .size(7.dp)
+                                            .clip(CircleShape)
+                                            .background(pDot),
                                     )
                                 }
+                                Text(
+                                    text = preset.label,
+                                    style = PiTheme.text.meta.copy(
+                                        fontWeight = if (picked) FontWeight.SemiBold else FontWeight.Normal,
+                                    ),
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                )
                             }
                         }
                     }
@@ -320,51 +320,53 @@ internal fun PiThemeStudioSheet(
                     ) {
                         canvases.forEach { canvas ->
                             val active = canvas.id == selectedCanvas.id
-                            Surface(
-                                onClick = {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    activePreset = null
-                                    selectedCanvas = canvas
-                                    syncAutoName(canvas, selectedAccent, accentHue)
-                                },
-                                modifier = Modifier.weight(1f),
-                                shape = RoundedCornerShape(10.dp),
-                                color = if (active) PiTheme.palette.selectedBg else MaterialTheme.colorScheme.surfaceContainer,
-                                border = BorderStroke(
-                                    width = if (active) 1.5.dp else PiSpacing.hairlineThin,
-                                    color = if (active) PiTheme.palette.accent else MaterialTheme.colorScheme.outlineVariant,
-                                ),
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .piSurface(
+                                        depth = if (active) PiDepth.Raised else PiDepth.Flat,
+                                        shape = RoundedCornerShape(10.dp),
+                                        containerColor = if (active) PiTheme.palette.selectedBg else MaterialTheme.colorScheme.surfaceContainer,
+                                        borderColor = if (active) PiTheme.palette.accent else MaterialTheme.colorScheme.outlineVariant,
+                                        borderWidth = if (active) 1.5.dp else PiSpacing.hairlineThin,
+                                    )
+                                    .piClickable(
+                                        pressedScale = PiMotion.pressScale,
+                                        haptic = PiHaptic.Tick,
+                                        onClick = {
+                                            activePreset = null
+                                            selectedCanvas = canvas
+                                            syncAutoName(canvas, selectedAccent, accentHue)
+                                        },
+                                    )
+                                    .padding(horizontal = 6.dp, vertical = 8.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(5.dp),
                             ) {
-                                Column(
-                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 8.dp),
-                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                    verticalArrangement = Arrangement.spacedBy(5.dp),
+                                Box(
+                                    modifier = Modifier
+                                        .size(20.dp)
+                                        .clip(CircleShape)
+                                        .background(canvas.pageBg)
+                                        .border(1.dp, canvas.borderMuted, CircleShape),
+                                    contentAlignment = Alignment.Center,
                                 ) {
                                     Box(
                                         modifier = Modifier
-                                            .size(20.dp)
+                                            .size(7.dp)
                                             .clip(CircleShape)
-                                            .background(canvas.pageBg)
-                                            .border(1.dp, canvas.borderMuted, CircleShape),
-                                        contentAlignment = Alignment.Center,
-                                    ) {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(7.dp)
-                                                .clip(CircleShape)
-                                                .background(canvas.cardBg),
-                                        )
-                                    }
-                                    Text(
-                                        text = canvas.label,
-                                        style = PiTheme.text.meta.copy(
-                                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
-                                        ),
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
+                                            .background(canvas.cardBg),
                                     )
                                 }
+                                Text(
+                                    text = canvas.label,
+                                    style = PiTheme.text.meta.copy(
+                                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                                    ),
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
                             }
                         }
                     }
@@ -416,14 +418,17 @@ internal fun PiThemeStudioSheet(
                                             color = if (picked) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.outlineVariant,
                                             shape = CircleShape,
                                         )
-                                        .clickable {
-                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                            activePreset = null
-                                            selectedAccent = swatch
-                                            accentHue = swatch.hue
-                                            monochrome = swatch.monochrome
-                                            syncAutoName(selectedCanvas, swatch, swatch.hue)
-                                        },
+                                        .piClickable(
+                                            pressedScale = PiMotion.pressScaleStrong,
+                                            haptic = PiHaptic.Tick,
+                                            onClick = {
+                                                activePreset = null
+                                                selectedAccent = swatch
+                                                accentHue = swatch.hue
+                                                monochrome = swatch.monochrome
+                                                syncAutoName(selectedCanvas, swatch, swatch.hue)
+                                            },
+                                        ),
                                     contentAlignment = Alignment.Center,
                                 ) {
                                     if (picked) {
@@ -477,31 +482,31 @@ internal fun PiThemeStudioSheet(
                     ) {
                         PiThemeMood.entries.forEach { option ->
                             val active = option == mood
-                            Surface(
-                                onClick = {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    mood = option
-                                },
-                                modifier = Modifier.weight(1f),
-                                shape = RoundedCornerShape(10.dp),
-                                color = if (active) PiTheme.palette.selectedBg else MaterialTheme.colorScheme.surfaceContainer,
-                                border = BorderStroke(
-                                    width = if (active) 1.5.dp else PiSpacing.hairlineThin,
-                                    color = if (active) PiTheme.palette.accent else MaterialTheme.colorScheme.outlineVariant,
-                                ),
-                            ) {
-                                Box(
-                                    modifier = Modifier.padding(vertical = 8.dp),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Text(
-                                        text = option.label,
-                                        style = PiTheme.text.meta.copy(
-                                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
-                                        ),
-                                        color = if (active) PiTheme.palette.accent else MaterialTheme.colorScheme.onSurface,
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .piSurface(
+                                        depth = if (active) PiDepth.Raised else PiDepth.Flat,
+                                        shape = RoundedCornerShape(10.dp),
+                                        containerColor = if (active) PiTheme.palette.selectedBg else MaterialTheme.colorScheme.surfaceContainer,
+                                        borderColor = if (active) PiTheme.palette.accent else MaterialTheme.colorScheme.outlineVariant,
+                                        borderWidth = if (active) 1.5.dp else PiSpacing.hairlineThin,
                                     )
-                                }
+                                    .piClickable(
+                                        pressedScale = PiMotion.pressScale,
+                                        haptic = PiHaptic.Tick,
+                                        onClick = { mood = option },
+                                    )
+                                    .padding(vertical = 8.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = option.label,
+                                    style = PiTheme.text.meta.copy(
+                                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                                    ),
+                                    color = if (active) PiTheme.palette.accent else MaterialTheme.colorScheme.onSurface,
+                                )
                             }
                         }
                     }
@@ -533,49 +538,46 @@ internal fun PiThemeStudioSheet(
                             "$base Light" to "$base Dark"
                         }
                     }
-                    Surface(
-                        onClick = {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            saveDualPair = !saveDualPair
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(10.dp),
-                        color = PiSheetChromeMetrics.sheetCardBg,
-                        border = BorderStroke(PiSpacing.hairlineThin, MaterialTheme.colorScheme.outlineVariant),
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .piSurface(
+                                depth = PiDepth.Card,
+                                shape = RoundedCornerShape(10.dp),
+                                containerColor = PiSheetChromeMetrics.sheetCardBg,
+                                borderColor = MaterialTheme.colorScheme.outlineVariant,
+                            )
+                            .piClickable(
+                                pressedScale = PiMotion.pressScaleSubtle,
+                                haptic = PiHaptic.Click,
+                                onClick = { saveDualPair = !saveDualPair },
+                            )
+                            .padding(horizontal = 12.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 9.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Text(
-                                    text = tr("同时生成浅/深双版并自动配对", "Save Light + Dark pair & auto-switch"),
-                                    style = PiTheme.text.meta.copy(fontWeight = FontWeight.Medium),
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                )
-                                Text(
-                                    text = if (saveDualPair) {
-                                        tr("将保存「${pairNames.first}」+「${pairNames.second}」并随系统切换", "Saves \"${pairNames.first}\" + \"${pairNames.second}\" for system auto-switch")
-                                    } else {
-                                        tr("仅保存当前预览的这一套主题", "Saves only the currently previewed theme")
-                                    },
-                                    style = PiTheme.text.meta,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                            PiSettingsSwitch(
-                                checked = saveDualPair,
-                                onCheckedChange = {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    saveDualPair = it
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = tr("同时生成浅/深双版并自动配对", "Save Light + Dark pair & auto-switch"),
+                                style = PiTheme.text.meta.copy(fontWeight = FontWeight.Medium),
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                            Text(
+                                text = if (saveDualPair) {
+                                    tr("将保存「${pairNames.first}」+「${pairNames.second}」并随系统切换", "Saves \"${pairNames.first}\" + \"${pairNames.second}\" for system auto-switch")
+                                } else {
+                                    tr("仅保存当前预览的这一套主题", "Saves only the currently previewed theme")
                                 },
+                                style = PiTheme.text.meta,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
                             )
                         }
+                        PiSettingsSwitch(
+                            checked = saveDualPair,
+                            onCheckedChange = { saveDualPair = it },
+                        )
                     }
                 }
 
@@ -647,7 +649,7 @@ internal fun PiThemeStudioSheet(
                                 }
                                 saving = false
                                 pairResult.onSuccess { (savedLight, savedDark) ->
-                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    PiTactile.confirm(view)
                                     pairCallback(savedLight, savedDark)
                                 }.onFailure { err ->
                                     saveError = err.message ?: tr("主题保存失败", "Failed to save theme")
@@ -663,7 +665,7 @@ internal fun PiThemeStudioSheet(
                                 }
                                 saving = false
                                 result.onSuccess { saved ->
-                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    PiTactile.confirm(view)
                                     onSaved(saved)
                                 }.onFailure { err ->
                                     saveError = err.message ?: tr("主题保存失败", "Failed to save theme")

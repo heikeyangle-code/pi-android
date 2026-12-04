@@ -1,12 +1,8 @@
 package app.pi.ui.screens
 
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.tween
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -47,12 +43,10 @@ import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -60,8 +54,7 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -69,12 +62,18 @@ import androidx.compose.ui.unit.sp
 import app.pi.i18n.tr
 import app.pi.protocol.ToolDiff
 import app.pi.protocol.TranscriptItem
+import app.pi.ui.components.PiDepth
+import app.pi.ui.components.PiHaptic
+import app.pi.ui.components.PiIconTile
 import app.pi.ui.components.PiMenu
 import app.pi.ui.components.PiMenuItem
 import app.pi.ui.components.PiMenuPlacement
+import app.pi.ui.components.PiTactile
 import app.pi.ui.components.PiType
-import app.pi.ui.components.piPressScale
+import app.pi.ui.components.piClickable
+import app.pi.ui.components.piSurface
 import app.pi.ui.settings.PiSettingsMetrics
+import app.pi.ui.theme.PiMotion
 import app.pi.ui.theme.PiSpacing
 import app.pi.ui.theme.PiTheme
 import app.pi.ui.theme.StateTone
@@ -164,7 +163,7 @@ internal fun WorkspaceEntryRow(
     onMenu: () -> Unit,
     onLongPress: (() -> Unit)? = null,
 ) {
-    val haptics = LocalHapticFeedback.current
+    val view = LocalView.current
     val palette = PiTheme.palette
     val rowBg = if (selectionMode && selected) {
         palette.accent.copy(alpha = 0.08f)
@@ -282,12 +281,12 @@ internal fun WorkspaceEntryRow(
             },
             trail = if (selectionMode) null else { { WsMoreButton(onClick = onMenu) } },
             onClick = {
-                if (selectionMode) haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                if (selectionMode) PiTactile.tick(view)
                 onOpen()
             },
             onLongClick = if (onLongPress != null) {
                 {
-                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                    PiTactile.longPress(view)
                     onLongPress()
                 }
             } else {
@@ -308,7 +307,11 @@ internal fun ContentSearchHitRow(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onOpen)
+            .piClickable(
+                pressedScale = PiMotion.pressScaleSubtle,
+                haptic = PiHaptic.Click,
+                onClick = onOpen,
+            )
             .padding(
                 start = PiSettingsMetrics.rowPaddingHorizontal,
                 end = 8.dp,
@@ -372,8 +375,11 @@ internal fun ContentSearchHitRow(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(start = PiSpacing.glyphBox + PiSettingsMetrics.rowGap, end = 6.dp, top = 5.dp)
-                .clip(RoundedCornerShape(8.dp))
-                .background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.65f))
+                .piSurface(
+                    depth = PiDepth.Flat,
+                    shape = RoundedCornerShape(8.dp),
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.65f),
+                )
                 .padding(horizontal = 8.dp, vertical = 5.dp),
             style = PiTheme.text.monoSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -392,7 +398,7 @@ internal fun WorkspaceFilterField(
 ) {
     val palette = PiTheme.palette
     val isDark = PiTheme.isDark
-    val haptics = LocalHapticFeedback.current
+    val view = LocalView.current
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -402,16 +408,18 @@ internal fun WorkspaceFilterField(
             ),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Surface(
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(min = 42.dp),
-            shape = RoundedCornerShape(12.dp),
-            color = MaterialTheme.colorScheme.surfaceContainerLow,
-            border = BorderStroke(
-                PiSpacing.hairlineThin,
-                palette.borderMuted.copy(alpha = if (isDark) 0.55f else 0.72f),
-            ),
+                .heightIn(min = 42.dp)
+                .piSurface(
+                    depth = PiDepth.Flat,
+                    shape = RoundedCornerShape(12.dp),
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                    borderColor = palette.borderMuted.copy(alpha = if (isDark) 0.55f else 0.72f),
+                    borderWidth = PiSpacing.hairlineThin,
+                ),
+            propagateMinConstraints = true,
         ) {
             Row(
                 modifier = Modifier.padding(start = 12.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
@@ -455,7 +463,10 @@ internal fun WorkspaceFilterField(
                         Modifier
                             .size(32.dp)
                             .clip(CircleShape)
-                            .clickable { onChange("") },
+                            .piClickable(
+                                pressedScale = PiMotion.pressScaleStrong,
+                                haptic = PiHaptic.Tick,
+                            ) { onChange("") },
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(
@@ -473,11 +484,17 @@ internal fun WorkspaceFilterField(
             val activeBg = if (isDark) MaterialTheme.colorScheme.surfaceContainerHighest else Color.White
             val trackBorder = palette.borderMuted.copy(alpha = if (isDark) 0.55f else 0.72f)
             val activeBorder = palette.borderMuted.copy(alpha = if (isDark) 0.75f else 0.90f)
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(10.dp),
-                color = trackBg,
-                border = BorderStroke(PiSpacing.hairlineThin, trackBorder),
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .piSurface(
+                        depth = PiDepth.Flat,
+                        shape = RoundedCornerShape(10.dp),
+                        containerColor = trackBg,
+                        borderColor = trackBorder,
+                        borderWidth = PiSpacing.hairlineThin,
+                    ),
+                propagateMinConstraints = true,
             ) {
                 Row(
                     modifier = Modifier.padding(3.dp),
@@ -487,25 +504,34 @@ internal fun WorkspaceFilterField(
                         val active = scope == searchScope
                         val tabBg by animateColorAsState(
                             targetValue = if (active) activeBg else Color.Transparent,
-                            animationSpec = tween(140),
+                            animationSpec = PiMotion.tweenQuick(),
                             label = "ws-scope-bg",
                         )
                         val tabText by animateColorAsState(
                             targetValue = if (active) MaterialTheme.colorScheme.onSurface else palette.muted,
-                            animationSpec = tween(140),
+                            animationSpec = PiMotion.tweenQuick(),
                             label = "ws-scope-fg",
                         )
-                        Surface(
-                            modifier = Modifier.weight(1f),
-                            shape = RoundedCornerShape(7.dp),
-                            color = tabBg,
-                            border = if (active) BorderStroke(PiSpacing.hairlineThin, activeBorder) else null,
-                            onClick = {
-                                if (!active) {
-                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    onSelectScope(scope)
-                                }
-                            },
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .piSurface(
+                                    depth = if (active) PiDepth.Raised else PiDepth.Flat,
+                                    shape = RoundedCornerShape(7.dp),
+                                    containerColor = tabBg,
+                                    borderColor = if (active) activeBorder else null,
+                                    borderWidth = if (active) PiSpacing.hairlineThin else 0.dp,
+                                )
+                                .piClickable(
+                                    pressedScale = PiMotion.pressScale,
+                                    haptic = PiHaptic.None,
+                                ) {
+                                    if (!active) {
+                                        PiTactile.tick(view)
+                                        onSelectScope(scope)
+                                    }
+                                },
+                            propagateMinConstraints = true,
                         ) {
                             Box(
                                 modifier = Modifier.padding(vertical = 6.dp),
@@ -547,12 +573,15 @@ internal fun ProjectTopBarSwitcher(
         else -> palette.warning
     }
     val scopePrefix = if (isExternal) tr("设备", "Device") else tr("沙盒", "Sandbox")
-    val interactionSource = remember { MutableInteractionSource() }
     Column(
         modifier = modifier
-            .piPressScale(interactionSource, pressedScale = 0.96f)
             .clip(RoundedCornerShape(10.dp))
-            .clickable(interactionSource = interactionSource, indication = null, onClick = onSwitchProject)
+            .piClickable(
+                pressedScale = PiMotion.pressScale,
+                haptic = PiHaptic.Click,
+                indication = null,
+                onClick = onSwitchProject,
+            )
             .padding(horizontal = 4.dp, vertical = 4.dp),
         verticalArrangement = Arrangement.spacedBy(1.dp),
     ) {
@@ -620,7 +649,6 @@ internal fun WorkspaceInlineSearchSortBar(
     onSelectAll: (() -> Unit)? = null,
 ) {
     val palette = PiTheme.palette
-    val haptics = LocalHapticFeedback.current
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -645,20 +673,14 @@ internal fun WorkspaceInlineSearchSortBar(
                 WsChip(
                     text = if (allSelected) tr("取消全选", "Deselect all") else tr("全选", "Select all"),
                     solid = false,
-                    onClick = {
-                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        onSelectAll()
-                    },
+                    onClick = onSelectAll,
                 )
             }
             if (onToggleSelectionMode != null) {
                 WsChip(
                     text = tr("完成", "Done"),
                     solid = true,
-                    onClick = {
-                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        onToggleSelectionMode()
-                    },
+                    onClick = onToggleSelectionMode,
                 )
             }
             return
@@ -678,14 +700,20 @@ internal fun WorkspaceInlineSearchSortBar(
             )
         }
         if (changedCount > 0) {
-            Surface(
-                onClick = {
-                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    onOpenChanges()
-                },
-                modifier = Modifier.padding(start = 4.dp),
-                shape = RoundedCornerShape(999.dp),
-                color = palette.accent.copy(alpha = 0.12f),
+            Box(
+                modifier = Modifier
+                    .padding(start = 4.dp)
+                    .piSurface(
+                        depth = PiDepth.Flat,
+                        shape = RoundedCornerShape(999.dp),
+                        containerColor = palette.accent.copy(alpha = 0.12f),
+                    )
+                    .piClickable(
+                        pressedScale = PiMotion.pressScale,
+                        haptic = PiHaptic.Tick,
+                        onClick = onOpenChanges,
+                    ),
+                propagateMinConstraints = true,
             ) {
                 Row(
                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
@@ -713,10 +741,7 @@ internal fun WorkspaceInlineSearchSortBar(
                 icon = Icons.Rounded.Checklist,
                 contentDescription = tr("多选文件", "Select multiple files"),
                 active = false,
-                onClick = {
-                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    onToggleSelectionMode()
-                },
+                onClick = onToggleSelectionMode,
             )
         }
         ToolbarIconButton(
@@ -727,16 +752,16 @@ internal fun WorkspaceInlineSearchSortBar(
                 tr("隐藏点文件", "Hide dotfiles")
             },
             active = hideDotFiles,
-            onClick = {
-                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                onToggleDotFiles()
-            },
+            onClick = onToggleDotFiles,
         )
         Box {
             Row(
                 modifier = Modifier
                     .clip(RoundedCornerShape(8.dp))
-                    .clickable { onSortMenuToggle(true) }
+                    .piClickable(
+                        pressedScale = PiMotion.pressScale,
+                        haptic = PiHaptic.Tick,
+                    ) { onSortMenuToggle(true) }
                     .padding(horizontal = 7.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(2.dp),
@@ -776,10 +801,7 @@ internal fun WorkspaceInlineSearchSortBar(
             icon = Icons.Rounded.Search,
             contentDescription = tr("搜索文件与内容", "Search files & content"),
             active = filterOpen || filterActive,
-            onClick = {
-                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                onToggleFilter()
-            },
+            onClick = onToggleFilter,
         )
     }
 }
@@ -792,19 +814,22 @@ private fun ToolbarIconButton(
     onClick: () -> Unit,
 ) {
     val palette = PiTheme.palette
-    val interactionSource = remember { MutableInteractionSource() }
     val bgColor by animateColorAsState(
         targetValue = if (active) palette.accent.copy(alpha = 0.12f) else Color.Transparent,
-        animationSpec = tween(140),
+        animationSpec = PiMotion.tweenQuick(),
         label = "ws-toolbar-bg",
     )
     Box(
         modifier = Modifier
-            .piPressScale(interactionSource, pressedScale = 0.92f)
             .size(34.dp)
             .clip(RoundedCornerShape(9.dp))
             .background(bgColor)
-            .clickable(interactionSource = interactionSource, indication = null, onClick = onClick),
+            .piClickable(
+                pressedScale = PiMotion.pressScaleStrong,
+                haptic = PiHaptic.Tick,
+                indication = null,
+                onClick = onClick,
+            ),
         contentAlignment = Alignment.Center,
     ) {
         Icon(
@@ -826,37 +851,31 @@ internal fun ProjectConfigQuickCard(
 ) {
     val palette = PiTheme.palette
     val shape = RoundedCornerShape(WsShape.medium)
-    val interactionSource = remember { MutableInteractionSource() }
-    Surface(
-        modifier = modifier.piPressScale(interactionSource, pressedScale = 0.97f),
-        shape = shape,
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        border = BorderStroke(
-            PiSpacing.hairlineThin,
-            palette.borderMuted.copy(alpha = 0.45f),
-        ),
-        interactionSource = interactionSource,
-        onClick = onClick,
+    Box(
+        modifier = modifier
+            .piSurface(
+                depth = PiDepth.Card,
+                shape = shape,
+                containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                borderColor = palette.borderMuted.copy(alpha = 0.45f),
+            )
+            .piClickable(
+                pressedScale = PiMotion.pressScaleSubtle,
+                haptic = PiHaptic.Click,
+                onClick = onClick,
+            ),
+        propagateMinConstraints = true,
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Box(
-                modifier = Modifier
-                    .size(34.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(MaterialTheme.colorScheme.surfaceContainerHigh),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = null,
-                    modifier = Modifier.size(18.dp),
-                    tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.82f),
-                )
-            }
+            PiIconTile(
+                icon = icon,
+                size = 34.dp,
+                iconSize = 18.dp,
+            )
             Column(
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(2.dp),
@@ -949,9 +968,16 @@ internal fun WorkspacePathBar(
         Row(
             modifier = Modifier
                 .heightIn(min = 30.dp)
-                .clip(locShape)
-                .background(MaterialTheme.colorScheme.surfaceContainerLow)
-                .clickable(onClick = onOpenLocations)
+                .piSurface(
+                    depth = PiDepth.Flat,
+                    shape = locShape,
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                )
+                .piClickable(
+                    pressedScale = PiMotion.pressScale,
+                    haptic = PiHaptic.Tick,
+                    onClick = onOpenLocations,
+                )
                 .padding(start = 9.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(2.dp),
@@ -1040,7 +1066,17 @@ private fun Crumb(text: String, mono: Boolean, current: Boolean, onClick: () -> 
         text,
         modifier = Modifier
             .clip(RoundedCornerShape(6.dp))
-            .then(if (current) Modifier else Modifier.clickable(onClick = onClick))
+            .then(
+                if (current) {
+                    Modifier
+                } else {
+                    Modifier.piClickable(
+                        pressedScale = PiMotion.pressScaleSubtle,
+                        haptic = PiHaptic.Click,
+                        onClick = onClick,
+                    )
+                },
+            )
             .padding(horizontal = 2.dp, vertical = 6.dp)
             .widthIn(max = CRUMB_MAX_WIDTH),
         style = (if (mono) PiTheme.text.monoSmall else PiTheme.text.meta).let {
@@ -1064,9 +1100,16 @@ private fun PathBarIconButton(
     Box(
         Modifier
             .size(30.dp)
-            .clip(RoundedCornerShape(9.dp))
-            .background(MaterialTheme.colorScheme.surfaceContainerLow)
-            .clickable(onClick = onClick),
+            .piSurface(
+                depth = PiDepth.Flat,
+                shape = RoundedCornerShape(9.dp),
+                containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+            )
+            .piClickable(
+                pressedScale = PiMotion.pressScaleStrong,
+                haptic = PiHaptic.Tick,
+                onClick = onClick,
+            ),
         contentAlignment = Alignment.Center,
     ) {
         Icon(

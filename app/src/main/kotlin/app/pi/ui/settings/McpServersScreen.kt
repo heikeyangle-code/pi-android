@@ -2,10 +2,8 @@ package app.pi.ui.settings
 
 import android.content.ClipData
 import android.content.ClipboardManager
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -34,7 +32,6 @@ import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -49,9 +46,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -62,11 +57,17 @@ import app.pi.packages.PiMcpFile
 import app.pi.packages.PiMcpStatus
 import app.pi.ui.PiTopBar
 import app.pi.ui.PiTopBarIcon
+import app.pi.ui.components.PiDepth
+import app.pi.ui.components.PiHaptic
+import app.pi.ui.components.PiIconTile
 import app.pi.ui.components.PiPrimaryButton
 import app.pi.ui.components.PiSecondaryButton
 import app.pi.ui.components.PiSheet
 import app.pi.ui.components.PiSpinner
 import app.pi.ui.components.PiType
+import app.pi.ui.components.piClickable
+import app.pi.ui.components.piSurface
+import app.pi.ui.theme.PiMotion
 import app.pi.ui.theme.PiSpacing
 import app.pi.ui.theme.PiTheme
 import java.io.File
@@ -437,25 +438,14 @@ internal fun McpServersScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(38.dp)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-                                    .border(
-                                        PiSpacing.hairlineThin,
-                                        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f),
-                                        RoundedCornerShape(10.dp),
-                                    ),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Icon(
-                                    Icons.Filled.Hub,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.onSurface,
-                                    modifier = Modifier.size(19.dp),
-                                )
-                            }
+                            PiIconTile(
+                                icon = Icons.Filled.Hub,
+                                size = 38.dp,
+                                iconSize = 19.dp,
+                                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                shape = RoundedCornerShape(10.dp),
+                                depth = PiDepth.Flat,
+                            )
                             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                 Text(
                                     if (project) tr("本项目 · .pi/mcp.json", "Project · .pi/mcp.json") else tr("全局 · mcp.json", "Global · mcp.json"),
@@ -1063,53 +1053,52 @@ internal fun McpSegmentedTrack(
     onSelect: (Int) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val haptic = LocalHapticFeedback.current
     val isDark = PiTheme.isDark
     val trackBg = if (isDark) MaterialTheme.colorScheme.surfaceContainerLow else MaterialTheme.colorScheme.surfaceContainer
     val activeBg = if (isDark) MaterialTheme.colorScheme.surfaceContainerHighest else Color.White
     val trackBorder = MaterialTheme.colorScheme.outlineVariant.copy(alpha = if (isDark) 0.55f else 0.72f)
     val activeBorder = MaterialTheme.colorScheme.outlineVariant.copy(alpha = if (isDark) 0.75f else 0.90f)
-    Surface(
-        modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(10.dp),
-        color = trackBg,
-        border = BorderStroke(PiSpacing.hairlineThin, trackBorder),
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .piSurface(
+                depth = PiDepth.Flat,
+                shape = RoundedCornerShape(10.dp),
+                containerColor = trackBg,
+                borderColor = trackBorder,
+            )
+            .padding(3.dp),
+        horizontalArrangement = Arrangement.spacedBy(3.dp),
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(3.dp),
-            horizontalArrangement = Arrangement.spacedBy(3.dp),
-        ) {
-            options.forEachIndexed { idx, label ->
-                val active = idx == selectedIndex
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .clip(RoundedCornerShape(7.dp))
-                        .background(if (active) activeBg else Color.Transparent)
-                        .border(
-                            width = if (active) PiSpacing.hairlineThin else 0.dp,
-                            color = if (active) activeBorder else Color.Transparent,
-                            shape = RoundedCornerShape(7.dp),
-                        )
-                        .clickable {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            onSelect(idx)
-                        }
-                        .padding(vertical = 8.dp, horizontal = 6.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        text = label,
-                        style = PiTheme.text.meta.copy(
-                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
-                        ),
-                        color = if (active) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
+        options.forEachIndexed { idx, label ->
+            val active = idx == selectedIndex
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(7.dp))
+                    .background(if (active) activeBg else Color.Transparent)
+                    .border(
+                        width = if (active) PiSpacing.hairlineThin else 0.dp,
+                        color = if (active) activeBorder else Color.Transparent,
+                        shape = RoundedCornerShape(7.dp),
                     )
-                }
+                    .piClickable(
+                        pressedScale = PiMotion.pressScale,
+                        haptic = PiHaptic.Tick,
+                        onClick = { onSelect(idx) },
+                    )
+                    .padding(vertical = 8.dp, horizontal = 6.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = label,
+                    style = PiTheme.text.meta.copy(
+                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                    ),
+                    color = if (active) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
         }
     }
@@ -1144,7 +1133,11 @@ private fun McpServerRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onOpen)
+            .piClickable(
+                pressedScale = PiMotion.pressScaleSubtle,
+                haptic = PiHaptic.Click,
+                onClick = onOpen,
+            )
             .padding(
                 horizontal = PiSettingsMetrics.rowPaddingHorizontal,
                 vertical = 12.dp,
@@ -1157,12 +1150,10 @@ private fun McpServerRow(
                 modifier = Modifier
                     .size(36.dp)
                     .align(Alignment.Center)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-                    .border(
-                        PiSpacing.hairlineThin,
-                        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f),
-                        RoundedCornerShape(10.dp),
+                    .piSurface(
+                        depth = PiDepth.Flat,
+                        shape = RoundedCornerShape(10.dp),
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
                     ),
                 contentAlignment = Alignment.Center,
             ) {
@@ -1261,7 +1252,6 @@ private fun InheritedServerRow(
     onCycleExposure: () -> Unit,
 ) {
     val palette = PiTheme.palette
-    val haptic = LocalHapticFeedback.current
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -1287,25 +1277,28 @@ private fun InheritedServerRow(
                 maxLines = 1,
             )
         }
-        Surface(
-            onClick = {
-                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                onCycleExposure()
-            },
-            shape = RoundedCornerShape(8.dp),
-            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-            border = BorderStroke(
-                PiSpacing.hairlineThin,
-                if (row.effectiveExposure != row.globalExposure) palette.accent.copy(alpha = 0.55f)
-                else MaterialTheme.colorScheme.outlineVariant,
-            ),
+        Row(
+            modifier = Modifier
+                .piSurface(
+                    depth = PiDepth.Flat,
+                    shape = RoundedCornerShape(8.dp),
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    borderColor = if (row.effectiveExposure != row.globalExposure) palette.accent.copy(alpha = 0.55f)
+                    else MaterialTheme.colorScheme.outlineVariant,
+                )
+                .piClickable(
+                    pressedScale = PiMotion.pressScale,
+                    haptic = PiHaptic.Tick,
+                    onClick = onCycleExposure,
+                )
+                .padding(horizontal = 9.dp, vertical = 5.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
                 text = mcpExposureShortLabel(row.effectiveExposure),
                 style = PiTheme.text.meta.copy(fontWeight = FontWeight.Medium),
                 color = if (row.effectiveExposure != row.globalExposure) palette.accent else MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
-                modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
             )
         }
         PiSettingsSwitch(checked = row.effectiveEnabled, onCheckedChange = onToggle)
@@ -1334,12 +1327,10 @@ private fun ExtensionMcpServerRow(
         Box(
             modifier = Modifier
                 .size(36.dp)
-                .clip(RoundedCornerShape(10.dp))
-                .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-                .border(
-                    PiSpacing.hairlineThin,
-                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f),
-                    RoundedCornerShape(10.dp),
+                .piSurface(
+                    depth = PiDepth.Flat,
+                    shape = RoundedCornerShape(10.dp),
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
                 ),
             contentAlignment = Alignment.Center,
         ) {
@@ -1392,12 +1383,12 @@ private fun ExtensionMcpServerRow(
 
 @Composable
 private fun McpMetaTag(text: String, tone: Color? = null) {
-    Surface(
-        shape = RoundedCornerShape(6.dp),
-        color = if (tone != null) tone.copy(alpha = 0.11f) else MaterialTheme.colorScheme.surfaceContainerHigh,
-        border = BorderStroke(
-            PiSpacing.hairlineThin,
-            if (tone != null) tone.copy(alpha = 0.35f) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
+    Box(
+        modifier = Modifier.piSurface(
+            depth = PiDepth.Flat,
+            shape = RoundedCornerShape(6.dp),
+            containerColor = if (tone != null) tone.copy(alpha = 0.11f) else MaterialTheme.colorScheme.surfaceContainerHigh,
+            borderColor = if (tone != null) tone.copy(alpha = 0.35f) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
         ),
     ) {
         Text(
@@ -1426,7 +1417,6 @@ private fun McpOAuthSheet(
 ) {
     val palette = PiTheme.palette
     val context = LocalContext.current
-    val haptic = LocalHapticFeedback.current
     val waiting = ui.phase == LoginUi.Phase.Waiting
     var copied by remember(ui.url) { mutableStateOf(false) }
     var pasted by remember(ui.redirectRequestId) { mutableStateOf("") }
@@ -1452,12 +1442,10 @@ private fun McpOAuthSheet(
                 Box(
                     modifier = Modifier
                         .size(38.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-                        .border(
-                            PiSpacing.hairlineThin,
-                            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f),
-                            RoundedCornerShape(10.dp),
+                        .piSurface(
+                            depth = PiDepth.Flat,
+                            shape = RoundedCornerShape(10.dp),
+                            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
                         ),
                     contentAlignment = Alignment.Center,
                 ) {
@@ -1533,12 +1521,12 @@ private fun McpOAuthSheet(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         } else {
-                            Surface(
-                                shape = RoundedCornerShape(10.dp),
-                                color = MaterialTheme.colorScheme.surfaceContainerLowest,
-                                border = BorderStroke(
-                                    PiSpacing.hairlineThin,
-                                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f),
+                            Box(
+                                modifier = Modifier.piSurface(
+                                    depth = PiDepth.Flat,
+                                    shape = RoundedCornerShape(10.dp),
+                                    containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
+                                    borderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f),
                                 ),
                             ) {
                                 Text(
@@ -1568,7 +1556,6 @@ private fun McpOAuthSheet(
                                     onClick = {
                                         val cm = context.getSystemService(ClipboardManager::class.java)
                                         cm?.setPrimaryClip(ClipData.newPlainText("MCP OAuth URL", ui.url))
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                         copied = true
                                     },
                                 )
@@ -1597,40 +1584,41 @@ private fun McpOAuthSheet(
                                     color = MaterialTheme.colorScheme.onSurface,
                                     modifier = Modifier.weight(1f, fill = false),
                                 )
-                                Surface(
-                                    onClick = {
-                                        val cm = context.getSystemService(ClipboardManager::class.java)
-                                        val clip = cm?.primaryClip?.takeIf { it.itemCount > 0 }
-                                            ?.getItemAt(0)?.coerceToText(context)?.toString()?.trim().orEmpty()
-                                        if (clip.isNotEmpty()) {
-                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                            pasted = clip
-                                        }
-                                    },
-                                    shape = RoundedCornerShape(7.dp),
-                                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                    border = BorderStroke(
-                                        PiSpacing.hairlineThin,
-                                        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f),
-                                    ),
+                                Row(
+                                    modifier = Modifier
+                                        .piSurface(
+                                            depth = PiDepth.Flat,
+                                            shape = RoundedCornerShape(7.dp),
+                                            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                            borderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f),
+                                        )
+                                        .piClickable(
+                                            pressedScale = PiMotion.pressScale,
+                                            haptic = PiHaptic.Tick,
+                                            onClick = {
+                                                val cm = context.getSystemService(ClipboardManager::class.java)
+                                                val clip = cm?.primaryClip?.takeIf { it.itemCount > 0 }
+                                                    ?.getItemAt(0)?.coerceToText(context)?.toString()?.trim().orEmpty()
+                                                if (clip.isNotEmpty()) {
+                                                    pasted = clip
+                                                }
+                                            },
+                                        )
+                                        .padding(horizontal = 8.dp, vertical = 3.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
                                 ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                    ) {
-                                        Icon(
-                                            Icons.Filled.ContentPaste,
-                                            contentDescription = null,
-                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            modifier = Modifier.size(13.dp),
-                                        )
-                                        Text(
-                                            tr("粘贴", "Paste"),
-                                            style = PiTheme.text.meta.copy(fontWeight = FontWeight.Medium),
-                                            color = MaterialTheme.colorScheme.onSurface,
-                                        )
-                                    }
+                                    Icon(
+                                        Icons.Filled.ContentPaste,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(13.dp),
+                                    )
+                                    Text(
+                                        tr("粘贴", "Paste"),
+                                        style = PiTheme.text.meta.copy(fontWeight = FontWeight.Medium),
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                    )
                                 }
                             }
                             Text(

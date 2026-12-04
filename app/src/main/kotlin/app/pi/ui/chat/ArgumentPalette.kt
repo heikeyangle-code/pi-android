@@ -1,7 +1,5 @@
 package app.pi.ui.chat
 
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -10,16 +8,19 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.pi.protocol.PiResponses
+import app.pi.ui.components.PiDepth
+import app.pi.ui.components.PiHaptic
+import app.pi.ui.components.piClickable
+import app.pi.ui.components.piSurface
+import app.pi.ui.theme.PiMotion
 import app.pi.ui.theme.PiShapes
 import app.pi.ui.theme.PiSpacing
 import app.pi.ui.theme.PiTheme
@@ -39,58 +40,61 @@ fun ArgumentPalette(
 ) {
     val hint = command.argumentHint?.takeIf { prefix.isBlank() }
     if (hint == null && completions.isEmpty()) return
-    val haptic = LocalHapticFeedback.current
-    Surface(
-        modifier = modifier.fillMaxWidth(),
-        shape = PiShapes.card,
-        color = PiTheme.palette.cardBg,
-        border = BorderStroke(PiSpacing.hairlineThin, PiTheme.palette.borderMuted.copy(alpha = 0.60f)),
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .piSurface(
+                depth = PiDepth.Floating,
+                shape = PiShapes.card,
+                containerColor = PiTheme.palette.cardBg,
+                borderColor = PiTheme.palette.borderMuted.copy(alpha = 0.60f),
+            ),
     ) {
-        Column {
-            if (hint != null) {
-                Text(
-                    text = "/${command.name} $hint",
-                    modifier = Modifier.padding(horizontal = PiSpacing.pageHorizontal, vertical = 9.dp),
-                    style = PiTheme.text.monoSmall,
-                    color = PiTheme.palette.dim,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            if (hint != null && completions.isNotEmpty()) {
-                HorizontalDivider(
-                    thickness = PiSpacing.hairlineThin,
-                    color = PiTheme.palette.borderMuted.copy(alpha = 0.45f),
-                )
-            }
-            if (completions.isNotEmpty()) {
-                LazyColumn(Modifier.heightIn(max = 260.dp).padding(vertical = 4.dp)) {
-                    itemsIndexed(completions, key = { idx, it -> "$idx:${it.value}" }, contentType = { _, _ -> "arg_completion" }) { _, item ->
-                        Column(
-                            Modifier
-                                .fillMaxWidth()
-                                .clickable {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    onPick(item)
-                                }
-                                .padding(horizontal = PiSpacing.pageHorizontal, vertical = 9.dp),
-                        ) {
+        if (hint != null) {
+            Text(
+                text = "/${command.name} $hint",
+                modifier = Modifier.padding(horizontal = PiSpacing.pageHorizontal, vertical = 9.dp),
+                style = PiTheme.text.monoSmall,
+                color = PiTheme.palette.dim,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        if (hint != null && completions.isNotEmpty()) {
+            HorizontalDivider(
+                thickness = PiSpacing.hairlineThin,
+                color = PiTheme.palette.borderMuted.copy(alpha = 0.45f),
+            )
+        }
+        if (completions.isNotEmpty()) {
+            LazyColumn(Modifier.heightIn(max = 260.dp).padding(vertical = 4.dp)) {
+                itemsIndexed(completions, key = { idx, it -> "$idx:${it.value}" }, contentType = { _, _ -> "arg_completion" }) { _, item ->
+                    Column(
+                        Modifier
+                            .fillMaxWidth()
+                            .piClickable(
+                                role = Role.Button,
+                                pressedScale = PiMotion.pressScaleSubtle,
+                                haptic = PiHaptic.Click,
+                                onClick = { onPick(item) },
+                            )
+                            .padding(horizontal = PiSpacing.pageHorizontal, vertical = 9.dp),
+                    ) {
+                        Text(
+                            text = item.label.ifBlank { item.value },
+                            style = PiTheme.text.mono.copy(fontWeight = FontWeight.Medium),
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        item.description?.takeIf { it.isNotBlank() }?.let {
                             Text(
-                                text = item.label.ifBlank { item.value },
-                                style = PiTheme.text.mono.copy(fontWeight = FontWeight.Medium),
-                                color = MaterialTheme.colorScheme.onSurface,
-                                maxLines = 1,
+                                text = it,
+                                style = PiTheme.text.meta,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 2,
                                 overflow = TextOverflow.Ellipsis,
                             )
-                            item.description?.takeIf { it.isNotBlank() }?.let {
-                                Text(
-                                    text = it,
-                                    style = PiTheme.text.meta,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
                         }
                     }
                 }
@@ -110,22 +114,27 @@ fun ExtensionAutocompletePalette(
     modifier: Modifier = Modifier,
 ) {
     if (items.isEmpty()) return
-    val haptic = LocalHapticFeedback.current
-    Surface(
-        modifier = modifier.fillMaxWidth(),
-        shape = PiShapes.card,
-        color = PiTheme.palette.cardBg,
-        border = BorderStroke(PiSpacing.hairlineThin, PiTheme.palette.borderMuted.copy(alpha = 0.60f)),
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .piSurface(
+                depth = PiDepth.Floating,
+                shape = PiShapes.card,
+                containerColor = PiTheme.palette.cardBg,
+                borderColor = PiTheme.palette.borderMuted.copy(alpha = 0.60f),
+            ),
     ) {
         LazyColumn(Modifier.heightIn(max = 260.dp).padding(vertical = 4.dp)) {
             itemsIndexed(items, key = { idx, it -> "$idx:${it.value}" }, contentType = { _, _ -> "arg_item" }) { _, item ->
                 Column(
                     Modifier
                         .fillMaxWidth()
-                        .clickable {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            onPick(item)
-                        }
+                        .piClickable(
+                            role = Role.Button,
+                            pressedScale = PiMotion.pressScaleSubtle,
+                            haptic = PiHaptic.Click,
+                            onClick = { onPick(item) },
+                        )
                         .padding(horizontal = PiSpacing.pageHorizontal, vertical = 9.dp),
                 ) {
                     Text(

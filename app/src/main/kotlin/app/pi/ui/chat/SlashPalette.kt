@@ -1,8 +1,6 @@
 package app.pi.ui.chat
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -13,15 +11,13 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -29,6 +25,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import app.pi.i18n.tr
+import app.pi.ui.components.PiDepth
+import app.pi.ui.components.PiHaptic
+import app.pi.ui.components.piClickable
+import app.pi.ui.components.piSurface
+import app.pi.ui.theme.PiMotion
 import app.pi.ui.theme.PiShapes
 import app.pi.ui.theme.PiSpacing
 import app.pi.ui.theme.PiTheme
@@ -45,12 +46,15 @@ fun SlashPalette(
     modifier: Modifier = Modifier,
 ) {
     val matches = remember(commands, query) { filterPalette(commands, query) }
-    val haptic = LocalHapticFeedback.current
-    Surface(
-        modifier = modifier.fillMaxWidth(),
-        color = PiTheme.palette.cardBg,
-        shape = PiShapes.card,
-        border = BorderStroke(PiSpacing.hairlineThin, PiTheme.palette.borderMuted.copy(alpha = 0.60f)),
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .piSurface(
+                depth = PiDepth.Floating,
+                shape = PiShapes.card,
+                containerColor = PiTheme.palette.cardBg,
+                borderColor = PiTheme.palette.borderMuted.copy(alpha = 0.60f),
+            ),
     ) {
         if (matches.isEmpty()) {
             Text(
@@ -59,32 +63,29 @@ fun SlashPalette(
                 style = PiTheme.text.prose,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            return@Surface
-        }
-        LazyColumn(
-            modifier = Modifier
-                .heightIn(max = SLASH_PALETTE_MAX_HEIGHT)
-                .padding(vertical = 4.dp),
-        ) {
-            var previous: PiCommandSource? = null
-            matches.forEachIndexed { idx, command ->
-                if (command.source != previous) {
-                    val group = command.source
-                    val count = matches.count { it.source == group }
-                    val isFirstGroup = previous == null
-                    item(key = "group:${group.name}", contentType = "group_hdr") {
-                        SlashPaletteGroupHeader(group, count, showTopDivider = !isFirstGroup)
+        } else {
+            LazyColumn(
+                modifier = Modifier
+                    .heightIn(max = SLASH_PALETTE_MAX_HEIGHT)
+                    .padding(vertical = 4.dp),
+            ) {
+                var previous: PiCommandSource? = null
+                matches.forEachIndexed { idx, command ->
+                    if (command.source != previous) {
+                        val group = command.source
+                        val count = matches.count { it.source == group }
+                        val isFirstGroup = previous == null
+                        item(key = "group:${group.name}", contentType = "group_hdr") {
+                            SlashPaletteGroupHeader(group, count, showTopDivider = !isFirstGroup)
+                        }
+                        previous = group
                     }
-                    previous = group
-                }
-                item(key = "${command.source.name}:${command.name}:$idx", contentType = "command_row") {
-                    SlashPaletteRow(
-                        command = command,
-                        onClick = {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            onPick(command)
-                        },
-                    )
+                    item(key = "${command.source.name}:${command.name}:$idx", contentType = "command_row") {
+                        SlashPaletteRow(
+                            command = command,
+                            onClick = { onPick(command) },
+                        )
+                    }
                 }
             }
         }
@@ -141,7 +142,12 @@ private fun SlashPaletteRow(command: PiSlashCommand, onClick: () -> Unit) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick)
+            .piClickable(
+                role = Role.Button,
+                pressedScale = PiMotion.pressScaleSubtle,
+                haptic = PiHaptic.Click,
+                onClick = onClick,
+            )
             .padding(horizontal = PiSpacing.pageHorizontal, vertical = 9.dp),
         verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {

@@ -73,6 +73,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogWindowProvider
+import app.pi.ui.theme.PiMotion
 import app.pi.ui.theme.PiSpacing
 import app.pi.ui.theme.PiTheme
 import app.pi.ui.theme.contrastOn
@@ -102,10 +103,7 @@ fun Modifier.piPressScale(
     val pressed by interactionSource.collectIsPressedAsState()
     val scaleState = animateFloatAsState(
         targetValue = if (pressed) pressedScale else 1f,
-        animationSpec = spring(
-            dampingRatio = Spring.DampingRatioNoBouncy,
-            stiffness = Spring.StiffnessHigh,
-        ),
+        animationSpec = PiMotion.press(),
         label = "pi-press-scale",
     )
     return this.graphicsLayer {
@@ -133,11 +131,19 @@ fun PiPrimaryButton(
     val fg = palette.contrastOn(fill)
     Row(
         modifier = modifier
-            .piPressScale(interactionSource, pressedScale = 0.965f, enabled = enabled)
+            .piPressScale(interactionSource, pressedScale = PiMotion.pressScale, enabled = enabled)
             .height(if (compact) STUDIO_BUTTON_HEIGHT_COMPACT else STUDIO_BUTTON_HEIGHT)
             .graphicsLayer { alpha = if (enabled) 1f else 0.42f }
-            .clip(STUDIO_BUTTON_SHAPE)
-            .background(fill)
+            .piSurface(
+                depth = if (enabled) PiDepth.Raised else PiDepth.Flat,
+                shape = STUDIO_BUTTON_SHAPE,
+                containerColor = fill,
+                // A filled button is the one surface whose shadow is *its own*
+                // colour: a grey shadow under an accent fill reads as dirt, an
+                // accent glow reads as the button emitting light.
+                shadowColor = fill,
+                borderColor = androidx.compose.ui.graphics.lerp(fill, Color.Black, 0.35f),
+            )
             .clickable(
                 interactionSource = interactionSource,
                 indication = ripple(color = fg),
@@ -179,15 +185,17 @@ fun PiSecondaryButton(
     val view = LocalView.current
     val interactionSource = remember { MutableInteractionSource() }
     val fg = tone ?: MaterialTheme.colorScheme.onSurface
-    val borderColor = if (tone != null) tone.copy(alpha = 0.42f) else palette.borderMuted.copy(alpha = 0.65f)
     Row(
         modifier = modifier
-            .piPressScale(interactionSource, pressedScale = 0.965f, enabled = enabled)
+            .piPressScale(interactionSource, pressedScale = PiMotion.pressScale, enabled = enabled)
             .height(if (compact) STUDIO_BUTTON_HEIGHT_COMPACT else STUDIO_BUTTON_HEIGHT)
             .graphicsLayer { alpha = if (enabled) 1f else 0.42f }
-            .clip(STUDIO_BUTTON_SHAPE)
-            .background(containerColor)
-            .border(PiSpacing.hairlineThin, borderColor, STUDIO_BUTTON_SHAPE)
+            .piSurface(
+                depth = PiDepth.Flat,
+                shape = STUDIO_BUTTON_SHAPE,
+                containerColor = containerColor,
+                borderColor = tone,
+            )
             .clickable(
                 interactionSource = interactionSource,
                 indication = ripple(color = fg),
@@ -228,7 +236,7 @@ fun PiTextAction(
     val fg = tone ?: PiTheme.palette.accent
     Row(
         modifier = modifier
-            .piPressScale(interactionSource, pressedScale = 0.96f, enabled = enabled)
+            .piPressScale(interactionSource, pressedScale = PiMotion.pressScale, enabled = enabled)
             .height(36.dp)
             .graphicsLayer { alpha = if (enabled) 1f else 0.42f }
             .clip(RoundedCornerShape(8.dp))
@@ -276,7 +284,7 @@ fun PiIconSquareButton(
     val interactionSource = remember { MutableInteractionSource() }
     Box(
         modifier = modifier
-            .piPressScale(interactionSource, pressedScale = 0.92f, enabled = enabled)
+            .piPressScale(interactionSource, pressedScale = PiMotion.pressScaleStrong, enabled = enabled)
             .size(size)
             .graphicsLayer { alpha = if (enabled) 1f else 0.42f }
             .clip(shape)
@@ -337,28 +345,22 @@ fun PiSwitch(
     val pressed by interactionSource.collectIsPressedAsState()
     val track by animateColorAsState(
         targetValue = if (checked) accent else MaterialTheme.colorScheme.surfaceContainerHighest,
-        animationSpec = tween(150),
+        animationSpec = PiMotion.tweenQuick(),
         label = "piSwitchTrack",
     )
     val border by animateColorAsState(
         targetValue = if (checked) accent else PiTheme.palette.borderMuted.copy(alpha = 0.72f),
-        animationSpec = tween(150),
+        animationSpec = PiMotion.tweenQuick(),
         label = "piSwitchBorder",
     )
     val knobProgress = animateFloatAsState(
         targetValue = if (checked) 1f else 0f,
-        animationSpec = spring(
-            dampingRatio = Spring.DampingRatioNoBouncy,
-            stiffness = Spring.StiffnessMedium,
-        ),
+        animationSpec = PiMotion.quick(),
         label = "piSwitchKnob",
     )
     val pressStretch = animateFloatAsState(
         targetValue = if (pressed && enabled && onCheckedChange != null) 1.12f else 1f,
-        animationSpec = spring(
-            dampingRatio = Spring.DampingRatioNoBouncy,
-            stiffness = Spring.StiffnessHigh,
-        ),
+        animationSpec = PiMotion.press(),
         label = "piSwitchStretch",
     )
     val knobTravelPx = with(density) { 18.dp.toPx() }
@@ -442,10 +444,7 @@ fun PiSlider(
     var lastDetentBucket by remember(steps) { mutableIntStateOf(Int.MIN_VALUE) }
     val thumbScale = animateFloatAsState(
         targetValue = if (dragging) 1.14f else 1f,
-        animationSpec = spring(
-            dampingRatio = Spring.DampingRatioNoBouncy,
-            stiffness = Spring.StiffnessHigh,
-        ),
+        animationSpec = PiMotion.press(),
         label = "piSliderThumbScale",
     )
 

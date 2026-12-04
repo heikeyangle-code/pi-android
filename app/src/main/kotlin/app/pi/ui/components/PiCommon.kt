@@ -66,6 +66,7 @@ import androidx.compose.ui.window.PopupProperties
 import androidx.compose.ui.unit.sp
 import app.pi.i18n.tr
 import app.pi.protocol.TokenUsage
+import app.pi.ui.theme.PiMotion
 import app.pi.ui.theme.PiPalette
 import app.pi.ui.theme.PiSpacing
 import app.pi.ui.theme.PiTheme
@@ -295,7 +296,7 @@ fun PiMenu(
         androidx.compose.runtime.LaunchedEffect(Unit) {
             if (animEnabled) {
                 try {
-                    enterAlpha.animateTo(1f, tween(110))
+                    enterAlpha.animateTo(1f, PiMotion.snap())
                 } finally {
                     enterAlpha.snapTo(1f)
                 }
@@ -309,15 +310,12 @@ fun PiMenu(
                     scaleX = scale
                     scaleY = scale
                 }
-                .shadow(elevation = 10.dp, shape = menuShape, clip = false)
                 .width(if (hasAnySymbol) PI_MENU_WIDTH else 208.dp)
                 .heightIn(max = maxHeight)
-                .clip(menuShape)
-                .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-                .border(
-                    width = PiSpacing.hairlineThin,
-                    color = PiTheme.palette.borderMuted.copy(alpha = 0.65f),
-                    shape = RoundedCornerShape(PI_MENU_RADIUS),
+                .piSurface(
+                    depth = PiDepth.Floating,
+                    shape = menuShape,
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
                 )
                 .verticalScroll(rememberScrollState())
                 .padding(vertical = PI_MENU_VERTICAL_PADDING),
@@ -339,6 +337,7 @@ fun PiMenu(
 @Composable
 private fun PiMenuRow(item: PiMenuItem, showSymbolSlot: Boolean, onDismiss: () -> Unit) {
     val palette = PiTheme.palette
+    val view = androidx.compose.ui.platform.LocalView.current
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val spoken = item.a11yLabel ?: item.note?.let { tr("${item.label}，$it", "${item.label}, $it") } ?: item.label
@@ -359,6 +358,7 @@ private fun PiMenuRow(item: PiMenuItem, showSymbolSlot: Boolean, onDismiss: () -
                 indication = null,
                 onClickLabel = spoken,
             ) {
+                PiTactile.tick(view)
                 onDismiss()
                 item.onSelect()
             }
@@ -506,24 +506,19 @@ fun PiEmptyState(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
-        Box(
-            modifier = Modifier
-                .size(48.dp)
-                .clip(RoundedCornerShape(14.dp))
-                .background(MaterialTheme.colorScheme.surfaceContainerHigh),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(
-                icon,
-                contentDescription = null,
-                modifier = Modifier.size(22.dp),
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-        Spacer(Modifier.height(14.dp))
+        PiIconTile(
+            icon = icon,
+            size = 56.dp,
+            iconSize = 24.dp,
+            shape = RoundedCornerShape(18.dp),
+            depth = PiDepth.Raised,
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            contentDescription = null,
+        )
+        Spacer(Modifier.height(16.dp))
         Text(
             title,
-            style = MaterialTheme.typography.titleMedium,
+            style = PiType.title,
             color = MaterialTheme.colorScheme.onSurface,
             textAlign = TextAlign.Center,
         )
@@ -556,7 +551,7 @@ fun PiSwitchRow(
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
 ) {
-    val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
+    val view = androidx.compose.ui.platform.LocalView.current
     Row(
         modifier = modifier
             .fillMaxWidth()
@@ -566,7 +561,7 @@ fun PiSwitchRow(
                 enabled = enabled,
                 role = androidx.compose.ui.semantics.Role.Switch,
                 onValueChange = { next ->
-                    haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
+                    PiTactile.toggle(view, next)
                     onCheckedChange(next)
                 },
             )

@@ -1,9 +1,6 @@
 package app.pi.ui.models
 
 import android.content.ClipboardManager
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -23,8 +20,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.foundation.LocalIndication
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.ExpandLess
@@ -32,7 +27,6 @@ import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -43,6 +37,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -53,22 +48,27 @@ import app.pi.host.HostAdvanced
 import app.pi.i18n.tr
 import app.pi.ui.chat.thinkingLabelOf
 import app.pi.models.ProviderForm
+import app.pi.ui.components.PiDepth
+import app.pi.ui.components.PiHaptic
 import app.pi.ui.components.PiPrimaryButton
 import app.pi.ui.components.PiSecondaryButton
 import app.pi.ui.components.LocalPiSheetDismiss
 import app.pi.ui.components.PiSheet
-import app.pi.ui.components.piPressScale
 import app.pi.ui.components.PiSheetChromeMetrics
 import app.pi.ui.components.PiSpinner
 import app.pi.ui.components.PiType
+import app.pi.ui.components.piClickable
+import app.pi.ui.components.piSurface
 import app.pi.ui.settings.McpSegmentedTrack
 import app.pi.ui.settings.PiSettingsChip
 import app.pi.ui.settings.PiSettingsDialog
 import app.pi.ui.settings.PiSettingsMetrics
 import app.pi.ui.settings.PiSettingsToggleRow
+import app.pi.ui.theme.PiMotion
 import app.pi.ui.theme.PiSpacing
 import app.pi.ui.theme.PiTheme
 import kotlinx.coroutines.launch
+import androidx.compose.ui.semantics.Role
 
 /** 内置供应商参考信息与外层凭据状态（从已加载的 SDK 状态透传，避免表单误导）。 */
 internal data class BuiltinProviderHint(
@@ -149,13 +149,16 @@ internal fun ProviderFormSheet(
             }
 
             if (f.modelOverridesCount > 0) {
-                Surface(
+                Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = PiSettingsMetrics.pageHorizontal),
-                    shape = RoundedCornerShape(12.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerLow,
-                    border = BorderStroke(PiSpacing.hairlineThin, palette.accent.copy(alpha = 0.35f)),
+                        .padding(horizontal = PiSettingsMetrics.pageHorizontal)
+                        .piSurface(
+                            depth = PiDepth.Flat,
+                            shape = RoundedCornerShape(12.dp),
+                            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                            borderColor = palette.accent,
+                        ),
                 ) {
                     Text(
                         tr(
@@ -193,10 +196,13 @@ internal fun ProviderFormSheet(
                         }
                     }
                     if (overriding) {
-                        Surface(
-                            shape = RoundedCornerShape(10.dp),
-                            color = palette.accent.copy(alpha = 0.08f),
-                            border = BorderStroke(PiSpacing.hairlineThin, palette.accent.copy(alpha = 0.28f)),
+                        Box(
+                            modifier = Modifier.piSurface(
+                                depth = PiDepth.Flat,
+                                shape = RoundedCornerShape(10.dp),
+                                containerColor = palette.accent.copy(alpha = 0.08f),
+                                borderColor = palette.accent,
+                            ),
                         ) {
                             Column(
                                 modifier = Modifier.fillMaxWidth().padding(10.dp),
@@ -283,10 +289,13 @@ internal fun ProviderFormSheet(
                 Column {
                     Column(Modifier.padding(ModelsCardPadding), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         if (activeHint?.externalAuthConfigured == true) {
-                            Surface(
-                                shape = RoundedCornerShape(10.dp),
-                                color = palette.success.copy(alpha = 0.09f),
-                                border = BorderStroke(PiSpacing.hairlineThin, palette.success.copy(alpha = 0.30f)),
+                            Box(
+                                modifier = Modifier.piSurface(
+                                    depth = PiDepth.Flat,
+                                    shape = RoundedCornerShape(10.dp),
+                                    containerColor = palette.success.copy(alpha = 0.09f),
+                                    borderColor = palette.success,
+                                ),
                             ) {
                                 Row(
                                     modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 9.dp),
@@ -320,37 +329,41 @@ internal fun ProviderFormSheet(
                             placeholder = tr("直接粘贴密钥、环境变量名，或 !命令", "Paste key, env var name, or !command"),
                             secret = true,
                             labelTrailing = {
-                                Surface(
-                                    onClick = {
-                                        val cm = context.getSystemService(ClipboardManager::class.java)
-                                        val pasted = cm?.primaryClip?.takeIf { it.itemCount > 0 }
-                                            ?.getItemAt(0)?.coerceToText(context)?.toString()?.trim().orEmpty()
-                                        if (pasted.isNotEmpty()) {
-                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                            f = f.copy(apiKey = pasted)
-                                        }
-                                    },
-                                    shape = RoundedCornerShape(7.dp),
-                                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                    border = BorderStroke(PiSpacing.hairlineThin, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)),
+                                Row(
+                                    modifier = Modifier
+                                        .piSurface(
+                                            depth = PiDepth.Flat,
+                                            shape = RoundedCornerShape(7.dp),
+                                            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                            borderColor = MaterialTheme.colorScheme.outlineVariant,
+                                        )
+                                        .piClickable(
+                                            pressedScale = PiMotion.pressScale,
+                                            haptic = PiHaptic.Tick,
+                                            onClick = {
+                                                val cm = context.getSystemService(ClipboardManager::class.java)
+                                                val pasted = cm?.primaryClip?.takeIf { it.itemCount > 0 }
+                                                    ?.getItemAt(0)?.coerceToText(context)?.toString()?.trim().orEmpty()
+                                                if (pasted.isNotEmpty()) {
+                                                    f = f.copy(apiKey = pasted)
+                                                }
+                                            },
+                                        )
+                                        .padding(horizontal = 8.dp, vertical = 3.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
                                 ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                    ) {
-                                        Icon(
-                                            Icons.Filled.ContentPaste,
-                                            contentDescription = null,
-                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            modifier = Modifier.size(13.dp),
-                                        )
-                                        Text(
-                                            tr("粘贴", "Paste"),
-                                            style = PiTheme.text.meta.copy(fontWeight = FontWeight.Medium),
-                                            color = MaterialTheme.colorScheme.onSurface,
-                                        )
-                                    }
+                                    Icon(
+                                        Icons.Filled.ContentPaste,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(13.dp),
+                                    )
+                                    Text(
+                                        tr("粘贴", "Paste"),
+                                        style = PiTheme.text.meta.copy(fontWeight = FontWeight.Medium),
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                    )
                                 }
                             },
                         ) { f = f.copy(apiKey = it) }
@@ -380,7 +393,11 @@ internal fun ProviderFormSheet(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clickable { providerCompatOpen = !providerCompatOpen }
+                            .piClickable(
+                                pressedScale = PiMotion.pressScaleSubtle,
+                                haptic = PiHaptic.Click,
+                                onClick = { providerCompatOpen = !providerCompatOpen },
+                            )
                             .padding(horizontal = ModelsCardPadding, vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -434,116 +451,126 @@ internal fun ProviderFormSheet(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Surface(
-                            onClick = {
-                                if (probing || saving) return@Surface
-                                probeError = null
-                                probeNotice = null
-                                val effectiveBaseUrl = f.baseUrl.trim().ifBlank { activeHint?.defaultBaseUrl.orEmpty().trim() }
-                                if (effectiveBaseUrl.isEmpty()) {
-                                    probeError = tr(
-                                        "请先在上方填写 Base URL，再点「拉取模型」。",
-                                        "Enter a Base URL above before fetching models.",
-                                    )
-                                    return@Surface
-                                }
-                                val parsedHeaders = ProviderForm.parseHeaders(f.headersText)
-                                if (parsedHeaders == null) {
-                                    probeError = tr(
-                                        "自定义请求头格式有误（需每行「名称: 值」），请修正后再拉取。",
-                                        "Invalid custom headers (use one 'Name: Value' per line). Fix before fetching.",
-                                    )
-                                    return@Surface
-                                }
-                                val h = host()
-                                if (h == null) {
-                                    probeError = tr("引擎没在运行。", "Engine is not running.")
-                                    return@Surface
-                                }
-                                val effectiveApi = f.api.trim().ifBlank { activeHint?.defaultApi.orEmpty().trim() }
-                                probing = true
-                                scope.launch {
-                                    runCatching {
-                                        h.advanced.probeProviderModels(
-                                            baseUrl = effectiveBaseUrl,
-                                            api = effectiveApi.ifBlank { null },
-                                            apiKey = f.apiKey.trim().ifBlank { null },
-                                            authHeader = f.authHeader,
-                                            headers = parsedHeaders,
-                                            providerId = activeId.ifBlank { null },
-                                        )
-                                    }.onSuccess { result ->
-                                        probing = false
-                                        if (result.models.isEmpty()) {
-                                            probeNotice = tr(
-                                                "接口未返回可用模型（${result.endpoint}），可点「添加模型」手动填写。",
-                                                "Endpoint returned 0 models (${result.endpoint}). You can still add models manually.",
-                                            )
-                                        } else {
-                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                            probeResult = result
-                                        }
-                                    }.onFailure { err ->
-                                        probing = false
-                                        probeError = err.message?.takeIf { it.isNotBlank() }
-                                            ?: tr("拉取模型失败，可改用「添加模型」手动填写。", "Failed to fetch models. You can still add models manually.")
-                                    }
-                                }
-                            },
-                            enabled = !probing && !saving,
-                            shape = RoundedCornerShape(8.dp),
-                            color = palette.accent.copy(alpha = 0.12f),
-                            border = BorderStroke(PiSpacing.hairlineThin, palette.accent.copy(alpha = 0.42f)),
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            ) {
-                                if (probing) {
-                                    PiSpinner(size = 12.dp, color = palette.accent)
-                                } else {
-                                    Icon(
-                                        Icons.Filled.Refresh,
-                                        contentDescription = null,
-                                        tint = palette.accent,
-                                        modifier = Modifier.size(14.dp),
-                                    )
-                                }
-                                Text(
-                                    if (probing) tr("拉取中…", "Fetching…") else tr("拉取模型", "Fetch"),
-                                    style = PiTheme.text.meta.copy(fontWeight = FontWeight.Medium),
-                                    color = palette.accent,
+                        Row(
+                            modifier = Modifier
+                                .piSurface(
+                                    depth = PiDepth.Flat,
+                                    shape = RoundedCornerShape(8.dp),
+                                    containerColor = palette.accent.copy(alpha = 0.12f),
+                                    borderColor = palette.accent,
                                 )
-                            }
-                        }
-                        Surface(
-                            onClick = {
-                                probeNotice = null
-                                f = f.copy(models = f.models + ProviderForm.ModelForm())
-                                open = f.models.lastIndex
-                            },
-                            shape = RoundedCornerShape(8.dp),
-                            color = MaterialTheme.colorScheme.surfaceContainerLow,
-                            border = BorderStroke(PiSpacing.hairlineThin, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.72f)),
+                                .piClickable(
+                                    enabled = !probing && !saving,
+                                    pressedScale = PiMotion.pressScale,
+                                    haptic = PiHaptic.Tick,
+                                    onClick = {
+                                        if (probing || saving) return@piClickable
+                                        probeError = null
+                                        probeNotice = null
+                                        val effectiveBaseUrl = f.baseUrl.trim().ifBlank { activeHint?.defaultBaseUrl.orEmpty().trim() }
+                                        if (effectiveBaseUrl.isEmpty()) {
+                                            probeError = tr(
+                                                "请先在上方填写 Base URL，再点「拉取模型」。",
+                                                "Enter a Base URL above before fetching models.",
+                                            )
+                                            return@piClickable
+                                        }
+                                        val parsedHeaders = ProviderForm.parseHeaders(f.headersText)
+                                        if (parsedHeaders == null) {
+                                            probeError = tr(
+                                                "自定义请求头格式有误（需每行「名称: 值」），请修正后再拉取。",
+                                                "Invalid custom headers (use one 'Name: Value' per line). Fix before fetching.",
+                                            )
+                                            return@piClickable
+                                        }
+                                        val h = host()
+                                        if (h == null) {
+                                            probeError = tr("引擎没在运行。", "Engine is not running.")
+                                            return@piClickable
+                                        }
+                                        val effectiveApi = f.api.trim().ifBlank { activeHint?.defaultApi.orEmpty().trim() }
+                                        probing = true
+                                        scope.launch {
+                                            runCatching {
+                                                h.advanced.probeProviderModels(
+                                                    baseUrl = effectiveBaseUrl,
+                                                    api = effectiveApi.ifBlank { null },
+                                                    apiKey = f.apiKey.trim().ifBlank { null },
+                                                    authHeader = f.authHeader,
+                                                    headers = parsedHeaders,
+                                                    providerId = activeId.ifBlank { null },
+                                                )
+                                            }.onSuccess { result ->
+                                                probing = false
+                                                if (result.models.isEmpty()) {
+                                                    probeNotice = tr(
+                                                        "接口未返回可用模型（${result.endpoint}），可点「添加模型」手动填写。",
+                                                        "Endpoint returned 0 models (${result.endpoint}). You can still add models manually.",
+                                                    )
+                                                } else {
+                                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                    probeResult = result
+                                                }
+                                            }.onFailure { err ->
+                                                probing = false
+                                                probeError = err.message?.takeIf { it.isNotBlank() }
+                                                    ?: tr("拉取模型失败，可改用「添加模型」手动填写。", "Failed to fetch models. You can still add models manually.")
+                                            }
+                                        }
+                                    },
+                                )
+                                .padding(horizontal = 9.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(3.dp),
-                            ) {
+                            if (probing) {
+                                PiSpinner(size = 12.dp, color = palette.accent)
+                            } else {
                                 Icon(
-                                    Icons.Filled.Add,
+                                    Icons.Filled.Refresh,
                                     contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.onSurface,
+                                    tint = palette.accent,
                                     modifier = Modifier.size(14.dp),
                                 )
-                                Text(
-                                    tr("添加模型", "Add Model"),
-                                    style = PiTheme.text.meta.copy(fontWeight = FontWeight.Medium),
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                )
                             }
+                            Text(
+                                if (probing) tr("拉取中…", "Fetching…") else tr("拉取模型", "Fetch"),
+                                style = PiTheme.text.meta.copy(fontWeight = FontWeight.Medium),
+                                color = palette.accent,
+                            )
+                        }
+                        Row(
+                            modifier = Modifier
+                                .piSurface(
+                                    depth = PiDepth.Flat,
+                                    shape = RoundedCornerShape(8.dp),
+                                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                                    borderColor = MaterialTheme.colorScheme.outlineVariant,
+                                )
+                                .piClickable(
+                                    pressedScale = PiMotion.pressScale,
+                                    haptic = PiHaptic.Tick,
+                                    onClick = {
+                                        probeNotice = null
+                                        f = f.copy(models = f.models + ProviderForm.ModelForm())
+                                        open = f.models.lastIndex
+                                    },
+                                )
+                                .padding(horizontal = 9.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp),
+                        ) {
+                            Icon(
+                                Icons.Filled.Add,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.size(14.dp),
+                            )
+                            Text(
+                                tr("添加模型", "Add Model"),
+                                style = PiTheme.text.meta.copy(fontWeight = FontWeight.Medium),
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
                         }
                     }
                 },
@@ -612,7 +639,11 @@ internal fun ProviderFormSheet(
                         Row(
                             Modifier
                                 .fillMaxWidth()
-                                .clickable { open = if (expanded) null else i }
+                                .piClickable(
+                                    pressedScale = PiMotion.pressScaleSubtle,
+                                    haptic = PiHaptic.Click,
+                                    onClick = { open = if (expanded) null else i },
+                                )
                                 .padding(horizontal = ModelsCardPadding, vertical = 12.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -689,7 +720,11 @@ internal fun ProviderFormSheet(
                                                 color = palette.accent,
                                                 modifier = Modifier
                                                     .clip(RoundedCornerShape(6.dp))
-                                                    .clickable { updateModel(i) { it.copy(thinkingLevelMap = emptyMap()) } }
+                                                    .piClickable(
+                                                        pressedScale = PiMotion.pressScale,
+                                                        haptic = PiHaptic.Tick,
+                                                        onClick = { updateModel(i) { it.copy(thinkingLevelMap = emptyMap()) } },
+                                                    )
                                                     .padding(horizontal = 6.dp, vertical = 2.dp),
                                             )
                                         }
@@ -749,7 +784,11 @@ internal fun ProviderFormSheet(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clickable { modelAdvancedOpen = !modelAdvancedOpen }
+                                    .piClickable(
+                                        pressedScale = PiMotion.pressScaleSubtle,
+                                        haptic = PiHaptic.Click,
+                                        onClick = { modelAdvancedOpen = !modelAdvancedOpen },
+                                    )
                                     .padding(horizontal = ModelsCardPadding, vertical = 11.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -836,13 +875,16 @@ internal fun ProviderFormSheet(
             }
 
             error?.let {
-                Surface(
+                Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = PiSettingsMetrics.pageHorizontal),
-                    shape = RoundedCornerShape(12.dp),
-                    color = palette.error.copy(alpha = 0.08f),
-                    border = BorderStroke(PiSpacing.hairlineThin, palette.error.copy(alpha = 0.35f)),
+                        .padding(horizontal = PiSettingsMetrics.pageHorizontal)
+                        .piSurface(
+                            depth = PiDepth.Flat,
+                            shape = RoundedCornerShape(12.dp),
+                            containerColor = palette.error.copy(alpha = 0.08f),
+                            borderColor = palette.error,
+                        ),
                 ) {
                     Text(
                         it,
@@ -855,10 +897,15 @@ internal fun ProviderFormSheet(
         }
 
         // ---- 吸底操作栏（统一 PiSecondaryButton / PiPrimaryButton） ----
-        Surface(
-            modifier = Modifier.fillMaxWidth(),
-            color = MaterialTheme.colorScheme.surfaceContainerLow,
-            border = BorderStroke(PiSpacing.hairlineThin, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.50f)),
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .piSurface(
+                    depth = PiDepth.Flat,
+                    shape = RectangleShape,
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                    borderColor = MaterialTheme.colorScheme.outlineVariant,
+                ),
         ) {
             Row(
                 Modifier
@@ -1214,17 +1261,18 @@ private fun ProbeModelsPickerSheet(
                     )
                 }
                 val sheetDismiss = LocalPiSheetDismiss.current
-                val closeInteraction = remember { MutableInteractionSource() }
                 Box(
                     modifier = Modifier
-                        .piPressScale(closeInteraction, pressedScale = 0.92f)
                         .size(28.dp)
-                        .clip(CircleShape)
-                        .background(PiSheetChromeMetrics.sheetControlBg)
-                        .clickable(
-                            interactionSource = closeInteraction,
-                            indication = LocalIndication.current,
+                        .piSurface(
+                            depth = PiDepth.Flat,
+                            shape = CircleShape,
+                            containerColor = PiSheetChromeMetrics.sheetControlBg,
+                        )
+                        .piClickable(
                             onClickLabel = tr("关闭", "Close"),
+                            pressedScale = PiMotion.pressScaleStrong,
+                            haptic = PiHaptic.Tick,
                             onClick = { (sheetDismiss ?: onDismiss)() },
                         ),
                     contentAlignment = Alignment.Center,
@@ -1279,23 +1327,31 @@ private fun ProbeModelsPickerSheet(
                     }
                 }
                 if (selectableFilteredIds.isNotEmpty()) {
-                    Surface(
-                        onClick = {
-                            selectedIds = if (allFilteredSelected) {
-                                selectedIds - selectableFilteredIds.toSet()
-                            } else {
-                                selectedIds + selectableFilteredIds
-                            }
-                        },
-                        shape = RoundedCornerShape(8.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainerLow,
-                        border = BorderStroke(PiSpacing.hairlineThin, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)),
+                    Box(
+                        modifier = Modifier
+                            .piSurface(
+                                depth = PiDepth.Flat,
+                                shape = RoundedCornerShape(8.dp),
+                                containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                                borderColor = MaterialTheme.colorScheme.outlineVariant,
+                            )
+                            .piClickable(
+                                pressedScale = PiMotion.pressScale,
+                                haptic = PiHaptic.Tick,
+                                onClick = {
+                                    selectedIds = if (allFilteredSelected) {
+                                        selectedIds - selectableFilteredIds.toSet()
+                                    } else {
+                                        selectedIds + selectableFilteredIds
+                                    }
+                                },
+                            )
+                            .padding(horizontal = 9.dp, vertical = 4.dp),
                     ) {
                         Text(
                             if (allFilteredSelected) tr("取消全选", "Clear") else tr("全选当前", "Select All"),
                             style = PiTheme.text.meta.copy(fontWeight = FontWeight.Medium),
                             color = palette.accent,
-                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
                         )
                     }
                 }
@@ -1344,9 +1400,13 @@ private fun ProbeModelsPickerSheet(
             }
         }
 
-        Surface(
-            color = MaterialTheme.colorScheme.surfaceContainerLow,
-            border = BorderStroke(PiSpacing.hairlineThin, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.50f)),
+        Box(
+            modifier = Modifier.piSurface(
+                depth = PiDepth.Flat,
+                shape = RectangleShape,
+                containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                borderColor = MaterialTheme.colorScheme.outlineVariant,
+            ),
         ) {
             Row(
                 modifier = Modifier
@@ -1395,12 +1455,20 @@ private fun ProbeModelRow(
         else -> MaterialTheme.colorScheme.surfaceContainerLow
     }
 
-    Surface(
-        onClick = onToggle,
-        enabled = !alreadyAdded,
-        shape = RoundedCornerShape(12.dp),
-        color = containerColor,
-        border = BorderStroke(PiSpacing.hairlineThin, borderColor),
+    Box(
+        modifier = Modifier
+            .piSurface(
+                depth = if (checked) PiDepth.Raised else PiDepth.Card,
+                shape = RoundedCornerShape(12.dp),
+                containerColor = containerColor,
+                borderColor = borderColor,
+            )
+            .piClickable(
+                enabled = !alreadyAdded,
+                pressedScale = PiMotion.pressScaleSubtle,
+                haptic = PiHaptic.Click,
+                onClick = onToggle,
+            ),
     ) {
         Row(
             modifier = Modifier
@@ -1412,13 +1480,15 @@ private fun ProbeModelRow(
             Box(
                 modifier = Modifier
                     .size(20.dp)
-                    .clip(RoundedCornerShape(6.dp))
-                    .background(
-                        when {
+                    .piSurface(
+                        depth = PiDepth.Flat,
+                        shape = RoundedCornerShape(6.dp),
+                        containerColor = when {
                             alreadyAdded -> MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
                             checked -> palette.accent
                             else -> MaterialTheme.colorScheme.surface
                         },
+                        borderWidth = 0.dp,
                     ),
                 contentAlignment = Alignment.Center,
             ) {
@@ -1430,12 +1500,17 @@ private fun ProbeModelRow(
                         tint = if (alreadyAdded) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onPrimary,
                     )
                 } else {
-                    Surface(
-                        modifier = Modifier.size(20.dp),
-                        shape = RoundedCornerShape(6.dp),
-                        color = MaterialTheme.colorScheme.surface,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                    ) {}
+                    Box(
+                        modifier = Modifier
+                            .size(20.dp)
+                            .piSurface(
+                                depth = PiDepth.Flat,
+                                shape = RoundedCornerShape(6.dp),
+                                containerColor = MaterialTheme.colorScheme.surface,
+                                borderColor = MaterialTheme.colorScheme.outlineVariant,
+                                borderWidth = 1.dp,
+                            ),
+                    )
                 }
             }
 

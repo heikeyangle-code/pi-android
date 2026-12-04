@@ -4,7 +4,6 @@ import android.os.Build
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -39,7 +38,6 @@ import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -54,6 +52,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
@@ -80,12 +79,18 @@ import app.pi.runtime.termux.TermuxCapability
 import app.pi.runtime.termux.TermuxProvisioner
 import app.pi.ui.PiTopBar
 import app.pi.ui.PiTopBarIcon
+import app.pi.ui.components.PiDepth
+import app.pi.ui.components.PiHaptic
 import app.pi.ui.components.PiSpinner
+import app.pi.ui.components.piClickable
+import app.pi.ui.components.piSurface
 import app.pi.ui.models.ModelsCard
 import app.pi.ui.models.ModelsCardPadding
 import app.pi.ui.models.ModelsDivider
 import app.pi.ui.models.ModelsSectionLabel
 import app.pi.ui.models.TagPill
+import app.pi.ui.theme.PiMotion
+import app.pi.ui.theme.PiShapes
 import app.pi.ui.theme.PiSpacing
 import app.pi.ui.theme.PiTheme
 import app.pi.ui.theme.contrastOn
@@ -352,32 +357,32 @@ fun RuntimeEngineScreen(
             if (notice != null) {
                 item(key = "banner", contentType = "banner") {
                     val tone = if (bannerIsWarning) palette.warning else palette.accent
-                    Surface(
+                    Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = PiSettingsMetrics.pageHorizontal),
-                        shape = RoundedCornerShape(12.dp),
-                        color = tone.copy(alpha = 0.10f),
-                        border = BorderStroke(0.5.dp, tone.copy(alpha = 0.30f)),
+                            .padding(horizontal = PiSettingsMetrics.pageHorizontal)
+                            .piSurface(
+                                depth = PiDepth.Card,
+                                shape = PiShapes.cardInner,
+                                containerColor = tone.copy(alpha = 0.10f),
+                                borderColor = tone.copy(alpha = 0.30f),
+                            )
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Icon(
-                                if (bannerIsWarning) Icons.Filled.Warning else Icons.Filled.CheckCircle,
-                                contentDescription = null,
-                                tint = tone,
-                                modifier = Modifier.size(16.dp),
-                            )
-                            Text(
-                                notice,
-                                style = PiTheme.text.meta,
-                                color = palette.text,
-                                modifier = Modifier.weight(1f),
-                            )
-                        }
+                        Icon(
+                            if (bannerIsWarning) Icons.Filled.Warning else Icons.Filled.CheckCircle,
+                            contentDescription = null,
+                            tint = tone,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Text(
+                            notice,
+                            style = PiTheme.text.meta,
+                            color = palette.text,
+                            modifier = Modifier.weight(1f),
+                        )
                     }
                 }
             }
@@ -661,30 +666,30 @@ fun RuntimeEngineScreen(
                     }
                     val stepText = RuntimeSwitchAction.statusLine(runtimeSwitch, switchTarget)
                         ?: tr("正在切换运行时…", "Switching runtime…")
-                    Surface(
+                    Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = PiSettingsMetrics.pageHorizontal),
-                        shape = RoundedCornerShape(12.dp),
-                        color = palette.accent.copy(alpha = 0.10f),
-                        border = BorderStroke(0.5.dp, palette.accent.copy(alpha = 0.28f)),
+                            .padding(horizontal = PiSettingsMetrics.pageHorizontal)
+                            .piSurface(
+                                depth = PiDepth.Card,
+                                shape = PiShapes.cardInner,
+                                containerColor = palette.accent.copy(alpha = 0.10f),
+                                borderColor = palette.accent.copy(alpha = 0.28f),
+                            )
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        ) {
-                            PiSpinner(
-                                size = 18.dp,
-                                strokeWidth = 1.8.dp,
-                                color = palette.accent,
-                            )
-                            Text(
-                                stepText,
-                                style = PiTheme.text.meta.copy(fontWeight = FontWeight.Medium),
-                                color = palette.text,
-                            )
-                        }
+                        PiSpinner(
+                            size = 18.dp,
+                            strokeWidth = 1.8.dp,
+                            color = palette.accent,
+                        )
+                        Text(
+                            stepText,
+                            style = PiTheme.text.meta.copy(fontWeight = FontWeight.Medium),
+                            color = palette.text,
+                        )
                     }
                 }
             }
@@ -859,7 +864,11 @@ fun RuntimeEngineScreen(
                                 Row(
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(8.dp))
-                                        .clickable { showStderr = !showStderr }
+                                        .piClickable(
+                                            pressedScale = PiMotion.pressScaleSubtle,
+                                            haptic = PiHaptic.Click,
+                                            onClick = { showStderr = !showStderr },
+                                        )
                                         .padding(vertical = 4.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -881,12 +890,16 @@ fun RuntimeEngineScreen(
                                     )
                                 }
                                 if (showStderr) {
-                                    Surface(
+                                    Box(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .heightIn(max = 220.dp),
-                                        shape = RoundedCornerShape(10.dp),
-                                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                            .heightIn(max = 220.dp)
+                                            .piSurface(
+                                                depth = PiDepth.Flat,
+                                                shape = RoundedCornerShape(10.dp),
+                                                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                                borderWidth = 0.dp,
+                                            ),
                                     ) {
                                         SelectionContainer {
                                             Text(
@@ -1056,19 +1069,27 @@ fun RuntimeEngineScreen(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-                                .clickable(enabled = !reportBusy) {
-                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    scope.launch {
-                                        val text = ensureReport()
-                                        val name = DiagnosticsExport.fileName()
-                                        val result = withContext(Dispatchers.IO) {
-                                            DiagnosticsExport.saveToDownloads(context, text, name)
+                                .piSurface(
+                                    depth = PiDepth.Flat,
+                                    shape = RoundedCornerShape(10.dp),
+                                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                    borderWidth = 0.dp,
+                                )
+                                .piClickable(
+                                    enabled = !reportBusy,
+                                    pressedScale = PiMotion.pressScale,
+                                    haptic = PiHaptic.Tick,
+                                    onClick = {
+                                        scope.launch {
+                                            val text = ensureReport()
+                                            val name = DiagnosticsExport.fileName()
+                                            val result = withContext(Dispatchers.IO) {
+                                                DiagnosticsExport.saveToDownloads(context, text, name)
+                                            }
+                                            setNotice(result)
                                         }
-                                        setNotice(result)
-                                    }
-                                }
+                                    },
+                                )
                                 .padding(horizontal = 12.dp, vertical = 9.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.Center,
@@ -1081,11 +1102,15 @@ fun RuntimeEngineScreen(
                         }
 
                         if (showReportPreview && reportText != null) {
-                            Surface(
-                                modifier = Modifier.fillMaxWidth(),
-                                shape = RoundedCornerShape(10.dp),
-                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant),
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .piSurface(
+                                        depth = PiDepth.Flat,
+                                        shape = RoundedCornerShape(10.dp),
+                                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                        borderColor = MaterialTheme.colorScheme.outlineVariant,
+                                    ),
                             ) {
                                 SelectionContainer {
                                     Text(
@@ -1308,29 +1333,34 @@ private fun RuntimeStorageCard(
                 if (scanning) {
                     PiSpinner(size = 16.dp, strokeWidth = 1.8.dp, color = palette.accent)
                 } else {
-                    Surface(
-                        onClick = onRescan,
-                        shape = RoundedCornerShape(999.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                        border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant),
+                    Row(
+                        modifier = Modifier
+                            .piSurface(
+                                depth = PiDepth.Flat,
+                                shape = PiShapes.chip,
+                                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                borderColor = MaterialTheme.colorScheme.outlineVariant,
+                            )
+                            .piClickable(
+                                pressedScale = PiMotion.pressScale,
+                                haptic = PiHaptic.Tick,
+                                onClick = onRescan,
+                            )
+                            .padding(horizontal = 10.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            Icon(
-                                Icons.Filled.Refresh,
-                                contentDescription = null,
-                                tint = palette.muted,
-                                modifier = Modifier.size(13.dp),
-                            )
-                            Text(
-                                tr("重测", "Rescan"),
-                                style = PiTheme.text.meta.copy(fontWeight = FontWeight.Medium),
-                                color = palette.text,
-                            )
-                        }
+                        Icon(
+                            Icons.Filled.Refresh,
+                            contentDescription = null,
+                            tint = palette.muted,
+                            modifier = Modifier.size(13.dp),
+                        )
+                        Text(
+                            tr("重测", "Rescan"),
+                            style = PiTheme.text.meta.copy(fontWeight = FontWeight.Medium),
+                            color = palette.text,
+                        )
                     }
                 }
             }
@@ -1459,35 +1489,40 @@ private fun RuntimeStorageCard(
                     cacheBytes >= 1024L -> tr("清理缓存 (${RuntimeFacts.formatBytes(cacheBytes)})", "Clear (${RuntimeFacts.formatBytes(cacheBytes)})")
                     else -> tr("清理缓存", "Clear Caches")
                 }
-                Surface(
-                    onClick = onClearCaches,
-                    enabled = !clearingCache,
-                    shape = RoundedCornerShape(10.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant),
+                Row(
+                    modifier = Modifier
+                        .piSurface(
+                            depth = PiDepth.Flat,
+                            shape = RoundedCornerShape(10.dp),
+                            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            borderColor = MaterialTheme.colorScheme.outlineVariant,
+                        )
+                        .piClickable(
+                            enabled = !clearingCache,
+                            pressedScale = PiMotion.pressScale,
+                            haptic = PiHaptic.Tick,
+                            onClick = onClearCaches,
+                        )
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        if (clearingCache) {
-                            PiSpinner(size = 14.dp, strokeWidth = 1.6.dp, color = palette.accent)
-                        } else {
-                            Icon(
-                                Icons.Filled.CleaningServices,
-                                contentDescription = null,
-                                tint = palette.text,
-                                modifier = Modifier.size(15.dp),
-                            )
-                        }
-                        Text(
-                            cleanLabel,
-                            style = PiTheme.text.meta.copy(fontWeight = FontWeight.Medium),
-                            color = if (clearingCache) palette.muted else palette.text,
-                            maxLines = 1,
+                    if (clearingCache) {
+                        PiSpinner(size = 14.dp, strokeWidth = 1.6.dp, color = palette.accent)
+                    } else {
+                        Icon(
+                            Icons.Filled.CleaningServices,
+                            contentDescription = null,
+                            tint = palette.text,
+                            modifier = Modifier.size(15.dp),
                         )
                     }
+                    Text(
+                        cleanLabel,
+                        style = PiTheme.text.meta.copy(fontWeight = FontWeight.Medium),
+                        color = if (clearingCache) palette.muted else palette.text,
+                        maxLines = 1,
+                    )
                 }
             }
         }
@@ -1620,29 +1655,35 @@ private fun RuntimeActionButton(
         else -> palette.text
     }
     val border = if (!primary || !enabled) BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant) else null
-    Surface(
-        onClick = onClick,
-        enabled = enabled,
-        modifier = modifier,
-        shape = RoundedCornerShape(10.dp),
-        color = bg,
-        border = border,
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.Center,
-        ) {
-            Icon(icon, contentDescription = null, tint = fg, modifier = Modifier.size(16.dp))
-            Spacer(Modifier.width(6.dp))
-            Text(
-                text,
-                style = PiTheme.text.meta.copy(fontWeight = FontWeight.Medium),
-                color = fg,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+    Row(
+        modifier = modifier
+            .piSurface(
+                depth = if (primary && enabled) PiDepth.Raised else PiDepth.Flat,
+                shape = RoundedCornerShape(10.dp),
+                containerColor = bg,
+                borderColor = (border?.brush as? SolidColor)?.value,
+                borderWidth = if (border != null) 0.5.dp else 0.dp,
+                shadowColor = if (primary && enabled) palette.accent else null,
             )
-        }
+            .piClickable(
+                enabled = enabled,
+                pressedScale = PiMotion.pressScale,
+                haptic = PiHaptic.Tick,
+                onClick = onClick,
+            )
+            .padding(horizontal = 12.dp, vertical = 9.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.Center,
+    ) {
+        Icon(icon, contentDescription = null, tint = fg, modifier = Modifier.size(16.dp))
+        Spacer(Modifier.width(6.dp))
+        Text(
+            text,
+            style = PiTheme.text.meta.copy(fontWeight = FontWeight.Medium),
+            color = fg,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 
@@ -1655,19 +1696,24 @@ private fun SmallActionChip(
     modifier: Modifier = Modifier,
 ) {
     val fg = if (enabled) PiTheme.palette.text else PiTheme.palette.muted
-    Surface(
-        onClick = onClick,
-        enabled = enabled,
-        modifier = modifier,
-        shape = RoundedCornerShape(10.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-        border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant),
+    Row(
+        modifier = modifier
+            .piSurface(
+                depth = PiDepth.Flat,
+                shape = RoundedCornerShape(10.dp),
+                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                borderColor = MaterialTheme.colorScheme.outlineVariant,
+            )
+            .piClickable(
+                enabled = enabled,
+                pressedScale = PiMotion.pressScale,
+                haptic = PiHaptic.Tick,
+                onClick = onClick,
+            )
+            .padding(horizontal = 10.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.Center,
     ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.Center,
-        ) {
             Icon(icon, contentDescription = null, tint = fg, modifier = Modifier.size(15.dp))
             Spacer(Modifier.width(5.dp))
             Text(
@@ -1677,7 +1723,6 @@ private fun SmallActionChip(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-        }
     }
 }
 
@@ -1743,7 +1788,12 @@ private fun RuntimeEngineOptionRow(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(enabled = !busy, onClick = onSelect)
+            .piClickable(
+                enabled = !busy,
+                pressedScale = PiMotion.pressScaleSubtle,
+                haptic = PiHaptic.Click,
+                onClick = onSelect,
+            )
             .padding(horizontal = ModelsCardPadding, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
@@ -1794,12 +1844,16 @@ private fun RuntimeEngineOptionRow(
         }
 
         if (fellBackStatus != null) {
-            Surface(
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = 32.dp),
-                shape = RoundedCornerShape(8.dp),
-                color = palette.warning.copy(alpha = 0.10f),
+                    .padding(start = 32.dp)
+                    .piSurface(
+                        depth = PiDepth.Flat,
+                        shape = RoundedCornerShape(8.dp),
+                        containerColor = palette.warning.copy(alpha = 0.10f),
+                        borderWidth = 0.dp,
+                    ),
             ) {
                 Text(
                     tr("已自动回退到 proot：", "Fell back to proot: ") + fellBackStatus.summary,
@@ -1822,7 +1876,11 @@ private fun RuntimeEngineOptionRow(
                     Row(
                         modifier = Modifier
                             .clip(RoundedCornerShape(6.dp))
-                            .clickable(onClick = onToggleDetail)
+                            .piClickable(
+                                pressedScale = PiMotion.pressScaleSubtle,
+                                haptic = PiHaptic.Click,
+                                onClick = onToggleDetail,
+                            )
                             .padding(vertical = 2.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(3.dp),
@@ -1845,7 +1903,11 @@ private fun RuntimeEngineOptionRow(
                         tr("重新检测并切换", "Re-probe & apply"),
                         modifier = Modifier
                             .clip(RoundedCornerShape(6.dp))
-                            .clickable(onClick = onReprobe)
+                            .piClickable(
+                                pressedScale = PiMotion.pressScaleSubtle,
+                                haptic = PiHaptic.Click,
+                                onClick = onReprobe,
+                            )
                             .padding(vertical = 2.dp),
                         style = PiTheme.text.meta.copy(fontWeight = FontWeight.Medium),
                         color = palette.accent,
@@ -1855,12 +1917,16 @@ private fun RuntimeEngineOptionRow(
         }
 
         if (expanded && probeLines.isNotEmpty()) {
-            Surface(
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = 32.dp),
-                shape = RoundedCornerShape(8.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    .padding(start = 32.dp)
+                    .piSurface(
+                        depth = PiDepth.Flat,
+                        shape = RoundedCornerShape(8.dp),
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        borderWidth = 0.dp,
+                    ),
             ) {
                 Text(
                     probeLines.joinToString("\n"),
@@ -1919,7 +1985,12 @@ private fun MaintenanceActionRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(enabled = enabled, onClick = onClick)
+            .piClickable(
+                enabled = enabled,
+                pressedScale = PiMotion.pressScaleSubtle,
+                haptic = if (dangerous) PiHaptic.Reject else PiHaptic.Click,
+                onClick = onClick,
+            )
             .padding(horizontal = ModelsCardPadding, vertical = 12.dp),
         verticalAlignment = Alignment.Top,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -1928,16 +1999,13 @@ private fun MaintenanceActionRow(
             modifier = Modifier
                 .padding(top = 2.dp)
                 .size(34.dp)
-                .clip(RoundedCornerShape(10.dp))
-                .background(
-                    if (dangerous) palette.error.copy(alpha = 0.10f)
-                    else MaterialTheme.colorScheme.surfaceContainerHigh,
-                )
-                .border(
-                    width = 0.5.dp,
-                    color = if (dangerous) palette.error.copy(alpha = 0.28f)
-                    else MaterialTheme.colorScheme.outlineVariant,
+                .piSurface(
+                    depth = PiDepth.Flat,
                     shape = RoundedCornerShape(10.dp),
+                    containerColor = if (dangerous) palette.error.copy(alpha = 0.10f)
+                    else MaterialTheme.colorScheme.surfaceContainerHigh,
+                    borderColor = if (dangerous) palette.error.copy(alpha = 0.28f)
+                    else MaterialTheme.colorScheme.outlineVariant,
                 ),
             contentAlignment = Alignment.Center,
         ) {
@@ -1981,7 +2049,12 @@ private fun DualSystemRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(enabled = enabled, onClick = onClick)
+            .piClickable(
+                enabled = enabled,
+                pressedScale = PiMotion.pressScaleSubtle,
+                haptic = PiHaptic.Click,
+                onClick = onClick,
+            )
             .padding(ModelsCardPadding),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -2034,7 +2107,11 @@ private fun DualSystemRow(
                     color = palette.error,
                     modifier = Modifier
                         .padding(top = 2.dp)
-                        .clickable(onClick = onTrailingAction),
+                        .piClickable(
+                            pressedScale = PiMotion.pressScaleSubtle,
+                            haptic = PiHaptic.Reject,
+                            onClick = onTrailingAction,
+                        ),
                 )
             }
         }

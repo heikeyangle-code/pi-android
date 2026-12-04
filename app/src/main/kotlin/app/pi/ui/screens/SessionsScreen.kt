@@ -19,11 +19,8 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -67,7 +64,6 @@ import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -95,9 +91,8 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
@@ -118,20 +113,27 @@ import app.pi.ui.PiSessionViewModel
 import app.pi.ui.PiTopBar
 import app.pi.ui.PiTopBarIcon
 import app.pi.ui.chat.RenameSessionDialog
+import app.pi.ui.components.PiCard
+import app.pi.ui.components.PiDepth
 import app.pi.ui.components.PiDialog
 import app.pi.ui.components.PiDialogAction
 import app.pi.ui.components.PiDialogActions
 import app.pi.ui.components.PiDialogBody
 import app.pi.ui.components.PiDialogTitle
 import app.pi.ui.components.PiEmptyState
+import app.pi.ui.components.PiHaptic
+import app.pi.ui.components.PiIconTile
 import app.pi.ui.components.PiMenu
 import app.pi.ui.components.PiMenuItem
 import app.pi.ui.components.PiMenuPlacement
 import app.pi.ui.components.PiSheet
 import app.pi.ui.components.PiSheetChromeMetrics
 import app.pi.ui.components.PiType
+import app.pi.ui.components.piClickable
+import app.pi.ui.components.piSurface
 import app.pi.ui.settings.PiSettingsMetrics
 import app.pi.ui.settings.settingsPageTopInset
+import app.pi.ui.theme.PiMotion
 import app.pi.ui.theme.PiShapes
 import app.pi.ui.theme.PiSpacing
 import app.pi.ui.theme.PiTheme
@@ -192,7 +194,6 @@ fun SessionsScreen(
     initialView: SessionsView = SessionsView.List,
 ) {
     val list by session.sessionList.collectAsStateWithLifecycle()
-    val haptics = LocalHapticFeedback.current
     val hostView = LocalView.current
     // 仅订阅会话列表/会话树所需字段，避免后台流式生成逐 token 触发整张覆盖层重组。
     val sessionSlice by remember(session) {
@@ -631,7 +632,7 @@ fun SessionsScreen(
                                                 onOpenChat()
                                             },
                                             onLongPress = {
-                                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                PiTactile.longPress(hostView)
                                                 actions = summary
                                             },
                                         )
@@ -667,8 +668,11 @@ fun SessionsScreen(
                                                     modifier = Modifier
                                                         .fillMaxWidth()
                                                         .padding(horizontal = PiSettingsMetrics.pageHorizontal)
-                                                        .clip(sessionCardShape(first = false, last = true))
-                                                        .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                                                        .piSurface(
+                                                            depth = PiDepth.Card,
+                                                            shape = sessionCardShape(first = false, last = true),
+                                                            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                                                        )
                                                         .padding(
                                                             start = PiSettingsMetrics.rowPaddingHorizontal,
                                                             end = PiSettingsMetrics.rowPaddingHorizontal,
@@ -696,7 +700,7 @@ fun SessionsScreen(
                                                     onOpenChat()
                                                 },
                                                 onLongPress = {
-                                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                    PiTactile.longPress(hostView)
                                                     actions = summary
                                                 },
                                             )
@@ -758,17 +762,15 @@ fun SessionsScreen(
                 )
             }
             val isDark = PiTheme.isDark
-            Surface(
+            PiCard(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = PiSettingsMetrics.pageHorizontal)
                     .padding(bottom = 16.dp),
+                depth = PiDepth.Card,
                 shape = RoundedCornerShape(PiSettingsMetrics.cardRadius),
-                color = PiSheetChromeMetrics.sheetCardBg,
-                border = BorderStroke(
-                    PiSpacing.hairlineThin,
-                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = if (isDark) 0.45f else 0.70f),
-                ),
+                containerColor = PiSheetChromeMetrics.sheetCardBg,
+                borderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = if (isDark) 0.45f else 0.70f),
             ) {
                 Column(Modifier.fillMaxWidth()) {
                     SessionActionRow(
@@ -959,18 +961,22 @@ private fun SessionSearchField(query: String, loading: Boolean, onChange: (Strin
                 bottom = 8.dp,
             ),
     ) {
-        Surface(
-            modifier = Modifier.fillMaxWidth().heightIn(min = 40.dp),
-            shape = RoundedCornerShape(12.dp),
-            color = MaterialTheme.colorScheme.surfaceContainerLow,
-            border = if (error != null) {
-                BorderStroke(1.dp, PiTheme.palette.error.copy(alpha = 0.65f))
-            } else {
-                BorderStroke(
-                    PiSpacing.hairlineThin,
-                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = if (isDark) 0.55f else 0.75f),
-                )
-            },
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 40.dp)
+                .piSurface(
+                    depth = PiDepth.Flat,
+                    shape = RoundedCornerShape(12.dp),
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                    borderColor = if (error != null) {
+                        PiTheme.palette.error.copy(alpha = 0.65f)
+                    } else {
+                        MaterialTheme.colorScheme.outlineVariant.copy(alpha = if (isDark) 0.55f else 0.75f)
+                    },
+                    borderWidth = if (error != null) 1.dp else PiSpacing.hairlineThin,
+                ),
+            propagateMinConstraints = true,
         ) {
             Row(
                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
@@ -1017,7 +1023,11 @@ private fun SessionSearchField(query: String, loading: Boolean, onChange: (Strin
                         modifier = Modifier
                             .size(28.dp)
                             .clip(CircleShape)
-                            .clickable(onClickLabel = tr("清除", "Clear")) {
+                            .piClickable(
+                                onClickLabel = tr("清除", "Clear"),
+                                pressedScale = PiMotion.pressScaleStrong,
+                                haptic = PiHaptic.Tick,
+                            ) {
                                 localInput = ""
                                 onChange("")
                             },
@@ -1071,8 +1081,11 @@ private fun SessionListRow(
         Modifier
             .fillMaxWidth()
             .padding(horizontal = PiSettingsMetrics.pageHorizontal)
-            .clip(cardShape)
-            .background(MaterialTheme.colorScheme.surfaceContainerLow),
+            .piSurface(
+                depth = PiDepth.Card,
+                shape = cardShape,
+                containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+            ),
     ) {
         Column(
             modifier = Modifier
@@ -1201,7 +1214,12 @@ private fun SessionListRow(
                     modifier = Modifier
                         .size(36.dp)
                         .clip(CircleShape)
-                        .clickable(onClickLabel = tr("会话操作", "Session actions"), onClick = onLongPress),
+                        .piClickable(
+                            onClickLabel = tr("会话操作", "Session actions"),
+                            pressedScale = PiMotion.pressScaleStrong,
+                            haptic = PiHaptic.Tick,
+                            onClick = onLongPress,
+                        ),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
@@ -1278,38 +1296,38 @@ private fun WorkspaceGroupHeader(
     alone: Boolean,
     onToggle: () -> Unit,
 ) {
-    val angle by animateFloatAsState(if (collapsed) 0f else 90f, tween(180), label = "group-chevron")
+    val angle by animateFloatAsState(if (collapsed) 0f else 90f, PiMotion.tweenQuick(), label = "group-chevron")
     val accent = PiTheme.palette.accent
     val shape = sessionCardShape(first = true, last = alone)
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = PiSettingsMetrics.pageHorizontal)
-            .clip(shape)
-            .background(MaterialTheme.colorScheme.surfaceContainerLow),
+            .piSurface(
+                depth = PiDepth.Card,
+                shape = shape,
+                containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+            ),
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clickable(onClick = onToggle)
+                .piClickable(
+                    pressedScale = PiMotion.pressScaleSubtle,
+                    haptic = PiHaptic.Click,
+                    onClick = onToggle,
+                )
                 .padding(horizontal = PiSettingsMetrics.rowPaddingHorizontal, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Box(
-                modifier = Modifier
-                    .size(28.dp)
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(MaterialTheme.colorScheme.surfaceContainerHigh),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    Icons.Rounded.FolderOpen,
-                    contentDescription = null,
-                    modifier = Modifier.size(15.dp),
-                    tint = if (current) MaterialTheme.colorScheme.onSurface.copy(alpha = 0.84f) else PiTheme.palette.muted,
-                )
-            }
+            PiIconTile(
+                icon = Icons.Rounded.FolderOpen,
+                size = 28.dp,
+                iconSize = 15.dp,
+                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                shape = RoundedCornerShape(8.dp),
+            )
             Row(
                 modifier = Modifier.weight(1f),
                 verticalAlignment = Alignment.CenterVertically,
@@ -1376,35 +1394,36 @@ private fun SessionFilterPill(
     active: Boolean,
     onClick: () -> Unit,
 ) {
-    val haptics = LocalHapticFeedback.current
     val isDark = PiTheme.isDark
     val shape = RoundedCornerShape(999.dp)
     val bg by animateColorAsState(
         targetValue = if (active) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.surfaceContainerLow,
-        animationSpec = spring(stiffness = Spring.StiffnessMedium),
+        animationSpec = PiMotion.tweenQuick(),
         label = "pill-bg",
     )
     val fg by animateColorAsState(
         targetValue = if (active) MaterialTheme.colorScheme.surface else MaterialTheme.colorScheme.onSurfaceVariant,
-        animationSpec = spring(stiffness = Spring.StiffnessMedium),
+        animationSpec = PiMotion.tweenQuick(),
         label = "pill-fg",
     )
-    Surface(
-        modifier = Modifier.heightIn(min = 30.dp),
-        shape = shape,
-        color = bg,
-        border = if (!active) {
-            BorderStroke(
-                PiSpacing.hairlineThin,
-                MaterialTheme.colorScheme.outlineVariant.copy(alpha = if (isDark) 0.55f else 0.72f),
+    Box(
+        modifier = Modifier
+            .heightIn(min = 30.dp)
+            .piSurface(
+                depth = if (active) PiDepth.Raised else PiDepth.Flat,
+                shape = shape,
+                containerColor = bg,
+                borderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = if (isDark) 0.55f else 0.72f),
+                borderWidth = if (active) 0.dp else PiSpacing.hairlineThin,
             )
-        } else {
-            null
-        },
-        onClick = {
-            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-            onClick()
-        },
+            .piClickable(
+                role = Role.Button,
+                pressedScale = PiMotion.pressScale,
+                haptic = PiHaptic.Tick,
+                onClick = onClick,
+            ),
+        contentAlignment = Alignment.Center,
+        propagateMinConstraints = true,
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp),
@@ -1469,12 +1488,12 @@ private fun SessionTag(text: String, modifier: Modifier = Modifier) {
     Text(
         text = text,
         modifier = modifier
-            .clip(PiShapes.tag)
-            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-            .border(
-                PiSpacing.hairlineThin,
-                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
-                PiShapes.tag,
+            .piSurface(
+                depth = PiDepth.Flat,
+                shape = PiShapes.tag,
+                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                borderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
+                borderWidth = PiSpacing.hairlineThin,
             )
             .padding(horizontal = 6.dp, vertical = 1.dp),
         style = PiTheme.text.meta,
@@ -1493,43 +1512,33 @@ private fun SessionActionRow(
     enabled: Boolean = true,
     onClick: () -> Unit,
 ) {
-    val haptics = LocalHapticFeedback.current
     val tone = if (destructive) PiTheme.palette.error else MaterialTheme.colorScheme.onSurface
     val iconWellBg = if (destructive) {
         PiTheme.palette.error.copy(alpha = if (enabled) 0.12f else 0.06f)
     } else {
         PiSheetChromeMetrics.sheetControlBg
     }
-    val iconTint = if (destructive) {
-        PiTheme.palette.error
-    } else {
-        MaterialTheme.colorScheme.onSurface.copy(alpha = 0.84f)
-    }
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(enabled = enabled) {
-                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                onClick()
-            }
+            .piClickable(
+                enabled = enabled,
+                pressedScale = PiMotion.pressScaleSubtle,
+                haptic = if (destructive) PiHaptic.Reject else PiHaptic.Click,
+                onClick = onClick,
+            )
             .padding(horizontal = 14.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Box(
-            modifier = Modifier
-                .size(32.dp)
-                .clip(RoundedCornerShape(9.dp))
-                .background(iconWellBg),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = iconTint,
-                modifier = Modifier.size(17.dp),
-            )
-        }
+        PiIconTile(
+            icon = icon,
+            size = 32.dp,
+            iconSize = 17.dp,
+            tone = if (destructive) PiTheme.palette.error else null,
+            containerColor = iconWellBg,
+            shape = RoundedCornerShape(9.dp),
+        )
         Column(Modifier.weight(1f)) {
             Text(
                 text = label,

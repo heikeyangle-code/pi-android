@@ -3,10 +3,6 @@ package app.pi.ui.models
 import android.content.ClipboardManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -35,7 +31,6 @@ import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -45,7 +40,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
@@ -54,17 +49,22 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.pi.i18n.tr
+import app.pi.ui.components.PiDepth
+import app.pi.ui.components.PiHaptic
 import app.pi.ui.components.PiPrimaryButton
 import app.pi.ui.components.PiSecondaryButton
 import app.pi.ui.components.PiSheet
 import app.pi.ui.components.PiSheetChromeMetrics
 import app.pi.ui.components.PiType
+import app.pi.ui.components.piClickable
+import app.pi.ui.components.piSurface
 import app.pi.ui.settings.McpSegmentedTrack
 import app.pi.ui.settings.PiEditorField
 import app.pi.ui.settings.PiFieldPaddingBlock
 import app.pi.ui.settings.PiSettingsChip
 import app.pi.ui.settings.PiSettingsMetrics
 import app.pi.ui.settings.PiTextFieldMinHeight
+import app.pi.ui.theme.PiMotion
 import app.pi.ui.theme.PiShapes
 import app.pi.ui.theme.PiSpacing
 import app.pi.ui.theme.PiTheme
@@ -90,8 +90,12 @@ private fun LazyCardSlice(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = PiSettingsMetrics.pageHorizontal)
-            .clip(shape)
-            .background(MaterialTheme.colorScheme.surfaceContainerLow),
+            .piSurface(
+                depth = PiDepth.Flat,
+                shape = shape,
+                containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                borderWidth = 0.dp,
+            ),
     ) {
         if (!isFirst) ModelsDivider()
         content()
@@ -106,7 +110,6 @@ private fun SheetSmallIconButton(
     destructive: Boolean = false,
     onClick: () -> Unit,
 ) {
-    val haptic = LocalHapticFeedback.current
     val palette = PiTheme.palette
     val shape = RoundedCornerShape(8.dp)
     val tint = if (destructive) palette.error else MaterialTheme.colorScheme.onSurfaceVariant
@@ -114,17 +117,18 @@ private fun SheetSmallIconButton(
         modifier = Modifier
             .size(30.dp)
             .graphicsLayer { alpha = if (enabled) 1f else 0.32f }
-            .clip(shape)
-            .background(if (destructive) palette.error.copy(alpha = 0.08f) else MaterialTheme.colorScheme.surfaceContainerHigh)
-            .border(
-                PiSpacing.hairlineThin,
-                if (destructive) palette.error.copy(alpha = 0.28f) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f),
-                shape,
+            .piSurface(
+                depth = PiDepth.Flat,
+                shape = shape,
+                containerColor = if (destructive) palette.error.copy(alpha = 0.08f) else MaterialTheme.colorScheme.surfaceContainerHigh,
+                borderColor = if (destructive) palette.error else MaterialTheme.colorScheme.outlineVariant,
             )
-            .clickable(enabled = enabled) {
-                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                onClick()
-            },
+            .piClickable(
+                enabled = enabled,
+                pressedScale = PiMotion.pressScaleStrong,
+                haptic = PiHaptic.Tick,
+                onClick = onClick,
+            ),
         contentAlignment = Alignment.Center,
     ) {
         Icon(
@@ -237,13 +241,16 @@ internal fun UseBar(
     onUse: (UseScope) -> Unit,
     onCancel: () -> Unit,
 ) {
-    Surface(
+    Box(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = PiSettingsMetrics.pageHorizontal, vertical = 8.dp),
-        shape = RoundedCornerShape(14.dp),
-        color = PiSheetChromeMetrics.sheetCardBg,
-        border = BorderStroke(PiSpacing.hairlineThin, PiTheme.palette.accent.copy(alpha = 0.42f)),
+            .padding(horizontal = PiSettingsMetrics.pageHorizontal, vertical = 8.dp)
+            .piSurface(
+                depth = PiDepth.Raised,
+                shape = RoundedCornerShape(14.dp),
+                containerColor = PiSheetChromeMetrics.sheetCardBg,
+                borderColor = PiTheme.palette.accent,
+            ),
     ) {
         Column(
             Modifier
@@ -267,9 +274,17 @@ internal fun UseBar(
                 Box(
                     modifier = Modifier
                         .size(28.dp)
-                        .clip(CircleShape)
-                        .background(PiSheetChromeMetrics.sheetControlBg)
-                        .clickable(onClickLabel = tr("取消", "Cancel"), onClick = onCancel),
+                        .piSurface(
+                            depth = PiDepth.Flat,
+                            shape = CircleShape,
+                            containerColor = PiSheetChromeMetrics.sheetControlBg,
+                        )
+                        .piClickable(
+                            onClickLabel = tr("取消", "Cancel"),
+                            pressedScale = PiMotion.pressScaleStrong,
+                            haptic = PiHaptic.Tick,
+                            onClick = onCancel,
+                        ),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
@@ -571,10 +586,15 @@ internal fun ScopedModelsSheet(
                 }
             }
         }
-        Surface(
-            modifier = Modifier.fillMaxWidth(),
-            color = MaterialTheme.colorScheme.surfaceContainerLow,
-            border = BorderStroke(PiSpacing.hairlineThin, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.50f)),
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .piSurface(
+                    depth = PiDepth.Flat,
+                    shape = RectangleShape,
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                    borderColor = MaterialTheme.colorScheme.outlineVariant,
+                ),
         ) {
             Column(
                 Modifier
@@ -771,10 +791,14 @@ internal fun ModelThinkingLevelsSheet(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clickable {
-                                    selectedModel = m
-                                    error = null
-                                }
+                                .piClickable(
+                                    pressedScale = PiMotion.pressScaleSubtle,
+                                    haptic = PiHaptic.Click,
+                                    onClick = {
+                                        selectedModel = m
+                                        error = null
+                                    },
+                                )
                                 .padding(horizontal = ModelsCardPadding, vertical = 11.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -831,10 +855,15 @@ internal fun ModelThinkingLevelsSheet(
                     }
                 }
             }
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                color = MaterialTheme.colorScheme.surfaceContainerLow,
-                border = BorderStroke(PiSpacing.hairlineThin, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.50f)),
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .piSurface(
+                        depth = PiDepth.Flat,
+                        shape = RectangleShape,
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                        borderColor = MaterialTheme.colorScheme.outlineVariant,
+                    ),
             ) {
                 Row(
                     Modifier
@@ -880,34 +909,38 @@ internal fun ModelThinkingLevelsSheet(
             ) {
                 item(key = "follow-default", contentType = "default_option") {
                     val isSelected = currentLvl == null
-                    Surface(
-                        onClick = {
-                            if (busy) return@Surface
-                            val h = host() ?: run { error = tr("引擎没在运行。", "Engine is not running."); return@Surface }
-                            scope.launch {
-                                busy = true
-                                error = null
-                                runCatching { h.removeModelThinkingLevel(active.provider.orEmpty(), active.id) }
-                                    .onSuccess {
-                                        liveOverrides = liveOverrides - key
-                                        val displayName = active.name.ifBlank { active.id }
-                                        onChanged(tr("$displayName 已恢复跟随全局默认。", "$displayName reset to global default."))
-                                        selectedModel = null
-                                    }
-                                    .onFailure { error = tr("保存失败：${it.message}", "Failed to save: ${it.message}") }
-                                busy = false
-                            }
-                        },
-                        enabled = !busy,
+                    Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = PiSettingsMetrics.pageHorizontal),
-                        shape = PiShapes.card,
-                        color = if (isSelected) palette.accent.copy(alpha = 0.08f) else MaterialTheme.colorScheme.surfaceContainerLow,
-                        border = BorderStroke(
-                            if (isSelected) 1.dp else PiSpacing.hairlineThin,
-                            if (isSelected) palette.accent.copy(alpha = 0.55f) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
-                        ),
+                            .padding(horizontal = PiSettingsMetrics.pageHorizontal)
+                            .piSurface(
+                                depth = if (isSelected) PiDepth.Raised else PiDepth.Card,
+                                shape = PiShapes.card,
+                                containerColor = if (isSelected) palette.accent.copy(alpha = 0.08f) else MaterialTheme.colorScheme.surfaceContainerLow,
+                                borderColor = if (isSelected) palette.accent else MaterialTheme.colorScheme.outlineVariant,
+                            )
+                            .piClickable(
+                                enabled = !busy,
+                                pressedScale = PiMotion.pressScaleSubtle,
+                                haptic = PiHaptic.Click,
+                                onClick = {
+                                    if (busy) return@piClickable
+                                    val h = host() ?: run { error = tr("引擎没在运行。", "Engine is not running."); return@piClickable }
+                                    scope.launch {
+                                        busy = true
+                                        error = null
+                                        runCatching { h.removeModelThinkingLevel(active.provider.orEmpty(), active.id) }
+                                            .onSuccess {
+                                                liveOverrides = liveOverrides - key
+                                                val displayName = active.name.ifBlank { active.id }
+                                                onChanged(tr("$displayName 已恢复跟随全局默认。", "$displayName reset to global default."))
+                                                selectedModel = null
+                                            }
+                                            .onFailure { error = tr("保存失败：${it.message}", "Failed to save: ${it.message}") }
+                                        busy = false
+                                    }
+                                },
+                            ),
                     ) {
                         Row(
                             modifier = Modifier.padding(13.dp),
@@ -940,34 +973,38 @@ internal fun ModelThinkingLevelsSheet(
                 itemsIndexed(levels, key = { _, lvl -> lvl }, contentType = { _, _ -> "level_row" }) { _, lvl ->
                     val meta = officialThinkingMeta(lvl)
                     val activeLevel = currentLvl == lvl
-                    Surface(
-                        onClick = {
-                            if (busy) return@Surface
-                            val h = host() ?: run { error = tr("引擎没在运行。", "Engine is not running."); return@Surface }
-                            scope.launch {
-                                busy = true
-                                error = null
-                                runCatching { h.setModelThinkingLevel(active.provider.orEmpty(), active.id, lvl) }
-                                    .onSuccess {
-                                        liveOverrides = liveOverrides + (key to lvl)
-                                        val displayName = active.name.ifBlank { active.id }
-                                        onChanged(tr("$displayName 思考等级已设为 ${meta?.first ?: lvl}。", "$displayName thinking level set to ${meta?.first ?: lvl}."))
-                                        selectedModel = null
-                                    }
-                                    .onFailure { error = tr("保存失败：${it.message}", "Failed to save: ${it.message}") }
-                                busy = false
-                            }
-                        },
-                        enabled = !busy,
+                    Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = PiSettingsMetrics.pageHorizontal),
-                        shape = PiShapes.card,
-                        color = if (activeLevel) palette.accent.copy(alpha = 0.08f) else MaterialTheme.colorScheme.surfaceContainerLow,
-                        border = BorderStroke(
-                            if (activeLevel) 1.dp else PiSpacing.hairlineThin,
-                            if (activeLevel) palette.accent.copy(alpha = 0.55f) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
-                        ),
+                            .padding(horizontal = PiSettingsMetrics.pageHorizontal)
+                            .piSurface(
+                                depth = if (activeLevel) PiDepth.Raised else PiDepth.Card,
+                                shape = PiShapes.card,
+                                containerColor = if (activeLevel) palette.accent.copy(alpha = 0.08f) else MaterialTheme.colorScheme.surfaceContainerLow,
+                                borderColor = if (activeLevel) palette.accent else MaterialTheme.colorScheme.outlineVariant,
+                            )
+                            .piClickable(
+                                enabled = !busy,
+                                pressedScale = PiMotion.pressScaleSubtle,
+                                haptic = PiHaptic.Click,
+                                onClick = {
+                                    if (busy) return@piClickable
+                                    val h = host() ?: run { error = tr("引擎没在运行。", "Engine is not running."); return@piClickable }
+                                    scope.launch {
+                                        busy = true
+                                        error = null
+                                        runCatching { h.setModelThinkingLevel(active.provider.orEmpty(), active.id, lvl) }
+                                            .onSuccess {
+                                                liveOverrides = liveOverrides + (key to lvl)
+                                                val displayName = active.name.ifBlank { active.id }
+                                                onChanged(tr("$displayName 思考等级已设为 ${meta?.first ?: lvl}。", "$displayName thinking level set to ${meta?.first ?: lvl}."))
+                                                selectedModel = null
+                                            }
+                                            .onFailure { error = tr("保存失败：${it.message}", "Failed to save: ${it.message}") }
+                                        busy = false
+                                    }
+                                },
+                            ),
                     ) {
                         Row(
                             modifier = Modifier.padding(13.dp),
@@ -996,10 +1033,15 @@ internal fun ModelThinkingLevelsSheet(
                     }
                 }
             }
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                color = MaterialTheme.colorScheme.surfaceContainerLow,
-                border = BorderStroke(PiSpacing.hairlineThin, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.50f)),
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .piSurface(
+                        depth = PiDepth.Flat,
+                        shape = RectangleShape,
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                        borderColor = MaterialTheme.colorScheme.outlineVariant,
+                    ),
             ) {
                 Row(
                     Modifier
@@ -1108,11 +1150,15 @@ internal fun ModelsJsonImportSheet(
                 )
             }
             corruptError?.let { cErr ->
-                Surface(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(10.dp),
-                    color = palette.error.copy(alpha = 0.08f),
-                    border = BorderStroke(PiSpacing.hairlineThin, palette.error.copy(alpha = 0.35f)),
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .piSurface(
+                            depth = PiDepth.Flat,
+                            shape = RoundedCornerShape(10.dp),
+                            containerColor = palette.error.copy(alpha = 0.08f),
+                            borderColor = palette.error,
+                        ),
                 ) {
                     Text(
                         tr("当前文件错误：$cErr", "Current file error: $cErr"),
@@ -1197,11 +1243,15 @@ internal fun ModelsJsonImportSheet(
             if (parseError != null) {
                 Text(parseError, style = PiTheme.text.meta, color = palette.error)
             } else if (detectedProviders != null && detectedProviders.isNotEmpty()) {
-                Surface(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(12.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerLow,
-                    border = BorderStroke(PiSpacing.hairlineThin, palette.accent.copy(alpha = 0.35f)),
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .piSurface(
+                            depth = PiDepth.Card,
+                            shape = RoundedCornerShape(12.dp),
+                            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                            borderColor = palette.accent,
+                        ),
                 ) {
                     Column(
                         modifier = Modifier.padding(12.dp),
@@ -1225,10 +1275,15 @@ internal fun ModelsJsonImportSheet(
             }
             error?.let { Text(it, style = PiTheme.text.meta, color = palette.error) }
         }
-        Surface(
-            modifier = Modifier.fillMaxWidth(),
-            color = MaterialTheme.colorScheme.surfaceContainerLow,
-            border = BorderStroke(PiSpacing.hairlineThin, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.50f)),
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .piSurface(
+                    depth = PiDepth.Flat,
+                    shape = RectangleShape,
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                    borderColor = MaterialTheme.colorScheme.outlineVariant,
+                ),
         ) {
             Row(
                 modifier = Modifier

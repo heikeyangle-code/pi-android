@@ -2,8 +2,6 @@ package app.pi.ui.chat
 
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -38,7 +36,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -50,9 +47,14 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.pi.i18n.tr
 import app.pi.protocol.TranscriptItem
+import app.pi.ui.components.PiDepth
+import app.pi.ui.components.PiHaptic
+import app.pi.ui.components.PiIconTile
 import app.pi.ui.components.PiSheet
 import app.pi.ui.components.PiType
-import app.pi.ui.theme.PiShapes
+import app.pi.ui.components.piClickable
+import app.pi.ui.components.piSurface
+import app.pi.ui.theme.PiMotion
 import app.pi.ui.theme.PiSpacing
 import app.pi.ui.theme.PiTheme
 import app.pi.ui.components.rememberPiClipboard
@@ -150,7 +152,6 @@ private fun MessageActionSheet(
 ) {
     val actions = LocalMessageActions.current
     val clipboard = rememberPiClipboard()
-    val haptic = LocalHapticFeedback.current
     val palette = PiTheme.palette
     var mode by remember { mutableStateOf(Mode.Menu) }
 
@@ -176,8 +177,11 @@ private fun MessageActionSheet(
                             color = palette.muted,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(app.pi.ui.components.PiSheetChromeMetrics.sheetCardBg)
+                                .piSurface(
+                                    depth = PiDepth.Flat,
+                                    shape = RoundedCornerShape(12.dp),
+                                    containerColor = app.pi.ui.components.PiSheetChromeMetrics.sheetCardBg,
+                                )
                                 .padding(horizontal = 12.dp, vertical = 9.dp),
                         )
                     }
@@ -194,7 +198,6 @@ private fun MessageActionSheet(
                             modifier = Modifier.weight(1f),
                         ) {
                             clipboard.copy(text)
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             onDismiss()
                         }
                         MessageQuickTile(
@@ -211,7 +214,6 @@ private fun MessageActionSheet(
                                 modifier = Modifier.weight(1f),
                             ) {
                                 actions.quote(quoted(text))
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 onDismiss()
                             }
                         }
@@ -222,9 +224,12 @@ private fun MessageActionSheet(
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(cardShape)
-                                .background(app.pi.ui.components.PiSheetChromeMetrics.sheetCardBg)
-                                .border(PiSpacing.hairlineThin, palette.borderMuted.copy(alpha = 0.45f), cardShape),
+                                .piSurface(
+                                    depth = PiDepth.Card,
+                                    shape = cardShape,
+                                    containerColor = app.pi.ui.components.PiSheetChromeMetrics.sheetCardBg,
+                                    borderColor = palette.borderMuted.copy(alpha = 0.45f),
+                                ),
                         ) {
                             if (onEditAndFork != null) {
                                 MessageSheetRow(
@@ -282,9 +287,13 @@ private fun MessageActionSheet(
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(44.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(app.pi.ui.components.PiSheetChromeMetrics.sheetCardBg)
-                            .border(1.dp, palette.borderAccent.copy(alpha = 0.6f), RoundedCornerShape(12.dp))
+                            .piSurface(
+                                depth = PiDepth.Flat,
+                                shape = RoundedCornerShape(12.dp),
+                                containerColor = app.pi.ui.components.PiSheetChromeMetrics.sheetCardBg,
+                                borderColor = palette.borderAccent.copy(alpha = 0.6f),
+                                borderWidth = 1.dp,
+                            )
                             .padding(horizontal = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
@@ -353,28 +362,31 @@ private fun MessageQuickTile(
     val shape = RoundedCornerShape(14.dp)
     Column(
         modifier = modifier
-            .clip(shape)
-            .background(app.pi.ui.components.PiSheetChromeMetrics.sheetCardBg)
-            .border(1.dp, PiTheme.palette.borderMuted.copy(alpha = 0.42f), shape)
-            .clickable(role = Role.Button, onClickLabel = label, onClick = onClick)
+            .piSurface(
+                depth = PiDepth.Card,
+                shape = shape,
+                containerColor = app.pi.ui.components.PiSheetChromeMetrics.sheetCardBg,
+                borderColor = PiTheme.palette.borderMuted.copy(alpha = 0.42f),
+                borderWidth = 1.dp,
+            )
+            .piClickable(
+                role = Role.Button,
+                onClickLabel = label,
+                pressedScale = PiMotion.pressScale,
+                haptic = PiHaptic.Tick,
+                onClick = onClick,
+            )
             .padding(vertical = 12.dp, horizontal = 8.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        Box(
-            modifier = Modifier
-                .size(34.dp)
-                .clip(RoundedCornerShape(10.dp))
-                .background(tint.copy(alpha = 0.14f)),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                modifier = Modifier.size(18.dp),
-                tint = tint,
-            )
-        }
+        PiIconTile(
+            icon = icon,
+            size = 34.dp,
+            iconSize = 18.dp,
+            tone = tint,
+            contentDescription = null,
+        )
         Text(
             text = label,
             style = PiTheme.text.meta.copy(fontWeight = FontWeight.Medium),
@@ -397,7 +409,12 @@ private fun MessageSheetRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick)
+            .piClickable(
+                role = Role.Button,
+                pressedScale = PiMotion.pressScaleSubtle,
+                haptic = PiHaptic.Click,
+                onClick = onClick,
+            )
             .padding(horizontal = 14.dp, vertical = 11.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),

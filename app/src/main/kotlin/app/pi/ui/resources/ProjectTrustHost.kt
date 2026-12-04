@@ -1,13 +1,12 @@
 package app.pi.ui.resources
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -22,7 +21,12 @@ import androidx.compose.ui.unit.dp
 import app.pi.i18n.tr
 import app.pi.packages.PiProjectTrust
 import app.pi.ui.PiSessionViewModel
+import app.pi.ui.components.PiDepth
+import app.pi.ui.components.PiHaptic
+import app.pi.ui.components.piClickable
+import app.pi.ui.components.piSurface
 import app.pi.ui.settings.PiSettingsDialog
+import app.pi.ui.theme.PiMotion
 import app.pi.ui.theme.PiSpacing
 import app.pi.ui.theme.PiTheme
 import kotlinx.coroutines.launch
@@ -96,24 +100,21 @@ internal fun TrustOptionList(
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         options.forEach { option ->
-            Surface(
-                onClick = { onPick(option) },
-                enabled = enabled,
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(12.dp),
-                color = if (option.grants) {
-                    palette.accent.copy(alpha = 0.10f)
-                } else {
-                    palette.cardBg
-                },
-                border = BorderStroke(
-                    width = PiSpacing.hairlineThin,
-                    color = if (option.grants) {
-                        palette.accent.copy(alpha = 0.44f)
-                    } else {
-                        palette.borderMuted
-                    },
-                ),
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .piSurface(
+                        depth = if (option.grants) PiDepth.Raised else PiDepth.Card,
+                        shape = RoundedCornerShape(12.dp),
+                        containerColor = if (option.grants) palette.accent.copy(alpha = 0.10f) else palette.cardBg,
+                        borderColor = if (option.grants) palette.accent else palette.borderMuted,
+                    )
+                    .piClickable(
+                        enabled = enabled,
+                        pressedScale = PiMotion.pressScaleSubtle,
+                        haptic = PiHaptic.Click,
+                        onClick = { onPick(option) },
+                    ),
             ) {
                 Column(
                     modifier = Modifier

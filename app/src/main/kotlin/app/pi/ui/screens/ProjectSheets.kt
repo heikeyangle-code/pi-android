@@ -1,9 +1,6 @@
 package app.pi.ui.screens
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -49,7 +46,6 @@ import androidx.compose.material.icons.rounded.UploadFile
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -66,9 +62,8 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -81,14 +76,21 @@ import app.pi.runtime.WorkspaceChoice
 import app.pi.runtime.WorkspaceStore
 import app.pi.ui.blocks.DiffBlock
 import app.pi.ui.components.PiAutoFocus
+import app.pi.ui.components.PiDepth
 import app.pi.ui.components.PiDialog
 import app.pi.ui.components.PiDialogAction
 import app.pi.ui.components.PiDialogActions
 import app.pi.ui.components.PiDialogBody
 import app.pi.ui.components.PiDialogTitle
+import app.pi.ui.components.PiHaptic
+import app.pi.ui.components.PiIconTile
 import app.pi.ui.components.PiSheetChromeMetrics
+import app.pi.ui.components.PiTactile
 import app.pi.ui.components.PiType
+import app.pi.ui.components.piClickable
+import app.pi.ui.components.piSurface
 import app.pi.ui.settings.PiSettingsMetrics
+import app.pi.ui.theme.PiMotion
 import app.pi.ui.theme.PiShapes
 import app.pi.ui.theme.PiSpacing
 import app.pi.ui.theme.PiTheme
@@ -473,25 +475,20 @@ private fun MenuAction(
     destructive: Boolean = false,
     icon: ImageVector? = null,
 ) {
-    val haptics = LocalHapticFeedback.current
     val fg = if (destructive) PiTheme.palette.error else MaterialTheme.colorScheme.onSurface
     val wellBg = if (destructive) {
         PiTheme.palette.error.copy(alpha = 0.12f)
     } else {
         PiSheetChromeMetrics.sheetControlBg
     }
-    val iconTint = if (destructive) {
-        PiTheme.palette.error
-    } else {
-        MaterialTheme.colorScheme.onSurface.copy(alpha = 0.84f)
-    }
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable {
-                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                onClick()
-            }
+            .piClickable(
+                pressedScale = PiMotion.pressScaleSubtle,
+                haptic = if (destructive) PiHaptic.Reject else PiHaptic.Click,
+                onClick = onClick,
+            )
             .padding(
                 horizontal = PiSettingsMetrics.rowPaddingHorizontal,
                 vertical = 10.dp,
@@ -500,20 +497,14 @@ private fun MenuAction(
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         if (icon != null) {
-            Box(
-                modifier = Modifier
-                    .size(30.dp)
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(wellBg),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = null,
-                    modifier = Modifier.size(17.dp),
-                    tint = iconTint,
-                )
-            }
+            PiIconTile(
+                icon = icon,
+                size = 30.dp,
+                iconSize = 17.dp,
+                tone = if (destructive) PiTheme.palette.error else null,
+                containerColor = wellBg,
+                shape = RoundedCornerShape(8.dp),
+            )
         }
         Text(
             label,
@@ -584,14 +575,14 @@ private fun NewChoice(
     glyph: @Composable () -> Unit,
     onClick: () -> Unit,
 ) {
-    val haptics = LocalHapticFeedback.current
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable {
-                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                onClick()
-            }
+            .piClickable(
+                pressedScale = PiMotion.pressScaleSubtle,
+                haptic = PiHaptic.Click,
+                onClick = onClick,
+            )
             .padding(
                 horizontal = PiSettingsMetrics.rowPaddingHorizontal,
                 vertical = 11.dp,
@@ -659,7 +650,7 @@ internal fun WorkspaceNameDialog(
     onPickDeviceLocation: () -> Unit = {},
     onSubmit: (String) -> Unit,
 ) {
-    val haptics = LocalHapticFeedback.current
+    val view = LocalView.current
     var field by remember(dialog) {
         val dot = dialog.initial.lastIndexOf('.')
         val selectStem = dialog.kind == WorkspaceInputKind.Rename || dialog.kind == WorkspaceInputKind.CompressZip
@@ -689,13 +680,18 @@ internal fun WorkspaceNameDialog(
             val activeBg = if (isDark) MaterialTheme.colorScheme.surfaceContainerHighest else Color.White
             val trackBorder = MaterialTheme.colorScheme.outlineVariant.copy(alpha = if (isDark) 0.55f else 0.72f)
             val activeBorder = MaterialTheme.colorScheme.outlineVariant.copy(alpha = if (isDark) 0.75f else 0.90f)
-            Surface(
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(top = 6.dp),
-                shape = RoundedCornerShape(10.dp),
-                color = trackBg,
-                border = BorderStroke(PiSpacing.hairlineThin, trackBorder),
+                    .padding(top = 6.dp)
+                    .piSurface(
+                        depth = PiDepth.Flat,
+                        shape = RoundedCornerShape(10.dp),
+                        containerColor = trackBg,
+                        borderColor = trackBorder,
+                        borderWidth = PiSpacing.hairlineThin,
+                    ),
+                propagateMinConstraints = true,
             ) {
                 Row(
                     modifier = Modifier.padding(3.dp),
@@ -706,17 +702,26 @@ internal fun WorkspaceNameDialog(
                         true to tr("设备存储（自选位置）", "Device Storage"),
                     ).forEach { (isDevice, label) ->
                         val selected = newInDevice == isDevice
-                        Surface(
-                            modifier = Modifier.weight(1f),
-                            shape = RoundedCornerShape(7.dp),
-                            color = if (selected) activeBg else Color.Transparent,
-                            border = if (selected) BorderStroke(PiSpacing.hairlineThin, activeBorder) else null,
-                            onClick = {
-                                if (!selected) {
-                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    newInDevice = isDevice
-                                }
-                            },
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .piSurface(
+                                    depth = if (selected) PiDepth.Raised else PiDepth.Flat,
+                                    shape = RoundedCornerShape(7.dp),
+                                    containerColor = if (selected) activeBg else Color.Transparent,
+                                    borderColor = if (selected) activeBorder else null,
+                                    borderWidth = if (selected) PiSpacing.hairlineThin else 0.dp,
+                                )
+                                .piClickable(
+                                    pressedScale = PiMotion.pressScale,
+                                    haptic = PiHaptic.None,
+                                ) {
+                                    if (!selected) {
+                                        PiTactile.tick(view)
+                                        newInDevice = isDevice
+                                    }
+                                },
+                            propagateMinConstraints = true,
                         ) {
                             Box(
                                 modifier = Modifier.padding(vertical = 8.dp),
@@ -793,12 +798,12 @@ internal fun WorkspaceNameDialog(
                 .fillMaxWidth()
                 .padding(top = PiSettingsMetrics.cardPadding)
                 .height(NAME_FIELD_HEIGHT)
-                .clip(RoundedCornerShape(NAME_FIELD_RADIUS))
-                .background(MaterialTheme.colorScheme.surfaceContainerLow)
-                .border(
-                    PiSettingsMetrics.hairline,
-                    if (showProblem) PiTheme.palette.error else MaterialTheme.colorScheme.outlineVariant,
-                    RoundedCornerShape(NAME_FIELD_RADIUS),
+                .piSurface(
+                    depth = PiDepth.Flat,
+                    shape = RoundedCornerShape(NAME_FIELD_RADIUS),
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                    borderColor = if (showProblem) PiTheme.palette.error else MaterialTheme.colorScheme.outlineVariant,
+                    borderWidth = PiSettingsMetrics.hairline,
                 ),
             contentAlignment = Alignment.CenterStart,
         ) {
@@ -944,13 +949,15 @@ internal fun WorkspaceSnackBar(
                 end = PiSettingsMetrics.cardPadding,
                 bottom = PiSettingsMetrics.cardPadding,
             )
-            .clip(PiShapes.snackbar)
-            .background(
-                when (message.tone) {
+            .piSurface(
+                depth = PiDepth.Floating,
+                shape = PiShapes.snackbar,
+                containerColor = when (message.tone) {
                     StateTone.Error -> palette.toolErrorBg
                     StateTone.Warning -> palette.infoBg
                     else -> palette.cardBg
                 },
+                borderWidth = 0.dp,
             )
             .padding(
                 horizontal = PiSettingsMetrics.cardPadding,
@@ -978,7 +985,12 @@ internal fun WorkspaceSnackBar(
                 action.label,
                 modifier = Modifier
                     .clip(RoundedCornerShape(SNACK_ACTION_RADIUS))
-                    .clickable(role = Role.Button, onClick = action.onClick)
+                    .piClickable(
+                        role = Role.Button,
+                        pressedScale = PiMotion.pressScale,
+                        haptic = PiHaptic.Click,
+                        onClick = action.onClick,
+                    )
                     .padding(vertical = SNACK_ACTION_PADDING_VERTICAL),
                 style = PiTheme.text.prose.copy(fontWeight = FontWeight.Medium),
                 color = palette.text,
@@ -1072,7 +1084,6 @@ internal fun WorkspaceLocationSheet(
     onJumpCrumbDepth: (Int) -> Unit,
 ) {
     val palette = PiTheme.palette
-    val haptic = LocalHapticFeedback.current
     val context = LocalContext.current
     val prettyCurrent = remember(currentPath, browsingHostFs) {
         if (browsingHostFs) currentPath else app.pi.runtime.GuestWorkspacePath.shortenForDisplay(currentPath)
@@ -1160,9 +1171,13 @@ internal fun WorkspaceLocationSheet(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = PiSettingsMetrics.pageHorizontal, vertical = 4.dp)
-                .clip(cardShape)
-                .background(PiSheetChromeMetrics.sheetCardBg)
-                .border(PiSpacing.hairlineThin, palette.borderMuted.copy(alpha = 0.55f), cardShape)
+                .piSurface(
+                    depth = PiDepth.Card,
+                    shape = cardShape,
+                    containerColor = PiSheetChromeMetrics.sheetCardBg,
+                    borderColor = palette.borderMuted.copy(alpha = 0.55f),
+                    borderWidth = PiSpacing.hairlineThin,
+                )
                 .padding(start = 12.dp, end = 8.dp, top = 10.dp, bottom = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1187,10 +1202,15 @@ internal fun WorkspaceLocationSheet(
             Box(
                 modifier = Modifier
                     .size(36.dp)
-                    .clip(RoundedCornerShape(9.dp))
-                    .background(PiSheetChromeMetrics.sheetControlBg)
-                    .clickable {
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    .piSurface(
+                        depth = PiDepth.Flat,
+                        shape = RoundedCornerShape(9.dp),
+                        containerColor = PiSheetChromeMetrics.sheetControlBg,
+                    )
+                    .piClickable(
+                        pressedScale = PiMotion.pressScaleStrong,
+                        haptic = PiHaptic.Tick,
+                    ) {
                         copyToClipboard(context, currentPath)
                         onCopyPath(prettyCurrent)
                     },
@@ -1293,7 +1313,6 @@ private fun QuickLocationTile(
 ) {
     val palette = PiTheme.palette
     val isDark = PiTheme.isDark
-    val haptics = LocalHapticFeedback.current
     val shape = RoundedCornerShape(12.dp)
     val bg = if (item.active) {
         if (isDark) MaterialTheme.colorScheme.surfaceContainerHighest else Color.White
@@ -1305,15 +1324,21 @@ private fun QuickLocationTile(
     } else {
         MaterialTheme.colorScheme.outlineVariant.copy(alpha = if (isDark) 0.45f else 0.70f)
     }
-    Surface(
-        modifier = modifier,
-        shape = shape,
-        color = bg,
-        border = BorderStroke(if (item.active) 1.dp else PiSpacing.hairlineThin, borderColor),
-        onClick = {
-            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-            item.onClick()
-        },
+    Box(
+        modifier = modifier
+            .piSurface(
+                depth = if (item.active) PiDepth.Raised else PiDepth.Card,
+                shape = shape,
+                containerColor = bg,
+                borderColor = borderColor,
+                borderWidth = if (item.active) 1.dp else PiSpacing.hairlineThin,
+            )
+            .piClickable(
+                pressedScale = PiMotion.pressScale,
+                haptic = PiHaptic.Tick,
+                onClick = item.onClick,
+            ),
+        propagateMinConstraints = true,
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
@@ -1383,7 +1408,6 @@ internal fun WorkspaceClipboardBar(
     onCancel: () -> Unit,
 ) {
     val isDark = PiTheme.isDark
-    val haptics = LocalHapticFeedback.current
     val shape = RoundedCornerShape(16.dp)
     val surfaceBg = if (isDark) MaterialTheme.colorScheme.surfaceContainerHighest else Color.White
     val borderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = if (isDark) 0.65f else 0.85f)
@@ -1393,14 +1417,18 @@ internal fun WorkspaceClipboardBar(
         WorkspaceClipboardMode.Cut -> tr("已剪切 $count 项", if (count == 1) "1 item cut" else "$count items cut")
     }
     val sub = if (count == 1) clipboard.files.first().name else tr("浏览到目标目录后点击粘贴", "Navigate to destination and tap Paste")
-    Surface(
+    Box(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = PiSettingsMetrics.pageHorizontal),
-        shape = shape,
-        color = surfaceBg,
-        shadowElevation = if (isDark) 4.dp else 8.dp,
-        border = BorderStroke(PiSpacing.hairlineThin, borderColor),
+            .padding(horizontal = PiSettingsMetrics.pageHorizontal)
+            .piSurface(
+                depth = PiDepth.Floating,
+                shape = shape,
+                containerColor = surfaceBg,
+                borderColor = borderColor,
+                borderWidth = PiSpacing.hairlineThin,
+            ),
+        propagateMinConstraints = true,
     ) {
         Row(
             modifier = Modifier
@@ -1409,20 +1437,12 @@ internal fun WorkspaceClipboardBar(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Box(
-                modifier = Modifier
-                    .size(34.dp)
-                    .clip(RoundedCornerShape(9.dp))
-                    .background(MaterialTheme.colorScheme.surfaceContainerHigh),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    imageVector = if (clipboard.mode == WorkspaceClipboardMode.Copy) Icons.Rounded.ContentCopy else Icons.Rounded.ContentCut,
-                    contentDescription = null,
-                    modifier = Modifier.size(17.dp),
-                    tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.84f),
-                )
-            }
+            PiIconTile(
+                icon = if (clipboard.mode == WorkspaceClipboardMode.Copy) Icons.Rounded.ContentCopy else Icons.Rounded.ContentCut,
+                size = 34.dp,
+                iconSize = 17.dp,
+                shape = RoundedCornerShape(9.dp),
+            )
             Column(Modifier.weight(1f)) {
                 Text(
                     text = headline,
@@ -1439,13 +1459,20 @@ internal fun WorkspaceClipboardBar(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            Surface(
-                shape = RoundedCornerShape(999.dp),
-                color = MaterialTheme.colorScheme.onSurface,
-                onClick = {
-                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    onPaste()
-                },
+            Box(
+                modifier = Modifier
+                    .piSurface(
+                        depth = PiDepth.Raised,
+                        shape = RoundedCornerShape(999.dp),
+                        containerColor = MaterialTheme.colorScheme.onSurface,
+                        borderWidth = 0.dp,
+                    )
+                    .piClickable(
+                        pressedScale = PiMotion.pressScale,
+                        haptic = PiHaptic.Confirm,
+                        onClick = onPaste,
+                    ),
+                propagateMinConstraints = true,
             ) {
                 Row(
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
@@ -1470,7 +1497,12 @@ internal fun WorkspaceClipboardBar(
                 modifier = Modifier
                     .size(32.dp)
                     .clip(CircleShape)
-                    .clickable(onClickLabel = tr("取消", "Cancel"), onClick = onCancel),
+                    .piClickable(
+                        onClickLabel = tr("取消", "Cancel"),
+                        pressedScale = PiMotion.pressScaleStrong,
+                        haptic = PiHaptic.Reject,
+                        onClick = onCancel,
+                    ),
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
@@ -1502,14 +1534,18 @@ internal fun WorkspaceBatchActionBar(
     val shape = RoundedCornerShape(16.dp)
     val surfaceBg = if (isDark) MaterialTheme.colorScheme.surfaceContainerHighest else Color.White
     val borderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = if (isDark) 0.65f else 0.85f)
-    Surface(
+    Box(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = PiSettingsMetrics.pageHorizontal),
-        shape = shape,
-        color = surfaceBg,
-        shadowElevation = if (isDark) 4.dp else 8.dp,
-        border = BorderStroke(PiSpacing.hairlineThin, borderColor),
+            .padding(horizontal = PiSettingsMetrics.pageHorizontal)
+            .piSurface(
+                depth = PiDepth.Floating,
+                shape = shape,
+                containerColor = surfaceBg,
+                borderColor = borderColor,
+                borderWidth = PiSpacing.hairlineThin,
+            ),
+        propagateMinConstraints = true,
     ) {
         Row(
             modifier = Modifier
@@ -1571,16 +1607,17 @@ private fun BatchDockAction(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val haptics = LocalHapticFeedback.current
     val fg = if (destructive) PiTheme.palette.error else MaterialTheme.colorScheme.onSurface
     Column(
         modifier = modifier
             .graphicsLayer { alpha = if (enabled) 1f else 0.36f }
             .clip(RoundedCornerShape(10.dp))
-            .clickable(enabled = enabled) {
-                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                onClick()
-            }
+            .piClickable(
+                enabled = enabled,
+                pressedScale = PiMotion.pressScale,
+                haptic = if (destructive) PiHaptic.Reject else PiHaptic.Click,
+                onClick = onClick,
+            )
             .padding(vertical = 6.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(3.dp),
@@ -1739,14 +1776,14 @@ private fun PropertyPathRow(
     path: String,
     onCopy: () -> Unit,
 ) {
-    val haptics = LocalHapticFeedback.current
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable {
-                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                onCopy()
-            }
+            .piClickable(
+                pressedScale = PiMotion.pressScaleSubtle,
+                haptic = PiHaptic.Click,
+                onClick = onCopy,
+            )
             .padding(horizontal = PiSettingsMetrics.rowPaddingHorizontal, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -1871,14 +1908,20 @@ internal fun SessionChangesSheet(
                             },
                             value = if (diff != null) {
                                 {
-                                    Surface(
-                                        onClick = { diffOpen = !diffOpen },
-                                        shape = RoundedCornerShape(10.dp),
-                                        color = if (diffOpen) palette.accent.copy(alpha = 0.14f) else PiSheetChromeMetrics.sheetControlBg,
-                                        border = BorderStroke(
-                                            PiSpacing.hairlineThin,
-                                            if (diffOpen) palette.accent.copy(alpha = 0.45f) else palette.borderMuted.copy(alpha = 0.5f),
-                                        ),
+                                    Box(
+                                        modifier = Modifier
+                                            .piSurface(
+                                                depth = if (diffOpen) PiDepth.Raised else PiDepth.Flat,
+                                                shape = RoundedCornerShape(10.dp),
+                                                containerColor = if (diffOpen) palette.accent.copy(alpha = 0.14f) else PiSheetChromeMetrics.sheetControlBg,
+                                                borderColor = if (diffOpen) palette.accent.copy(alpha = 0.45f) else palette.borderMuted.copy(alpha = 0.5f),
+                                                borderWidth = PiSpacing.hairlineThin,
+                                            )
+                                            .piClickable(
+                                                pressedScale = PiMotion.pressScale,
+                                                haptic = PiHaptic.Tick,
+                                            ) { diffOpen = !diffOpen },
+                                        propagateMinConstraints = true,
                                     ) {
                                         Row(
                                             modifier = Modifier.padding(horizontal = 9.dp, vertical = 7.dp),

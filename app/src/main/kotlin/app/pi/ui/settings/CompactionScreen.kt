@@ -1,7 +1,6 @@
 package app.pi.ui.settings
 
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -18,7 +17,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -38,8 +36,11 @@ import app.pi.i18n.tr
 import app.pi.protocol.PiResponses
 import app.pi.ui.PiTopBar
 import app.pi.ui.components.PiPrimaryButton
+import app.pi.ui.components.PiDepth
 import app.pi.ui.components.PiType
+import app.pi.ui.components.piSurface
 import app.pi.ui.theme.PiFontFeatures
+import app.pi.ui.theme.PiShapes
 import app.pi.ui.theme.PiSpacing
 import app.pi.ui.theme.PiTheme
 import kotlinx.serialization.json.JsonObject
@@ -361,10 +362,13 @@ private fun LiveContextGaugeCard(
                         )
                     }
                 }
-                Surface(
-                    shape = RoundedCornerShape(999.dp),
-                    color = gaugeTone.copy(alpha = 0.13f),
-                    border = BorderStroke(PiSpacing.hairlineThin, gaugeTone.copy(alpha = 0.35f)),
+                Box(
+                    modifier = Modifier.piSurface(
+                        depth = PiDepth.Flat,
+                        shape = PiShapes.chip,
+                        containerColor = gaugeTone.copy(alpha = 0.13f),
+                        borderColor = gaugeTone.copy(alpha = 0.35f),
+                    ),
                 ) {
                     Text(
                         text = when {

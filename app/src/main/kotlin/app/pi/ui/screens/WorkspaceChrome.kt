@@ -1,13 +1,9 @@
 package app.pi.ui.screens
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -15,7 +11,6 @@ import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -35,7 +30,6 @@ import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -59,14 +53,19 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import app.pi.i18n.tr
 import app.pi.ui.components.LocalPiSheetDismiss
+import app.pi.ui.components.PiCard
+import app.pi.ui.components.PiDepth
+import app.pi.ui.components.PiHaptic
+import app.pi.ui.components.PiSectionHeader
 import app.pi.ui.components.PiSheet
 import app.pi.ui.components.PiSheetChromeMetrics
 import app.pi.ui.components.PiType
-import app.pi.ui.components.piPressScale
+import app.pi.ui.components.piClickable
+import app.pi.ui.components.piSurface
 import app.pi.ui.settings.PiSettingsMetrics
+import app.pi.ui.theme.PiMotion
 import app.pi.ui.theme.PiSpacing
 import app.pi.ui.theme.PiTheme
 import app.pi.ui.theme.StateTone
@@ -85,39 +84,18 @@ internal fun WsSectionHeader(
     count: String? = null,
     aside: (@Composable () -> Unit)? = null,
 ) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(
-                start = PiSettingsMetrics.pageHorizontal + 2.dp,
-                end = PiSettingsMetrics.pageHorizontal + 2.dp,
-                top = PiSettingsMetrics.groupGap,
-                bottom = PiSettingsMetrics.groupHeaderGap,
-            ),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(PiSettingsMetrics.titleGap),
-    ) {
-        Text(
-            label,
-            style = PiTheme.text.meta.copy(
-                fontWeight = FontWeight.Medium,
-                letterSpacing = WS_SECTION_TRACKING,
-            ),
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        if (count != null) {
-            Text(
-                count,
-                style = PiTheme.text.monoSmall,
-                color = PiTheme.palette.dim,
-            )
-        }
-        Spacer(Modifier.weight(1f))
-        aside?.invoke()
-    }
+    PiSectionHeader(
+        label = label,
+        modifier = Modifier.padding(
+            start = PiSettingsMetrics.pageHorizontal + 2.dp,
+            end = PiSettingsMetrics.pageHorizontal + 2.dp,
+            top = PiSettingsMetrics.groupGap,
+            bottom = PiSettingsMetrics.groupHeaderGap,
+        ),
+        count = count,
+        aside = aside,
+    )
 }
-
-private val WS_SECTION_TRACKING = 0.24.sp
 
 // ------------------------------------------------------------------ Badge & Chip ----
 
@@ -185,19 +163,27 @@ internal fun WsChip(
     } else {
         palette.borderMuted.copy(alpha = if (isDark) 0.55f else 0.72f)
     }
-    val interactionSource = remember { MutableInteractionSource() }
     Row(
         modifier = modifier
-            .then(if (onClick != null) Modifier.piPressScale(interactionSource, pressedScale = 0.95f) else Modifier)
             .height(if (solid) 30.dp else 28.dp)
-            .clip(chipShape)
-            .background(bgColor)
-            .then(
-                if (!solid) Modifier.border(PiSpacing.hairlineThin, borderColor, chipShape) else Modifier,
+            .piSurface(
+                depth = if (solid) PiDepth.Raised else PiDepth.Flat,
+                shape = chipShape,
+                containerColor = bgColor,
+                borderColor = if (solid) null else borderColor,
+                borderWidth = if (solid) 0.dp else PiSpacing.hairlineThin,
             )
             .then(
-                if (onClick != null) Modifier.clickable(interactionSource = interactionSource, indication = null, onClick = onClick)
-                else Modifier,
+                if (onClick != null) {
+                    Modifier.piClickable(
+                        pressedScale = PiMotion.pressScale,
+                        haptic = PiHaptic.Tick,
+                        indication = null,
+                        onClick = onClick,
+                    )
+                } else {
+                    Modifier
+                },
             )
             .padding(horizontal = if (solid) 12.dp else 10.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -276,12 +262,12 @@ internal fun WsErrBlock(
                 horizontal = PiSettingsMetrics.pageHorizontal,
                 vertical = PiSettingsMetrics.notePaddingVertical,
             )
-            .clip(RoundedCornerShape(WsShape.medium))
-            .background(palette.toolErrorBg)
-            .border(
-                PiSettingsMetrics.hairline,
-                palette.error.copy(alpha = 0.45f),
-                RoundedCornerShape(WsShape.medium),
+            .piSurface(
+                depth = PiDepth.Flat,
+                shape = RoundedCornerShape(WsShape.medium),
+                containerColor = palette.toolErrorBg,
+                borderColor = palette.error.copy(alpha = 0.45f),
+                borderWidth = PiSettingsMetrics.hairline,
             )
             .height(IntrinsicSize.Min),
     ) {
@@ -340,7 +326,10 @@ internal fun WsErrBlock(
                     if (open) tr("收起", "Hide") else tr("详情", "Details"),
                     modifier = Modifier
                         .padding(top = PiSettingsMetrics.notePaddingVertical)
-                        .clickable { open = !open },
+                        .piClickable(
+                            pressedScale = PiMotion.pressScale,
+                            haptic = PiHaptic.Click,
+                        ) { open = !open },
                     style = PiTheme.text.meta,
                     color = palette.error,
                 )
@@ -371,7 +360,11 @@ internal fun WsErrAction(label: String, tone: Color? = null, onClick: () -> Unit
         label,
         modifier = Modifier
             .clip(RoundedCornerShape(WsShape.small))
-            .clickable(onClick = onClick)
+            .piClickable(
+                pressedScale = PiMotion.pressScale,
+                haptic = PiHaptic.Click,
+                onClick = onClick,
+            )
             .padding(horizontal = 4.dp, vertical = 3.dp),
         style = PiTheme.text.meta.copy(fontWeight = FontWeight.Medium),
         color = tone ?: PiTheme.palette.accent,
@@ -404,7 +397,11 @@ internal fun WsRow(
             onClick = onClick,
             onLongClick = onLongClick,
         )
-        onClick != null -> Modifier.clickable(onClick = onClick)
+        onClick != null -> Modifier.piClickable(
+            pressedScale = PiMotion.pressScaleSubtle,
+            haptic = PiHaptic.Click,
+            onClick = onClick,
+        )
         onLongClick != null -> Modifier.combinedClickable(
             onClick = {},
             onLongClick = onLongClick,
@@ -492,7 +489,11 @@ internal fun WsMoreButton(onClick: () -> Unit) {
         Modifier
             .size(36.dp)
             .clip(RoundedCornerShape(WsShape.small))
-            .clickable(onClick = onClick),
+            .piClickable(
+                pressedScale = PiMotion.pressScaleStrong,
+                haptic = PiHaptic.Tick,
+                onClick = onClick,
+            ),
         contentAlignment = Alignment.Center,
     ) {
         Icon(
@@ -536,18 +537,14 @@ internal fun WsCard(modifier: Modifier = Modifier, content: @Composable () -> Un
     } else {
         MaterialTheme.colorScheme.surfaceContainerLow
     }
-    Surface(
+    PiCard(
         modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = PiSettingsMetrics.pageHorizontal),
         shape = RoundedCornerShape(WsShape.medium),
-        color = bg,
-        border = BorderStroke(
-            PiSpacing.hairlineThin,
-            PiTheme.palette.borderMuted.copy(alpha = 0.45f),
-        ),
+        containerColor = bg,
     ) {
-        Column { content() }
+        content()
     }
 }
 
@@ -574,23 +571,33 @@ internal fun WsCardSlice(
         bottomEnd = if (isLast) radius else 0.dp,
     )
     if (isFirst && isLast) {
-        Surface(
+        Box(
             modifier = modifier
                 .fillMaxWidth()
-                .padding(horizontal = PiSettingsMetrics.pageHorizontal),
-            shape = shape,
-            color = MaterialTheme.colorScheme.surfaceContainerLow,
-            border = BorderStroke(PiSpacing.hairlineThin, strokeColor),
+                .padding(horizontal = PiSettingsMetrics.pageHorizontal)
+                .piSurface(
+                    depth = PiDepth.Flat,
+                    shape = shape,
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                    borderWidth = 0.dp,
+                )
+                .border(PiSpacing.hairlineThin, strokeColor, shape),
+            propagateMinConstraints = true,
         ) {
             Column { content() }
         }
         return
     }
-    Surface(
+    Box(
         modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = PiSettingsMetrics.pageHorizontal)
-            .clip(shape)
+            .piSurface(
+                depth = PiDepth.Flat,
+                shape = shape,
+                containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                borderWidth = 0.dp,
+            )
             .drawWithContent {
                 drawContent()
                 val sw = PiSpacing.hairlineThin.toPx()
@@ -605,8 +612,7 @@ internal fun WsCardSlice(
                     drawLine(strokeColor, Offset(0f, size.height - half), Offset(size.width, size.height - half), sw)
                 }
             },
-        shape = shape,
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        propagateMinConstraints = true,
     ) {
         Column {
             if (index > 0) WsHairline(startInset = hairlineStart)
@@ -665,18 +671,15 @@ internal fun WsSheet(
                     )
                     trailing?.invoke()
                     val sheetDismiss = LocalPiSheetDismiss.current
-                    val closeInteraction = remember { MutableInteractionSource() }
                     Box(
                         modifier = Modifier
-                            .piPressScale(closeInteraction, pressedScale = 0.92f)
                             .size(WsSheetCloseSize)
                             .clip(CircleShape)
                             .background(PiSheetChromeMetrics.sheetControlBg)
-                            .clickable(
-                                interactionSource = closeInteraction,
-                                indication = LocalIndication.current,
-                                onClick = { (sheetDismiss ?: onClose)() },
-                            ),
+                            .piClickable(
+                                pressedScale = PiMotion.pressScaleStrong,
+                                haptic = PiHaptic.Tick,
+                            ) { (sheetDismiss ?: onClose)() },
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(

@@ -1,9 +1,7 @@
 package app.pi.ui.models
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -27,7 +25,6 @@ import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -38,8 +35,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
@@ -47,9 +42,14 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import app.pi.i18n.tr
+import app.pi.ui.components.PiDepth
+import app.pi.ui.components.PiHaptic
+import app.pi.ui.components.piClickable
+import app.pi.ui.components.piSurface
 import app.pi.ui.settings.PiEditorField
 import app.pi.ui.settings.PiNumberFieldHeight
 import app.pi.ui.settings.PiSettingsMetrics
+import app.pi.ui.theme.PiMotion
 import app.pi.ui.theme.PiShapes
 import app.pi.ui.theme.PiSpacing
 import app.pi.ui.theme.PiTheme
@@ -73,29 +73,21 @@ internal fun ModelsCard(
     accent: Boolean = false,
     content: @Composable () -> Unit,
 ) {
-    val border = if (accent) {
-        PiTheme.palette.accent.copy(alpha = 0.42f)
-    } else {
-        PiTheme.palette.borderMuted.copy(alpha = 0.45f)
-    }
     val base = modifier
         .fillMaxWidth()
         .padding(horizontal = PiSettingsMetrics.pageHorizontal)
+        .piSurface(
+            depth = PiDepth.Card,
+            shape = ModelsCardShape,
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+            borderColor = if (accent) PiTheme.palette.accent else PiTheme.palette.borderMuted,
+        )
     if (onClick != null) {
-        Surface(
-            onClick = onClick,
-            modifier = base,
-            shape = ModelsCardShape,
-            border = BorderStroke(PiSpacing.hairlineThin, border),
-            color = MaterialTheme.colorScheme.surfaceContainerLow,
-        ) { content() }
+        Box(modifier = base.piClickable(pressedScale = PiMotion.pressScaleSubtle, haptic = PiHaptic.Click, onClick = onClick)) {
+            content()
+        }
     } else {
-        Surface(
-            modifier = base,
-            shape = ModelsCardShape,
-            border = BorderStroke(PiSpacing.hairlineThin, border),
-            color = MaterialTheme.colorScheme.surfaceContainerLow,
-        ) { content() }
+        Box(modifier = base) { content() }
     }
 }
 
@@ -171,7 +163,11 @@ internal fun ModelsSearchBar(
                     modifier = Modifier
                         .size(24.dp)
                         .clip(CircleShape)
-                        .clickable { onValueChange("") },
+                        .piClickable(
+                            pressedScale = PiMotion.pressScaleStrong,
+                            haptic = PiHaptic.Tick,
+                            onClick = { onValueChange("") },
+                        ),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
@@ -204,16 +200,11 @@ internal fun ProviderAvatar(
     Box(
         modifier = modifier
             .size(size)
-            .clip(shape)
-            .background(
-                if (active) palette.accent.copy(alpha = 0.11f)
-                else MaterialTheme.colorScheme.surfaceContainerHigh,
-            )
-            .border(
-                PiSpacing.hairlineThin,
-                if (active) palette.accent.copy(alpha = 0.42f)
-                else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f),
-                shape,
+            .piSurface(
+                depth = PiDepth.Flat,
+                shape = shape,
+                containerColor = if (active) palette.accent.copy(alpha = 0.11f) else MaterialTheme.colorScheme.surfaceContainerHigh,
+                borderColor = if (active) palette.accent else MaterialTheme.colorScheme.outlineVariant,
             ),
         contentAlignment = Alignment.Center,
     ) {
@@ -305,7 +296,7 @@ internal fun ProviderRow(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick)
+            .piClickable(pressedScale = PiMotion.pressScaleSubtle, haptic = PiHaptic.Click, onClick = onClick)
             .padding(horizontal = ModelsCardPadding, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -387,7 +378,13 @@ internal fun ModelRow(
         modifier = modifier
             .fillMaxWidth()
             .background(bg)
-            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
+            .then(
+                if (onClick != null) {
+                    Modifier.piClickable(pressedScale = PiMotion.pressScaleSubtle, haptic = PiHaptic.Click, onClick = onClick)
+                } else {
+                    Modifier
+                },
+            )
             .padding(horizontal = ModelsCardPadding, vertical = 11.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -494,7 +491,11 @@ internal fun LabeledField(
                                 modifier = Modifier
                                     .size(28.dp)
                                     .clip(RoundedCornerShape(8.dp))
-                                    .clickable { revealed = !revealed },
+                                    .piClickable(
+                                        pressedScale = PiMotion.pressScaleStrong,
+                                        haptic = PiHaptic.Tick,
+                                        onClick = { revealed = !revealed },
+                                    ),
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Icon(
@@ -534,17 +535,22 @@ internal fun PrimaryAction(
     fullWidth: Boolean = false,
 ) {
     val palette = PiTheme.palette
-    val haptic = LocalHapticFeedback.current
     val shape = RoundedCornerShape(10.dp)
     Box(
         modifier = modifier
             .then(if (fullWidth) Modifier.fillMaxWidth().heightIn(min = 40.dp) else Modifier.heightIn(min = 36.dp))
-            .clip(shape)
-            .background(if (enabled) palette.accent else MaterialTheme.colorScheme.surfaceContainerHigh)
-            .clickable(enabled = enabled) {
-                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                onClick()
-            }
+            .piSurface(
+                depth = PiDepth.Raised,
+                shape = shape,
+                containerColor = if (enabled) palette.accent else MaterialTheme.colorScheme.surfaceContainerHigh,
+                shadowColor = if (enabled) palette.accent else null,
+            )
+            .piClickable(
+                enabled = enabled,
+                pressedScale = PiMotion.pressScale,
+                haptic = PiHaptic.Confirm,
+                onClick = onClick,
+            )
             .padding(horizontal = 16.dp, vertical = if (fullWidth) 10.dp else 8.dp),
         contentAlignment = Alignment.Center,
     ) {
@@ -567,18 +573,22 @@ internal fun SecondaryAction(
     enabled: Boolean = true,
     fullWidth: Boolean = false,
 ) {
-    val haptic = LocalHapticFeedback.current
     val shape = RoundedCornerShape(10.dp)
     Box(
         modifier = modifier
             .then(if (fullWidth) Modifier.fillMaxWidth().heightIn(min = 40.dp) else Modifier.heightIn(min = 36.dp))
-            .clip(shape)
-            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-            .border(PiSpacing.hairlineThin, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.72f), shape)
-            .clickable(enabled = enabled) {
-                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                onClick()
-            }
+            .piSurface(
+                depth = PiDepth.Flat,
+                shape = shape,
+                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                borderColor = MaterialTheme.colorScheme.outlineVariant,
+            )
+            .piClickable(
+                enabled = enabled,
+                pressedScale = PiMotion.pressScale,
+                haptic = PiHaptic.Tick,
+                onClick = onClick,
+            )
             .padding(horizontal = 14.dp, vertical = if (fullWidth) 9.dp else 8.dp),
         contentAlignment = Alignment.Center,
     ) {
@@ -601,23 +611,23 @@ internal fun DestructiveAction(
     enabled: Boolean = true,
     fullWidth: Boolean = false,
 ) {
-    val haptic = LocalHapticFeedback.current
     val shape = RoundedCornerShape(10.dp)
     val err = PiTheme.palette.error
     Box(
         modifier = modifier
             .then(if (fullWidth) Modifier.fillMaxWidth().heightIn(min = 40.dp) else Modifier.heightIn(min = 36.dp))
-            .clip(shape)
-            .background(if (enabled) err.copy(alpha = 0.08f) else MaterialTheme.colorScheme.surfaceContainerHigh)
-            .border(
-                PiSpacing.hairlineThin,
-                if (enabled) err.copy(alpha = 0.35f) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f),
-                shape,
+            .piSurface(
+                depth = PiDepth.Flat,
+                shape = shape,
+                containerColor = if (enabled) err.copy(alpha = 0.08f) else MaterialTheme.colorScheme.surfaceContainerHigh,
+                borderColor = if (enabled) err else MaterialTheme.colorScheme.outlineVariant,
             )
-            .clickable(enabled = enabled) {
-                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                onClick()
-            }
+            .piClickable(
+                enabled = enabled,
+                pressedScale = PiMotion.pressScale,
+                haptic = PiHaptic.Reject,
+                onClick = onClick,
+            )
             .padding(horizontal = 14.dp, vertical = if (fullWidth) 9.dp else 8.dp),
         contentAlignment = Alignment.Center,
     ) {

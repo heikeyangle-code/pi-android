@@ -7,9 +7,6 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -25,7 +22,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Warning
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -37,8 +33,6 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -52,6 +46,12 @@ import app.pi.host.ExtCustom
 import app.pi.i18n.tr
 import app.pi.protocol.Notice
 import app.pi.ui.PiSessionViewModel
+import app.pi.ui.components.PiDepth
+import app.pi.ui.components.PiHaptic
+import app.pi.ui.components.PiIconTile
+import app.pi.ui.components.piClickable
+import app.pi.ui.components.piSurface
+import app.pi.ui.theme.PiMotion
 import app.pi.ui.theme.PiTheme
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -250,10 +250,14 @@ private fun ExtensionSnack(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .shadow(elevation = 8.dp, shape = shape, clip = false)
-            .clip(shape)
-            .background(container)
-            .border(0.5.dp, accent.copy(alpha = 0.28f), shape)
+            .piSurface(
+                depth = PiDepth.Floating,
+                shape = shape,
+                containerColor = container,
+                borderColor = accent.copy(alpha = 0.28f),
+                borderWidth = 0.5.dp,
+                elevation = 8.dp,
+            )
             .pointerInput(dismissThresholdPx) {
                 var accumY = 0f
                 detectVerticalDragGestures(
@@ -267,25 +271,25 @@ private fun ExtensionSnack(
                     },
                 )
             }
-            .clickable(onClickLabel = tr("关闭提示", "Dismiss notice"), onClick = onDismiss)
+            .piClickable(
+                role = Role.Button,
+                onClickLabel = tr("关闭提示", "Dismiss notice"),
+                pressedScale = PiMotion.pressScaleSubtle,
+                haptic = PiHaptic.None,
+                onClick = onDismiss,
+            )
             .padding(horizontal = ToastPaddingHorizontal, vertical = ToastPaddingVertical),
         horizontalArrangement = Arrangement.spacedBy(ToastGap),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(
-            modifier = Modifier
-                .size(22.dp)
-                .clip(CircleShape)
-                .background(accent.copy(alpha = 0.16f)),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = accent,
-                modifier = Modifier.size(14.dp),
-            )
-        }
+        PiIconTile(
+            icon = icon,
+            size = 22.dp,
+            iconSize = 14.dp,
+            tone = accent,
+            shape = CircleShape,
+            contentDescription = null,
+        )
         ExtensionSpans(
             spans = remember(message) { chromeSpans(message) },
             defaultColor = palette.text,
@@ -297,9 +301,18 @@ private fun ExtensionSnack(
             Text(
                 text = actionLabel,
                 modifier = Modifier
-                    .clip(RoundedCornerShape(ToastActionRadius))
-                    .background(accent.copy(alpha = 0.16f))
-                    .clickable(role = Role.Button, onClick = onAction)
+                    .piSurface(
+                        depth = PiDepth.Raised,
+                        shape = RoundedCornerShape(ToastActionRadius),
+                        containerColor = accent.copy(alpha = 0.16f),
+                        borderColor = accent.copy(alpha = 0.40f),
+                    )
+                    .piClickable(
+                        role = Role.Button,
+                        pressedScale = PiMotion.pressScale,
+                        haptic = PiHaptic.Tick,
+                        onClick = onAction,
+                    )
                     .padding(horizontal = 10.dp, vertical = 5.dp),
                 style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                 color = accent,

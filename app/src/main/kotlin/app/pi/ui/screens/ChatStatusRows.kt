@@ -1,10 +1,8 @@
 package app.pi.ui.screens
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,7 +17,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -32,15 +29,18 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.lerp
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.pi.i18n.tr
 import app.pi.protocol.QueueMode
 import app.pi.ui.ExportedSession
+import app.pi.ui.components.PiDepth
+import app.pi.ui.components.PiHaptic
 import app.pi.ui.components.PiSpinner
+import app.pi.ui.components.piClickable
+import app.pi.ui.components.piSurface
+import app.pi.ui.theme.PiMotion
 import app.pi.ui.theme.PiSpacing
 import app.pi.ui.theme.PiTheme
 import app.pi.ui.theme.contrastOn
@@ -53,16 +53,20 @@ private const val PENDING_MESSAGE_LINES = 3
 @Composable
 internal fun StatusActionRow(text: String, actionLabel: String, onAction: () -> Unit) {
     val palette = PiTheme.palette
-    val haptic = LocalHapticFeedback.current
     val shape = RoundedCornerShape(13.dp)
-    Surface(
+    Box(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = PiSpacing.composerPageMargin)
-            .padding(bottom = 5.dp),
-        shape = shape,
-        color = palette.cardBg,
-        border = BorderStroke(0.5.dp, palette.borderMuted.copy(alpha = 0.60f)),
+            .padding(bottom = 5.dp)
+            .piSurface(
+                depth = PiDepth.Card,
+                shape = shape,
+                containerColor = palette.cardBg,
+                borderColor = palette.borderMuted.copy(alpha = 0.60f),
+                borderWidth = 0.5.dp,
+            ),
+        propagateMinConstraints = true,
     ) {
         Row(
             modifier = Modifier
@@ -90,10 +94,11 @@ internal fun StatusActionRow(text: String, actionLabel: String, onAction: () -> 
                     .clip(btnShape)
                     .background(lerp(palette.pageBg, palette.cardBg, 0.35f))
                     .border(0.5.dp, palette.borderMuted.copy(alpha = 0.60f), btnShape)
-                    .clickable(onClickLabel = actionLabel) {
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        onAction()
-                    }
+                    .piClickable(
+                        onClickLabel = actionLabel,
+                        pressedScale = PiMotion.pressScale,
+                        haptic = PiHaptic.Tick,
+                    ) { onAction() }
                     .padding(horizontal = 10.dp, vertical = 4.dp),
                 contentAlignment = Alignment.Center,
             ) {
@@ -126,7 +131,6 @@ internal fun QueueRow(
     onOpenQueuePolicy: (() -> Unit)? = null,
 ) {
     val palette = PiTheme.palette
-    val haptic = LocalHapticFeedback.current
     val pendingItems = buildList {
         steeringTexts.filter { it.isNotBlank() }.forEach { add(QueuedPreviewRow(isSteer = true, text = it)) }
         followUpTexts.filter { it.isNotBlank() }.forEach { add(QueuedPreviewRow(isSteer = false, text = it)) }
@@ -151,14 +155,19 @@ internal fun QueueRow(
     }
 
     val shape = RoundedCornerShape(13.dp)
-    Surface(
+    Box(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = PiSpacing.composerPageMargin)
-            .padding(bottom = 5.dp),
-        shape = shape,
-        color = palette.cardBg,
-        border = BorderStroke(0.5.dp, palette.borderMuted.copy(alpha = 0.60f)),
+            .padding(bottom = 5.dp)
+            .piSurface(
+                depth = PiDepth.Card,
+                shape = shape,
+                containerColor = palette.cardBg,
+                borderColor = palette.borderMuted.copy(alpha = 0.60f),
+                borderWidth = 0.5.dp,
+            ),
+        propagateMinConstraints = true,
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
             // 极简顶栏：排队计数 + 投递模式直达微标 + 收回编辑
@@ -187,10 +196,11 @@ internal fun QueueRow(
                             .clip(tagShape)
                             .background(lerp(palette.pageBg, palette.cardBg, 0.35f))
                             .border(0.5.dp, palette.borderMuted.copy(alpha = 0.50f), tagShape)
-                            .clickable(onClickLabel = tr("切换队列投递方式", "Configure queue delivery mode")) {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                onOpenQueuePolicy()
-                            }
+                            .piClickable(
+                                onClickLabel = tr("切换队列投递方式", "Configure queue delivery mode"),
+                                pressedScale = PiMotion.pressScale,
+                                haptic = PiHaptic.Tick,
+                            ) { onOpenQueuePolicy() }
                             .padding(horizontal = 6.dp, vertical = 1.5.dp),
                     ) {
                         Text(
@@ -205,10 +215,11 @@ internal fun QueueRow(
                 Row(
                     modifier = Modifier
                         .clip(RoundedCornerShape(7.dp))
-                        .clickable(onClickLabel = tr("收回排队消息到输入框编辑", "Restore queued messages to composer")) {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            onRestore()
-                        }
+                        .piClickable(
+                            onClickLabel = tr("收回排队消息到输入框编辑", "Restore queued messages to composer"),
+                            pressedScale = PiMotion.pressScale,
+                            haptic = PiHaptic.Tick,
+                        ) { onRestore() }
                         .padding(horizontal = 6.dp, vertical = 3.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -352,14 +363,19 @@ internal fun ExportDeliveryRow(
 ) {
     val palette = PiTheme.palette
     val shape = RoundedCornerShape(13.dp)
-    Surface(
+    Box(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = PiSpacing.composerPageMargin)
-            .padding(bottom = 5.dp),
-        shape = shape,
-        color = palette.cardBg,
-        border = BorderStroke(0.5.dp, palette.borderMuted.copy(alpha = 0.60f)),
+            .padding(bottom = 5.dp)
+            .piSurface(
+                depth = PiDepth.Card,
+                shape = shape,
+                containerColor = palette.cardBg,
+                borderColor = palette.borderMuted.copy(alpha = 0.60f),
+                borderWidth = 0.5.dp,
+            ),
+        propagateMinConstraints = true,
     ) {
         Column(
             modifier = Modifier
@@ -407,7 +423,12 @@ internal fun ExportDeliveryRow(
                     modifier = Modifier
                         .size(26.dp)
                         .clip(CircleShape)
-                        .clickable(onClickLabel = tr("关闭", "Dismiss"), onClick = onDismiss),
+                        .piClickable(
+                            onClickLabel = tr("关闭", "Dismiss"),
+                            pressedScale = PiMotion.pressScaleStrong,
+                            haptic = PiHaptic.Tick,
+                            onClick = onDismiss,
+                        ),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
@@ -423,10 +444,20 @@ internal fun ExportDeliveryRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 val actionShape = RoundedCornerShape(8.dp)
-                Surface(
-                    onClick = onSave,
-                    shape = actionShape,
-                    color = palette.text,
+                Box(
+                    modifier = Modifier
+                        .piSurface(
+                            depth = PiDepth.Raised,
+                            shape = actionShape,
+                            containerColor = palette.text,
+                            borderWidth = 0.dp,
+                        )
+                        .piClickable(
+                            pressedScale = PiMotion.pressScale,
+                            haptic = PiHaptic.Confirm,
+                            onClick = onSave,
+                        ),
+                    propagateMinConstraints = true,
                 ) {
                     Text(
                         tr("保存到 Download", "Save to Downloads"),
@@ -435,11 +466,21 @@ internal fun ExportDeliveryRow(
                         color = palette.contrastOn(palette.text),
                     )
                 }
-                Surface(
-                    onClick = onShare,
-                    shape = actionShape,
-                    color = lerp(palette.pageBg, palette.cardBg, 0.35f),
-                    border = BorderStroke(0.5.dp, palette.borderMuted.copy(alpha = 0.60f)),
+                Box(
+                    modifier = Modifier
+                        .piSurface(
+                            depth = PiDepth.Flat,
+                            shape = actionShape,
+                            containerColor = lerp(palette.pageBg, palette.cardBg, 0.35f),
+                            borderColor = palette.borderMuted.copy(alpha = 0.60f),
+                            borderWidth = 0.5.dp,
+                        )
+                        .piClickable(
+                            pressedScale = PiMotion.pressScale,
+                            haptic = PiHaptic.Click,
+                            onClick = onShare,
+                        ),
+                    propagateMinConstraints = true,
                 ) {
                     Text(
                         tr("分享文件", "Share file"),

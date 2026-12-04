@@ -1,7 +1,5 @@
 package app.pi.ui.chat
 
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -11,16 +9,19 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import app.pi.ui.components.PiDepth
+import app.pi.ui.components.PiHaptic
+import app.pi.ui.components.piClickable
+import app.pi.ui.components.piSurface
+import app.pi.ui.theme.PiMotion
 import app.pi.ui.theme.PiShapes
 import app.pi.ui.theme.PiSpacing
 import app.pi.ui.theme.PiTheme
@@ -34,12 +35,15 @@ fun MentionPalette(
     onPick: (PiFileMentions.Item) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val haptic = LocalHapticFeedback.current
-    Surface(
-        modifier = modifier.fillMaxWidth(),
-        color = PiTheme.palette.cardBg,
-        shape = PiShapes.card,
-        border = BorderStroke(PiSpacing.hairlineThin, PiTheme.palette.borderMuted.copy(alpha = 0.60f)),
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .piSurface(
+                depth = PiDepth.Floating,
+                shape = PiShapes.card,
+                containerColor = PiTheme.palette.cardBg,
+                borderColor = PiTheme.palette.borderMuted.copy(alpha = 0.60f),
+            ),
     ) {
         LazyColumn(
             modifier = Modifier
@@ -49,10 +53,7 @@ fun MentionPalette(
             itemsIndexed(candidates, key = { idx, it -> "$idx:${it.value}" }, contentType = { _, _ -> "mention_row" }) { _, item ->
                 MentionPaletteRow(
                     item = item,
-                    onClick = {
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        onPick(item)
-                    },
+                    onClick = { onPick(item) },
                 )
             }
         }
@@ -64,7 +65,12 @@ private fun MentionPaletteRow(item: PiFileMentions.Item, onClick: () -> Unit) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick)
+            .piClickable(
+                role = Role.Button,
+                pressedScale = PiMotion.pressScaleSubtle,
+                haptic = PiHaptic.Click,
+                onClick = onClick,
+            )
             .padding(horizontal = PiSpacing.pageHorizontal, vertical = 9.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
