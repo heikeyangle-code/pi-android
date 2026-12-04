@@ -1643,7 +1643,6 @@ object GpuRenderEngine {
                 }
                 job.updateProgress(40, "capturing_image")
                 if (evalJs != null) evalJsAsyncAware(host, evalJs, timeoutMs = 10_000L)
-                val seqBefore = host.frameSeq.get()
                 if (timeMs > 0L) {
                     stepWebClockAndWaitFrame(host, timeMs, job, waitForRaf = true)
                 } else {
@@ -1652,8 +1651,12 @@ object GpuRenderEngine {
                 if (job.isCancelled) return JSONObject()
                 ensureWebHostAlive(host, loadError)
                 awaitVisualStateCommit(host, job)
+                // Per Android WebView.postVisualStateCallback docs, the committed visual state is
+                // drawn in the *next* onDraw — snapshot frameSeq AFTER onComplete so captureHostBitmap
+                // always triggers and waits for a fresh post-commit VirtualDisplay frame.
+                val seqAfterCommit = host.frameSeq.get()
 
-                val bmp = captureHostBitmap(host, width, height, reusable = null, minFrameSeq = seqBefore, job = job)
+                val bmp = captureHostBitmap(host, width, height, reusable = null, minFrameSeq = seqAfterCommit, job = job)
                 try {
                     writeCompressedBitmap(bmp, targetFile, imageFormat, quality)
                 } finally {
