@@ -267,7 +267,9 @@ internal fun PiSettingsCard(
                 depth = PiDepth.Card,
                 shape = PiShapes.card,
                 containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-                borderColor = explicitRim ?: PiTheme.palette.borderMuted,
+                // `null` lets the level pick the default hairline strength; an explicit
+                // stroke (an accent-highlighted card) is honoured with its own alpha.
+                borderColor = explicitRim,
             ),
     ) {
         content()
