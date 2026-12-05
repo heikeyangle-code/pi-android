@@ -11,10 +11,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -32,6 +28,7 @@ import app.pi.i18n.tr
 import app.pi.protocol.PiResponses
 import app.pi.ui.components.PiDivider
 import app.pi.ui.components.PiIconSquareButton
+import app.pi.ui.components.PiIcons
 import app.pi.ui.components.PiPrimaryButton
 import app.pi.ui.components.PiSecondaryButton
 import app.pi.ui.components.PiSheet
@@ -350,7 +347,7 @@ fun PiCompactionOverridesSheet(
                             }
                             Text(tr("选择", "Select"), style = PiTheme.text.meta, color = PiTheme.palette.accent)
                             Icon(
-                                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                imageVector = PiIcons.ChevronRight,
                                 contentDescription = null,
                                 tint = PiTheme.palette.accent,
                                 modifier = Modifier.size(16.dp),
@@ -417,7 +414,7 @@ fun PiCompactionOverridesSheet(
                                     Text(detail, style = PiTheme.text.meta, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
                                 PiIconSquareButton(
-                                    icon = Icons.Filled.Delete,
+                                    icon = PiIcons.Delete,
                                     contentDescription = tr("删除覆盖", "Remove override"),
                                     tint = PiTheme.palette.muted,
                                     onClick = { items = items.filterNot { it.modelKey == item.modelKey } },
@@ -428,7 +425,7 @@ fun PiCompactionOverridesSheet(
                     Spacer(Modifier.height(10.dp))
                     PiTextAction(
                         label = tr("添加模型覆盖", "Add model override"),
-                        leadingIcon = Icons.Filled.Add,
+                        leadingIcon = PiIcons.Add,
                         onClick = { query = ""; pickingModel = true },
                     )
                 }

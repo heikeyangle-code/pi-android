@@ -24,18 +24,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Build
-import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.CleaningServices
-import androidx.compose.material.icons.filled.ContentCopy
-import androidx.compose.material.icons.filled.Error
-import androidx.compose.material.icons.filled.ExpandLess
-import androidx.compose.material.icons.filled.ExpandMore
-import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Share
-import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -81,6 +69,7 @@ import app.pi.ui.PiTopBar
 import app.pi.ui.PiTopBarIcon
 import app.pi.ui.components.PiDepth
 import app.pi.ui.components.PiHaptic
+import app.pi.ui.components.PiIcons
 import app.pi.ui.components.PiSpinner
 import app.pi.ui.components.PiType
 import app.pi.ui.components.piClickable
@@ -332,7 +321,7 @@ fun RuntimeEngineScreen(
             scrolled = scrolled,
             actions = {
                 PiTopBarIcon(
-                    icon = Icons.Filled.Refresh,
+                    icon = PiIcons.Refresh,
                     contentDescription = tr("刷新状态", "Refresh status"),
                     onClick = {
                         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -373,7 +362,7 @@ fun RuntimeEngineScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Icon(
-                            if (bannerIsWarning) Icons.Filled.Warning else Icons.Filled.CheckCircle,
+                            if (bannerIsWarning) PiIcons.Warning else PiIcons.CheckCircle,
                             contentDescription = null,
                             tint = tone,
                             modifier = Modifier.size(16.dp),
@@ -506,7 +495,7 @@ fun RuntimeEngineScreen(
                                 liveState == PiEngineSession.EngineState.Stopped ||
                                 liveState == PiEngineSession.EngineState.Failed
                             RuntimeActionButton(
-                                icon = if (canStartOnly) Icons.Filled.PlayArrow else Icons.Filled.Refresh,
+                                icon = if (canStartOnly) PiIcons.Play else PiIcons.Refresh,
                                 text = when {
                                     restarting -> tr("正在重启…", "Restarting…")
                                     canStartOnly -> tr("启动引擎", "Start Engine")
@@ -528,7 +517,7 @@ fun RuntimeEngineScreen(
                                 modifier = Modifier.weight(1f),
                             )
                             RuntimeActionButton(
-                                icon = Icons.Filled.Build,
+                                icon = PiIcons.Build,
                                 text = if (toolProbeRunning) {
                                     tr("自检中…", "Checking…")
                                 } else {
@@ -707,7 +696,7 @@ fun RuntimeEngineScreen(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
                                 Icon(
-                                    imageVector = Icons.Filled.CheckCircle,
+                                    imageVector = PiIcons.CheckCircle,
                                     contentDescription = null,
                                     tint = palette.success,
                                     modifier = Modifier.size(18.dp),
@@ -823,7 +812,7 @@ fun RuntimeEngineScreen(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
                                 Icon(
-                                    Icons.Filled.Error,
+                                    PiIcons.Error,
                                     contentDescription = null,
                                     tint = palette.error,
                                     modifier = Modifier.size(18.dp),
@@ -875,7 +864,7 @@ fun RuntimeEngineScreen(
                                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                                 ) {
                                     Icon(
-                                        if (showStderr) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
+                                        if (showStderr) PiIcons.ExpandLess else PiIcons.ExpandMore,
                                         contentDescription = null,
                                         tint = palette.accent,
                                         modifier = Modifier.size(16.dp),
@@ -1019,7 +1008,7 @@ fun RuntimeEngineScreen(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             SmallActionChip(
-                                icon = Icons.Filled.ContentCopy,
+                                icon = PiIcons.Copy,
                                 label = tr("复制", "Copy"),
                                 enabled = !reportBusy,
                                 onClick = {
@@ -1033,7 +1022,7 @@ fun RuntimeEngineScreen(
                                 modifier = Modifier.weight(1f),
                             )
                             SmallActionChip(
-                                icon = Icons.Filled.Share,
+                                icon = PiIcons.Share,
                                 label = tr("分享", "Share"),
                                 enabled = !reportBusy,
                                 onClick = {
@@ -1050,7 +1039,7 @@ fun RuntimeEngineScreen(
                                 modifier = Modifier.weight(1f),
                             )
                             SmallActionChip(
-                                icon = if (showReportPreview) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
+                                icon = if (showReportPreview) PiIcons.ExpandLess else PiIcons.ExpandMore,
                                 label = if (showReportPreview) tr("收起", "Hide") else tr("预览", "Preview"),
                                 enabled = !reportBusy,
                                 onClick = {
@@ -1137,7 +1126,7 @@ fun RuntimeEngineScreen(
                 ModelsCard {
                     Column(Modifier.fillMaxWidth()) {
                         MaintenanceActionRow(
-                            icon = Icons.Filled.Build,
+                            icon = PiIcons.Build,
                             title = tr("修复内置运行载荷（无损）", "Repair Built-in Payloads (Safe)"),
                             subtitle = tr(
                                 "停止当前引擎并重新解包内置 Node、Pi 与基础工具，保留你自己安装的 apt / npm 包与全部用户数据。",
@@ -1148,7 +1137,7 @@ fun RuntimeEngineScreen(
                         )
                         ModelsDivider()
                         MaintenanceActionRow(
-                            icon = Icons.Filled.Warning,
+                            icon = PiIcons.Warning,
                             title = tr("重建 Linux 运行环境", "Rebuild Linux Runtime"),
                             subtitle = tr(
                                 "停止当前引擎并清空重建 Linux 系统树（重置自行安装的 apt/npm 全局包）；项目、对话、设置与凭证均保留。",
@@ -1352,7 +1341,7 @@ private fun RuntimeStorageCard(
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
                         Icon(
-                            Icons.Filled.Refresh,
+                            PiIcons.Refresh,
                             contentDescription = null,
                             tint = palette.muted,
                             modifier = Modifier.size(13.dp),
@@ -1512,7 +1501,7 @@ private fun RuntimeStorageCard(
                         PiSpinner(size = 14.dp, strokeWidth = 1.6.dp, color = palette.accent)
                     } else {
                         Icon(
-                            Icons.Filled.CleaningServices,
+                            PiIcons.Cleaning,
                             contentDescription = null,
                             tint = palette.text,
                             modifier = Modifier.size(15.dp),
@@ -1887,7 +1876,7 @@ private fun RuntimeEngineOptionRow(
                         horizontalArrangement = Arrangement.spacedBy(3.dp),
                     ) {
                         Icon(
-                            if (expanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
+                            if (expanded) PiIcons.ExpandLess else PiIcons.ExpandMore,
                             contentDescription = null,
                             tint = palette.accent,
                             modifier = Modifier.size(15.dp),

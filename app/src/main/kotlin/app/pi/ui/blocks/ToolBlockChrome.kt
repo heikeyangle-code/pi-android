@@ -19,8 +19,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -45,6 +43,7 @@ import app.pi.i18n.tr
 import app.pi.protocol.PiImage
 import app.pi.protocol.ToolCall
 import app.pi.protocol.ToolStatus
+import app.pi.ui.components.PiIcons
 import app.pi.ui.theme.PiPalette
 import app.pi.ui.theme.PiSpacing
 import app.pi.ui.theme.PiTheme
@@ -411,7 +410,7 @@ internal fun ToolHeader(
         if (expandable) {
             Spacer(Modifier.width(TOOL_HEADER_GAP))
             Icon(
-                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                imageVector = PiIcons.ChevronRight,
                 contentDescription = null,
                 modifier = Modifier
                     .size(15.dp)

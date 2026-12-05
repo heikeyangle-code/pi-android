@@ -1,0 +1,68 @@
+# Baseline profile — conservative cold-start hot set for Pi Android.
+#
+# ART syntax (human-readable form, packaged by AGP as assets/dexopt/baseline.prof and
+# installed on first launch by androidx.profileinstaller):
+#   L<package>/<Class>;                       -> every method of the class
+#   HSPL<package>/<Class>;-><method><desc>    -> one method (H=hot, S=startup, P=post-startup)
+# JVM descriptors: V void, Z boolean, I int, J long, Lx/y/Z; object, [I array.
+#
+# Every entry below was read out of the real source in app/src/main/kotlin/app/pi and
+# nothing was guessed. Composable functions are deliberately covered by the *file class*
+# rule (`…Kt;`) instead of a method rule: a @Composable method's descriptor carries the
+# injected `Composer` plus `$changed`/`$default` int masks, and a wrong descriptor is
+# silently dropped by ART, so a class rule is both safer and broader.
+#
+# --- Application.onCreate and its direct calls -------------------------------------------
+Lapp/pi/PiApplication;
+HSPLapp/pi/PiApplication;->onCreate()V
+HSPLapp/pi/PiApplication;->onConfigurationChanged(Landroid/content/res/Configuration;)V
+HSPLapp/pi/PiApplication;->createNotificationChannels()V
+Lapp/pi/PiActivityTracker;
+Lapp/pi/runtime/PiCrashStore;
+Lapp/pi/i18n/PiLocale;
+Lapp/pi/bridge/MediaJobManager;
+# --- Launcher activity (app.pi.MainActivity, the MAIN/LAUNCHER entry) ---------------------
+Lapp/pi/MainActivity;
+HSPLapp/pi/MainActivity;->onCreate(Landroid/os/Bundle;)V
+HSPLapp/pi/MainActivity;->onStart()V
+HSPLapp/pi/MainActivity;->onTrimMemory(I)V
+HSPLapp/pi/MainActivity;->onNewIntent(Landroid/content/Intent;)V
+HSPLapp/pi/MainActivity;->dispatchShareIntent(Landroid/content/Intent;Lapp/pi/ui/PiSessionViewModel;)V
+# --- Root composable / root navigation / first destination -------------------------------
+Lapp/pi/ui/PiRootKt;
+Lapp/pi/ui/PiSessionViewModel;
+Lapp/pi/ui/theme/PiTheme;
+Lapp/pi/ui/screens/ChatScreenKt;
+Lapp/pi/ui/screens/ChatComposerKt;
+# --- Markdown pipeline & row-height caches (first-frame parse path) ----------------------
+Lapp/pi/ui/render/PiMarkdownKt;
+HSPLapp/pi/ui/render/PiMarkdownKt;->hasPiMarkdownDocCached(Ljava/lang/String;)Z
+HSPLapp/pi/ui/render/PiMarkdownKt;->prewarmPiMarkdownDoc(Ljava/lang/String;)V
+HSPLapp/pi/ui/render/PiMarkdownKt;->clearPiMarkdownDocCache()V
+HSPLapp/pi/ui/render/PiMarkdownKt;->piDisplayMathIsStandalone(Ljava/lang/String;)Z
+Lapp/pi/ui/render/PiMarkdownDocCache;
+Lapp/pi/ui/render/PiCodeHighlightCache;
+Lapp/pi/ui/render/PiFastCodeHighlighter;
+HSPLapp/pi/ui/render/PiFastCodeHighlighter;->supports(Ljava/lang/String;)Z
+HSPLapp/pi/ui/render/PiFastCodeHighlighter;->highlight(Ljava/lang/String;Ljava/lang/String;)Lapp/pi/ui/render/PiCodeHighlight;
+Lapp/pi/ui/render/RowHeightCache;
+HSPLapp/pi/ui/render/RowHeightCache;->of(Ljava/lang/String;)Ljava/lang/Integer;
+HSPLapp/pi/ui/render/RowHeightCache;->record(Ljava/lang/String;I)V
+HSPLapp/pi/ui/render/RowHeightCache;->evict(Ljava/lang/String;)V
+HSPLapp/pi/ui/render/RowHeightCache;->size()I
+HSPLapp/pi/ui/render/RowHeightCache;->clear()V
+Lapp/pi/ui/render/MarkdownParseBudget;
+HSPLapp/pi/ui/render/MarkdownParseBudget;->allow(J)Z
+HSPLapp/pi/ui/render/MarkdownParseBudget;->chargeNanos(JJ)V
+HSPLapp/pi/ui/render/MarkdownParseBudget;->availableNanos(J)J
+HSPLapp/pi/ui/render/MarkdownParseBudget;->reset()V
+# --- Engine host start path (stamps, sdk-host install, asset fast paths) -----------------
+Lapp/pi/engine/PiEngineHost;
+HSPLapp/pi/engine/PiEngineHost;->paths()Lapp/pi/runtime/PiPaths;
+HSPLapp/pi/engine/PiEngineHost;->stampMatches(Ljava/lang/String;)Z
+HSPLapp/pi/engine/PiEngineHost;->installScandirFix(Ljava/lang/String;)Ljava/lang/String;
+HSPLapp/pi/engine/PiEngineHost;->installSdkHost(Ljava/lang/String;)Ljava/lang/String;
+HSPLapp/pi/engine/PiEngineHost;->apkStamp()Ljava/lang/String;
+HSPLapp/pi/engine/PiEngineHost;->payloadDigestSummary()Ljava/lang/String;
+HSPLapp/pi/engine/PiEngineHost;->guestPathFor(Ljava/io/File;)Ljava/lang/String;
+HSPLapp/pi/engine/PiEngineHost;->publish(Lapp/pi/engine/PiEngineSession;)V

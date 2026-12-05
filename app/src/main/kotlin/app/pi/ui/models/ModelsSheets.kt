@@ -19,16 +19,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
-import androidx.compose.material.icons.filled.AutoFixHigh
-import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.ContentPaste
-import androidx.compose.material.icons.filled.FolderOpen
-import androidx.compose.material.icons.filled.KeyboardArrowDown
-import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -51,6 +41,7 @@ import androidx.compose.ui.unit.dp
 import app.pi.i18n.tr
 import app.pi.ui.components.PiDepth
 import app.pi.ui.components.PiHaptic
+import app.pi.ui.components.PiIcons
 import app.pi.ui.components.PiPrimaryButton
 import app.pi.ui.components.PiSecondaryButton
 import app.pi.ui.components.PiSheet
@@ -288,7 +279,7 @@ internal fun UseBar(
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
-                        imageVector = Icons.Filled.Close,
+                        imageVector = PiIcons.Close,
                         contentDescription = tr("取消", "Cancel"),
                         modifier = Modifier.size(16.dp),
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -523,19 +514,19 @@ internal fun ScopedModelsSheet(
                                 )
                             }
                             SheetSmallIconButton(
-                                icon = Icons.Filled.KeyboardArrowUp,
+                                icon = PiIcons.ChevronUp,
                                 contentDescription = tr("上移", "Move up"),
                                 enabled = idx > 0,
                                 onClick = { moveSelected(idx, -1) },
                             )
                             SheetSmallIconButton(
-                                icon = Icons.Filled.KeyboardArrowDown,
+                                icon = PiIcons.ChevronDown,
                                 contentDescription = tr("下移", "Move down"),
                                 enabled = idx < selectedKeys.lastIndex,
                                 onClick = { moveSelected(idx, 1) },
                             )
                             SheetSmallIconButton(
-                                icon = Icons.Filled.Close,
+                                icon = PiIcons.Close,
                                 contentDescription = tr("移除", "Remove"),
                                 destructive = true,
                                 onClick = { toggleKey(key) },
@@ -749,7 +740,7 @@ internal fun ModelThinkingLevelsSheet(
                                     )
                                 }
                                 SheetSmallIconButton(
-                                    icon = Icons.Filled.Close,
+                                    icon = PiIcons.Close,
                                     contentDescription = tr("移除", "Remove"),
                                     enabled = !busy,
                                     destructive = true,
@@ -835,7 +826,7 @@ internal fun ModelThinkingLevelsSheet(
                                 )
                             }
                             Icon(
-                                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                imageVector = PiIcons.ChevronRight,
                                 contentDescription = null,
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
                                 modifier = Modifier.size(18.dp),
@@ -961,7 +952,7 @@ internal fun ModelThinkingLevelsSheet(
                             }
                             if (isSelected) {
                                 Icon(
-                                    imageVector = Icons.Filled.Check,
+                                    imageVector = PiIcons.Check,
                                     contentDescription = null,
                                     tint = palette.accent,
                                     modifier = Modifier.size(18.dp),
@@ -1023,7 +1014,7 @@ internal fun ModelThinkingLevelsSheet(
                             }
                             if (activeLevel) {
                                 Icon(
-                                    imageVector = Icons.Filled.Check,
+                                    imageVector = PiIcons.Check,
                                     contentDescription = null,
                                     tint = palette.accent,
                                     modifier = Modifier.size(18.dp),
@@ -1051,7 +1042,7 @@ internal fun ModelThinkingLevelsSheet(
                 ) {
                     PiSecondaryButton(
                         label = tr("返回模型列表", "Back to Models"),
-                        leadingIcon = Icons.AutoMirrored.Filled.ArrowBack,
+                        leadingIcon = PiIcons.ArrowBack,
                         enabled = !busy,
                         onClick = { selectedModel = null; error = null },
                     )
@@ -1175,7 +1166,7 @@ internal fun ModelsJsonImportSheet(
             ) {
                 PiSecondaryButton(
                     label = tr("选文件", "Pick File"),
-                    leadingIcon = Icons.Filled.FolderOpen,
+                    leadingIcon = PiIcons.FolderOpen,
                     compact = true,
                     modifier = Modifier.weight(1f),
                     containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -1183,7 +1174,7 @@ internal fun ModelsJsonImportSheet(
                 )
                 PiSecondaryButton(
                     label = tr("粘贴", "Paste"),
-                    leadingIcon = Icons.Filled.ContentPaste,
+                    leadingIcon = PiIcons.Paste,
                     compact = true,
                     modifier = Modifier.weight(1f),
                     containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -1200,7 +1191,7 @@ internal fun ModelsJsonImportSheet(
                 )
                 PiSecondaryButton(
                     label = tr("格式化", "Format"),
-                    leadingIcon = Icons.Filled.AutoFixHigh,
+                    leadingIcon = PiIcons.Magic,
                     compact = true,
                     enabled = text.isNotBlank(),
                     containerColor = MaterialTheme.colorScheme.surfaceContainerLow,

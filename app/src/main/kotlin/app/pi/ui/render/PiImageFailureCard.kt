@@ -7,8 +7,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.BrokenImage
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -25,6 +23,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.pi.i18n.tr
 import app.pi.ui.components.PiDepth
+import app.pi.ui.components.PiIcons
 import app.pi.ui.components.piSurface
 import app.pi.ui.theme.PiShapes
 import app.pi.ui.theme.PiTheme
@@ -84,7 +83,7 @@ internal fun PiImageFailureCard(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(
-            imageVector = Icons.Outlined.BrokenImage,
+            imageVector = PiIcons.ImageOff,
             contentDescription = null,
             tint = palette.muted,
             modifier = Modifier.size(22.dp),

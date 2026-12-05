@@ -9,7 +9,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -22,11 +21,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import app.pi.i18n.tr
 import app.pi.ui.PiTopBar
+import app.pi.ui.components.PiIcons
 import app.pi.ui.theme.PiTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.ContentCopy
 import app.pi.ui.components.rememberPiClipboard
 
 /**
@@ -203,7 +201,7 @@ private fun LicenceTextScreen(
                             copied = true
                         },
                         contentDescription = if (copied) tr("已复制许可文本", "License text copied") else tr("复制许可文本", "Copy license text"),
-                        icon = if (copied) androidx.compose.material.icons.Icons.Filled.Check else androidx.compose.material.icons.Icons.Filled.ContentCopy,
+                        icon = if (copied) PiIcons.Check else PiIcons.Copy,
                         highlighted = copied,
                     )
                 }

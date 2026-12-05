@@ -12,15 +12,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.automirrored.filled.Article
-import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material.icons.filled.FolderOpen
-import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
-import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -53,6 +44,7 @@ import app.pi.ui.PiTopBar
 import app.pi.ui.PiTopBarIcon
 import app.pi.ui.components.PiHaptic
 import app.pi.ui.components.PiIconTile
+import app.pi.ui.components.PiIcons
 import app.pi.ui.components.piClickable
 import app.pi.ui.models.ModelsCard
 import app.pi.ui.models.ModelsCardPadding
@@ -301,7 +293,7 @@ internal fun ContextScreen(
                         model.refresh()
                     },
                     contentDescription = tr("刷新", "Refresh"),
-                    icon = Icons.Filled.Refresh,
+                    icon = PiIcons.Refresh,
                 )
             },
         )
@@ -326,7 +318,7 @@ internal fun ContextScreen(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             Icon(
-                                Icons.Filled.CheckCircle,
+                                PiIcons.CheckCircle,
                                 contentDescription = null,
                                 tint = if (model.hasLoaded) palette.success else palette.muted,
                                 modifier = Modifier.size(16.dp),
@@ -474,7 +466,7 @@ internal fun ContextScreen(
                     ModelsCard {
                         Column {
                             PromptSlotRow(
-                                icon = Icons.Filled.Edit,
+                                icon = PiIcons.Edit,
                                 iconTint = palette.success,
                                 title = tr("追加系统提示词", "Append System Prompt"),
                                 roleBadge = tr("推荐", "Recommended"),
@@ -490,7 +482,7 @@ internal fun ContextScreen(
                             )
                             ModelsDivider()
                             PromptSlotRow(
-                                icon = Icons.Filled.Warning,
+                                icon = PiIcons.Warning,
                                 iconTint = palette.warning,
                                 title = tr("替换默认提示词", "Override System Prompt"),
                                 roleBadge = tr("高级", "Advanced"),
@@ -529,7 +521,7 @@ internal fun ContextScreen(
                     ModelsCard {
                         Column {
                             PromptSlotRow(
-                                icon = Icons.AutoMirrored.Filled.Article,
+                                icon = PiIcons.FileText,
                                 iconTint = palette.accent,
                                 title = "AGENTS.md",
                                 roleBadge = tr("标准", "Standard"),
@@ -546,7 +538,7 @@ internal fun ContextScreen(
                             if (showClaude) {
                                 ModelsDivider()
                                 PromptSlotRow(
-                                    icon = Icons.AutoMirrored.Filled.Article,
+                                    icon = PiIcons.FileText,
                                     iconTint = palette.borderAccent,
                                     title = "CLAUDE.md",
                                     roleBadge = tr("兼容", "Compat"),
@@ -580,7 +572,7 @@ internal fun ContextScreen(
                                     if (idx > 0) ModelsDivider()
                                     val firstLine = extra.body.text.lineSequence().map { it.trim() }.firstOrNull { it.isNotEmpty() }.orEmpty().take(90)
                                     PromptSlotRow(
-                                        icon = Icons.Filled.FolderOpen,
+                                        icon = PiIcons.FolderOpen,
                                         iconTint = palette.accent,
                                         title = extra.path.substringAfterLast('/'),
                                         path = shortPath(extra.path),
@@ -624,7 +616,7 @@ private fun PromptSlotRow(
         horizontalArrangement = Arrangement.spacedBy(11.dp),
     ) {
         PiIconTile(
-            icon = if (exists) icon else Icons.Filled.Add,
+            icon = if (exists) icon else PiIcons.Add,
             size = 34.dp,
             iconSize = 17.dp,
             tone = iconTint,
@@ -687,7 +679,7 @@ private fun PromptSlotRow(
             else -> TagPill(tr("点击编写", "Tap to write"), tone = palette.muted)
         }
         Icon(
-            Icons.AutoMirrored.Filled.KeyboardArrowRight,
+            PiIcons.ChevronRight,
             contentDescription = null,
             tint = palette.dim,
             modifier = Modifier.size(18.dp),

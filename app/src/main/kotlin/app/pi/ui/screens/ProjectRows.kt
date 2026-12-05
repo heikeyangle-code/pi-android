@@ -17,30 +17,6 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.InsertDriveFile
-import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
-import androidx.compose.material.icons.rounded.ArrowUpward
-import androidx.compose.material.icons.rounded.Audiotrack
-import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material.icons.rounded.Checklist
-import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.Code
-import androidx.compose.material.icons.rounded.DataObject
-import androidx.compose.material.icons.rounded.Description
-import androidx.compose.material.icons.rounded.Draw
-import androidx.compose.material.icons.rounded.EditNote
-import androidx.compose.material.icons.rounded.Folder
-import androidx.compose.material.icons.rounded.FolderZip
-import androidx.compose.material.icons.rounded.Home
-import androidx.compose.material.icons.rounded.Image
-import androidx.compose.material.icons.rounded.KeyboardArrowDown
-import androidx.compose.material.icons.rounded.Language
-import androidx.compose.material.icons.rounded.Movie
-import androidx.compose.material.icons.rounded.PictureAsPdf
-import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material.icons.rounded.Visibility
-import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -66,6 +42,7 @@ import app.pi.ui.components.PiHaptic
 import app.pi.ui.components.PiIcon
 import app.pi.ui.components.PiIconSize
 import app.pi.ui.components.PiIconTile
+import app.pi.ui.components.PiIcons
 import app.pi.ui.components.PiMenu
 import app.pi.ui.components.PiMenuItem
 import app.pi.ui.components.PiMenuPlacement
@@ -85,7 +62,7 @@ import kotlinx.coroutines.delay
 @Composable
 internal fun FolderGlyph() {
     PiIcon(
-        Icons.Rounded.Folder,
+        PiIcons.Folder,
         size = PiIconSize.Control,
         tint = PiTheme.palette.muted,
         contentDescription = null,
@@ -198,7 +175,7 @@ internal fun WorkspaceEntryRow(
                     ) {
                         if (selected) {
                             PiIcon(
-                                icon = Icons.Rounded.Check,
+                                icon = PiIcons.Check,
                                 size = PiIconSize.Inline,
                                 tint = MaterialTheme.colorScheme.surface,
                                 contentDescription = tr("已选中", "Selected"),
@@ -264,7 +241,7 @@ internal fun WorkspaceEntryRow(
             } else if (entry.isDirectory) {
                 {
                     PiIcon(
-                        Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                        PiIcons.ChevronRight,
                         size = PiIconSize.Control,
                         tint = palette.dim,
                         contentDescription = null,
@@ -428,7 +405,7 @@ internal fun WorkspaceFilterField(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 PiIcon(
-                    Icons.Rounded.Search,
+                    PiIcons.Search,
                     size = PiIconSize.Control,
                     tint = palette.muted,
                     contentDescription = null,
@@ -471,7 +448,7 @@ internal fun WorkspaceFilterField(
                         contentAlignment = Alignment.Center,
                     ) {
                         PiIcon(
-                            Icons.Rounded.Close,
+                            PiIcons.Close,
                             size = PiIconSize.Control,
                             tint = palette.muted,
                             contentDescription = tr("清除筛选", "Clear filter"),
@@ -607,7 +584,7 @@ internal fun ProjectTopBarSwitcher(
                 )
             }
             PiIcon(
-                icon = Icons.Rounded.KeyboardArrowDown,
+                icon = PiIcons.ChevronDown,
                 size = PiIconSize.Control,
                 tint = palette.muted,
                 contentDescription = tr("切换项目", "Switch Project"),
@@ -722,7 +699,7 @@ internal fun WorkspaceInlineSearchSortBar(
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     PiIcon(
-                        icon = Icons.Rounded.EditNote,
+                        icon = PiIcons.EditNote,
                         size = PiIconSize.Inline,
                         tint = palette.accent,
                         contentDescription = null,
@@ -739,14 +716,14 @@ internal fun WorkspaceInlineSearchSortBar(
         Spacer(Modifier.weight(1f))
         if (onToggleSelectionMode != null && (fileCount ?: 0) > 0) {
             ToolbarIconButton(
-                icon = Icons.Rounded.Checklist,
+                icon = PiIcons.Checklist,
                 contentDescription = tr("多选文件", "Select multiple files"),
                 active = false,
                 onClick = onToggleSelectionMode,
             )
         }
         ToolbarIconButton(
-            icon = if (hideDotFiles) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+            icon = if (hideDotFiles) PiIcons.VisibilityOff else PiIcons.Visibility,
             contentDescription = if (hideDotFiles) {
                 tr("显示隐藏文件", "Show hidden files")
             } else {
@@ -774,7 +751,7 @@ internal fun WorkspaceInlineSearchSortBar(
                     maxLines = 1,
                 )
                 PiIcon(
-                    icon = Icons.Rounded.KeyboardArrowDown,
+                    icon = PiIcons.ChevronDown,
                     size = PiIconSize.Inline,
                     tint = palette.muted,
                     contentDescription = tr("排序方式", "Sort order"),
@@ -799,7 +776,7 @@ internal fun WorkspaceInlineSearchSortBar(
             )
         }
         ToolbarIconButton(
-            icon = Icons.Rounded.Search,
+            icon = PiIcons.Search,
             contentDescription = tr("搜索文件与内容", "Search files & content"),
             active = filterOpen || filterActive,
             onClick = onToggleFilter,
@@ -897,7 +874,7 @@ internal fun ProjectConfigQuickCard(
                 )
             }
             PiIcon(
-                icon = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                icon = PiIcons.ChevronRight,
                 size = PiIconSize.Control,
                 tint = palette.dim,
                 contentDescription = null,
@@ -958,7 +935,7 @@ internal fun WorkspacePathBar(
     ) {
         if (canStepUp) {
             PathBarIconButton(
-                icon = Icons.Rounded.ArrowUpward,
+                icon = PiIcons.ArrowUp,
                 description = tr("返回上一级目录", "Up one folder"),
                 emphasize = true,
                 onClick = onUp,
@@ -990,7 +967,7 @@ internal fun WorkspacePathBar(
                 maxLines = 1,
             )
             PiIcon(
-                icon = Icons.Rounded.KeyboardArrowDown,
+                icon = PiIcons.ChevronDown,
                 size = PiIconSize.Inline,
                 tint = palette.muted,
                 contentDescription = tr("快速跳转位置", "Jump to location"),
@@ -999,7 +976,7 @@ internal fun WorkspacePathBar(
 
         if (!atRoot) {
             PathBarIconButton(
-                icon = Icons.Rounded.Home,
+                icon = PiIcons.Home,
                 description = tr("回到当前项目", "Back to project root"),
                 emphasize = false,
                 onClick = onHome,
@@ -1153,28 +1130,28 @@ internal fun EntryGlyph(kind: WorkspaceEntryKind, name: String = "") {
     val tint = entryIconTint(kind, name)
     when {
         kind == WorkspaceEntryKind.Directory -> PiIcon(
-            Icons.Rounded.Folder,
+            PiIcons.Folder,
             size = PiIconSize.Control,
             tint = tint,
             contentDescription = null,
         )
 
         kind == WorkspaceEntryKind.Pdf -> PiIcon(
-            Icons.Rounded.PictureAsPdf,
+            PiIcons.FileText,
             size = PiIconSize.Control,
             tint = tint,
             contentDescription = null,
         )
 
         kind == WorkspaceEntryKind.Svg -> PiIcon(
-            Icons.Rounded.Draw,
+            PiIcons.Draw,
             size = PiIconSize.Control,
             tint = tint,
             contentDescription = null,
         )
 
         kind == WorkspaceEntryKind.Archive || ext in ARCHIVE_EXTS -> PiIcon(
-            Icons.Rounded.FolderZip,
+            PiIcons.FolderZip,
             size = PiIconSize.Control,
             tint = tint,
             contentDescription = null,
@@ -1188,49 +1165,49 @@ internal fun EntryGlyph(kind: WorkspaceEntryKind, name: String = "") {
         )
 
         kind == WorkspaceEntryKind.Image -> PiIcon(
-            Icons.Rounded.Image,
+            PiIcons.Image,
             size = PiIconSize.Control,
             tint = tint,
             contentDescription = null,
         )
 
         kind == WorkspaceEntryKind.Media -> PiIcon(
-            if (ext in AUDIO_ICON_EXTS) Icons.Rounded.Audiotrack else Icons.Rounded.Movie,
+            if (ext in AUDIO_ICON_EXTS) PiIcons.Audio else PiIcons.Movie,
             size = PiIconSize.Control,
             tint = tint,
             contentDescription = null,
         )
 
         kind == WorkspaceEntryKind.Html -> PiIcon(
-            Icons.Rounded.Language,
+            PiIcons.Language,
             size = PiIconSize.Control,
             tint = tint,
             contentDescription = null,
         )
 
         ext in DOC_EXTS -> PiIcon(
-            Icons.Rounded.Description,
+            PiIcons.FileText,
             size = PiIconSize.Control,
             tint = tint,
             contentDescription = null,
         )
 
         ext in CONFIG_EXTS -> PiIcon(
-            Icons.Rounded.DataObject,
+            PiIcons.Data,
             size = PiIconSize.Control,
             tint = tint,
             contentDescription = null,
         )
 
         ext in CODE_EXTS -> PiIcon(
-            Icons.Rounded.Code,
+            PiIcons.Code,
             size = PiIconSize.Control,
             tint = tint,
             contentDescription = null,
         )
 
         else -> PiIcon(
-            Icons.AutoMirrored.Rounded.InsertDriveFile,
+            PiIcons.File,
             size = PiIconSize.Control,
             tint = tint,
             contentDescription = null,

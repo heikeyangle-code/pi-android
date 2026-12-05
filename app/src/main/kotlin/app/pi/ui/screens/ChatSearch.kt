@@ -14,11 +14,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.KeyboardArrowDown
-import androidx.compose.material.icons.filled.KeyboardArrowUp
-import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -51,6 +46,7 @@ import app.pi.ui.PiSessionViewModel
 import app.pi.ui.chat.mergeRestoredQueue
 import app.pi.ui.components.PiDepth
 import app.pi.ui.components.PiHaptic
+import app.pi.ui.components.PiIcons
 import app.pi.ui.components.piClickable
 import app.pi.ui.components.piSurface
 import app.pi.ui.theme.PiMotion
@@ -223,7 +219,7 @@ internal fun SearchBar(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             Icon(
-                imageVector = Icons.Filled.Search,
+                imageVector = PiIcons.Search,
                 contentDescription = null,
                 modifier = Modifier.size(18.dp),
                 tint = palette.muted,
@@ -272,13 +268,13 @@ internal fun SearchBar(
                 )
             }
             SearchNavButton(
-                icon = Icons.Filled.KeyboardArrowUp,
+                icon = PiIcons.ChevronUp,
                 label = if (promptNavMode) tr("上一条提问", "Previous prompt") else tr("上一个匹配", "Previous match"),
                 enabled = matchCount > 0 || promptNavMode,
                 onClick = onPrevious,
             )
             SearchNavButton(
-                icon = Icons.Filled.KeyboardArrowDown,
+                icon = PiIcons.ChevronDown,
                 label = if (promptNavMode) tr("下一条提问", "Next prompt") else tr("下一个匹配", "Next match"),
                 enabled = matchCount > 0 || promptNavMode,
                 onClick = onNext,
@@ -297,7 +293,7 @@ internal fun SearchBar(
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
-                    imageVector = Icons.Filled.Close,
+                    imageVector = PiIcons.Close,
                     contentDescription = tr("关闭查找", "Close search"),
                     tint = palette.muted,
                     modifier = Modifier.size(15.dp),

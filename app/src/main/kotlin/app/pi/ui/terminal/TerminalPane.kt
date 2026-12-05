@@ -27,9 +27,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Refresh
+import app.pi.ui.components.PiIcons
 import app.pi.ui.components.PiSpinner
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -434,14 +432,14 @@ private fun ExitedBanner(
         )
         SmallBannerButton(
             label = tr("重启", "Restart"),
-            icon = Icons.Filled.Refresh,
+            icon = PiIcons.Refresh,
             accent = true,
             palette = palette,
             onClick = onRestart,
         )
         SmallBannerButton(
             label = tr("关闭", "Close"),
-            icon = Icons.Filled.Close,
+            icon = PiIcons.Close,
             accent = false,
             palette = palette,
             onClick = onClose,
@@ -518,7 +516,7 @@ private fun TerminalEmptyOrErrorState(
                     .padding(horizontal = 16.dp, vertical = 9.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Icon(Icons.Filled.Refresh, contentDescription = null, tint = palette.accent, modifier = Modifier.size(16.dp))
+                Icon(PiIcons.Refresh, contentDescription = null, tint = palette.accent, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(6.dp))
                 Text(
                     text = tr("新建终端会话", "New Terminal Session"),

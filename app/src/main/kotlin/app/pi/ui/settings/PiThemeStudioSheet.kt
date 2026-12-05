@@ -18,8 +18,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Check
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -47,6 +45,7 @@ import app.pi.i18n.tr
 import app.pi.ui.components.PiDepth
 import app.pi.ui.components.PiDivider
 import app.pi.ui.components.PiHaptic
+import app.pi.ui.components.PiIcons
 import app.pi.ui.components.PiPrimaryButton
 import app.pi.ui.components.PiSecondaryButton
 import app.pi.ui.components.PiSheet
@@ -433,7 +432,7 @@ internal fun PiThemeStudioSheet(
                                 ) {
                                     if (picked) {
                                         Icon(
-                                            Icons.Filled.Check,
+                                            PiIcons.Check,
                                             contentDescription = swatch.label,
                                             modifier = Modifier.size(14.dp),
                                             tint = PiTheme.palette.contrastOn(dotColor),

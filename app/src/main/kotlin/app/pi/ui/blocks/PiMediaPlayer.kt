@@ -40,22 +40,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.VolumeOff
-import androidx.compose.material.icons.automirrored.rounded.VolumeUp
-import androidx.compose.material.icons.rounded.Audiotrack
-import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.ClosedCaption
-import androidx.compose.material.icons.rounded.ClosedCaptionDisabled
-import androidx.compose.material.icons.rounded.Download
-import androidx.compose.material.icons.rounded.Forward10
-import androidx.compose.material.icons.rounded.Fullscreen
-import androidx.compose.material.icons.rounded.Movie
-import androidx.compose.material.icons.rounded.Pause
-import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.Replay
-import androidx.compose.material.icons.rounded.Replay10
-import androidx.compose.material.icons.rounded.Share
+import app.pi.ui.components.PiIcons
 import app.pi.ui.components.PiSpinner
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -377,7 +362,7 @@ internal fun PiInlineMediaCard(
                     )
                 } else {
                     Icon(
-                        imageVector = if (isAudio) Icons.Rounded.Audiotrack else Icons.Rounded.Movie,
+                        imageVector = if (isAudio) PiIcons.Audio else PiIcons.Movie,
                         contentDescription = null,
                         tint = if (isAudio || isDraft) palette.accent else Color.White.copy(alpha = 0.65f),
                         modifier = Modifier.size(22.dp),
@@ -392,7 +377,7 @@ internal fun PiInlineMediaCard(
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.PlayArrow,
+                        imageVector = PiIcons.Play,
                         contentDescription = tr("播放", "Play"),
                         tint = Color.White,
                         modifier = Modifier.size(17.dp),
@@ -457,7 +442,7 @@ internal fun PiInlineMediaCard(
                 modifier = Modifier.size(36.dp),
             ) {
                 Icon(
-                    imageVector = Icons.Rounded.Share,
+                    imageVector = PiIcons.Share,
                     contentDescription = tr("分享", "Share"),
                     tint = palette.muted,
                     modifier = Modifier.size(18.dp),
@@ -533,7 +518,7 @@ internal fun PiMediaPlayerDialog(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         MediaChromeIconButton(
-                            icon = Icons.Rounded.Close,
+                            icon = PiIcons.Close,
                             contentDescription = tr("关闭", "Close"),
                             tint = fg,
                             onClick = onDismiss,
@@ -565,7 +550,7 @@ internal fun PiMediaPlayerDialog(
                         }
                         if (!isDraft) {
                             MediaChromeIconButton(
-                                icon = Icons.Rounded.Download,
+                                icon = PiIcons.Download,
                                 contentDescription = tr("保存到相册", "Save to Gallery"),
                                 tint = fg,
                                 onClick = {
@@ -590,7 +575,7 @@ internal fun PiMediaPlayerDialog(
                             )
                         }
                         MediaChromeIconButton(
-                            icon = Icons.Rounded.Share,
+                            icon = PiIcons.Share,
                             contentDescription = tr("分享", "Share"),
                             tint = fg,
                             onClick = {
@@ -1039,7 +1024,7 @@ internal fun PiMediaPlayerSurface(
                             contentAlignment = Alignment.Center,
                         ) {
                             Icon(
-                                imageVector = Icons.Rounded.Audiotrack,
+                                imageVector = PiIcons.Audio,
                                 contentDescription = null,
                                 tint = palette.accent,
                                 modifier = Modifier.size(36.dp),
@@ -1250,7 +1235,7 @@ internal fun PiMediaPlayerSurface(
                             contentAlignment = Alignment.Center,
                         ) {
                             Icon(
-                                imageVector = if (isEnded) Icons.Rounded.Replay else Icons.Rounded.PlayArrow,
+                                imageVector = if (isEnded) PiIcons.Replay else PiIcons.Play,
                                 contentDescription = if (isEnded) tr("重播", "Replay") else tr("播放", "Play"),
                                 tint = Color.White,
                                 modifier = Modifier.size(32.dp),
@@ -1397,7 +1382,7 @@ internal fun PiMediaPlayerSurface(
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         MediaChromeIconButton(
-                            icon = Icons.Rounded.Replay10,
+                            icon = PiIcons.Replay10,
                             contentDescription = tr("后退 10 秒", "Rewind 10s"),
                             tint = primaryFg.copy(alpha = 0.85f),
                             onClick = { seekBy(-10_000L) },
@@ -1428,9 +1413,9 @@ internal fun PiMediaPlayerSurface(
                                 ) { mode ->
                                     Icon(
                                         imageVector = when (mode) {
-                                            1 -> Icons.Rounded.Pause
-                                            2 -> Icons.Rounded.Replay
-                                            else -> Icons.Rounded.PlayArrow
+                                            1 -> PiIcons.Pause
+                                            2 -> PiIcons.Replay
+                                            else -> PiIcons.Play
                                         },
                                         contentDescription = when (mode) {
                                             1 -> tr("暂停", "Pause")
@@ -1445,7 +1430,7 @@ internal fun PiMediaPlayerSurface(
                         }
 
                         MediaChromeIconButton(
-                            icon = Icons.Rounded.Forward10,
+                            icon = PiIcons.Forward10,
                             contentDescription = tr("前进 10 秒", "Forward 10s"),
                             tint = primaryFg.copy(alpha = 0.85f),
                             onClick = { seekBy(10_000L) },
@@ -1459,7 +1444,7 @@ internal fun PiMediaPlayerSurface(
                     ) {
                         if (hasSubtitles && !isAudioOnly) {
                             MediaChromeIconButton(
-                                icon = if (ccEnabled) Icons.Rounded.ClosedCaption else Icons.Rounded.ClosedCaptionDisabled,
+                                icon = if (ccEnabled) PiIcons.Captions else PiIcons.CaptionsOff,
                                 contentDescription = if (ccEnabled) tr("关闭字幕", "Hide Subtitles") else tr("开启字幕", "Show Subtitles"),
                                 tint = if (ccEnabled) palette.accent else primaryFg.copy(alpha = 0.65f),
                                 onClick = {
@@ -1475,7 +1460,7 @@ internal fun PiMediaPlayerSurface(
                             )
                         }
                         MediaChromeIconButton(
-                            icon = if (muted) Icons.AutoMirrored.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeUp,
+                            icon = if (muted) PiIcons.VolumeOff else PiIcons.VolumeUp,
                             contentDescription = if (muted) tr("取消静音", "Unmute") else tr("静音", "Mute"),
                             tint = if (muted) palette.warning else primaryFg.copy(alpha = 0.85f),
                             onClick = {
@@ -1486,7 +1471,7 @@ internal fun PiMediaPlayerSurface(
                         )
                         if (onExport != null) {
                             MediaChromeIconButton(
-                                icon = Icons.Rounded.Download,
+                                icon = PiIcons.Download,
                                 contentDescription = tr("导出", "Export"),
                                 tint = primaryFg.copy(alpha = 0.85f),
                                 onClick = onExport,
@@ -1494,7 +1479,7 @@ internal fun PiMediaPlayerSurface(
                         }
                         if (onShare != null) {
                             MediaChromeIconButton(
-                                icon = Icons.Rounded.Share,
+                                icon = PiIcons.Share,
                                 contentDescription = tr("分享", "Share"),
                                 tint = primaryFg.copy(alpha = 0.85f),
                                 onClick = onShare,
@@ -1502,7 +1487,7 @@ internal fun PiMediaPlayerSurface(
                         }
                         if (onFullscreen != null && !isAudioOnly) {
                             MediaChromeIconButton(
-                                icon = Icons.Rounded.Fullscreen,
+                                icon = PiIcons.OpenInFull,
                                 contentDescription = tr("全屏", "Fullscreen"),
                                 tint = primaryFg.copy(alpha = 0.85f),
                                 onClick = onFullscreen,

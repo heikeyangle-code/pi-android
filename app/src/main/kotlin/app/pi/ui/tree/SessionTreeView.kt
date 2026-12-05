@@ -30,20 +30,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
-import androidx.compose.material.icons.filled.AccountTree
-import androidx.compose.material.icons.filled.Bookmark
-import androidx.compose.material.icons.filled.BookmarkBorder
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.ContentCopy
-import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material.icons.filled.ExpandMore
-import androidx.compose.material.icons.filled.KeyboardArrowDown
-import androidx.compose.material.icons.filled.KeyboardArrowUp
-import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -90,6 +76,7 @@ import app.pi.ui.components.PiCard
 import app.pi.ui.components.PiDepth
 import app.pi.ui.components.PiEmptyState
 import app.pi.ui.components.PiHaptic
+import app.pi.ui.components.PiIcons
 import app.pi.ui.components.PiIllustrationScene
 import app.pi.ui.components.PiIconTile
 import app.pi.ui.components.PiSheet
@@ -243,7 +230,7 @@ fun SessionTreeView(
             )
             if (branchIndices.size > 1) {
                 MiniJumpIcon(
-                    icon = Icons.Filled.KeyboardArrowUp,
+                    icon = PiIcons.ChevronUp,
                     contentDescription = tr("上一分支", "Previous branch"),
                     onClick = {
                         val cur = listState.firstVisibleItemIndex
@@ -252,7 +239,7 @@ fun SessionTreeView(
                     },
                 )
                 MiniJumpIcon(
-                    icon = Icons.Filled.KeyboardArrowDown,
+                    icon = PiIcons.ChevronDown,
                     contentDescription = tr("下一分支", "Next branch"),
                     onClick = {
                         val cur = listState.firstVisibleItemIndex
@@ -485,7 +472,7 @@ private fun TreeSearchField(query: String, onQuery: (String) -> Unit) {
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Icon(Icons.Filled.Search, contentDescription = null, modifier = Modifier.size(16.dp), tint = PiTheme.palette.muted)
+            Icon(PiIcons.Search, contentDescription = null, modifier = Modifier.size(16.dp), tint = PiTheme.palette.muted)
             Box(Modifier.weight(1f)) {
                 if (query.isEmpty()) {
                     Text(
@@ -517,7 +504,7 @@ private fun TreeSearchField(query: String, onQuery: (String) -> Unit) {
                         ) { onQuery("") },
                     contentAlignment = Alignment.Center,
                 ) {
-                    Icon(Icons.Filled.Close, contentDescription = tr("清除", "Clear"), modifier = Modifier.size(16.dp), tint = PiTheme.palette.muted)
+                    Icon(PiIcons.Close, contentDescription = tr("清除", "Clear"), modifier = Modifier.size(16.dp), tint = PiTheme.palette.muted)
                 }
             }
         }
@@ -666,7 +653,7 @@ private fun TreeRowView(row: TreeRow, showStamps: Boolean, onClick: () -> Unit, 
             when {
                 item.foldable || item.folded -> {
                     PiIconTile(
-                        icon = if (item.folded) Icons.AutoMirrored.Filled.KeyboardArrowRight else Icons.Filled.ExpandMore,
+                        icon = if (item.folded) PiIcons.ChevronRight else PiIcons.ExpandMore,
                         size = 20.dp,
                         iconSize = 14.dp,
                         tone = if (item.folded) p.accent else null,
@@ -726,7 +713,7 @@ private fun TreeRowView(row: TreeRow, showStamps: Boolean, onClick: () -> Unit, 
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(3.dp),
                         ) {
-                            Icon(Icons.Filled.Bookmark, contentDescription = null, modifier = Modifier.size(11.dp), tint = p.warning)
+                            Icon(PiIcons.Bookmark, contentDescription = null, modifier = Modifier.size(11.dp), tint = p.warning)
                             Text(
                                 text = item.label,
                                 style = PiTheme.text.meta.copy(fontWeight = FontWeight.Medium),
@@ -798,7 +785,7 @@ private fun TreeRowView(row: TreeRow, showStamps: Boolean, onClick: () -> Unit, 
 
         if (item.hiddenFromContext) {
             Icon(
-                imageVector = Icons.Filled.VisibilityOff,
+                imageVector = PiIcons.VisibilityOff,
                 contentDescription = tr("不再发给模型", "Excluded from context"),
                 tint = p.dim,
                 modifier = Modifier.padding(start = 6.dp).size(15.dp),
@@ -908,7 +895,7 @@ private fun EntrySheet(
                                     ActionRow(
                                         title = title,
                                         hint = hint,
-                                        icon = Icons.Filled.PlayArrow,
+                                        icon = PiIcons.Play,
                                         tint = p.accent,
                                     ) {
                                         if (skipSummaryPrompt()) onNavigate(BranchSummaryChoice.NoSummary, null) else step = Step.SummaryChoice
@@ -920,7 +907,7 @@ private fun EntrySheet(
                                     ActionRow(
                                         title = tr("从这里分叉", "Fork from here"),
                                         hint = tr("新建独立会话文件，原会话不变", "Create a new session file; original stays intact"),
-                                        icon = Icons.Filled.AccountTree,
+                                        icon = PiIcons.Tree,
                                         tint = p.success,
                                         onClick = onFork,
                                     )
@@ -930,7 +917,7 @@ private fun EntrySheet(
                                 ActionRow(
                                     title = if (item.label == null) tr("加标签（书签）", "Add label") else tr("改标签", "Edit label"),
                                     hint = item.label?.let { tr("当前：「$it」", "Current: \"$it\"") } ?: tr("方便在「书签」里一键定位", "Quickly locate under Labeled"),
-                                    icon = Icons.Filled.BookmarkBorder,
+                                    icon = PiIcons.Bookmark,
                                     tint = p.warning,
                                 ) { step = Step.Label }
                                 hasRow = true
@@ -939,7 +926,7 @@ private fun EntrySheet(
                                     ActionRow(
                                         title = tr("不再发给模型", "Exclude from context"),
                                         hint = tr("对话记录保留，后续上下文不再携带", "Keep in transcript, omit from future model context"),
-                                        icon = Icons.Filled.VisibilityOff,
+                                        icon = PiIcons.VisibilityOff,
                                         tint = p.muted,
                                         onClick = onHide,
                                     )
@@ -947,7 +934,7 @@ private fun EntrySheet(
                                     ActionRow(
                                         title = tr("改写模型看到的内容", "Edit in context"),
                                         hint = tr("仅改上下文版本，原文不变", "Modify context version only; original stays intact"),
-                                        icon = Icons.Filled.Edit,
+                                        icon = PiIcons.Edit,
                                         tint = p.mdLink,
                                     ) { step = Step.Replace }
                                 }
@@ -956,7 +943,7 @@ private fun EntrySheet(
                                     ActionRow(
                                         title = tr("复制文本", "Copy text"),
                                         hint = null,
-                                        icon = Icons.Filled.ContentCopy,
+                                        icon = PiIcons.Copy,
                                         tint = p.muted,
                                     ) { clipboard.copy(fullText); onDismiss() }
                                 }

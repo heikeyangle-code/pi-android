@@ -35,13 +35,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.outlined.ContentPaste
-import androidx.compose.material.icons.outlined.DeleteOutline
-import androidx.compose.material.icons.outlined.FileUpload
-import androidx.compose.material.icons.outlined.FolderOpen
-import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -73,6 +66,7 @@ import app.pi.i18n.tr
 import app.pi.ui.PiTopBar
 import app.pi.ui.components.PiDepth
 import app.pi.ui.components.PiHaptic
+import app.pi.ui.components.PiIcons
 import app.pi.ui.components.PiType
 import app.pi.ui.components.piClickable
 import app.pi.ui.components.piSurface
@@ -213,14 +207,14 @@ fun AppearanceScreen(
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     app.pi.ui.components.PiSecondaryButton(
                         label = tr("调色", "Studio"),
-                        leadingIcon = Icons.Outlined.Palette,
+                        leadingIcon = PiIcons.Palette,
                         compact = true,
                         containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
                         onClick = { showStudioSheet = true },
                     )
                     app.pi.ui.components.PiSecondaryButton(
                         label = tr("导入", "Import"),
-                        leadingIcon = Icons.Outlined.FileUpload,
+                        leadingIcon = PiIcons.Upload,
                         compact = true,
                         containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
                         onClick = { showImportSheet = true },
@@ -1337,7 +1331,7 @@ private fun ThemeGalleryCard(
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(
-                            Icons.Filled.Check,
+                            PiIcons.Check,
                             contentDescription = null,
                             modifier = Modifier.size(12.dp),
                             tint = PiTheme.palette.contrastOn(PiTheme.palette.accent),
@@ -1366,7 +1360,7 @@ private fun ThemeGalleryCard(
                             contentAlignment = Alignment.Center,
                         ) {
                             Icon(
-                                Icons.Outlined.DeleteOutline,
+                                PiIcons.Delete,
                                 contentDescription = tr("删除主题", "Delete theme"),
                                 modifier = Modifier.size(13.dp),
                                 tint = p.error,
@@ -1466,7 +1460,7 @@ private fun ThemeStudioHeroCard(
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(
-                            Icons.Outlined.Palette,
+                            PiIcons.Palette,
                             contentDescription = null,
                             modifier = Modifier.size(17.dp),
                             tint = palette.accent,
@@ -1523,7 +1517,7 @@ private fun ThemeStudioHeroCard(
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     app.pi.ui.components.PiSecondaryButton(
                         label = tr("导入", "Import"),
-                        leadingIcon = Icons.Outlined.FileUpload,
+                        leadingIcon = PiIcons.Upload,
                         compact = true,
                         containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
                         onClick = onImportTheme,
@@ -1950,13 +1944,13 @@ private fun ThemeImportSheet(
             ) {
                 app.pi.ui.components.PiSecondaryButton(
                     label = tr("选择 .json 文件", "Pick .json"),
-                    leadingIcon = Icons.Outlined.FolderOpen,
+                    leadingIcon = PiIcons.FolderOpen,
                     onClick = { openDoc.launch(arrayOf("application/json", "text/plain", "*/*")) },
                     modifier = Modifier.weight(1f),
                 )
                 app.pi.ui.components.PiSecondaryButton(
                     label = tr("粘贴剪贴板", "Paste"),
-                    leadingIcon = Icons.Outlined.ContentPaste,
+                    leadingIcon = PiIcons.Paste,
                     onClick = {
                         val cm = context.getSystemService(ClipboardManager::class.java)
                         val clip = cm?.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(context)?.toString()

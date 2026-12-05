@@ -13,11 +13,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.ContentCopy
-import androidx.compose.material.icons.filled.Stop
-import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -36,6 +31,7 @@ import app.pi.ui.components.PiHaptic
 import app.pi.ui.components.PiIcon
 import app.pi.ui.components.PiIconSize
 import app.pi.ui.components.PiIconTile
+import app.pi.ui.components.PiIcons
 import app.pi.ui.components.piClickable
 import app.pi.ui.components.piSurface
 import app.pi.ui.theme.PiMotion
@@ -87,7 +83,7 @@ fun BashPanel(
                     )
                 } else {
                     PiIcon(
-                        icon = Icons.Filled.Terminal,
+                        icon = PiIcons.Terminal,
                         size = PiIconSize.Inline,
                         tint = accent,
                         contentDescription = null,
@@ -119,7 +115,7 @@ fun BashPanel(
                     val context = androidx.compose.ui.platform.LocalContext.current
                     val copyLabel = tr("复制输出", "Copy output")
                     PiIconTile(
-                        icon = Icons.Filled.ContentCopy,
+                        icon = PiIcons.Copy,
                         modifier = Modifier.piClickable(
                             role = Role.Button,
                             onClickLabel = copyLabel,
@@ -141,7 +137,7 @@ fun BashPanel(
                 if (run.running) {
                     val stopLabel = tr("停止命令", "Stop command")
                     PiIconTile(
-                        icon = Icons.Filled.Stop,
+                        icon = PiIcons.Stop,
                         modifier = Modifier.piClickable(
                             role = Role.Button,
                             onClickLabel = stopLabel,
@@ -159,7 +155,7 @@ fun BashPanel(
                 } else {
                     val closeLabel = tr("关闭输出", "Close output")
                     PiIconTile(
-                        icon = Icons.Filled.Close,
+                        icon = PiIcons.Close,
                         modifier = Modifier.piClickable(
                             role = Role.Button,
                             onClickLabel = closeLabel,

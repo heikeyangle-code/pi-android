@@ -13,14 +13,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.AutoAwesome
-import androidx.compose.material.icons.filled.Code
-import androidx.compose.material.icons.filled.ExpandLess
-import androidx.compose.material.icons.filled.ExpandMore
-import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -49,6 +41,7 @@ import app.pi.ui.PiTopBarIcon
 import app.pi.ui.components.PiDepth
 import app.pi.ui.components.PiHaptic
 import app.pi.ui.components.PiIconTile
+import app.pi.ui.components.PiIcons
 import app.pi.ui.components.PiPrimaryButton
 import app.pi.ui.components.PiSpinner
 import app.pi.ui.components.PiType
@@ -265,7 +258,7 @@ fun ModelsScreen(
                         PiTopBarIcon(
                             onClick = ::triggerCatalogRefresh,
                             contentDescription = tr("刷新模型目录", "Refresh model catalog"),
-                            icon = Icons.Filled.Refresh,
+                            icon = PiIcons.Refresh,
                         )
                     }
                 }
@@ -363,7 +356,7 @@ fun ModelsScreen(
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
                             PiIconTile(
-                                icon = Icons.Filled.AutoAwesome,
+                                icon = PiIcons.Sparkles,
                                 size = 40.dp,
                                 iconSize = 20.dp,
                                 shape = RoundedCornerShape(11.dp),
@@ -499,7 +492,7 @@ fun ModelsScreen(
                                 horizontalArrangement = Arrangement.spacedBy(3.dp),
                             ) {
                                 Icon(
-                                    Icons.Filled.Add,
+                                    PiIcons.Add,
                                     contentDescription = null,
                                     tint = MaterialTheme.colorScheme.onSurface,
                                     modifier = Modifier.size(14.dp),
@@ -628,7 +621,7 @@ fun ModelsScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Icon(
-                                    imageVector = if (showAllProviders) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
+                                    imageVector = if (showAllProviders) PiIcons.ExpandLess else PiIcons.ExpandMore,
                                     contentDescription = null,
                                     tint = palette.accent,
                                     modifier = Modifier.size(18.dp),
@@ -650,14 +643,14 @@ fun ModelsScreen(
                         ActionRow(
                             title = tr("添加自定义供应商 / 代理端点", "Add Custom Provider / Proxy"),
                             detail = tr("接入任意 OpenAI / Anthropic 兼容接口，或覆盖内置供应商地址", "Connect any OpenAI/Anthropic-compatible endpoint or override a built-in URL"),
-                            icon = Icons.Filled.Add,
+                            icon = PiIcons.Add,
                             onClick = { form = FormRequest(ProviderForm(api = "openai-completions"), isNew = true) },
                         )
                         ModelsDivider(startIndent = 64.dp)
                         ActionRow(
                             title = tr("导入 / 编辑 models.json", "Import / Edit models.json"),
                             detail = tr("选择 .json 文件或粘贴官方 models.json 批量导入自定义端点与模型", "Pick a .json file or paste official models.json to bulk-import endpoints & models"),
-                            icon = Icons.Filled.Code,
+                            icon = PiIcons.Code,
                             onClick = { modelsJsonOpen = true },
                         )
                     }
@@ -847,7 +840,7 @@ fun ModelsScreen(
                                     )
                                 }
                                 Icon(
-                                    imageVector = if (noticesExpanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
+                                    imageVector = if (noticesExpanded) PiIcons.ExpandLess else PiIcons.ExpandMore,
                                     contentDescription = null,
                                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                     modifier = Modifier.size(20.dp),
@@ -1170,7 +1163,7 @@ private fun ActionRow(
             Text(detail, style = PiTheme.text.meta, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         Icon(
-            Icons.AutoMirrored.Filled.KeyboardArrowRight,
+            PiIcons.ChevronRight,
             contentDescription = null,
             tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
             modifier = Modifier.size(18.dp),

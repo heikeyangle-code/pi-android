@@ -16,14 +16,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.Description
-import androidx.compose.material.icons.rounded.Extension
-import androidx.compose.material.icons.rounded.Folder
-import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.Terminal
-import androidx.compose.material.icons.rounded.UploadFile
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -61,11 +53,14 @@ import app.pi.ui.components.PiDialogAction
 import app.pi.ui.components.PiDialogActions
 import app.pi.ui.components.PiDialogBody
 import app.pi.ui.components.PiDialogTitle
+import app.pi.ui.components.PiIcons
 import app.pi.ui.settings.PiSettingsMetrics
 import app.pi.ui.settings.settingsPageTopInset
 import app.pi.ui.theme.PiSpacing
 import app.pi.ui.theme.PiTheme
+import app.pi.ui.theme.PiTwoPane
 import app.pi.ui.theme.StateTone
+import app.pi.ui.theme.piWidthClass
 import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -101,6 +96,8 @@ fun ProjectScreen(
     val engine = shellState.second
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    // 宽屏（Medium / Expanded）下文件树与查看器并排；Compact 仍是「列表 / 全屏查看器」二选一。
+    val twoPane = piWidthClass().isTwoPane
 
     val workspace = remember(context, workspaceState.revision, workspaceState.name) {
         PtyLauncher.workspaceHost(context)
@@ -259,23 +256,6 @@ fun ProjectScreen(
     var selectionMode by remember(currentDir.absolutePath) { mutableStateOf(false) }
     var selectedPaths by remember(currentDir.absolutePath) { mutableStateOf<Set<String>>(emptySet()) }
     var clipboard by remember { mutableStateOf<WorkspaceClipboard?>(null) }
-
-    // Predictable gesture Back: multi-select -> search -> step up folder -> home -> exit to Chat.
-    BackHandler(enabled = true) {
-        when {
-            selectionMode -> {
-                selectionMode = false
-                selectedPaths = emptySet()
-            }
-            filterOpen -> {
-                filterOpen = false
-                filterText = ""
-            }
-            atProjectRoot -> onBack()
-            crumbs.isNotEmpty() -> navigateTo(browsingHostFs, crumbs.dropLast(1))
-            else -> goHome()
-        }
-    }
 
     var searchScopeOrdinal by rememberSaveable { mutableIntStateOf(WorkspaceSearchScope.Folder.ordinal) }
     val searchScope = WorkspaceSearchScope.entries[searchScopeOrdinal.coerceIn(0, WorkspaceSearchScope.entries.lastIndex)]
@@ -448,6 +428,25 @@ fun ProjectScreen(
     var workspaceMenuFor by remember { mutableStateOf<WorkspaceStore.Entry?>(null) }
     var workspaceDelete by remember { mutableStateOf<WorkspaceStore.Preview.Ok?>(null) }
     var workspaceInterrupt by remember { mutableStateOf<WorkspaceStore.Entry?>(null) }
+
+    // Predictable gesture Back: open file (wide only) -> multi-select -> search -> step up folder
+    // -> home -> exit to Chat. Compact 下打开的文件是全屏 Dialog，返回键由它自己吃掉，这一支不会命中。
+    BackHandler(enabled = true) {
+        when {
+            twoPane && viewer != null -> viewer = null
+            selectionMode -> {
+                selectionMode = false
+                selectedPaths = emptySet()
+            }
+            filterOpen -> {
+                filterOpen = false
+                filterText = ""
+            }
+            atProjectRoot -> onBack()
+            crumbs.isNotEmpty() -> navigateTo(browsingHostFs, crumbs.dropLast(1))
+            else -> goHome()
+        }
+    }
 
     fun say(text: String, tone: StateTone = StateTone.Muted) {
         snack = WorkspaceSnack(text, tone)
@@ -746,8 +745,45 @@ fun ProjectScreen(
         computedStateOf { listState.canScrollBackward }
     }
 
-    Box(Modifier.fillMaxSize()) {
-        Column(Modifier.fillMaxSize().settingsPageTopInset(contentPadding)) {
+    // 文件查看器：Compact 下仍是原来那个全屏 Dialog；宽屏下内嵌进右栏（`embedded`）。
+    val viewerFor: @Composable (WorkspaceViewerTarget, Boolean) -> Unit = { target, embedded ->
+        WorkspaceViewer(
+            target = target,
+            onClose = { viewer = null },
+            onMessage = { say(it) },
+            onSaved = { path ->
+                localEdits = localEdits + path
+                refreshTick++
+            },
+            onMention = {
+                viewer = null
+                val token = app.pi.ui.chat.PiFileMentions.buildCompletionValue(
+                    target.relativePath,
+                    quoted = false,
+                )
+                val draft = session.composerDraft.text
+                draft.value = if (draft.value.isBlank()) "$token " else draft.value.trimEnd() + " $token "
+                session.requestNav(NavRequest.Chat)
+            },
+            onMore = {
+                menuFor = menuTargetFor(
+                    path = target.relativePath,
+                    file = target.file,
+                    fromSession = false,
+                    knownKind = target.kind,
+                    knownSize = target.sizeBytes,
+                    knownModifiedAt = target.modifiedAt,
+                )
+            },
+            onExtracted = { refreshTick++ },
+            embedded = embedded,
+        )
+    }
+
+    // 列表 pane = 现有文件树。Compact 下它拿到 `fillMaxSize()`，与现在逐像素一致；
+    // 宽屏下它是 `PiTwoPane` 左栏（固定宽），查看器是右栏，两者各自滚动。
+    val filesPane: @Composable (Modifier) -> Unit = { pane ->
+        Column(pane.settingsPageTopInset(contentPadding)) {
             val currentEntry = remember(workspaceEntries, workspaceState.name) {
                 workspaceEntries.firstOrNull { it.name == workspaceState.name }
             }
@@ -783,17 +819,17 @@ fun ProjectScreen(
                             session.requestNav(NavRequest.TerminalAt(targetGuestCwd))
                         },
                         contentDescription = tr("在当前目录打开终端", "Open terminal here"),
-                        icon = Icons.Rounded.Terminal,
+                        icon = PiIcons.Terminal,
                     )
                     PiTopBarIcon(
                         onClick = { newSheet = true },
                         contentDescription = tr("新建文件或文件夹", "New file or folder"),
-                        icon = Icons.Rounded.Add,
+                        icon = PiIcons.Add,
                     )
                     PiTopBarIcon(
                         onClick = { refreshTick++ },
                         contentDescription = tr("刷新当前目录", "Refresh folder"),
-                        icon = Icons.Rounded.Refresh,
+                        icon = PiIcons.Refresh,
                     )
                 },
             )
@@ -963,7 +999,7 @@ fun ProjectScreen(
                                 horizontalAlignment = Alignment.CenterHorizontally,
                             ) {
                                 Icon(
-                                    Icons.Rounded.Folder,
+                                    PiIcons.Folder,
                                     contentDescription = null,
                                     modifier = Modifier.size(36.dp),
                                     tint = PiTheme.palette.muted.copy(alpha = 0.45f),
@@ -978,7 +1014,7 @@ fun ProjectScreen(
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     WsChip(
                                         text = tr("新建文件", "New File"),
-                                        glyphIcon = Icons.Rounded.Add,
+                                        glyphIcon = PiIcons.Add,
                                         solid = true,
                                         onClick = {
                                             inputDialog = WorkspaceInputDialog(
@@ -993,7 +1029,7 @@ fun ProjectScreen(
                                     )
                                     WsChip(
                                         text = tr("导入文件", "Import"),
-                                        glyphIcon = Icons.Rounded.UploadFile,
+                                        glyphIcon = PiIcons.Upload,
                                         solid = false,
                                         onClick = { importFilesLauncher.launch(arrayOf("*/*")) },
                                     )
@@ -1223,14 +1259,14 @@ fun ProjectScreen(
                             ProjectConfigQuickCard(
                                 title = tr("扩展与资源", "Resources"),
                                 subtitle = trustMeta ?: tr(".pi 技能、扩展与信任", "Skills, extensions & trust"),
-                                icon = Icons.Rounded.Extension,
+                                icon = PiIcons.Extension,
                                 modifier = Modifier.weight(1f),
                                 onClick = { session.requestNav(NavRequest.SettingsFocus("hub:resources:project")) },
                             )
                             ProjectConfigQuickCard(
                                 title = tr("系统提示词", "System Prompt"),
                                 subtitle = tr("AGENTS.md / SYSTEM.md", "AGENTS.md / SYSTEM.md"),
-                                icon = Icons.Rounded.Description,
+                                icon = PiIcons.FileText,
                                 modifier = Modifier.weight(1f),
                                 onClick = { session.requestNav(NavRequest.SettingsFocus("hub:prompts")) },
                             )
@@ -1238,6 +1274,22 @@ fun ProjectScreen(
                     }
                 }
             }
+        }
+    }
+
+    Box(Modifier.fillMaxSize()) {
+        if (twoPane) {
+            PiTwoPane(
+                showDetail = viewer != null,
+                list = { pane -> filesPane(pane) },
+                detail = { pane ->
+                    Box(pane.settingsPageTopInset(contentPadding)) {
+                        viewer?.let { target -> viewerFor(target, true) }
+                    }
+                },
+            )
+        } else {
+            filesPane(Modifier.fillMaxSize())
         }
 
         val dockBottomPadding = contentPadding.calculateBottomPadding() + 10.dp
@@ -1927,36 +1979,8 @@ fun ProjectScreen(
         }
     }
 
-    viewer?.let { target ->
-        WorkspaceViewer(
-            target = target,
-            onClose = { viewer = null },
-            onMessage = { say(it) },
-            onSaved = { path ->
-                localEdits = localEdits + path
-                refreshTick++
-            },
-            onMention = {
-                viewer = null
-                val token = app.pi.ui.chat.PiFileMentions.buildCompletionValue(
-                    target.relativePath,
-                    quoted = false,
-                )
-                val draft = session.composerDraft.text
-                draft.value = if (draft.value.isBlank()) "$token " else draft.value.trimEnd() + " $token "
-                session.requestNav(NavRequest.Chat)
-            },
-            onMore = {
-                menuFor = menuTargetFor(
-                    path = target.relativePath,
-                    file = target.file,
-                    fromSession = false,
-                    knownKind = target.kind,
-                    knownSize = target.sizeBytes,
-                    knownModifiedAt = target.modifiedAt,
-                )
-            },
-            onExtracted = { refreshTick++ },
-        )
+    // Compact：打开的文件盖成全屏 Dialog（与现在完全一致）。宽屏下它在上面的右栏里。
+    if (!twoPane) {
+        viewer?.let { target -> viewerFor(target, false) }
     }
 }

@@ -16,17 +16,6 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Code
-import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.Download
-import androidx.compose.material.icons.filled.Folder
-import androidx.compose.material.icons.filled.Inventory2
-import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -54,6 +43,7 @@ import app.pi.ui.PiTopBar
 import app.pi.ui.components.PiDepth
 import app.pi.ui.components.PiIconSquareButton
 import app.pi.ui.components.PiIconTile
+import app.pi.ui.components.PiIcons
 import app.pi.ui.components.PiPrimaryButton
 import app.pi.ui.components.PiSecondaryButton
 import app.pi.ui.components.PiSheet
@@ -178,7 +168,7 @@ internal fun PackagesScreen(
             scrolled = scrolled,
             actions = {
                 PiIconSquareButton(
-                    icon = Icons.Filled.Add,
+                    icon = PiIcons.Add,
                     contentDescription = tr("安装扩展包", "Install Package"),
                     enabled = busy == null,
                     tint = palette.accent,
@@ -213,7 +203,7 @@ internal fun PackagesScreen(
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
                             PiIconTile(
-                                icon = Icons.Filled.Inventory2,
+                                icon = PiIcons.Package,
                                 size = 38.dp,
                                 iconSize = 19.dp,
                                 tone = if (updateCount > 0) palette.accent else null,
@@ -260,7 +250,7 @@ internal fun PackagesScreen(
                         ) {
                             PiSecondaryButton(
                                 label = if (checking) tr("检查中…", "Checking…") else tr("检查更新", "Check Updates"),
-                                leadingIcon = Icons.Filled.Refresh,
+                                leadingIcon = PiIcons.Refresh,
                                 compact = true,
                                 enabled = !checking && busy == null && updatableCount > 0,
                                 modifier = Modifier.weight(1f),
@@ -279,7 +269,7 @@ internal fun PackagesScreen(
                             if (updateCount > 0) {
                                 PiPrimaryButton(
                                     label = tr("全部更新（$updateCount）", "Update All ($updateCount)"),
-                                    leadingIcon = Icons.Filled.Download,
+                                    leadingIcon = PiIcons.Download,
                                     compact = true,
                                     enabled = busy == null,
                                     modifier = Modifier.weight(1f),
@@ -288,7 +278,7 @@ internal fun PackagesScreen(
                             } else {
                                 PiPrimaryButton(
                                     label = tr("安装扩展包", "Install Package"),
-                                    leadingIcon = Icons.Filled.Add,
+                                    leadingIcon = PiIcons.Add,
                                     compact = true,
                                     enabled = busy == null,
                                     modifier = Modifier.weight(1f),
@@ -338,13 +328,13 @@ internal fun PackagesScreen(
                                         color = palette.accent,
                                     )
                                     isErr -> Icon(
-                                        Icons.Filled.Warning,
+                                        PiIcons.Warning,
                                         contentDescription = null,
                                         tint = palette.error,
                                         modifier = Modifier.size(16.dp),
                                     )
                                     else -> Icon(
-                                        Icons.Filled.CheckCircle,
+                                        PiIcons.CheckCircle,
                                         contentDescription = null,
                                         tint = palette.success,
                                         modifier = Modifier.size(16.dp),
@@ -370,7 +360,7 @@ internal fun PackagesScreen(
                                 )
                                 if (busy == null) {
                                     PiIconSquareButton(
-                                        icon = Icons.Filled.Close,
+                                        icon = PiIcons.Close,
                                         contentDescription = tr("关闭", "Dismiss"),
                                         size = 28.dp,
                                         iconSize = 15.dp,
@@ -458,7 +448,7 @@ internal fun PackagesScreen(
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             Icon(
-                                Icons.Filled.Inventory2,
+                                PiIcons.Package,
                                 contentDescription = null,
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
                                 modifier = Modifier.size(30.dp),
@@ -527,9 +517,9 @@ internal fun PackagesScreen(
                     }.joinToString(" · ")
 
                     val iconVec = when (info?.kind) {
-                        "git" -> Icons.Filled.Code
-                        "local" -> Icons.Filled.Folder
-                        else -> Icons.Filled.Inventory2
+                        "git" -> PiIcons.Code
+                        "local" -> PiIcons.Folder
+                        else -> PiIcons.Package
                     }
                     val badgeSpec: Pair<String, androidx.compose.ui.graphics.Color>? = when {
                         p.installedPath == null -> tr("未安装", "Not installed") to palette.error
@@ -621,7 +611,7 @@ internal fun PackagesScreen(
                                 when {
                                     p.installedPath == null -> PiPrimaryButton(
                                         label = tr("重新安装", "Reinstall"),
-                                        leadingIcon = Icons.Filled.Download,
+                                        leadingIcon = PiIcons.Download,
                                         compact = true,
                                         enabled = canModify,
                                         onClick = { run("install") { id -> access.ext.install(p.source, p.isProject, id) } },
@@ -634,14 +624,14 @@ internal fun PackagesScreen(
                                     )
                                     update != null -> PiPrimaryButton(
                                         label = tr("立即更新", "Update Now"),
-                                        leadingIcon = Icons.Filled.Download,
+                                        leadingIcon = PiIcons.Download,
                                         compact = true,
                                         enabled = canModify,
                                         onClick = { run("update") { id -> access.ext.update(p.source, id) } },
                                     )
                                     else -> PiSecondaryButton(
                                         label = tr("更新", "Update"),
-                                        leadingIcon = Icons.Filled.Refresh,
+                                        leadingIcon = PiIcons.Refresh,
                                         compact = true,
                                         enabled = canModify,
                                         onClick = { run("update") { id -> access.ext.update(p.source, id) } },
@@ -650,7 +640,7 @@ internal fun PackagesScreen(
                                 Spacer(Modifier.weight(1f))
                                 PiSecondaryButton(
                                     label = tr("移除", "Remove"),
-                                    leadingIcon = Icons.Filled.Delete,
+                                    leadingIcon = PiIcons.Delete,
                                     tone = palette.error,
                                     compact = true,
                                     enabled = canModify,
@@ -827,7 +817,7 @@ private fun InstallPackageSheet(
                 )
                 PiPrimaryButton(
                     label = tr("安装", "Install"),
-                    leadingIcon = Icons.Filled.Download,
+                    leadingIcon = PiIcons.Download,
                     enabled = !busy && source.isNotBlank(),
                     modifier = Modifier.weight(1f),
                     onClick = { onInstall(source.trim(), useProject) },

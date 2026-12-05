@@ -12,9 +12,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
-import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -33,6 +30,7 @@ import androidx.compose.ui.unit.dp
 import app.pi.i18n.tr
 import app.pi.ui.blocks.LocalTranscriptRowAnchor
 import app.pi.ui.components.PiDepth
+import app.pi.ui.components.PiIcons
 import app.pi.ui.components.piSurface
 import app.pi.ui.theme.PiContrast
 import app.pi.ui.theme.PiShapes
@@ -563,9 +561,9 @@ internal fun PiDetailsCardShell(
             ) {
                 Icon(
                     imageVector = if (expanded && hasBody) {
-                        Icons.Filled.KeyboardArrowDown
+                        PiIcons.ChevronDown
                     } else {
-                        Icons.AutoMirrored.Filled.KeyboardArrowRight
+                        PiIcons.ChevronRight
                     },
                     contentDescription = null,
                     tint = if (expanded && hasBody) palette.text else palette.muted,

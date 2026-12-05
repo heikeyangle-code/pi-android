@@ -20,14 +20,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.AutoFixHigh
-import androidx.compose.material.icons.filled.ContentPaste
-import androidx.compose.material.icons.filled.ExpandLess
-import androidx.compose.material.icons.filled.ExpandMore
-import androidx.compose.material.icons.filled.FolderOpen
-import androidx.compose.material.icons.filled.Visibility
-import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -52,6 +44,7 @@ import app.pi.packages.PiMcpConfig
 import app.pi.packages.PiMcpStatus
 import app.pi.ui.components.PiDepth
 import app.pi.ui.components.PiHaptic
+import app.pi.ui.components.PiIcons
 import app.pi.ui.components.PiPrimaryButton
 import app.pi.ui.components.PiSecondaryButton
 import app.pi.ui.components.PiSheet
@@ -145,7 +138,7 @@ private fun McpLabeledField(
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(
-                            imageVector = if (revealed) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                            imageVector = if (revealed) PiIcons.VisibilityOff else PiIcons.Visibility,
                             contentDescription = if (revealed) tr("隐藏", "Hide") else tr("显示", "Show"),
                             tint = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.size(18.dp),
@@ -195,7 +188,7 @@ private fun McpInlinePasteChip(onPaste: (String) -> Unit) {
         horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         Icon(
-            Icons.Filled.ContentPaste,
+            PiIcons.Paste,
             contentDescription = null,
             tint = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.size(13.dp),
@@ -498,7 +491,7 @@ internal fun McpEditSheet(
                                         )
                                     }
                                     Icon(
-                                        imageVector = if (oauthAdvanced) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
+                                        imageVector = if (oauthAdvanced) PiIcons.ExpandLess else PiIcons.ExpandMore,
                                         contentDescription = null,
                                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                         modifier = Modifier.size(18.dp),
@@ -706,7 +699,7 @@ internal fun McpEditSheet(
                         )
                     }
                     Icon(
-                        imageVector = if (advanced) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
+                        imageVector = if (advanced) PiIcons.ExpandLess else PiIcons.ExpandMore,
                         contentDescription = null,
                         tint = if (advanced) palette.accent else MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.size(20.dp),
@@ -1052,7 +1045,7 @@ internal fun McpImportSheet(
             ) {
                 PiSecondaryButton(
                     label = tr("选文件", "File"),
-                    leadingIcon = Icons.Filled.FolderOpen,
+                    leadingIcon = PiIcons.FolderOpen,
                     compact = true,
                     modifier = Modifier.weight(1f),
                     containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -1060,7 +1053,7 @@ internal fun McpImportSheet(
                 )
                 PiSecondaryButton(
                     label = tr("粘贴", "Paste"),
-                    leadingIcon = Icons.Filled.ContentPaste,
+                    leadingIcon = PiIcons.Paste,
                     compact = true,
                     modifier = Modifier.weight(1f),
                     containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -1075,7 +1068,7 @@ internal fun McpImportSheet(
                 )
                 PiSecondaryButton(
                     label = tr("格式化", "Format"),
-                    leadingIcon = Icons.Filled.AutoFixHigh,
+                    leadingIcon = PiIcons.Magic,
                     compact = true,
                     enabled = text.isNotBlank(),
                     modifier = Modifier.weight(1f),

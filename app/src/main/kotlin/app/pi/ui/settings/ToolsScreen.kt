@@ -12,8 +12,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -33,6 +31,7 @@ import app.pi.i18n.PiLocale
 import app.pi.i18n.tr
 import app.pi.ui.PiTopBar
 import app.pi.ui.PiTopBarIcon
+import app.pi.ui.components.PiIcons
 import app.pi.ui.components.PiSecondaryButton
 import app.pi.ui.components.PiHaptic
 import app.pi.ui.components.piClickable
@@ -228,7 +227,7 @@ internal fun ToolsScreen(
                 PiTopBarIcon(
                     onClick = { reloadEpoch++ },
                     contentDescription = tr("刷新工具列表", "Refresh tools"),
-                    icon = Icons.Filled.Refresh,
+                    icon = PiIcons.Refresh,
                 )
             },
         )

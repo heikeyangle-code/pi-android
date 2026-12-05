@@ -60,21 +60,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.automirrored.rounded.WrapText
-import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.ContentCopy
-import androidx.compose.material.icons.rounded.DarkMode
-import androidx.compose.material.icons.rounded.FolderZip
-import androidx.compose.material.icons.rounded.KeyboardArrowDown
-import androidx.compose.material.icons.rounded.KeyboardArrowUp
-import androidx.compose.material.icons.rounded.LightMode
-import androidx.compose.material.icons.rounded.PictureAsPdf
-import androidx.compose.material.icons.rounded.Print
-import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material.icons.rounded.Unarchive
+import app.pi.ui.components.PiIcons
 import app.pi.ui.components.PiSpinner
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -210,6 +196,11 @@ internal fun WorkspaceViewer(
     onMore: () -> Unit,
     onMention: (() -> Unit)? = null,
     onExtracted: (() -> Unit)? = null,
+    /**
+     * 内嵌进宽屏两栏的详情 pane（`PiTwoPane`）：不建 Dialog，顶栏不再自己吃状态栏 inset，
+     * 那一截由外层页面按 `contentPadding` 给。Compact 下它仍是原来那个全屏 Dialog。
+     */
+    embedded: Boolean = false,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -400,16 +391,7 @@ internal fun WorkspaceViewer(
     }
 
     val isDark = PiTheme.isDark
-    Dialog(
-        onDismissRequest = { leave() },
-        properties = DialogProperties(
-            dismissOnBackPress = true,
-            dismissOnClickOutside = false,
-            usePlatformDefaultWidth = false,
-            decorFitsSystemWindows = false,
-        ),
-    ) {
-        ConfigurePiDialogWindow(isDark = isDark)
+    val viewerContent: @Composable () -> Unit = {
         Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) {
             Column(Modifier.fillMaxSize().navigationBarsPadding().imePadding()) {
                 ViewerTopBar(
@@ -429,6 +411,7 @@ internal fun WorkspaceViewer(
                     onSave = { save() },
                     onMention = onMention,
                     onMore = onMore,
+                    embedded = embedded,
                 )
                 HorizontalDivider(
                     thickness = PiSpacing.hairlineThin,
@@ -521,6 +504,22 @@ internal fun WorkspaceViewer(
             }
         }
     }
+    if (embedded) {
+        viewerContent()
+    } else {
+        Dialog(
+            onDismissRequest = { leave() },
+            properties = DialogProperties(
+                dismissOnBackPress = true,
+                dismissOnClickOutside = false,
+                usePlatformDefaultWidth = false,
+                decorFitsSystemWindows = false,
+            ),
+        ) {
+            ConfigurePiDialogWindow(isDark = isDark)
+            viewerContent()
+        }
+    }
 
     if (askUnsaved) {
         PiDialog(onDismissRequest = { askUnsaved = false }) {
@@ -580,13 +579,15 @@ private fun ViewerTopBar(
     onSave: () -> Unit,
     onMention: (() -> Unit)?,
     onMore: () -> Unit,
+    /** 内嵌在两栏的详情 pane 里：那一截状态栏 inset 已由外层页面给。 */
+    embedded: Boolean = false,
 ) {
     val palette = PiTheme.palette
     Column(
         Modifier
             .fillMaxWidth()
             .background(palette.pageBg)
-            .statusBarsPadding(),
+            .then(if (embedded) Modifier else Modifier.statusBarsPadding()),
     ) {
         Row(
             modifier = Modifier
@@ -608,7 +609,7 @@ private fun ViewerTopBar(
                 contentAlignment = Alignment.Center,
             ) {
                 PiIcon(
-                    Icons.AutoMirrored.Rounded.ArrowBack,
+                    PiIcons.ArrowBack,
                     size = PiIconSize.Tile,
                     tint = MaterialTheme.colorScheme.onSurface,
                     contentDescription = tr("返回", "Back"),
@@ -1023,7 +1024,7 @@ private fun CodeBody(
             }
             Spacer(Modifier.weight(1f))
             ViewerStripButton(
-                icon = Icons.Rounded.Search,
+                icon = PiIcons.Search,
                 label = tr("查找", "Find"),
                 active = searchOpen,
                 onClick = {
@@ -1032,13 +1033,13 @@ private fun CodeBody(
                 },
             )
             ViewerStripButton(
-                icon = Icons.AutoMirrored.Rounded.WrapText,
+                icon = PiIcons.WrapText,
                 label = if (wrapLines) tr("折行", "Wrap") else tr("横滚", "Scroll"),
                 active = !wrapLines,
                 onClick = { wrapLines = !wrapLines },
             )
             ViewerStripButton(
-                icon = Icons.Rounded.ContentCopy,
+                icon = PiIcons.Copy,
                 label = tr("复制", "Copy"),
                 active = false,
                 onClick = {
@@ -1115,7 +1116,7 @@ private fun CodeBody(
                             ) { stepSearch(-1) },
                         contentAlignment = Alignment.Center,
                     ) {
-                        PiIcon(Icons.Rounded.KeyboardArrowUp, size = PiIconSize.Control, tint = palette.muted, contentDescription = tr("上一处", "Previous"))
+                        PiIcon(PiIcons.ChevronUp, size = PiIconSize.Control, tint = palette.muted, contentDescription = tr("上一处", "Previous"))
                     }
                     Box(
                         Modifier
@@ -1128,7 +1129,7 @@ private fun CodeBody(
                             ) { stepSearch(1) },
                         contentAlignment = Alignment.Center,
                     ) {
-                        PiIcon(Icons.Rounded.KeyboardArrowDown, size = PiIconSize.Control, tint = palette.muted, contentDescription = tr("下一处", "Next"))
+                        PiIcon(PiIcons.ChevronDown, size = PiIconSize.Control, tint = palette.muted, contentDescription = tr("下一处", "Next"))
                     }
                     Box(
                         Modifier
@@ -1143,7 +1144,7 @@ private fun CodeBody(
                             },
                         contentAlignment = Alignment.Center,
                     ) {
-                        PiIcon(Icons.Rounded.Close, size = PiIconSize.Control, tint = palette.muted, contentDescription = tr("关闭查找", "Close find"))
+                        PiIcon(PiIcons.Close, size = PiIconSize.Control, tint = palette.muted, contentDescription = tr("关闭查找", "Close find"))
                     }
                 }
                 HorizontalDivider(thickness = PiSpacing.hairlineThin, color = palette.borderMuted.copy(alpha = 0.4f))
@@ -1521,7 +1522,7 @@ private fun PdfPreviewBody(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             PiIcon(
-                Icons.Rounded.PictureAsPdf,
+                PiIcons.FileText,
                 size = PiIconSize.Control,
                 tint = palette.muted,
                 contentDescription = null,
@@ -1748,7 +1749,7 @@ private fun SvgPreviewBody(file: File) {
                 horizontalArrangement = Arrangement.spacedBy(5.dp),
             ) {
                 PiIcon(
-                    icon = if (darkCanvas) Icons.Rounded.LightMode else Icons.Rounded.DarkMode,
+                    icon = if (darkCanvas) PiIcons.LightMode else PiIcons.DarkMode,
                     size = PiIconSize.Inline,
                     tint = MaterialTheme.colorScheme.onSurface,
                     contentDescription = null,
@@ -1785,7 +1786,7 @@ private fun ArchivePreviewBody(
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             PiIcon(
-                Icons.Rounded.FolderZip,
+                PiIcons.FolderZip,
                 size = PiIconSize.Row,
                 tint = palette.muted,
                 contentDescription = null,
@@ -1810,7 +1811,7 @@ private fun ArchivePreviewBody(
             if (opened.canExtract) {
                 WsChip(
                     text = if (extracting) tr("解压中…", "Extracting…") else tr("解压到此", "Extract here"),
-                    glyphIcon = Icons.Rounded.Unarchive,
+                    glyphIcon = PiIcons.Unarchive,
                     solid = true,
                     onClick = if (extracting) null else onExtractZip,
                 )
@@ -2366,13 +2367,13 @@ private fun HtmlPreview(
                 overflow = TextOverflow.Ellipsis,
             )
             ViewerStripButton(
-                icon = Icons.Rounded.Refresh,
+                icon = PiIcons.Refresh,
                 label = tr("刷新", "Reload"),
                 active = false,
                 onClick = { onRetry() },
             )
             ViewerStripButton(
-                icon = Icons.Rounded.Print,
+                icon = PiIcons.Print,
                 label = tr("打印 / PDF", "Print / PDF"),
                 active = false,
                 onClick = {

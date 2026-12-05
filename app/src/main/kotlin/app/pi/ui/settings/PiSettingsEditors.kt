@@ -23,11 +23,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -56,6 +51,7 @@ import app.pi.ui.components.PiDepth
 import app.pi.ui.components.PiDivider
 import app.pi.ui.components.PiHaptic
 import app.pi.ui.components.PiIconSquareButton
+import app.pi.ui.components.PiIcons
 import app.pi.ui.components.PiPrimaryButton
 import app.pi.ui.components.PiSecondaryButton
 import app.pi.ui.components.PiSheet
@@ -255,7 +251,7 @@ fun PiOptionPickerSheet(
                         ) {
                             if (selected) {
                                 Icon(
-                                    imageVector = Icons.Filled.Check,
+                                    imageVector = PiIcons.Check,
                                     contentDescription = null,
                                     tint = PiTheme.palette.accent,
                                     modifier = Modifier.size(16.dp),
@@ -479,7 +475,7 @@ fun PiNumberEditorSheet(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 PiIconSquareButton(
-                    icon = Icons.Filled.Remove,
+                    icon = PiIcons.Remove,
                     contentDescription = tr("减少", "Decrease"),
                     containerColor = PiSheetChromeMetrics.sheetControlBg,
                     borderColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.6f),
@@ -504,7 +500,7 @@ fun PiNumberEditorSheet(
                     },
                 )
                 PiIconSquareButton(
-                    icon = Icons.Filled.Add,
+                    icon = PiIcons.Add,
                     contentDescription = tr("增加", "Increase"),
                     containerColor = PiSheetChromeMetrics.sheetControlBg,
                     borderColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.6f),
@@ -751,7 +747,7 @@ fun PiListEditorSheet(
                             textStyle = PiTheme.text.mono.copy(lineHeight = 22.sp),
                         )
                         PiIconSquareButton(
-                            icon = Icons.Filled.Delete,
+                            icon = PiIcons.Delete,
                             contentDescription = tr("删除这一项", "Remove item"),
                             tint = PiTheme.palette.muted,
                             onClick = { entries = entries.filterIndexed { position, _ -> position != index } },
@@ -775,7 +771,7 @@ fun PiListEditorSheet(
                     textStyle = PiTheme.text.mono.copy(lineHeight = 22.sp),
                 )
                 PiIconSquareButton(
-                    icon = Icons.Filled.Add,
+                    icon = PiIcons.Add,
                     contentDescription = tr("添加", "Add"),
                     tint = PiTheme.palette.accent,
                     containerColor = PiTheme.palette.accent.copy(alpha = 0.14f),

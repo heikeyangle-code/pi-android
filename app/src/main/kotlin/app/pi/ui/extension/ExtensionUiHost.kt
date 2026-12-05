@@ -18,10 +18,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Info
-import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -49,6 +45,7 @@ import app.pi.ui.PiSessionViewModel
 import app.pi.ui.components.PiDepth
 import app.pi.ui.components.PiHaptic
 import app.pi.ui.components.PiIconTile
+import app.pi.ui.components.PiIcons
 import app.pi.ui.components.piClickable
 import app.pi.ui.components.piSurface
 import app.pi.ui.theme.PiMotion
@@ -240,9 +237,9 @@ private fun ExtensionSnack(
         Notice.Tone.Error -> palette.error
     }
     val icon = when (tone) {
-        Notice.Tone.Info -> Icons.Filled.Info
-        Notice.Tone.Warning -> Icons.Filled.Warning
-        Notice.Tone.Error -> Icons.Filled.Close
+        Notice.Tone.Info -> PiIcons.Info
+        Notice.Tone.Warning -> PiIcons.Warning
+        Notice.Tone.Error -> PiIcons.Close
     }
     val shape = RoundedCornerShape(ToastRadius)
     val currentOnDismiss by rememberUpdatedState(onDismiss)

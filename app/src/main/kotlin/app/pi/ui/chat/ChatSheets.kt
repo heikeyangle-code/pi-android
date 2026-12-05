@@ -21,11 +21,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -51,6 +46,7 @@ import app.pi.ui.components.PiDepth
 import app.pi.ui.components.PiHaptic
 import app.pi.ui.components.PiIcon
 import app.pi.ui.components.PiIconSize
+import app.pi.ui.components.PiIcons
 import app.pi.ui.components.PiSheet
 import app.pi.ui.components.PiSheetChromeMetrics
 import app.pi.ui.components.PiSpinner
@@ -138,7 +134,7 @@ fun ModelPickerSheet(
                         )
                     } else {
                         PiIcon(
-                            icon = Icons.Filled.Refresh,
+                            icon = PiIcons.Refresh,
                             size = PiIconSize.Control,
                             tint = palette.muted,
                             contentDescription = tr("刷新模型目录", "Refresh models"),
@@ -168,7 +164,7 @@ fun ModelPickerSheet(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 PiIcon(
-                    icon = Icons.Filled.Search,
+                    icon = PiIcons.Search,
                     size = PiIconSize.Control,
                     tint = palette.muted,
                     contentDescription = null,
@@ -214,7 +210,7 @@ fun ModelPickerSheet(
                         contentAlignment = Alignment.Center,
                     ) {
                         PiIcon(
-                            icon = Icons.Filled.Close,
+                            icon = PiIcons.Close,
                             size = PiIconSize.Inline,
                             tint = palette.muted,
                             contentDescription = tr("清空", "Clear"),
@@ -430,7 +426,7 @@ private fun ModelRow(model: PiResponses.ModelInfo, selected: Boolean, onClick: (
                     contentAlignment = Alignment.Center,
                 ) {
                     PiIcon(
-                        icon = Icons.Filled.Check,
+                        icon = PiIcons.Check,
                         size = PiIconSize.Inline,
                         tint = palette.contrastOn(palette.accent),
                         contentDescription = null,
@@ -585,7 +581,7 @@ fun ThinkingPickerSheet(
                                 contentAlignment = Alignment.Center,
                             ) {
                                 PiIcon(
-                                    icon = Icons.Filled.Check,
+                                    icon = PiIcons.Check,
                                     size = PiIconSize.Inline,
                                     tint = palette.contrastOn(checkBg),
                                     contentDescription = null,
@@ -627,7 +623,7 @@ private fun PersistTogglePill(persistAsDefault: Boolean, onToggle: () -> Unit) {
     ) {
         if (persistAsDefault) {
             PiIcon(
-                icon = Icons.Filled.Check,
+                icon = PiIcons.Check,
                 size = PiIconSize.Inline,
                 tint = palette.accent,
                 contentDescription = null,

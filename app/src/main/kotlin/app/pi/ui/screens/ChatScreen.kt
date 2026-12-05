@@ -19,6 +19,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.layout.onSizeChanged
 import app.pi.engine.PiEngineSession
 import app.pi.i18n.tr
+import app.pi.ui.components.PiIcons
 import app.pi.ui.extension.ExtensionHubShortcut
 import app.pi.ui.extension.ExtensionWidgetsSheet
 import app.pi.ui.extension.stripAnsiControls
@@ -58,9 +59,6 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.KeyboardArrowDown
-import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
@@ -2126,7 +2124,7 @@ internal fun ChatBody(
                 ) {
                     if (showUp) {
                         ScrollArrowButton(
-                            icon = Icons.Rounded.KeyboardArrowUp,
+                            icon = PiIcons.ChevronUp,
                             label = tr("回到顶部", "Scroll to top"),
                             dimmed = scrollButtonsDimmed,
                             onClick = {
@@ -2138,7 +2136,7 @@ internal fun ChatBody(
                     }
                     if (showDown) {
                         ScrollArrowButton(
-                            icon = Icons.Rounded.KeyboardArrowDown,
+                            icon = PiIcons.ChevronDown,
                             label = tr("回到最新", "Jump to latest"),
                             unreadCount = unseenRows,
                             dimmed = scrollButtonsDimmed,

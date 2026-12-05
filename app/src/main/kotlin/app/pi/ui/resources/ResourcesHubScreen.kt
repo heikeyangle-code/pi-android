@@ -13,20 +13,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.Article
-import androidx.compose.material.icons.filled.AutoAwesome
-import androidx.compose.material.icons.filled.Description
-import androidx.compose.material.icons.filled.Extension
-import androidx.compose.material.icons.filled.Flag
-import androidx.compose.material.icons.filled.GppMaybe
-import androidx.compose.material.icons.filled.Hub
-import androidx.compose.material.icons.filled.Inventory2
-import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
-import androidx.compose.material.icons.filled.Palette
-import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Tune
-import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -57,6 +43,7 @@ import app.pi.ui.PiTopBarIcon
 import app.pi.ui.components.PiDepth
 import app.pi.ui.components.PiHaptic
 import app.pi.ui.components.PiIconTile
+import app.pi.ui.components.PiIcons
 import app.pi.ui.components.PiSecondaryButton
 import app.pi.ui.components.PiSheet
 import app.pi.ui.components.piClickable
@@ -245,7 +232,7 @@ private fun Hub(
         title = tr("扩展与资源", "Extensions & Resources"),
         onBack = onBack,
         scrolled = scrolled,
-        actions = { PiTopBarIcon(onClick = { model.refresh() }, contentDescription = tr("刷新", "Refresh"), icon = Icons.Filled.Refresh) },
+        actions = { PiTopBarIcon(onClick = { model.refresh() }, contentDescription = tr("刷新", "Refresh"), icon = PiIcons.Refresh) },
     )
     val ov = overview(model.loaded, model.snapshot, model.effectiveLayer)
     val played = remember { mutableSetOf<Any>() }
@@ -315,10 +302,10 @@ private fun Hub(
                         ).forEachIndexed { i, (label, page, type) ->
                             if (i > 0) ModelsDivider(startIndent = 60.dp)
                             val icon = when (type) {
-                                Type.Extensions -> Icons.Filled.Extension
-                                Type.Skills -> Icons.Filled.AutoAwesome
-                                Type.Prompts -> Icons.Filled.Description
-                                Type.Themes -> Icons.Filled.Palette
+                                Type.Extensions -> PiIcons.Extension
+                                Type.Skills -> PiIcons.Sparkles
+                                Type.Prompts -> PiIcons.FileText
+                                Type.Themes -> PiIcons.Palette
                             }
                             HubRow(
                                 icon = icon,
@@ -334,7 +321,7 @@ private fun Hub(
                         }
                         ModelsDivider(startIndent = 60.dp)
                         HubRow(
-                            icon = Icons.AutoMirrored.Filled.Article,
+                            icon = PiIcons.FileText,
                             title = tr("上下文与系统提示", "Context & System Prompt"),
                             summary = if (model.hasLoaded) contextSummary(model) else "",
                             badge = null,
@@ -353,7 +340,7 @@ private fun Hub(
                 ModelsSectionLabel(tr("扩展包", "Packages"))
                 ModelsCard {
                     HubRow(
-                        icon = Icons.Filled.Inventory2,
+                        icon = PiIcons.Package,
                         title = tr("管理扩展包", "Manage Packages"),
                         summary = packagesSummary(model),
                         badge = ov.installFailures.takeIf { it > 0 }?.let { tr("$it 个没装上", "$it failed") },
@@ -372,7 +359,7 @@ private fun Hub(
                 ModelsCard {
                     Column {
                         HubRow(
-                            icon = Icons.Filled.Flag,
+                            icon = PiIcons.Flag,
                             title = tr("扩展运行时参数（flag）", "Extension Runtime Flags"),
                             summary = tr("查看扩展注册的 --flag 并即时修改当前值", "Inspect --flag options registered by extensions and update them live"),
                             badge = null,
@@ -380,7 +367,7 @@ private fun Hub(
                         )
                         ModelsDivider(startIndent = 60.dp)
                         HubRow(
-                            icon = Icons.Filled.Tune,
+                            icon = PiIcons.Tune,
                             title = tr("包安装与命令选项", "Package Install & Command Options"),
                             summary = tr("包安装镜像、/skill:name 命令、扩展启动参数、分析共享", "Package install mirror, /skill:name commands, startup flags, analytics"),
                             badge = null,
@@ -488,7 +475,7 @@ private fun HubRow(
         }
         badge?.let { TagPill(it, tone = PiTheme.palette.warning) }
         Icon(
-            Icons.AutoMirrored.Filled.KeyboardArrowRight,
+            PiIcons.ChevronRight,
             contentDescription = null,
             tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
             modifier = Modifier.size(18.dp),
@@ -523,7 +510,7 @@ private fun TrustCard(model: ResourcesModel, onSettingsSynced: () -> Unit, modif
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     PiIconTile(
-                        icon = if (st.trusted) Icons.Filled.VerifiedUser else Icons.Filled.GppMaybe,
+                        icon = if (st.trusted) PiIcons.Verified else PiIcons.ShieldAlert,
                         size = 34.dp,
                         iconSize = 19.dp,
                         tone = tone,

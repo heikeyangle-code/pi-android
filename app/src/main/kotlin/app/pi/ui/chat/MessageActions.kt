@@ -15,14 +15,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.AccountTree
-import androidx.compose.material.icons.filled.BookmarkBorder
-import androidx.compose.material.icons.filled.ContentCopy
-import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material.icons.filled.FormatQuote
-import androidx.compose.material.icons.filled.SelectAll
-import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -50,6 +42,7 @@ import app.pi.ui.components.PiHaptic
 import app.pi.ui.components.PiIcon
 import app.pi.ui.components.PiIconSize
 import app.pi.ui.components.PiIconTile
+import app.pi.ui.components.PiIcons
 import app.pi.ui.components.PiSheet
 import app.pi.ui.components.PiType
 import app.pi.ui.components.piClickable
@@ -192,7 +185,7 @@ private fun MessageActionSheet(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         MessageQuickTile(
-                            icon = Icons.Filled.ContentCopy,
+                            icon = PiIcons.Copy,
                             label = tr("复制全部", "Copy all"),
                             tint = palette.accent,
                             modifier = Modifier.weight(1f),
@@ -201,14 +194,14 @@ private fun MessageActionSheet(
                             onDismiss()
                         }
                         MessageQuickTile(
-                            icon = Icons.Filled.SelectAll,
+                            icon = PiIcons.SelectAll,
                             label = tr("选择复制", "Select & copy"),
                             tint = palette.mdLink,
                             modifier = Modifier.weight(1f),
                         ) { onOpenSelect() }
                         if (actions != null) {
                             MessageQuickTile(
-                                icon = Icons.Filled.FormatQuote,
+                                icon = PiIcons.Quote,
                                 label = tr("引用回复", "Quote"),
                                 tint = palette.success,
                                 modifier = Modifier.weight(1f),
@@ -233,7 +226,7 @@ private fun MessageActionSheet(
                         ) {
                             if (onEditAndFork != null) {
                                 MessageSheetRow(
-                                    icon = Icons.Filled.Edit,
+                                    icon = PiIcons.Edit,
                                     label = tr("编辑并从此分叉", "Edit & fork from here"),
                                     subtitle = tr("回到此处重新编辑，保留原分支", "Re-edit from this point while keeping the original branch"),
                                 ) {
@@ -243,7 +236,7 @@ private fun MessageActionSheet(
                                 MessageSheetDivider()
                             }
                             MessageSheetRow(
-                                icon = Icons.Filled.AccountTree,
+                                icon = PiIcons.Tree,
                                 label = tr("从这里继续（开新分支）", "Continue from here (new branch)"),
                                 subtitle = tr("在会话树中以此消息为起点继续对话", "Branch the session tree from this message"),
                             ) {
@@ -252,13 +245,13 @@ private fun MessageActionSheet(
                             }
                             MessageSheetDivider()
                             MessageSheetRow(
-                                icon = Icons.Filled.BookmarkBorder,
+                                icon = PiIcons.Bookmark,
                                 label = tr("添加 / 修改标签", "Add / edit label"),
                                 subtitle = tr("在会话树中快速定位此节点", "Bookmark this node in the session tree"),
                             ) { mode = Mode.Label }
                             MessageSheetDivider()
                             MessageSheetRow(
-                                icon = Icons.Filled.VisibilityOff,
+                                icon = PiIcons.VisibilityOff,
                                 label = tr("从模型上下文隐藏", "Hide from model context"),
                                 subtitle = tr("保留显示，但后续请求不再发给模型", "Keep visible in chat, omit from future model requests"),
                                 tint = palette.warning,

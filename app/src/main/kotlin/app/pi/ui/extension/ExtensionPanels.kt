@@ -20,12 +20,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.ContentCopy
-import androidx.compose.material.icons.rounded.TouchApp
-import androidx.compose.material.icons.rounded.Visibility
-import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -66,6 +60,7 @@ import app.pi.ui.components.PiHaptic
 import app.pi.ui.components.PiIcon
 import app.pi.ui.components.PiIconSize
 import app.pi.ui.components.PiIconTile
+import app.pi.ui.components.PiIcons
 import app.pi.ui.components.PiSectionHeader
 import app.pi.ui.components.PiSheet
 import app.pi.ui.components.PiType
@@ -150,7 +145,7 @@ fun ExtensionFooterStatusStrip(
         }
         val hideLabel = tr("收起状态栏", "Hide status bar")
         PiIconTile(
-            icon = Icons.Rounded.VisibilityOff,
+            icon = PiIcons.VisibilityOff,
             modifier = Modifier.piClickable(
                 role = Role.Button,
                 onClickLabel = hideLabel,
@@ -319,7 +314,7 @@ fun ExtensionWidgetsSheet(
                     contentAlignment = Alignment.Center,
                 ) {
                     PiIcon(
-                        icon = Icons.Rounded.Close,
+                        icon = PiIcons.Close,
                         size = PiIconSize.Control,
                         tint = palette.muted,
                         contentDescription = closeLabel,
@@ -441,7 +436,7 @@ fun ExtensionWidgetsSheet(
                                         contentAlignment = Alignment.Center,
                                     ) {
                                         PiIcon(
-                                            icon = Icons.Rounded.ContentCopy,
+                                            icon = PiIcons.Copy,
                                             size = PiIconSize.Inline,
                                             tint = palette.dim,
                                             contentDescription = copyLabel,
@@ -790,7 +785,7 @@ internal fun ExtensionPanelCard(
                             contentAlignment = Alignment.Center,
                         ) {
                             PiIcon(
-                                icon = Icons.Rounded.ContentCopy,
+                                icon = PiIcons.Copy,
                                 size = PiIconSize.Inline,
                                 tint = palette.muted,
                                 contentDescription = copyLabel,
@@ -980,7 +975,7 @@ private fun InteractPill(
         horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         PiIcon(
-            icon = Icons.Rounded.TouchApp,
+            icon = PiIcons.Touch,
             size = PiIconSize.Inline,
             tint = palette.accent,
             contentDescription = null,
@@ -1019,7 +1014,7 @@ private fun VisibilityTogglePill(hidden: Boolean, onClick: () -> Unit) {
         horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         PiIcon(
-            icon = if (hidden) Icons.Rounded.Visibility else Icons.Rounded.VisibilityOff,
+            icon = if (hidden) PiIcons.Visibility else PiIcons.VisibilityOff,
             size = PiIconSize.Inline,
             tint = if (!hidden) palette.accent else palette.muted,
             contentDescription = null,
@@ -1038,7 +1033,7 @@ private fun HideWidgetPill(onClick: () -> Unit) {
     val palette = PiTheme.palette
     val hideLabel = tr("收纳进扩展中心", "Hide to Extensions")
     PiIconTile(
-        icon = Icons.Rounded.VisibilityOff,
+        icon = PiIcons.VisibilityOff,
         modifier = Modifier.piClickable(
             role = Role.Button,
             onClickLabel = hideLabel,

@@ -13,37 +13,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
-import androidx.compose.material.icons.automirrored.rounded.OpenInNew
-import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.AlternateEmail
-import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.ContentCopy
-import androidx.compose.material.icons.rounded.ContentCut
-import androidx.compose.material.icons.rounded.ContentPaste
-import androidx.compose.material.icons.rounded.Delete
-import androidx.compose.material.icons.rounded.Dns
-import androidx.compose.material.icons.rounded.Download
-import androidx.compose.material.icons.rounded.DriveFileRenameOutline
-import androidx.compose.material.icons.rounded.Edit
-import androidx.compose.material.icons.rounded.FileCopy
-import androidx.compose.material.icons.rounded.Folder
-import androidx.compose.material.icons.rounded.FolderOpen
-import androidx.compose.material.icons.rounded.FolderSpecial
-import androidx.compose.material.icons.rounded.FolderZip
-import androidx.compose.material.icons.rounded.Home
-import androidx.compose.material.icons.rounded.Info
-import androidx.compose.material.icons.rounded.KeyboardArrowDown
-import androidx.compose.material.icons.rounded.KeyboardArrowUp
-import androidx.compose.material.icons.rounded.PhoneAndroid
-import androidx.compose.material.icons.rounded.Schedule
-import androidx.compose.material.icons.rounded.Share
-import androidx.compose.material.icons.rounded.SwapHoriz
-import androidx.compose.material.icons.rounded.Tune
-import androidx.compose.material.icons.rounded.Unarchive
-import androidx.compose.material.icons.rounded.UploadFile
-import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -85,6 +54,7 @@ import app.pi.ui.components.PiHaptic
 import app.pi.ui.components.PiIcon
 import app.pi.ui.components.PiIconSize
 import app.pi.ui.components.PiIconTile
+import app.pi.ui.components.PiIcons
 import app.pi.ui.components.PiSheetChromeMetrics
 import app.pi.ui.components.PiTactile
 import app.pi.ui.components.PiType
@@ -162,7 +132,7 @@ internal fun WorkspaceRootSheet(
                 titleColor = PiTheme.palette.accent,
                 lead = {
                     PiIcon(
-                        Icons.Rounded.Add,
+                        PiIcons.Add,
                         size = PiIconSize.Control,
                         tint = PiTheme.palette.accent,
                         contentDescription = null,
@@ -301,14 +271,14 @@ internal fun WorkspaceRowMenuSheet(
             MenuAction(
                 tr("重命名显示名", "Rename"),
                 onRename,
-                icon = Icons.Rounded.DriveFileRenameOutline,
+                icon = PiIcons.Rename,
             )
             WsHairline(startInset = WsIconHairlineStart)
             MenuAction(
                 if (entry.external) tr("从列表移除", "Remove from list") else tr("删除项目", "Delete project"),
                 onDelete,
                 destructive = true,
-                icon = Icons.Rounded.Delete,
+                icon = PiIcons.Delete,
             )
         }
     }
@@ -386,81 +356,81 @@ internal fun WorkspaceMenuSheet(
     ) {
         if (target.isDirectory) {
             WsCard {
-                MenuAction(tr("进入文件夹", "Open Folder"), onEnter, icon = Icons.Rounded.FolderOpen)
+                MenuAction(tr("进入文件夹", "Open Folder"), onEnter, icon = PiIcons.FolderOpen)
                 if (onOpenAsProject != null) {
                     WsHairline(startInset = WsIconHairlineStart)
                     MenuAction(
                         tr("设为当前项目", "Set as Active Project"),
                         onOpenAsProject,
-                        icon = Icons.Rounded.SwapHoriz,
+                        icon = PiIcons.Swap,
                     )
                 }
                 WsHairline(startInset = WsIconHairlineStart)
-                MenuAction(tr("在对话里引用（@）", "Mention in chat (@)"), onMention, icon = Icons.Rounded.AlternateEmail)
+                MenuAction(tr("在对话里引用（@）", "Mention in chat (@)"), onMention, icon = PiIcons.Mention)
             }
             Spacer(Modifier.height(10.dp))
             WsCard {
-                MenuAction(tr("复制", "Copy"), onCopy, icon = Icons.Rounded.ContentCopy)
+                MenuAction(tr("复制", "Copy"), onCopy, icon = PiIcons.Copy)
                 WsHairline(startInset = WsIconHairlineStart)
-                MenuAction(tr("剪切 / 移动", "Cut / Move"), onCut, icon = Icons.Rounded.ContentCut)
+                MenuAction(tr("剪切 / 移动", "Cut / Move"), onCut, icon = PiIcons.Cut)
                 WsHairline(startInset = WsIconHairlineStart)
-                MenuAction(tr("创建副本", "Duplicate"), onDuplicate, icon = Icons.Rounded.FileCopy)
+                MenuAction(tr("创建副本", "Duplicate"), onDuplicate, icon = PiIcons.FileCopy)
                 WsHairline(startInset = WsIconHairlineStart)
-                MenuAction(tr("重命名", "Rename"), onRename, icon = Icons.Rounded.DriveFileRenameOutline)
+                MenuAction(tr("重命名", "Rename"), onRename, icon = PiIcons.Rename)
                 WsHairline(startInset = WsIconHairlineStart)
-                MenuAction(tr("压缩为 ZIP", "Compress to ZIP"), onCompress, icon = Icons.Rounded.FolderZip)
+                MenuAction(tr("压缩为 ZIP", "Compress to ZIP"), onCompress, icon = PiIcons.FolderZip)
             }
             Spacer(Modifier.height(10.dp))
             WsCard {
-                MenuAction(tr("复制路径", "Copy path"), onCopyPath, icon = Icons.Rounded.ContentCopy)
+                MenuAction(tr("复制路径", "Copy path"), onCopyPath, icon = PiIcons.Copy)
                 WsHairline(startInset = WsIconHairlineStart)
-                MenuAction(tr("属性与详情", "Properties & details"), onProperties, icon = Icons.Rounded.Info)
+                MenuAction(tr("属性与详情", "Properties & details"), onProperties, icon = PiIcons.Info)
             }
             Spacer(Modifier.height(10.dp))
             WsCard {
-                MenuAction(tr("删除文件夹", "Delete folder"), onDelete, destructive = true, icon = Icons.Rounded.Delete)
+                MenuAction(tr("删除文件夹", "Delete folder"), onDelete, destructive = true, icon = PiIcons.Delete)
             }
         } else {
             WsCard {
-                MenuAction(tr("打开查看", "Open"), onOpen, icon = Icons.Rounded.Visibility)
+                MenuAction(tr("打开查看", "Open"), onOpen, icon = PiIcons.Visibility)
                 if (WorkspaceFiles.editableAsText(target.kind)) {
                     WsHairline(startInset = WsIconHairlineStart)
-                    MenuAction(tr("编辑", "Edit"), onEdit, icon = Icons.Rounded.Edit)
+                    MenuAction(tr("编辑", "Edit"), onEdit, icon = PiIcons.Edit)
                 }
                 WsHairline(startInset = WsIconHairlineStart)
-                MenuAction(tr("在对话里引用（@）", "Mention in chat (@)"), onMention, icon = Icons.Rounded.AlternateEmail)
+                MenuAction(tr("在对话里引用（@）", "Mention in chat (@)"), onMention, icon = PiIcons.Mention)
             }
             Spacer(Modifier.height(10.dp))
             WsCard {
-                MenuAction(tr("复制", "Copy"), onCopy, icon = Icons.Rounded.ContentCopy)
+                MenuAction(tr("复制", "Copy"), onCopy, icon = PiIcons.Copy)
                 WsHairline(startInset = WsIconHairlineStart)
-                MenuAction(tr("剪切 / 移动", "Cut / Move"), onCut, icon = Icons.Rounded.ContentCut)
+                MenuAction(tr("剪切 / 移动", "Cut / Move"), onCut, icon = PiIcons.Cut)
                 WsHairline(startInset = WsIconHairlineStart)
-                MenuAction(tr("创建副本", "Duplicate"), onDuplicate, icon = Icons.Rounded.FileCopy)
+                MenuAction(tr("创建副本", "Duplicate"), onDuplicate, icon = PiIcons.FileCopy)
                 WsHairline(startInset = WsIconHairlineStart)
-                MenuAction(tr("重命名", "Rename"), onRename, icon = Icons.Rounded.DriveFileRenameOutline)
+                MenuAction(tr("重命名", "Rename"), onRename, icon = PiIcons.Rename)
                 WsHairline(startInset = WsIconHairlineStart)
-                MenuAction(tr("压缩为 ZIP", "Compress to ZIP"), onCompress, icon = Icons.Rounded.FolderZip)
+                MenuAction(tr("压缩为 ZIP", "Compress to ZIP"), onCompress, icon = PiIcons.FolderZip)
                 if (onExtractZip != null) {
                     WsHairline(startInset = WsIconHairlineStart)
-                    MenuAction(tr("解压到当前目录", "Extract here"), onExtractZip, icon = Icons.Rounded.Unarchive)
+                    MenuAction(tr("解压到当前目录", "Extract here"), onExtractZip, icon = PiIcons.Unarchive)
                 }
             }
             Spacer(Modifier.height(10.dp))
             WsCard {
-                MenuAction(tr("分享文件", "Share file"), onShareFile, icon = Icons.Rounded.Share)
+                MenuAction(tr("分享文件", "Share file"), onShareFile, icon = PiIcons.Share)
                 WsHairline(startInset = WsIconHairlineStart)
-                MenuAction(tr("用其他应用打开", "Open with another app"), onOpenWithApp, icon = Icons.AutoMirrored.Rounded.OpenInNew)
+                MenuAction(tr("用其他应用打开", "Open with another app"), onOpenWithApp, icon = PiIcons.OpenInNew)
                 WsHairline(startInset = WsIconHairlineStart)
-                MenuAction(tr("导出到 Download", "Export to Downloads"), onExport, icon = Icons.Rounded.Download)
+                MenuAction(tr("导出到 Download", "Export to Downloads"), onExport, icon = PiIcons.Download)
                 WsHairline(startInset = WsIconHairlineStart)
-                MenuAction(tr("复制路径", "Copy path"), onCopyPath, icon = Icons.Rounded.ContentCopy)
+                MenuAction(tr("复制路径", "Copy path"), onCopyPath, icon = PiIcons.Copy)
                 WsHairline(startInset = WsIconHairlineStart)
-                MenuAction(tr("属性与详情", "Properties & details"), onProperties, icon = Icons.Rounded.Info)
+                MenuAction(tr("属性与详情", "Properties & details"), onProperties, icon = PiIcons.Info)
             }
             Spacer(Modifier.height(10.dp))
             WsCard {
-                MenuAction(tr("删除文件", "Delete file"), onDelete, destructive = true, icon = Icons.Rounded.Delete)
+                MenuAction(tr("删除文件", "Delete file"), onDelete, destructive = true, icon = PiIcons.Delete)
             }
         }
     }
@@ -557,7 +527,7 @@ internal fun WorkspaceNewSheet(
                 supporting = tr("支持多选任意文档、图片或代码，自动防重名。", "Select one or more files from your phone; auto-renames on conflict."),
                 glyph = {
                     PiIcon(
-                        Icons.Rounded.UploadFile,
+                        PiIcons.Upload,
                         size = PiIconSize.Control,
                         tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.84f),
                         contentDescription = null,
@@ -614,7 +584,7 @@ private fun NewChoice(
             )
         }
         PiIcon(
-            icon = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+            icon = PiIcons.ChevronRight,
             size = PiIconSize.Control,
             tint = PiTheme.palette.dim,
             contentDescription = null,
@@ -1098,7 +1068,7 @@ internal fun WorkspaceLocationSheet(
         QuickLocationItem(
             title = tr("当前项目", "Current Project"),
             subtitle = prettyProject,
-            icon = Icons.Rounded.FolderSpecial,
+            icon = PiIcons.FolderSpecial,
             active = sameFsAsProject && currentPath.trimEnd('/') == projectGuestPath.trimEnd('/'),
             onClick = {
                 onClose()
@@ -1108,7 +1078,7 @@ internal fun WorkspaceLocationSheet(
         QuickLocationItem(
             title = tr("容器根 /", "Container /"),
             subtitle = "/",
-            icon = Icons.Rounded.Dns,
+            icon = PiIcons.Server,
             active = !browsingHostFs && crumbs.isEmpty(),
             onClick = {
                 onClose()
@@ -1118,7 +1088,7 @@ internal fun WorkspaceLocationSheet(
         QuickLocationItem(
             title = tr("主目录", "Home ~"),
             subtitle = "/root",
-            icon = Icons.Rounded.Home,
+            icon = PiIcons.Home,
             active = !browsingHostFs && currentPath == "/root",
             onClick = {
                 onClose()
@@ -1128,7 +1098,7 @@ internal fun WorkspaceLocationSheet(
         QuickLocationItem(
             title = tr("Pi 配置", "Pi Config"),
             subtitle = "~/.pi/agent",
-            icon = Icons.Rounded.Tune,
+            icon = PiIcons.Tune,
             active = !browsingHostFs && currentPath == "/root/.pi/agent",
             onClick = {
                 onClose()
@@ -1138,7 +1108,7 @@ internal fun WorkspaceLocationSheet(
         QuickLocationItem(
             title = tr("临时目录", "Temp"),
             subtitle = "/tmp",
-            icon = Icons.Rounded.Schedule,
+            icon = PiIcons.Schedule,
             active = !browsingHostFs && currentPath == "/tmp",
             onClick = {
                 onClose()
@@ -1148,7 +1118,7 @@ internal fun WorkspaceLocationSheet(
         QuickLocationItem(
             title = tr("手机存储", "Phone Storage"),
             subtitle = "/storage/emulated/0",
-            icon = Icons.Rounded.PhoneAndroid,
+            icon = PiIcons.Phone,
             active = browsingHostFs && currentPath.startsWith("/storage/emulated/0"),
             onClick = {
                 onClose()
@@ -1218,7 +1188,7 @@ internal fun WorkspaceLocationSheet(
                 contentAlignment = Alignment.Center,
             ) {
                 PiIcon(
-                    icon = Icons.Rounded.ContentCopy,
+                    icon = PiIcons.Copy,
                     size = PiIconSize.Control,
                     tint = palette.accent,
                     contentDescription = tr("复制路径", "Copy path"),
@@ -1439,7 +1409,7 @@ internal fun WorkspaceClipboardBar(
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             PiIconTile(
-                icon = if (clipboard.mode == WorkspaceClipboardMode.Copy) Icons.Rounded.ContentCopy else Icons.Rounded.ContentCut,
+                icon = if (clipboard.mode == WorkspaceClipboardMode.Copy) PiIcons.Copy else PiIcons.Cut,
                 size = 34.dp,
                 iconSize = 17.dp,
                 shape = RoundedCornerShape(9.dp),
@@ -1481,7 +1451,7 @@ internal fun WorkspaceClipboardBar(
                     horizontalArrangement = Arrangement.spacedBy(5.dp),
                 ) {
                     PiIcon(
-                        icon = Icons.Rounded.ContentPaste,
+                        icon = PiIcons.Paste,
                         size = PiIconSize.Inline,
                         tint = MaterialTheme.colorScheme.surface,
                         contentDescription = null,
@@ -1507,7 +1477,7 @@ internal fun WorkspaceClipboardBar(
                 contentAlignment = Alignment.Center,
             ) {
                 PiIcon(
-                    icon = Icons.Rounded.Close,
+                    icon = PiIcons.Close,
                     size = PiIconSize.Control,
                     tint = PiTheme.palette.muted,
                     contentDescription = tr("取消", "Cancel"),
@@ -1556,7 +1526,7 @@ internal fun WorkspaceBatchActionBar(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             BatchDockAction(
-                icon = Icons.Rounded.AlternateEmail,
+                icon = PiIcons.Mention,
                 label = tr("@引用", "Mention"),
                 enabled = enabled,
                 destructive = false,
@@ -1564,7 +1534,7 @@ internal fun WorkspaceBatchActionBar(
                 modifier = Modifier.weight(1f),
             )
             BatchDockAction(
-                icon = Icons.Rounded.ContentCopy,
+                icon = PiIcons.Copy,
                 label = tr("复制", "Copy"),
                 enabled = enabled,
                 destructive = false,
@@ -1572,7 +1542,7 @@ internal fun WorkspaceBatchActionBar(
                 modifier = Modifier.weight(1f),
             )
             BatchDockAction(
-                icon = Icons.Rounded.ContentCut,
+                icon = PiIcons.Cut,
                 label = tr("剪切", "Cut"),
                 enabled = enabled,
                 destructive = false,
@@ -1580,7 +1550,7 @@ internal fun WorkspaceBatchActionBar(
                 modifier = Modifier.weight(1f),
             )
             BatchDockAction(
-                icon = Icons.Rounded.FolderZip,
+                icon = PiIcons.FolderZip,
                 label = tr("压缩", "Zip"),
                 enabled = enabled,
                 destructive = false,
@@ -1588,7 +1558,7 @@ internal fun WorkspaceBatchActionBar(
                 modifier = Modifier.weight(1f),
             )
             BatchDockAction(
-                icon = Icons.Rounded.Delete,
+                icon = PiIcons.Delete,
                 label = tr("删除", "Delete"),
                 enabled = enabled,
                 destructive = true,
@@ -1815,7 +1785,7 @@ private fun PropertyPathRow(
             contentAlignment = Alignment.Center,
         ) {
             PiIcon(
-                icon = Icons.Rounded.ContentCopy,
+                icon = PiIcons.Copy,
                 size = PiIconSize.Inline,
                 tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.80f),
                 contentDescription = tr("复制路径", "Copy path"),
@@ -1952,7 +1922,7 @@ internal fun SessionChangesSheet(
                                                 )
                                             }
                                             PiIcon(
-                                                icon = if (diffOpen) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown,
+                                                icon = if (diffOpen) PiIcons.ChevronUp else PiIcons.ChevronDown,
                                                 size = PiIconSize.Inline,
                                                 tint = if (diffOpen) palette.accent else palette.muted,
                                                 contentDescription = null,

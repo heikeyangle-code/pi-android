@@ -29,3 +29,7 @@ include(":protocol")
 
 // The Android application: Compose UI, runtime provisioning, device bridge.
 include(":app")
+
+// Macrobenchmark harness (com.android.test, targetProjectPath = ":app"): cold-start
+// StartupTimingMetric only — no app code is referenced from here.
+include(":benchmark")

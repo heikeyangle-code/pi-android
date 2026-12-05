@@ -6,14 +6,6 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Extension
-import androidx.compose.material.icons.filled.Info
-import androidx.compose.material.icons.filled.Memory
-import androidx.compose.material.icons.filled.PhoneAndroid
-import androidx.compose.material.icons.filled.SystemUpdate
-import androidx.compose.material.icons.filled.Terminal
-import androidx.compose.material.icons.filled.Timeline
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -27,8 +19,12 @@ import androidx.compose.ui.unit.dp
 import app.pi.i18n.PiLocale
 import app.pi.i18n.tr
 import app.pi.ui.PiTopBar
+import app.pi.ui.components.PiIcons
 import app.pi.ui.theme.PiSpacing
 import app.pi.ui.theme.PiTheme
+import app.pi.ui.theme.LocalPiSharedScope
+import app.pi.ui.theme.PiSharedKeys
+import app.pi.ui.theme.piSharedBounds
 import app.pi.ui.theme.piStagger
 import app.pi.update.AppUpdater
 import kotlinx.coroutines.Dispatchers
@@ -207,7 +203,7 @@ fun SettingsHome(
                         HomeEntry(
                             tr("模型与供应商", "Models & Providers"),
                             tr("订阅登录、API Key、自定义模型、思考等级与缓存", "Subscriptions, API keys, custom models, thinking level, and caching"),
-                            Icons.Filled.Timeline,
+                            PiIcons.Timeline,
                             palette.accent,
                             it,
                         )
@@ -216,7 +212,7 @@ fun SettingsHome(
                         HomeEntry(
                             tr("MCP 服务器", "MCP Servers"),
                             tr("接入外部工具服务器：连接检测、OAuth 登录、暴露方式", "External tool servers: health checks, OAuth login, tool exposure"),
-                            Icons.Filled.Extension,
+                            PiIcons.Extension,
                             palette.mdLink,
                             it,
                         )
@@ -247,7 +243,7 @@ fun SettingsHome(
                                     "Engine status, container runtime (proot / proroot / tawcroot), self-check & diagnostics",
                                 ),
                                 onClick = onOpenRuntime,
-                                leadingIcon = Icons.Filled.Memory,
+                                leadingIcon = PiIcons.Memory,
                                 leadingTint = palette.accent,
                             )
                         }
@@ -258,7 +254,7 @@ fun SettingsHome(
                                 title = tr("设备能力", "Device Capabilities"),
                                 supporting = capSupporting,
                                 onClick = onOpenDeviceCapabilities,
-                                leadingIcon = Icons.Filled.PhoneAndroid,
+                                leadingIcon = PiIcons.Phone,
                                 leadingTint = palette.success,
                                 trailingBadge = if (capUsable > 0) {
                                     { PiSettingsBadge(label = "$capUsable/${capStates.size}", tone = palette.success) }
@@ -274,7 +270,7 @@ fun SettingsHome(
                                 title = tr("内置终端", "Built-in Terminal"),
                                 supporting = tr("打开内置原生多标签 Linux 终端（后台常驻）", "Open built-in native multi-tab Linux terminal"),
                                 onClick = onOpenTerminal,
-                                leadingIcon = Icons.Filled.Terminal,
+                                leadingIcon = PiIcons.Terminal,
                                 leadingTint = palette.accent,
                             )
                         }
@@ -293,7 +289,7 @@ fun SettingsHome(
                                     tr("当前版本 v$currentVer · 检查并原地覆盖安装新版", "Current v$currentVer · Check & install updates in-app")
                                 },
                                 onClick = onOpenUpdate,
-                                leadingIcon = Icons.Filled.SystemUpdate,
+                                leadingIcon = PiIcons.SystemUpdate,
                                 leadingTint = if (hasNew) palette.success else palette.borderAccent,
                                 trailingBadge = if (hasNew && !newVer.isNullOrBlank()) {
                                     { PiSettingsBadge(label = "v$newVer", tone = palette.success) }
@@ -308,7 +304,7 @@ fun SettingsHome(
                                 title = tr("开源许可", "Open Source Licenses"),
                                 supporting = tr("查看第三方依赖与开源协议声明", "View third-party dependencies and license notices"),
                                 onClick = onOpenLicenses,
-                                leadingIcon = Icons.Filled.Info,
+                                leadingIcon = PiIcons.Info,
                                 leadingTint = palette.muted,
                             )
                         }
@@ -419,11 +415,24 @@ private fun GroupEntry(
     onClick: () -> Unit,
 ) {
     val summary = remember(store, group.id, freshness, PiLocale.isZh) { group.summary(store) }
+    val sharedScope = LocalPiSharedScope.current
     PiSettingsEntryRow(
         title = group.title,
         supporting = summary,
         onClick = onClick,
         leadingIcon = group.icon,
         leadingTint = tint,
+        // The row stays where it is; only its **title** travels into the next screen's
+        // top bar. Marking the whole row would make the row itself fly, which is not
+        // what the user tapped — and it would drag the icon tile and the chevron along
+        // with it. `null` here is the wide two-pane window, where the row is still on
+        // screen beside the detail and nothing needs to travel.
+        titleModifier = if (sharedScope != null) {
+            with(sharedScope.shared) {
+                piSharedBounds(PiSharedKeys.settingsRow(group.id), sharedScope.visibility)
+            }
+        } else {
+            Modifier
+        },
     )
 }
