@@ -2815,10 +2815,17 @@ private fun PromptHistorySheet(
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(PiShapes.cardInner)
-                            .background(MaterialTheme.colorScheme.surfaceContainer)
-                            .border(PiSpacing.hairlineThin, palette.borderMuted.copy(alpha = 0.5f), PiShapes.cardInner)
-                            .clickable(onClickLabel = tr("填入输入框", "Fill composer")) { onPick(text) }
+                            .piSurface(
+                                depth = PiDepth.Flat,
+                                shape = PiShapes.cardInner,
+                                containerColor = MaterialTheme.colorScheme.surfaceContainer,
+                                borderColor = palette.borderMuted.copy(alpha = 0.5f),
+                                borderWidth = PiSpacing.hairlineThin,
+                            )
+                            .piClickable(
+                                onClickLabel = tr("填入输入框", "Fill composer"),
+                                haptic = PiHaptic.Tick,
+                            ) { onPick(text) }
                             .padding(horizontal = 12.dp, vertical = 10.dp),
                     ) {
                         Text(
