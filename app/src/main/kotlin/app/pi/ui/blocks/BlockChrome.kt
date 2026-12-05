@@ -319,6 +319,11 @@ internal val BlockCardShape = PiShapes.card
  *   10 dp); the tool card passes its own 8 dp because v2 tightens *that* card, and the
  *   diff card now passes the same 8 dp (it sits beside the `edit` card it came from).
  *   The 10 dp default is shared by the error and custom cards.
+ * @param depth the material level. [PiDepth.Flat] stays the default — the transcript's
+ *   cards are content inside a conversation, so a settled row casts nothing — and a card
+ *   whose *state* is the focus (a running tool call) passes [PiDepth.Raised] to float
+ *   above the rows it sits between. That difference is the whole hierarchy: Flat content,
+ *   Raised focus.
  */
 @Composable
 internal fun BlockCard(
@@ -333,6 +338,7 @@ internal fun BlockCard(
      */
     padding: PaddingValues = PaddingValues(PiSpacing.cardPadding),
     shape: Shape = BlockCardShape,
+    depth: PiDepth = PiDepth.Flat,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     Surface(
@@ -343,7 +349,7 @@ internal fun BlockCard(
                 // surfaces floating over it: Flat means "no shadow", so a row that
                 // scrolls under another never casts onto it and no extra render
                 // layer is spent on a card that fills the width.
-                depth = PiDepth.Flat,
+                depth = depth,
                 shape = shape,
                 containerColor = color,
                 borderColor = borderColor,

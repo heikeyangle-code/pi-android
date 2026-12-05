@@ -18,7 +18,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -43,8 +42,11 @@ import app.pi.i18n.tr
 import app.pi.protocol.PiImage
 import app.pi.protocol.ToolCall
 import app.pi.protocol.ToolStatus
+import app.pi.ui.components.PiDepth
 import app.pi.ui.components.PiIcons
+import app.pi.ui.theme.PiMotion
 import app.pi.ui.theme.PiPalette
+import app.pi.ui.theme.PiShapes
 import app.pi.ui.theme.PiSpacing
 import app.pi.ui.theme.PiTheme
 import app.pi.ui.theme.StateTone
@@ -356,13 +358,16 @@ internal fun ToolHeader(
         rememberInfiniteTransition(label = "tool-run").animateFloat(
             initialValue = 0.25f,
             targetValue = 0.95f,
-            animationSpec = infiniteRepeatable(tween(800), RepeatMode.Reverse),
+            animationSpec = infiniteRepeatable(
+                animation = tween(TOOL_RUN_PULSE_MS, easing = PiMotion.emphasized),
+                repeatMode = RepeatMode.Reverse,
+            ),
             label = "tool-run-alpha",
         )
     } else {
         null
     }
-    val chevronAngle = animateFloatAsState(if (expanded) 90f else 0f, tween(160), label = "tool-chevron")
+    val chevronAngle = animateFloatAsState(if (expanded) 90f else 0f, PiMotion.tweenQuick(), label = "tool-chevron")
 
     Row(
         modifier = modifier
@@ -370,16 +375,17 @@ internal fun ToolHeader(
             .semantics { contentDescription = "${toolStateLabel(state)} $title" },
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        if (state == ToolState.Running) {
-            Box(
-                modifier = Modifier
-                    .size(6.dp)
-                    .graphicsLayer { alpha = runningPulse?.value ?: 0.8f }
-                    .clip(CircleShape)
-                    .background(accent),
-            )
-            Spacer(Modifier.width(6.dp))
-        }
+        // 状态圆点对四种状态**都**画（语义色是唯一的状态通道，不靠加粗）：
+        // 运行中呼吸、结束/失败/被拒各自落进 success / error / 中性色，
+        // 卡片左侧因此永远有一个可读的焦点，而不是只有运行中才突然出现一颗。
+        Box(
+            modifier = Modifier
+                .size(6.dp)
+                .graphicsLayer { alpha = if (state == ToolState.Running) runningPulse?.value ?: 0.8f else 1f }
+                .clip(CircleShape)
+                .background(accent),
+        )
+        Spacer(Modifier.width(TOOL_HEADER_GAP))
         Text(
             text = title,
             style = PiTheme.text.monoSmall.copy(fontWeight = FontWeight.Bold),
@@ -423,6 +429,9 @@ internal fun ToolHeader(
 
 /** `06 §2` 工具卡 标题行 `gap:7`. One consumer, one spelling. */
 private val TOOL_HEADER_GAP = 7.dp
+
+/** 运行中工具卡圆点的呼吸周期：一次状态动画的时长，不是手势曲线，保留原值。 */
+private const val TOOL_RUN_PULSE_MS = 800
 
 /**
  * The reading a tool card prints at its header's right end: **how long the call took and
@@ -639,6 +648,10 @@ internal fun ToolCard(
             // LazyColumn 内不挂 animateContentSize：运行中流式输出与收起锚点（anchor.onCollapse）
             // 都不再被 160ms 高度动画拉扯，展开/收起大工具输出零掉帧、零回跳。
             modifier = if (expandable) Modifier.toggleContent(expanded, onToggle) else Modifier,
+            // 层级差就是状态：已结束的工具卡是 Flat 内容（不投影、不抢注意力），
+            // 运行中的那一枚升为 Raised 悬浮 —— 浅色主题多一层柔影、深色主题多一道顶缘高光，
+            // 整条转录里只有它浮起来，焦点不需要靠加粗去抢。
+            depth = if (state == ToolState.Running) PiDepth.Raised else PiDepth.Flat,
             // 已结束的工具卡去掉彩色描边，纯靠语义色底 + 左侧状态圆点自然分层（干净克制、对齐官方 Pi）；
             // 仅在运行中保留一层极轻细边突出活跃态，结束后自动消隐。
             borderColor = if (state == ToolState.Running) stateAccent.copy(alpha = 0.28f) else null,
@@ -649,7 +662,7 @@ internal fun ToolCard(
     }
 }
 
-internal val TOOL_CARD_SHAPE = RoundedCornerShape(12.dp)
+internal val TOOL_CARD_SHAPE = PiShapes.cardInner
 
 /**
  * The long-press actions of §4.8, shared by every tool card: the command, the output, and

@@ -49,9 +49,11 @@ compose-ui-graphics = { module = "androidx.compose.ui:ui-graphics" }
 compose-ui-tooling = { module = "androidx.compose.ui:ui-tooling" }
 compose-ui-tooling-preview = { module = "androidx.compose.ui:ui-tooling-preview" }
 compose-material3 = { module = "androidx.compose.material3:material3" }
-compose-material-icons = { module = "androidx.compose.material:material-icons-extended" }
 # The app's icon family. Lucide: one 24dp grid, one 2dp stroke, round caps, no filled
 # variants — see ui/components/PiIcons.kt for why the app stopped using Material icons.
+# `androidx.compose.material:material-icons-extended` was removed in the same change:
+# the last code reference went with the Lucide migration, and the artifact is ~10 MB of
+# dex that the app no longer touches.
 icons-lucide = { module = "com.composables:icons-lucide", version.ref = "iconsLucide" }
 compose-foundation = { module = "androidx.compose.foundation:foundation" }
 core-ktx = { module = "androidx.core:core-ktx", version.ref = "coreKtx" }

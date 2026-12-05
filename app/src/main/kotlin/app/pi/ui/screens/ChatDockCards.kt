@@ -1,5 +1,10 @@
 package app.pi.ui.screens
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -30,6 +35,7 @@ import app.pi.ui.chat.mergeRestoredQueue
 import app.pi.ui.extension.ExtensionWidgetStack
 import app.pi.ui.extension.ExtensionWorkingStrip
 import app.pi.ui.extension.PLACEMENT_BELOW
+import app.pi.ui.theme.PiMotion
 import app.pi.ui.theme.PiSpacing
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -65,10 +71,10 @@ internal fun ChatDockStatusAndWidgets(
     }
 
     Column(modifier = Modifier.fillMaxWidth()) {
-        androidx.compose.animation.AnimatedVisibility(
+        AnimatedVisibility(
             visible = state.meta.compacting,
-            enter = androidx.compose.animation.expandVertically(androidx.compose.animation.core.tween(170)) + androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(150)),
-            exit = androidx.compose.animation.shrinkVertically(androidx.compose.animation.core.tween(140)) + androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(120)),
+            enter = expandVertically(PiMotion.tweenQuick()) + fadeIn(PiMotion.tweenQuick()),
+            exit = shrinkVertically(PiMotion.tweenFast()) + fadeOut(PiMotion.tweenFast()),
         ) {
             StatusActionRow(
                 text = tr("正在压缩上下文…", "Compacting context…"),
@@ -76,10 +82,10 @@ internal fun ChatDockStatusAndWidgets(
                 onAction = { session.abortCompaction() },
             )
         }
-        androidx.compose.animation.AnimatedVisibility(
+        AnimatedVisibility(
             visible = state.meta.retrying,
-            enter = androidx.compose.animation.expandVertically(androidx.compose.animation.core.tween(170)) + androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(150)),
-            exit = androidx.compose.animation.shrinkVertically(androidx.compose.animation.core.tween(140)) + androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(120)),
+            enter = expandVertically(PiMotion.tweenQuick()) + fadeIn(PiMotion.tweenQuick()),
+            exit = shrinkVertically(PiMotion.tweenFast()) + fadeOut(PiMotion.tweenFast()),
         ) {
             val attempt = state.meta.retryAttempt.coerceAtLeast(1)
             StatusActionRow(
@@ -88,10 +94,10 @@ internal fun ChatDockStatusAndWidgets(
                 onAction = { session.abortRetry() },
             )
         }
-        androidx.compose.animation.AnimatedVisibility(
+        AnimatedVisibility(
             visible = state.queueSteering > 0 || state.queueFollowUp > 0,
-            enter = androidx.compose.animation.expandVertically(androidx.compose.animation.core.tween(170)) + androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(150)),
-            exit = androidx.compose.animation.shrinkVertically(androidx.compose.animation.core.tween(140)) + androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(120)),
+            enter = expandVertically(PiMotion.tweenQuick()) + fadeIn(PiMotion.tweenQuick()),
+            exit = shrinkVertically(PiMotion.tweenFast()) + fadeOut(PiMotion.tweenFast()),
         ) {
             QueueRow(
                 steering = state.queueSteering,
@@ -108,10 +114,10 @@ internal fun ChatDockStatusAndWidgets(
         }
 
         val exported = state.exported
-        androidx.compose.animation.AnimatedVisibility(
+        AnimatedVisibility(
             visible = exported != null,
-            enter = androidx.compose.animation.expandVertically(androidx.compose.animation.core.tween(170)) + androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(150)),
-            exit = androidx.compose.animation.shrinkVertically(androidx.compose.animation.core.tween(140)) + androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(120)),
+            enter = expandVertically(PiMotion.tweenQuick()) + fadeIn(PiMotion.tweenQuick()),
+            exit = shrinkVertically(PiMotion.tweenFast()) + fadeOut(PiMotion.tweenFast()),
         ) {
             exported?.let { exp ->
                 ExportDeliveryRow(
@@ -147,12 +153,10 @@ internal fun ChatDockStatusAndWidgets(
         )
 
         // 官方 widgetContainerAbove：默认直接显示（进度条/Todo/调试器第一时间可见），软键盘弹起时平滑让位
-        androidx.compose.animation.AnimatedVisibility(
+        AnimatedVisibility(
             visible = !imeVisible && aboveWidgets.isNotEmpty(),
-            enter = androidx.compose.animation.expandVertically(androidx.compose.animation.core.tween(150)) +
-                androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(130)),
-            exit = androidx.compose.animation.shrinkVertically(androidx.compose.animation.core.tween(130)) +
-                androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(110)),
+            enter = expandVertically(PiMotion.tweenQuick()) + fadeIn(PiMotion.tweenQuick()),
+            exit = shrinkVertically(PiMotion.tweenFast()) + fadeOut(PiMotion.tweenFast()),
         ) {
             ExtensionWidgetStack(
                 widgets = aboveWidgets,
@@ -162,10 +166,10 @@ internal fun ChatDockStatusAndWidgets(
             )
         }
 
-        androidx.compose.animation.AnimatedVisibility(
+        AnimatedVisibility(
             visible = state.bash != null,
-            enter = androidx.compose.animation.expandVertically(androidx.compose.animation.core.tween(170)) + androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(150)),
-            exit = androidx.compose.animation.shrinkVertically(androidx.compose.animation.core.tween(140)) + androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(120)),
+            enter = expandVertically(PiMotion.tweenQuick()) + fadeIn(PiMotion.tweenQuick()),
+            exit = shrinkVertically(PiMotion.tweenFast()) + fadeOut(PiMotion.tweenFast()),
         ) {
             state.bash?.let { bashRun ->
                 BashPanel(
@@ -177,10 +181,10 @@ internal fun ChatDockStatusAndWidgets(
             }
         }
 
-        androidx.compose.animation.AnimatedVisibility(
+        AnimatedVisibility(
             visible = attachments.isNotEmpty(),
-            enter = androidx.compose.animation.expandVertically(androidx.compose.animation.core.tween(160)) + androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(140)),
-            exit = androidx.compose.animation.shrinkVertically(androidx.compose.animation.core.tween(130)) + androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(110)),
+            enter = expandVertically(PiMotion.tweenQuick()) + fadeIn(PiMotion.tweenQuick()),
+            exit = shrinkVertically(PiMotion.tweenFast()) + fadeOut(PiMotion.tweenFast()),
         ) {
             Row(
                 Modifier
