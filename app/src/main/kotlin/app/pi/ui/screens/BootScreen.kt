@@ -32,15 +32,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.automirrored.filled.ArrowForward
-import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.ContentCopy
-import androidx.compose.material.icons.filled.ErrorOutline
-import androidx.compose.material.icons.filled.ExpandLess
-import androidx.compose.material.icons.filled.ExpandMore
-import androidx.compose.material.icons.filled.Refresh
 import app.pi.engine.EngineFailure
 import app.pi.runtime.DualSystemSwitchState
 import androidx.compose.material3.HorizontalDivider
@@ -66,6 +57,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
+import app.pi.ui.components.PiIcons
 import app.pi.ui.components.PiTactile
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
@@ -234,7 +226,7 @@ fun BootScreen(
                             PiTactile.tick(view)
                             onRetry()
                         },
-                        icon = Icons.AutoMirrored.Filled.ArrowForward,
+                        icon = PiIcons.ArrowForward,
                     )
                 }
 
@@ -376,7 +368,7 @@ private fun BootEmblem(
 
     if (failed) {
         PiIconTile(
-            icon = Icons.Filled.ErrorOutline,
+            icon = PiIcons.Error,
             size = 68.dp,
             iconSize = 30.dp,
             tone = palette.error,
@@ -654,7 +646,7 @@ private fun MilestoneRow(
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(
-                            imageVector = Icons.Filled.Check,
+                            imageVector = PiIcons.Check,
                             contentDescription = null,
                             tint = palette.success,
                             modifier = Modifier.size(11.dp),
@@ -771,7 +763,7 @@ private fun FirstInstallSystemCard(
                 BootButton(
                     label = actionLabel,
                     onClick = onClick,
-                    icon = Icons.AutoMirrored.Filled.ArrowForward,
+                    icon = PiIcons.ArrowForward,
                     modifier = Modifier.fillMaxWidth(),
                 )
             }
@@ -919,7 +911,7 @@ private fun BootFailureCard(failure: EngineFailure) {
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
                         PiIcon(
-                            icon = if (detailsExpanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
+                            icon = if (detailsExpanded) PiIcons.ExpandLess else PiIcons.ExpandMore,
                             size = PiIconSize.Control,
                             tint = palette.muted,
                             contentDescription = null,
@@ -967,7 +959,7 @@ private fun BootFailureCard(failure: EngineFailure) {
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
                         PiIcon(
-                            icon = if (copied) Icons.Filled.Check else Icons.Filled.ContentCopy,
+                            icon = if (copied) PiIcons.Check else PiIcons.Copy,
                             size = PiIconSize.Inline,
                             tint = if (copied) palette.success else MaterialTheme.colorScheme.onSurfaceVariant,
                             contentDescription = null,
@@ -1044,9 +1036,9 @@ private fun BootFallbackButton(
         ) {
             PiIcon(
                 icon = if (fallback.isReturnFromSwitch) {
-                    Icons.AutoMirrored.Filled.ArrowBack
+                    PiIcons.ArrowBack
                 } else {
-                    Icons.AutoMirrored.Filled.ArrowForward
+                    PiIcons.ArrowForward
                 },
                 size = PiIconSize.Control,
                 tint = palette.accent,
@@ -1070,7 +1062,7 @@ private fun BootButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     destructive: Boolean = false,
-    icon: ImageVector? = Icons.Filled.Refresh,
+    icon: ImageVector? = PiIcons.Refresh,
 ) {
     val palette = PiTheme.palette
     val shape = RoundedCornerShape(12.dp)

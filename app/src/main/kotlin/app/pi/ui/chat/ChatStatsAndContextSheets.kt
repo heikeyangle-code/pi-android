@@ -17,9 +17,6 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Compress
-import androidx.compose.material.icons.filled.Info
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -43,6 +40,7 @@ import app.pi.ui.components.PiDepth
 import app.pi.ui.components.PiHaptic
 import app.pi.ui.components.PiIcon
 import app.pi.ui.components.PiIconSize
+import app.pi.ui.components.PiIcons
 import app.pi.ui.components.PiSheet
 import app.pi.ui.components.PiType
 import app.pi.ui.components.piClickable
@@ -114,7 +112,7 @@ fun ContextSheet(
                             horizontalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
                             PiIcon(
-                                icon = Icons.Filled.Compress,
+                                icon = PiIcons.Compress,
                                 size = PiIconSize.Inline,
                                 tint = palette.contrastOn(palette.accent),
                                 contentDescription = null,

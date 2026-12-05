@@ -13,9 +13,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -39,6 +36,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.pi.i18n.tr
 import app.pi.protocol.Notice
+import app.pi.ui.components.PiIcons
 import app.pi.ui.extension.ExtensionSpans
 import app.pi.ui.extension.chromeSpans
 import app.pi.ui.extension.chromeText
@@ -224,7 +222,7 @@ fun NoticeBlock(
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Icon(
-                                    imageVector = if (copied) Icons.Filled.Check else Icons.Filled.ContentCopy,
+                                    imageVector = if (copied) PiIcons.Check else PiIcons.Copy,
                                     contentDescription = tr("复制", "Copy"),
                                     tint = if (copied) palette.success else palette.muted.copy(alpha = 0.68f),
                                     modifier = Modifier.size(13.dp),

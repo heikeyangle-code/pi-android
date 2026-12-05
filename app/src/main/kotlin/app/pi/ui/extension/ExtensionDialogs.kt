@@ -24,13 +24,6 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
-import androidx.compose.material.icons.automirrored.rounded.List
-import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.ContentPaste
-import androidx.compose.material.icons.rounded.Edit
-import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -63,6 +56,7 @@ import app.pi.ui.components.PiIcon
 import app.pi.ui.components.PiIconSize
 import app.pi.ui.components.PiIconTile
 import app.pi.ui.components.LocalPiSheetDismiss
+import app.pi.ui.components.PiIcons
 import app.pi.ui.components.PiSheet
 import app.pi.ui.components.PiSheetChromeMetrics
 import app.pi.ui.components.piClickable
@@ -384,7 +378,7 @@ private fun SelectOptionRow(
         }
         if (!isNav) {
             PiIcon(
-                icon = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                icon = PiIcons.ChevronRight,
                 size = PiIconSize.Control,
                 tint = palette.dim.copy(alpha = 0.72f),
                 contentDescription = null,
@@ -468,7 +462,7 @@ private fun EditorSheetContent(
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     PiIcon(
-                        icon = Icons.Rounded.ContentPaste,
+                        icon = PiIcons.Paste,
                         size = PiIconSize.Inline,
                         tint = PiTheme.palette.accent,
                         contentDescription = null,
@@ -500,7 +494,7 @@ private fun EditorSheetContent(
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
                         PiIcon(
-                            icon = Icons.Rounded.Close,
+                            icon = PiIcons.Close,
                             size = PiIconSize.Inline,
                             tint = PiTheme.palette.muted,
                             contentDescription = null,
@@ -551,9 +545,9 @@ private fun DialogHeading(
         (dialog.blockedKind == null && dialog.method == ExtensionDialogMethod.Confirm)
     val isLogin = dialog.blockedKind == "login"
     val (icon, badgeTint) = when {
-        isPermission -> Icons.Rounded.Warning to palette.warning
-        dialog.method == ExtensionDialogMethod.Select -> Icons.AutoMirrored.Rounded.List to palette.accent
-        else -> Icons.Rounded.Edit to palette.accent
+        isPermission -> PiIcons.Warning to palette.warning
+        dialog.method == ExtensionDialogMethod.Select -> PiIcons.List to palette.accent
+        else -> PiIcons.Edit to palette.accent
     }
     val kindLabel = when {
         isPermission -> tr("权限确认", "Permission")
@@ -646,7 +640,7 @@ private fun DialogHeading(
             val closeLabel = tr("关闭", "Close")
             val sheetDismiss = LocalPiSheetDismiss.current
             PiIconTile(
-                icon = Icons.Rounded.Close,
+                icon = PiIcons.Close,
                 modifier = Modifier.piClickable(
                     role = Role.Button,
                     onClickLabel = closeLabel,
@@ -864,7 +858,7 @@ private fun ExtField(
                 contentAlignment = Alignment.Center,
             ) {
                 PiIcon(
-                    icon = Icons.Rounded.Close,
+                    icon = PiIcons.Close,
                     size = PiIconSize.Inline,
                     tint = palette.dim,
                     contentDescription = clearLabel,

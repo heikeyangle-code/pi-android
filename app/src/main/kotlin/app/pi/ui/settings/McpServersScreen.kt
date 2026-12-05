@@ -21,15 +21,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.ContentPaste
-import androidx.compose.material.icons.filled.ErrorOutline
-import androidx.compose.material.icons.filled.Extension
-import androidx.compose.material.icons.filled.Hub
-import androidx.compose.material.icons.filled.Language
-import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -60,6 +51,7 @@ import app.pi.ui.PiTopBarIcon
 import app.pi.ui.components.PiDepth
 import app.pi.ui.components.PiHaptic
 import app.pi.ui.components.PiIconTile
+import app.pi.ui.components.PiIcons
 import app.pi.ui.components.PiPrimaryButton
 import app.pi.ui.components.PiSecondaryButton
 import app.pi.ui.components.PiSheet
@@ -384,7 +376,7 @@ internal fun McpServersScreen(
                         editing = Editing(null, PiMcpConfig.Draft(http = true, url = "https://"))
                     },
                     contentDescription = tr("添加服务器", "Add Server"),
-                    icon = Icons.Filled.Add,
+                    icon = PiIcons.Add,
                 )
             },
         )
@@ -439,7 +431,7 @@ internal fun McpServersScreen(
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
                             PiIconTile(
-                                icon = Icons.Filled.Hub,
+                                icon = PiIcons.Network,
                                 size = 38.dp,
                                 iconSize = 19.dp,
                                 containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -1158,7 +1150,7 @@ private fun McpServerRow(
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
-                    imageVector = if (isHttp) Icons.Filled.Language else Icons.Filled.Terminal,
+                    imageVector = if (isHttp) PiIcons.Language else PiIcons.Terminal,
                     contentDescription = null,
                     tint = if (server.enabled) MaterialTheme.colorScheme.onSurface else palette.muted,
                     modifier = Modifier.size(18.dp),
@@ -1335,7 +1327,7 @@ private fun ExtensionMcpServerRow(
             contentAlignment = Alignment.Center,
         ) {
             Icon(
-                imageVector = Icons.Filled.Extension,
+                imageVector = PiIcons.Extension,
                 contentDescription = null,
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.size(18.dp),
@@ -1456,13 +1448,13 @@ private fun McpOAuthSheet(
                             color = palette.accent,
                         )
                         LoginUi.Phase.Done -> Icon(
-                            Icons.Filled.CheckCircle,
+                            PiIcons.CheckCircle,
                             contentDescription = null,
                             tint = palette.success,
                             modifier = Modifier.size(20.dp),
                         )
                         LoginUi.Phase.Failed -> Icon(
-                            Icons.Filled.ErrorOutline,
+                            PiIcons.Error,
                             contentDescription = null,
                             tint = palette.error,
                             modifier = Modifier.size(20.dp),
@@ -1609,7 +1601,7 @@ private fun McpOAuthSheet(
                                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                                 ) {
                                     Icon(
-                                        Icons.Filled.ContentPaste,
+                                        PiIcons.Paste,
                                         contentDescription = null,
                                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                         modifier = Modifier.size(13.dp),

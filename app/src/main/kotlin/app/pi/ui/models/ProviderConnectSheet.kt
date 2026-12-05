@@ -11,14 +11,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
-import androidx.compose.material.icons.automirrored.filled.Logout
-import androidx.compose.material.icons.filled.ContentPaste
-import androidx.compose.material.icons.filled.Key
-import androidx.compose.material.icons.filled.Language
-import androidx.compose.material.icons.filled.Tune
-import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -43,6 +35,7 @@ import app.pi.i18n.tr
 import app.pi.ui.components.PiDepth
 import app.pi.ui.components.PiHaptic
 import app.pi.ui.components.PiIconTile
+import app.pi.ui.components.PiIcons
 import app.pi.ui.components.PiSheet
 import app.pi.ui.components.PiSpinner
 import app.pi.ui.components.PiType
@@ -329,7 +322,7 @@ internal fun ProviderSheet(
                                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                             ) {
                                 PiIconTile(
-                                    icon = if (isSub) Icons.Filled.VerifiedUser else Icons.Filled.Language,
+                                    icon = if (isSub) PiIcons.Verified else PiIcons.Language,
                                     size = 36.dp,
                                     iconSize = 18.dp,
                                     tone = if (provider.usingOAuth) palette.accent else null,
@@ -425,7 +418,7 @@ internal fun ProviderSheet(
                                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                             ) {
                                 PiIconTile(
-                                    icon = Icons.Filled.Key,
+                                    icon = PiIcons.Key,
                                     size = 36.dp,
                                     iconSize = 18.dp,
                                     contentDescription = null,
@@ -506,7 +499,7 @@ internal fun ProviderSheet(
                                             horizontalArrangement = Arrangement.spacedBy(4.dp),
                                         ) {
                                             Icon(
-                                                Icons.Filled.ContentPaste,
+                                                PiIcons.Paste,
                                                 contentDescription = null,
                                                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                                 modifier = Modifier.size(13.dp),
@@ -646,7 +639,7 @@ internal fun ProviderSheet(
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
                             PiIconTile(
-                                icon = Icons.Filled.Tune,
+                                icon = PiIcons.Tune,
                                 size = 34.dp,
                                 iconSize = 17.dp,
                                 shape = RoundedCornerShape(9.dp),
@@ -678,7 +671,7 @@ internal fun ProviderSheet(
                                 )
                             }
                             Icon(
-                                Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                PiIcons.ChevronRight,
                                 contentDescription = null,
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
                                 modifier = Modifier.size(18.dp),
@@ -710,7 +703,7 @@ internal fun ProviderSheet(
                                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                             ) {
                                 PiIconTile(
-                                    icon = Icons.AutoMirrored.Filled.Logout,
+                                    icon = PiIcons.Logout,
                                     size = 34.dp,
                                     iconSize = 17.dp,
                                     shape = RoundedCornerShape(9.dp),

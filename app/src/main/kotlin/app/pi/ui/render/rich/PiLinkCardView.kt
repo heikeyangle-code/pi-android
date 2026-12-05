@@ -12,18 +12,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.OpenInNew
-import androidx.compose.material.icons.outlined.Audiotrack
-import androidx.compose.material.icons.outlined.Code
-import androidx.compose.material.icons.outlined.ContentCopy
-import androidx.compose.material.icons.outlined.Description
-import androidx.compose.material.icons.outlined.FolderZip
-import androidx.compose.material.icons.outlined.Image
-import androidx.compose.material.icons.outlined.Language
-import androidx.compose.material.icons.outlined.Link
-import androidx.compose.material.icons.outlined.PlayCircle
-import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -44,6 +32,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.pi.i18n.tr
 import app.pi.ui.components.PiDepth
+import app.pi.ui.components.PiIcons
 import app.pi.ui.components.piSurface
 import app.pi.ui.theme.PiShapes
 import app.pi.ui.theme.PiTheme
@@ -220,7 +209,7 @@ fun PiLinkCardView(
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
-                    imageVector = if (copied) Icons.Rounded.Check else Icons.Outlined.ContentCopy,
+                    imageVector = if (copied) PiIcons.Check else PiIcons.Copy,
                     contentDescription = tr("复制链接", "Copy link"),
                     tint = if (copied) palette.accent else palette.muted,
                     modifier = Modifier.size(16.dp),
@@ -231,7 +220,7 @@ fun PiLinkCardView(
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
-                    imageVector = Icons.AutoMirrored.Filled.OpenInNew,
+                    imageVector = PiIcons.OpenInNew,
                     contentDescription = tr("打开链接", "Open link"),
                     tint = palette.dim,
                     modifier = Modifier.size(15.dp),
@@ -242,12 +231,12 @@ fun PiLinkCardView(
 }
 
 private fun linkKindIcon(kind: LinkKind): ImageVector = when (kind) {
-    LinkKind.WebPage -> Icons.Outlined.Language
-    LinkKind.Image -> Icons.Outlined.Image
-    LinkKind.Document -> Icons.Outlined.Description
-    LinkKind.Archive -> Icons.Outlined.FolderZip
-    LinkKind.Code -> Icons.Outlined.Code
-    LinkKind.Video -> Icons.Outlined.PlayCircle
-    LinkKind.Audio -> Icons.Outlined.Audiotrack
-    LinkKind.Other -> Icons.Outlined.Link
+    LinkKind.WebPage -> PiIcons.Language
+    LinkKind.Image -> PiIcons.Image
+    LinkKind.Document -> PiIcons.FileText
+    LinkKind.Archive -> PiIcons.FolderZip
+    LinkKind.Code -> PiIcons.Code
+    LinkKind.Video -> PiIcons.PlayCircle
+    LinkKind.Audio -> PiIcons.Audio
+    LinkKind.Other -> PiIcons.Link
 }

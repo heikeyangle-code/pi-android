@@ -24,8 +24,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -56,6 +54,7 @@ import app.pi.protocol.UserMessage
 import app.pi.ui.chat.TailFollow
 import app.pi.ui.chat.earlierRowHeightPx
 import app.pi.ui.components.PiHaptic
+import app.pi.ui.components.PiIcons
 import app.pi.ui.components.PiIllustration
 import app.pi.ui.components.PiIllustrationScene
 import app.pi.ui.components.piClickable
@@ -110,7 +109,7 @@ internal fun EarlierRowsRow(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(
-            Icons.Filled.KeyboardArrowUp,
+            PiIcons.ChevronUp,
             contentDescription = null,
             tint = PiTheme.palette.muted,
             modifier = Modifier.size(EARLIER_ROW_ICON),

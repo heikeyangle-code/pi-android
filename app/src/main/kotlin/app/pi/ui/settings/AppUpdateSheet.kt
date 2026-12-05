@@ -18,11 +18,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.OpenInNew
-import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.SystemUpdate
+import app.pi.ui.components.PiIcons
 import app.pi.ui.components.PiSpinner
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -188,7 +184,7 @@ internal fun AppUpdateSheet(
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 PiIconTile(
-                    icon = Icons.Filled.SystemUpdate,
+                    icon = PiIcons.SystemUpdate,
                     size = 40.dp,
                     iconSize = 20.dp,
                     containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -226,7 +222,7 @@ internal fun AppUpdateSheet(
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(
-                            imageVector = Icons.Filled.Refresh,
+                            imageVector = PiIcons.Refresh,
                             contentDescription = tr("重新检查", "Check again"),
                             tint = palette.muted,
                             modifier = Modifier.size(18.dp),
@@ -320,7 +316,7 @@ internal fun AppUpdateSheet(
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             Icon(
-                                imageVector = Icons.Filled.CheckCircle,
+                                imageVector = PiIcons.CheckCircle,
                                 contentDescription = null,
                                 tint = palette.success,
                                 modifier = Modifier.size(20.dp),
@@ -481,7 +477,7 @@ internal fun AppUpdateSheet(
                                 color = palette.mdLink,
                             )
                             Icon(
-                                imageVector = Icons.AutoMirrored.Filled.OpenInNew,
+                                imageVector = PiIcons.OpenInNew,
                                 contentDescription = null,
                                 tint = palette.mdLink,
                                 modifier = Modifier.size(13.dp),

@@ -22,12 +22,6 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.Announcement
-import androidx.compose.material.icons.outlined.ErrorOutline
-import androidx.compose.material.icons.outlined.Info
-import androidx.compose.material.icons.outlined.Lightbulb
-import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -88,6 +82,7 @@ import app.pi.runtime.PiProjectConfig
 import app.pi.runtime.PtyLauncher
 import app.pi.settings.PiSettingsFileStore
 import app.pi.settings.readString
+import app.pi.ui.components.PiIcons
 import app.pi.ui.render.rich.FenceInfo
 import app.pi.ui.render.rich.LinkCardResult
 import app.pi.ui.render.rich.CsvParseResult
@@ -905,27 +900,27 @@ private fun PiGfmAlertCard(
     when (alert.kind) {
         PiAlertKind.Note -> {
             accent = colors.alertNote
-            icon = Icons.Outlined.Info
+            icon = PiIcons.Info
             title = tr("说明", "Note")
         }
         PiAlertKind.Tip -> {
             accent = colors.alertTip
-            icon = Icons.Outlined.Lightbulb
+            icon = PiIcons.Lightbulb
             title = tr("提示", "Tip")
         }
         PiAlertKind.Important -> {
             accent = colors.alertImportant
-            icon = Icons.AutoMirrored.Outlined.Announcement
+            icon = PiIcons.Announcement
             title = tr("重要", "Important")
         }
         PiAlertKind.Warning -> {
             accent = colors.alertWarning
-            icon = Icons.Outlined.WarningAmber
+            icon = PiIcons.Warning
             title = tr("注意", "Warning")
         }
         PiAlertKind.Caution -> {
             accent = colors.alertCaution
-            icon = Icons.Outlined.ErrorOutline
+            icon = PiIcons.Error
             title = tr("警告", "Caution")
         }
     }

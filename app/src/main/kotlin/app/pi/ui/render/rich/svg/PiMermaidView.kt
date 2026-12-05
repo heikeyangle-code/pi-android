@@ -19,6 +19,7 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.runtime.rememberCoroutineScope
 import app.pi.i18n.tr
 import app.pi.protocol.PiImage
+import app.pi.ui.components.PiIcons
 import app.pi.ui.render.LocalPiImageClick
 import app.pi.ui.render.PiCardMenuItem
 import app.pi.ui.render.PiRichCardFrame
@@ -37,8 +38,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.OpenInFull
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -424,7 +423,7 @@ fun PiMermaidView(
                         ) {
                             Box(contentAlignment = Alignment.Center) {
                                 Icon(
-                                    imageVector = Icons.Filled.OpenInFull,
+                                    imageVector = PiIcons.OpenInFull,
                                     contentDescription = tr("全屏查看", "View fullscreen"),
                                     tint = palette.muted,
                                     modifier = Modifier.size(15.dp),

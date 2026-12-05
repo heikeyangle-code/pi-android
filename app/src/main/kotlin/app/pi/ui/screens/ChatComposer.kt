@@ -49,10 +49,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.AttachFile
-import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.History
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -102,6 +98,7 @@ import app.pi.i18n.tr
 import app.pi.protocol.PiResponses
 import app.pi.ui.chat.thinkingLabelOf
 import app.pi.ui.components.PiContextRing
+import app.pi.ui.components.PiIcons
 import app.pi.ui.components.PiType
 import app.pi.ui.components.piPressScale
 import app.pi.ui.theme.PiProseFamily
@@ -560,7 +557,7 @@ internal fun Composer(
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.Close,
+                        imageVector = PiIcons.Close,
                         contentDescription = tr("清空", "Clear"),
                         modifier = Modifier.size(14.dp),
                         tint = palette.muted,
@@ -621,7 +618,7 @@ internal fun Composer(
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
-                    imageVector = Icons.Rounded.AttachFile,
+                    imageVector = PiIcons.Attach,
                     contentDescription = tr("附件", "Attach"),
                     modifier = Modifier.size(19.dp),
                     tint = palette.muted,
@@ -654,7 +651,7 @@ internal fun Composer(
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.History,
+                            imageVector = PiIcons.History,
                             contentDescription = tr("历史消息", "Prompt history"),
                             modifier = Modifier.size(19.dp),
                             tint = palette.muted,

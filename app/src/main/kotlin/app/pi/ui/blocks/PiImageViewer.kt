@@ -26,9 +26,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Download
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -57,6 +54,7 @@ import app.pi.bridge.DeviceActionException
 import app.pi.bridge.AppFileExport
 import app.pi.i18n.tr
 import app.pi.protocol.PiImage
+import app.pi.ui.components.PiIcons
 import app.pi.ui.theme.PiSpacing
 import app.pi.ui.components.ConfigurePiDialogWindow
 import app.pi.ui.theme.PiTheme
@@ -684,7 +682,7 @@ internal fun PiImageViewerSurface(
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Icon(
-                            imageVector = Icons.Filled.Download,
+                            imageVector = PiIcons.Download,
                             contentDescription = tr("保存到下载目录", "Save to Downloads"),
                             tint = palette.text,
                             modifier = Modifier.size(20.dp),
@@ -700,7 +698,7 @@ internal fun PiImageViewerSurface(
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Icon(
-                            imageVector = Icons.Filled.Close,
+                            imageVector = PiIcons.Close,
                             contentDescription = tr("关闭", "Close"),
                             tint = palette.text,
                             modifier = Modifier.size(20.dp),

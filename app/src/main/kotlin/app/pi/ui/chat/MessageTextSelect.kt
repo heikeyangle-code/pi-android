@@ -25,12 +25,6 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.selection.LocalTextSelectionColors
 import androidx.compose.foundation.text.selection.TextSelectionColors
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.ContentCopy
-import androidx.compose.material.icons.filled.FormatQuote
-import androidx.compose.material.icons.filled.SelectAll
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -65,6 +59,7 @@ import app.pi.ui.components.PiDepth
 import app.pi.ui.components.PiHaptic
 import app.pi.ui.components.PiIcon
 import app.pi.ui.components.PiIconSize
+import app.pi.ui.components.PiIcons
 import app.pi.ui.components.piClickable
 import app.pi.ui.components.piSurface
 import app.pi.ui.theme.PiMotion
@@ -380,7 +375,7 @@ internal fun MessageTextSelectDialog(
                     title = tr("选择复制", "Select & copy"),
                     subtitle = role.title,
                     onBack = onDismiss,
-                    navigationIcon = Icons.Filled.Close,
+                    navigationIcon = PiIcons.Close,
                     navigationContentDescription = tr("关闭", "Close"),
                     scrolled = true,
                     actions = if (hasMarkdown) {
@@ -580,7 +575,7 @@ internal fun MessageTextSelectDialog(
                         val effectiveContent = if (hasActiveSelection) activeSelectionText else displayText
                         if (actions != null) {
                             SelectDockButton(
-                                icon = Icons.Filled.FormatQuote,
+                                icon = PiIcons.Quote,
                                 label = if (hasActiveSelection) tr("引用所选", "Quote selected") else tr("引用全部", "Quote all"),
                                 primary = false,
                                 modifier = Modifier.weight(1f),
@@ -588,7 +583,7 @@ internal fun MessageTextSelectDialog(
                             )
                         }
                         SelectDockButton(
-                            icon = if (hasActiveSelection) Icons.Filled.ContentCopy else Icons.Filled.SelectAll,
+                            icon = if (hasActiveSelection) PiIcons.Copy else PiIcons.SelectAll,
                             label = if (hasActiveSelection) tr("复制所选", "Copy selected") else tr("复制全部", "Copy all"),
                             primary = true,
                             modifier = Modifier.weight(1.25f),
@@ -664,7 +659,7 @@ private fun SelectableBlockCard(
             ) {
                 if (selected) {
                     PiIcon(
-                        icon = Icons.Filled.Check,
+                        icon = PiIcons.Check,
                         size = PiIconSize.Inline,
                         tint = palette.contrastOn(palette.accent),
                         contentDescription = null,
@@ -698,7 +693,7 @@ private fun SelectableBlockCard(
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 PiIcon(
-                    icon = Icons.Filled.ContentCopy,
+                    icon = PiIcons.Copy,
                     size = PiIconSize.Inline,
                     tint = palette.muted,
                     contentDescription = tr("复制此段", "Copy block"),

@@ -22,29 +22,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.Article
-import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
-import androidx.compose.material.icons.outlined.Folder
-import androidx.compose.material.icons.rounded.AccountTree
-import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.Compress
-import androidx.compose.material.icons.rounded.ContentCopy
-import androidx.compose.material.icons.rounded.Edit
-import androidx.compose.material.icons.rounded.FileUpload
-import androidx.compose.material.icons.rounded.FolderOpen
-import androidx.compose.material.icons.rounded.Info
-import androidx.compose.material.icons.rounded.KeyboardArrowDown
-import androidx.compose.material.icons.rounded.KeyboardArrowUp
-import androidx.compose.material.icons.rounded.Layers
-import androidx.compose.material.icons.rounded.MoreHoriz
-import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material.icons.rounded.Settings
-import androidx.compose.material.icons.rounded.Share
-import androidx.compose.material.icons.rounded.Tune
-import androidx.compose.material.icons.rounded.UnfoldLess
-import androidx.compose.material.icons.rounded.UnfoldMore
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -82,6 +59,7 @@ import app.pi.ui.chat.ChatAction
 import app.pi.ui.chat.activity.ActivityDisplayMode
 import app.pi.ui.components.PiDepth
 import app.pi.ui.components.PiHaptic
+import app.pi.ui.components.PiIcons
 import app.pi.ui.components.PiSheet
 import app.pi.ui.components.PiType
 import app.pi.ui.components.piClickable
@@ -221,7 +199,7 @@ internal fun ChatTopBar(
                         onAction(ChatAction.NewSession)
                     },
                     contentDescription = tr("新建会话", "New session"),
-                    icon = Icons.Rounded.Add,
+                    icon = PiIcons.Add,
                 )
                 Box {
                     FloatingCapsuleAction(
@@ -256,13 +234,13 @@ internal fun ChatTopBar(
                         onOpenWorkspace()
                     },
                     contentDescription = tr("项目与文件", "Project & Files"),
-                    icon = Icons.Outlined.Folder,
+                    icon = PiIcons.Folder,
                 )
                 if (wideScreen || searchOpen) {
                     FloatingCapsuleIcon(
                         onClick = { onToggleSearch(false) },
                         contentDescription = if (searchOpen) tr("关闭对话内查找", "Close search") else tr("在对话里查找", "Search in chat"),
-                        icon = Icons.Rounded.Search,
+                        icon = PiIcons.Search,
                         highlighted = searchOpen,
                     )
                 }
@@ -279,7 +257,7 @@ internal fun ChatTopBar(
                         commandCenterOpen = true
                     },
                     contentDescription = tr("更多操作", "More actions"),
-                    icon = Icons.Rounded.MoreHoriz,
+                    icon = PiIcons.MoreHorizontal,
                 )
             }
         }
@@ -539,7 +517,7 @@ private fun ChatCommandCenterSheet(
                             horizontalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
                             Icon(
-                                imageVector = Icons.Rounded.FolderOpen,
+                                imageVector = PiIcons.FolderOpen,
                                 contentDescription = null,
                                 modifier = Modifier.size(13.dp),
                                 tint = palette.muted,
@@ -552,7 +530,7 @@ private fun ChatCommandCenterSheet(
                                 overflow = TextOverflow.Ellipsis,
                             )
                             Icon(
-                                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                                imageVector = PiIcons.ChevronRight,
                                 contentDescription = null,
                                 modifier = Modifier.size(13.dp),
                                 tint = palette.dim,
@@ -595,19 +573,19 @@ private fun ChatCommandCenterSheet(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     QuickTile(
-                        icon = Icons.Rounded.AccountTree,
+                        icon = PiIcons.Tree,
                         label = tr("会话树", "Session Tree"),
                         modifier = Modifier.weight(1f),
                         onClick = { onAction(ChatAction.OpenTree) },
                     )
                     QuickTile(
-                        icon = Icons.AutoMirrored.Rounded.Article,
+                        icon = PiIcons.FileText,
                         label = tr("系统提示词", "System Prompt"),
                         modifier = Modifier.weight(1f),
                         onClick = { onAction(ChatAction.ViewSystemPrompt) },
                     )
                     QuickTile(
-                        icon = Icons.Rounded.Refresh,
+                        icon = PiIcons.Refresh,
                         label = tr("重载扩展", "Reload"),
                         modifier = Modifier.weight(1f),
                         onClick = { onAction(ChatAction.ReloadResources) },
@@ -618,19 +596,19 @@ private fun ChatCommandCenterSheet(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     QuickTile(
-                        icon = Icons.Rounded.Share,
+                        icon = PiIcons.Share,
                         label = tr("导出会话", "Export"),
                         modifier = Modifier.weight(1f),
                         onClick = { onAction(ChatAction.ExportSession) },
                     )
                     QuickTile(
-                        icon = Icons.Rounded.Info,
+                        icon = PiIcons.Info,
                         label = tr("会话统计", "Session Stats"),
                         modifier = Modifier.weight(1f),
                         onClick = { onAction(ChatAction.SessionStats) },
                     )
                     QuickTile(
-                        icon = Icons.Rounded.Settings,
+                        icon = PiIcons.Settings,
                         label = tr("设置", "Settings"),
                         modifier = Modifier.weight(1f),
                         onClick = { onAction(ChatAction.OpenSettings) },
@@ -652,7 +630,7 @@ private fun ChatCommandCenterSheet(
                 )
                 SheetHairline()
                 SheetActionRow(
-                    icon = Icons.Rounded.Search,
+                    icon = PiIcons.Search,
                     label = if (searchOpen) tr("关闭对话内查找", "Close search") else tr("查找内容 / 快速定位提问", "Search chat / jump prompts"),
                     showChevron = !searchOpen,
                     onClick = onToggleSearch,
@@ -665,7 +643,7 @@ private fun ChatCommandCenterSheet(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     PromptJumpButton(
-                        icon = Icons.Rounded.KeyboardArrowUp,
+                        icon = PiIcons.ChevronUp,
                         label = tr("上一条提问", "Prev prompt"),
                         modifier = Modifier.weight(1f),
                         onClick = {
@@ -674,7 +652,7 @@ private fun ChatCommandCenterSheet(
                         },
                     )
                     PromptJumpButton(
-                        icon = Icons.Rounded.KeyboardArrowDown,
+                        icon = PiIcons.ChevronDown,
                         label = tr("下一条提问", "Next prompt"),
                         modifier = Modifier.weight(1f),
                         onClick = {
@@ -685,7 +663,7 @@ private fun ChatCommandCenterSheet(
                 }
                 SheetHairline()
                 SheetActionRow(
-                    icon = if (toolsExpanded) Icons.Rounded.UnfoldLess else Icons.Rounded.UnfoldMore,
+                    icon = if (toolsExpanded) PiIcons.UnfoldLess else PiIcons.UnfoldMore,
                     label = when {
                         isCompactMode && toolsExpanded -> tr("收起全部执行过程", "Collapse all traces")
                         isCompactMode -> tr("展开全部执行过程", "Expand all traces")
@@ -697,7 +675,7 @@ private fun ChatCommandCenterSheet(
                 )
                 SheetHairline()
                 SheetActionRow(
-                    icon = Icons.Rounded.ContentCopy,
+                    icon = PiIcons.Copy,
                     label = tr("复制最后一条回复", "Copy last response"),
                     onClick = { onAction(ChatAction.CopyLastAssistant) },
                 )
@@ -706,14 +684,14 @@ private fun ChatCommandCenterSheet(
             // 当前会话与策略组
             ActionGroupCard(title = tr("当前会话与策略", "Session & Policy")) {
                 SheetActionRow(
-                    icon = Icons.Rounded.Edit,
+                    icon = PiIcons.Edit,
                     label = tr("重命名会话", "Rename session"),
                     showChevron = true,
                     onClick = { onAction(ChatAction.RenameSession) },
                 )
                 SheetHairline()
                 SheetActionRow(
-                    icon = Icons.Rounded.AccountTree,
+                    icon = PiIcons.Tree,
                     label = tr("从历史消息分叉", "Fork from message"),
                     subtitle = tr("回到某条用户消息创建独立分支会话", "Branch into a new session from an earlier prompt"),
                     showChevron = true,
@@ -721,20 +699,20 @@ private fun ChatCommandCenterSheet(
                 )
                 SheetHairline()
                 SheetActionRow(
-                    icon = Icons.Rounded.ContentCopy,
+                    icon = PiIcons.Copy,
                     label = tr("克隆当前会话", "Clone session"),
                     onClick = { onAction(ChatAction.CloneSession) },
                 )
                 SheetHairline()
                 SheetActionRow(
-                    icon = Icons.Rounded.Compress,
+                    icon = PiIcons.Compress,
                     label = tr("立即压缩上下文", "Compact context now"),
                     subtitle = tr("总结较早轮次释放上下文窗口", "Summarize earlier turns to free context window"),
                     onClick = { onAction(ChatAction.Compact) },
                 )
                 SheetHairline()
                 SheetActionRow(
-                    icon = Icons.Rounded.Tune,
+                    icon = PiIcons.Tune,
                     label = tr("队列与自动容错策略", "Queue & Auto-Policy"),
                     subtitle = tr("引导/后续投递方式、自动压缩与自动重试开关", "Steering/follow-up mode, auto-compaction & auto-retry"),
                     showChevron = true,
@@ -742,7 +720,7 @@ private fun ChatCommandCenterSheet(
                 )
                 SheetHairline()
                 SheetActionRow(
-                    icon = Icons.Rounded.FileUpload,
+                    icon = PiIcons.Upload,
                     label = tr("导入 JSONL 会话文件", "Import JSONL session"),
                     showChevron = true,
                     onClick = { onAction(ChatAction.ImportSession) },
@@ -918,7 +896,7 @@ private fun SheetActionRow(
             )
         } else if (showChevron) {
             Icon(
-                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                imageVector = PiIcons.ChevronRight,
                 contentDescription = null,
                 modifier = Modifier.size(16.dp),
                 tint = PiTheme.palette.dim,
@@ -952,7 +930,7 @@ private fun ToolDisplayModeSwitchRow(
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Icon(
-                imageVector = Icons.Rounded.Layers,
+                imageVector = PiIcons.Layers,
                 contentDescription = null,
                 modifier = Modifier.size(19.dp),
                 tint = palette.muted,

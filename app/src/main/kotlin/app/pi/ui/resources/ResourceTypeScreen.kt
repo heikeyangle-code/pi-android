@@ -15,11 +15,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -44,6 +39,7 @@ import app.pi.ui.PiSeg
 import app.pi.ui.PiTopBar
 import app.pi.ui.components.PiDepth
 import app.pi.ui.components.PiHaptic
+import app.pi.ui.components.PiIcons
 import app.pi.ui.components.PiSecondaryButton
 import app.pi.ui.components.PiSheet
 import app.pi.ui.components.PiType
@@ -97,13 +93,13 @@ internal fun ResourceTypeScreen(
                 app.pi.ui.PiTopBarIcon(
                     onClick = { model.refresh() },
                     contentDescription = tr("刷新", "Refresh"),
-                    icon = Icons.Filled.Refresh,
+                    icon = PiIcons.Refresh,
                 )
                 creatableOf(type)?.let {
                     app.pi.ui.PiTopBarIcon(
                         onClick = { creating = true },
                         contentDescription = tr("新建", "New"),
-                        icon = Icons.Filled.Add,
+                        icon = PiIcons.Add,
                     )
                 }
             },
@@ -394,14 +390,14 @@ private fun ResourceDetailSheet(
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     PiSecondaryButton(
                         label = tr("打开 / 编辑文件", "Open / Edit File"),
-                        leadingIcon = Icons.Filled.Edit,
+                        leadingIcon = PiIcons.Edit,
                         compact = true,
                         onClick = { onEdit(item.path) },
                     )
                     if (userOwnedPath) {
                         PiSecondaryButton(
                             label = tr("删除", "Delete"),
-                            leadingIcon = Icons.Filled.Delete,
+                            leadingIcon = PiIcons.Delete,
                             tone = PiTheme.palette.error,
                             compact = true,
                             onClick = { askDelete = true },

@@ -16,15 +16,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.filled.ContentPaste
-import androidx.compose.material.icons.filled.ExpandLess
-import androidx.compose.material.icons.filled.ExpandMore
-import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -50,6 +41,7 @@ import app.pi.ui.chat.thinkingLabelOf
 import app.pi.models.ProviderForm
 import app.pi.ui.components.PiDepth
 import app.pi.ui.components.PiHaptic
+import app.pi.ui.components.PiIcons
 import app.pi.ui.components.PiPrimaryButton
 import app.pi.ui.components.PiSecondaryButton
 import app.pi.ui.components.LocalPiSheetDismiss
@@ -303,7 +295,7 @@ internal fun ProviderFormSheet(
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
                                     Icon(
-                                        Icons.Filled.CheckCircle,
+                                        PiIcons.CheckCircle,
                                         contentDescription = null,
                                         tint = palette.success,
                                         modifier = Modifier.size(16.dp),
@@ -354,7 +346,7 @@ internal fun ProviderFormSheet(
                                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                                 ) {
                                     Icon(
-                                        Icons.Filled.ContentPaste,
+                                        PiIcons.Paste,
                                         contentDescription = null,
                                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                         modifier = Modifier.size(13.dp),
@@ -425,7 +417,7 @@ internal fun ProviderFormSheet(
                             )
                         }
                         Icon(
-                            imageVector = if (providerCompatOpen) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
+                            imageVector = if (providerCompatOpen) PiIcons.ExpandLess else PiIcons.ExpandMore,
                             contentDescription = null,
                             tint = if (providerCompatOpen) palette.accent else MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.size(20.dp),
@@ -527,7 +519,7 @@ internal fun ProviderFormSheet(
                                 PiSpinner(size = 12.dp, color = palette.accent)
                             } else {
                                 Icon(
-                                    Icons.Filled.Refresh,
+                                    PiIcons.Refresh,
                                     contentDescription = null,
                                     tint = palette.accent,
                                     modifier = Modifier.size(14.dp),
@@ -561,7 +553,7 @@ internal fun ProviderFormSheet(
                             horizontalArrangement = Arrangement.spacedBy(3.dp),
                         ) {
                             Icon(
-                                Icons.Filled.Add,
+                                PiIcons.Add,
                                 contentDescription = null,
                                 tint = MaterialTheme.colorScheme.onSurface,
                                 modifier = Modifier.size(14.dp),
@@ -595,7 +587,7 @@ internal fun ProviderFormSheet(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Icon(
-                            Icons.Filled.CheckCircle,
+                            PiIcons.CheckCircle,
                             contentDescription = null,
                             tint = palette.success,
                             modifier = Modifier.size(16.dp),
@@ -675,7 +667,7 @@ internal fun ProviderFormSheet(
                                 TagPill(tr("已调优", "Tuned"), tone = palette.accent)
                             }
                             Icon(
-                                imageVector = if (expanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
+                                imageVector = if (expanded) PiIcons.ExpandLess else PiIcons.ExpandMore,
                                 contentDescription = null,
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.size(20.dp),
@@ -803,7 +795,7 @@ internal fun ProviderFormSheet(
                                     TagPill(tr("已配置", "Configured"), tone = palette.accent)
                                 }
                                 Icon(
-                                    imageVector = if (modelAdvancedOpen) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
+                                    imageVector = if (modelAdvancedOpen) PiIcons.ExpandLess else PiIcons.ExpandMore,
                                     contentDescription = null,
                                     tint = if (modelAdvancedOpen) palette.accent else MaterialTheme.colorScheme.onSurfaceVariant,
                                     modifier = Modifier.size(18.dp),
@@ -1278,7 +1270,7 @@ private fun ProbeModelsPickerSheet(
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.Close,
+                        imageVector = PiIcons.Close,
                         contentDescription = tr("关闭", "Close"),
                         modifier = Modifier.size(16.dp),
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -1494,7 +1486,7 @@ private fun ProbeModelRow(
             ) {
                 if (checked || alreadyAdded) {
                     Icon(
-                        imageVector = Icons.Filled.Check,
+                        imageVector = PiIcons.Check,
                         contentDescription = null,
                         modifier = Modifier.size(14.dp),
                         tint = if (alreadyAdded) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onPrimary,

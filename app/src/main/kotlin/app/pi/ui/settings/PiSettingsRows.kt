@@ -11,8 +11,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -34,6 +32,7 @@ import app.pi.ui.components.PiCard
 import app.pi.ui.components.PiDepth
 import app.pi.ui.components.PiHaptic
 import app.pi.ui.components.PiIconTile
+import app.pi.ui.components.PiIcons
 import app.pi.ui.components.PiType
 import app.pi.ui.components.piClickable
 import app.pi.ui.theme.PiMotion
@@ -195,6 +194,7 @@ internal fun PiSettingsEntryRow(
     monoTitle: Boolean = false,
     expanded: Boolean? = null,
     trailingBadge: (@Composable () -> Unit)? = null,
+    titleModifier: Modifier = Modifier,
 ) {
     PiSettingsRowShell(highlighted = false, modifier = modifier, onClick = onClick) {
         if (leadingIcon != null) {
@@ -214,6 +214,7 @@ internal fun PiSettingsEntryRow(
             title = title,
             supporting = supporting,
             mono = monoTitle,
+            titleModifier = titleModifier,
         )
         trailingBadge?.invoke()
         if (onClick != null) PiSettingsChevron(expanded = expanded)
@@ -281,6 +282,7 @@ private fun RowScope.RowBody(
     supportingTone: Color? = null,
     mono: Boolean = false,
     supportingMono: Boolean = false,
+    titleModifier: Modifier = Modifier,
 ) {
     Column(Modifier.weight(1f)) {
         Row(
@@ -289,7 +291,7 @@ private fun RowScope.RowBody(
         ) {
             Text(
                 title,
-                modifier = Modifier.weight(1f, fill = false),
+                modifier = titleModifier.weight(1f, fill = false),
                 style = if (mono) PiTheme.text.mono else PiType.rowTitle,
                 color = titleColor,
                 maxLines = 1,
@@ -322,7 +324,7 @@ private fun RowScope.RowBody(
 @Composable
 private fun PiSettingsChevron(expanded: Boolean? = null) {
     Icon(
-        Icons.AutoMirrored.Filled.KeyboardArrowRight,
+        PiIcons.ChevronRight,
         contentDescription = null,
         modifier = Modifier
             .size(PiSettingsMetrics.chevronSize)

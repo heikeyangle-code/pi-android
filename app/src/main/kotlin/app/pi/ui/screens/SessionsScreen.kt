@@ -43,22 +43,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
-import androidx.compose.material.icons.automirrored.rounded.Sort
-import androidx.compose.material.icons.rounded.AccountTree
-import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.Bookmark
-import androidx.compose.material.icons.rounded.BookmarkBorder
-import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.Delete
-import androidx.compose.material.icons.rounded.Edit
-import androidx.compose.material.icons.rounded.FolderOpen
-import androidx.compose.material.icons.rounded.MoreVert
-import androidx.compose.material.icons.rounded.MyLocation
-import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.Schedule
-import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -122,6 +106,7 @@ import app.pi.ui.components.PiHaptic
 import app.pi.ui.components.PiIcon
 import app.pi.ui.components.PiIconSize
 import app.pi.ui.components.PiIconTile
+import app.pi.ui.components.PiIcons
 import app.pi.ui.components.PiIllustrationScene
 import app.pi.ui.components.PiMenu
 import app.pi.ui.components.PiMenuItem
@@ -315,13 +300,13 @@ fun SessionsScreen(
                             onOpenChat()
                         },
                         contentDescription = tr("新建会话", "New session"),
-                        icon = Icons.Rounded.Add,
+                        icon = PiIcons.Add,
                     )
                 } else {
                     PiTopBarIcon(
                         onClick = { treeJumpCurrentTick++ },
                         contentDescription = tr("定位当前位置", "Jump to current position"),
-                        icon = Icons.Rounded.MyLocation,
+                        icon = PiIcons.Locate,
                     )
                 }
                 PiTopBarIcon(
@@ -334,14 +319,14 @@ fun SessionsScreen(
                         }
                     },
                     contentDescription = if (activeSearchOpen) tr("收起搜索", "Hide search") else tr("搜索", "Search"),
-                    icon = Icons.Rounded.Search,
+                    icon = PiIcons.Search,
                     highlighted = activeSearchOpen,
                 )
                 Box {
                     PiTopBarIcon(
                         onClick = { menuOpen = true },
                         contentDescription = tr("更多", "More"),
-                        icon = Icons.Rounded.MoreVert,
+                        icon = PiIcons.More,
                     )
                     if (menuOpen) {
                         PiMenu(
@@ -466,7 +451,7 @@ fun SessionsScreen(
                             if (allGroups.size > 1 || currentProjectOnly) {
                                 SessionFilterPill(
                                     text = if (currentProjectOnly) tr("当前项目", "Current") else tr("全部项目", "All projects"),
-                                    icon = Icons.Rounded.FolderOpen,
+                                    icon = PiIcons.FolderOpen,
                                     active = currentProjectOnly,
                                     onClick = { currentProjectOnly = !currentProjectOnly },
                                 )
@@ -483,9 +468,9 @@ fun SessionsScreen(
                                     SessionSort.Relevance -> tr("最相关", "Relevance")
                                 },
                                 icon = when (effectiveSort) {
-                                    SessionSort.Threaded -> if (searching) Icons.Rounded.Schedule else Icons.Rounded.AccountTree
-                                    SessionSort.Recent -> Icons.Rounded.Schedule
-                                    SessionSort.Relevance -> Icons.AutoMirrored.Rounded.Sort
+                                    SessionSort.Threaded -> if (searching) PiIcons.Schedule else PiIcons.Tree
+                                    SessionSort.Recent -> PiIcons.Schedule
+                                    SessionSort.Relevance -> PiIcons.Sort
                                 },
                                 active = false,
                                 onClick = {
@@ -499,7 +484,7 @@ fun SessionsScreen(
                             )
                             SessionFilterPill(
                                 text = tr("已命名", "Named"),
-                                icon = if (list.query.namedOnly) Icons.Rounded.Bookmark else Icons.Rounded.BookmarkBorder,
+                                icon = if (list.query.namedOnly) PiIcons.Bookmark else PiIcons.Bookmark,
                                 active = list.query.namedOnly,
                                 onClick = { session.setSessionNamedOnly(!list.query.namedOnly) },
                             )
@@ -551,7 +536,7 @@ fun SessionsScreen(
                                 title = tr("读不到会话列表", "Failed to load sessions"),
                                 body = "",
                                 actionLabel = tr("重试", "Retry"),
-                                actionIcon = Icons.Rounded.Refresh,
+                                actionIcon = PiIcons.Refresh,
                                 onAction = { session.refreshSessions() },
                             )
                             uniqueRows.isEmpty() && list.queryError != null -> SessionsEmpty(
@@ -559,7 +544,7 @@ fun SessionsScreen(
                                 title = tr("搜索写法有误", "Invalid search syntax"),
                                 body = "",
                                 actionLabel = tr("清空搜索", "Clear search"),
-                                actionIcon = Icons.Rounded.Close,
+                                actionIcon = PiIcons.Close,
                                 onAction = { session.setSessionQuery("") },
                             )
                             uniqueRows.isEmpty() && noQuery && list.query.namedOnly -> SessionsEmpty(
@@ -574,7 +559,7 @@ fun SessionsScreen(
                                 title = tr("还没有会话", "No sessions yet"),
                                 body = "",
                                 actionLabel = tr("新建会话", "New Session"),
-                                actionIcon = Icons.Rounded.Add,
+                                actionIcon = PiIcons.Add,
                                 onAction = {
                                     session.newSession()
                                     onOpenChat()
@@ -585,7 +570,7 @@ fun SessionsScreen(
                                 title = tr("没有匹配的会话", "No matching sessions"),
                                 body = "",
                                 actionLabel = if (currentProjectOnly) tr("查看全部项目", "Show all projects") else tr("清空筛选", "Clear filters"),
-                                actionIcon = if (currentProjectOnly) Icons.Rounded.FolderOpen else Icons.Rounded.Close,
+                                actionIcon = if (currentProjectOnly) PiIcons.FolderOpen else PiIcons.Close,
                                 onAction = {
                                     if (currentProjectOnly) {
                                         currentProjectOnly = false
@@ -780,7 +765,7 @@ fun SessionsScreen(
             ) {
                 Column(Modifier.fillMaxWidth()) {
                     SessionActionRow(
-                        icon = Icons.Rounded.Edit,
+                        icon = PiIcons.Edit,
                         label = tr("重命名", "Rename"),
                         subtitle = null,
                         destructive = false,
@@ -795,7 +780,7 @@ fun SessionsScreen(
                             color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
                         )
                         SessionActionRow(
-                            icon = Icons.Rounded.AccountTree,
+                            icon = PiIcons.Tree,
                             label = if (isOtherProject) tr("分支到当前项目", "Fork into current project") else tr("分支为新会话", "Fork as new session"),
                             subtitle = if (isOtherProject) {
                                 tr("保留历史上下文，以当前项目目录继续对话", "Keep history and branch into the current project directory")
@@ -815,7 +800,7 @@ fun SessionsScreen(
                         color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
                     )
                     SessionActionRow(
-                        icon = Icons.Rounded.Delete,
+                        icon = PiIcons.Delete,
                         label = tr("删除会话", "Delete session"),
                         subtitle = if (actingIsCurrent) tr("将自动新建对话并删除当前会话", "Starts a new chat and deletes this active session") else null,
                         destructive = true,
@@ -990,7 +975,7 @@ private fun SessionSearchField(query: String, loading: Boolean, onChange: (Strin
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 PiIcon(
-                    Icons.Rounded.Search,
+                    PiIcons.Search,
                     size = PiIconSize.Control,
                     tint = PiTheme.palette.muted,
                     contentDescription = null,
@@ -1040,7 +1025,7 @@ private fun SessionSearchField(query: String, loading: Boolean, onChange: (Strin
                         contentAlignment = Alignment.Center,
                     ) {
                         PiIcon(
-                            Icons.Rounded.Close,
+                            PiIcons.Close,
                             size = PiIconSize.Control,
                             tint = PiTheme.palette.muted,
                             contentDescription = tr("清除", "Clear"),
@@ -1157,7 +1142,7 @@ private fun SessionListRow(
                     ) {
                         if (named) {
                             PiIcon(
-                                icon = Icons.Rounded.Bookmark,
+                                icon = PiIcons.Bookmark,
                                 size = PiIconSize.Inline,
                                 tint = if (active) accent else MaterialTheme.colorScheme.onSurfaceVariant,
                                 contentDescription = tr("已命名", "Named"),
@@ -1230,7 +1215,7 @@ private fun SessionListRow(
                     contentAlignment = Alignment.Center,
                 ) {
                     PiIcon(
-                        icon = Icons.Rounded.MoreVert,
+                        icon = PiIcons.More,
                         size = PiIconSize.Control,
                         tint = PiTheme.palette.dim,
                         contentDescription = tr("更多操作", "More actions"),
@@ -1330,7 +1315,7 @@ private fun WorkspaceGroupHeader(
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             PiIconTile(
-                icon = Icons.Rounded.FolderOpen,
+                icon = PiIcons.FolderOpen,
                 size = 28.dp,
                 iconSize = 15.dp,
                 containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -1379,7 +1364,7 @@ private fun WorkspaceGroupHeader(
                 color = PiTheme.palette.muted,
             )
             PiIcon(
-                icon = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                icon = PiIcons.ChevronRight,
                 modifier = Modifier.rotate(angle),
                 size = PiIconSize.Control,
                 tint = PiTheme.palette.muted,

@@ -21,9 +21,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.CreateNewFolder
-import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
@@ -42,13 +39,12 @@ import app.pi.ui.components.PiDialogTitle
 import app.pi.ui.components.PiHaptic
 import app.pi.ui.components.PiIcon
 import app.pi.ui.components.PiIconSize
+import app.pi.ui.components.PiIcons
 import app.pi.ui.components.piClickable
 import app.pi.ui.components.piSurface
 import app.pi.ui.theme.PiMotion
 import app.pi.ui.theme.PiSpacing
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -365,7 +361,7 @@ private fun WorkspaceExternalBrowser(
                 if (levelHere?.writable == true) {
                     WsChip(
                         text = tr("新建文件夹", "New Folder"),
-                        glyphIcon = Icons.Filled.CreateNewFolder,
+                        glyphIcon = PiIcons.CreateNewFolder,
                         onClick = {
                             createError = null
                             createFolderOpen = true
@@ -421,7 +417,7 @@ private fun WorkspaceExternalBrowser(
                         } else {
                             {
                                 PiIcon(
-                                    Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                    PiIcons.ChevronRight,
                                     size = PiIconSize.Control,
                                     tint = PiTheme.palette.muted,
                                     contentDescription = null,
@@ -657,7 +653,7 @@ private const val EXTERNAL_MAX_CHILDREN = 200
 @Composable
 private fun PickerFolderGlyph() {
     PiIcon(
-        Icons.Filled.Folder,
+        PiIcons.Folder,
         size = PiIconSize.Control,
         tint = PiTheme.palette.muted,
         contentDescription = null,

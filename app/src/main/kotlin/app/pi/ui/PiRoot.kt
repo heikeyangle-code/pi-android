@@ -45,6 +45,7 @@ import app.pi.ui.components.PiDepth
 import app.pi.ui.components.PiHaptic
 import app.pi.ui.components.PiIcon
 import app.pi.ui.components.PiIconSize
+import app.pi.ui.components.PiIcons
 import app.pi.ui.components.PiType
 import app.pi.ui.components.piClickable
 import app.pi.ui.components.piPressScale
@@ -52,8 +53,6 @@ import app.pi.ui.components.piSurface
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
@@ -116,9 +115,12 @@ import app.pi.ui.screens.SessionsScreen
 import app.pi.ui.screens.SessionsView
 import app.pi.ui.screens.TerminalScreen
 import app.pi.ui.settings.PiSettingsStack
+import app.pi.ui.theme.LocalPiSharedKey
+import app.pi.ui.theme.LocalPiSharedScope
 import app.pi.ui.theme.PiMotion
 import app.pi.ui.theme.PiSpacing
 import app.pi.ui.theme.PiTheme
+import app.pi.ui.theme.piSharedBounds
 import app.pi.ui.theme.StateTone
 import app.pi.ui.theme.engineStateTone
 import app.pi.ui.theme.stateToneColor
@@ -258,7 +260,7 @@ fun PiTopBar(
     statusLabel: String? = null,
     subtitle: String? = null,
     onBack: (() -> Unit)? = null,
-    navigationIcon: ImageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+    navigationIcon: ImageVector = PiIcons.ArrowBack,
     navigationContentDescription: String? = null,
     scrolled: Boolean = false,
     titleContent: (@Composable RowScope.() -> Unit)? = null,
@@ -318,8 +320,24 @@ fun PiTopBar(
                         Spacer(Modifier.width(8.dp))
                     }
                     Column(modifier = Modifier.weight(1f, fill = false)) {
+                        // The top bar's title is the natural shared element: it is the one
+                        // thing that exists in both states of a list → detail transition, and
+                        // it is what the eye is tracking. The scopes and the key come from the
+                        // navigation layer, so every screen gets this without being told which
+                        // route it is; a layout that cannot host a shared element (a wide
+                        // two-pane window, a sheet, a dialog) provides `null` and the title is
+                        // simply drawn.
+                        val sharedScope = LocalPiSharedScope.current
+                        val sharedKey = LocalPiSharedKey.current
                         Text(
                             title,
+                            modifier = if (sharedScope != null && sharedKey != null) {
+                                with(sharedScope.shared) {
+                                    piSharedBounds(sharedKey, sharedScope.visibility)
+                                }
+                            } else {
+                                Modifier
+                            },
                             style = PiType.topBarTitle,
                             color = MaterialTheme.colorScheme.onSurface,
                             maxLines = 1,

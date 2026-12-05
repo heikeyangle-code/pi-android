@@ -4,6 +4,7 @@ import androidx.compose.ui.semantics.contentDescription
 import app.pi.ui.blocks.PiImageCache
 import app.pi.ui.blocks.decodePiImage
 import app.pi.ui.blocks.piImageDecodeGate
+import app.pi.ui.components.PiIcons
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.Dispatchers
 import androidx.compose.ui.layout.ContentScale
@@ -28,11 +29,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.AlternateEmail
-import androidx.compose.material.icons.filled.ContentPaste
-import androidx.compose.material.icons.filled.Description
-import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -61,7 +57,6 @@ import app.pi.ui.theme.PiShapes
 import app.pi.ui.theme.PiSpacing
 import app.pi.ui.theme.PiTheme
 import app.pi.ui.theme.contrastOn
-import androidx.compose.material.icons.filled.Close
 import kotlinx.coroutines.sync.withPermit
 
 /** 聊天页附件：选择后的压缩、落到工作区的拷贝、缩略图。从 ChatScreen.kt 拆出。 */
@@ -422,7 +417,7 @@ internal fun AttachmentThumb(
         ) {
             Box(contentAlignment = Alignment.Center) {
                 Icon(
-                    imageVector = androidx.compose.material.icons.Icons.Filled.Close,
+                    imageVector = PiIcons.Close,
                     contentDescription = tr("移除第 ${index + 1} 张图片", "Remove image ${index + 1}"),
                     modifier = Modifier.size(13.dp),
                     tint = palette.contrastOn(palette.error),
@@ -892,7 +887,7 @@ internal fun AttachmentPickerSheet(
                 AttachmentSourceTile(
                     title = tr("相册图片/视频", "Photos & Videos"),
                     subtitle = tr("免存储权限多选图片或视频", "Pick photos & videos directly"),
-                    icon = androidx.compose.material.icons.Icons.Filled.PhotoLibrary,
+                    icon = PiIcons.Gallery,
                     modifier = Modifier.weight(1f),
                     onClick = {
                         onDismiss()
@@ -902,7 +897,7 @@ internal fun AttachmentPickerSheet(
                 AttachmentSourceTile(
                     title = tr("本地文件", "Local Files"),
                     subtitle = tr("多选并拷入工作区", "Copy into workspace"),
-                    icon = androidx.compose.material.icons.Icons.Filled.Description,
+                    icon = PiIcons.FileText,
                     modifier = Modifier.weight(1f),
                     onClick = {
                         onDismiss()
@@ -917,7 +912,7 @@ internal fun AttachmentPickerSheet(
                 AttachmentSourceTile(
                     title = tr("工作区文件", "Workspace Files"),
                     subtitle = tr("输入 @ 模糊引用", "Reference with @ mention"),
-                    icon = androidx.compose.material.icons.Icons.Filled.AlternateEmail,
+                    icon = PiIcons.Mention,
                     modifier = Modifier.weight(1f),
                     onClick = {
                         onDismiss()
@@ -927,7 +922,7 @@ internal fun AttachmentPickerSheet(
                 AttachmentSourceTile(
                     title = tr("剪贴板图片", "Clipboard Image"),
                     subtitle = if (hasClipboardImage) tr("检测到剪贴板图片", "Image detected in clipboard") else tr("读取剪贴板中的图片", "Paste image from clipboard"),
-                    icon = androidx.compose.material.icons.Icons.Filled.ContentPaste,
+                    icon = PiIcons.Paste,
                     activeDot = hasClipboardImage,
                     modifier = Modifier.weight(1f),
                     onClick = {

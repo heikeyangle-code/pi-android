@@ -220,6 +220,7 @@ dependencies {
     implementation(libs.compose.foundation)
     implementation(libs.compose.material3)
     implementation(libs.compose.material.icons)
+    implementation(libs.icons.lucide)
     debugImplementation(libs.compose.ui.tooling)
 
     implementation(libs.core.ktx)
@@ -229,6 +230,10 @@ dependencies {
     implementation(libs.webkit)
     implementation(libs.exifinterface)
     implementation(libs.kotlinx.coroutines.core)
+
+    // Installs src/main/baseline-prof.txt (packaged as assets/dexopt/baseline.prof) on
+    // first launch, so ART AOT-compiles the cold-start path instead of interpreting it.
+    implementation(libs.profileinstaller)
     implementation(libs.jetbrains.markdown)
 
     // Rich rendering: SVG (Mermaid/MathJax output), safe HTML, safe YAML.

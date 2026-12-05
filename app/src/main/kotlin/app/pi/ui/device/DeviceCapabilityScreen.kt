@@ -32,13 +32,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.AutoAwesome
-import androidx.compose.material.icons.rounded.ExpandMore
-import androidx.compose.material.icons.rounded.MovieCreation
-import androidx.compose.material.icons.rounded.PhotoLibrary
-import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -74,6 +67,7 @@ import app.pi.ui.PiTopBar
 import app.pi.ui.components.PiDepth
 import app.pi.ui.components.PiHaptic
 import app.pi.ui.components.PiIconTile
+import app.pi.ui.components.PiIcons
 import app.pi.ui.components.PiSecondaryButton
 import app.pi.ui.components.PiType
 import app.pi.ui.components.piClickable
@@ -283,7 +277,7 @@ fun DeviceCapabilityScreen(
             item(key = "cap-media-library", contentType = "cap_card") {
                 CapabilityGroupCard(
                     modifier = Modifier.piStagger(index = 1, key = "cap-media-library", played = played),
-                    icon = Icons.Rounded.PhotoLibrary,
+                    icon = PiIcons.Gallery,
                     title = tr("相册与素材库", "Media Library"),
                     summary = tr(
                         "MediaStore 检索相册图片/视频/音频、抽关键帧给模型看，以及将成片写入系统相册。",
@@ -327,7 +321,7 @@ fun DeviceCapabilityScreen(
             item(key = "cap-video-engine", contentType = "cap_card") {
                 CapabilityGroupCard(
                     modifier = Modifier.piStagger(index = 2, key = "cap-video-engine", played = played),
-                    icon = Icons.Rounded.MovieCreation,
+                    icon = PiIcons.Clapperboard,
                     title = tr("硬件视频剪辑", "Hardware Video Engine"),
                     summary = tr(
                         "Jetpack Media3 Transformer 硬件裁剪拼接、静图转视频、叠字/贴纸、多轨混音与 GLSL GPU 滤镜。",
@@ -352,7 +346,7 @@ fun DeviceCapabilityScreen(
             item(key = "cap-gpu-renderer", contentType = "cap_card") {
                 CapabilityGroupCard(
                     modifier = Modifier.piStagger(index = 3, key = "cap-gpu-renderer", played = played),
-                    icon = Icons.Rounded.AutoAwesome,
+                    icon = PiIcons.Sparkles,
                     title = tr("GPU 与网页渲染", "GPU & Web Renderer"),
                     summary = tr(
                         "持久化硬件 WebView 浏览器（支持 Cookie/网络抓包/长截图）、HTML/WebGL 逐帧录视频与 Android 13+ AGSL 着色器。",
@@ -404,7 +398,7 @@ fun DeviceCapabilityScreen(
                 }
                 CapabilityGroupCard(
                     modifier = Modifier.piStagger(index = 4, key = "cap-shizuku-shell", played = played),
-                    icon = Icons.Rounded.Terminal,
+                    icon = PiIcons.Terminal,
                     title = tr("Shizuku 设备 Shell", "Shizuku Device Shell"),
                     summary = tr(
                         "通过官方 Shizuku UserService（自动兼容 Sui）以 ADB（uid=2000）或 Root 身份直接执行完整系统 Shell 命令。",
@@ -479,7 +473,7 @@ fun DeviceCapabilityScreen(
                                 label = "diag-chevron",
                             )
                             Icon(
-                                imageVector = Icons.Rounded.ExpandMore,
+                                imageVector = PiIcons.ExpandMore,
                                 contentDescription = null,
                                 tint = palette.muted,
                                 modifier = Modifier.rotate(chevronRotation),
@@ -502,7 +496,7 @@ fun DeviceCapabilityScreen(
                                 ) {
                                     PiSecondaryButton(
                                         label = if (restartingBridge) tr("正在重启…", "Restarting…") else tr("重启本地桥接", "Restart local bridge"),
-                                        leadingIcon = Icons.Rounded.Refresh,
+                                        leadingIcon = PiIcons.Refresh,
                                         enabled = !restartingBridge,
                                         onClick = {
                                             restartingBridge = true

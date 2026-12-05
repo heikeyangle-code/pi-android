@@ -20,8 +20,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -44,6 +42,7 @@ import app.pi.i18n.tr
 import app.pi.protocol.PiResponses
 import app.pi.protocol.QueueMode
 import app.pi.ui.PiSessionViewModel
+import app.pi.ui.components.PiIcons
 import kotlinx.coroutines.launch
 import app.pi.ui.render.PiMarkdownText
 import app.pi.host.HostCommands
@@ -482,7 +481,7 @@ fun RenameSessionDialog(
                     contentAlignment = Alignment.Center,
                 ) {
                     PiIcon(
-                        icon = Icons.Filled.Close,
+                        icon = PiIcons.Close,
                         size = PiIconSize.Control,
                         tint = palette.muted,
                         contentDescription = tr("清空", "Clear"),

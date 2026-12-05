@@ -27,13 +27,6 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.Keyboard
-import androidx.compose.material.icons.rounded.KeyboardHide
-import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -62,6 +55,7 @@ import app.pi.ui.components.PiDialog
 import app.pi.ui.components.PiHaptic
 import app.pi.ui.components.PiIcon
 import app.pi.ui.components.PiIconSize
+import app.pi.ui.components.PiIcons
 import app.pi.ui.components.piClickable
 import app.pi.ui.components.piSurface
 import app.pi.ui.components.PiDialogAction
@@ -177,7 +171,7 @@ private fun TerminalTabHeader(
             onClick = onBack,
         ) {
             PiIcon(
-                icon = Icons.AutoMirrored.Rounded.ArrowBack,
+                icon = PiIcons.ArrowBack,
                 size = PiIconSize.Tile,
                 tint = palette.foreground.copy(alpha = 0.88f),
                 contentDescription = null,
@@ -250,7 +244,7 @@ private fun TerminalTabHeader(
             },
         ) {
             PiIcon(
-                icon = if (imeVisible) Icons.Rounded.KeyboardHide else Icons.Rounded.Keyboard,
+                icon = if (imeVisible) PiIcons.KeyboardHide else PiIcons.Keyboard,
                 size = PiIconSize.Row,
                 tint = if (imeVisible) palette.accent else palette.foreground.copy(alpha = 0.88f),
                 contentDescription = null,
@@ -263,7 +257,7 @@ private fun TerminalTabHeader(
             onClick = { PiTerminalManager.createTab(context) },
         ) {
             PiIcon(
-                icon = Icons.Rounded.Add,
+                icon = PiIcons.Add,
                 size = PiIconSize.Tile,
                 tint = palette.foreground.copy(alpha = 0.88f),
                 contentDescription = null,
@@ -277,7 +271,7 @@ private fun TerminalTabHeader(
                 onClick = { menuOpen = true },
             ) {
                 PiIcon(
-                    icon = Icons.Rounded.MoreVert,
+                    icon = PiIcons.More,
                     size = PiIconSize.Tile,
                     tint = palette.foreground.copy(alpha = 0.88f),
                     contentDescription = null,
@@ -463,7 +457,7 @@ private fun TerminalTabPill(
                 contentAlignment = Alignment.Center,
             ) {
                 PiIcon(
-                    icon = Icons.Rounded.Close,
+                    icon = PiIcons.Close,
                     size = PiIconSize.Inline,
                     tint = palette.foreground.copy(alpha = 0.58f),
                     contentDescription = tr("关闭终端标签", "Close terminal tab"),

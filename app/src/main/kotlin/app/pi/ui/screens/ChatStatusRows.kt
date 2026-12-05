@@ -13,8 +13,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -37,6 +35,7 @@ import app.pi.protocol.QueueMode
 import app.pi.ui.ExportedSession
 import app.pi.ui.components.PiDepth
 import app.pi.ui.components.PiHaptic
+import app.pi.ui.components.PiIcons
 import app.pi.ui.components.PiSpinner
 import app.pi.ui.components.piClickable
 import app.pi.ui.components.piSurface
@@ -432,7 +431,7 @@ internal fun ExportDeliveryRow(
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
-                        imageVector = Icons.Filled.Close,
+                        imageVector = PiIcons.Close,
                         contentDescription = tr("关闭", "Dismiss"),
                         tint = palette.muted,
                         modifier = Modifier.size(15.dp),

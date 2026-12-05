@@ -28,12 +28,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
+import app.pi.ui.components.PiIcons
 import app.pi.ui.theme.PiContrast
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.ContentCopy
-import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material3.Icon
 import androidx.compose.material3.contentColorFor
 import androidx.compose.ui.semantics.Role
@@ -527,7 +524,7 @@ internal fun PiCopyIcon(palette: PiPalette, copied: Boolean, onCopy: () -> Unit)
         contentAlignment = Alignment.Center,
     ) {
         Icon(
-            imageVector = if (copied) Icons.Rounded.Check else Icons.Outlined.ContentCopy,
+            imageVector = if (copied) PiIcons.Check else PiIcons.Copy,
             contentDescription = null,
             tint = if (copied) palette.success else palette.muted,
             modifier = Modifier.size(15.dp),
@@ -586,7 +583,7 @@ internal fun PiCardMenu(palette: PiPalette, items: List<PiCardMenuItem>) {
             contentAlignment = Alignment.Center,
         ) {
             Icon(
-                imageVector = Icons.Rounded.MoreVert,
+                imageVector = PiIcons.More,
                 contentDescription = null,
                 tint = palette.muted,
                 modifier = Modifier.size(17.dp),

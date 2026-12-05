@@ -2,6 +2,7 @@ package app.pi.ui.settings
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.SharedTransitionLayout
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -9,6 +10,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
@@ -35,6 +37,10 @@ import app.pi.runtime.RuntimePreferences
 import app.pi.ui.device.DeviceCapabilityScreen
 import app.pi.ui.theme.PiThemeEntry
 import app.pi.ui.theme.PiTwoPane
+import app.pi.ui.theme.LocalPiSharedKey
+import app.pi.ui.theme.LocalPiSharedScope
+import app.pi.ui.theme.PiSharedKeys
+import app.pi.ui.theme.PiSharedScope
 import app.pi.ui.theme.piWidthClass
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -690,21 +696,36 @@ fun PiSettingsStack(
                 },
             )
         } else {
-            AnimatedContent(
-                targetState = routeKey,
-                transitionSpec = {
-                    val forward = targetState.second >= initialState.second
-                    val ease = FastOutSlowInEasing
-                    if (forward) {
-                        (slideInHorizontally(tween(200, easing = ease)) { it / 5 } + fadeIn(tween(170)))
-                            .togetherWith(slideOutHorizontally(tween(170, easing = ease)) { -it / 12 } + fadeOut(tween(130)))
-                    } else {
-                        (slideInHorizontally(tween(200, easing = ease)) { -it / 12 } + fadeIn(tween(170)))
-                            .togetherWith(slideOutHorizontally(tween(170, easing = ease)) { it / 5 } + fadeOut(tween(130)))
+            SharedTransitionLayout {
+                AnimatedContent(
+                    targetState = routeKey,
+                    transitionSpec = {
+                        val forward = targetState.second >= initialState.second
+                        val ease = FastOutSlowInEasing
+                        if (forward) {
+                            (slideInHorizontally(tween(200, easing = ease)) { it / 5 } + fadeIn(tween(170)))
+                                .togetherWith(slideOutHorizontally(tween(170, easing = ease)) { -it / 12 } + fadeOut(tween(130)))
+                        } else {
+                            (slideInHorizontally(tween(200, easing = ease)) { -it / 12 } + fadeIn(tween(170)))
+                                .togetherWith(slideOutHorizontally(tween(170, easing = ease)) { it / 5 } + fadeOut(tween(130)))
+                        }
+                    },
+                    label = "settings-stack",
+                ) { (route, _) ->
+                    // Both states of the transition are inside this layout, and each is
+                    // inside its own visibility scope — which is the only arrangement in
+                    // which a shared element can exist. The key is the route being entered,
+                    // so the destination's top bar can pair with the row the user tapped
+                    // without every screen having to know its own route id. The home state
+                    // gets `null`: it has no detail title to travel to.
+                    CompositionLocalProvider(
+                        LocalPiSharedScope provides PiSharedScope(this@SharedTransitionLayout, this@AnimatedContent),
+                        LocalPiSharedKey provides if (route == "home") null else PiSharedKeys.settingsRow(route),
+                    ) {
+                        routePane(route)
                     }
-                },
-                label = "settings-stack",
-            ) { (route, _) -> routePane(route) }
+                }
+            }
         }
     }
 

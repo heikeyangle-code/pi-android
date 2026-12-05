@@ -41,21 +41,6 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.Backspace
-import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
-import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
-import androidx.compose.material.icons.automirrored.filled.KeyboardReturn
-import androidx.compose.material.icons.automirrored.filled.VolumeOff
-import androidx.compose.material.icons.automirrored.filled.VolumeUp
-import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.ContentCopy
-import androidx.compose.material.icons.filled.HourglassTop
-import androidx.compose.material.icons.filled.KeyboardArrowDown
-import androidx.compose.material.icons.filled.KeyboardArrowUp
-import androidx.compose.material.icons.filled.Remove
-import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -106,6 +91,7 @@ import app.pi.ui.components.PiHaptic
 import app.pi.ui.components.PiIcon
 import app.pi.ui.components.PiIconSize
 import app.pi.ui.components.PiIconTile
+import app.pi.ui.components.PiIcons
 import app.pi.ui.components.PiSheet
 import app.pi.ui.components.piClickable
 import app.pi.ui.components.piSurface
@@ -230,7 +216,7 @@ fun ExtensionSurfaceHost(
                 )
                 val closeLabel = tr("关闭扩展面板", "Close extension panel")
                 PiIconTile(
-                    icon = Icons.Filled.Close,
+                    icon = PiIcons.Close,
                     modifier = Modifier.piClickable(
                         role = Role.Button,
                         onClickLabel = closeLabel,
@@ -374,7 +360,7 @@ fun ExtensionFloatingOverlayCard(
                 val hudBtnShape = RoundedCornerShape(8.dp)
                 val hudCloseLabel = tr("关闭悬浮层", "Close overlay")
                 PiIconTile(
-                    icon = Icons.Filled.Close,
+                    icon = PiIcons.Close,
                     modifier = Modifier.piClickable(
                         role = Role.Button,
                         onClickLabel = hudCloseLabel,
@@ -447,7 +433,7 @@ fun ExtensionFloatingOverlayCard(
                 }
                 val hudBtnShape = RoundedCornerShape(8.dp)
                 PiIconTile(
-                    icon = Icons.Filled.Remove,
+                    icon = PiIcons.Remove,
                     modifier = Modifier.piClickable(
                         role = Role.Button,
                         onClickLabel = tr("收起悬浮层", "Collapse floating HUD"),
@@ -463,7 +449,7 @@ fun ExtensionFloatingOverlayCard(
                     contentDescription = tr("收起", "Collapse"),
                 )
                 PiIconTile(
-                    icon = Icons.Filled.Close,
+                    icon = PiIcons.Close,
                     modifier = Modifier.piClickable(
                         role = Role.Button,
                         onClickLabel = tr("关闭悬浮层", "Close overlay"),
@@ -794,7 +780,7 @@ private fun SurfaceSheetBody(
                 val iconBtnShape = RoundedCornerShape(8.dp)
                 if (onMinimize != null) {
                     PiIconTile(
-                        icon = Icons.Filled.Remove,
+                        icon = PiIcons.Remove,
                         modifier = Modifier.piClickable(
                             role = Role.Button,
                             onClickLabel = tr("最小化去对话", "Minimize to chat"),
@@ -812,7 +798,7 @@ private fun SurfaceSheetBody(
                 }
                 val closeLabel = tr("关闭", "Close")
                 PiIconTile(
-                    icon = Icons.Filled.Close,
+                    icon = PiIcons.Close,
                     modifier = Modifier.piClickable(
                         role = Role.Button,
                         onClickLabel = closeLabel,
@@ -877,14 +863,14 @@ private fun SurfaceSheetBody(
                 SurfaceToolbarPill(
                     label = if (soundMuted) tr("已静音", "Muted") else tr("提示音", "Bell"),
                     active = soundMuted,
-                    leadingIcon = if (soundMuted) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
+                    leadingIcon = if (soundMuted) PiIcons.VolumeOff else PiIcons.VolumeUp,
                     onClick = onToggleSound,
                 )
                 if (rows.isNotEmpty()) {
                     SurfaceToolbarPill(
                         label = if (copiedFlash) tr("已复制", "Copied") else tr("复制文本", "Copy"),
                         active = copiedFlash,
-                        leadingIcon = if (copiedFlash) Icons.Filled.Check else Icons.Filled.ContentCopy,
+                        leadingIcon = if (copiedFlash) PiIcons.Check else PiIcons.Copy,
                         onClick = {
                             clipboard.copy(trimEmptyEdgeLines(rows).joinToString("\n") { chromeText(it) })
                             copiedFlash = true
@@ -898,7 +884,7 @@ private fun SurfaceSheetBody(
         blocked?.takeIf { it.isNotBlank() }?.let { reason ->
             val isWaiting = blockedKind == "dialog" || blockedKind == "waiting" || blockedKind == "input"
             val bannerTint = if (isWaiting) palette.accent else palette.warning
-            val bannerIcon = if (isWaiting) Icons.Filled.HourglassTop else Icons.Filled.Warning
+            val bannerIcon = if (isWaiting) PiIcons.Hourglass else PiIcons.Warning
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1313,20 +1299,20 @@ private fun SurfaceControlDock(
                         ),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    CompactRepeatKey(Icons.Filled.KeyboardArrowUp, tr("上", "Up")) { onKey(SurfaceKeys.UP) }
+                    CompactRepeatKey(PiIcons.ChevronUp, tr("上", "Up")) { onKey(SurfaceKeys.UP) }
                     DPadDivider()
-                    CompactRepeatKey(Icons.Filled.KeyboardArrowDown, tr("下", "Down")) { onKey(SurfaceKeys.DOWN) }
+                    CompactRepeatKey(PiIcons.ChevronDown, tr("下", "Down")) { onKey(SurfaceKeys.DOWN) }
                     DPadDivider()
-                    CompactRepeatKey(Icons.AutoMirrored.Filled.KeyboardArrowLeft, tr("左", "Left")) { onKey(SurfaceKeys.LEFT) }
+                    CompactRepeatKey(PiIcons.ChevronLeft, tr("左", "Left")) { onKey(SurfaceKeys.LEFT) }
                     DPadDivider()
-                    CompactRepeatKey(Icons.AutoMirrored.Filled.KeyboardArrowRight, tr("右", "Right")) { onKey(SurfaceKeys.RIGHT) }
+                    CompactRepeatKey(PiIcons.ChevronRight, tr("右", "Right")) { onKey(SurfaceKeys.RIGHT) }
                 }
 
                 Spacer(Modifier.weight(1f))
 
                 DockActionButton(label = "Tab", onClick = { onKey(SurfaceKeys.TAB) })
                 DockActionButton(label = "Esc", onClick = { onKey(SurfaceKeys.ESC) })
-                DockActionButton(label = "⏎", primary = true, icon = Icons.AutoMirrored.Filled.KeyboardReturn, onClick = { onKey(SurfaceKeys.ENTER) })
+                DockActionButton(label = "⏎", primary = true, icon = PiIcons.Enter, onClick = { onKey(SurfaceKeys.ENTER) })
                 DockActionButton(
                     label = if (showMoreKeys) tr("收起", "Less") else tr("更多", "More"),
                     active = showMoreKeys,
@@ -1560,7 +1546,7 @@ private fun CrossDPad(
         verticalArrangement = Arrangement.spacedBy(gap),
     ) {
         RepeatableKeySurface(
-            icon = Icons.Filled.KeyboardArrowUp,
+            icon = PiIcons.ChevronUp,
             contentDescription = tr("上", "Up"),
             width = cellW,
             height = cellH,
@@ -1572,7 +1558,7 @@ private fun CrossDPad(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             RepeatableKeySurface(
-                icon = Icons.AutoMirrored.Filled.KeyboardArrowLeft,
+                icon = PiIcons.ChevronLeft,
                 contentDescription = tr("左", "Left"),
                 width = cellW,
                 height = cellH,
@@ -1580,7 +1566,7 @@ private fun CrossDPad(
                 onTrigger = onLeft,
             )
             RepeatableKeySurface(
-                icon = Icons.Filled.Check,
+                icon = PiIcons.Check,
                 contentDescription = tr("确认", "Confirm"),
                 width = cellW,
                 height = cellH,
@@ -1589,7 +1575,7 @@ private fun CrossDPad(
                 onTrigger = onCenter,
             )
             RepeatableKeySurface(
-                icon = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                icon = PiIcons.ChevronRight,
                 contentDescription = tr("右", "Right"),
                 width = cellW,
                 height = cellH,
@@ -1598,7 +1584,7 @@ private fun CrossDPad(
             )
         }
         RepeatableKeySurface(
-            icon = Icons.Filled.KeyboardArrowDown,
+            icon = PiIcons.ChevronDown,
             contentDescription = tr("下", "Down"),
             width = cellW,
             height = cellH,
@@ -1929,7 +1915,7 @@ private fun MiniInputButton(
     ) {
         if (label == "⌫") {
             PiIcon(
-                icon = Icons.AutoMirrored.Filled.Backspace,
+                icon = PiIcons.Backspace,
                 size = PiIconSize.Inline,
                 tint = fg,
                 contentDescription = tr("退格", "Backspace"),

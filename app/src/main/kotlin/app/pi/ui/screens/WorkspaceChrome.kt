@@ -24,9 +24,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -59,6 +56,7 @@ import app.pi.ui.components.PiDepth
 import app.pi.ui.components.PiHaptic
 import app.pi.ui.components.PiIcon
 import app.pi.ui.components.PiIconSize
+import app.pi.ui.components.PiIcons
 import app.pi.ui.components.PiSectionHeader
 import app.pi.ui.components.PiSheet
 import app.pi.ui.components.PiSheetChromeMetrics
@@ -498,7 +496,7 @@ internal fun WsMoreButton(onClick: () -> Unit) {
         contentAlignment = Alignment.Center,
     ) {
         PiIcon(
-            icon = Icons.Rounded.MoreHoriz,
+            icon = PiIcons.MoreHorizontal,
             size = PiIconSize.Control,
             tint = PiTheme.palette.muted,
             contentDescription = tr("更多操作", "More actions"),
@@ -684,7 +682,7 @@ internal fun WsSheet(
                         contentAlignment = Alignment.Center,
                     ) {
                         PiIcon(
-                            icon = Icons.Rounded.Close,
+                            icon = PiIcons.Close,
                             size = PiIconSize.Control,
                             tint = palette.muted,
                             contentDescription = tr("关闭", "Close"),

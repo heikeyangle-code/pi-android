@@ -20,8 +20,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -63,6 +61,7 @@ import app.pi.ui.blocks.formatDuration
 import app.pi.ui.blocks.toolBlocked
 import app.pi.ui.components.PiIcon
 import app.pi.ui.components.PiIconSize
+import app.pi.ui.components.PiIcons
 import app.pi.ui.theme.PiTheme
 
 private val ACTIVITY_BAR_SHAPE = RoundedCornerShape(10.dp)
@@ -190,7 +189,7 @@ fun ActivityGroupBlock(
                         }
                         Spacer(Modifier.width(6.dp))
                         PiIcon(
-                            icon = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                            icon = PiIcons.ChevronRight,
                             modifier = Modifier.graphicsLayer { rotationZ = chevronAngle },
                             size = PiIconSize.Inline,
                             tint = palette.muted,

@@ -1,17 +1,10 @@
 package app.pi.ui.settings
 
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Build
-import androidx.compose.material.icons.filled.ColorLens
-import androidx.compose.material.icons.automirrored.filled.CompareArrows
-import androidx.compose.material.icons.filled.Compress
-import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material.icons.filled.Extension
-import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.ui.graphics.vector.ImageVector
 import app.pi.i18n.PiLocale
 import app.pi.i18n.tr
 import app.pi.ui.components.EffectiveKind
+import app.pi.ui.components.PiIcons
 import app.pi.ui.theme.PiThinkingLevel
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -920,22 +913,22 @@ private fun buildSettings(zh: Boolean): List<PiSetting> {
 private fun buildGroups(zh: Boolean): List<PiSettingsGroup> {
     fun t(z: String, e: String): String = if (zh) z else e
     return listOf(
-        PiSettingsGroup(G_PROMPTS, t("系统提示词与上下文", "System Prompt & Context"), Icons.Filled.Edit) {
+        PiSettingsGroup(G_PROMPTS, t("系统提示词与上下文", "System Prompt & Context"), PiIcons.Edit) {
             "APPEND_SYSTEM.md · SYSTEM.md · AGENTS.md"
         },
-        PiSettingsGroup(G_MESSAGES, t("对话与消息", "Chat & Messages"), Icons.AutoMirrored.Filled.CompareArrows) { store ->
+        PiSettingsGroup(G_MESSAGES, t("对话与消息", "Chat & Messages"), PiIcons.Swap) { store ->
             t(
                 "引导：${PiSettingsCatalog.summaryText(store, "steeringMode")} · 后续：${PiSettingsCatalog.summaryText(store, "followUpMode")} · 续接：${PiSettingsCatalog.summaryText(store, "app.sessions.resumeLast")}",
                 "Steer: ${PiSettingsCatalog.summaryText(store, "steeringMode")} · Follow-up: ${PiSettingsCatalog.summaryText(store, "followUpMode")} · Resume: ${PiSettingsCatalog.summaryText(store, "app.sessions.resumeLast")}",
             )
         },
-        PiSettingsGroup(G_COMPACTION, t("压缩与上下文窗口", "Compaction & Context"), Icons.Filled.Compress) { store ->
+        PiSettingsGroup(G_COMPACTION, t("压缩与上下文窗口", "Compaction & Context"), PiIcons.Compress) { store ->
             val enabled = PiSettingsCatalog.summaryText(store, "compaction.enabled")
             val reserve = PiSettingsCatalog.summaryText(store, "compaction.reserveTokens")
             val keep = PiSettingsCatalog.summaryText(store, "compaction.keepRecentTokens")
             t("$enabled · 余量 $reserve · 保留 $keep", "$enabled · Reserve $reserve · Keep $keep")
         },
-        PiSettingsGroup(G_RETRY, t("网络与重试", "Network & Retry"), Icons.Filled.Refresh) { store ->
+        PiSettingsGroup(G_RETRY, t("网络与重试", "Network & Retry"), PiIcons.Refresh) { store ->
             val idle = PiSettingsCatalog.summaryText(store, "httpIdleTimeoutMs")
             val retryOn = PiSettingsCatalog.byKey["retry.enabled"]?.boolIn(store, true) ?: true
             val retryPart = if (retryOn) {
@@ -945,7 +938,7 @@ private fun buildGroups(zh: Boolean): List<PiSettingsGroup> {
             }
             "${PiSettingsCatalog.summaryText(store, "transport")} · $idle · $retryPart"
         },
-        PiSettingsGroup(G_TOOLS, t("工具", "Tools"), Icons.Filled.Build) { store ->
+        PiSettingsGroup(G_TOOLS, t("工具", "Tools"), PiIcons.Build) { store ->
             val raw = store.read("defaultTools")
             if (raw == null) {
                 t("全部工具开关 · Codemode · Shell", "All tool switches · Codemode · Shell")
@@ -961,10 +954,10 @@ private fun buildGroups(zh: Boolean): List<PiSettingsGroup> {
                 }
             }
         },
-        PiSettingsGroup(G_RESOURCES, t("扩展与资源", "Extensions & Resources"), Icons.Filled.Extension) {
+        PiSettingsGroup(G_RESOURCES, t("扩展与资源", "Extensions & Resources"), PiIcons.Extension) {
             t("扩展 · 技能 · 提示 · 主题 · 包 · 信任", "Extensions · Skills · Prompts · Themes · Packages · Trust")
         },
-        PiSettingsGroup(G_APPEARANCE, t("外观", "Appearance"), Icons.Filled.ColorLens) { store ->
+        PiSettingsGroup(G_APPEARANCE, t("外观", "Appearance"), PiIcons.Palette) { store ->
             val themeValue = PiSettingsCatalog.summaryText(store, "theme")
             t("主题 $themeValue · 语言与排版", "Theme $themeValue · Language & Typography")
         },

@@ -19,9 +19,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.KeyboardArrowDown
-import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -44,6 +41,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.text.font.FontWeight
 import app.pi.i18n.tr
 import app.pi.ui.components.PiDepth
+import app.pi.ui.components.PiIcons
 import app.pi.ui.components.piSurface
 import app.pi.ui.theme.PiProseFamily
 import app.pi.ui.theme.PiShapes
@@ -485,9 +483,9 @@ internal fun ExpandLabel(
         )
         Icon(
             imageVector = if (expanded) {
-                Icons.Filled.KeyboardArrowDown
+                PiIcons.ChevronDown
             } else {
-                Icons.AutoMirrored.Filled.KeyboardArrowRight
+                PiIcons.ChevronRight
             },
             contentDescription = null,
             modifier = Modifier.size(EXPAND_CHEVRON_SIZE),
