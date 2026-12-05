@@ -19,7 +19,11 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.layout.onSizeChanged
 import app.pi.engine.PiEngineSession
 import app.pi.i18n.tr
+import app.pi.ui.components.PiDepth
+import app.pi.ui.components.PiHaptic
 import app.pi.ui.components.PiIcons
+import app.pi.ui.components.piSurface
+import app.pi.ui.components.piClickable
 import app.pi.ui.extension.ExtensionHubShortcut
 import app.pi.ui.extension.ExtensionWidgetsSheet
 import app.pi.ui.extension.stripAnsiControls

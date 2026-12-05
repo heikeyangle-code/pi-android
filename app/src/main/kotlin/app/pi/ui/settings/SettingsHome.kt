@@ -3,9 +3,13 @@ package app.pi.ui.settings
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -13,13 +17,25 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.unit.dp
+import androidx.compose.ui.text.style.TextOverflow
 import app.pi.i18n.PiLocale
 import app.pi.i18n.tr
 import app.pi.ui.PiTopBar
+import app.pi.ui.components.PiDepth
+import app.pi.ui.components.PiHaptic
+import app.pi.ui.components.PiIcon
+import app.pi.ui.components.PiIconSize
+import app.pi.ui.components.PiIconTile
 import app.pi.ui.components.PiIcons
+import app.pi.ui.components.PiSectionHeader
+import app.pi.ui.components.PiType
+import app.pi.ui.components.piClickable
+import app.pi.ui.components.piSurface
+import app.pi.ui.theme.PiMotion
+import app.pi.ui.theme.PiShapes
 import app.pi.ui.theme.PiSpacing
 import app.pi.ui.theme.PiTheme
 import app.pi.ui.theme.LocalPiSharedScope
@@ -31,8 +47,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 /**
- * 设置首页：4 个清晰视觉分组，所有高频入口直达（无嵌套「其他」中间页），
- * 分组标题与对应卡片严格遵循 6dp 内聚 / 18dp 组间 Gestalt 间距。
+ * 设置首页：1 张焦点卡（模型与供应商）+ 4 个清晰视觉分组，所有高频入口直达（无嵌套「其他」中间页）。
+ *
+ * 构图是三档留白而不是一档：搜索框与焦点卡各自向下多留一个 blockGap，分组之间一个 unit，
+ * 分组标题到自己的卡只留一个 gutter —— 之前十张卡共用一个 18dp，读起来是一整叠。
  */
 @Composable
 fun SettingsHome(
@@ -94,10 +112,14 @@ fun SettingsHome(
             state = listState,
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(
-                top = 8.dp,
+                top = PiSpacing.inline,
                 bottom = contentPadding.calculateBottomPadding() + PiSpacing.scrollBottom,
             ),
-            verticalArrangement = Arrangement.spacedBy(PiSettingsMetrics.groupGap),
+            // Three tiers of breathing room, not one: the search field and the hero
+            // are separated from the groups below them by an extra block gap, the
+            // groups themselves sit a unit apart, and each label hugs its own card.
+            // A single uniform gap is what made ten cards read as one stack.
+            verticalArrangement = Arrangement.spacedBy(PiSpacing.unit),
         ) {
             item(key = "search", contentType = "search") {
                 app.pi.ui.models.ModelsSearchBar(
@@ -106,7 +128,8 @@ fun SettingsHome(
                     placeholder = tr("搜索设置、功能、MCP 或键名", "Search settings, features, MCP, or key"),
                     modifier = Modifier
                         .piStagger(index = 0, key = "search", played = played)
-                        .padding(horizontal = PiSettingsMetrics.pageHorizontal),
+                        .padding(horizontal = PiSettingsMetrics.pageHorizontal)
+                        .padding(bottom = PiSpacing.blockGap),
                 )
             }
             if (q.isNotEmpty()) {
@@ -168,7 +191,7 @@ fun SettingsHome(
                 item(key = "section:$sectionKey", contentType = "section") {
                     Column(
                         modifier = Modifier.piStagger(index = index, key = "section:$sectionKey", played = played),
-                        verticalArrangement = Arrangement.spacedBy(PiSettingsMetrics.groupHeaderGap),
+                        verticalArrangement = Arrangement.spacedBy(PiSpacing.gutter),
                     ) {
                         HomeSectionLabel(label)
                         PiSettingsCard {
@@ -194,20 +217,34 @@ fun SettingsHome(
                 }
             }
 
+            // The one thing this screen is *for*: pick the model you talk to. It is
+            // the only raised, accent-rimmed surface on the page, so the eye has
+            // somewhere to land before it starts reading rows.
+            val modelsEntry = onOpenModels?.let {
+                HomeEntry(
+                    tr("模型与供应商", "Models & Providers"),
+                    tr("订阅登录、API Key、自定义模型、思考等级与缓存", "Subscriptions, API keys, custom models, thinking level, and caching"),
+                    PiIcons.Timeline,
+                    palette.accent,
+                    it,
+                )
+            }
+            if (modelsEntry != null) {
+                item(key = "hero:models", contentType = "hero") {
+                    HomeHeroCard(
+                        entry = modelsEntry,
+                        modifier = Modifier
+                            .piStagger(index = 1, key = "hero:models", played = played)
+                            .padding(bottom = PiSpacing.blockGap),
+                    )
+                }
+            }
+
             groupSection(
                 sectionKey = "models-conn",
                 label = tr("模型与连接", "Models & Connections"),
                 ids = emptyList(),
                 lead = listOfNotNull(
-                    onOpenModels?.let {
-                        HomeEntry(
-                            tr("模型与供应商", "Models & Providers"),
-                            tr("订阅登录、API Key、自定义模型、思考等级与缓存", "Subscriptions, API keys, custom models, thinking level, and caching"),
-                            PiIcons.Timeline,
-                            palette.accent,
-                            it,
-                        )
-                    },
                     onOpenMcp?.let {
                         HomeEntry(
                             tr("MCP 服务器", "MCP Servers"),
@@ -229,7 +266,7 @@ fun SettingsHome(
                 val newVer = updateOutcome?.latest?.version
                 Column(
                     modifier = Modifier.piStagger(index = 4, key = "section:system", played = played),
-                    verticalArrangement = Arrangement.spacedBy(PiSettingsMetrics.groupHeaderGap),
+                    verticalArrangement = Arrangement.spacedBy(PiSpacing.gutter),
                 ) {
                     HomeSectionLabel(tr("系统与工具", "System & Tools"))
                     PiSettingsCard {
@@ -393,16 +430,79 @@ private class HomeEntry(
     val onClick: () -> Unit,
 )
 
+/**
+ * The home screen's single focal surface: one raised, accent-rimmed card for the
+ * entry the page exists to serve.
+ *
+ * Every other group is a flat list of rows under a caption. Giving one of them a
+ * step of depth, an accented icon well and the heading role is what turns a stack
+ * of ten equal cards into a page with a first thing to look at.
+ */
+@Composable
+private fun HomeHeroCard(entry: HomeEntry, modifier: Modifier = Modifier) {
+    val accent = PiTheme.palette.accent
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = PiSettingsMetrics.pageHorizontal)
+            .piSurface(
+                depth = PiDepth.Raised,
+                shape = PiShapes.card,
+                containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                borderColor = accent.copy(alpha = 0.45f),
+            )
+            .piClickable(
+                pressedScale = PiMotion.pressScaleSubtle,
+                haptic = PiHaptic.Click,
+                onClick = entry.onClick,
+            )
+            .padding(PiSpacing.cardPadding),
+        verticalArrangement = Arrangement.spacedBy(PiSpacing.inner),
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(PiSpacing.inner),
+        ) {
+            PiIconTile(
+                icon = entry.icon,
+                size = PiSpacing.glyphBox,
+                iconSize = PiIconSize.Control.glyph,
+                tone = accent,
+                shape = PiShapes.cardInner,
+            )
+            Text(
+                text = entry.title,
+                modifier = Modifier.weight(1f),
+                style = PiType.sectionTitle,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            PiIcon(
+                icon = PiIcons.ChevronRight,
+                size = PiIconSize.Control,
+                tint = PiTheme.palette.muted,
+                contentDescription = null,
+            )
+        }
+        Text(
+            text = entry.supporting,
+            style = PiType.caption,
+            color = PiTheme.palette.muted,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
 @Composable
 private fun HomeSectionLabel(text: String) {
-    androidx.compose.material3.Text(
-        text,
+    PiSectionHeader(
+        label = text,
         modifier = Modifier.padding(
             start = PiSettingsMetrics.pageHorizontal + PiSpacing.small,
             end = PiSettingsMetrics.pageHorizontal,
         ),
-        style = PiTheme.text.meta,
-        color = PiTheme.palette.muted,
     )
 }
 

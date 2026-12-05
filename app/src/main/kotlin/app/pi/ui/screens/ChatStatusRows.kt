@@ -1,8 +1,6 @@
 package app.pi.ui.screens
 
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -12,7 +10,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -37,9 +34,11 @@ import app.pi.ui.components.PiDepth
 import app.pi.ui.components.PiHaptic
 import app.pi.ui.components.PiIcons
 import app.pi.ui.components.PiSpinner
+import app.pi.ui.components.PiType
 import app.pi.ui.components.piClickable
 import app.pi.ui.components.piSurface
 import app.pi.ui.theme.PiMotion
+import app.pi.ui.theme.PiShapes
 import app.pi.ui.theme.PiSpacing
 import app.pi.ui.theme.PiTheme
 import app.pi.ui.theme.contrastOn
@@ -52,7 +51,7 @@ private const val PENDING_MESSAGE_LINES = 3
 @Composable
 internal fun StatusActionRow(text: String, actionLabel: String, onAction: () -> Unit) {
     val palette = PiTheme.palette
-    val shape = RoundedCornerShape(13.dp)
+    val shape = PiShapes.card
     Box(
         modifier = Modifier
             .fillMaxWidth()
@@ -63,7 +62,7 @@ internal fun StatusActionRow(text: String, actionLabel: String, onAction: () -> 
                 shape = shape,
                 containerColor = palette.cardBg,
                 borderColor = palette.borderMuted.copy(alpha = 0.60f),
-                borderWidth = 0.5.dp,
+                borderWidth = PiSpacing.hairlineThin,
             ),
         propagateMinConstraints = true,
     ) {
@@ -77,33 +76,38 @@ internal fun StatusActionRow(text: String, actionLabel: String, onAction: () -> 
             PiSpinner(
                 size = 13.dp,
                 strokeWidth = 1.5.dp,
-                color = palette.muted,
+                // 「正在进行」是状态，用语义色（accent）而不是灰：这一行整屏只有一个含义。
+                color = palette.accent,
             )
             Text(
                 text = text,
                 modifier = Modifier.weight(1f),
-                style = PiTheme.text.meta.copy(fontWeight = FontWeight.Medium),
+                style = PiType.chipLabel,
                 color = palette.text,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
-            val btnShape = RoundedCornerShape(8.dp)
+            val btnShape = PiShapes.chip
             Box(
                 modifier = Modifier
-                    .clip(btnShape)
-                    .background(lerp(palette.pageBg, palette.cardBg, 0.35f))
-                    .border(0.5.dp, palette.borderMuted.copy(alpha = 0.60f), btnShape)
+                    .piSurface(
+                        depth = PiDepth.Flat,
+                        shape = btnShape,
+                        containerColor = lerp(palette.pageBg, palette.cardBg, 0.35f),
+                        borderColor = palette.borderMuted.copy(alpha = 0.60f),
+                        borderWidth = PiSpacing.hairlineThin,
+                    )
                     .piClickable(
                         onClickLabel = actionLabel,
                         pressedScale = PiMotion.pressScale,
                         haptic = PiHaptic.Tick,
                     ) { onAction() }
-                    .padding(horizontal = 10.dp, vertical = 4.dp),
+                    .padding(horizontal = 11.dp, vertical = 4.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
                     text = actionLabel,
-                    style = PiTheme.text.meta.copy(fontWeight = FontWeight.Medium),
+                    style = PiType.chipLabel,
                     color = palette.text,
                     maxLines = 1,
                 )
@@ -153,7 +157,7 @@ internal fun QueueRow(
         null -> tr("混合", "Mixed")
     }
 
-    val shape = RoundedCornerShape(13.dp)
+    val shape = PiShapes.card
     Box(
         modifier = Modifier
             .fillMaxWidth()
@@ -164,7 +168,7 @@ internal fun QueueRow(
                 shape = shape,
                 containerColor = palette.cardBg,
                 borderColor = palette.borderMuted.copy(alpha = 0.60f),
-                borderWidth = 0.5.dp,
+                borderWidth = PiSpacing.hairlineThin,
             ),
         propagateMinConstraints = true,
     ) {
@@ -183,18 +187,22 @@ internal fun QueueRow(
                 )
                 Text(
                     text = summaryParts.joinToString(" · "),
-                    style = PiTheme.text.meta.copy(fontWeight = FontWeight.Medium),
+                    style = PiType.chipLabel,
                     color = palette.text,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
                 if (onOpenQueuePolicy != null) {
-                    val tagShape = RoundedCornerShape(6.dp)
+                    val tagShape = PiShapes.tag
                     Box(
                         modifier = Modifier
-                            .clip(tagShape)
-                            .background(lerp(palette.pageBg, palette.cardBg, 0.35f))
-                            .border(0.5.dp, palette.borderMuted.copy(alpha = 0.50f), tagShape)
+                            .piSurface(
+                                depth = PiDepth.Flat,
+                                shape = tagShape,
+                                containerColor = lerp(palette.pageBg, palette.cardBg, 0.35f),
+                                borderColor = palette.borderMuted.copy(alpha = 0.50f),
+                                borderWidth = PiSpacing.hairlineThin,
+                            )
                             .piClickable(
                                 onClickLabel = tr("切换队列投递方式", "Configure queue delivery mode"),
                                 pressedScale = PiMotion.pressScale,
@@ -204,7 +212,7 @@ internal fun QueueRow(
                     ) {
                         Text(
                             text = modeLabel,
-                            style = PiTheme.text.monoSmall,
+                            style = PiType.monoSmall,
                             color = palette.muted,
                             maxLines = 1,
                         )
@@ -213,20 +221,20 @@ internal fun QueueRow(
                 Spacer(Modifier.weight(1f))
                 Row(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(7.dp))
+                        .clip(PiShapes.chip)
                         .piClickable(
                             onClickLabel = tr("收回排队消息到输入框编辑", "Restore queued messages to composer"),
                             pressedScale = PiMotion.pressScale,
                             haptic = PiHaptic.Tick,
                         ) { onRestore() }
-                        .padding(horizontal = 6.dp, vertical = 3.dp),
+                        .padding(horizontal = 7.dp, vertical = 3.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     QueueRestoreGlyph(color = palette.muted)
                     Text(
                         text = tr("收回编辑", "Restore"),
-                        style = PiTheme.text.meta.copy(fontWeight = FontWeight.Medium),
+                        style = PiType.chipLabel,
                         color = palette.muted,
                         maxLines = 1,
                     )
@@ -235,7 +243,7 @@ internal fun QueueRow(
 
             if (visibleItems.isNotEmpty()) {
                 HorizontalDivider(
-                    thickness = 0.5.dp,
+                    thickness = PiSpacing.hairlineThin,
                     color = palette.borderMuted.copy(alpha = 0.40f),
                 )
                 Column(
@@ -257,7 +265,7 @@ internal fun QueueRow(
                             Text(
                                 text = entry.text.replace('\n', ' '),
                                 modifier = Modifier.weight(1f),
-                                style = PiTheme.text.meta,
+                                style = PiType.caption,
                                 color = palette.text.copy(alpha = 0.86f),
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
@@ -267,7 +275,7 @@ internal fun QueueRow(
                     if (overflow > 0) {
                         Text(
                             text = tr("还有 $overflow 条排队中…", "+$overflow more queued…"),
-                            style = PiTheme.text.monoSmall,
+                            style = PiType.monoSmall,
                             color = palette.dim,
                             modifier = Modifier.padding(start = 17.dp, top = 1.dp),
                         )
@@ -361,7 +369,7 @@ internal fun ExportDeliveryRow(
     onDismiss: () -> Unit,
 ) {
     val palette = PiTheme.palette
-    val shape = RoundedCornerShape(13.dp)
+    val shape = PiShapes.card
     Box(
         modifier = Modifier
             .fillMaxWidth()
@@ -372,7 +380,7 @@ internal fun ExportDeliveryRow(
                 shape = shape,
                 containerColor = palette.cardBg,
                 borderColor = palette.borderMuted.copy(alpha = 0.60f),
-                borderWidth = 0.5.dp,
+                borderWidth = PiSpacing.hairlineThin,
             ),
         propagateMinConstraints = true,
     ) {
@@ -407,12 +415,12 @@ internal fun ExportDeliveryRow(
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
                     Text(
                         tr("会话已导出", "Session exported"),
-                        style = PiTheme.text.meta.copy(fontWeight = FontWeight.SemiBold),
+                        style = PiType.chipLabel.copy(fontWeight = FontWeight.SemiBold),
                         color = palette.text,
                     )
                     Text(
                         exported.name,
-                        style = PiTheme.text.monoSmall,
+                        style = PiType.monoSmall,
                         color = palette.muted,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -442,7 +450,7 @@ internal fun ExportDeliveryRow(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                val actionShape = RoundedCornerShape(8.dp)
+                val actionShape = PiShapes.chip
                 Box(
                     modifier = Modifier
                         .piSurface(
@@ -460,8 +468,8 @@ internal fun ExportDeliveryRow(
                 ) {
                     Text(
                         tr("保存到 Download", "Save to Downloads"),
-                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp),
-                        style = PiTheme.text.meta.copy(fontWeight = FontWeight.SemiBold),
+                        modifier = Modifier.padding(horizontal = 13.dp, vertical = 5.dp),
+                        style = PiType.chipLabel,
                         color = palette.contrastOn(palette.text),
                     )
                 }
@@ -472,7 +480,7 @@ internal fun ExportDeliveryRow(
                             shape = actionShape,
                             containerColor = lerp(palette.pageBg, palette.cardBg, 0.35f),
                             borderColor = palette.borderMuted.copy(alpha = 0.60f),
-                            borderWidth = 0.5.dp,
+                            borderWidth = PiSpacing.hairlineThin,
                         )
                         .piClickable(
                             pressedScale = PiMotion.pressScale,
@@ -483,8 +491,8 @@ internal fun ExportDeliveryRow(
                 ) {
                     Text(
                         tr("分享文件", "Share file"),
-                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp),
-                        style = PiTheme.text.meta.copy(fontWeight = FontWeight.Medium),
+                        modifier = Modifier.padding(horizontal = 13.dp, vertical = 5.dp),
+                        style = PiType.chipLabel,
                         color = palette.text,
                     )
                 }

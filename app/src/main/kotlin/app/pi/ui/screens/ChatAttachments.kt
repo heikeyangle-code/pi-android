@@ -28,7 +28,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -367,10 +366,10 @@ internal fun AttachmentThumb(
                 .size(ATTACHMENT_THUMB_SIZE)
                 .piSurface(
                     depth = PiDepth.Flat,
-                    shape = androidx.compose.foundation.shape.RoundedCornerShape(12.dp),
+                    shape = PiShapes.cardInner,
                     containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
                     borderColor = MaterialTheme.colorScheme.outlineVariant,
-                    borderWidth = 1.dp,
+                    borderWidth = PiSpacing.hairline,
                 )
                 .piClickable(
                     onClickLabel = tr("预览第 ${index + 1} 张图片", "Preview image ${index + 1}"),
@@ -945,7 +944,7 @@ private fun AttachmentSourceTile(
     onClick: () -> Unit,
 ) {
     val palette = PiTheme.palette
-    val shape = RoundedCornerShape(14.dp)
+    val shape = PiShapes.card
     Box(
         modifier = modifier
             .piSurface(
@@ -971,20 +970,13 @@ private fun AttachmentSourceTile(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(34.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(app.pi.ui.components.PiSheetChromeMetrics.sheetControlBg),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    androidx.compose.material3.Icon(
-                        imageVector = icon,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.84f),
-                        modifier = Modifier.size(18.dp),
-                    )
-                }
+                app.pi.ui.components.PiIconTile(
+                    icon = icon,
+                    size = 34.dp,
+                    iconSize = 18.dp,
+                    containerColor = app.pi.ui.components.PiSheetChromeMetrics.sheetControlBg,
+                    contentDescription = null,
+                )
                 if (activeDot) {
                     Box(
                         modifier = Modifier

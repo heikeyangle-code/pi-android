@@ -8,15 +8,12 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -49,7 +46,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.ripple
@@ -98,10 +94,18 @@ import app.pi.i18n.tr
 import app.pi.protocol.PiResponses
 import app.pi.ui.chat.thinkingLabelOf
 import app.pi.ui.components.PiContextRing
+import app.pi.ui.components.PiDepth
+import app.pi.ui.components.PiHaptic
+import app.pi.ui.components.PiIcon
+import app.pi.ui.components.PiIconSize
 import app.pi.ui.components.PiIcons
 import app.pi.ui.components.PiType
+import app.pi.ui.components.piClickable
 import app.pi.ui.components.piPressScale
+import app.pi.ui.components.piSurface
+import app.pi.ui.theme.PiMotion
 import app.pi.ui.theme.PiProseFamily
+import app.pi.ui.theme.PiShapes
 import app.pi.ui.theme.PiSpacing
 import app.pi.ui.theme.PiTheme
 import app.pi.ui.theme.contrastOn
@@ -205,7 +209,7 @@ internal fun Composer(
     }
     val borderColor by animateColorAsState(
         targetValue = targetBorderColor,
-        animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMedium),
+        animationSpec = PiMotion.quick(),
         label = "composerBorderColor",
     )
     val borderWidth by animateDpAsState(
@@ -215,7 +219,7 @@ internal fun Composer(
             hasThinkingTint -> 0.75.dp
             else -> 0.5.dp
         },
-        animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMedium),
+        animationSpec = PiMotion.quick(),
         label = "composerBorderWidth",
     )
 
@@ -226,7 +230,7 @@ internal fun Composer(
             initialValue = 1f,
             targetValue = COMPOSER_PULSE_MIN,
             animationSpec = infiniteRepeatable(
-                animation = tween(COMPOSER_PULSE_MS, easing = FastOutSlowInEasing),
+                animation = tween(COMPOSER_PULSE_MS, easing = PiMotion.emphasized),
                 repeatMode = RepeatMode.Reverse,
             ),
             label = "composerPulseAlpha",
@@ -335,7 +339,7 @@ internal fun Composer(
                         tr("终端命令 · 输出将加入上下文", "Bash · output added to context")
                     },
                     modifier = Modifier.weight(1f),
-                    style = PiTheme.text.meta.copy(fontWeight = FontWeight.Medium),
+                    style = PiType.caption,
                     color = palette.bashMode,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -343,15 +347,15 @@ internal fun Composer(
                 Text(
                     text = if (isBashExcluded) tr("改进上下文", "Add to context") else tr("改仅本地", "Local only"),
                     modifier = Modifier
-                        .clip(RoundedCornerShape(999.dp))
+                        .clip(PiShapes.chip)
                         .background(palette.bashMode.copy(alpha = 0.18f))
                         .clickable {
                             val trimmed = draft.trimStart()
                             val rest = trimmed.removePrefix("!!").removePrefix("!")
                             onDraftChange((if (isBashExcluded) "!" else "!!") + rest)
                         }
-                        .padding(horizontal = 8.dp, vertical = 2.dp),
-                    style = PiTheme.text.meta,
+                        .padding(horizontal = 9.dp, vertical = 2.dp),
+                    style = PiType.chipLabel,
                     color = palette.bashMode,
                 )
             }
@@ -548,19 +552,23 @@ internal fun Composer(
             if (canClear) {
                 Box(
                     modifier = Modifier
-                        .padding(start = 4.dp)
+                        .padding(start = PiSpacing.small)
                         .size(26.dp)
-                        .clip(CircleShape)
-                        .background(lerp(palette.pageBg, palette.cardBg, 0.35f))
-                        .border(0.5.dp, palette.borderMuted.copy(alpha = 0.5f), CircleShape)
+                        .piSurface(
+                            depth = PiDepth.Flat,
+                            shape = CircleShape,
+                            containerColor = lerp(palette.pageBg, palette.cardBg, 0.35f),
+                            borderColor = palette.borderMuted.copy(alpha = 0.5f),
+                            borderWidth = PiSpacing.hairlineThin,
+                        )
                         .clickable(onClickLabel = tr("清空草稿", "Clear draft"), onClick = onClear),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Icon(
-                        imageVector = PiIcons.Close,
-                        contentDescription = tr("清空", "Clear"),
-                        modifier = Modifier.size(14.dp),
+                    PiIcon(
+                        icon = PiIcons.Close,
+                        size = PiIconSize.Inline,
                         tint = palette.muted,
+                        contentDescription = tr("清空", "Clear"),
                     )
                 }
             }
@@ -572,9 +580,11 @@ internal fun Composer(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 8.dp, end = 8.dp, top = 2.dp, bottom = 8.dp),
+                // 行外高度守恒：内容行 36→40dp（发送/停止升为 PiSpacing.composerSendSize），
+                // 上下内边距 2+8 → 0+6，行外仍是 46dp —— 悬浮工作台总高与转录底部 inset 零变化。
+                .padding(start = 8.dp, end = 8.dp, top = 0.dp, bottom = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(PiSpacing.gutter),
         ) {
             // 流式输入草稿时保留 @ 与附件键（支持引导/后续消息直接带图和文件），仅折叠 / 与 ! 防止 360dp 窄屏裁切。
             if (!showDeliveryPills) {
@@ -606,8 +616,8 @@ internal fun Composer(
             val attachInteraction = remember { MutableInteractionSource() }
             Box(
                 modifier = Modifier
-                    .piPressScale(attachInteraction, pressedScale = 0.90f)
-                    .size(36.dp)
+                    .piPressScale(attachInteraction, pressedScale = PiMotion.pressScaleStrong)
+                    .size(PiSpacing.composerToolSize)
                     .clip(CircleShape)
                     .clickable(
                         interactionSource = attachInteraction,
@@ -617,11 +627,11 @@ internal fun Composer(
                     ),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(
-                    imageVector = PiIcons.Attach,
-                    contentDescription = tr("附件", "Attach"),
-                    modifier = Modifier.size(19.dp),
+                PiIcon(
+                    icon = PiIcons.Attach,
+                    size = PiIconSize.Control,
                     tint = palette.muted,
+                    contentDescription = tr("附件", "Attach"),
                 )
             }
             if (!showDeliveryPills) {
@@ -629,8 +639,8 @@ internal fun Composer(
                     val historyInteraction = remember { MutableInteractionSource() }
                     Box(
                         modifier = Modifier
-                            .piPressScale(historyInteraction, pressedScale = 0.90f)
-                            .size(36.dp)
+                            .piPressScale(historyInteraction, pressedScale = PiMotion.pressScaleStrong)
+                            .size(PiSpacing.composerToolSize)
                             .clip(CircleShape)
                             .combinedClickable(
                                 interactionSource = historyInteraction,
@@ -650,11 +660,11 @@ internal fun Composer(
                             ),
                         contentAlignment = Alignment.Center,
                     ) {
-                        Icon(
-                            imageVector = PiIcons.History,
-                            contentDescription = tr("历史消息", "Prompt history"),
-                            modifier = Modifier.size(19.dp),
+                        PiIcon(
+                            icon = PiIcons.History,
+                            size = PiIconSize.Control,
                             tint = palette.muted,
+                            contentDescription = tr("历史消息", "Prompt history"),
                         )
                     }
                 }
@@ -678,19 +688,19 @@ internal fun Composer(
                     )
                     Spacer(Modifier.width(4.dp))
                 }
-                // 同位 36dp 高对比墨色停止圆钮（与空闲发送钮零跳跃）+ 外围极细流式旋转微环
+                // 同位 40dp 高对比墨色停止圆钮（与空闲发送钮零跳跃）+ 外围极细流式旋转微环
                 val stopInteraction = remember { MutableInteractionSource() }
                 val stopPressed by stopInteraction.collectIsPressedAsState()
                 val stopScale by animateFloatAsState(
-                    targetValue = if (stopPressed) 0.91f else 1f,
-                    animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessHigh),
+                    targetValue = if (stopPressed) PiMotion.pressScaleStrong else 1f,
+                    animationSpec = PiMotion.press(),
                     label = "stopScale",
                 )
                 val stopCoreBg = palette.text
                 val stopCoreFg = palette.pageBg
                 Box(
                     modifier = Modifier
-                        .size(36.dp)
+                        .size(PiSpacing.composerSendSize)
                         .graphicsLayer {
                             scaleX = stopScale
                             scaleY = stopScale
@@ -709,13 +719,13 @@ internal fun Composer(
                     contentAlignment = Alignment.Center,
                 ) {
                     app.pi.ui.components.PiSpinner(
-                        size = 36.dp,
+                        size = PiSpacing.composerSendSize,
                         strokeWidth = 1.5.dp,
                         color = palette.thinking(thinkingLevel).copy(alpha = 0.72f),
                     )
                     Box(
                         modifier = Modifier
-                            .size(30.dp)
+                            .size(32.dp)
                             .clip(CircleShape)
                             .background(stopCoreBg),
                         contentAlignment = Alignment.Center,
@@ -735,11 +745,11 @@ internal fun Composer(
                 val sendPressed by sendInteraction.collectIsPressedAsState()
                 val sendScale by animateFloatAsState(
                     targetValue = when {
-                        sendPressed && hasPayload -> 0.9f
+                        sendPressed && hasPayload -> PiMotion.pressScaleStrong
                         hasPayload -> 1f
-                        else -> 0.95f
+                        else -> PiMotion.pressScale
                     },
-                    animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMedium),
+                    animationSpec = PiMotion.quick(),
                     label = "sendScale",
                 )
                 val sendBg by animateColorAsState(
@@ -748,7 +758,7 @@ internal fun Composer(
                         hasPayload -> palette.text
                         else -> lerp(palette.pageBg, palette.cardBg, 0.35f)
                     },
-                    animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMedium),
+                    animationSpec = PiMotion.quick(),
                     label = "sendBtnBg",
                 )
                 val sendFg = when {
@@ -758,13 +768,19 @@ internal fun Composer(
                 }
                 Box(
                     modifier = Modifier
-                        .size(36.dp)
+                        .size(PiSpacing.composerSendSize)
                         .graphicsLayer {
                             scaleX = sendScale
                             scaleY = sendScale
                         }
-                        .clip(CircleShape)
-                        .background(sendBg)
+                        // 主操作升为 Raised 材质（有载荷时才浮起）：墨色实心 + 顶部高光 + 柔影，
+                        // 与左侧 30dp 无底辅助键拉开层级；空草稿回落到 Flat，不投影。
+                        .piSurface(
+                            depth = if (hasPayload) PiDepth.Raised else PiDepth.Flat,
+                            shape = CircleShape,
+                            containerColor = sendBg,
+                            borderWidth = 0.dp,
+                        )
                         .clickable(
                             interactionSource = sendInteraction,
                             indication = ripple(color = sendFg),
@@ -808,16 +824,20 @@ private fun UnifiedModelThinkingCapsule(
 ) {
     val palette = PiTheme.palette
     val haptic = LocalHapticFeedback.current
-    val shape = RoundedCornerShape(9.dp)
+    val shape = PiShapes.chip
     val capsuleBg = lerp(palette.pageBg, palette.cardBg, 0.35f)
     val hairline = palette.borderMuted.copy(alpha = 0.58f)
 
     Row(
         modifier = Modifier
             .height(28.dp)
-            .clip(shape)
-            .background(capsuleBg)
-            .border(0.5.dp, hairline, shape),
+            .piSurface(
+                depth = PiDepth.Flat,
+                shape = shape,
+                containerColor = capsuleBg,
+                borderColor = hairline,
+                borderWidth = PiSpacing.hairlineThin,
+            ),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Row(
@@ -835,14 +855,14 @@ private fun UnifiedModelThinkingCapsule(
                         onCycleModel()
                     },
                 )
-                .padding(start = 9.dp, end = if (thinkingSupported) 7.dp else 8.dp),
+                .padding(start = 11.dp, end = if (thinkingSupported) 7.dp else 9.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(5.dp),
         ) {
             Text(
                 text = modelLabel ?: tr("选择模型", "Select model"),
                 modifier = Modifier.weight(1f, fill = false),
-                style = PiTheme.text.meta.copy(fontWeight = FontWeight.Medium),
+                style = PiType.chipLabel,
                 color = if (modelLabel != null) palette.text else palette.accent,
                 maxLines = 1,
                 overflow = TextOverflow.MiddleEllipsis,
@@ -855,7 +875,7 @@ private fun UnifiedModelThinkingCapsule(
             val dotColor = palette.thinking(thinkingLevel)
             Box(
                 modifier = Modifier
-                    .width(0.5.dp)
+                    .width(PiSpacing.hairlineThin)
                     .height(13.dp)
                     .background(palette.borderMuted.copy(alpha = 0.65f)),
             )
@@ -879,7 +899,7 @@ private fun UnifiedModelThinkingCapsule(
                             onPickThinking()
                         },
                     )
-                    .padding(start = 8.dp, end = 9.dp),
+                    .padding(start = 8.dp, end = 11.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(5.dp),
             ) {
@@ -890,7 +910,7 @@ private fun UnifiedModelThinkingCapsule(
                 )
                 Text(
                     text = thinkingLabelOf(thinkingLevel),
-                    style = PiTheme.text.monoSmall.copy(
+                    style = PiType.monoSmall.copy(
                         fontWeight = if (active) FontWeight.Medium else FontWeight.Normal,
                     ),
                     color = if (active) palette.text else palette.muted,
@@ -902,8 +922,9 @@ private fun UnifiedModelThinkingCapsule(
 }
 
 /**
- * 右上角无边框极简上下文仪表：
- * 去掉冗余灰色贴片底盒，直接用 15dp 自绘圆环 + 等宽数字呈现；
+ * 右上角上下文仪表：
+ * 去掉冗余灰色贴片底盒，用 16dp 自绘圆环 + 等宽数字 + 一枚「上下文」小标签呈现 —— 裸百分比
+ * 本身读不懂是什么的进度，标签把「这是上下文窗口占用」说清楚；
  * 健康占用（<=70%）保持克制中性墨色，仅在 >70% 亮预警黄、>90% 亮预警红。
  */
 @Composable
@@ -917,38 +938,41 @@ private fun ContextUsageMeter(
         percent == null -> palette.muted
         percent > 90.0 -> palette.error
         percent > 70.0 -> palette.warning
-        else -> palette.muted
+        else -> palette.text
     }
     Row(
         modifier = Modifier
             .height(28.dp)
-            .clip(RoundedCornerShape(8.dp))
+            .clip(PiShapes.tag)
             .clickable(
                 onClickLabel = tr("查看上下文与用量", "View context and usage"),
                 onClick = onClick,
             )
-            .padding(horizontal = 4.dp),
+            .padding(horizontal = PiSpacing.small),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(5.dp),
     ) {
         PiContextRing(
             percent = percent,
-            diameter = 15.dp,
-            stroke = 1.65.dp,
-            placeholderStyle = PiTheme.text.monoSmall,
+            diameter = 16.dp,
+            stroke = 1.8.dp,
+            placeholderStyle = PiType.monoSmall,
             neutral = true,
         )
         if (percent != null) {
             Text(
                 text = String.format(Locale.US, "%.0f%%", percent),
-                style = PiTheme.text.monoSmall.copy(
-                    fontFeatureSettings = "tnum",
-                    fontWeight = if (percent > 70.0) FontWeight.SemiBold else FontWeight.Normal,
-                ),
+                style = PiType.numeric,
                 color = labelColor,
                 maxLines = 1,
             )
         }
+        Text(
+            text = tr("上下文", "Context"),
+            style = PiType.label,
+            color = palette.dim,
+            maxLines = 1,
+        )
     }
 }
 
@@ -965,7 +989,7 @@ private fun ComposerExtensionChip(
     onLongClick: (() -> Unit)? = null,
 ) {
     val palette = PiTheme.palette
-    val shape = RoundedCornerShape(9.dp)
+    val shape = PiShapes.chip
     val capsuleBg = lerp(palette.pageBg, palette.cardBg, 0.35f)
     val borderColor = if (chip.hasInteractive) {
         palette.accent.copy(alpha = 0.42f)
@@ -976,12 +1000,16 @@ private fun ComposerExtensionChip(
     val chipInteraction = remember { MutableInteractionSource() }
     Row(
         modifier = Modifier
-            .piPressScale(chipInteraction, pressedScale = 0.95f)
+            .piPressScale(chipInteraction, pressedScale = PiMotion.pressScale)
             .height(28.dp)
             .widthIn(max = 148.dp)
-            .clip(shape)
-            .background(capsuleBg)
-            .border(0.5.dp, borderColor, shape)
+            .piSurface(
+                depth = PiDepth.Flat,
+                shape = shape,
+                containerColor = capsuleBg,
+                borderColor = borderColor,
+                borderWidth = PiSpacing.hairlineThin,
+            )
             .combinedClickable(
                 interactionSource = chipInteraction,
                 indication = ripple(color = palette.text),
@@ -990,7 +1018,7 @@ private fun ComposerExtensionChip(
                 onLongClickLabel = if (onLongClick != null) tr("直接操控扩展面板", "Interact with extension panel") else null,
                 onLongClick = onLongClick,
             )
-            .padding(horizontal = 8.dp),
+            .padding(horizontal = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(5.dp),
     ) {
@@ -998,7 +1026,7 @@ private fun ComposerExtensionChip(
         Text(
             text = chip.label,
             modifier = Modifier.weight(1f, fill = false),
-            style = PiTheme.text.meta.copy(fontWeight = FontWeight.Medium),
+            style = PiType.chipLabel,
             color = palette.text,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
@@ -1006,21 +1034,18 @@ private fun ComposerExtensionChip(
         if (chip.count > 1) {
             Box(
                 modifier = Modifier
-                    .clip(RoundedCornerShape(6.dp))
-                    .background(palette.cardBg.copy(alpha = 0.85f))
-                    .border(
-                        width = 0.5.dp,
-                        color = if (chip.hasInteractive) palette.accent.copy(alpha = 0.35f) else palette.borderMuted.copy(alpha = 0.55f),
-                        shape = RoundedCornerShape(6.dp),
+                    .piSurface(
+                        depth = PiDepth.Flat,
+                        shape = PiShapes.tag,
+                        containerColor = palette.cardBg.copy(alpha = 0.85f),
+                        borderColor = if (chip.hasInteractive) palette.accent.copy(alpha = 0.35f) else palette.borderMuted.copy(alpha = 0.55f),
+                        borderWidth = PiSpacing.hairlineThin,
                     )
-                    .padding(horizontal = 4.5.dp, vertical = 0.5.dp),
+                    .padding(horizontal = 5.dp, vertical = 0.5.dp),
             ) {
                 Text(
                     text = chip.count.toString(),
-                    style = PiTheme.text.monoSmall.copy(
-                        fontFeatureSettings = "tnum",
-                        fontWeight = FontWeight.Medium,
-                    ),
+                    style = PiType.monoSmall.copy(fontWeight = FontWeight.Medium),
                     color = if (chip.hasInteractive) palette.accent else palette.muted,
                     maxLines = 1,
                 )
@@ -1157,16 +1182,18 @@ private fun ComposerQuickKey(
     onLongClick: (() -> Unit)? = null,
 ) {
     val palette = PiTheme.palette
-    val shape = RoundedCornerShape(9.dp)
+    val shape = PiShapes.chip
     val keyInteraction = remember { MutableInteractionSource() }
     Box(
         modifier = Modifier
-            .piPressScale(keyInteraction, pressedScale = 0.90f)
-            .size(34.dp)
+            .piPressScale(keyInteraction, pressedScale = PiMotion.pressScaleStrong)
+            // 辅助键从 34dp 收到 PiSpacing.composerToolSize（30dp）：与 40dp 主发送钮拉开层级，
+            // 且行高仍由发送/停止钮决定，悬浮工作台总高不变。
+            .size(PiSpacing.composerToolSize)
             .clip(shape)
             .background(if (active) activeColor.copy(alpha = 0.11f) else Color.Transparent)
             .then(
-                if (active) Modifier.border(0.5.dp, activeColor.copy(alpha = 0.35f), shape)
+                if (active) Modifier.border(PiSpacing.hairlineThin, activeColor.copy(alpha = 0.35f), shape)
                 else Modifier,
             )
             .combinedClickable(
@@ -1199,61 +1226,70 @@ private fun UnifiedDeliveryCapsule(
     onFollowUp: () -> Unit,
 ) {
     val palette = PiTheme.palette
-    val shape = RoundedCornerShape(9.dp)
+    val shape = PiShapes.chip
     val capsuleBg = lerp(palette.pageBg, palette.cardBg, 0.35f)
     val hairline = palette.borderMuted.copy(alpha = 0.62f)
     Row(
         modifier = Modifier
             .height(34.dp)
-            .clip(shape)
-            .background(capsuleBg)
-            .border(0.5.dp, hairline, shape),
+            .piSurface(
+                depth = PiDepth.Flat,
+                shape = shape,
+                containerColor = capsuleBg,
+                borderColor = hairline,
+                borderWidth = PiSpacing.hairlineThin,
+            ),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Row(
             modifier = Modifier
                 .fillMaxHeight()
-                .clickable(
+                .piClickable(
                     enabled = canSteer,
                     role = Role.Button,
                     onClickLabel = tr("引导", "Steer"),
+                    pressedScale = PiMotion.pressScaleSubtle,
+                    // 触感由调用方在 onSteer / onFollowUp 里给（PiTactile.confirm），这里只加按压反馈。
+                    haptic = PiHaptic.None,
                     onClick = onSteer,
                 )
-                .padding(start = 10.dp, end = 9.dp),
+                .padding(start = 12.dp, end = 9.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(5.dp),
         ) {
             PiSteerArrowGlyph(color = if (canSteer) palette.warning else palette.muted)
             Text(
                 text = tr("引导", "Steer"),
-                style = PiTheme.text.meta.copy(fontWeight = FontWeight.Medium),
+                style = PiType.chipLabel,
                 color = if (canSteer) palette.text else palette.muted,
                 maxLines = 1,
             )
         }
         Box(
             modifier = Modifier
-                .width(0.5.dp)
+                .width(PiSpacing.hairlineThin)
                 .height(14.dp)
                 .background(palette.borderMuted.copy(alpha = 0.65f)),
         )
         Row(
             modifier = Modifier
                 .fillMaxHeight()
-                .clickable(
+                .piClickable(
                     enabled = canFollowUp,
                     role = Role.Button,
                     onClickLabel = tr("后续", "Follow-up"),
+                    pressedScale = PiMotion.pressScaleSubtle,
+                    haptic = PiHaptic.None,
                     onClick = onFollowUp,
                 )
-                .padding(start = 9.dp, end = 10.dp),
+                .padding(start = 9.dp, end = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(5.dp),
         ) {
             PiFollowUpArrowGlyph(color = if (canFollowUp) palette.muted else palette.dim)
             Text(
                 text = tr("后续", "Follow-up"),
-                style = PiTheme.text.meta.copy(fontWeight = FontWeight.Medium),
+                style = PiType.chipLabel,
                 color = if (canFollowUp) palette.text else palette.muted,
                 maxLines = 1,
             )
@@ -1263,7 +1299,7 @@ private fun UnifiedDeliveryCapsule(
 
 @Composable
 private fun PiSendArrowGlyph(color: Color) {
-    Canvas(modifier = Modifier.size(16.dp)) {
+    Canvas(modifier = Modifier.size(PiSpacing.composerSendIcon)) {
         val stroke = 1.9.dp.toPx()
         val cx = size.width * 0.5f
         val top = 2.6.dp.toPx()
@@ -1287,7 +1323,7 @@ private fun PiSendArrowGlyph(color: Color) {
 
 @Composable
 private fun PiPlayTriangleGlyph(color: Color) {
-    Canvas(modifier = Modifier.size(14.dp)) {
+    Canvas(modifier = Modifier.size(16.dp)) {
         val path = Path().apply {
             moveTo(size.width * 0.28f, size.height * 0.16f)
             lineTo(size.width * 0.86f, size.height * 0.50f)
@@ -1300,7 +1336,7 @@ private fun PiPlayTriangleGlyph(color: Color) {
 
 @Composable
 private fun PiStopSquareGlyph(color: Color) {
-    Canvas(modifier = Modifier.size(10.dp)) {
+    Canvas(modifier = Modifier.size(11.dp)) {
         val r = 2.dp.toPx()
         drawRoundRect(
             color = color,

@@ -203,7 +203,7 @@ private fun TerminalTabHeader(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                items(tabs, key = { it.id }) { tab ->
+                items(tabs, key = { it.id }, contentType = { "tab" }) { tab ->
                     val selected = tab.id == activeId
                     TerminalTabPill(
                         tab = tab,

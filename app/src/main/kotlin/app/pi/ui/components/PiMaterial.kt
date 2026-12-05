@@ -169,10 +169,17 @@ fun Modifier.piSurface(
     val resolvedRimTop = rimTopAlpha ?: spec.rimTopAlpha
     val shadowTint = (shadowColor ?: Color.Black).copy(alpha = resolvedShadowAlpha)
     val surfaceBrush = remember(containerColor, spec.lift, surfaceAlpha) {
+        // `Color.copy(alpha = …)` *assigns* alpha — it does not scale it — and
+        // `lerp` towards white interpolates alpha as well, so both stops must be
+        // pinned to the container's own alpha. Writing `copy(alpha = surfaceAlpha)`
+        // threw that alpha away: every translucent container (a 12 % semantic icon
+        // well, a tinted chip) painted solid, and its same-tone icon vanished.
+        val alpha = containerColor.alpha * surfaceAlpha
+        val base = containerColor.copy(alpha = 1f)
         Brush.verticalGradient(
             colors = listOf(
-                lerp(containerColor, Color.White, spec.lift).copy(alpha = surfaceAlpha),
-                containerColor.copy(alpha = surfaceAlpha),
+                lerp(base, Color.White, spec.lift).copy(alpha = alpha),
+                base.copy(alpha = alpha),
             ),
         )
     }

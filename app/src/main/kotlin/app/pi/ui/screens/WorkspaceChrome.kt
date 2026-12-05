@@ -456,7 +456,7 @@ internal fun WsRow(
                     meta,
                     modifier = Modifier.padding(top = PiSettingsMetrics.supportingGap),
                     style = if (metaMono) PiTheme.text.monoSmall else PiTheme.text.meta,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = PiTheme.palette.muted,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )

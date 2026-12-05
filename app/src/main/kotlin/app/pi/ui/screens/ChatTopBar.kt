@@ -52,13 +52,14 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import app.pi.i18n.tr
 import app.pi.ui.PiEngineStatusDot
 import app.pi.ui.chat.ChatAction
 import app.pi.ui.chat.activity.ActivityDisplayMode
 import app.pi.ui.components.PiDepth
 import app.pi.ui.components.PiHaptic
+import app.pi.ui.components.PiIcon
+import app.pi.ui.components.PiIconSize
 import app.pi.ui.components.PiIcons
 import app.pi.ui.components.PiSheet
 import app.pi.ui.components.PiType
@@ -132,7 +133,7 @@ internal fun ChatTopBar(
             val sessionInteraction = remember { MutableInteractionSource() }
             FloatingTopCapsule(
                 scrolled = scrolled,
-                modifier = Modifier.piPressScale(sessionInteraction, pressedScale = 0.975f),
+                modifier = Modifier.piPressScale(sessionInteraction, pressedScale = PiMotion.pressScale),
             ) {
                 Row(
                     modifier = Modifier
@@ -150,19 +151,17 @@ internal fun ChatTopBar(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    PiSidebarBarsGlyph(color = palette.muted.copy(alpha = 0.85f))
+                    PiSidebarBarsGlyph(color = palette.dim)
                     PiEngineStatusDot(statusLabel = engineLabel)
                     Column(
                         modifier = Modifier.weight(1f, fill = false),
                         verticalArrangement = Arrangement.Center,
                     ) {
+                        // 主次分层：会话名走 PiType.topBarTitle（16/22 · 600），副标题走 PiType.label（12/16 · +0.3）。
+                        // 两行合计 38dp，仍在 42dp 胶囊内 —— 顶栏高度与列表顶部留白零变化。
                         Text(
                             text = sessionTitle ?: tr("新对话", "New Chat"),
-                            style = PiTheme.text.meta.copy(
-                                fontSize = 13.5.sp,
-                                lineHeight = 16.sp,
-                                fontWeight = FontWeight.SemiBold,
-                            ),
+                            style = PiType.topBarTitle,
                             color = palette.text,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -170,10 +169,7 @@ internal fun ChatTopBar(
                         if (!subtitleText.isNullOrBlank()) {
                             Text(
                                 text = subtitleText,
-                                style = PiTheme.text.meta.copy(
-                                    fontSize = 11.sp,
-                                    lineHeight = 13.5.sp,
-                                ),
+                                style = PiType.label,
                                 color = palette.muted,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
@@ -184,7 +180,8 @@ internal fun ChatTopBar(
             }
         }
 
-        // 右侧聚合精工工具胶囊：统一细线条光学笔重（新建 + 自绘细线终端 + 细线文件 + 查找 │ 更多）。
+        // 右侧聚合精工工具胶囊：主操作（新建会话）为一枚墨色实心圆钮，
+        // 终端 / 项目文件 / 查找退为无底次要图标，`⋯` 命令中心由发丝分隔线单独成组。
         FloatingTopCapsule(scrolled = scrolled) {
             Row(
                 modifier = Modifier
@@ -200,6 +197,7 @@ internal fun ChatTopBar(
                     },
                     contentDescription = tr("新建会话", "New session"),
                     icon = PiIcons.Add,
+                    primary = true,
                 )
                 Box {
                     FloatingCapsuleAction(
@@ -214,7 +212,7 @@ internal fun ChatTopBar(
                         },
                     ) {
                         PiTerminalGlyph(
-                            color = if (terminalRunningCount > 0) palette.accent else palette.text.copy(alpha = 0.82f),
+                            color = if (terminalRunningCount > 0) palette.accent else palette.muted,
                         )
                     }
                     if (terminalRunningCount > 0) {
@@ -247,7 +245,7 @@ internal fun ChatTopBar(
                 Box(
                     modifier = Modifier
                         .padding(horizontal = 2.dp)
-                        .width(0.5.dp)
+                        .width(PiSpacing.hairlineThin)
                         .height(14.dp)
                         .background(palette.borderMuted.copy(alpha = 0.45f)),
                 )
@@ -368,13 +366,14 @@ private fun FloatingTopCapsule(
 private fun FloatingCapsuleAction(
     onClick: () -> Unit,
     contentDescription: String,
+    primary: Boolean = false,
     content: @Composable () -> Unit,
 ) {
     val palette = PiTheme.palette
     val actionInteraction = remember { MutableInteractionSource() }
     Box(
         modifier = Modifier
-            .piPressScale(actionInteraction, pressedScale = 0.90f)
+            .piPressScale(actionInteraction, pressedScale = PiMotion.pressScaleStrong)
             .size(34.dp)
             .clip(CircleShape)
             .clickable(
@@ -386,6 +385,19 @@ private fun FloatingCapsuleAction(
             ),
         contentAlignment = Alignment.Center,
     ) {
+        // 主操作：30dp 墨色实心圆钮（无投影，避免被 34dp 外框裁掉），与无底次要图标拉开层级。
+        if (primary) {
+            Box(
+                modifier = Modifier
+                    .size(30.dp)
+                    .piSurface(
+                        depth = PiDepth.Flat,
+                        shape = CircleShape,
+                        containerColor = palette.text,
+                        borderWidth = 0.dp,
+                    ),
+            )
+        }
         content()
     }
 }
@@ -396,17 +408,23 @@ private fun FloatingCapsuleIcon(
     contentDescription: String,
     icon: ImageVector,
     highlighted: Boolean = false,
+    primary: Boolean = false,
 ) {
     val palette = PiTheme.palette
     FloatingCapsuleAction(
         onClick = onClick,
         contentDescription = contentDescription,
+        primary = primary,
     ) {
-        Icon(
-            imageVector = icon,
+        PiIcon(
+            icon = icon,
+            size = PiIconSize.Control,
+            tint = when {
+                primary -> palette.pageBg
+                highlighted -> palette.accent
+                else -> palette.muted
+            },
             contentDescription = contentDescription,
-            modifier = Modifier.size(18.5.dp),
-            tint = if (highlighted) palette.accent else palette.text.copy(alpha = 0.82f),
         )
     }
 }

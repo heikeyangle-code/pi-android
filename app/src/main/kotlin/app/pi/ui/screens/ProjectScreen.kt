@@ -256,6 +256,12 @@ fun ProjectScreen(
     var selectionMode by remember(currentDir.absolutePath) { mutableStateOf(false) }
     var selectedPaths by remember(currentDir.absolutePath) { mutableStateOf<Set<String>>(emptySet()) }
     var clipboard by remember { mutableStateOf<WorkspaceClipboard?>(null) }
+    // The row the user last touched is the only one that carries its overflow
+    // affordance. A `⋯` on every row is a column of dots down the right edge that
+    // says nothing about any of them; one `⋯` on the row you are on says "this
+    // one". Tapping a row still does exactly what it always did — the reveal is
+    // additive, and long-press still enters multi-select.
+    var focusedKey by remember(currentDir.absolutePath) { mutableStateOf<String?>(null) }
 
     var searchScopeOrdinal by rememberSaveable { mutableIntStateOf(WorkspaceSearchScope.Folder.ordinal) }
     val searchScope = WorkspaceSearchScope.entries[searchScopeOrdinal.coerceIn(0, WorkspaceSearchScope.entries.lastIndex)]
@@ -1104,7 +1110,11 @@ fun ProjectScreen(
                                         ) {
                                             ContentSearchHitRow(
                                                 hit = hit,
-                                                onOpen = { openRelative(displayPath, hitFile, initialLine = hit.lineNumber) },
+                                                menuRevealed = focusedKey == "hit:${hit.path}:${hit.lineNumber}:$index",
+                                                onOpen = {
+                                                    focusedKey = "hit:${hit.path}:${hit.lineNumber}:$index"
+                                                    openRelative(displayPath, hitFile, initialLine = hit.lineNumber)
+                                                },
                                                 onMenu = {
                                                     menuFor = menuTargetFor(
                                                         path = displayPath,
@@ -1191,7 +1201,9 @@ fun ProjectScreen(
                                             subtitlePrefix = if (isNamesSearchActive) entry.path.substringBeforeLast('/', "").ifEmpty { null } else null,
                                             selectionMode = selectionMode,
                                             selected = isSelected,
+                                            menuRevealed = focusedKey == itemKey,
                                             onOpen = {
+                                                focusedKey = itemKey
                                                 if (selectionMode) {
                                                     selectedPaths = if (isSelected) {
                                                         selectedPaths - entryFile.absolutePath
@@ -1261,6 +1273,7 @@ fun ProjectScreen(
                                 subtitle = trustMeta ?: tr(".pi 技能、扩展与信任", "Skills, extensions & trust"),
                                 icon = PiIcons.Extension,
                                 modifier = Modifier.weight(1f),
+                                tone = PiTheme.palette.accent,
                                 onClick = { session.requestNav(NavRequest.SettingsFocus("hub:resources:project")) },
                             )
                             ProjectConfigQuickCard(

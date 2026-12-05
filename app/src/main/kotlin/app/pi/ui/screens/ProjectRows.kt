@@ -22,6 +22,9 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -33,11 +36,15 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import app.pi.i18n.tr
 import app.pi.protocol.ToolDiff
 import app.pi.protocol.TranscriptItem
 import app.pi.ui.components.PiDepth
+import app.pi.ui.components.PiDialog
+import app.pi.ui.components.PiDialogAction
+import app.pi.ui.components.PiDialogActions
+import app.pi.ui.components.PiDialogBody
+import app.pi.ui.components.PiDialogTitle
 import app.pi.ui.components.PiHaptic
 import app.pi.ui.components.PiIcon
 import app.pi.ui.components.PiIconSize
@@ -49,9 +56,11 @@ import app.pi.ui.components.PiMenuPlacement
 import app.pi.ui.components.PiTactile
 import app.pi.ui.components.PiType
 import app.pi.ui.components.piClickable
+import app.pi.ui.components.piIconTint
 import app.pi.ui.components.piSurface
 import app.pi.ui.settings.PiSettingsMetrics
 import app.pi.ui.theme.PiMotion
+import app.pi.ui.theme.PiShapes
 import app.pi.ui.theme.PiSpacing
 import app.pi.ui.theme.PiTheme
 import app.pi.ui.theme.StateTone
@@ -137,6 +146,7 @@ internal fun WorkspaceEntryRow(
     subtitlePrefix: String? = null,
     selectionMode: Boolean = false,
     selected: Boolean = false,
+    menuRevealed: Boolean = false,
     onOpen: () -> Unit,
     onMenu: () -> Unit,
     onLongPress: (() -> Unit)? = null,
@@ -214,7 +224,7 @@ internal fun WorkspaceEntryRow(
                         Text(
                             WorkspaceFiles.formatSize(entry.sizeBytes),
                             style = PiTheme.text.monoSmall,
-                            color = palette.muted,
+                            color = palette.dim,
                             maxLines = 1,
                         )
                     }
@@ -252,12 +262,12 @@ internal fun WorkspaceEntryRow(
                     Text(
                         WorkspaceFiles.formatSize(entry.sizeBytes),
                         style = PiTheme.text.monoSmall,
-                        color = palette.muted,
+                        color = palette.dim,
                         maxLines = 1,
                     )
                 }
             },
-            trail = if (selectionMode) null else { { WsMoreButton(onClick = onMenu) } },
+            trail = if (selectionMode || !menuRevealed) null else { { WsMoreButton(onClick = onMenu) } },
             onClick = {
                 if (selectionMode) PiTactile.tick(view)
                 onOpen()
@@ -277,6 +287,7 @@ internal fun WorkspaceEntryRow(
 @Composable
 internal fun ContentSearchHitRow(
     hit: ContentHit,
+    menuRevealed: Boolean = false,
     onOpen: () -> Unit,
     onMenu: () -> Unit,
 ) {
@@ -346,7 +357,7 @@ internal fun ContentSearchHitRow(
                     )
                 }
             }
-            WsMoreButton(onClick = onMenu)
+            if (menuRevealed) WsMoreButton(onClick = onMenu)
         }
         Text(
             text = hit.preview,
@@ -532,7 +543,16 @@ internal fun WorkspaceFilterField(
     }
 }
 
-/** Calm M3 project switcher inside `PiTopBar(titleContent = ...)`. */
+/**
+ * The screen's one focal point: which project you are in.
+ *
+ * The identity line used to be a name stacked on a full absolute path, and the
+ * path (`设备 · /workspace/pi/workspaces/work…`) was both the longest and the
+ * greyest thing in the bar — it pushed the project name into a corner and still
+ * got truncated. The path now shows only its last two segments (the part that
+ * actually differs between two projects), the full path is one tap away, and the
+ * project itself gets the accent tile so the eye lands on it first.
+ */
 @Composable
 internal fun ProjectTopBarSwitcher(
     workspaceName: String,
@@ -551,52 +571,87 @@ internal fun ProjectTopBarSwitcher(
         else -> palette.warning
     }
     val scopePrefix = if (isExternal) tr("设备", "Device") else tr("沙盒", "Sandbox")
-    Column(
-        modifier = modifier
-            .clip(RoundedCornerShape(10.dp))
-            .piClickable(
-                pressedScale = PiMotion.pressScale,
-                haptic = PiHaptic.Click,
-                indication = null,
-                onClick = onSwitchProject,
-            )
-            .padding(horizontal = 4.dp, vertical = 4.dp),
-        verticalArrangement = Arrangement.spacedBy(1.dp),
+    val segments = remember(relativePath) { relativePath.split('/').filter { it.isNotEmpty() } }
+    val shortPath = remember(segments) {
+        if (segments.size <= 2) segments.joinToString("/") else "…/" + segments.takeLast(2).joinToString("/")
+    }
+    var fullPathOpen by remember { mutableStateOf(false) }
+    Row(
+        modifier = modifier,
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(PiSpacing.inline),
     ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(5.dp),
-        ) {
-            Text(
-                text = workspaceName,
-                style = PiType.topBarTitle,
-                color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f, fill = false),
-            )
-            if (trustDotColor != null) {
-                Box(
-                    modifier = Modifier
-                        .size(6.dp)
-                        .clip(CircleShape)
-                        .background(trustDotColor),
+        PiIconTile(
+            icon = PiIcons.FolderOpen,
+            size = PiSpacing.glyphBox,
+            iconSize = PiIconSize.Inline.glyph,
+            tone = palette.accent,
+            shape = PiShapes.cardInner,
+        )
+        Column(verticalArrangement = Arrangement.spacedBy(PiSpacing.tiny)) {
+            Row(
+                modifier = Modifier
+                    .clip(PiShapes.tag)
+                    .piClickable(
+                        pressedScale = PiMotion.pressScale,
+                        haptic = PiHaptic.Click,
+                        indication = null,
+                        onClick = onSwitchProject,
+                    ),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(PiSpacing.small),
+            ) {
+                Text(
+                    text = workspaceName,
+                    style = PiType.topBarTitle,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                if (trustDotColor != null) {
+                    Box(
+                        modifier = Modifier
+                            .size(PiSpacing.gutter)
+                            .clip(CircleShape)
+                            .background(trustDotColor),
+                    )
+                }
+                PiIcon(
+                    icon = PiIcons.ChevronDown,
+                    size = PiIconSize.Control,
+                    tint = palette.muted,
+                    contentDescription = tr("切换项目", "Switch Project"),
                 )
             }
-            PiIcon(
-                icon = PiIcons.ChevronDown,
-                size = PiIconSize.Control,
-                tint = palette.muted,
-                contentDescription = tr("切换项目", "Switch Project"),
+            Text(
+                text = "$scopePrefix · $shortPath",
+                modifier = Modifier
+                    .clip(PiShapes.tag)
+                    .piClickable(
+                        pressedScale = PiMotion.pressScaleSubtle,
+                        haptic = PiHaptic.Tick,
+                        indication = null,
+                    ) { fullPathOpen = true },
+                style = PiTheme.text.monoSmall,
+                color = palette.muted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
         }
-        Text(
-            text = "$scopePrefix · $relativePath",
-            style = PiTheme.text.monoSmall,
-            color = palette.muted,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
+    }
+    if (fullPathOpen) {
+        PiDialog(onDismissRequest = { fullPathOpen = false }) {
+            PiDialogTitle(title = tr("完整路径", "Full path"))
+            PiDialogBody(relativePath, mono = true)
+            PiDialogActions {
+                PiDialogAction(
+                    label = tr("关闭", "Close"),
+                    primary = false,
+                    onClick = { fullPathOpen = false },
+                )
+            }
+        }
     }
 }
 
@@ -825,15 +880,15 @@ internal fun ProjectConfigQuickCard(
     subtitle: String,
     icon: ImageVector,
     modifier: Modifier = Modifier,
+    tone: androidx.compose.ui.graphics.Color? = null,
     onClick: () -> Unit,
 ) {
     val palette = PiTheme.palette
-    val shape = RoundedCornerShape(WsShape.medium)
     Box(
         modifier = modifier
             .piSurface(
-                depth = PiDepth.Card,
-                shape = shape,
+                depth = PiDepth.Raised,
+                shape = PiShapes.cardInner,
                 containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
                 borderColor = palette.borderMuted.copy(alpha = 0.45f),
             )
@@ -845,22 +900,24 @@ internal fun ProjectConfigQuickCard(
         propagateMinConstraints = true,
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
+            modifier = Modifier.padding(PiSpacing.cardPadding),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            horizontalArrangement = Arrangement.spacedBy(PiSpacing.inner),
         ) {
             PiIconTile(
                 icon = icon,
-                size = 34.dp,
-                iconSize = 18.dp,
+                size = PiSpacing.glyphBox,
+                iconSize = PiIconSize.Control.glyph,
+                tone = tone,
+                shape = PiShapes.cardInner,
             )
             Column(
                 modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(2.dp),
+                verticalArrangement = Arrangement.spacedBy(PiSpacing.tiny),
             ) {
                 Text(
                     text = title,
-                    style = PiType.rowTitle.copy(fontSize = 14.sp),
+                    style = PiType.rowTitle,
                     color = MaterialTheme.colorScheme.onSurface,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -1110,17 +1167,34 @@ private val DOC_EXTS = setOf("md", "markdown", "mdx", "txt", "rst")
 private val ARCHIVE_EXTS = setOf("zip", "tar", "gz", "tgz", "bz2", "xz", "7z", "rar", "jar", "apk", "aar")
 private val AUDIO_ICON_EXTS = setOf("mp3", "m4a", "aac", "ogg", "opus", "wav", "flac")
 
+/**
+ * One colour per *kind of thing*, so a directory listing can be read by hue
+ * before it is read by name.
+ *
+ * The tints used to be four hand-picked hexes (an amber folder, a tan archive, a
+ * salmon PDF) that had nothing to do with the app's own palette — the amber
+ * folder in particular fought the blue accent on every other surface. Every entry
+ * is now a theme token, so a user-authored pi theme recolours the file browser
+ * along with everything else, and the hues are spread as far apart as the palette
+ * allows: blue for where you can go, purple for code, green for config, amber for
+ * media, red for a PDF, and neutral ink for everything that is just text.
+ */
 @Composable
 private fun entryIconTint(kind: WorkspaceEntryKind, name: String): Color {
-    val isDark = PiTheme.isDark
+    val palette = PiTheme.palette
     val ext = name.substringAfterLast('.', "").lowercase(Locale.US)
-    val calmNeutral = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.78f)
     return when {
-        kind == WorkspaceEntryKind.Directory -> if (isDark) Color(0xFFD6A85C) else Color(0xFFA8721E)
-        kind == WorkspaceEntryKind.Archive || ext in ARCHIVE_EXTS -> if (isDark) Color(0xFFC29B6B) else Color(0xFF8C6239)
-        kind == WorkspaceEntryKind.Pdf -> if (isDark) Color(0xFFE07A7A) else Color(0xFFB53D3D)
-        kind == WorkspaceEntryKind.Binary -> PiTheme.palette.muted
-        else -> calmNeutral
+        kind == WorkspaceEntryKind.Directory -> palette.accent
+        kind == WorkspaceEntryKind.Pdf -> palette.error
+        kind == WorkspaceEntryKind.Image ||
+            kind == WorkspaceEntryKind.Media ||
+            kind == WorkspaceEntryKind.Html ||
+            kind == WorkspaceEntryKind.Svg -> palette.warning
+        kind == WorkspaceEntryKind.Archive || ext in ARCHIVE_EXTS -> palette.muted
+        kind == WorkspaceEntryKind.Binary -> palette.dim
+        ext in CODE_EXTS -> palette.syntaxKeyword
+        ext in CONFIG_EXTS -> palette.syntaxString
+        else -> piIconTint()
     }
 }
 
