@@ -1,5 +1,7 @@
 package app.pi.ui.screens
 
+import app.pi.ui.components.PiTactile
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -65,6 +67,7 @@ import app.pi.ui.components.PiSheet
 import app.pi.ui.components.PiType
 import app.pi.ui.components.piClickable
 import app.pi.ui.components.piPressScale
+import app.pi.ui.components.piInteractiveSurface
 import app.pi.ui.components.piSurface
 import app.pi.ui.theme.PiMotion
 import app.pi.ui.theme.PiSpacing
@@ -135,19 +138,21 @@ internal fun ChatTopBar(
                 scrolled = scrolled,
                 modifier = Modifier.piPressScale(sessionInteraction, pressedScale = PiMotion.pressScale),
             ) {
+                val view = LocalView.current
                 Row(
                     modifier = Modifier
-                        .height(42.dp)
+                        .heightIn(min = 42.dp)
                         .clickable(
                             interactionSource = sessionInteraction,
                             indication = ripple(color = palette.text),
                             role = Role.Button,
                             onClickLabel = tr("打开会话列表", "Open sessions"),
                         ) {
+                            PiTactile.tick(view)
                             hideIme()
                             onOpenSessions()
                         }
-                        .padding(start = 12.dp, end = 13.dp),
+                        .padding(start = 12.dp, end = 13.dp, top = 4.dp, bottom = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
@@ -157,11 +162,11 @@ internal fun ChatTopBar(
                         modifier = Modifier.weight(1f, fill = false),
                         verticalArrangement = Arrangement.Center,
                     ) {
-                        // 主次分层：会话名走 PiType.topBarTitle（16/22 · 600），副标题走 PiType.label（12/16 · +0.3）。
-                        // 两行合计 38dp，仍在 42dp 胶囊内 —— 顶栏高度与列表顶部留白零变化。
                         Text(
                             text = sessionTitle ?: tr("新对话", "New Chat"),
-                            style = PiType.topBarTitle,
+                            style = PiType.rowTitle.copy(
+                                fontWeight = FontWeight.SemiBold,
+                            ),
                             color = palette.text,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -185,8 +190,8 @@ internal fun ChatTopBar(
         FloatingTopCapsule(scrolled = scrolled) {
             Row(
                 modifier = Modifier
-                    .height(42.dp)
-                    .padding(horizontal = 4.dp),
+                    .heightIn(min = 42.dp)
+                    .padding(horizontal = 4.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(1.dp),
             ) {
@@ -348,12 +353,9 @@ private fun FloatingTopCapsule(
             depth = PiDepth.Floating,
             shape = RoundedCornerShape(21.dp),
             containerColor = palette.cardBg,
-            // The capsule is the one surface whose depth is a *state*: it sharpens
-            // as the transcript scrolls under it, so the level's own numbers are
-            // overridden here instead of forking a second material implementation.
-            elevation = if (scrolled) 7.dp else 3.dp,
-            shadowAlpha = if (isDark) 0.55f else 0.18f,
-            rimTopAlpha = if (isDark) (if (scrolled) 0.19f else 0.15f) else 0.95f,
+            elevation = if (scrolled) 18.dp else 10.dp,
+            shadowAlpha = if (isDark) (if (scrolled) 0.50f else 0.34f) else (if (scrolled) 0.115f else 0.068f),
+            rimTopAlpha = if (isDark) (if (scrolled) 0.15f else 0.10f) else (if (scrolled) 0.68f else 0.52f),
             borderWidth = 0.75.dp,
             surfaceAlpha = if (isDark) 0.95f else 0.97f,
         ),
@@ -370,34 +372,32 @@ private fun FloatingCapsuleAction(
     content: @Composable () -> Unit,
 ) {
     val palette = PiTheme.palette
+    val view = LocalView.current
     val actionInteraction = remember { MutableInteractionSource() }
     Box(
         modifier = Modifier
             .piPressScale(actionInteraction, pressedScale = PiMotion.pressScaleStrong)
             .size(34.dp)
             .clip(CircleShape)
+            .then(
+                if (primary) {
+                    Modifier.background(palette.accent.copy(alpha = if (PiTheme.isDark) 0.16f else 0.11f))
+                } else {
+                    Modifier
+                },
+            )
             .clickable(
                 interactionSource = actionInteraction,
-                indication = ripple(bounded = true, color = palette.text),
+                indication = ripple(bounded = true, color = if (primary) palette.accent else palette.text),
                 role = Role.Button,
                 onClickLabel = contentDescription,
-                onClick = onClick,
+                onClick = {
+                    PiTactile.tick(view)
+                    onClick()
+                },
             ),
         contentAlignment = Alignment.Center,
     ) {
-        // 主操作：30dp 墨色实心圆钮（无投影，避免被 34dp 外框裁掉），与无底次要图标拉开层级。
-        if (primary) {
-            Box(
-                modifier = Modifier
-                    .size(30.dp)
-                    .piSurface(
-                        depth = PiDepth.Flat,
-                        shape = CircleShape,
-                        containerColor = palette.text,
-                        borderWidth = 0.dp,
-                    ),
-            )
-        }
         content()
     }
 }
@@ -420,7 +420,7 @@ private fun FloatingCapsuleIcon(
             icon = icon,
             size = PiIconSize.Control,
             tint = when {
-                primary -> palette.pageBg
+                primary -> palette.accent
                 highlighted -> palette.accent
                 else -> palette.muted
             },
@@ -757,17 +757,16 @@ private fun PromptJumpButton(
 ) {
     Row(
         modifier = modifier
-            .piSurface(
+            .piInteractiveSurface(
                 depth = PiDepth.Flat,
                 shape = RoundedCornerShape(10.dp),
                 containerColor = app.pi.ui.components.PiSheetChromeMetrics.sheetControlBg,
-            )
-            .piClickable(
                 role = Role.Button,
                 onClickLabel = label,
                 pressedScale = PiMotion.pressScale,
                 haptic = PiHaptic.Tick,
                 onClick = onClick,
+            
             )
             .padding(vertical = 8.dp, horizontal = 10.dp),
         horizontalArrangement = Arrangement.Center,
@@ -799,17 +798,16 @@ private fun QuickTile(
 ) {
     Column(
         modifier = modifier
-            .piSurface(
+            .piInteractiveSurface(
                 depth = PiDepth.Card,
                 shape = RoundedCornerShape(14.dp),
                 containerColor = app.pi.ui.components.PiSheetChromeMetrics.sheetCardBg,
-            )
-            .piClickable(
                 role = Role.Button,
                 onClickLabel = label,
                 pressedScale = PiMotion.pressScale,
                 haptic = PiHaptic.Tick,
                 onClick = onClick,
+            
             )
             .padding(vertical = 12.dp, horizontal = 8.dp),
         horizontalAlignment = Alignment.CenterHorizontally,

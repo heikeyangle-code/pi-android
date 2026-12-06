@@ -116,6 +116,7 @@ import app.pi.ui.components.PiSheet
 import app.pi.ui.components.PiSheetChromeMetrics
 import app.pi.ui.components.PiType
 import app.pi.ui.components.piClickable
+import app.pi.ui.components.piInteractiveSurface
 import app.pi.ui.components.piSurface
 import app.pi.ui.settings.PiSettingsMetrics
 import app.pi.ui.settings.settingsPageTopInset
@@ -485,7 +486,7 @@ fun SessionsScreen(
                             )
                             SessionFilterPill(
                                 text = tr("已命名", "Named"),
-                                icon = if (list.query.namedOnly) PiIcons.Bookmark else PiIcons.Bookmark,
+                                icon = PiIcons.Bookmark,
                                 active = list.query.namedOnly,
                                 onClick = { session.setSessionNamedOnly(!list.query.namedOnly) },
                             )
@@ -1058,31 +1059,6 @@ private fun SessionSearchField(query: String, loading: Boolean, onChange: (Strin
  * can match a glyph instead of parsing a line, and the active session's tile is
  * the only accented one on the screen.
  */
-@Composable
-private fun SessionMonogram(title: String, active: Boolean) {
-    val accent = PiTheme.palette.accent
-    val initial = title.trim().firstOrNull()?.uppercaseChar()?.toString() ?: "·"
-    Box(
-        modifier = Modifier
-            .size(SESSION_MONOGRAM_SIZE)
-            .piSurface(
-                depth = PiDepth.Flat,
-                shape = PiShapes.cardInner,
-                containerColor = if (active) accent.copy(alpha = 0.14f) else MaterialTheme.colorScheme.surfaceContainerHigh,
-                borderColor = if (active) accent.copy(alpha = 0.55f) else null,
-            ),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(
-            text = initial,
-            style = PiType.chipLabel,
-            color = if (active) accent else PiTheme.palette.muted,
-            maxLines = 1,
-        )
-    }
-}
-
-private val SESSION_MONOGRAM_SIZE = PiSpacing.glyphBox
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -1112,16 +1088,14 @@ private fun SessionListRow(
             .fillMaxWidth()
             .padding(horizontal = PiSettingsMetrics.pageHorizontal)
             .piSurface(
-                depth = PiDepth.Card,
+                depth = PiDepth.Flat,
                 shape = cardShape,
-                // The active session is the one thing this screen is *about*: it is
-                // the only row lifted a step up the surface ladder, so the eye finds
-                // it without reading a single title.
                 containerColor = if (active) {
                     MaterialTheme.colorScheme.surfaceContainer
                 } else {
                     MaterialTheme.colorScheme.surfaceContainerLow
                 },
+                borderColor = if (active) accent.copy(alpha = 0.30f) else null,
             ),
     ) {
         Column(
@@ -1180,7 +1154,6 @@ private fun SessionListRow(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(PiSpacing.inner),
             ) {
-                SessionMonogram(title = title, active = active)
                 Column(modifier = Modifier.weight(1f)) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -1259,30 +1232,24 @@ private fun SessionListRow(
                         )
                     }
                 }
-                // The overflow affordance belongs to the row you are *on*, not to
-                // every row: a column of dots down the right edge is the loudest
-                // thing on the screen and says nothing. Long-press still opens the
-                // same action sheet on any row, so nothing became unreachable.
-                if (active) {
-                    Box(
-                        modifier = Modifier
-                            .size(PiSpacing.controlHeight)
-                            .clip(CircleShape)
-                            .piClickable(
-                                onClickLabel = tr("会话操作", "Session actions"),
-                                pressedScale = PiMotion.pressScaleStrong,
-                                haptic = PiHaptic.Tick,
-                                onClick = onLongPress,
-                            ),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        PiIcon(
-                            icon = PiIcons.More,
-                            size = PiIconSize.Control,
-                            tint = PiTheme.palette.muted,
-                            contentDescription = tr("更多操作", "More actions"),
-                        )
-                    }
+                Box(
+                    modifier = Modifier
+                        .size(PiSpacing.controlHeight)
+                        .clip(CircleShape)
+                        .piClickable(
+                            onClickLabel = tr("会话操作", "Session actions"),
+                            pressedScale = PiMotion.pressScaleStrong,
+                            haptic = PiHaptic.Tick,
+                            onClick = onLongPress,
+                        ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    PiIcon(
+                        icon = PiIcons.More,
+                        size = PiIconSize.Control,
+                        tint = if (active) PiTheme.palette.muted else PiTheme.palette.dim.copy(alpha = 0.72f),
+                        contentDescription = tr("更多操作", "More actions"),
+                    )
                 }
             }
         }
@@ -1426,18 +1393,17 @@ private fun SessionFilterPill(
     Box(
         modifier = Modifier
             .heightIn(min = 30.dp)
-            .piSurface(
+            .piInteractiveSurface(
                 depth = if (active) PiDepth.Raised else PiDepth.Flat,
                 shape = shape,
                 containerColor = bg,
                 borderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = if (isDark) 0.55f else 0.72f),
                 borderWidth = if (active) 0.dp else PiSpacing.hairlineThin,
-            )
-            .piClickable(
                 role = Role.Button,
                 pressedScale = PiMotion.pressScale,
                 haptic = PiHaptic.Tick,
                 onClick = onClick,
+            
             ),
         contentAlignment = Alignment.Center,
         propagateMinConstraints = true,

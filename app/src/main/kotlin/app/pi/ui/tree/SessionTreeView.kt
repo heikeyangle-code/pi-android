@@ -81,6 +81,7 @@ import app.pi.ui.components.PiIllustrationScene
 import app.pi.ui.components.PiIconTile
 import app.pi.ui.components.PiSheet
 import app.pi.ui.components.piClickable
+import app.pi.ui.components.piInteractiveSurface
 import app.pi.ui.components.piSurface
 import app.pi.ui.theme.PiMotion
 import app.pi.ui.theme.PiPalette
@@ -90,6 +91,7 @@ import app.pi.ui.theme.PiTheme
 import app.pi.ui.theme.piStagger
 import kotlinx.coroutines.launch
 import app.pi.ui.components.rememberPiClipboard
+import app.pi.ui.components.piInteractiveBackground
 import androidx.compose.ui.graphics.graphicsLayer
 
 /**
@@ -391,18 +393,17 @@ private fun TreeFilterPill(text: String, active: Boolean, onClick: () -> Unit) {
     Box(
         modifier = Modifier
             .heightIn(min = 30.dp)
-            .piSurface(
+            .piInteractiveSurface(
                 depth = if (active) PiDepth.Raised else PiDepth.Flat,
                 shape = shape,
                 containerColor = bg,
                 borderColor = borderColor,
                 borderWidth = if (active) 0.dp else PiSpacing.hairlineThin,
-            )
-            .piClickable(
                 role = Role.Button,
                 pressedScale = PiMotion.pressScale,
                 haptic = PiHaptic.Tick,
                 onClick = onClick,
+            
             ),
         contentAlignment = Alignment.Center,
         propagateMinConstraints = true,
@@ -427,19 +428,18 @@ private fun MiniJumpIcon(icon: ImageVector, contentDescription: String, onClick:
     Box(
         modifier = Modifier
             .size(26.dp)
-            .piSurface(
+            .piInteractiveSurface(
                 depth = PiDepth.Flat,
                 shape = CircleShape,
                 containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
                 borderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = if (isDark) 0.50f else 0.70f),
                 borderWidth = PiSpacing.hairlineThin,
-            )
-            .piClickable(
                 role = Role.Button,
                 onClickLabel = contentDescription,
                 pressedScale = PiMotion.pressScaleStrong,
                 haptic = PiHaptic.Tick,
                 onClick = onClick,
+            
             ),
         contentAlignment = Alignment.Center,
         propagateMinConstraints = true,
@@ -531,16 +531,15 @@ private fun SummaryBanner(label: String, onAbort: () -> Unit) {
         Text(
             tr("停止摘要", "Abort"),
             modifier = Modifier
-                .piSurface(
+                .piInteractiveSurface(
                     depth = PiDepth.Flat,
                     shape = CircleShape,
                     containerColor = p.warning.copy(alpha = 0.18f),
                     borderColor = p.warning.copy(alpha = 0.5f),
-                )
-                .piClickable(
                     pressedScale = PiMotion.pressScale,
                     haptic = PiHaptic.Reject,
                     onClick = onAbort,
+                
                 )
                 .padding(horizontal = 10.dp, vertical = 4.dp),
             style = PiTheme.text.meta.copy(fontWeight = FontWeight.SemiBold),
@@ -583,9 +582,9 @@ private fun TreeRowView(row: TreeRow, showStamps: Boolean, onClick: () -> Unit, 
         modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = 8.dp)
-            .clip(RoundedCornerShape(10.dp))
-            .background(if (item.isLeaf) p.accent.copy(alpha = 0.10f) else Color.Transparent)
-            .piClickable(
+            .piInteractiveBackground(
+                color = if (item.isLeaf) p.accent.copy(alpha = 0.10f) else Color.Transparent,
+                shape = RoundedCornerShape(10.dp),
                 pressedScale = PiMotion.pressScaleSubtle,
                 haptic = PiHaptic.Click,
                 onClick = onClick,
@@ -1085,15 +1084,14 @@ private fun TextBox(value: String, onChange: (String) -> Unit, placeholder: Stri
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = boxMin)
-            .piSurface(
+            .piInteractiveSurface(
                 depth = PiDepth.Flat,
                 shape = PiShapes.cardInner,
                 containerColor = app.pi.ui.components.PiSheetChromeMetrics.sheetCardBg,
-            )
-            .piClickable(
                 indication = null,
                 pressedScale = PiMotion.pressScaleSubtle,
                 haptic = PiHaptic.None,
+            
             ) {
                 runCatching { focus.requestFocus() }
                 keyboard?.show()

@@ -46,6 +46,7 @@ import app.pi.ui.components.PiIcons
 import app.pi.ui.components.PiSheet
 import app.pi.ui.components.PiType
 import app.pi.ui.components.piClickable
+import app.pi.ui.components.piInteractiveSurface
 import app.pi.ui.components.piSurface
 import app.pi.ui.theme.PiMotion
 import app.pi.ui.theme.PiSpacing
@@ -355,19 +356,18 @@ private fun MessageQuickTile(
     val shape = RoundedCornerShape(14.dp)
     Column(
         modifier = modifier
-            .piSurface(
+            .piInteractiveSurface(
                 depth = PiDepth.Card,
                 shape = shape,
                 containerColor = app.pi.ui.components.PiSheetChromeMetrics.sheetCardBg,
                 borderColor = PiTheme.palette.borderMuted.copy(alpha = 0.42f),
                 borderWidth = 1.dp,
-            )
-            .piClickable(
                 role = Role.Button,
                 onClickLabel = label,
                 pressedScale = PiMotion.pressScale,
                 haptic = PiHaptic.Tick,
                 onClick = onClick,
+            
             )
             .padding(vertical = 12.dp, horizontal = 8.dp),
         horizontalAlignment = Alignment.CenterHorizontally,

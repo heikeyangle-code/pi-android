@@ -61,7 +61,8 @@ import app.pi.ui.components.PiSlider
 import app.pi.ui.components.PiTextAction
 import app.pi.ui.components.PiType
 import app.pi.ui.components.piClickable
-import app.pi.ui.components.piSurface
+import app.pi.ui.components.piInteractiveSurface
+import app.pi.ui.components.piInteractiveBackground
 import app.pi.ui.theme.PiMotion
 import app.pi.ui.theme.PiShapes
 import app.pi.ui.theme.PiSpacing
@@ -226,9 +227,9 @@ fun PiOptionPickerSheet(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(if (selected) PiTheme.palette.selectedBg else Color.Transparent)
-                            .piClickable(
+                            .piInteractiveBackground(
+                                color = if (selected) PiTheme.palette.selectedBg else Color.Transparent,
+                                shape = RoundedCornerShape(10.dp),
                                 pressedScale = PiMotion.pressScaleSubtle,
                                 haptic = PiHaptic.Click,
                                 onClick = {
@@ -1047,17 +1048,16 @@ internal fun PiChoiceChip(label: String, selected: Boolean, onClick: () -> Unit)
         modifier = Modifier
             .padding(end = PiSpacing.inline)
             .height(28.dp)
-            .piSurface(
+            .piInteractiveSurface(
                 depth = PiDepth.Flat,
                 shape = RoundedCornerShape(8.dp),
                 containerColor = if (selected) palette.accent.copy(alpha = 0.14f) else PiSheetChromeMetrics.sheetCardBg,
                 borderColor = if (selected) palette.accent.copy(alpha = 0.5f) else MaterialTheme.colorScheme.outline.copy(alpha = 0.65f),
                 borderWidth = if (selected) 1.dp else PiSpacing.hairlineThin,
-            )
-            .piClickable(
                 pressedScale = PiMotion.pressScale,
                 haptic = PiHaptic.Tick,
                 onClick = onClick,
+            
             )
             .padding(horizontal = 10.dp),
         verticalAlignment = Alignment.CenterVertically,

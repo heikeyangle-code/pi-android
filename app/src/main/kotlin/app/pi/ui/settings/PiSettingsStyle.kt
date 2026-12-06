@@ -43,6 +43,7 @@ import app.pi.ui.components.PiDialogTitle
 import app.pi.ui.components.PiHaptic
 import app.pi.ui.components.piClickable
 import app.pi.ui.components.piSurface
+import app.pi.ui.components.piInteractiveBackground
 import app.pi.ui.theme.PiMotion
 import app.pi.ui.theme.PiShapes
 import app.pi.ui.theme.PiSpacing
@@ -311,10 +312,11 @@ internal fun PiSettingsChip(
         modifier = modifier
             .graphicsLayer { alpha = if (enabled) 1f else 0.45f }
             .height(32.dp)
-            .clip(chipShape)
-            .background(bg)
-            .border(if (active) 1.dp else PiSpacing.hairlineThin, borderColor, chipShape)
-            .piClickable(
+            .piInteractiveBackground(
+                color = bg,
+                shape = chipShape,
+                borderWidth = if (active) 1.dp else PiSpacing.hairlineThin,
+                borderColor = borderColor,
                 enabled = enabled,
                 pressedScale = PiMotion.pressScale,
                 haptic = PiHaptic.Tick,

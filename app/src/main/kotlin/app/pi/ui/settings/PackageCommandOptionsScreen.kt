@@ -37,6 +37,7 @@ import app.pi.ui.components.PiDepth
 import app.pi.ui.components.PiHaptic
 import app.pi.ui.components.PiIcons
 import app.pi.ui.components.piClickable
+import app.pi.ui.components.piInteractiveSurface
 import app.pi.ui.components.piSurface
 import app.pi.ui.theme.PiMotion
 import app.pi.ui.theme.PiSpacing
@@ -266,16 +267,15 @@ internal fun PackageCommandOptionsScreen(
                             )
                             Row(
                                 modifier = Modifier
-                                    .piSurface(
+                                    .piInteractiveSurface(
                                         depth = PiDepth.Flat,
                                         shape = RoundedCornerShape(8.dp),
                                         containerColor = palette.warning.copy(alpha = 0.16f),
                                         borderWidth = 0.dp,
-                                    )
-                                    .piClickable(
                                         pressedScale = PiMotion.pressScale,
                                         haptic = PiHaptic.Confirm,
                                         onClick = { onRestartEngine?.invoke() },
+                                    
                                     )
                                     .padding(horizontal = 10.dp, vertical = 6.dp),
                                 verticalAlignment = Alignment.CenterVertically,

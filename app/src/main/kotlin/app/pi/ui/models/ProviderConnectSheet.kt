@@ -40,6 +40,7 @@ import app.pi.ui.components.PiSheet
 import app.pi.ui.components.PiSpinner
 import app.pi.ui.components.PiType
 import app.pi.ui.components.piClickable
+import app.pi.ui.components.piInteractiveSurface
 import app.pi.ui.components.piSurface
 import app.pi.ui.settings.PiEditorField
 import app.pi.ui.settings.PiSettingsChip
@@ -289,16 +290,15 @@ internal fun ProviderSheet(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = PiSettingsMetrics.pageHorizontal)
-                            .piSurface(
+                            .piInteractiveSurface(
                                 depth = PiDepth.Card,
                                 shape = RoundedCornerShape(12.dp),
                                 containerColor = tone.copy(alpha = 0.09f),
                                 borderColor = tone,
-                            )
-                            .piClickable(
                                 pressedScale = PiMotion.pressScaleSubtle,
                                 haptic = PiHaptic.Click,
                                 onClick = { note = null },
+                            
                             ),
                     ) {
                         Text(
@@ -473,13 +473,11 @@ internal fun ProviderSheet(
                                     labelTrailing = {
                                         Row(
                                             modifier = Modifier
-                                                .piSurface(
+                                                .piInteractiveSurface(
                                                     depth = PiDepth.Flat,
                                                     shape = RoundedCornerShape(7.dp),
                                                     containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
                                                     borderColor = MaterialTheme.colorScheme.outlineVariant,
-                                                )
-                                                .piClickable(
                                                     pressedScale = PiMotion.pressScale,
                                                     haptic = PiHaptic.Tick,
                                                     onClick = {
@@ -493,6 +491,7 @@ internal fun ProviderSheet(
                                                             noteWarning = true
                                                         }
                                                     },
+                                                
                                                 )
                                                 .padding(horizontal = 8.dp, vertical = 3.dp),
                                             verticalAlignment = Alignment.CenterVertically,
@@ -962,16 +961,15 @@ private fun LoginProgress(
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .piSurface(
+                                .piInteractiveSurface(
                                     depth = PiDepth.Card,
                                     shape = PiShapes.card,
                                     containerColor = app.pi.ui.components.PiSheetChromeMetrics.sheetCardBg,
                                     borderColor = palette.borderMuted,
-                                )
-                                .piClickable(
                                     pressedScale = PiMotion.pressScaleSubtle,
                                     haptic = PiHaptic.Click,
                                     onClick = { onAnswer(pr, opt.id) },
+                                
                                 ),
                         ) {
                             Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -1013,16 +1011,15 @@ private fun LoginProgress(
                         trailing = {
                             Box(
                                 modifier = Modifier
-                                    .piSurface(
+                                    .piInteractiveSurface(
                                         depth = PiDepth.Flat,
                                         shape = RoundedCornerShape(6.dp),
                                         containerColor = palette.accent.copy(alpha = 0.12f),
                                         borderWidth = 0.dp,
-                                    )
-                                    .piClickable(
                                         pressedScale = PiMotion.pressScale,
                                         haptic = PiHaptic.Tick,
                                         onClick = onPastePrompt,
+                                    
                                     )
                                     .padding(horizontal = 8.dp, vertical = 3.dp),
                             ) {

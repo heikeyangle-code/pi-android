@@ -43,7 +43,7 @@ import app.pi.ui.components.PiAutoFocus
 import app.pi.ui.components.PiDepth
 import app.pi.ui.components.PiHaptic
 import app.pi.ui.components.piClickable
-import app.pi.ui.components.piSurface
+import app.pi.ui.components.piInteractiveSurface
 import app.pi.ui.models.PrimaryAction
 import app.pi.ui.models.TagRow
 import app.pi.ui.settings.PiEditorField
@@ -221,14 +221,12 @@ internal fun ResourceFileEditor(
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxWidth()
-                            .piSurface(
+                            .piInteractiveSurface(
                                 depth = PiDepth.Flat,
                                 shape = editorShape,
                                 containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
                                 borderColor = if (focused) palette.borderAccent else MaterialTheme.colorScheme.outlineVariant,
                                 borderWidth = PiSettingsMetrics.hairline,
-                            )
-                            .piClickable(
                                 enabled = d.writable,
                                 indication = null,
                                 pressedScale = 1f,
@@ -237,6 +235,7 @@ internal fun ResourceFileEditor(
                                     runCatching { editorFocus.requestFocus() }
                                     keyboard?.show()
                                 },
+                            
                             )
                             .verticalScroll(editorScroll)
                             .padding(horizontal = 12.dp, vertical = 12.dp),

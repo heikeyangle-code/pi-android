@@ -58,6 +58,7 @@ import app.pi.ui.components.PiSheet
 import app.pi.ui.components.PiSpinner
 import app.pi.ui.components.PiType
 import app.pi.ui.components.piClickable
+import app.pi.ui.components.piInteractiveSurface
 import app.pi.ui.components.piSurface
 import app.pi.ui.theme.PiMotion
 import app.pi.ui.theme.PiSpacing
@@ -1271,17 +1272,16 @@ private fun InheritedServerRow(
         }
         Row(
             modifier = Modifier
-                .piSurface(
+                .piInteractiveSurface(
                     depth = PiDepth.Flat,
                     shape = RoundedCornerShape(8.dp),
                     containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
                     borderColor = if (row.effectiveExposure != row.globalExposure) palette.accent.copy(alpha = 0.55f)
                     else MaterialTheme.colorScheme.outlineVariant,
-                )
-                .piClickable(
                     pressedScale = PiMotion.pressScale,
                     haptic = PiHaptic.Tick,
                     onClick = onCycleExposure,
+                
                 )
                 .padding(horizontal = 9.dp, vertical = 5.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -1578,13 +1578,11 @@ private fun McpOAuthSheet(
                                 )
                                 Row(
                                     modifier = Modifier
-                                        .piSurface(
+                                        .piInteractiveSurface(
                                             depth = PiDepth.Flat,
                                             shape = RoundedCornerShape(7.dp),
                                             containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
                                             borderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f),
-                                        )
-                                        .piClickable(
                                             pressedScale = PiMotion.pressScale,
                                             haptic = PiHaptic.Tick,
                                             onClick = {
@@ -1595,6 +1593,7 @@ private fun McpOAuthSheet(
                                                     pasted = clip
                                                 }
                                             },
+                                        
                                         )
                                         .padding(horizontal = 8.dp, vertical = 3.dp),
                                     verticalAlignment = Alignment.CenterVertically,

@@ -1,5 +1,17 @@
 package app.pi.ui.render
 
+import app.pi.ui.theme.PiMotion
+import app.pi.ui.components.piPressScale
+import app.pi.ui.components.PiTactile
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.material3.ripple
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.animation.togetherWith
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -515,20 +527,40 @@ internal fun PiCardHeader(
 @Composable
 internal fun PiCopyIcon(palette: PiPalette, copied: Boolean, onCopy: () -> Unit) {
     val copyDesc = if (copied) tr("已复制", "Copied") else tr("复制", "Copy")
+    val view = LocalView.current
+    val interaction = remember { MutableInteractionSource() }
     Box(
         modifier = Modifier
+            .piPressScale(interaction, pressedScale = PiMotion.pressScaleStrong)
             .size(32.dp)
             .clip(RoundedCornerShape(8.dp))
-            .clickable(role = Role.Button, onClickLabel = tr("复制源码", "Copy source"), onClick = onCopy)
+            .clickable(
+                interactionSource = interaction,
+                indication = ripple(bounded = true, color = palette.accent),
+                role = Role.Button,
+                onClickLabel = tr("复制源码", "Copy source"),
+            ) {
+                PiTactile.confirm(view)
+                onCopy()
+            }
             .semantics { contentDescription = copyDesc },
         contentAlignment = Alignment.Center,
     ) {
-        Icon(
-            imageVector = if (copied) PiIcons.Check else PiIcons.Copy,
-            contentDescription = null,
-            tint = if (copied) palette.success else palette.muted,
-            modifier = Modifier.size(15.dp),
-        )
+        AnimatedContent(
+            targetState = copied,
+            transitionSpec = {
+                (fadeIn(PiMotion.tweenFast()) + scaleIn(initialScale = 0.72f, animationSpec = PiMotion.snap()))
+                    .togetherWith(fadeOut(PiMotion.tweenFast()) + scaleOut(targetScale = 0.72f, animationSpec = PiMotion.tweenFast()))
+            },
+            label = "pi-copy-morph",
+        ) { isCopied ->
+            Icon(
+                imageVector = if (isCopied) PiIcons.Check else PiIcons.Copy,
+                contentDescription = null,
+                tint = if (isCopied) palette.success else palette.muted,
+                modifier = Modifier.size(15.dp),
+            )
+        }
     }
 }
 

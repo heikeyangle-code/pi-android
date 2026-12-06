@@ -61,6 +61,7 @@ import app.pi.ui.components.PiIcon
 import app.pi.ui.components.PiIconSize
 import app.pi.ui.components.PiIcons
 import app.pi.ui.components.piClickable
+import app.pi.ui.components.piInteractiveSurface
 import app.pi.ui.components.piSurface
 import app.pi.ui.theme.PiMotion
 import app.pi.ui.theme.PiSpacing
@@ -389,17 +390,16 @@ internal fun MessageTextSelectDialog(
                                 color = activeFg,
                                 modifier = Modifier
                                     .padding(end = 6.dp)
-                                    .piSurface(
+                                    .piInteractiveSurface(
                                         depth = if (plainMode) PiDepth.Raised else PiDepth.Flat,
                                         shape = chipShape,
                                         containerColor = activeBg,
                                         borderColor = if (plainMode) palette.accent.copy(alpha = 0.45f) else palette.borderMuted.copy(alpha = 0.5f),
-                                    )
-                                    .piClickable(
                                         role = Role.Button,
                                         pressedScale = PiMotion.pressScale,
                                         haptic = PiHaptic.Tick,
                                         onClick = { plainMode = !plainMode },
+                                    
                                     )
                                     .padding(horizontal = 11.dp, vertical = 6.dp),
                             )
@@ -624,18 +624,17 @@ private fun SelectableBlockCard(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .piSurface(
+            .piInteractiveSurface(
                 depth = if (selected) PiDepth.Raised else PiDepth.Card,
                 shape = shape,
                 containerColor = bg,
                 borderColor = borderColor,
                 borderWidth = borderWidth,
-            )
-            .piClickable(
                 role = Role.Button,
                 pressedScale = PiMotion.pressScaleSubtle,
                 haptic = PiHaptic.None,
                 onClick = onToggle,
+            
             )
             .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -676,17 +675,16 @@ private fun SelectableBlockCard(
             )
             Row(
                 modifier = Modifier
-                    .piSurface(
+                    .piInteractiveSurface(
                         depth = PiDepth.Flat,
                         shape = RoundedCornerShape(8.dp),
                         containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
                         borderWidth = 0.dp,
-                    )
-                    .piClickable(
                         role = Role.Button,
                         pressedScale = PiMotion.pressScale,
                         haptic = PiHaptic.Confirm,
                         onClick = onQuickCopy,
+                    
                     )
                     .padding(horizontal = 8.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -751,18 +749,17 @@ private fun SelectDockButton(
     Row(
         modifier = modifier
             .height(42.dp)
-            .piSurface(
+            .piInteractiveSurface(
                 depth = if (primary) PiDepth.Raised else PiDepth.Flat,
                 shape = RoundedCornerShape(12.dp),
                 containerColor = bg,
                 borderColor = if (primary) palette.accent else palette.borderMuted.copy(alpha = 0.55f),
                 borderWidth = if (primary) 0.dp else PiSpacing.hairlineThin,
-            )
-            .piClickable(
                 role = Role.Button,
                 pressedScale = PiMotion.pressScale,
                 haptic = if (primary) PiHaptic.Confirm else PiHaptic.Tick,
                 onClick = onClick,
+            
             )
             .padding(horizontal = 12.dp),
         horizontalArrangement = Arrangement.Center,

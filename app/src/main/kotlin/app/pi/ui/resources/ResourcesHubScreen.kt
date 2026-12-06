@@ -47,7 +47,7 @@ import app.pi.ui.components.PiIcons
 import app.pi.ui.components.PiSecondaryButton
 import app.pi.ui.components.PiSheet
 import app.pi.ui.components.piClickable
-import app.pi.ui.components.piSurface
+import app.pi.ui.components.piInteractiveSurface
 import app.pi.ui.models.ModelsCard
 import app.pi.ui.models.ModelsCardPadding
 import app.pi.ui.models.ModelsDivider
@@ -122,6 +122,9 @@ internal fun ResourcesHubScreen(
         // 页内每一屏。Compact（手机竖屏）下它仍然只在下面的 `AnimatedContent` 里按原来的
         // 转场出现；宽屏下同一个 lambda 被左右两栏各用一次（左栏永远是枢纽那一页）。
         val pagePane: @Composable (String) -> Unit = { targetPage ->
+            androidx.compose.runtime.CompositionLocalProvider(
+                app.pi.ui.theme.LocalPiSharedKey provides if (targetPage == "hub") app.pi.ui.theme.LocalPiSharedKey.current else null,
+            ) {
             androidx.compose.foundation.layout.Box(
                 Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background),
             ) {
@@ -159,6 +162,7 @@ internal fun ResourcesHubScreen(
                     )
                 }
             }
+            }
         }
         if (piWidthClass().isTwoPane) {
             PiTwoPane(
@@ -166,7 +170,18 @@ internal fun ResourcesHubScreen(
                 list = { pane -> androidx.compose.foundation.layout.Box(pane) { pagePane("hub") } },
                 detail = { pane ->
                     androidx.compose.foundation.layout.Box(pane) {
-                        if (page != "hub") pagePane(page)
+                        if (page != "hub") {
+                            pagePane(page)
+                        } else {
+                            app.pi.ui.theme.PiTwoPaneEmptyDetail(
+                                scene = app.pi.ui.components.PiIllustrationScene.Extensions,
+                                title = tr("选择一类资源", "Select a resource category"),
+                                subtitle = tr(
+                                    "查看并管理扩展、技能、提示词模板、主题与项目包。",
+                                    "Browse and manage extensions, skills, prompt templates, themes, and packages.",
+                                ),
+                            )
+                        }
                     }
                 },
             )
@@ -637,17 +652,16 @@ private fun DefaultTrustPolicyList(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .piSurface(
+                    .piInteractiveSurface(
                         depth = if (selected) PiDepth.Raised else PiDepth.Card,
                         shape = RoundedCornerShape(10.dp),
                         containerColor = if (selected) palette.accent.copy(alpha = 0.12f) else palette.cardBg,
                         borderColor = if (selected) palette.accent else null,
-                    )
-                    .piClickable(
                         enabled = enabled,
                         pressedScale = PiMotion.pressScaleSubtle,
                         haptic = PiHaptic.Click,
                         onClick = { onPick(wire) },
+                    
                     )
                     .padding(horizontal = 12.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,

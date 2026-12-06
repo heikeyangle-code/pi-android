@@ -52,6 +52,7 @@ import app.pi.ui.components.PiSheetChromeMetrics
 import app.pi.ui.components.PiSpinner
 import app.pi.ui.components.PiType
 import app.pi.ui.components.piClickable
+import app.pi.ui.components.piInteractiveSurface
 import app.pi.ui.components.piSurface
 import app.pi.ui.theme.PiMotion
 import app.pi.ui.theme.PiSpacing
@@ -110,19 +111,18 @@ fun ModelPickerSheet(
                 Box(
                     modifier = Modifier
                         .size(32.dp)
-                        .piSurface(
+                        .piInteractiveSurface(
                             depth = PiDepth.Flat,
                             shape = RoundedCornerShape(8.dp),
                             containerColor = PiSheetChromeMetrics.sheetControlBg,
                             borderColor = palette.borderMuted.copy(alpha = 0.55f),
-                        )
-                        .piClickable(
                             enabled = !busy,
                             role = Role.Button,
                             onClickLabel = tr("刷新模型目录", "Refresh models"),
                             pressedScale = PiMotion.pressScaleStrong,
                             haptic = PiHaptic.Tick,
                             onClick = onRefresh,
+                        
                         ),
                     contentAlignment = Alignment.Center,
                 ) {
@@ -195,17 +195,16 @@ fun ModelPickerSheet(
                     Box(
                         modifier = Modifier
                             .size(22.dp)
-                            .piSurface(
+                            .piInteractiveSurface(
                                 depth = PiDepth.Flat,
                                 shape = CircleShape,
                                 containerColor = PiSheetChromeMetrics.sheetControlBg,
                                 borderWidth = 0.dp,
-                            )
-                            .piClickable(
                                 role = Role.Button,
                                 pressedScale = PiMotion.pressScaleStrong,
                                 haptic = PiHaptic.Tick,
                                 onClick = { filter = "" },
+                            
                             ),
                         contentAlignment = Alignment.Center,
                     ) {
@@ -368,18 +367,17 @@ private fun ModelRow(model: PiResponses.ModelInfo, selected: Boolean, onClick: (
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .piSurface(
+            .piInteractiveSurface(
                 depth = if (selected) PiDepth.Raised else PiDepth.Card,
                 shape = RoundedCornerShape(11.dp),
                 containerColor = if (selected) lerp(baseBg, palette.accent, 0.055f) else baseBg,
                 borderColor = if (selected) palette.accent.copy(alpha = 0.45f) else palette.borderMuted.copy(alpha = 0.55f),
                 borderWidth = if (selected) 1.dp else 0.5.dp,
-            )
-            .piClickable(
                 role = Role.Button,
                 pressedScale = PiMotion.pressScaleSubtle,
                 haptic = PiHaptic.Click,
                 onClick = onClick,
+            
             )
             .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -519,14 +517,12 @@ fun ThinkingPickerSheet(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .piSurface(
+                            .piInteractiveSurface(
                                 depth = if (selected) PiDepth.Raised else PiDepth.Card,
                                 shape = RoundedCornerShape(11.dp),
                                 containerColor = if (selected) lerp(baseBg, levelColor, 0.06f) else baseBg,
                                 borderColor = if (selected) levelColor.copy(alpha = 0.50f) else palette.borderMuted.copy(alpha = 0.55f),
                                 borderWidth = if (selected) 1.dp else 0.5.dp,
-                            )
-                            .piClickable(
                                 role = Role.Button,
                                 pressedScale = PiMotion.pressScaleSubtle,
                                 haptic = PiHaptic.Click,
@@ -534,6 +530,7 @@ fun ThinkingPickerSheet(
                                     onPick(level, persistAsDefault)
                                     onDismiss()
                                 },
+                            
                             )
                             .padding(horizontal = 12.dp, vertical = 11.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -604,18 +601,17 @@ private fun PersistTogglePill(persistAsDefault: Boolean, onToggle: () -> Unit) {
     val baseBg = PiSheetChromeMetrics.sheetControlBg
     Row(
         modifier = Modifier
-            .piSurface(
+            .piInteractiveSurface(
                 depth = PiDepth.Raised,
                 shape = RoundedCornerShape(8.dp),
                 containerColor = if (persistAsDefault) lerp(baseBg, palette.accent, 0.10f) else baseBg,
                 borderColor = if (persistAsDefault) palette.accent.copy(alpha = 0.45f) else palette.borderMuted.copy(alpha = 0.55f),
                 borderWidth = if (persistAsDefault) 0.75.dp else 0.5.dp,
-            )
-            .piClickable(
                 role = Role.Button,
                 pressedScale = PiMotion.pressScale,
                 haptic = PiHaptic.Tick,
                 onClick = onToggle,
+            
             )
             .padding(horizontal = 10.dp, vertical = 5.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -668,18 +664,17 @@ internal fun SheetActionPill(
     val palette = PiTheme.palette
     Box(
         modifier = modifier
-            .piSurface(
+            .piInteractiveSurface(
                 depth = if (primary) PiDepth.Raised else PiDepth.Flat,
                 shape = RoundedCornerShape(9.dp),
                 containerColor = if (primary) palette.accent else PiSheetChromeMetrics.sheetControlBg,
                 borderColor = if (primary) palette.accent else palette.borderMuted.copy(alpha = 0.55f),
                 borderWidth = if (primary) 0.dp else 0.5.dp,
-            )
-            .piClickable(
                 role = Role.Button,
                 pressedScale = PiMotion.pressScale,
                 haptic = if (primary) PiHaptic.Confirm else PiHaptic.Tick,
                 onClick = onClick,
+            
             )
             .padding(horizontal = 12.dp, vertical = 8.dp),
         contentAlignment = Alignment.Center,

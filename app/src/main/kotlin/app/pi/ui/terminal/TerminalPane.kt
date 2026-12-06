@@ -58,6 +58,7 @@ import app.pi.ui.components.PiEmptyState
 import app.pi.ui.components.PiHaptic
 import app.pi.ui.components.PiIllustrationScene
 import app.pi.ui.components.piClickable
+import app.pi.ui.components.piInteractiveSurface
 import app.pi.ui.components.piSurface
 import app.pi.ui.theme.PiMotion
 import app.pi.ui.theme.PiTheme
@@ -460,17 +461,16 @@ private fun SmallBannerButton(
     val fg = if (accent) palette.accent else palette.foreground.copy(alpha = 0.85f)
     Row(
         modifier = Modifier
-            .piSurface(
+            .piInteractiveSurface(
                 depth = PiDepth.Flat,
                 shape = shape,
                 containerColor = bg,
                 borderColor = if (accent) palette.accent.copy(alpha = 0.4f) else palette.border,
                 borderWidth = 0.5.dp,
-            )
-            .piClickable(
                 pressedScale = PiMotion.pressScale,
                 haptic = PiHaptic.Tick,
                 onClick = onClick,
+            
             )
             .padding(horizontal = 10.dp, vertical = 5.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -501,17 +501,16 @@ private fun TerminalEmptyOrErrorState(
             val shape = RoundedCornerShape(10.dp)
             Row(
                 modifier = Modifier
-                    .piSurface(
+                    .piInteractiveSurface(
                         depth = PiDepth.Flat,
                         shape = shape,
                         containerColor = palette.accent.copy(alpha = 0.18f),
                         borderColor = palette.accent.copy(alpha = 0.5f),
                         borderWidth = 0.5.dp,
-                    )
-                    .piClickable(
                         pressedScale = PiMotion.pressScale,
                         haptic = PiHaptic.Confirm,
                         onClick = onLaunch,
+                    
                     )
                     .padding(horizontal = 16.dp, vertical = 9.dp),
                 verticalAlignment = Alignment.CenterVertically,

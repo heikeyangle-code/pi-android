@@ -50,6 +50,7 @@ import app.pi.ui.components.PiSecondaryButton
 import app.pi.ui.components.PiSheet
 import app.pi.ui.components.PiType
 import app.pi.ui.components.piClickable
+import app.pi.ui.components.piInteractiveSurface
 import app.pi.ui.components.piSurface
 import app.pi.ui.theme.PiMotion
 import app.pi.ui.theme.PiShapes
@@ -166,13 +167,11 @@ private fun McpInlinePasteChip(onPaste: (String) -> Unit) {
     val context = LocalContext.current
     Row(
         modifier = Modifier
-            .piSurface(
+            .piInteractiveSurface(
                 depth = PiDepth.Flat,
                 shape = RoundedCornerShape(7.dp),
                 containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
                 borderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f),
-            )
-            .piClickable(
                 pressedScale = PiMotion.pressScale,
                 haptic = PiHaptic.Tick,
                 onClick = {
@@ -182,6 +181,7 @@ private fun McpInlinePasteChip(onPaste: (String) -> Unit) {
                         onPaste(clip)
                     }
                 },
+            
             )
             .padding(horizontal = 8.dp, vertical = 3.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -621,17 +621,16 @@ internal fun McpEditSheet(
                                 Column(
                                     modifier = Modifier
                                         .weight(1f)
-                                        .piSurface(
+                                        .piInteractiveSurface(
                                             depth = if (selected) PiDepth.Raised else PiDepth.Flat,
                                             shape = RoundedCornerShape(10.dp),
                                             containerColor = if (selected) palette.accent.copy(alpha = 0.11f) else fieldBg,
                                             borderColor = if (selected) palette.accent.copy(alpha = 0.60f) else fieldBorder,
                                             borderWidth = if (selected) 1.dp else PiSpacing.hairlineThin,
-                                        )
-                                        .piClickable(
                                             pressedScale = PiMotion.pressScale,
                                             haptic = PiHaptic.Tick,
                                             onClick = { draft = draft.copy(exposure = option) },
+                                        
                                         )
                                         .padding(horizontal = 11.dp, vertical = 9.dp),
                                     verticalArrangement = Arrangement.spacedBy(2.dp),

@@ -20,7 +20,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -133,15 +132,19 @@ fun PiIllustration(
         animationSpec = PiMotion.standard(),
         label = "pi-illustration-enter",
     )
-    val breathe by rememberInfiniteTransition(label = "pi-illustration-idle").animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 2600, easing = PiMotion.emphasized),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "pi-illustration-breathe",
-    )
+    val breathe = if (animEnabled) {
+        rememberInfiniteTransition(label = "pi-illustration-idle").animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 2600, easing = PiMotion.emphasized),
+                repeatMode = RepeatMode.Reverse,
+            ),
+            label = "pi-illustration-breathe",
+        ).value
+    } else {
+        0.5f
+    }
     val rise = with(LocalDensity.current) { 10.dp.toPx() }
 
     Box(
@@ -152,8 +155,8 @@ fun PiIllustration(
             modifier = Modifier
                 .fillMaxWidth()
                 .aspectRatio(4f / 3f)
-                .alpha(enter)
                 .graphicsLayer {
+                    alpha = enter
                     translationY = (1f - enter) * rise
                     val s = 0.94f + 0.06f * enter
                     scaleX = s

@@ -45,6 +45,7 @@ import app.pi.ui.components.PiSheet
 import app.pi.ui.components.PiType
 import app.pi.ui.components.piClickable
 import app.pi.ui.components.piFormatTokens
+import app.pi.ui.components.piInteractiveSurface
 import app.pi.ui.components.piSurface
 import app.pi.ui.theme.PiMotion
 import app.pi.ui.theme.PiSpacing
@@ -90,14 +91,12 @@ fun ContextSheet(
                     if (onCompact != null) {
                         Row(
                             modifier = Modifier
-                                .piSurface(
+                                .piInteractiveSurface(
                                     depth = PiDepth.Raised,
                                     shape = RoundedCornerShape(999.dp),
                                     containerColor = palette.accent,
                                     borderColor = palette.accent,
                                     borderWidth = 0.dp,
-                                )
-                                .piClickable(
                                     role = Role.Button,
                                     pressedScale = PiMotion.pressScale,
                                     haptic = PiHaptic.Confirm,
@@ -106,6 +105,7 @@ fun ContextSheet(
                                         onDismiss()
                                         onCompact(note)
                                     },
+                                
                                 )
                                 .padding(horizontal = 11.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -173,17 +173,16 @@ fun ContextSheet(
                                         Text(
                                             text = tr("填写", "Add"),
                                             modifier = Modifier
-                                                .piSurface(
+                                                .piInteractiveSurface(
                                                     depth = PiDepth.Flat,
                                                     shape = RoundedCornerShape(8.dp),
                                                     containerColor = app.pi.ui.components.PiSheetChromeMetrics.sheetControlBg,
                                                     borderColor = palette.borderMuted.copy(alpha = 0.5f),
-                                                )
-                                                .piClickable(
                                                     role = Role.Button,
                                                     pressedScale = PiMotion.pressScale,
                                                     haptic = PiHaptic.Tick,
                                                     onClick = { showInstructionsInput = true },
+                                                
                                                 )
                                                 .padding(horizontal = 8.dp, vertical = 3.dp),
                                             style = PiTheme.text.meta.copy(fontWeight = FontWeight.Medium),
@@ -241,13 +240,11 @@ fun ContextSheet(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .piSurface(
+                                    .piInteractiveSurface(
                                         depth = PiDepth.Card,
                                         shape = RoundedCornerShape(12.dp),
                                         containerColor = app.pi.ui.components.PiSheetChromeMetrics.sheetCardBg,
                                         borderColor = palette.borderMuted.copy(alpha = 0.52f),
-                                    )
-                                    .piClickable(
                                         role = Role.Button,
                                         pressedScale = PiMotion.pressScaleSubtle,
                                         haptic = PiHaptic.Click,
@@ -255,6 +252,7 @@ fun ContextSheet(
                                             onDismiss()
                                             onOpenCompactionSettings()
                                         },
+                                    
                                     )
                                     .padding(horizontal = 14.dp, vertical = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically,

@@ -1,5 +1,6 @@
 package app.pi.ui.screens
 
+import app.pi.ui.theme.PiTwoPaneEmptyDetail
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -54,6 +55,7 @@ import app.pi.ui.components.PiDialogActions
 import app.pi.ui.components.PiDialogBody
 import app.pi.ui.components.PiDialogTitle
 import app.pi.ui.components.PiIcons
+import app.pi.ui.components.PiIllustrationScene
 import app.pi.ui.settings.PiSettingsMetrics
 import app.pi.ui.settings.settingsPageTopInset
 import app.pi.ui.theme.PiSpacing
@@ -435,11 +437,14 @@ fun ProjectScreen(
     var workspaceDelete by remember { mutableStateOf<WorkspaceStore.Preview.Ok?>(null) }
     var workspaceInterrupt by remember { mutableStateOf<WorkspaceStore.Entry?>(null) }
 
-    // Predictable gesture Back: open file (wide only) -> multi-select -> search -> step up folder
-    // -> home -> exit to Chat. Compact 下打开的文件是全屏 Dialog，返回键由它自己吃掉，这一支不会命中。
+    var viewerDirty by remember { mutableStateOf(false) }
+    var pendingFileSwitch by remember { mutableStateOf<PendingOpenFile?>(null) }
+
+    // Predictable gesture Back: open file (wide only, handled by embedded WorkspaceViewer when dirty)
+    // -> multi-select -> search -> step up folder -> home -> exit to Chat.
     BackHandler(enabled = true) {
         when {
-            twoPane && viewer != null -> viewer = null
+            twoPane && viewer != null && !viewerDirty -> viewer = null
             selectionMode -> {
                 selectionMode = false
                 selectedPaths = emptySet()
@@ -562,13 +567,14 @@ fun ProjectScreen(
         return null
     }
 
-    fun openRelative(
+    fun loadViewerTarget(
         path: String,
         file: File,
         startInEdit: Boolean = false,
         initialLine: Int? = null,
     ) {
         scope.launch {
+            viewerDirty = false
             viewer = withContext(Dispatchers.IO) {
                 WorkspaceViewerTarget(
                     relativePath = path,
@@ -582,6 +588,19 @@ fun ProjectScreen(
                 )
             }
         }
+    }
+
+    fun openRelative(
+        path: String,
+        file: File,
+        startInEdit: Boolean = false,
+        initialLine: Int? = null,
+    ) {
+        if (twoPane && viewer != null && viewerDirty && viewer?.file?.absolutePath != file.absolutePath) {
+            pendingFileSwitch = PendingOpenFile(path, file, startInEdit, initialLine)
+            return
+        }
+        loadViewerTarget(path, file, startInEdit, initialLine)
     }
 
     fun runFileOp(what: String, onDone: ((Boolean) -> Unit)? = null, block: () -> Result<*>) {
@@ -783,6 +802,7 @@ fun ProjectScreen(
             },
             onExtracted = { refreshTick++ },
             embedded = embedded,
+            onDirtyChange = { viewerDirty = it },
         )
     }
 
@@ -1297,7 +1317,19 @@ fun ProjectScreen(
                 list = { pane -> filesPane(pane) },
                 detail = { pane ->
                     Box(pane.settingsPageTopInset(contentPadding)) {
-                        viewer?.let { target -> viewerFor(target, true) }
+                        val openTarget = viewer
+                        if (openTarget != null) {
+                            viewerFor(openTarget, true)
+                        } else {
+                            PiTwoPaneEmptyDetail(
+                                scene = PiIllustrationScene.Project,
+                                title = tr("选择文件以预览或编辑", "Select a file to view or edit"),
+                                subtitle = tr(
+                                    "从左侧目录点击任意文件，支持语法高亮、Markdown/HTML 预览与实时编辑。",
+                                    "Pick any file on the left for syntax highlighting, Markdown/HTML preview, and editing.",
+                                ),
+                            )
+                        }
                     }
                 },
             )
@@ -1992,8 +2024,47 @@ fun ProjectScreen(
         }
     }
 
+    pendingFileSwitch?.let { next ->
+        PiDialog(onDismissRequest = { pendingFileSwitch = null }) {
+            PiDialogTitle(
+                title = tr("当前文件尚未保存", "Unsaved changes"),
+                glyph = "!",
+                glyphTone = PiTheme.palette.warning,
+            )
+            PiDialogBody(
+                tr(
+                    "切换到「${next.file.name}」会放弃当前编辑器的未保存改动（本地草稿仍会自动保留）。确定切换？",
+                    "Switching to \"${next.file.name}\" will discard unsaved edits in the current editor. Switch anyway?",
+                ),
+            )
+            PiDialogActions {
+                PiDialogAction(
+                    label = tr("继续编辑", "Keep Editing"),
+                    primary = false,
+                    onClick = { pendingFileSwitch = null },
+                )
+                PiDialogAction(
+                    label = tr("放弃并切换", "Discard & Switch"),
+                    primary = true,
+                    tone = PiTheme.palette.error,
+                    onClick = {
+                        pendingFileSwitch = null
+                        loadViewerTarget(next.path, next.file, next.startInEdit, next.initialLine)
+                    },
+                )
+            }
+        }
+    }
+
     // Compact：打开的文件盖成全屏 Dialog（与现在完全一致）。宽屏下它在上面的右栏里。
     if (!twoPane) {
         viewer?.let { target -> viewerFor(target, false) }
     }
 }
+
+private data class PendingOpenFile(
+    val path: String,
+    val file: File,
+    val startInEdit: Boolean,
+    val initialLine: Int?,
+)

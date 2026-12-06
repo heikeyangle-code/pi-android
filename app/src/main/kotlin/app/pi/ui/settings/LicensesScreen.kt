@@ -77,11 +77,15 @@ fun LicensesScreen(
 
     val current = open
     if (current != null) {
-        LicenceTextScreen(
-            notice = current,
-            contentPadding = contentPadding,
-            onBack = { open = null },
-        )
+        androidx.compose.runtime.CompositionLocalProvider(
+            app.pi.ui.theme.LocalPiSharedKey provides null,
+        ) {
+            LicenceTextScreen(
+                notice = current,
+                contentPadding = contentPadding,
+                onBack = { open = null },
+            )
+        }
         return
     }
 

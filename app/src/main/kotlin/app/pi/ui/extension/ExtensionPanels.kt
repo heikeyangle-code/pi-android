@@ -65,6 +65,7 @@ import app.pi.ui.components.PiSectionHeader
 import app.pi.ui.components.PiSheet
 import app.pi.ui.components.PiType
 import app.pi.ui.components.piClickable
+import app.pi.ui.components.piInteractiveSurface
 import app.pi.ui.components.piSurface
 import app.pi.ui.theme.PiMotion
 import app.pi.ui.theme.PiSpacing
@@ -109,18 +110,17 @@ fun ExtensionFooterStatusStrip(
                 val text = remember(st.text) { chromeSpans(st.text) }
                 Row(
                     modifier = Modifier
-                        .piSurface(
+                        .piInteractiveSurface(
                             depth = PiDepth.Flat,
                             shape = pillShape,
                             containerColor = palette.cardBg,
                             borderColor = palette.borderMuted.copy(alpha = 0.45f),
-                        )
-                        .piClickable(
                             role = Role.Button,
                             onClickLabel = tr("打开扩展中心", "Open extensions"),
                             pressedScale = PiMotion.pressScale,
                             haptic = PiHaptic.Tick,
                             onClick = onOpenHub,
+                        
                         )
                         .padding(horizontal = 8.dp, vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -549,13 +549,11 @@ fun ExtensionWidgetsSheet(
                             val desc = sc.description?.takeIf { it.isNotBlank() }
                             Row(
                                 modifier = Modifier
-                                    .piSurface(
+                                    .piInteractiveSurface(
                                         depth = PiDepth.Card,
                                         shape = chipShape,
                                         containerColor = palette.cardBg,
                                         borderColor = palette.borderMuted.copy(alpha = 0.55f),
-                                    )
-                                    .piClickable(
                                         role = Role.Button,
                                         pressedScale = PiMotion.pressScale,
                                         haptic = PiHaptic.Tick,
@@ -563,6 +561,7 @@ fun ExtensionWidgetsSheet(
                                             onDismiss()
                                             onTriggerShortcut(sc.key)
                                         },
+                                    
                                     )
                                     .padding(horizontal = 10.dp, vertical = 7.dp),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -958,17 +957,16 @@ private fun InteractPill(
     Row(
         modifier = Modifier
             .heightIn(min = 28.dp)
-            .piSurface(
+            .piInteractiveSurface(
                 depth = PiDepth.Raised,
                 shape = shape,
                 containerColor = palette.accent.copy(alpha = 0.14f),
                 borderColor = palette.accent.copy(alpha = 0.38f),
-            )
-            .piClickable(
                 role = Role.Button,
                 pressedScale = PiMotion.pressScale,
                 haptic = PiHaptic.Tick,
                 onClick = onClick,
+            
             )
             .padding(horizontal = 9.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -997,17 +995,16 @@ private fun VisibilityTogglePill(hidden: Boolean, onClick: () -> Unit) {
     Row(
         modifier = Modifier
             .heightIn(min = 26.dp)
-            .piSurface(
+            .piInteractiveSurface(
                 depth = if (!hidden) PiDepth.Raised else PiDepth.Flat,
                 shape = shape,
                 containerColor = if (!hidden) palette.accent.copy(alpha = 0.11f) else neutralBg,
                 borderColor = if (!hidden) palette.accent.copy(alpha = 0.34f) else palette.borderMuted.copy(alpha = 0.5f),
-            )
-            .piClickable(
                 role = Role.Button,
                 pressedScale = PiMotion.pressScale,
                 haptic = PiHaptic.Tick,
                 onClick = onClick,
+            
             )
             .padding(horizontal = 9.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,

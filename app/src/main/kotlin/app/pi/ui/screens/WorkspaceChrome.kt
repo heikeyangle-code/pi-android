@@ -63,6 +63,7 @@ import app.pi.ui.components.PiSheetChromeMetrics
 import app.pi.ui.components.PiType
 import app.pi.ui.components.piClickable
 import app.pi.ui.components.piSurface
+import app.pi.ui.components.piInteractiveBackground
 import app.pi.ui.settings.PiSettingsMetrics
 import app.pi.ui.theme.PiMotion
 import app.pi.ui.theme.PiSpacing
@@ -673,9 +674,9 @@ internal fun WsSheet(
                     Box(
                         modifier = Modifier
                             .size(WsSheetCloseSize)
-                            .clip(CircleShape)
-                            .background(PiSheetChromeMetrics.sheetControlBg)
-                            .piClickable(
+                            .piInteractiveBackground(
+                                color = PiSheetChromeMetrics.sheetControlBg,
+                                shape = CircleShape,
                                 pressedScale = PiMotion.pressScaleStrong,
                                 haptic = PiHaptic.Tick,
                             ) { (sheetDismiss ?: onClose)() },

@@ -1,5 +1,12 @@
 package app.pi.ui
 
+import app.pi.ui.components.piTrackRecess
+import app.pi.ui.components.piThumbShadow
+import app.pi.ui.components.piSurfaceSpecularRim
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.layout.layout
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.activity.compose.PredictiveBackHandler
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.AnimatedContent
@@ -424,7 +431,6 @@ fun PiSeg(
 ) {
     val view = LocalView.current
     val isDark = PiTheme.isDark
-    val density = LocalDensity.current
     val segSpring = PiMotion.quick<Color>()
     val trackBg = if (isDark) {
         MaterialTheme.colorScheme.surfaceContainerLow
@@ -437,48 +443,70 @@ fun PiSeg(
         Color.White
     }
     val trackBorder = MaterialTheme.colorScheme.outlineVariant.copy(alpha = if (isDark) 0.55f else 0.72f)
-    val activeBorder = MaterialTheme.colorScheme.outlineVariant.copy(alpha = if (isDark) 0.75f else 0.90f)
+    val activeBorder = MaterialTheme.colorScheme.outlineVariant.copy(alpha = if (isDark) 0.72f else 0.85f)
 
-    // The selected item used to *pop*: every item animated its own background
-    // colour, so a selection change was two cross-fades in two places and the eye
-    // read it as "the old one faded out, the new one faded in". A real segmented
-    // control moves one thumb, because the thumb is the thing the user is
-    // manipulating. The geometry below is measured from the items themselves, so the
-    // thumb slides to wherever the selected item actually is — including when the
-    // labels have different widths, which they always do.
-    val itemBounds = remember { mutableStateListOf<SegBounds>() }
-    val target = itemBounds.getOrNull(selectedIndex)
-    val thumbX by animateFloatAsState(target?.x ?: 0f, PiMotion.quick(), label = "seg-thumb-x")
-    val thumbY by animateFloatAsState(target?.y ?: 0f, PiMotion.quick(), label = "seg-thumb-y")
-    val thumbW by animateFloatAsState(target?.width ?: 0f, PiMotion.quick(), label = "seg-thumb-w")
-    val thumbH by animateFloatAsState(target?.height ?: 0f, PiMotion.quick(), label = "seg-thumb-h")
+    // Keyed by index so out-of-order layout callbacks never corrupt bounds,
+    // snap on first measurement so the thumb never flies in from (0, 0), and
+    // place purely in the layout phase so animation causes zero recomposition.
+    val itemBounds = remember(options.size) { mutableStateMapOf<Int, SegBounds>() }
+    val target = itemBounds[selectedIndex]
+    val thumbX = remember(options.size) { Animatable(0f) }
+    val thumbY = remember(options.size) { Animatable(0f) }
+    val thumbW = remember(options.size) { Animatable(0f) }
+    val thumbH = remember(options.size) { Animatable(0f) }
+    var thumbReady by remember(options.size) { mutableStateOf(false) }
+
+    LaunchedEffect(target) {
+        val t = target ?: return@LaunchedEffect
+        if (!thumbReady) {
+            thumbX.snapTo(t.x)
+            thumbY.snapTo(t.y)
+            thumbW.snapTo(t.width)
+            thumbH.snapTo(t.height)
+            thumbReady = true
+        } else {
+            val spec = PiMotion.snap<Float>()
+            launch { thumbX.animateTo(t.x, spec) }
+            launch { thumbY.animateTo(t.y, spec) }
+            launch { thumbW.animateTo(t.width, spec) }
+            launch { thumbH.animateTo(t.height, spec) }
+        }
+    }
 
     Box(
         modifier = modifier
             .then(if (fillWidth) Modifier.fillMaxWidth() else Modifier)
-            .clip(SEG_SHAPE)
-            .background(trackBg)
+            .background(trackBg, SEG_SHAPE)
+            .piTrackRecess(SEG_SHAPE, isDark)
             .border(PiSpacing.hairlineThin, trackBorder, SEG_SHAPE)
             .padding(SEG_PADDING),
     ) {
-        if (target != null) {
+        if (thumbReady) {
             Box(
                 Modifier
-                    .offset { IntOffset(thumbX.roundToInt(), thumbY.roundToInt()) }
-                    .size(with(density) { thumbW.toDp() }, with(density) { thumbH.toDp() })
-                    .piSurface(
-                        depth = PiDepth.Raised,
-                        shape = SEG_ITEM_SHAPE,
-                        containerColor = activeBg,
-                        borderColor = activeBorder,
-                        borderWidth = PiSpacing.hairlineThin,
-                    ),
+                    .layout { measurable, _ ->
+                        val w = thumbW.value.roundToInt().coerceAtLeast(0)
+                        val h = thumbH.value.roundToInt().coerceAtLeast(0)
+                        val placeable = measurable.measure(Constraints.fixed(w, h))
+                        layout(0, 0) {
+                            placeable.place(
+                                x = thumbX.value.roundToInt(),
+                                y = thumbY.value.roundToInt(),
+                            )
+                        }
+                    }
+                    .piThumbShadow(SEG_ITEM_SHAPE, isDark)
+                    .clip(SEG_ITEM_SHAPE)
+                    .background(activeBg)
+                    .piSurfaceSpecularRim(SEG_ITEM_SHAPE, isDark)
+                    .border(PiSpacing.hairlineThin, activeBorder, SEG_ITEM_SHAPE),
             )
         }
         Row(horizontalArrangement = Arrangement.spacedBy(SEG_ITEM_GAP)) {
             options.forEachIndexed { index, label ->
                 val selected = index == selectedIndex
                 val enabled = index !in disabledIndices
+                val interactionSource = remember { MutableInteractionSource() }
                 val fg by animateColorAsState(
                     targetValue = when {
                         !enabled -> PiTheme.palette.dim
@@ -500,14 +528,16 @@ fun PiSeg(
                                 width = coords.size.width.toFloat(),
                                 height = coords.size.height.toFloat(),
                             )
-                            if (itemBounds.getOrNull(index) != bounds) {
-                                if (index < itemBounds.size) itemBounds[index] = bounds else itemBounds.add(bounds)
+                            if (itemBounds[index] != bounds) {
+                                itemBounds[index] = bounds
                             }
                         }
-                        .piClickable(
+                        .clip(SEG_ITEM_SHAPE)
+                        .clickable(
+                            interactionSource = interactionSource,
+                            indication = null,
                             enabled = enabled,
-                            pressedScale = PiMotion.pressScale,
-                            haptic = PiHaptic.None,
+                            role = Role.Tab,
                         ) {
                             if (!selected) {
                                 PiTactile.tick(view)

@@ -73,6 +73,7 @@ import app.pi.ui.components.PiIcons
 import app.pi.ui.components.PiSpinner
 import app.pi.ui.components.PiType
 import app.pi.ui.components.piClickable
+import app.pi.ui.components.piInteractiveSurface
 import app.pi.ui.components.piSurface
 import app.pi.ui.models.ModelsCard
 import app.pi.ui.models.ModelsCardPadding
@@ -1059,13 +1060,11 @@ fun RuntimeEngineScreen(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .piSurface(
+                                .piInteractiveSurface(
                                     depth = PiDepth.Flat,
                                     shape = RoundedCornerShape(10.dp),
                                     containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
                                     borderWidth = 0.dp,
-                                )
-                                .piClickable(
                                     enabled = !reportBusy,
                                     pressedScale = PiMotion.pressScale,
                                     haptic = PiHaptic.Tick,
@@ -1079,6 +1078,7 @@ fun RuntimeEngineScreen(
                                             setNotice(result)
                                         }
                                     },
+                                
                                 )
                                 .padding(horizontal = 12.dp, vertical = 9.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -1325,16 +1325,15 @@ private fun RuntimeStorageCard(
                 } else {
                     Row(
                         modifier = Modifier
-                            .piSurface(
+                            .piInteractiveSurface(
                                 depth = PiDepth.Flat,
                                 shape = PiShapes.chip,
                                 containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
                                 borderColor = MaterialTheme.colorScheme.outlineVariant,
-                            )
-                            .piClickable(
                                 pressedScale = PiMotion.pressScale,
                                 haptic = PiHaptic.Tick,
                                 onClick = onRescan,
+                            
                             )
                             .padding(horizontal = 10.dp, vertical = 5.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -1481,17 +1480,16 @@ private fun RuntimeStorageCard(
                 }
                 Row(
                     modifier = Modifier
-                        .piSurface(
+                        .piInteractiveSurface(
                             depth = PiDepth.Flat,
                             shape = RoundedCornerShape(10.dp),
                             containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
                             borderColor = MaterialTheme.colorScheme.outlineVariant,
-                        )
-                        .piClickable(
                             enabled = !clearingCache,
                             pressedScale = PiMotion.pressScale,
                             haptic = PiHaptic.Tick,
                             onClick = onClearCaches,
+                        
                         )
                         .padding(horizontal = 12.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -1647,19 +1645,18 @@ private fun RuntimeActionButton(
     val border = if (!primary || !enabled) BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant) else null
     Row(
         modifier = modifier
-            .piSurface(
+            .piInteractiveSurface(
                 depth = if (primary && enabled) PiDepth.Raised else PiDepth.Flat,
                 shape = RoundedCornerShape(10.dp),
                 containerColor = bg,
                 borderColor = (border?.brush as? SolidColor)?.value,
                 borderWidth = if (border != null) 0.5.dp else 0.dp,
                 shadowColor = if (primary && enabled) palette.accent else null,
-            )
-            .piClickable(
                 enabled = enabled,
                 pressedScale = PiMotion.pressScale,
                 haptic = PiHaptic.Tick,
                 onClick = onClick,
+            
             )
             .padding(horizontal = 12.dp, vertical = 9.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -1688,17 +1685,16 @@ private fun SmallActionChip(
     val fg = if (enabled) PiTheme.palette.text else PiTheme.palette.muted
     Row(
         modifier = modifier
-            .piSurface(
+            .piInteractiveSurface(
                 depth = PiDepth.Flat,
                 shape = RoundedCornerShape(10.dp),
                 containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
                 borderColor = MaterialTheme.colorScheme.outlineVariant,
-            )
-            .piClickable(
                 enabled = enabled,
                 pressedScale = PiMotion.pressScale,
                 haptic = PiHaptic.Tick,
                 onClick = onClick,
+            
             )
             .padding(horizontal = 10.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,

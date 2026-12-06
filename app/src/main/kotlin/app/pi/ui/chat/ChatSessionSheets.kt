@@ -61,6 +61,7 @@ import app.pi.ui.components.PiSheet
 import app.pi.ui.components.PiSwitchRow
 import app.pi.ui.components.PiType
 import app.pi.ui.components.piClickable
+import app.pi.ui.components.piInteractiveSurface
 import app.pi.ui.components.piSurface
 import app.pi.ui.theme.PiMotion
 import app.pi.ui.theme.PiSpacing
@@ -178,13 +179,11 @@ fun SessionToolsSheet(
                         Text(
                             text = label,
                             modifier = Modifier
-                                .piSurface(
+                                .piInteractiveSurface(
                                     depth = PiDepth.Flat,
                                     shape = RoundedCornerShape(9.dp),
                                     containerColor = app.pi.ui.components.PiSheetChromeMetrics.sheetCardBg,
                                     borderColor = palette.borderMuted.copy(alpha = 0.55f),
-                                )
-                                .piClickable(
                                     role = Role.Button,
                                     pressedScale = PiMotion.pressScale,
                                     haptic = PiHaptic.Tick,
@@ -192,6 +191,7 @@ fun SessionToolsSheet(
                                         onDismiss()
                                         onOpenSettings(key)
                                     },
+                                
                                 )
                                 .padding(horizontal = 10.dp, vertical = 6.dp),
                             style = PiTheme.text.meta.copy(fontWeight = FontWeight.Medium),
@@ -347,13 +347,11 @@ fun ForkPickerSheet(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .piSurface(
+                                .piInteractiveSurface(
                                     depth = PiDepth.Card,
                                     shape = RoundedCornerShape(11.dp),
                                     containerColor = palette.cardBg,
                                     borderColor = palette.borderMuted,
-                                )
-                                .piClickable(
                                     role = Role.Button,
                                     pressedScale = PiMotion.pressScaleSubtle,
                                     haptic = PiHaptic.Click,
@@ -361,6 +359,7 @@ fun ForkPickerSheet(
                                         onPick(message.entryId)
                                         onDismiss()
                                     },
+                                
                                 )
                                 .padding(horizontal = 12.dp, vertical = 10.dp),
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -666,18 +665,17 @@ internal fun ActiveSystemPromptSheet(
                         Text(
                             text = label,
                             modifier = Modifier
-                                .piSurface(
+                                .piInteractiveSurface(
                                     depth = if (active) PiDepth.Raised else PiDepth.Flat,
                                     shape = RoundedCornerShape(8.dp),
                                     containerColor = if (active) palette.accent else palette.cardBg,
                                     borderColor = if (active) palette.accent else palette.borderMuted,
                                     borderWidth = if (active) 0.dp else PiSpacing.hairlineThin,
-                                )
-                                .piClickable(
                                     role = Role.Button,
                                     pressedScale = PiMotion.pressScale,
                                     haptic = PiHaptic.Tick,
                                     onClick = { selectedSection = id },
+                                
                                 )
                                 .padding(horizontal = 11.dp, vertical = 5.dp),
                             style = PiTheme.text.meta.copy(fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal),
@@ -1049,21 +1047,20 @@ internal fun LogoutPickerSheet(
                             Text(
                                 text = if (signingOut) tr("退出中…", "Signing out…") else tr("退出登录", "Log Out"),
                                 modifier = Modifier
-                                    .piSurface(
+                                    .piInteractiveSurface(
                                         depth = PiDepth.Raised,
                                         shape = RoundedCornerShape(8.dp),
                                         containerColor = palette.error.copy(alpha = 0.12f),
                                         borderColor = palette.error.copy(alpha = 0.40f),
-                                    )
-                                    .piClickable(
                                         enabled = busyId == null,
                                         role = Role.Button,
                                         pressedScale = PiMotion.pressScale,
                                         haptic = PiHaptic.Reject,
                                         onClick = {
-                                            if (busyId != null) return@piClickable
+                                            if (busyId != null) return@piInteractiveSurface
                                             confirmingLogout = provider
                                         },
+                                    
                                     )
                                     .padding(horizontal = 10.dp, vertical = 6.dp),
                                 style = PiTheme.text.meta.copy(fontWeight = FontWeight.SemiBold),

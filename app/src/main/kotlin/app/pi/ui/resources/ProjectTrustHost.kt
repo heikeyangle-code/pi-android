@@ -24,7 +24,7 @@ import app.pi.ui.PiSessionViewModel
 import app.pi.ui.components.PiDepth
 import app.pi.ui.components.PiHaptic
 import app.pi.ui.components.piClickable
-import app.pi.ui.components.piSurface
+import app.pi.ui.components.piInteractiveSurface
 import app.pi.ui.settings.PiSettingsDialog
 import app.pi.ui.theme.PiMotion
 import app.pi.ui.theme.PiSpacing
@@ -103,17 +103,16 @@ internal fun TrustOptionList(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .piSurface(
+                    .piInteractiveSurface(
                         depth = if (option.grants) PiDepth.Raised else PiDepth.Card,
                         shape = RoundedCornerShape(12.dp),
                         containerColor = if (option.grants) palette.accent.copy(alpha = 0.10f) else palette.cardBg,
                         borderColor = if (option.grants) palette.accent else palette.borderMuted,
-                    )
-                    .piClickable(
                         enabled = enabled,
                         pressedScale = PiMotion.pressScaleSubtle,
                         haptic = PiHaptic.Click,
                         onClick = { onPick(option) },
+                    
                     ),
             ) {
                 Column(

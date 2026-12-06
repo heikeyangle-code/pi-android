@@ -50,7 +50,7 @@ import app.pi.ui.components.PiHaptic
 import app.pi.ui.components.PiSheet
 import app.pi.ui.components.PiType
 import app.pi.ui.components.piClickable
-import app.pi.ui.components.piSurface
+import app.pi.ui.components.piInteractiveSurface
 import app.pi.ui.theme.PiMotion
 import app.pi.ui.theme.PiShapes
 import app.pi.ui.theme.PiSpacing
@@ -364,18 +364,17 @@ internal fun AttachmentThumb(
             modifier = Modifier
                 .align(Alignment.BottomStart)
                 .size(ATTACHMENT_THUMB_SIZE)
-                .piSurface(
+                .piInteractiveSurface(
                     depth = PiDepth.Flat,
                     shape = PiShapes.cardInner,
                     containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
                     borderColor = MaterialTheme.colorScheme.outlineVariant,
                     borderWidth = PiSpacing.hairline,
-                )
-                .piClickable(
                     onClickLabel = tr("预览第 ${index + 1} 张图片", "Preview image ${index + 1}"),
                     pressedScale = PiMotion.pressScale,
                     haptic = PiHaptic.Tick,
                     onClick = onPreview,
+                
                 ),
             propagateMinConstraints = true,
         ) {
@@ -401,16 +400,15 @@ internal fun AttachmentThumb(
             modifier = Modifier
                 .align(Alignment.TopEnd)
                 .size(22.dp)
-                .piSurface(
+                .piInteractiveSurface(
                     depth = PiDepth.Flat,
                     shape = androidx.compose.foundation.shape.CircleShape,
                     containerColor = palette.error,
                     borderWidth = 0.dp,
-                )
-                .piClickable(
                     pressedScale = PiMotion.pressScaleStrong,
                     haptic = PiHaptic.Reject,
                     onClick = onRemove,
+                
                 ),
             propagateMinConstraints = true,
         ) {
@@ -947,17 +945,16 @@ private fun AttachmentSourceTile(
     val shape = PiShapes.card
     Box(
         modifier = modifier
-            .piSurface(
+            .piInteractiveSurface(
                 depth = PiDepth.Card,
                 shape = shape,
                 containerColor = app.pi.ui.components.PiSheetChromeMetrics.sheetCardBg,
                 borderColor = palette.borderMuted.copy(alpha = 0.55f),
                 borderWidth = PiSpacing.hairlineThin,
-            )
-            .piClickable(
                 pressedScale = PiMotion.pressScaleSubtle,
                 haptic = PiHaptic.Click,
                 onClick = onClick,
+            
             ),
         propagateMinConstraints = true,
     ) {

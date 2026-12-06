@@ -129,7 +129,9 @@ import app.pi.ui.components.PiIconSize
 import app.pi.ui.components.PiIllustrationScene
 import app.pi.ui.components.PiType
 import app.pi.ui.components.piClickable
+import app.pi.ui.components.piInteractiveSurface
 import app.pi.ui.components.piSurface
+import app.pi.ui.components.piInteractiveBackground
 import app.pi.ui.render.PiCodeLanguage
 import app.pi.ui.render.PiCodeSpan
 import app.pi.ui.render.PiFastCodeHighlighter
@@ -201,6 +203,7 @@ internal fun WorkspaceViewer(
      * 那一截由外层页面按 `contentPadding` 给。Compact 下它仍是原来那个全屏 Dialog。
      */
     embedded: Boolean = false,
+    onDirtyChange: (Boolean) -> Unit = {},
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -353,12 +356,23 @@ internal fun WorkspaceViewer(
         }
     }
 
+    LaunchedEffect(dirty, fileKey) {
+        onDirtyChange(dirty)
+    }
+    DisposableEffect(fileKey) {
+        onDispose { onDirtyChange(false) }
+    }
+
     fun leave() {
         when {
             saving -> Unit
             dirty -> askUnsaved = true
             else -> onClose()
         }
+    }
+
+    androidx.activity.compose.BackHandler(enabled = embedded) {
+        leave()
     }
 
     fun save(closeAfter: Boolean = false) {
@@ -655,18 +669,17 @@ private fun ViewerTopBar(
                 editing -> {
                     Box(
                         modifier = Modifier
-                            .piSurface(
+                            .piInteractiveSurface(
                                 depth = if (dirty) PiDepth.Raised else PiDepth.Flat,
                                 shape = RoundedCornerShape(999.dp),
                                 containerColor = if (dirty) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.surfaceContainerLow,
                                 borderColor = if (dirty) null else palette.borderMuted.copy(alpha = 0.65f),
                                 borderWidth = if (dirty) 0.dp else PiSpacing.hairlineThin,
-                            )
-                            .piClickable(
                                 enabled = dirty,
                                 pressedScale = PiMotion.pressScale,
                                 haptic = PiHaptic.Confirm,
                                 onClick = onSave,
+                            
                             ),
                         propagateMinConstraints = true,
                     ) {
@@ -686,17 +699,16 @@ private fun ViewerTopBar(
                     if (hasPreviewToggle) {
                         Box(
                             modifier = Modifier
-                                .piSurface(
+                                .piInteractiveSurface(
                                     depth = PiDepth.Flat,
                                     shape = RoundedCornerShape(999.dp),
                                     containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
                                     borderColor = pillBorderColor,
                                     borderWidth = PiSpacing.hairlineThin,
-                                )
-                                .piClickable(
                                     pressedScale = PiMotion.pressScale,
                                     haptic = PiHaptic.Tick,
                                     onClick = onToggleRichPreview,
+                                
                                 ),
                             propagateMinConstraints = true,
                         ) {
@@ -712,17 +724,16 @@ private fun ViewerTopBar(
                     if (onMention != null) {
                         Box(
                             modifier = Modifier
-                                .piSurface(
+                                .piInteractiveSurface(
                                     depth = PiDepth.Flat,
                                     shape = RoundedCornerShape(999.dp),
                                     containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
                                     borderColor = pillBorderColor,
                                     borderWidth = PiSpacing.hairlineThin,
-                                )
-                                .piClickable(
                                     pressedScale = PiMotion.pressScale,
                                     haptic = PiHaptic.Tick,
                                     onClick = onMention,
+                                
                                 ),
                             propagateMinConstraints = true,
                         ) {
@@ -738,16 +749,15 @@ private fun ViewerTopBar(
                     if (canEdit) {
                         Box(
                             modifier = Modifier
-                                .piSurface(
+                                .piInteractiveSurface(
                                     depth = PiDepth.Raised,
                                     shape = RoundedCornerShape(999.dp),
                                     containerColor = MaterialTheme.colorScheme.onSurface,
                                     borderWidth = 0.dp,
-                                )
-                                .piClickable(
                                     pressedScale = PiMotion.pressScale,
                                     haptic = PiHaptic.Click,
                                     onClick = onEdit,
+                                
                                 ),
                             propagateMinConstraints = true,
                         ) {
@@ -1333,9 +1343,9 @@ private fun ViewerStripButton(
     val palette = PiTheme.palette
     Row(
         modifier = Modifier
-            .clip(RoundedCornerShape(8.dp))
-            .background(if (active) palette.accent.copy(alpha = 0.14f) else Color.Transparent)
-            .piClickable(
+            .piInteractiveBackground(
+                color = if (active) palette.accent.copy(alpha = 0.14f) else Color.Transparent,
+                shape = RoundedCornerShape(8.dp),
                 pressedScale = PiMotion.pressScale,
                 haptic = PiHaptic.Tick,
                 indication = null,
@@ -1730,16 +1740,15 @@ private fun SvgPreviewBody(file: File) {
             modifier = Modifier
                 .align(Alignment.BottomEnd)
                 .padding(16.dp)
-                .piSurface(
+                .piInteractiveSurface(
                     depth = PiDepth.Floating,
                     shape = RoundedCornerShape(999.dp),
                     containerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.92f),
                     borderColor = palette.borderMuted.copy(alpha = 0.6f),
                     borderWidth = PiSpacing.hairlineThin,
-                )
-                .piClickable(
                     pressedScale = PiMotion.pressScale,
                     haptic = PiHaptic.Tick,
+                
                 ) { darkCanvas = !darkCanvas },
             propagateMinConstraints = true,
         ) {
@@ -2046,18 +2055,17 @@ private fun EditorBody(
                     Modifier
                         .fillMaxWidth()
                         .heightIn(min = minCard)
-                        .piSurface(
+                        .piInteractiveSurface(
                             depth = PiDepth.Flat,
                             shape = RoundedCornerShape(WsShape.medium),
                             containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
                             borderColor = PiTheme.palette.borderAccent,
                             borderWidth = PiSettingsMetrics.hairline,
-                        )
-                        .piClickable(
                             enabled = !saving,
                             pressedScale = PiMotion.pressScaleSubtle,
                             haptic = PiHaptic.None,
                             indication = null,
+                        
                         ) { runCatching { editorFocus.requestFocus() } }
                         .padding(PiSettingsMetrics.cardPadding),
                 ) {

@@ -33,7 +33,7 @@ import app.pi.ui.components.PiIcons
 import app.pi.ui.components.PiSectionHeader
 import app.pi.ui.components.PiType
 import app.pi.ui.components.piClickable
-import app.pi.ui.components.piSurface
+import app.pi.ui.components.piInteractiveSurface
 import app.pi.ui.theme.PiMotion
 import app.pi.ui.theme.PiShapes
 import app.pi.ui.theme.PiSpacing
@@ -205,6 +205,7 @@ fun SettingsHome(
                                     onClick = entry.onClick,
                                     leadingIcon = entry.icon,
                                     leadingTint = entry.tint,
+                                    titleModifier = settingsSharedTitleModifier(entry.sharedRouteKey),
                                 )
                             }
                             groups.forEach { group ->
@@ -227,6 +228,7 @@ fun SettingsHome(
                     PiIcons.Timeline,
                     palette.accent,
                     it,
+                    sharedRouteKey = "models",
                 )
             }
             if (modelsEntry != null) {
@@ -252,6 +254,7 @@ fun SettingsHome(
                             PiIcons.Extension,
                             palette.mdLink,
                             it,
+                            sharedRouteKey = "mcp",
                         )
                     },
                 ),
@@ -282,6 +285,7 @@ fun SettingsHome(
                                 onClick = onOpenRuntime,
                                 leadingIcon = PiIcons.Memory,
                                 leadingTint = palette.accent,
+                                titleModifier = settingsSharedTitleModifier("runtime"),
                             )
                         }
                         if (onOpenDeviceCapabilities != null) {
@@ -293,6 +297,7 @@ fun SettingsHome(
                                 onClick = onOpenDeviceCapabilities,
                                 leadingIcon = PiIcons.Phone,
                                 leadingTint = palette.success,
+                                titleModifier = settingsSharedTitleModifier("device"),
                                 trailingBadge = if (capUsable > 0) {
                                     { PiSettingsBadge(label = "$capUsable/${capStates.size}", tone = palette.success) }
                                 } else {
@@ -343,6 +348,7 @@ fun SettingsHome(
                                 onClick = onOpenLicenses,
                                 leadingIcon = PiIcons.Info,
                                 leadingTint = palette.muted,
+                                titleModifier = settingsSharedTitleModifier("licenses"),
                             )
                         }
                     }
@@ -428,7 +434,22 @@ private class HomeEntry(
     val icon: androidx.compose.ui.graphics.vector.ImageVector,
     val tint: androidx.compose.ui.graphics.Color,
     val onClick: () -> Unit,
+    val sharedRouteKey: String? = null,
 )
+
+@Composable
+private fun settingsSharedTitleModifier(routeKey: String?): Modifier {
+    val sharedScope = LocalPiSharedScope.current
+    if (sharedScope == null || routeKey == null) return Modifier
+    return with(sharedScope.shared) {
+        piSharedBounds(PiSharedKeys.settingsRow(routeKey), sharedScope.visibility)
+    }
+}
+
+private fun sharedRouteKeyForGroup(groupId: String): String = when (groupId) {
+    "tools", "prompts", "appearance", "messages", "compaction", "retry", "resources" -> groupId
+    else -> "group:$groupId"
+}
 
 /**
  * The home screen's single focal surface: one raised, accent-rimmed card for the
@@ -445,16 +466,15 @@ private fun HomeHeroCard(entry: HomeEntry, modifier: Modifier = Modifier) {
         modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = PiSettingsMetrics.pageHorizontal)
-            .piSurface(
+            .piInteractiveSurface(
                 depth = PiDepth.Raised,
                 shape = PiShapes.card,
                 containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
                 borderColor = accent.copy(alpha = 0.45f),
-            )
-            .piClickable(
                 pressedScale = PiMotion.pressScaleSubtle,
                 haptic = PiHaptic.Click,
                 onClick = entry.onClick,
+            
             )
             .padding(PiSpacing.cardPadding),
         verticalArrangement = Arrangement.spacedBy(PiSpacing.inner),
@@ -472,7 +492,9 @@ private fun HomeHeroCard(entry: HomeEntry, modifier: Modifier = Modifier) {
             )
             Text(
                 text = entry.title,
-                modifier = Modifier.weight(1f),
+                modifier = Modifier
+                    .weight(1f)
+                    .then(settingsSharedTitleModifier(entry.sharedRouteKey)),
                 style = PiType.sectionTitle,
                 color = MaterialTheme.colorScheme.onSurface,
                 maxLines = 1,
@@ -515,24 +537,12 @@ private fun GroupEntry(
     onClick: () -> Unit,
 ) {
     val summary = remember(store, group.id, freshness, PiLocale.isZh) { group.summary(store) }
-    val sharedScope = LocalPiSharedScope.current
     PiSettingsEntryRow(
         title = group.title,
         supporting = summary,
         onClick = onClick,
         leadingIcon = group.icon,
         leadingTint = tint,
-        // The row stays where it is; only its **title** travels into the next screen's
-        // top bar. Marking the whole row would make the row itself fly, which is not
-        // what the user tapped — and it would drag the icon tile and the chevron along
-        // with it. `null` here is the wide two-pane window, where the row is still on
-        // screen beside the detail and nothing needs to travel.
-        titleModifier = if (sharedScope != null) {
-            with(sharedScope.shared) {
-                piSharedBounds(PiSharedKeys.settingsRow(group.id), sharedScope.visibility)
-            }
-        } else {
-            Modifier
-        },
+        titleModifier = settingsSharedTitleModifier(sharedRouteKeyForGroup(group.id)),
     )
 }

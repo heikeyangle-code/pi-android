@@ -47,6 +47,7 @@ import app.pi.ui.components.PiHaptic
 import app.pi.ui.components.PiIconTile
 import app.pi.ui.components.PiIcons
 import app.pi.ui.components.piClickable
+import app.pi.ui.components.piInteractiveSurface
 import app.pi.ui.components.piSurface
 import app.pi.ui.theme.PiMotion
 import app.pi.ui.theme.PiTheme
@@ -298,17 +299,16 @@ private fun ExtensionSnack(
             Text(
                 text = actionLabel,
                 modifier = Modifier
-                    .piSurface(
+                    .piInteractiveSurface(
                         depth = PiDepth.Raised,
                         shape = RoundedCornerShape(ToastActionRadius),
                         containerColor = accent.copy(alpha = 0.16f),
                         borderColor = accent.copy(alpha = 0.40f),
-                    )
-                    .piClickable(
                         role = Role.Button,
                         pressedScale = PiMotion.pressScale,
                         haptic = PiHaptic.Tick,
                         onClick = onAction,
+                    
                     )
                     .padding(horizontal = 10.dp, vertical = 5.dp),
                 style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),

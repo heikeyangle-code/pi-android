@@ -1,5 +1,6 @@
 package app.pi.ui.screens
 
+import app.pi.ui.components.piFloatingCapsuleShadow
 import android.animation.ValueAnimator
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
@@ -60,7 +61,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEvent
@@ -264,18 +264,21 @@ internal fun Composer(
             )
         }
     }
-    val shadowTint = remember(isDark) {
-        Color.Black.copy(alpha = if (isDark) 0.48f else 0.14f)
+    val glowColor = when {
+        isBash -> palette.bashMode
+        (focused || streaming) && hasThinkingTint -> thinkingColor
+        focused -> palette.accent
+        else -> null
     }
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .shadow(
-                elevation = 4.dp,
+            .piFloatingCapsuleShadow(
                 shape = inputShape,
-                ambientColor = shadowTint,
-                spotColor = shadowTint,
+                isDark = isDark,
+                glowColor = glowColor,
+                intensity = if (focused || isBash || streaming) 1.0f else 0.82f,
             )
             .clip(inputShape)
             .background(surfaceBrush, inputShape)
@@ -779,6 +782,7 @@ internal fun Composer(
                             depth = if (hasPayload) PiDepth.Raised else PiDepth.Flat,
                             shape = CircleShape,
                             containerColor = sendBg,
+                            shadowColor = if (hasPayload && isBashReady) palette.bashMode else null,
                             borderWidth = 0.dp,
                         )
                         .clickable(
@@ -967,12 +971,6 @@ private fun ContextUsageMeter(
                 maxLines = 1,
             )
         }
-        Text(
-            text = tr("上下文", "Context"),
-            style = PiType.label,
-            color = palette.dim,
-            maxLines = 1,
-        )
     }
 }
 

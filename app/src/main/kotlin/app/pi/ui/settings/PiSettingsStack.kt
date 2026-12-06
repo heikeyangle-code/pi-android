@@ -691,7 +691,18 @@ fun PiSettingsStack(
                 list = { pane -> Box(pane) { routePane("home") } },
                 detail = { pane ->
                     Box(pane) {
-                        if (routeKey.first != "home") routePane(routeKey.first)
+                        if (routeKey.first != "home") {
+                            routePane(routeKey.first)
+                        } else {
+                            app.pi.ui.theme.PiTwoPaneEmptyDetail(
+                                scene = app.pi.ui.components.PiIllustrationScene.Models,
+                                title = tr("选择一个设置项", "Select a setting"),
+                                subtitle = tr(
+                                    "从左侧目录进入模型、扩展、外观或运行环境配置。",
+                                    "Choose Models, Extensions, Appearance, or Runtime from the left pane.",
+                                ),
+                            )
+                        }
                     }
                 },
             )

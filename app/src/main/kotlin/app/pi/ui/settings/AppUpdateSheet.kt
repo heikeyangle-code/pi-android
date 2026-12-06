@@ -52,6 +52,7 @@ import app.pi.ui.components.PiSheet
 import app.pi.ui.components.PiType
 import app.pi.ui.components.piClickable
 import app.pi.ui.components.piSurface
+import app.pi.ui.components.piInteractiveBackground
 import app.pi.ui.models.DestructiveAction
 import app.pi.ui.models.PrimaryAction
 import app.pi.ui.models.SecondaryAction
@@ -212,9 +213,9 @@ internal fun AppUpdateSheet(
                     Box(
                         modifier = Modifier
                             .size(36.dp)
-                            .clip(CircleShape)
-                            .background(app.pi.ui.components.PiSheetChromeMetrics.sheetControlBg)
-                            .piClickable(
+                            .piInteractiveBackground(
+                                color = app.pi.ui.components.PiSheetChromeMetrics.sheetControlBg,
+                                shape = CircleShape,
                                 pressedScale = PiMotion.pressScaleStrong,
                                 haptic = PiHaptic.Tick,
                                 onClick = { runCheck(force = true) },

@@ -119,7 +119,7 @@ object PiSpacing {
     val composerGradientFade = 18.dp
 
     /** 工具行圆形热区；30 统一 `/`、回形针、⋮、引导 / 后续和环。 */
-    val composerToolSize = 30.dp
+    val composerToolSize = 36.dp
 
     /** 工具行（`/`、回形针、⋮）的字形尺寸。 */
     val composerToolIcon = 20.dp

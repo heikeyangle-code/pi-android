@@ -59,6 +59,7 @@ import app.pi.ui.components.PiSheetChromeMetrics
 import app.pi.ui.components.PiTactile
 import app.pi.ui.components.PiType
 import app.pi.ui.components.piClickable
+import app.pi.ui.components.piInteractiveSurface
 import app.pi.ui.components.piSurface
 import app.pi.ui.settings.PiSettingsMetrics
 import app.pi.ui.theme.PiMotion
@@ -676,16 +677,15 @@ internal fun WorkspaceNameDialog(
                         Box(
                             modifier = Modifier
                                 .weight(1f)
-                                .piSurface(
+                                .piInteractiveSurface(
                                     depth = if (selected) PiDepth.Raised else PiDepth.Flat,
                                     shape = RoundedCornerShape(7.dp),
                                     containerColor = if (selected) activeBg else Color.Transparent,
                                     borderColor = if (selected) activeBorder else null,
                                     borderWidth = if (selected) PiSpacing.hairlineThin else 0.dp,
-                                )
-                                .piClickable(
                                     pressedScale = PiMotion.pressScale,
                                     haptic = PiHaptic.None,
+                                
                                 ) {
                                     if (!selected) {
                                         PiTactile.tick(view)
@@ -1173,14 +1173,13 @@ internal fun WorkspaceLocationSheet(
             Box(
                 modifier = Modifier
                     .size(36.dp)
-                    .piSurface(
+                    .piInteractiveSurface(
                         depth = PiDepth.Flat,
                         shape = RoundedCornerShape(9.dp),
                         containerColor = PiSheetChromeMetrics.sheetControlBg,
-                    )
-                    .piClickable(
                         pressedScale = PiMotion.pressScaleStrong,
                         haptic = PiHaptic.Tick,
+                    
                     ) {
                         copyToClipboard(context, currentPath)
                         onCopyPath(prettyCurrent)
@@ -1297,17 +1296,16 @@ private fun QuickLocationTile(
     }
     Box(
         modifier = modifier
-            .piSurface(
+            .piInteractiveSurface(
                 depth = if (item.active) PiDepth.Raised else PiDepth.Card,
                 shape = shape,
                 containerColor = bg,
                 borderColor = borderColor,
                 borderWidth = if (item.active) 1.dp else PiSpacing.hairlineThin,
-            )
-            .piClickable(
                 pressedScale = PiMotion.pressScale,
                 haptic = PiHaptic.Tick,
                 onClick = item.onClick,
+            
             ),
         propagateMinConstraints = true,
     ) {
@@ -1432,16 +1430,15 @@ internal fun WorkspaceClipboardBar(
             }
             Box(
                 modifier = Modifier
-                    .piSurface(
+                    .piInteractiveSurface(
                         depth = PiDepth.Raised,
                         shape = RoundedCornerShape(999.dp),
                         containerColor = MaterialTheme.colorScheme.onSurface,
                         borderWidth = 0.dp,
-                    )
-                    .piClickable(
                         pressedScale = PiMotion.pressScale,
                         haptic = PiHaptic.Confirm,
                         onClick = onPaste,
+                    
                     ),
                 propagateMinConstraints = true,
             ) {
@@ -1881,16 +1878,15 @@ internal fun SessionChangesSheet(
                                 {
                                     Box(
                                         modifier = Modifier
-                                            .piSurface(
+                                            .piInteractiveSurface(
                                                 depth = if (diffOpen) PiDepth.Raised else PiDepth.Flat,
                                                 shape = RoundedCornerShape(10.dp),
                                                 containerColor = if (diffOpen) palette.accent.copy(alpha = 0.14f) else PiSheetChromeMetrics.sheetControlBg,
                                                 borderColor = if (diffOpen) palette.accent.copy(alpha = 0.45f) else palette.borderMuted.copy(alpha = 0.5f),
                                                 borderWidth = PiSpacing.hairlineThin,
-                                            )
-                                            .piClickable(
                                                 pressedScale = PiMotion.pressScale,
                                                 haptic = PiHaptic.Tick,
+                                            
                                             ) { diffOpen = !diffOpen },
                                         propagateMinConstraints = true,
                                     ) {

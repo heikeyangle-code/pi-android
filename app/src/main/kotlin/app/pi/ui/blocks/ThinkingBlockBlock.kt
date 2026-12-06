@@ -106,7 +106,7 @@ fun ThinkingBlockBlock(
                         // 已定稿回落成 Flat 芯片 —— 安静但有形，不再是一行裸字。
                         // 高度守恒：仍是「内容 18dp + 上下各 4dp」，只多了左右内边距。
                         .piSurface(
-                            depth = if (item.streaming) PiDepth.Raised else PiDepth.Flat,
+                            depth = PiDepth.Flat,
                             shape = PiShapes.cardInner,
                             containerColor = if (item.streaming) {
                                 lerp(palette.pageBg, pen, 0.10f)

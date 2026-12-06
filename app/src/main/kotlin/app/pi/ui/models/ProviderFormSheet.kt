@@ -50,6 +50,7 @@ import app.pi.ui.components.PiSheetChromeMetrics
 import app.pi.ui.components.PiSpinner
 import app.pi.ui.components.PiType
 import app.pi.ui.components.piClickable
+import app.pi.ui.components.piInteractiveSurface
 import app.pi.ui.components.piSurface
 import app.pi.ui.settings.McpSegmentedTrack
 import app.pi.ui.settings.PiSettingsChip
@@ -323,13 +324,11 @@ internal fun ProviderFormSheet(
                             labelTrailing = {
                                 Row(
                                     modifier = Modifier
-                                        .piSurface(
+                                        .piInteractiveSurface(
                                             depth = PiDepth.Flat,
                                             shape = RoundedCornerShape(7.dp),
                                             containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
                                             borderColor = MaterialTheme.colorScheme.outlineVariant,
-                                        )
-                                        .piClickable(
                                             pressedScale = PiMotion.pressScale,
                                             haptic = PiHaptic.Tick,
                                             onClick = {
@@ -340,6 +339,7 @@ internal fun ProviderFormSheet(
                                                     f = f.copy(apiKey = pasted)
                                                 }
                                             },
+                                        
                                         )
                                         .padding(horizontal = 8.dp, vertical = 3.dp),
                                     verticalAlignment = Alignment.CenterVertically,
@@ -445,18 +445,16 @@ internal fun ProviderFormSheet(
                     ) {
                         Row(
                             modifier = Modifier
-                                .piSurface(
+                                .piInteractiveSurface(
                                     depth = PiDepth.Flat,
                                     shape = RoundedCornerShape(8.dp),
                                     containerColor = palette.accent.copy(alpha = 0.12f),
                                     borderColor = palette.accent,
-                                )
-                                .piClickable(
                                     enabled = !probing && !saving,
                                     pressedScale = PiMotion.pressScale,
                                     haptic = PiHaptic.Tick,
                                     onClick = {
-                                        if (probing || saving) return@piClickable
+                                        if (probing || saving) return@piInteractiveSurface
                                         probeError = null
                                         probeNotice = null
                                         val effectiveBaseUrl = f.baseUrl.trim().ifBlank { activeHint?.defaultBaseUrl.orEmpty().trim() }
@@ -465,7 +463,7 @@ internal fun ProviderFormSheet(
                                                 "请先在上方填写 Base URL，再点「拉取模型」。",
                                                 "Enter a Base URL above before fetching models.",
                                             )
-                                            return@piClickable
+                                            return@piInteractiveSurface
                                         }
                                         val parsedHeaders = ProviderForm.parseHeaders(f.headersText)
                                         if (parsedHeaders == null) {
@@ -473,12 +471,12 @@ internal fun ProviderFormSheet(
                                                 "自定义请求头格式有误（需每行「名称: 值」），请修正后再拉取。",
                                                 "Invalid custom headers (use one 'Name: Value' per line). Fix before fetching.",
                                             )
-                                            return@piClickable
+                                            return@piInteractiveSurface
                                         }
                                         val h = host()
                                         if (h == null) {
                                             probeError = tr("引擎没在运行。", "Engine is not running.")
-                                            return@piClickable
+                                            return@piInteractiveSurface
                                         }
                                         val effectiveApi = f.api.trim().ifBlank { activeHint?.defaultApi.orEmpty().trim() }
                                         probing = true
@@ -510,6 +508,7 @@ internal fun ProviderFormSheet(
                                             }
                                         }
                                     },
+                                
                                 )
                                 .padding(horizontal = 9.dp, vertical = 4.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -533,13 +532,11 @@ internal fun ProviderFormSheet(
                         }
                         Row(
                             modifier = Modifier
-                                .piSurface(
+                                .piInteractiveSurface(
                                     depth = PiDepth.Flat,
                                     shape = RoundedCornerShape(8.dp),
                                     containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
                                     borderColor = MaterialTheme.colorScheme.outlineVariant,
-                                )
-                                .piClickable(
                                     pressedScale = PiMotion.pressScale,
                                     haptic = PiHaptic.Tick,
                                     onClick = {
@@ -547,6 +544,7 @@ internal fun ProviderFormSheet(
                                         f = f.copy(models = f.models + ProviderForm.ModelForm())
                                         open = f.models.lastIndex
                                     },
+                                
                                 )
                                 .padding(horizontal = 9.dp, vertical = 4.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -1256,16 +1254,15 @@ private fun ProbeModelsPickerSheet(
                 Box(
                     modifier = Modifier
                         .size(28.dp)
-                        .piSurface(
+                        .piInteractiveSurface(
                             depth = PiDepth.Flat,
                             shape = CircleShape,
                             containerColor = PiSheetChromeMetrics.sheetControlBg,
-                        )
-                        .piClickable(
                             onClickLabel = tr("关闭", "Close"),
                             pressedScale = PiMotion.pressScaleStrong,
                             haptic = PiHaptic.Tick,
                             onClick = { (sheetDismiss ?: onDismiss)() },
+                        
                         ),
                     contentAlignment = Alignment.Center,
                 ) {
@@ -1321,13 +1318,11 @@ private fun ProbeModelsPickerSheet(
                 if (selectableFilteredIds.isNotEmpty()) {
                     Box(
                         modifier = Modifier
-                            .piSurface(
+                            .piInteractiveSurface(
                                 depth = PiDepth.Flat,
                                 shape = RoundedCornerShape(8.dp),
                                 containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
                                 borderColor = MaterialTheme.colorScheme.outlineVariant,
-                            )
-                            .piClickable(
                                 pressedScale = PiMotion.pressScale,
                                 haptic = PiHaptic.Tick,
                                 onClick = {
@@ -1337,6 +1332,7 @@ private fun ProbeModelsPickerSheet(
                                         selectedIds + selectableFilteredIds
                                     }
                                 },
+                            
                             )
                             .padding(horizontal = 9.dp, vertical = 4.dp),
                     ) {
@@ -1449,17 +1445,16 @@ private fun ProbeModelRow(
 
     Box(
         modifier = Modifier
-            .piSurface(
+            .piInteractiveSurface(
                 depth = if (checked) PiDepth.Raised else PiDepth.Card,
                 shape = RoundedCornerShape(12.dp),
                 containerColor = containerColor,
                 borderColor = borderColor,
-            )
-            .piClickable(
                 enabled = !alreadyAdded,
                 pressedScale = PiMotion.pressScaleSubtle,
                 haptic = PiHaptic.Click,
                 onClick = onToggle,
+            
             ),
     ) {
         Row(

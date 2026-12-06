@@ -82,7 +82,9 @@ import app.pi.ui.components.PiIconTile
 import app.pi.ui.components.PiSpinner
 import app.pi.ui.components.PiType
 import app.pi.ui.components.piClickable
+import app.pi.ui.components.piInteractiveSurface
 import app.pi.ui.components.piSurface
+import app.pi.ui.components.piInteractiveBackground
 import app.pi.ui.theme.PiMotion
 import app.pi.ui.theme.PiSpacing
 import app.pi.ui.theme.PiTheme
@@ -929,9 +931,9 @@ private fun BootFailureCard(failure: EngineFailure) {
 
                     Row(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-                            .piClickable(
+                            .piInteractiveBackground(
+                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                shape = RoundedCornerShape(8.dp),
                                 role = Role.Button,
                                 pressedScale = PiMotion.pressScale,
                                 haptic = PiHaptic.Tick,
@@ -1012,18 +1014,17 @@ private fun BootFallbackButton(
         modifier = Modifier
             .fillMaxWidth()
             .height(44.dp)
-            .piSurface(
+            .piInteractiveSurface(
                 depth = PiDepth.Flat,
                 shape = shape,
                 containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
                 borderColor = palette.accent.copy(alpha = 0.42f),
                 borderWidth = PiSpacing.hairlineThin,
-            )
-            .piClickable(
                 role = Role.Button,
                 pressedScale = PiMotion.pressScale,
                 haptic = PiHaptic.Click,
                 onClick = onClick,
+            
             ),
         propagateMinConstraints = true,
     ) {
@@ -1071,18 +1072,17 @@ private fun BootButton(
     Box(
         modifier = modifier
             .height(44.dp)
-            .piSurface(
+            .piInteractiveSurface(
                 depth = if (destructive) PiDepth.Flat else PiDepth.Raised,
                 shape = shape,
                 containerColor = bg,
                 borderColor = if (destructive) palette.error.copy(alpha = 0.38f) else null,
                 borderWidth = if (destructive) PiSpacing.hairlineThin else 0.dp,
-            )
-            .piClickable(
                 role = Role.Button,
                 pressedScale = PiMotion.pressScale,
                 haptic = if (destructive) PiHaptic.Reject else PiHaptic.Confirm,
                 onClick = onClick,
+            
             ),
         propagateMinConstraints = true,
     ) {

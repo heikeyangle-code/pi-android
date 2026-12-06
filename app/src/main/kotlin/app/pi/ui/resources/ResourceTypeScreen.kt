@@ -44,7 +44,7 @@ import app.pi.ui.components.PiSecondaryButton
 import app.pi.ui.components.PiSheet
 import app.pi.ui.components.PiType
 import app.pi.ui.components.piClickable
-import app.pi.ui.components.piSurface
+import app.pi.ui.components.piInteractiveSurface
 import app.pi.ui.models.ModelsCard
 import app.pi.ui.models.ModelsCardPadding
 import app.pi.ui.models.ModelsDivider
@@ -327,17 +327,16 @@ private fun OverrideChip(item: PiResourceCatalog.Item, effective: Boolean, enabl
     Row(
         modifier = Modifier
             .graphicsLayer { alpha = if (enabled) 1f else 0.45f }
-            .piSurface(
+            .piInteractiveSurface(
                 depth = PiDepth.Flat,
                 shape = RoundedCornerShape(9.dp),
                 containerColor = bg,
                 borderColor = border,
-            )
-            .piClickable(
                 enabled = enabled,
                 pressedScale = PiMotion.pressScale,
                 haptic = PiHaptic.Tick,
                 onClick = onClick,
+            
             )
             .padding(horizontal = 10.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,

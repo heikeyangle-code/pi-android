@@ -48,6 +48,7 @@ import app.pi.ui.components.PiSheet
 import app.pi.ui.components.PiSheetChromeMetrics
 import app.pi.ui.components.PiType
 import app.pi.ui.components.piClickable
+import app.pi.ui.components.piInteractiveSurface
 import app.pi.ui.components.piSurface
 import app.pi.ui.settings.McpSegmentedTrack
 import app.pi.ui.settings.PiEditorField
@@ -108,17 +109,16 @@ private fun SheetSmallIconButton(
         modifier = Modifier
             .size(30.dp)
             .graphicsLayer { alpha = if (enabled) 1f else 0.32f }
-            .piSurface(
+            .piInteractiveSurface(
                 depth = PiDepth.Flat,
                 shape = shape,
                 containerColor = if (destructive) palette.error.copy(alpha = 0.08f) else MaterialTheme.colorScheme.surfaceContainerHigh,
                 borderColor = if (destructive) palette.error else MaterialTheme.colorScheme.outlineVariant,
-            )
-            .piClickable(
                 enabled = enabled,
                 pressedScale = PiMotion.pressScaleStrong,
                 haptic = PiHaptic.Tick,
                 onClick = onClick,
+            
             ),
         contentAlignment = Alignment.Center,
     ) {
@@ -240,7 +240,7 @@ internal fun UseBar(
                 depth = PiDepth.Raised,
                 shape = RoundedCornerShape(14.dp),
                 containerColor = PiSheetChromeMetrics.sheetCardBg,
-                borderColor = PiTheme.palette.accent,
+                borderColor = PiTheme.palette.accent.copy(alpha = 0.42f),
             ),
     ) {
         Column(
@@ -265,16 +265,15 @@ internal fun UseBar(
                 Box(
                     modifier = Modifier
                         .size(28.dp)
-                        .piSurface(
+                        .piInteractiveSurface(
                             depth = PiDepth.Flat,
                             shape = CircleShape,
                             containerColor = PiSheetChromeMetrics.sheetControlBg,
-                        )
-                        .piClickable(
                             onClickLabel = tr("取消", "Cancel"),
                             pressedScale = PiMotion.pressScaleStrong,
                             haptic = PiHaptic.Tick,
                             onClick = onCancel,
+                        
                         ),
                     contentAlignment = Alignment.Center,
                 ) {
@@ -904,19 +903,17 @@ internal fun ModelThinkingLevelsSheet(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = PiSettingsMetrics.pageHorizontal)
-                            .piSurface(
+                            .piInteractiveSurface(
                                 depth = if (isSelected) PiDepth.Raised else PiDepth.Card,
                                 shape = PiShapes.card,
                                 containerColor = if (isSelected) palette.accent.copy(alpha = 0.08f) else MaterialTheme.colorScheme.surfaceContainerLow,
                                 borderColor = if (isSelected) palette.accent else MaterialTheme.colorScheme.outlineVariant,
-                            )
-                            .piClickable(
                                 enabled = !busy,
                                 pressedScale = PiMotion.pressScaleSubtle,
                                 haptic = PiHaptic.Click,
                                 onClick = {
-                                    if (busy) return@piClickable
-                                    val h = host() ?: run { error = tr("引擎没在运行。", "Engine is not running."); return@piClickable }
+                                    if (busy) return@piInteractiveSurface
+                                    val h = host() ?: run { error = tr("引擎没在运行。", "Engine is not running."); return@piInteractiveSurface }
                                     scope.launch {
                                         busy = true
                                         error = null
@@ -931,6 +928,7 @@ internal fun ModelThinkingLevelsSheet(
                                         busy = false
                                     }
                                 },
+                            
                             ),
                     ) {
                         Row(
@@ -968,19 +966,17 @@ internal fun ModelThinkingLevelsSheet(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = PiSettingsMetrics.pageHorizontal)
-                            .piSurface(
+                            .piInteractiveSurface(
                                 depth = if (activeLevel) PiDepth.Raised else PiDepth.Card,
                                 shape = PiShapes.card,
                                 containerColor = if (activeLevel) palette.accent.copy(alpha = 0.08f) else MaterialTheme.colorScheme.surfaceContainerLow,
                                 borderColor = if (activeLevel) palette.accent else MaterialTheme.colorScheme.outlineVariant,
-                            )
-                            .piClickable(
                                 enabled = !busy,
                                 pressedScale = PiMotion.pressScaleSubtle,
                                 haptic = PiHaptic.Click,
                                 onClick = {
-                                    if (busy) return@piClickable
-                                    val h = host() ?: run { error = tr("引擎没在运行。", "Engine is not running."); return@piClickable }
+                                    if (busy) return@piInteractiveSurface
+                                    val h = host() ?: run { error = tr("引擎没在运行。", "Engine is not running."); return@piInteractiveSurface }
                                     scope.launch {
                                         busy = true
                                         error = null
@@ -995,6 +991,7 @@ internal fun ModelThinkingLevelsSheet(
                                         busy = false
                                     }
                                 },
+                            
                             ),
                     ) {
                         Row(
@@ -1148,7 +1145,7 @@ internal fun ModelsJsonImportSheet(
                             depth = PiDepth.Flat,
                             shape = RoundedCornerShape(10.dp),
                             containerColor = palette.error.copy(alpha = 0.08f),
-                            borderColor = palette.error,
+                            borderColor = palette.error.copy(alpha = 0.38f),
                         ),
                 ) {
                     Text(

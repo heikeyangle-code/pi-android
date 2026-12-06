@@ -651,10 +651,10 @@ internal fun ToolCard(
             // 层级差就是状态：已结束的工具卡是 Flat 内容（不投影、不抢注意力），
             // 运行中的那一枚升为 Raised 悬浮 —— 浅色主题多一层柔影、深色主题多一道顶缘高光，
             // 整条转录里只有它浮起来，焦点不需要靠加粗去抢。
-            depth = if (state == ToolState.Running) PiDepth.Raised else PiDepth.Flat,
-            // 已结束的工具卡去掉彩色描边，纯靠语义色底 + 左侧状态圆点自然分层（干净克制、对齐官方 Pi）；
-            // 仅在运行中保留一层极轻细边突出活跃态，结束后自动消隐。
-            borderColor = if (state == ToolState.Running) stateAccent.copy(alpha = 0.28f) else null,
+            // LazyColumn 内部卡片统一使用 Flat，避免投影被行边界裁剪；
+            // 运行态通过更鲜明的语义描边 + 左侧脉动圆点一眼区分。
+            depth = PiDepth.Flat,
+            borderColor = if (state == ToolState.Running) stateAccent.copy(alpha = 0.36f) else null,
             padding = ToolCardRowPadding,
             shape = TOOL_CARD_SHAPE,
             content = content,

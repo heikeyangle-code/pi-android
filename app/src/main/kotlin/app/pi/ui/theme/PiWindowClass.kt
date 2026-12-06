@@ -1,5 +1,17 @@
 package app.pi.ui.theme
 
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.Alignment
+import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.material3.Text
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
@@ -114,7 +126,55 @@ fun PiTwoPane(
                 .fillMaxHeight()
                 .fillMaxWidth(),
         ) {
-            detail(Modifier.fillMaxSize())
+            CompositionLocalProvider(
+                LocalPiInDetailPane provides true,
+                LocalPiSharedKey provides null,
+            ) {
+                detail(Modifier.fillMaxSize())
+            }
         }
+    }
+}
+
+/** True when rendering inside the right-hand detail pane of [PiTwoPane]. */
+val LocalPiInDetailPane = compositionLocalOf { false }
+
+/**
+ * Calm centered placeholder shown in the right-hand detail pane of [PiTwoPane]
+ * on wide screens before any item is selected, preventing a stark blank void.
+ */
+@Composable
+fun PiTwoPaneEmptyDetail(
+    scene: app.pi.ui.components.PiIllustrationScene,
+    title: String,
+    subtitle: String,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .padding(horizontal = 40.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+    ) {
+        app.pi.ui.components.PiIllustration(scene = scene, width = 160.dp)
+        Spacer(Modifier.height(18.dp))
+        Text(
+            text = title,
+            style = app.pi.ui.components.PiType.sectionTitle,
+            color = MaterialTheme.colorScheme.onSurface,
+            textAlign = TextAlign.Center,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Spacer(Modifier.height(6.dp))
+        Text(
+            text = subtitle,
+            style = app.pi.ui.components.PiType.caption,
+            color = PiTheme.palette.muted,
+            textAlign = TextAlign.Center,
+            maxLines = 3,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }

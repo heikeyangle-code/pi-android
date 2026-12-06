@@ -69,6 +69,7 @@ import app.pi.ui.components.PiHaptic
 import app.pi.ui.components.PiIcons
 import app.pi.ui.components.PiType
 import app.pi.ui.components.piClickable
+import app.pi.ui.components.piInteractiveSurface
 import app.pi.ui.components.piSurface
 import app.pi.ui.theme.PiFontFeatures
 import app.pi.ui.theme.PiGeistMonoFamily
@@ -1247,17 +1248,16 @@ private fun ThemeGalleryCard(
         modifier = Modifier
             .width(132.dp)
             .height(106.dp)
-            .piSurface(
+            .piInteractiveSurface(
                 depth = if (selected) PiDepth.Raised else PiDepth.Card,
                 shape = cardShape,
                 containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
                 borderColor = borderColor,
                 borderWidth = borderWidth,
-            )
-            .piClickable(
                 pressedScale = PiMotion.pressScale,
                 haptic = PiHaptic.Tick,
                 onClick = onSelect,
+            
             ),
     ) {
         Column(Modifier.fillMaxSize()) {
@@ -1428,16 +1428,15 @@ private fun ThemeStudioHeroCard(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .piSurface(
+            .piInteractiveSurface(
                 depth = PiDepth.Raised,
                 shape = RoundedCornerShape(PiSettingsMetrics.cardRadius),
                 containerColor = MaterialTheme.colorScheme.surfaceContainer,
                 borderColor = MaterialTheme.colorScheme.outlineVariant,
-            )
-            .piClickable(
                 pressedScale = PiMotion.pressScaleSubtle,
                 haptic = PiHaptic.Click,
                 onClick = onOpenStudio,
+            
             )
             .padding(horizontal = 14.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -1602,17 +1601,16 @@ private fun PairSlotChip(
     val border = if (active) PiTheme.palette.accent else MaterialTheme.colorScheme.outlineVariant
     Column(
         modifier = modifier
-            .piSurface(
+            .piInteractiveSurface(
                 depth = if (active) PiDepth.Raised else PiDepth.Flat,
                 shape = RoundedCornerShape(10.dp),
                 containerColor = bg,
                 borderColor = border,
                 borderWidth = if (active) 1.5.dp else PiSpacing.hairlineThin,
-            )
-            .piClickable(
                 pressedScale = PiMotion.pressScale,
                 haptic = PiHaptic.Tick,
                 onClick = onClick,
+            
             )
             .padding(horizontal = 10.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(2.dp),
@@ -1661,17 +1659,16 @@ private fun FontChoiceTile(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .piSurface(
+            .piInteractiveSurface(
                 depth = if (selected) PiDepth.Raised else PiDepth.Flat,
                 shape = RoundedCornerShape(12.dp),
                 containerColor = bg,
                 borderColor = border,
                 borderWidth = if (selected) 1.5.dp else PiSpacing.hairlineThin,
-            )
-            .piClickable(
                 pressedScale = PiMotion.pressScale,
                 haptic = PiHaptic.Tick,
                 onClick = onClick,
+            
             )
             .padding(horizontal = 10.dp, vertical = 10.dp),
         horizontalAlignment = Alignment.CenterHorizontally,

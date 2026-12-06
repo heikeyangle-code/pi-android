@@ -57,7 +57,7 @@ import app.pi.ui.components.PiIcon
 import app.pi.ui.components.PiIconSize
 import app.pi.ui.components.PiIcons
 import app.pi.ui.components.piClickable
-import app.pi.ui.components.piSurface
+import app.pi.ui.components.piInteractiveSurface
 import app.pi.ui.components.PiDialogAction
 import app.pi.ui.components.PiDialogActions
 import app.pi.ui.components.PiDialogBody
@@ -409,17 +409,16 @@ private fun TerminalTabPill(
         modifier = Modifier
             .height(32.dp)
             .widthIn(min = 72.dp, max = 168.dp)
-            .piSurface(
+            .piInteractiveSurface(
                 depth = if (selected) PiDepth.Raised else PiDepth.Flat,
                 shape = shape,
                 containerColor = bg,
                 borderColor = borderColor,
                 borderWidth = if (selected) 1.dp else 0.5.dp,
-            )
-            .piClickable(
                 pressedScale = PiMotion.pressScale,
                 haptic = PiHaptic.Tick,
                 onClick = onSelect,
+            
             )
             .padding(start = 9.dp, end = if (selected) 2.dp else 9.dp),
         verticalAlignment = Alignment.CenterVertically,

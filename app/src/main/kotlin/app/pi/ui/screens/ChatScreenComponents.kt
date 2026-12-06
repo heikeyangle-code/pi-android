@@ -1,5 +1,15 @@
 package app.pi.ui.screens
 
+import app.pi.ui.components.piSurfaceSpecularRim
+import app.pi.ui.components.piSurface
+import app.pi.ui.components.piFloatingCapsuleShadow
+import app.pi.ui.components.PiDepth
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.Image
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import app.pi.i18n.tr
@@ -13,6 +23,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -271,6 +282,8 @@ internal data class TailObservation(
 internal fun ChatEmptyWelcome(
     modifier: Modifier = Modifier,
 ) {
+    val palette = PiTheme.palette
+    val isDark = PiTheme.isDark
     val hour = remember { java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY) }
     val greeting = when (hour) {
         in 5..11 -> tr("早上好，想从哪开始？", "Good morning. Where shall we start?")
@@ -279,28 +292,83 @@ internal fun ChatEmptyWelcome(
         in 18..22 -> tr("晚上好，想聊点什么？", "Good evening. What's on your mind?")
         else -> tr("夜深了，想聊点什么？", "Up late. What's on your mind?")
     }
+    val subtitle = tr(
+        "输入想法、粘贴代码，或从顶栏切换项目与终端",
+        "Share an idea, paste code, or open a project & terminal above",
+    )
+    val tileShape = RoundedCornerShape(24.dp)
+    val innerShape = RoundedCornerShape(20.5.dp)
 
     Column(
         modifier = modifier
             .padding(horizontal = 32.dp)
-            .padding(bottom = 16.dp),
+            .padding(bottom = 20.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
-        PiIllustration(
-            scene = PiIllustrationScene.Sessions,
-            modifier = Modifier.semantics {
-                contentDescription = tr("Pi 形象图标", "Pi emblem")
-            },
-        )
-        Spacer(Modifier.height(20.dp))
+        Box(
+            modifier = Modifier.size(136.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(136.dp)
+                    .background(
+                        brush = Brush.radialGradient(
+                            colors = listOf(
+                                palette.accent.copy(alpha = if (isDark) 0.22f else 0.14f),
+                                palette.accent.copy(alpha = if (isDark) 0.06f else 0.03f),
+                                Color.Transparent,
+                            ),
+                        ),
+                        shape = CircleShape,
+                    ),
+            )
+            Box(
+                modifier = Modifier
+                    .size(84.dp)
+                    .piSurface(
+                        depth = PiDepth.Floating,
+                        shape = tileShape,
+                        containerColor = if (isDark) {
+                            MaterialTheme.colorScheme.surfaceContainerHigh
+                        } else {
+                            Color.White
+                        },
+                        shadowColor = if (isDark) palette.accent else null,
+                        borderColor = palette.borderMuted.copy(alpha = if (isDark) 0.55f else 0.72f),
+                        borderWidth = PiSpacing.hairlineThin,
+                    )
+                    .padding(3.5.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Image(
+                    painter = painterResource(id = app.pi.R.drawable.pi_welcome_emblem),
+                    contentDescription = tr("Pi 形象图标", "Pi emblem"),
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .size(77.dp)
+                        .clip(innerShape),
+                )
+            }
+        }
+        Spacer(Modifier.height(18.dp))
         Text(
             text = greeting,
-            style = app.pi.ui.components.PiType.title.copy(
+            style = app.pi.ui.components.PiType.screenTitle.copy(
                 fontWeight = FontWeight.SemiBold,
-                letterSpacing = (-0.25).sp,
+                letterSpacing = (-0.35).sp,
             ),
             color = MaterialTheme.colorScheme.onSurface,
+            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Spacer(Modifier.height(8.dp))
+        Text(
+            text = subtitle,
+            style = app.pi.ui.components.PiType.body,
+            color = palette.muted,
             textAlign = androidx.compose.ui.text.style.TextAlign.Center,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
@@ -336,10 +404,11 @@ internal fun ScrollArrowButton(
         animationSpec = androidx.compose.animation.core.tween(240),
         label = "scrollBtnAlpha",
     )
+    val isDark = PiTheme.isDark
     val shape = RoundedCornerShape(999.dp)
-    val containerBg = if (hasUnread) palette.accent else palette.cardBg.copy(alpha = 0.94f)
-    val borderColor = if (hasUnread) palette.accent else palette.borderMuted.copy(alpha = 0.72f)
-    val fg = if (hasUnread) palette.contrastOn(palette.accent) else palette.text.copy(alpha = 0.85f)
+    val containerBg = if (hasUnread) palette.accent else palette.cardBg.copy(alpha = 0.96f)
+    val borderColor = if (hasUnread) palette.accent.copy(alpha = 0.45f) else palette.borderMuted.copy(alpha = 0.70f)
+    val fg = if (hasUnread) palette.contrastOn(palette.accent) else palette.text.copy(alpha = 0.88f)
     Row(
         modifier = Modifier
             .graphicsLayer {
@@ -347,8 +416,15 @@ internal fun ScrollArrowButton(
                 scaleY = scale
                 alpha = smoothAlpha
             }
+            .piFloatingCapsuleShadow(
+                shape = shape,
+                isDark = isDark,
+                glowColor = if (hasUnread) palette.accent else null,
+                intensity = if (dimmed) 0.35f else 0.75f,
+            )
             .clip(shape)
             .background(containerBg)
+            .piSurfaceSpecularRim(shape, isDark)
             .border(
                 width = PiSpacing.hairlineThin,
                 color = borderColor,

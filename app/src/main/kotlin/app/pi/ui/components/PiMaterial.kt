@@ -1,5 +1,6 @@
 package app.pi.ui.components
 
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -15,7 +16,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.LocalIndication
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -25,17 +25,20 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.draw.dropShadow
+import androidx.compose.ui.draw.innerShadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.shadow.Shadow
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.pi.ui.theme.PiMotion
@@ -46,28 +49,18 @@ import app.pi.ui.theme.PiTheme
 /**
  * How far a surface floats above what is under it.
  *
- * The app used to have exactly one answer — "nothing floats, hierarchy is a 1px
- * line and the surface ladder" — while the chat top bar had quietly grown its
- * own answer (a soft ambient shadow, a vertical micro-gradient and a top
- * highlight rim). Two answers in one product is what makes a screen feel like it
- * belongs to a different app, so this enum is the single answer both now share.
- *
- * Depth is *earned*, not decorative: a surface gets a level because something
+ * Depth is earned, not decorative: a surface gets a level because something
  * else is underneath it that it must separate from.
  */
 enum class PiDepth {
     /** Dense in-content surfaces (a tool card, an icon well): a hairline and nothing else. */
     Flat,
-
     /** A card resting on the page: the default for grouped content. */
     Card,
-
     /** A card that must separate from a card: quick tiles, selected tiles, raised chips. */
     Raised,
-
     /** Something floating over scrolling content: the composer, the top capsules, a menu. */
     Floating,
-
     /** A window-level surface: a bottom sheet, a dialog. */
     Overlay,
 }
@@ -75,79 +68,67 @@ enum class PiDepth {
 /**
  * The resolved material of one [PiDepth] in the active theme.
  *
- * Held as data so the four numbers a level is made of can be reasoned about
- * together (and changed together) instead of being spread across five `when`
- * blocks at five call sites.
+ * Uses Compose 1.13 GPU-accelerated `Modifier.dropShadow` (soft ambient bloom
+ * plus tight contact umbra) and `Modifier.innerShadow` (top inner specular
+ * catchlight on opaque surfaces) paired with a complete 360-degree hairline
+ * border so light-mode top edges never wash out into white.
  */
 @Immutable
 data class PiMaterialSpec(
-    /** `Modifier.shadow` elevation; 0 means no shadow node at all. */
+    /** Primary ambient drop-shadow blur radius; 0 means no drop shadow. */
     val elevation: Dp,
-    /** Shadow tint alpha — dark themes need a much denser shadow to be visible at all. */
+    /** Vertical offset of the primary ambient bloom. */
+    val shadowOffsetY: Dp,
+    /** Primary ambient bloom alpha. */
     val shadowAlpha: Float,
-    /** How far the surface's top edge is lifted toward white (the vertical micro-gradient). */
+    /** Tight ground-contact umbra blur radius. */
+    val contactRadius: Dp,
+    /** Tight ground-contact umbra vertical offset. */
+    val contactOffsetY: Dp,
+    /** Tight ground-contact umbra alpha. */
+    val contactAlpha: Float,
+    /** How far the surface's top edge is lifted toward white (vertical micro-gradient). */
     val lift: Float,
-    /** Alpha of the top rim highlight, which is what carries depth in a dark theme. */
+    /** Top inner specular catchlight alpha (applied only to opaque surfaces). */
     val rimTopAlpha: Float,
-    /** Alpha of the bottom rim over `borderMuted`. */
+    /** Full-perimeter default hairline alpha over `borderMuted`. */
     val rimBottomAlpha: Float,
 )
 
 /**
- * The material of [depth] for the theme in scope.
+ * The material of [depth] for the active theme.
  *
- * Dark and light need genuinely different recipes, not the same numbers:
- *
- *  * In a dark theme a shadow is nearly invisible (black on near-black), so the
- *    depth has to be carried by the **rim highlight** and the **surface lift** —
- *    light catching the top edge, exactly how a real object reads in a dark room.
- *  * In a light theme a rim highlight is invisible (white on white), so the depth
- *    is carried by a **soft ambient shadow** under the surface plus a slightly
- *    denser hairline.
+ * Dark themes lean on subtle top surface lift, delicate inner top specular
+ * catchlight, and deep diffused shadows. Light themes pair clean ceramic
+ * porcelain fills with soft multi-layer drop shadows and a complete, unbleached
+ * hairline perimeter.
  */
 @Composable
 fun piMaterialSpec(depth: PiDepth): PiMaterialSpec {
     val isDark = PiTheme.isDark
     return if (isDark) {
         when (depth) {
-            PiDepth.Flat -> PiMaterialSpec(0.dp, 0f, 0f, 0.05f, 0.55f)
-            PiDepth.Card -> PiMaterialSpec(0.dp, 0f, 0.02f, 0.07f, 0.55f)
-            PiDepth.Raised -> PiMaterialSpec(0.dp, 0f, 0.045f, 0.10f, 0.50f)
-            PiDepth.Floating -> PiMaterialSpec(6.dp, 0.50f, 0.085f, 0.16f, 0.42f)
-            PiDepth.Overlay -> PiMaterialSpec(18.dp, 0.55f, 0.05f, 0.12f, 0.50f)
+            PiDepth.Flat -> PiMaterialSpec(0.dp, 0.dp, 0f, 0.dp, 0.dp, 0f, 0f, 0.04f, 0.56f)
+            PiDepth.Card -> PiMaterialSpec(4.dp, 2.dp, 0.22f, 1.dp, 0.5.dp, 0.14f, 0.022f, 0.065f, 0.60f)
+            PiDepth.Raised -> PiMaterialSpec(10.dp, 4.dp, 0.34f, 2.dp, 1.dp, 0.20f, 0.042f, 0.095f, 0.56f)
+            PiDepth.Floating -> PiMaterialSpec(18.dp, 8.dp, 0.46f, 3.dp, 1.5.dp, 0.26f, 0.065f, 0.13f, 0.50f)
+            PiDepth.Overlay -> PiMaterialSpec(28.dp, 12.dp, 0.56f, 4.dp, 2.dp, 0.30f, 0.045f, 0.11f, 0.54f)
         }
     } else {
         when (depth) {
-            PiDepth.Flat -> PiMaterialSpec(0.dp, 0f, 0f, 0.90f, 0.70f)
-            PiDepth.Card -> PiMaterialSpec(1.dp, 0.06f, 0f, 0.92f, 0.70f)
-            PiDepth.Raised -> PiMaterialSpec(4.dp, 0.10f, 0f, 0.95f, 0.62f)
-            PiDepth.Floating -> PiMaterialSpec(10.dp, 0.16f, 0.55f, 0.95f, 0.48f)
-            PiDepth.Overlay -> PiMaterialSpec(24.dp, 0.20f, 0.35f, 0.95f, 0.55f)
+            PiDepth.Flat -> PiMaterialSpec(0.dp, 0.dp, 0f, 0.dp, 0.dp, 0f, 0f, 0f, 0.66f)
+            PiDepth.Card -> PiMaterialSpec(6.dp, 2.dp, 0.045f, 1.5.dp, 0.5.dp, 0.032f, 0f, 0.42f, 0.64f)
+            PiDepth.Raised -> PiMaterialSpec(12.dp, 4.dp, 0.072f, 2.dp, 1.dp, 0.048f, 0.05f, 0.54f, 0.58f)
+            PiDepth.Floating -> PiMaterialSpec(20.dp, 8.dp, 0.105f, 3.dp, 1.5.dp, 0.062f, 0.24f, 0.68f, 0.52f)
+            PiDepth.Overlay -> PiMaterialSpec(30.dp, 12.dp, 0.145f, 4.dp, 2.dp, 0.080f, 0.16f, 0.60f, 0.54f)
         }
     }
 }
 
 /**
- * Give a surface the app's material: soft shadow, vertical micro-gradient and a
- * top-lit rim.
- *
- * This is the one implementation of "a surface that floats". Every card, capsule,
- * menu, dialog and sheet in the app goes through it, which is what keeps a
- * settings card and a chat capsule looking like the same product.
- *
- * @param depth how far the surface floats — see [PiDepth].
- * @param shape the corner shape; the shadow, the clip and the rim all follow it.
- * @param containerColor the surface's own colour. The gradient lifts *from* it,
- *   so a caller never has to compute a lighter top stop.
- * @param borderColor overrides the bottom rim colour (a semantic tone for a
- *   selected or destructive surface) and is used **as given**, alpha included;
- *   `null` uses `borderMuted` at the level's own strength.
- * @param borderWidth the rim's width; 0.dp draws no rim at all.
- * @param shadowColor tints the shadow — a filled accent button casts an accent
- *   glow instead of a grey one. `null` is black.
- * @param elevation / [shadowAlpha] / [rimTopAlpha] override the level's own
- *   numbers for the one surface whose depth is a *state* rather than a role
- *   (the chat top capsule sharpens as the transcript scrolls under it).
+ * Give a surface the app's physical material: dual-layer GPU drop shadow,
+ * vertical micro-gradient, inner top catchlight on opaque surfaces, and a
+ * complete hairline border.
  */
 @Composable
 fun Modifier.piSurface(
@@ -163,45 +144,66 @@ fun Modifier.piSurface(
     surfaceAlpha: Float = 1f,
 ): Modifier {
     val palette = PiTheme.palette
+    val isDark = PiTheme.isDark
     val spec = piMaterialSpec(depth)
-    val resolvedElevation = elevation ?: spec.elevation
+    val resolvedRadius = elevation ?: spec.elevation
+    val resolvedOffsetY = if (elevation != null) (elevation * 0.42f) else spec.shadowOffsetY
     val resolvedShadowAlpha = shadowAlpha ?: spec.shadowAlpha
-    val resolvedRimTop = rimTopAlpha ?: spec.rimTopAlpha
-    val shadowTint = (shadowColor ?: Color.Black).copy(alpha = resolvedShadowAlpha)
-    val surfaceBrush = remember(containerColor, spec.lift, surfaceAlpha) {
-        // `Color.copy(alpha = …)` *assigns* alpha — it does not scale it — and
-        // `lerp` towards white interpolates alpha as well, so both stops must be
-        // pinned to the container's own alpha. Writing `copy(alpha = surfaceAlpha)`
-        // threw that alpha away: every translucent container (a 12 % semantic icon
-        // well, a tinted chip) painted solid, and its same-tone icon vanished.
-        val alpha = containerColor.alpha * surfaceAlpha
+    val resolvedInnerHighlight = rimTopAlpha ?: spec.rimTopAlpha
+    val resolvedAlpha = (containerColor.alpha * surfaceAlpha).coerceIn(0f, 1f)
+    val bloomTint = (shadowColor ?: Color.Black).copy(alpha = resolvedShadowAlpha)
+
+    val surfaceBrush = remember(containerColor, spec.lift, resolvedAlpha) {
         val base = containerColor.copy(alpha = 1f)
         Brush.verticalGradient(
             colors = listOf(
-                lerp(base, Color.White, spec.lift).copy(alpha = alpha),
-                base.copy(alpha = alpha),
+                lerp(base, Color.White, spec.lift).copy(alpha = resolvedAlpha),
+                base.copy(alpha = resolvedAlpha),
             ),
         )
     }
-    val rimBrush = remember(palette.borderMuted, borderColor, resolvedRimTop, spec.rimBottomAlpha) {
-        // An explicit rim colour is used **as given**. The level's own bottom alpha
-        // exists to keep the *default* hairline quiet; a caller that passes an
-        // accent or error rim has already chosen its strength, and multiplying it
-        // again would silently halve every selected / destructive border in the app.
-        val bottom = borderColor ?: palette.borderMuted.copy(alpha = spec.rimBottomAlpha)
-        val top = Color.White.copy(alpha = resolvedRimTop)
-        Brush.verticalGradient(colors = listOf(top, bottom))
+
+    val rimBrush = remember(palette.borderMuted, borderColor, isDark, spec.rimBottomAlpha) {
+        if (borderColor != null) {
+            // Explicit semantic borders (accent, error, warning) stay crisp and
+            // uniform around the entire perimeter instead of fading to white.
+            Brush.verticalGradient(colors = listOf(borderColor, borderColor))
+        } else {
+            val baseBorder = palette.borderMuted.copy(alpha = spec.rimBottomAlpha)
+            if (isDark) {
+                val topEdge = lerp(baseBorder, Color.White, 0.14f)
+                Brush.verticalGradient(colors = listOf(topEdge, baseBorder))
+            } else {
+                Brush.verticalGradient(colors = listOf(baseBorder, baseBorder))
+            }
+        }
     }
+
     return this
         .then(
-            if (resolvedElevation > 0.dp && resolvedShadowAlpha > 0f) {
-                Modifier.shadow(
-                    elevation = resolvedElevation,
+            if (resolvedRadius > 0.dp && resolvedShadowAlpha > 0f) {
+                val ambient = Modifier.dropShadow(
                     shape = shape,
-                    clip = false,
-                    ambientColor = shadowTint,
-                    spotColor = shadowTint,
+                    shadow = Shadow(
+                        radius = resolvedRadius,
+                        color = bloomTint,
+                        spread = 0.dp,
+                        offset = DpOffset(0.dp, resolvedOffsetY),
+                    ),
                 )
+                if (spec.contactAlpha > 0f && shadowColor == null) {
+                    ambient.dropShadow(
+                        shape = shape,
+                        shadow = Shadow(
+                            radius = spec.contactRadius,
+                            color = Color.Black.copy(alpha = spec.contactAlpha),
+                            spread = 0.dp,
+                            offset = DpOffset(0.dp, spec.contactOffsetY),
+                        ),
+                    )
+                } else {
+                    ambient
+                }
             } else {
                 Modifier
             },
@@ -209,9 +211,113 @@ fun Modifier.piSurface(
         .clip(shape)
         .background(surfaceBrush)
         .then(
+            if (resolvedAlpha >= 0.82f && resolvedInnerHighlight > 0f) {
+                Modifier.innerShadow(
+                    shape = shape,
+                    shadow = Shadow(
+                        radius = if (isDark) 1.5.dp else 2.dp,
+                        color = Color.White.copy(alpha = resolvedInnerHighlight),
+                        spread = 0.dp,
+                        offset = DpOffset(0.dp, 1.dp),
+                    ),
+                )
+            } else {
+                Modifier
+            },
+        )
+        .then(
             if (borderWidth > 0.dp) Modifier.border(borderWidth, rimBrush, shape) else Modifier,
         )
 }
+
+/**
+ * Multi-layer floating shadow for capsules, composer shells, and floating action pills.
+ * Supports an optional ambient [glowColor] (for focus, thinking, or bash mode).
+ */
+fun Modifier.piFloatingCapsuleShadow(
+    shape: Shape,
+    isDark: Boolean,
+    glowColor: Color? = null,
+    intensity: Float = 1f,
+): Modifier {
+    val k = intensity.coerceIn(0f, 1.5f)
+    if (k <= 0f) return this
+    val ambientColor = (glowColor ?: Color.Black).copy(
+        alpha = (if (glowColor != null) (if (isDark) 0.34f else 0.16f) else (if (isDark) 0.48f else 0.11f)) * k,
+    )
+    val contactAlpha = (if (isDark) 0.28f else 0.065f) * k
+    return this
+        .dropShadow(
+            shape = shape,
+            shadow = Shadow(
+                radius = 18.dp * k,
+                color = ambientColor,
+                spread = 0.dp,
+                offset = DpOffset(0.dp, 7.dp * k),
+            ),
+        )
+        .dropShadow(
+            shape = shape,
+            shadow = Shadow(
+                radius = 3.dp,
+                color = Color.Black.copy(alpha = contactAlpha),
+                spread = 0.dp,
+                offset = DpOffset(0.dp, 1.5.dp),
+            ),
+        )
+}
+
+/** Subtle recessed well shadow for segmented-control tracks and switch troughs. */
+fun Modifier.piTrackRecess(
+    shape: Shape,
+    isDark: Boolean,
+): Modifier = this.innerShadow(
+    shape = shape,
+    shadow = Shadow(
+        radius = 3.dp,
+        color = Color.Black.copy(alpha = if (isDark) 0.34f else 0.08f),
+        spread = 0.dp,
+        offset = DpOffset(0.dp, 1.dp),
+    ),
+)
+
+/** Crisp tactile drop shadow for segmented-control sliding thumbs and switch knobs. */
+fun Modifier.piThumbShadow(
+    shape: Shape,
+    isDark: Boolean,
+): Modifier = this
+    .dropShadow(
+        shape = shape,
+        shadow = Shadow(
+            radius = if (isDark) 6.dp else 5.dp,
+            color = Color.Black.copy(alpha = if (isDark) 0.44f else 0.12f),
+            spread = 0.dp,
+            offset = DpOffset(0.dp, 2.dp),
+        ),
+    )
+    .dropShadow(
+        shape = shape,
+        shadow = Shadow(
+            radius = 1.5.dp,
+            color = Color.Black.copy(alpha = if (isDark) 0.24f else 0.07f),
+            spread = 0.dp,
+            offset = DpOffset(0.dp, 0.5.dp),
+        ),
+    )
+
+/** Subtle top inner specular catchlight for opaque elevated pills and knobs. */
+fun Modifier.piSurfaceSpecularRim(
+    shape: Shape,
+    isDark: Boolean,
+): Modifier = this.innerShadow(
+    shape = shape,
+    shadow = Shadow(
+        radius = if (isDark) 1.5.dp else 2.dp,
+        color = Color.White.copy(alpha = if (isDark) 0.14f else 0.62f),
+        spread = 0.dp,
+        offset = DpOffset(0.dp, 1.dp),
+    ),
+)
 
 /**
  * The app's card: one material, one radius, one border — for every grouped
@@ -269,7 +375,7 @@ fun PiIconTile(
                 depth = depth,
                 shape = shape,
                 containerColor = if (semantic) tone!!.copy(alpha = 0.12f) else containerColor,
-                borderColor = if (semantic) tone else null,
+                borderColor = if (semantic) tone!!.copy(alpha = 0.28f) else null,
             ),
         contentAlignment = Alignment.Center,
     ) {
@@ -288,15 +394,6 @@ private val PiSectionTracking = 0.24.sp
 /**
  * The one section label: a quiet tracked caption with an optional count and an
  * optional trailing affordance.
- *
- * Section headers used to be spelled four ways (settings, workspace, the chat
- * command centre and the extension hub each had their own). A screen that groups
- * content must say "this is a group" the same way everywhere.
- *
- * **Padding belongs to the caller.** A page-level header sits at the page's
- * horizontal inset, a header inside a sheet or a card is already inside that
- * surface's padding, and baking an inset in here would double-indent the second
- * kind. Pass `Modifier.padding(...)` when the header owns its own margin.
  */
 @Composable
 fun PiSectionHeader(
@@ -336,20 +433,121 @@ fun PiSectionHeader(
 /** Which physical sensation a tap should produce — see [PiTactile]. */
 enum class PiHaptic { Tick, Click, Confirm, Reject, None }
 
+private fun dispatchPiHaptic(view: android.view.View, haptic: PiHaptic) {
+    when (haptic) {
+        PiHaptic.Tick -> PiTactile.tick(view)
+        PiHaptic.Click -> PiTactile.click(view)
+        PiHaptic.Confirm -> PiTactile.confirm(view)
+        PiHaptic.Reject -> PiTactile.reject(view)
+        PiHaptic.None -> Unit
+    }
+}
+
+/**
+ * A tappable physical surface that scales **as one rigid object** (shadow,
+ * background, border, and inner content together) while keeping its Material
+ * ripple clipped strictly inside [shape].
+ *
+ * Always prefer this over chaining `.piSurface(...).piClickable(...)`, which
+ * places press scaling *inside* the surface and shrinks inner text while leaving
+ * the card border and shadow frozen.
+ */
+@Composable
+fun Modifier.piInteractiveSurface(
+    depth: PiDepth = PiDepth.Card,
+    shape: Shape = PiShapes.card,
+    containerColor: Color = MaterialTheme.colorScheme.surfaceContainerLow,
+    borderColor: Color? = null,
+    borderWidth: Dp = PiSpacing.hairlineThin,
+    shadowColor: Color? = null,
+    elevation: Dp? = null,
+    shadowAlpha: Float? = null,
+    rimTopAlpha: Float? = null,
+    surfaceAlpha: Float = 1f,
+    enabled: Boolean = true,
+    role: Role? = null,
+    onClickLabel: String? = null,
+    pressedScale: Float = PiMotion.pressScaleSubtle,
+    haptic: PiHaptic = PiHaptic.Click,
+    indication: androidx.compose.foundation.Indication? = LocalIndication.current,
+    onClick: () -> Unit,
+): Modifier {
+    val interaction = remember { MutableInteractionSource() }
+    val view = LocalView.current
+    return this
+        .piPressScale(interaction, pressedScale = pressedScale, enabled = enabled)
+        .piSurface(
+            depth = depth,
+            shape = shape,
+            containerColor = containerColor,
+            borderColor = borderColor,
+            borderWidth = borderWidth,
+            shadowColor = shadowColor,
+            elevation = elevation,
+            shadowAlpha = shadowAlpha,
+            rimTopAlpha = rimTopAlpha,
+            surfaceAlpha = surfaceAlpha,
+        )
+        .clickable(
+            interactionSource = interaction,
+            indication = indication,
+            enabled = enabled,
+            onClickLabel = onClickLabel,
+            role = role,
+        ) {
+            dispatchPiHaptic(view, haptic)
+            onClick()
+        }
+}
+
+/**
+ * A lightweight tappable filled chip or pill whose background, optional border,
+ * and content scale together on press with a shape-clipped ripple.
+ */
+@Composable
+fun Modifier.piInteractiveBackground(
+    color: Color,
+    shape: Shape,
+    borderWidth: Dp = 0.dp,
+    borderColor: Color = Color.Transparent,
+    enabled: Boolean = true,
+    role: Role? = null,
+    onClickLabel: String? = null,
+    pressedScale: Float = PiMotion.pressScaleSubtle,
+    haptic: PiHaptic = PiHaptic.Click,
+    indication: androidx.compose.foundation.Indication? = LocalIndication.current,
+    onClick: () -> Unit,
+): Modifier {
+    val interaction = remember { MutableInteractionSource() }
+    val view = LocalView.current
+    return this
+        .piPressScale(interaction, pressedScale = pressedScale, enabled = enabled)
+        .clip(shape)
+        .background(color)
+        .then(
+            if (borderWidth > 0.dp && borderColor != Color.Transparent) {
+                Modifier.border(borderWidth, borderColor, shape)
+            } else {
+                Modifier
+            },
+        )
+        .clickable(
+            interactionSource = interaction,
+            indication = indication,
+            enabled = enabled,
+            onClickLabel = onClickLabel,
+            role = role,
+        ) {
+            dispatchPiHaptic(view, haptic)
+            onClick()
+        }
+}
+
 /**
  * The app's one tappable modifier: press scale + semantic haptic + ripple.
  *
- * ## Why this exists
- *
- * Half the rows in the app were a bare `clickable` (ripple only, no press, no
- * haptic) and the other half were `piPressScale` + `clickable` + an ad-hoc
- * `TextHandleMove`. The result was that the same kind of row felt different
- * depending on which screen it was on. This modifier is the whole interaction in
- * one call, so a row added next year cannot invent a fourth feel.
- *
- * The press scale is read strictly inside `graphicsLayer` (zero child
- * recomposition) and honours the system animator-duration scale, exactly like
- * [piPressScale].
+ * For surfaces that own a background or border, use [piInteractiveSurface] or
+ * [piInteractiveBackground] instead so the entire surface scales with its content.
  */
 @Composable
 fun Modifier.piClickable(
@@ -372,13 +570,7 @@ fun Modifier.piClickable(
             onClickLabel = onClickLabel,
             role = role,
         ) {
-            when (haptic) {
-                PiHaptic.Tick -> PiTactile.tick(view)
-                PiHaptic.Click -> PiTactile.click(view)
-                PiHaptic.Confirm -> PiTactile.confirm(view)
-                PiHaptic.Reject -> PiTactile.reject(view)
-                PiHaptic.None -> Unit
-            }
+            dispatchPiHaptic(view, haptic)
             onClick()
         }
 }

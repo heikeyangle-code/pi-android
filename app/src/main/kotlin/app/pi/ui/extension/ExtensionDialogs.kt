@@ -60,6 +60,7 @@ import app.pi.ui.components.PiIcons
 import app.pi.ui.components.PiSheet
 import app.pi.ui.components.PiSheetChromeMetrics
 import app.pi.ui.components.piClickable
+import app.pi.ui.components.piInteractiveSurface
 import app.pi.ui.components.piSurface
 import app.pi.ui.settings.PiEditorField
 import app.pi.ui.settings.PiSettingsMetrics
@@ -442,13 +443,11 @@ private fun EditorSheetContent(
                 Row(
                     modifier = Modifier
                         .heightIn(min = 32.dp)
-                        .piSurface(
+                        .piInteractiveSurface(
                             depth = PiDepth.Raised,
                             shape = CircleShape,
                             containerColor = PiTheme.palette.accent.copy(alpha = 0.12f),
                             borderColor = PiTheme.palette.accent.copy(alpha = 0.34f),
-                        )
-                        .piClickable(
                             role = Role.Button,
                             pressedScale = PiMotion.pressScale,
                             haptic = PiHaptic.Tick,
@@ -456,6 +455,7 @@ private fun EditorSheetContent(
                                 val clip = clipboard.readText()
                                 if (!clip.isNullOrEmpty()) onDraftChange(if (draft.isEmpty()) clip else draft + clip)
                             },
+                        
                         )
                         .padding(horizontal = 11.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -477,17 +477,16 @@ private fun EditorSheetContent(
                     Row(
                         modifier = Modifier
                             .heightIn(min = 32.dp)
-                            .piSurface(
+                            .piInteractiveSurface(
                                 depth = PiDepth.Flat,
                                 shape = CircleShape,
                                 containerColor = PiSheetChromeMetrics.sheetControlBg,
                                 borderColor = PiTheme.palette.borderMuted.copy(alpha = 0.5f),
-                            )
-                            .piClickable(
                                 role = Role.Button,
                                 pressedScale = PiMotion.pressScale,
                                 haptic = PiHaptic.Tick,
                                 onClick = { onDraftChange("") },
+                            
                             )
                             .padding(horizontal = 11.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,

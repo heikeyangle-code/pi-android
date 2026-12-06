@@ -142,7 +142,7 @@ fun PiPrimaryButton(
                 // colour: a grey shadow under an accent fill reads as dirt, an
                 // accent glow reads as the button emitting light.
                 shadowColor = fill,
-                borderColor = androidx.compose.ui.graphics.lerp(fill, Color.Black, 0.35f),
+                borderColor = androidx.compose.ui.graphics.lerp(fill, Color.Black, 0.22f).copy(alpha = 0.45f),
             )
             .clickable(
                 interactionSource = interactionSource,
@@ -194,7 +194,7 @@ fun PiSecondaryButton(
                 depth = PiDepth.Flat,
                 shape = STUDIO_BUTTON_SHAPE,
                 containerColor = containerColor,
-                borderColor = tone,
+                borderColor = tone?.copy(alpha = 0.38f),
             )
             .clickable(
                 interactionSource = interactionSource,
@@ -364,7 +364,8 @@ fun PiSwitch(
         label = "piSwitchStretch",
     )
     val knobTravelPx = with(density) { 18.dp.toPx() }
-    val knobColor = if (checked) PiTheme.palette.contrastOn(accent) else PiTheme.palette.muted
+    val isDark = PiTheme.isDark
+    val knobColor = if (checked) PiTheme.palette.contrastOn(accent) else if (isDark) Color(0xFFD6DCE6) else Color.White
     val interactive = if (onCheckedChange != null) {
         Modifier.toggleable(
             value = checked,
@@ -384,8 +385,8 @@ fun PiSwitch(
         modifier = modifier
             .graphicsLayer { alpha = if (enabled) 1f else 0.45f }
             .size(width = 38.dp, height = 22.dp)
-            .clip(CircleShape)
-            .background(track)
+            .background(track, CircleShape)
+            .then(if (!checked) Modifier.piTrackRecess(CircleShape, isDark) else Modifier)
             .border(PiSpacing.hairlineThin, border, CircleShape)
             .then(interactive)
             .padding(2.dp),
@@ -399,8 +400,10 @@ fun PiSwitch(
                     scaleX = pressStretch.value
                     transformOrigin = TransformOrigin(if (checked) 1f else 0f, 0.5f)
                 }
+                .piThumbShadow(CircleShape, isDark)
                 .clip(CircleShape)
-                .background(knobColor),
+                .background(knobColor)
+                .piSurfaceSpecularRim(CircleShape, isDark),
         )
     }
 }

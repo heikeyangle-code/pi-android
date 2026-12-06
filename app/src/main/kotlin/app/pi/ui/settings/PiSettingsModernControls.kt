@@ -1,5 +1,22 @@
 package app.pi.ui.settings
 
+import app.pi.ui.components.piTrackRecess
+import app.pi.ui.components.piThumbShadow
+import app.pi.ui.components.piSurfaceSpecularRim
+import app.pi.ui.components.PiTactile
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.clickable
+import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
@@ -32,6 +49,7 @@ import app.pi.ui.components.PiHaptic
 import app.pi.ui.components.PiSectionHeader
 import app.pi.ui.components.PiType
 import app.pi.ui.components.piClickable
+import app.pi.ui.components.piInteractiveSurface
 import app.pi.ui.components.piSurface
 import app.pi.ui.theme.PiFontFeatures
 import app.pi.ui.theme.PiMotion
@@ -148,40 +166,77 @@ internal fun PiInlineSegmentRow(
                 )
             }
         }
-        Box(
+        val selectedIdx = options.indexOfFirst { it.first == selected }
+        val trackShape = RoundedCornerShape(10.dp)
+        val thumbShape = RoundedCornerShape(7.dp)
+        val view = LocalView.current
+        BoxWithConstraints(
             modifier = Modifier
                 .fillMaxWidth()
-                .piSurface(
-                    depth = PiDepth.Flat,
-                    shape = RoundedCornerShape(10.dp),
-                    containerColor = trackBg,
-                    borderColor = trackBorder,
-                ),
+                .background(trackBg, trackShape)
+                .piTrackRecess(trackShape, isDark)
+                .border(PiSpacing.hairlineThin, trackBorder, trackShape)
+                .padding(3.dp),
         ) {
+            val count = options.size.coerceAtLeast(1)
+            val gap = 3.dp
+            val slotWidth = ((maxWidth - gap * (count - 1)) / count).coerceAtLeast(0.dp)
+            val density = LocalDensity.current
+            val stepPx = with(density) { (slotWidth + gap).toPx() }
+            val thumbOffset = remember(count) { Animatable(if (selectedIdx >= 0) selectedIdx * stepPx else 0f) }
+            var ready by remember(count) { mutableStateOf(false) }
+
+            LaunchedEffect(selectedIdx, stepPx) {
+                if (selectedIdx < 0) return@LaunchedEffect
+                val targetPx = selectedIdx * stepPx
+                if (!ready) {
+                    thumbOffset.snapTo(targetPx)
+                    ready = true
+                } else {
+                    thumbOffset.animateTo(targetPx, PiMotion.snap())
+                }
+            }
+
+            if (selectedIdx >= 0) {
+                Box(
+                    modifier = Modifier
+                        .matchParentSize(),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .width(slotWidth)
+                            .fillMaxHeight()
+                            .graphicsLayer { translationX = thumbOffset.value }
+                            .piThumbShadow(thumbShape, isDark)
+                            .clip(thumbShape)
+                            .background(activeBg)
+                            .piSurfaceSpecularRim(thumbShape, isDark)
+                            .border(PiSpacing.hairlineThin, activeBorder, thumbShape),
+                    )
+                }
+            }
             Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(3.dp),
-                horizontalArrangement = Arrangement.spacedBy(3.dp),
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(gap),
             ) {
                 options.forEach { (wire, label) ->
                     val active = wire == selected
+                    val interaction = remember { MutableInteractionSource() }
                     Box(
                         modifier = Modifier
                             .weight(1f)
-                            .clip(RoundedCornerShape(7.dp))
-                            .background(if (active) activeBg else Color.Transparent)
-                            .border(
-                                width = if (active) PiSpacing.hairlineThin else 0.dp,
-                                color = if (active) activeBorder else Color.Transparent,
-                                shape = RoundedCornerShape(7.dp),
-                            )
-                            .piClickable(
+                            .clip(thumbShape)
+                            .clickable(
+                                interactionSource = interaction,
+                                indication = null,
                                 enabled = enabled,
-                                pressedScale = PiMotion.pressScale,
-                                haptic = PiHaptic.Tick,
-                                onClick = { onSelect(wire) },
-                            )
+                                role = Role.Tab,
+                            ) {
+                                if (!active) {
+                                    PiTactile.tick(view)
+                                    onSelect(wire)
+                                }
+                            }
                             .padding(vertical = 8.dp, horizontal = 4.dp),
                         contentAlignment = Alignment.Center,
                     ) {
@@ -274,17 +329,16 @@ internal fun <T> PiInlinePresetRow(
                 Spacer(Modifier.width(8.dp))
                 Box(
                     modifier = Modifier
-                        .piSurface(
+                        .piInteractiveSurface(
                             depth = PiDepth.Flat,
                             shape = RoundedCornerShape(8.dp),
                             containerColor = pillBg,
                             borderColor = MaterialTheme.colorScheme.outlineVariant,
-                        )
-                        .piClickable(
                             enabled = enabled && onCustomClick != null,
                             pressedScale = PiMotion.pressScale,
                             haptic = PiHaptic.Tick,
                             onClick = { onCustomClick?.invoke() },
+                        
                         ),
                 ) {
                     Text(
@@ -318,18 +372,17 @@ internal fun <T> PiInlinePresetRow(
                 val active = selected == value
                 Box(
                     modifier = Modifier
-                        .piSurface(
+                        .piInteractiveSurface(
                             depth = PiDepth.Flat,
                             shape = RoundedCornerShape(9.dp),
                             containerColor = if (active) palette.accent.copy(alpha = 0.14f) else MaterialTheme.colorScheme.surfaceContainerLow,
                             borderColor = if (active) palette.accent.copy(alpha = 0.55f) else MaterialTheme.colorScheme.outlineVariant,
                             borderWidth = if (active) 1.dp else PiSpacing.hairlineThin,
-                        )
-                        .piClickable(
                             enabled = enabled,
                             pressedScale = PiMotion.pressScale,
                             haptic = PiHaptic.Tick,
                             onClick = { onSelect(value) },
+                        
                         ),
                 ) {
                     Text(
@@ -347,17 +400,16 @@ internal fun <T> PiInlinePresetRow(
             if (onCustomClick != null) {
                 Box(
                     modifier = Modifier
-                        .piSurface(
+                        .piInteractiveSurface(
                             depth = PiDepth.Flat,
                             shape = RoundedCornerShape(9.dp),
                             containerColor = Color.Transparent,
                             borderColor = MaterialTheme.colorScheme.outlineVariant,
-                        )
-                        .piClickable(
                             enabled = enabled,
                             pressedScale = PiMotion.pressScale,
                             haptic = PiHaptic.Tick,
                             onClick = onCustomClick,
+                        
                         ),
                 ) {
                     Text(
@@ -388,16 +440,15 @@ internal fun PiEffectivePill(
     }
     Box(
         modifier = Modifier
-            .piSurface(
+            .piInteractiveSurface(
                 depth = PiDepth.Flat,
                 shape = PiShapes.chip,
                 containerColor = PiTheme.palette.warning.copy(alpha = 0.12f),
                 borderWidth = 0.dp,
-            )
-            .piClickable(
                 pressedScale = PiMotion.pressScale,
                 haptic = PiHaptic.Tick,
                 onClick = onClick,
+            
             ),
     ) {
         Text(

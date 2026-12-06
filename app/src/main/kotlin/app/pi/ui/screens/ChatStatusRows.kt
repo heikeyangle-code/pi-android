@@ -36,6 +36,7 @@ import app.pi.ui.components.PiIcons
 import app.pi.ui.components.PiSpinner
 import app.pi.ui.components.PiType
 import app.pi.ui.components.piClickable
+import app.pi.ui.components.piInteractiveSurface
 import app.pi.ui.components.piSurface
 import app.pi.ui.theme.PiMotion
 import app.pi.ui.theme.PiShapes
@@ -90,17 +91,16 @@ internal fun StatusActionRow(text: String, actionLabel: String, onAction: () -> 
             val btnShape = PiShapes.chip
             Box(
                 modifier = Modifier
-                    .piSurface(
+                    .piInteractiveSurface(
                         depth = PiDepth.Flat,
                         shape = btnShape,
                         containerColor = lerp(palette.pageBg, palette.cardBg, 0.35f),
                         borderColor = palette.borderMuted.copy(alpha = 0.60f),
                         borderWidth = PiSpacing.hairlineThin,
-                    )
-                    .piClickable(
                         onClickLabel = actionLabel,
                         pressedScale = PiMotion.pressScale,
                         haptic = PiHaptic.Tick,
+                    
                     ) { onAction() }
                     .padding(horizontal = 11.dp, vertical = 4.dp),
                 contentAlignment = Alignment.Center,
@@ -196,17 +196,16 @@ internal fun QueueRow(
                     val tagShape = PiShapes.tag
                     Box(
                         modifier = Modifier
-                            .piSurface(
+                            .piInteractiveSurface(
                                 depth = PiDepth.Flat,
                                 shape = tagShape,
                                 containerColor = lerp(palette.pageBg, palette.cardBg, 0.35f),
                                 borderColor = palette.borderMuted.copy(alpha = 0.50f),
                                 borderWidth = PiSpacing.hairlineThin,
-                            )
-                            .piClickable(
                                 onClickLabel = tr("切换队列投递方式", "Configure queue delivery mode"),
                                 pressedScale = PiMotion.pressScale,
                                 haptic = PiHaptic.Tick,
+                            
                             ) { onOpenQueuePolicy() }
                             .padding(horizontal = 6.dp, vertical = 1.5.dp),
                     ) {
@@ -453,16 +452,15 @@ internal fun ExportDeliveryRow(
                 val actionShape = PiShapes.chip
                 Box(
                     modifier = Modifier
-                        .piSurface(
+                        .piInteractiveSurface(
                             depth = PiDepth.Raised,
                             shape = actionShape,
                             containerColor = palette.text,
                             borderWidth = 0.dp,
-                        )
-                        .piClickable(
                             pressedScale = PiMotion.pressScale,
                             haptic = PiHaptic.Confirm,
                             onClick = onSave,
+                        
                         ),
                     propagateMinConstraints = true,
                 ) {
@@ -475,17 +473,16 @@ internal fun ExportDeliveryRow(
                 }
                 Box(
                     modifier = Modifier
-                        .piSurface(
+                        .piInteractiveSurface(
                             depth = PiDepth.Flat,
                             shape = actionShape,
                             containerColor = lerp(palette.pageBg, palette.cardBg, 0.35f),
                             borderColor = palette.borderMuted.copy(alpha = 0.60f),
                             borderWidth = PiSpacing.hairlineThin,
-                        )
-                        .piClickable(
                             pressedScale = PiMotion.pressScale,
                             haptic = PiHaptic.Click,
                             onClick = onShare,
+                        
                         ),
                     propagateMinConstraints = true,
                 ) {

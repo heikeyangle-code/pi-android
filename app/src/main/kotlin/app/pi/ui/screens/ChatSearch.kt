@@ -49,6 +49,7 @@ import app.pi.ui.components.PiHaptic
 import app.pi.ui.components.PiIcons
 import app.pi.ui.components.piClickable
 import app.pi.ui.components.piSurface
+import app.pi.ui.components.piInteractiveBackground
 import app.pi.ui.theme.PiMotion
 import app.pi.ui.theme.PiTheme
 
@@ -282,9 +283,9 @@ internal fun SearchBar(
             Box(
                 modifier = Modifier
                     .size(28.dp)
-                    .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-                    .piClickable(
+                    .piInteractiveBackground(
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        shape = CircleShape,
                         onClickLabel = tr("关闭查找", "Close search"),
                         pressedScale = PiMotion.pressScaleStrong,
                         haptic = PiHaptic.Tick,

@@ -1,5 +1,6 @@
 package app.pi.ui.screens
 
+import app.pi.ui.components.rememberPiClipboard
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -57,7 +58,9 @@ import app.pi.ui.components.PiTactile
 import app.pi.ui.components.PiType
 import app.pi.ui.components.piClickable
 import app.pi.ui.components.piIconTint
+import app.pi.ui.components.piInteractiveSurface
 import app.pi.ui.components.piSurface
+import app.pi.ui.components.piInteractiveBackground
 import app.pi.ui.settings.PiSettingsMetrics
 import app.pi.ui.theme.PiMotion
 import app.pi.ui.theme.PiShapes
@@ -267,7 +270,7 @@ internal fun WorkspaceEntryRow(
                     )
                 }
             },
-            trail = if (selectionMode || !menuRevealed) null else { { WsMoreButton(onClick = onMenu) } },
+            trail = if (selectionMode) null else { { WsMoreButton(onClick = onMenu) } },
             onClick = {
                 if (selectionMode) PiTactile.tick(view)
                 onOpen()
@@ -357,7 +360,7 @@ internal fun ContentSearchHitRow(
                     )
                 }
             }
-            if (menuRevealed) WsMoreButton(onClick = onMenu)
+            WsMoreButton(onClick = onMenu)
         }
         Text(
             text = hit.preview,
@@ -504,16 +507,15 @@ internal fun WorkspaceFilterField(
                         Box(
                             modifier = Modifier
                                 .weight(1f)
-                                .piSurface(
+                                .piInteractiveSurface(
                                     depth = if (active) PiDepth.Raised else PiDepth.Flat,
                                     shape = RoundedCornerShape(7.dp),
                                     containerColor = tabBg,
                                     borderColor = if (active) activeBorder else null,
                                     borderWidth = if (active) PiSpacing.hairlineThin else 0.dp,
-                                )
-                                .piClickable(
                                     pressedScale = PiMotion.pressScale,
                                     haptic = PiHaptic.None,
+                                
                                 ) {
                                     if (!active) {
                                         PiTactile.tick(view)
@@ -576,6 +578,7 @@ internal fun ProjectTopBarSwitcher(
         if (segments.size <= 2) segments.joinToString("/") else "…/" + segments.takeLast(2).joinToString("/")
     }
     var fullPathOpen by remember { mutableStateOf(false) }
+    val clipboard = rememberPiClipboard()
     Row(
         modifier = modifier,
         verticalAlignment = Alignment.CenterVertically,
@@ -587,6 +590,15 @@ internal fun ProjectTopBarSwitcher(
             iconSize = PiIconSize.Inline.glyph,
             tone = palette.accent,
             shape = PiShapes.cardInner,
+            modifier = Modifier
+                .clip(PiShapes.cardInner)
+                .piClickable(
+                    pressedScale = PiMotion.pressScale,
+                    haptic = PiHaptic.Click,
+                    indication = null,
+                    onClickLabel = tr("切换项目", "Switch Project"),
+                    onClick = onSwitchProject,
+                ),
         )
         Column(verticalArrangement = Arrangement.spacedBy(PiSpacing.tiny)) {
             Row(
@@ -596,6 +608,7 @@ internal fun ProjectTopBarSwitcher(
                         pressedScale = PiMotion.pressScale,
                         haptic = PiHaptic.Click,
                         indication = null,
+                        onClickLabel = tr("切换项目", "Switch Project"),
                         onClick = onSwitchProject,
                     ),
                 verticalAlignment = Alignment.CenterVertically,
@@ -649,6 +662,14 @@ internal fun ProjectTopBarSwitcher(
                     label = tr("关闭", "Close"),
                     primary = false,
                     onClick = { fullPathOpen = false },
+                )
+                PiDialogAction(
+                    label = tr("复制路径", "Copy Path"),
+                    primary = true,
+                    onClick = {
+                        clipboard.copy(relativePath)
+                        fullPathOpen = false
+                    },
                 )
             }
         }
@@ -736,15 +757,14 @@ internal fun WorkspaceInlineSearchSortBar(
             Box(
                 modifier = Modifier
                     .padding(start = 4.dp)
-                    .piSurface(
+                    .piInteractiveSurface(
                         depth = PiDepth.Flat,
                         shape = RoundedCornerShape(999.dp),
                         containerColor = palette.accent.copy(alpha = 0.12f),
-                    )
-                    .piClickable(
                         pressedScale = PiMotion.pressScale,
                         haptic = PiHaptic.Tick,
                         onClick = onOpenChanges,
+                    
                     ),
                 propagateMinConstraints = true,
             ) {
@@ -855,9 +875,9 @@ private fun ToolbarIconButton(
     Box(
         modifier = Modifier
             .size(34.dp)
-            .clip(RoundedCornerShape(9.dp))
-            .background(bgColor)
-            .piClickable(
+            .piInteractiveBackground(
+                color = bgColor,
+                shape = RoundedCornerShape(9.dp),
                 pressedScale = PiMotion.pressScaleStrong,
                 haptic = PiHaptic.Tick,
                 indication = null,
@@ -886,16 +906,15 @@ internal fun ProjectConfigQuickCard(
     val palette = PiTheme.palette
     Box(
         modifier = modifier
-            .piSurface(
+            .piInteractiveSurface(
                 depth = PiDepth.Raised,
                 shape = PiShapes.cardInner,
                 containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
                 borderColor = palette.borderMuted.copy(alpha = 0.45f),
-            )
-            .piClickable(
                 pressedScale = PiMotion.pressScaleSubtle,
                 haptic = PiHaptic.Click,
                 onClick = onClick,
+            
             ),
         propagateMinConstraints = true,
     ) {
@@ -1003,15 +1022,14 @@ internal fun WorkspacePathBar(
         Row(
             modifier = Modifier
                 .heightIn(min = 30.dp)
-                .piSurface(
+                .piInteractiveSurface(
                     depth = PiDepth.Flat,
                     shape = locShape,
                     containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-                )
-                .piClickable(
                     pressedScale = PiMotion.pressScale,
                     haptic = PiHaptic.Tick,
                     onClick = onOpenLocations,
+                
                 )
                 .padding(start = 9.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -1135,15 +1153,14 @@ private fun PathBarIconButton(
     Box(
         Modifier
             .size(30.dp)
-            .piSurface(
+            .piInteractiveSurface(
                 depth = PiDepth.Flat,
                 shape = RoundedCornerShape(9.dp),
                 containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-            )
-            .piClickable(
                 pressedScale = PiMotion.pressScaleStrong,
                 haptic = PiHaptic.Tick,
                 onClick = onClick,
+            
             ),
         contentAlignment = Alignment.Center,
     ) {

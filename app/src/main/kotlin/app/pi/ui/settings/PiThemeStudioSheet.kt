@@ -55,7 +55,7 @@ import app.pi.ui.components.PiSlider
 import app.pi.ui.components.PiTactile
 import app.pi.ui.components.PiType
 import app.pi.ui.components.piClickable
-import app.pi.ui.components.piSurface
+import app.pi.ui.components.piInteractiveSurface
 import app.pi.ui.theme.PiImportedTheme
 import app.pi.ui.theme.PiMotion
 import app.pi.ui.theme.PiPalette
@@ -254,17 +254,16 @@ internal fun PiThemeStudioSheet(
                             val pDot = PiThemeStudio.presetDotColor(preset, isDark)
                             Row(
                                 modifier = Modifier
-                                    .piSurface(
+                                    .piInteractiveSurface(
                                         depth = if (picked) PiDepth.Raised else PiDepth.Flat,
                                         shape = RoundedCornerShape(10.dp),
                                         containerColor = if (picked) PiTheme.palette.selectedBg else MaterialTheme.colorScheme.surfaceContainer,
                                         borderColor = if (picked) PiTheme.palette.accent else MaterialTheme.colorScheme.outlineVariant,
                                         borderWidth = if (picked) 1.5.dp else PiSpacing.hairlineThin,
-                                    )
-                                    .piClickable(
                                         pressedScale = PiMotion.pressScale,
                                         haptic = PiHaptic.Tick,
                                         onClick = { applyMasterPreset(preset, dark = isDark) },
+                                    
                                     )
                                     .padding(horizontal = 10.dp, vertical = 7.dp),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -322,14 +321,12 @@ internal fun PiThemeStudioSheet(
                             Column(
                                 modifier = Modifier
                                     .weight(1f)
-                                    .piSurface(
+                                    .piInteractiveSurface(
                                         depth = if (active) PiDepth.Raised else PiDepth.Flat,
                                         shape = RoundedCornerShape(10.dp),
                                         containerColor = if (active) PiTheme.palette.selectedBg else MaterialTheme.colorScheme.surfaceContainer,
                                         borderColor = if (active) PiTheme.palette.accent else MaterialTheme.colorScheme.outlineVariant,
                                         borderWidth = if (active) 1.5.dp else PiSpacing.hairlineThin,
-                                    )
-                                    .piClickable(
                                         pressedScale = PiMotion.pressScale,
                                         haptic = PiHaptic.Tick,
                                         onClick = {
@@ -337,6 +334,7 @@ internal fun PiThemeStudioSheet(
                                             selectedCanvas = canvas
                                             syncAutoName(canvas, selectedAccent, accentHue)
                                         },
+                                    
                                     )
                                     .padding(horizontal = 6.dp, vertical = 8.dp),
                                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -484,17 +482,16 @@ internal fun PiThemeStudioSheet(
                             Box(
                                 modifier = Modifier
                                     .weight(1f)
-                                    .piSurface(
+                                    .piInteractiveSurface(
                                         depth = if (active) PiDepth.Raised else PiDepth.Flat,
                                         shape = RoundedCornerShape(10.dp),
                                         containerColor = if (active) PiTheme.palette.selectedBg else MaterialTheme.colorScheme.surfaceContainer,
                                         borderColor = if (active) PiTheme.palette.accent else MaterialTheme.colorScheme.outlineVariant,
                                         borderWidth = if (active) 1.5.dp else PiSpacing.hairlineThin,
-                                    )
-                                    .piClickable(
                                         pressedScale = PiMotion.pressScale,
                                         haptic = PiHaptic.Tick,
                                         onClick = { mood = option },
+                                    
                                     )
                                     .padding(vertical = 8.dp),
                                 contentAlignment = Alignment.Center,
@@ -540,16 +537,15 @@ internal fun PiThemeStudioSheet(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .piSurface(
+                            .piInteractiveSurface(
                                 depth = PiDepth.Card,
                                 shape = RoundedCornerShape(10.dp),
                                 containerColor = PiSheetChromeMetrics.sheetCardBg,
                                 borderColor = MaterialTheme.colorScheme.outlineVariant,
-                            )
-                            .piClickable(
                                 pressedScale = PiMotion.pressScaleSubtle,
                                 haptic = PiHaptic.Click,
                                 onClick = { saveDualPair = !saveDualPair },
+                            
                             )
                             .padding(horizontal = 12.dp, vertical = 9.dp),
                         verticalAlignment = Alignment.CenterVertically,

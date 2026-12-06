@@ -39,8 +39,8 @@ internal object PiSheetChromeMetrics {
     )
 
     /** 轻盈把手 `32×3.5` 胶囊条（克制低对比，不再像一根突兀黑条）。 */
-    val handleWidth: Dp = 32.dp
-    val handleHeight: Dp = 3.5.dp
+    val handleWidth: Dp = 36.dp
+    val handleHeight: Dp = 4.dp
 
     /** 把手圆角 999。 */
     val handleRadius: Dp = 999.dp

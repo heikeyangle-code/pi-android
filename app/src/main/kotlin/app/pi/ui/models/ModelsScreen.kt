@@ -46,7 +46,7 @@ import app.pi.ui.components.PiPrimaryButton
 import app.pi.ui.components.PiSpinner
 import app.pi.ui.components.PiType
 import app.pi.ui.components.piClickable
-import app.pi.ui.components.piSurface
+import app.pi.ui.components.piInteractiveSurface
 import app.pi.ui.settings.G_MODELS_SCREEN
 import app.pi.ui.settings.McpSegmentedTrack
 import app.pi.ui.settings.PiInfoNote
@@ -476,16 +476,15 @@ fun ModelsScreen(
                         trailing = {
                             Row(
                                 modifier = Modifier
-                                    .piSurface(
+                                    .piInteractiveSurface(
                                         depth = PiDepth.Flat,
                                         shape = RoundedCornerShape(8.dp),
                                         containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
                                         borderColor = MaterialTheme.colorScheme.outlineVariant,
-                                    )
-                                    .piClickable(
                                         pressedScale = PiMotion.pressScale,
                                         haptic = PiHaptic.Tick,
                                         onClick = { form = FormRequest(ProviderForm(api = "openai-completions"), isNew = true) },
+                                    
                                     )
                                     .padding(horizontal = 9.dp, vertical = 4.dp),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -543,16 +542,15 @@ fun ModelsScreen(
                             Column(
                                 Modifier
                                     .fillMaxWidth()
-                                    .piSurface(
+                                    .piInteractiveSurface(
                                         depth = PiDepth.Flat,
                                         shape = RectangleShape,
                                         containerColor = palette.error.copy(alpha = 0.08f),
                                         borderWidth = 0.dp,
-                                    )
-                                    .piClickable(
                                         pressedScale = PiMotion.pressScaleSubtle,
                                         haptic = PiHaptic.Click,
                                         onClick = { modelsJsonOpen = true },
+                                    
                                     )
                                     .padding(ModelsCardPadding),
                                 verticalArrangement = Arrangement.spacedBy(3.dp),
