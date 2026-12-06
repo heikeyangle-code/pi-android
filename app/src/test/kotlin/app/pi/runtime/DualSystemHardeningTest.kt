@@ -269,11 +269,13 @@ class DualSystemHardeningTest {
 
             // Failing node binary (exits 42 with stderr error text) must NEVER report ok = true
             val fakeNode = File(paths.termux.bin, "node").apply {
+                parentFile!!.mkdirs()
                 writeText("#!/bin/sh\necho 'CANNOT LINK EXECUTABLE: missing lib.so' >&2\nexit 42\n")
                 setExecutable(true)
             }
             // Healthy fd binary (exits 0 with version string) must report ok = true
             val fakeFd = File(paths.termux.bin, "fd").apply {
+                parentFile!!.mkdirs()
                 writeText("#!/bin/sh\necho 'fd 10.2.0'\nexit 0\n")
                 setExecutable(true)
             }
