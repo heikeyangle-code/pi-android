@@ -270,6 +270,66 @@ internal fun singleImageBoxHeightPx(widthPx: Int, aspect: Float, capPx: Int): In
 }
 
 /**
+ * Exact fitted display box `(widthPx, heightPx)` for a **single** transcript image inside
+ * `[maxWidthPx] × [maxHeightPx]`.
+ *
+ * Unlike stretching a portrait 9:16 screenshot into a full-width card (leaving giant empty gray
+ * letterbox sidebars on both sides), this computes the natural drawn width & height directly
+ * from the header aspect ratio on Frame 0 (zero scroll bounce, zero cropping with `Fit`):
+ *  - Wide / landscape images span full `maxWidthPx` with their natural height.
+ *  - Tall / portrait images hit `maxHeightPx` and cleanly narrow their card width to match,
+ *    clamped to `[minWidthPx, maxWidthPx]`.
+ */
+internal fun singleImageDisplayBoxPx(
+    maxWidthPx: Int,
+    maxHeightPx: Int,
+    aspect: Float,
+    minWidthPx: Int = 0,
+): ImagePixels {
+    if (maxWidthPx <= 0 || maxHeightPx <= 0 || !aspect.isFinite() || aspect <= 0f) {
+        return ImagePixels(max(1, maxWidthPx), max(1, maxHeightPx))
+    }
+    val naturalHeight = (maxWidthPx.toFloat() / aspect).roundToInt()
+    return if (naturalHeight <= maxHeightPx) {
+        ImagePixels(
+            width = maxWidthPx,
+            height = naturalHeight.coerceIn(1, maxHeightPx),
+        )
+    } else {
+        val fittedWidth = (maxHeightPx.toFloat() * aspect).roundToInt()
+        val floorW = min(maxWidthPx, minWidthPx.coerceAtLeast(1))
+        ImagePixels(
+            width = fittedWidth.coerceIn(floorW, maxWidthPx),
+            height = maxHeightPx,
+        )
+    }
+}
+
+/**
+ * Column count for multi-image transcript grids:
+ *  - 2 images → 2 columns (1×2)
+ *  - 3 images → 3 columns (1×3, zero orphan empty half-row)
+ *  - 4 images → 2 columns (2×2 balanced quad)
+ *  - 5+ images → 3 columns (clean 3-column mobile gallery grid up to 3×3)
+ */
+internal fun imageGridColumns(count: Int): Int = when {
+    count <= 1 -> 1
+    count == 2 || count == 4 -> 2
+    else -> 3
+}
+
+/**
+ * Width (dp) for one card inside the Focus/Collapse mode horizontal filmstrip,
+ * derived deterministically from the image header aspect ratio so every card renders
+ * cleanly at constant strip height without cropping or layout jump.
+ */
+internal fun compactStripCardWidthDp(aspect: Float?, heightDp: Float): Float {
+    val safeHeight = heightDp.coerceAtLeast(48f)
+    val clampedAspect = (aspect?.takeIf { it.isFinite() && it > 0f } ?: 1f).coerceIn(0.65f, 1.75f)
+    return safeHeight * clampedAspect
+}
+
+/**
  * The pixels that will actually be drawn when `aspect` is fitted inside a box of
  * [boxWidthPx] × [boxHeightPx] — `ContentScale.Fit`'s own arithmetic, and therefore the
  * honest size to hand `decodePiImage`.
@@ -329,36 +389,44 @@ internal fun base64PrefixBytes(text: String, maxBytes: Int): ByteArray {
 }
 
 /**
- * The size a `BitmapFactory`-decodable payload states about itself, read from [bytes].
+ * The display size a `BitmapFactory`-decodable payload states about itself, read from [bytes],
+ * adjusted for EXIF orientation (orientations 5–8 swap width and height).
  *
  * Header only: no pixels are needed and none of these formats keep the size anywhere but
  * in the prologue (or, for JPEG, in the frame header), so the caller can hand a truncated
  * prefix. Null means "not one of pi's five, or the header is not in what I was given" —
  * never a guess.
  */
-internal fun readImageHeader(bytes: ByteArray): ImagePixels? = when {
-    // png: 8-byte signature, then the IHDR chunk's width/height as big-endian int32
-    // (16 and 20 — the chunk type is at 12, which is also checked so a stray signature
-    // cannot be read as an IHDR).
-    bytes.size >= 24 && u8(bytes, 0) == 0x89 && u8(bytes, 1) == 0x50 &&
-        u8(bytes, 2) == 0x4E && u8(bytes, 3) == 0x47 && fourCc(bytes, 12) == "IHDR" ->
-        plausible(be32(bytes, 16), be32(bytes, 20))
+internal fun readImageHeader(bytes: ByteArray): ImagePixels? {
+    val raw = when {
+        // png: 8-byte signature, then the IHDR chunk's width/height as big-endian int32
+        // (16 and 20 — the chunk type is at 12, which is also checked so a stray signature
+        // cannot be read as an IHDR).
+        bytes.size >= 24 && u8(bytes, 0) == 0x89 && u8(bytes, 1) == 0x50 &&
+            u8(bytes, 2) == 0x4E && u8(bytes, 3) == 0x47 && fourCc(bytes, 12) == "IHDR" ->
+            plausible(be32(bytes, 16), be32(bytes, 20))
 
-    // gif: the logical screen descriptor, little-endian uint16 at 6 and 8. This is the
-    // canvas, which is the size `BitmapFactory` returns for the first frame; a frame that
-    // is smaller than the canvas is drawn inside it by the decoder either way. The
-    // signature is six characters — the one sniff in this app that is not four
-    // (`bridge/GuestImageBytes.kt:277`) — so it is compared whole.
-    bytes.size >= 10 && String(bytes, 0, 6, Charsets.US_ASCII) in GIF_SIGNATURES ->
-        plausible(le16(bytes, 6), le16(bytes, 8))
+        // gif: the logical screen descriptor, little-endian uint16 at 6 and 8. This is the
+        // canvas, which is the size `BitmapFactory` returns for the first frame; a frame that
+        // is smaller than the canvas is drawn inside it by the decoder either way. The
+        // signature is six characters — the one sniff in this app that is not four
+        // (`bridge/GuestImageBytes.kt:277`) — so it is compared whole.
+        bytes.size >= 10 && String(bytes, 0, 6, Charsets.US_ASCII) in GIF_SIGNATURES ->
+            plausible(le16(bytes, 6), le16(bytes, 8))
 
-    bytes.size >= 26 && u8(bytes, 0) == 0x42 && u8(bytes, 1) == 0x4D -> bmpSize(bytes)
+        bytes.size >= 26 && u8(bytes, 0) == 0x42 && u8(bytes, 1) == 0x4D -> bmpSize(bytes)
 
-    bytes.size >= 22 && fourCc(bytes, 0) == "RIFF" && fourCc(bytes, 8) == "WEBP" -> webpSize(bytes)
+        bytes.size >= 22 && fourCc(bytes, 0) == "RIFF" && fourCc(bytes, 8) == "WEBP" -> webpSize(bytes)
 
-    bytes.size >= 6 && isJpegStart(bytes) -> jpegSize(bytes)
+        bytes.size >= 6 && isJpegStart(bytes) -> jpegSize(bytes)
 
-    else -> null
+        else -> null
+    } ?: return null
+    val transform = app.pi.ui.screens.PiExifOrientation.transformFor(
+        app.pi.ui.screens.PiExifOrientation.read(bytes),
+    )
+    if (!app.pi.ui.screens.PiExifOrientation.swapsAxes(transform)) return raw
+    return ImagePixels(width = raw.height, height = raw.width)
 }
 
 /**

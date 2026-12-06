@@ -1,9 +1,14 @@
 package app.pi.ui.blocks
 
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Matrix
+import android.util.Base64
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -14,6 +19,10 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -22,138 +31,87 @@ import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.pi.i18n.tr
 import app.pi.protocol.PiImage
+import app.pi.ui.screens.PiExifOrientation
 import app.pi.ui.theme.PiShapes
-import app.pi.ui.theme.PiTheme
 import app.pi.ui.theme.PiSpacing
-import android.graphics.Bitmap
-import android.graphics.BitmapFactory
-import android.util.Base64
+import app.pi.ui.theme.PiTheme
 import java.io.File
+import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 /**
- * `message-images`: one image fills the width,
- * two to four make a 2x2 grid, more than four show a grid with a `+N` badge.
- * 12dp radius.
+ * 聊天上下文区域图片展示块（用户消息气泡、工具返回截图通用）：
  *
- * **Every cell is a tap target that opens the picture.** The viewer
- * ([PiImageViewer]) is the surface F19 recorded as
- * missing — the `onImageClick` parameter it deleted is back because the thing it
- * promised now exists. The tap is handled *here*, on the cell, not by any ancestor:
- * Compose hit-tests the deepest node first, so a cell's `clickable` claims the tap
- * before a card's 展开/收起 can see it. That is the mechanism the tool card depends
- * on (see `ToolCallBlock`'s note), and it is why "tap the image" and "tap the rest
- * of the card" can be two different actions without any gesture arbitration.
- *
- * ## A thumbnail shows the whole picture
- *
- * The cells used to be a fixed 180 dp / square box with `ContentScale.Crop`, which
- * fills the box by **cutting the picture down** — the user's report was
- * 「缩略图显示的不全，缩略图也得是完整的吧」. Crop is the wrong default here: this is a
- * record of what was sent or produced, so a thumbnail that hides part of it is
- * misreporting the content, and the one thing the reader wants to check ("is this the
- * screenshot I meant?") is exactly what got trimmed.
- *
- * So the two shapes answer the two cases differently, on purpose:
- *
- *  - **one image** — the payload's own ratio ([naturalImageAspect], read out of the
- *    bytes' header before anything is decoded), capped at
- *    [SINGLE_IMAGE_MAX_HEIGHT_FRACTION] of the window's height. A lone picture is the
- *    main content of its row and letterboxing it inside a full-width square would
- *    waste the row; the cap is what keeps a 1:5 screenshot from becoming five screens
- *    tall, and past the cap `ContentScale.Fit` shows it whole, small, still tappable
- *    for the full view ([PiImageViewer]).
- *  - **two or more** — the grid keeps its equal square cells (`06 §3` 构件 12 图片网格 is
- *    a grid, and ragged row heights would stop it reading as one), and the scale moves
- *    from `Crop` to `Fit`: every picture is complete inside its cell, with the cell's
- *    own `cardBg` as the letterbox. Tidiness is what the grid is for; a complete
- *    picture is the hard requirement, and `Fit` satisfies both.
- *
- * ## The row has its final height before the picture does
- *
- * 「我速度稍稍微微快一点，这个图片会从底部直接闪现到全面露出来」 is a **row height
- * change**, and the cell used to make one every time a picture entered the viewport: its
- * box came from the *decoded* bitmap (`decoded.width / decoded.height`) and, until that
- * decode returned, from `Modifier.fillMaxSize()`. On the height axis the constraint is
- * unbounded and `fillMaxSize` passes it straight through (`FillNode.measure` computes a
- * fixed size only `if (constraints.hasBoundedHeight)`, `compose/foundation/foundation-layout
- * .../Size.kt`; checked in the `fillMaxSize` implementation this build resolves), so the
- * pre-decode height was whatever the contents measured — the labelled fallback's two
- * lines — and then the picture landed and the row jumped to the full natural height.
- * Both halves are fixed here:
- *
- *  - the box is stated from the payload's header, so it is final on the first frame and
- *    the decode cannot move it: [singleImageBoxHeightPx] is the only place a
- *    single-image row's height comes from;
- *  - the labelled fallback is no longer what sits under a running decode — the box is
- *    empty until the bitmap (or the codec's refusal) arrives, so a picture does not flash
- *    「图片 1 / image/png」 on its way in.
- *
- * The cap is an explicit `height`, not `aspectRatio(...).heightIn(max = …)`. The latter
- * reads as if it capped the row and does not: modifiers are measured outside-in, so
- * `aspectRatio` — handed an unbounded height by `fillMaxWidth` — took `width / ratio`
- * (`AspectRatioNode.findSize` → `tryMaxWidth`, which accepts any height the incoming
- * constraints allow, and `Infinity` allows every one of them) and `heightIn` only shrank
- * what was drawn *inside* that too-tall box. A 1080×2400 screenshot therefore made a row
- * as tall as the window itself with a 0.6-window card at its top: the picture was capped,
- * the row was not. Stating the height directly makes the row exactly as tall as
- * [singleImageBoxHeightPx] says — and since both of its inputs are known before the
- * decode, that height never changes either.
- *
- * The bytes are already here: `PiImage` carries base64 inline
- * (`protocol/.../Messages.kt`), so the cell decodes them with the platform codec and
- * only falls back to a labelled placeholder when the payload is not decodable.
- * Decoding runs on [Dispatchers.IO] — a base64 image is not composition work — under
- * [piImageDecodeGate], so a fling cannot start a dozen screenshot decodes at once, and is
- * sampled to the pixels that will be drawn ([fitBoxPx]) instead of to the card: a 1:5
- * screenshot in a full-width card is a narrow column in the middle, and sampling to the
- * card would decode four times the pixels that reach the screen. Each cell decodes
- * **once** per (payload, box) pair: `produceState` is keyed on both, and the
- * single-image cell's box comes from the payload's header rather than from the decoded
- * bitmap, so the "box depends on the ratio depends on the box" cycle cannot form. The
- * viewer decodes its own copy at screen size — a *second* decode, deliberately: it is a
- * different resolution for a different surface, not a repeat of the same one. That entry is
- * the viewer's **1×** picture; when the user magnifies past a threshold the viewer re-decodes
- * the *visible block* from the source instead of magnifying those pixels (`PiZoomDecodeWindow`,
- * and the class KDoc on `PiImageViewerSurface`), so a thumbnail may never be handed to either.
- *
- * @param onImageClick null keeps the cells inert, which is what a preview or a test
- *   that has no viewer to raise passes.
+ *  - **单图**：按图片头信息（含 EXIF 方向）在帧 0 直接算出实际等比展示宽高（宽图贴满容器宽，
+ *    竖屏长截图收窄至实际拟合宽度而非撑成大块灰边留白），`ContentScale.Fit` 保证 100% 完整
+ *    不裁切、零布局跳动（严禁在 `LazyColumn` 行内使用 `BoxWithConstraints`）。
+ *  - **多图**：2 张 1×2、3 张 1×3（告别畸形半行空洞）、4 张 2×2、5–9 张 3 列规整网格，
+ *    超过 9 张在末格显示 `+N` 角标；每格保持 `ContentScale.Fit` 显示全图。
+ *  - **画廊联动**：点击任意一格（包括 `+N` 格）都会把整组 [images] 与当前下标交给 [onImageClick]，
+ *    直接打开可左右滑动的多图画廊，不再有任何图片被藏死看不见。
  */
 @Composable
 fun ImageGridBlock(
     images: List<PiImage>,
     modifier: Modifier = Modifier,
-    onImageClick: ((PiImage) -> Unit)? = null,
+    onImageClick: ((List<PiImage>, Int) -> Unit)? = null,
+    maxWidthDp: Dp? = null,
+    maxSingleHeightFraction: Float = SINGLE_IMAGE_MAX_HEIGHT_FRACTION,
 ) {
     if (images.isEmpty()) return
+    val density = LocalDensity.current
+    val screenWidthDp = LocalConfiguration.current.screenWidthDp
+    val screenHeightDp = LocalConfiguration.current.screenHeightDp
+    val availableWidthDp = (maxWidthDp ?: (screenWidthDp.dp - PiSpacing.pageHorizontal * 2)).coerceAtLeast(120.dp)
     val spacing = PiSpacing.gutter
 
     if (images.size == 1) {
-        // No `aspectRatio` here: the cell takes its height from the payload's own header
-        // (see [ImageCell]'s `naturalAspect`). The caller's modifier is applied like it is
-        // for the grid below — it used to be dropped on this branch, which is how a tool
-        // card's lone screenshot lost the `top` padding every other block kept.
-        ImageCell(
-            image = images[0],
+        val image = images[0]
+        val headerAspect = remember(image.base64) { naturalImageAspect(image.base64) }
+        val maxWidthPx = with(density) { availableWidthDp.roundToPx() }
+        val capPx = with(density) { (screenHeightDp * maxSingleHeightFraction).dp.roundToPx() }
+        val minWidthPx = with(density) { SINGLE_IMAGE_MIN_WIDTH.roundToPx() }
+        val boxAspect = headerAspect ?: SINGLE_IMAGE_FALLBACK_ASPECT
+        val displayBox = singleImageDisplayBoxPx(
+            maxWidthPx = maxWidthPx,
+            maxHeightPx = capPx,
+            aspect = boxAspect,
+            minWidthPx = minWidthPx,
+        )
+        val displayWidthDp = with(density) { displayBox.width.toDp() }
+        val displayHeightDp = with(density) { displayBox.height.toDp() }
+
+        DecodedImageSurface(
+            image = image,
             index = 0,
-            modifier = modifier.fillMaxWidth(),
-            onClick = onImageClick,
-            naturalAspect = true,
+            targetWidthPx = displayBox.width,
+            targetHeightPx = displayBox.height,
+            headerAspect = headerAspect,
+            shape = PiShapes.cardInner,
+            modifier = modifier.size(width = displayWidthDp, height = displayHeightDp),
+            onClick = onImageClick?.let { open -> { open(images, 0) } },
         )
         return
     }
 
-    val visible = if (images.size > MAX_GRID_IMAGES) MAX_GRID_IMAGES else images.size
+    val visible = images.size.coerceAtMost(MAX_GRID_IMAGES)
+    val columns = imageGridColumns(visible)
+    val cellWidthDp = ((availableWidthDp - spacing * (columns - 1)) / columns.toFloat()).coerceAtLeast(64.dp)
+    val cellPx = with(density) { cellWidthDp.roundToPx() }
+
     Column(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(spacing),
@@ -161,8 +119,11 @@ fun ImageGridBlock(
         var index = 0
         while (index < visible) {
             val remaining = visible - index
-            val inRow = if (remaining >= 2) 2 else 1
-            Row(horizontalArrangement = Arrangement.spacedBy(spacing)) {
+            val inRow = remaining.coerceAtMost(columns)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(spacing),
+            ) {
                 for (slot in 0 until inRow) {
                     val position = index + slot
                     val overflow = if (position == visible - 1 && images.size > MAX_GRID_IMAGES) {
@@ -170,71 +131,127 @@ fun ImageGridBlock(
                     } else {
                         0
                     }
-                    ImageCell(
-                        image = images[position],
+                    val image = images[position]
+                    val headerAspect = remember(image.base64) { naturalImageAspect(image.base64) }
+                    DecodedImageSurface(
+                        image = image,
                         index = position,
+                        targetWidthPx = cellPx,
+                        targetHeightPx = cellPx,
+                        headerAspect = headerAspect,
+                        overflow = overflow,
+                        shape = PiShapes.cardInner,
                         modifier = Modifier
                             .weight(1f)
                             .aspectRatio(1f),
-                        overflow = overflow,
-                        onClick = onImageClick,
+                        onClick = onImageClick?.let { open -> { open(images, position) } },
                     )
                 }
-                if (inRow == 1) Spacer(Modifier.weight(1f))
+                for (empty in inRow until columns) {
+                    Spacer(Modifier.weight(1f))
+                }
             }
             index += inRow
         }
     }
 }
 
+/**
+ * 专注折叠模式（Compact Trace）专属紧凑图片带：
+ *  - 单图：紧凑等比缩略卡片（高度封顶 148dp），一眼看清又不抢正文视觉焦点；
+ *  - 多图：恒定 96dp 高度横向胶片带，所有图片全部可见可横向滑动（不隐藏、不裁切），
+ *    点击任意一张直接打开整组多图画廊并定位到该张。
+ */
 @Composable
-private fun ImageCell(
+internal fun CompactActivityImageStrip(
+    images: List<PiImage>,
+    maxWidthDp: Dp,
+    modifier: Modifier = Modifier,
+    onImageClick: ((List<PiImage>, Int) -> Unit)? = null,
+) {
+    if (images.isEmpty()) return
+    val density = LocalDensity.current
+    val safeMaxWidthDp = maxWidthDp.coerceAtLeast(120.dp)
+
+    if (images.size == 1) {
+        val image = images[0]
+        val headerAspect = remember(image.base64) { naturalImageAspect(image.base64) }
+        val maxWidthPx = with(density) { safeMaxWidthDp.roundToPx() }
+        val capPx = with(density) { COMPACT_SINGLE_MAX_HEIGHT.roundToPx() }
+        val minWidthPx = with(density) { 84.dp.roundToPx() }
+        val displayBox = singleImageDisplayBoxPx(
+            maxWidthPx = maxWidthPx,
+            maxHeightPx = capPx,
+            aspect = headerAspect ?: SINGLE_IMAGE_FALLBACK_ASPECT,
+            minWidthPx = minWidthPx,
+        )
+        DecodedImageSurface(
+            image = image,
+            index = 0,
+            targetWidthPx = displayBox.width,
+            targetHeightPx = displayBox.height,
+            headerAspect = headerAspect,
+            shape = COMPACT_STRIP_SHAPE,
+            modifier = modifier.size(
+                width = with(density) { displayBox.width.toDp() },
+                height = with(density) { displayBox.height.toDp() },
+            ),
+            onClick = onImageClick?.let { open -> { open(images, 0) } },
+        )
+        return
+    }
+
+    val stripHeightDp = COMPACT_MULTI_STRIP_HEIGHT
+    val stripHeightPx = with(density) { stripHeightDp.roundToPx() }
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        images.forEachIndexed { idx, image ->
+            val headerAspect = remember(image.base64) { naturalImageAspect(image.base64) }
+            val cardWidthDp = compactStripCardWidthDp(headerAspect, stripHeightDp.value).dp
+            val cardWidthPx = with(density) { cardWidthDp.roundToPx() }
+            DecodedImageSurface(
+                image = image,
+                index = idx,
+                targetWidthPx = cardWidthPx,
+                targetHeightPx = stripHeightPx,
+                headerAspect = headerAspect,
+                badgeIndex = if (images.size >= 3) idx + 1 else null,
+                shape = COMPACT_STRIP_SHAPE,
+                modifier = Modifier
+                    .width(cardWidthDp)
+                    .height(stripHeightDp),
+                onClick = onImageClick?.let { open -> { open(images, idx) } },
+            )
+        }
+    }
+}
+
+@Composable
+private fun DecodedImageSurface(
     image: PiImage,
     index: Int,
+    targetWidthPx: Int,
+    targetHeightPx: Int,
+    headerAspect: Float?,
+    shape: RoundedCornerShape,
     modifier: Modifier = Modifier,
     overflow: Int = 0,
-    onClick: ((PiImage) -> Unit)? = null,
-    /**
-     * Size the box from the payload's own header (the single-image case) and cap that
-     * height at [SINGLE_IMAGE_MAX_HEIGHT_FRACTION] of the window, instead of filling the
-     * box the caller imposed. The picture is drawn with `Fit` either way, so the cap
-     * letterboxes rather than crops.
-     */
-    naturalAspect: Boolean = false,
+    badgeIndex: Int? = null,
+    onClick: (() -> Unit)? = null,
 ) {
     val palette = PiTheme.palette
-    val density = LocalDensity.current
-    // The cap, in pixels. A single image's cell is `fillMaxWidth()` inside a `Column`, so
-    // its incoming height constraint is infinite and cannot be the box's height; the
-    // window is the honest ceiling, and no transcript picture is ever drawn taller than
-    // this fraction of it.
-    val capPx = with(density) {
-        (LocalConfiguration.current.screenHeightDp * SINGLE_IMAGE_MAX_HEIGHT_FRACTION).dp.roundToPx()
-    }
-    // The picture's shape, read out of its own bytes before anything is decoded: this is
-    // what lets the box below be final on the first frame. The four fixed-prologue formats
-    // need 32 decoded bytes; only a JPEG pays for the walk behind its EXIF segment
-    // ([naturalImageAspect]).
-    val headerAspect = remember(image.base64) { naturalImageAspect(image.base64) }
-    // Compute deterministic pixel dimensions from screenWidthDp (no BoxWithConstraints / SubcomposeLayout
-    // inside chat LazyColumn rows — prevents measurement-pass scroll bounce).
-    val screenWidthDp = LocalConfiguration.current.screenWidthDp
-    val contentWidthDp = (screenWidthDp.dp - PiSpacing.pageHorizontal * 2).coerceAtLeast(160.dp)
-    val cellWidthDp = if (naturalAspect) contentWidthDp else ((contentWidthDp - PiSpacing.gutter) / 2f).coerceAtLeast(80.dp)
-    val targetWidthPx = with(density) { cellWidthDp.roundToPx() }
-    val boxAspect = if (naturalAspect) headerAspect ?: SINGLE_IMAGE_FALLBACK_ASPECT else 1f
-    val boxHeightPx = if (naturalAspect) {
-        singleImageBoxHeightPx(targetWidthPx, boxAspect, capPx)
-    } else {
-        targetWidthPx.coerceAtMost(capPx)
-    }
-    // Sampled to what will be drawn, not to the card it sits in (see [fitBoxPx]).
-    val sample = fitBoxPx(targetWidthPx, boxHeightPx, headerAspect ?: boxAspect)
+    val boxAspect = if (targetHeightPx > 0) targetWidthPx.toFloat() / targetHeightPx else 1f
+    val sample = fitBoxPx(targetWidthPx, targetHeightPx, headerAspect ?: boxAspect)
     val state by produceState<CellImage>(
         CellImage.Pending,
         image.base64,
-        targetWidthPx,
-        boxHeightPx,
+        sample.width,
+        sample.height,
     ) {
         value = CellImage.Ready(
             withContext(Dispatchers.IO) {
@@ -247,156 +264,125 @@ private fun ImageCell(
         )
     }
     val decoded = (state as? CellImage.Ready)?.bitmap
-    Box(modifier) {
-        Surface(
-            modifier = Modifier
-                .then(
-                    if (naturalAspect) {
-                        Modifier
-                            .fillMaxWidth()
-                            .height(with(density) { boxHeightPx.toDp() })
-                    } else {
-                        Modifier.fillMaxSize()
-                    },
-                )
-                .then(
-                    if (onClick == null) {
-                        Modifier
-                    } else {
-                        Modifier.clickable(
-                            onClickLabel = tr("查看大图", "View full image"),
-                            onClick = { onClick(image) },
-                        )
-                    },
-                ),
-            shape = PiShapes.cardInner,
-            color = palette.cardBg,
-            border = BorderStroke(PiSpacing.hairline, palette.borderMuted.copy(alpha = 0.5f)),
-        ) {
-            Box(contentAlignment = Alignment.Center) {
-                if (decoded != null) {
-                    Image(
-                        bitmap = decoded.asImageBitmap(),
-                        contentDescription = tr("第 ${index + 1} 张图片，点击查看大图", "Image ${index + 1}, tap to view full size"),
-                        // `Fit`, never `Crop`: a thumbnail that hides part of the picture
-                        // is the defect this replaces. The box's own `cardBg` is the
-                        // letterbox.
-                        contentScale = ContentScale.Fit,
-                        modifier = Modifier.fillMaxSize(),
+    val isGif = remember(image.mimeType) {
+        image.mimeType.substringBefore(';').trim().equals("image/gif", ignoreCase = true)
+    }
+
+    Surface(
+        modifier = modifier
+            .clip(shape)
+            .then(
+                if (onClick == null) {
+                    Modifier
+                } else {
+                    Modifier.clickable(
+                        onClickLabel = tr("查看大图", "View full image"),
+                        onClick = onClick,
                     )
-                } else if (state is CellImage.Ready) {
-                    // Only for bytes the platform codec refuses, and only once it has
-                    // actually refused them: while the decode is still running the box
-                    // above is already its final size and stays empty, which is what keeps
-                    // a picture from flashing this label on its way in. The label states
-                    // the mime type rather than showing an unlabelled empty box.
-                    Column(
-                        modifier = Modifier.padding(PiSpacing.inline),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                    ) {
-                        Text(
-                            text = tr("图片 ${index + 1}", "Image ${index + 1}"),
-                            style = PiTheme.text.monoSmall,
-                            // The whole placeholder is pi's image **fallback** — the text a terminal
-                            // that cannot show a picture prints in its place — and pi paints that
-                            // string with `toolOutput`:
-                            //   `new Image(…, { fallbackColor: (s) => theme.fg("toolOutput", s) }, …)`
-                            // (`modes/interactive/components/tool-execution.js:307`). Both lines take
-                            // it; leaving one of them `muted` would split one label across two colours
-                            // that neither v2 nor pi draws.
-                            color = palette.toolOutput,
-                        )
-                        Text(
-                            text = image.mimeType.ifEmpty { "image" },
-                            // A MIME type is a machine identifier, and the placeholder above is
-                            // already in the machine face: v2 draws both halves of this label in
-                            // one monospace span (`direction-b-v2.html:854`, `className="mono
-                            // t12 c-muted"` — 「第 N 张图片<br/>image/png」). `meta` split one label
-                            // across two voices.
-                            style = PiTheme.text.monoSmall,
-                            // Same fallback token as the line above (pi's `fallbackColor`), which is
-                            // also what the derived `metaOnCard` it replaced was standing in for.
-                            color = palette.toolOutput,
-                        )
-                    }
+                },
+            ),
+        shape = shape,
+        color = palette.cardBg,
+        border = BorderStroke(PiSpacing.hairline, palette.borderMuted.copy(alpha = 0.5f)),
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            if (decoded != null) {
+                Image(
+                    bitmap = decoded.asImageBitmap(),
+                    contentDescription = tr("第 ${index + 1} 张图片，点击查看大图", "Image ${index + 1}, tap to view full size"),
+                    // 永远保持 Fit，缩略图必须完整呈现整张图内容，不裁切关键信息。
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            } else if (state is CellImage.Ready) {
+                Column(
+                    modifier = Modifier.padding(PiSpacing.inline),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Text(
+                        text = tr("图片 ${index + 1}", "Image ${index + 1}"),
+                        style = PiTheme.text.monoSmall,
+                        color = palette.toolOutput,
+                    )
+                    Text(
+                        text = image.mimeType.ifEmpty { "image" },
+                        style = PiTheme.text.monoSmall,
+                        color = palette.toolOutput,
+                    )
                 }
-                if (overflow > 0) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(androidx.compose.ui.graphics.Color.Black.copy(alpha = 0.54f)),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text = "+$overflow",
-                            style = PiTheme.text.mono.copy(
-                                fontSize = 18.sp,
-                                lineHeight = 22.sp,
-                                fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
-                            ),
-                            color = androidx.compose.ui.graphics.Color(0xFFF7F8FA),
-                        )
-                    }
+            }
+
+            if (isGif && overflow <= 0) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(5.dp)
+                        .clip(RoundedCornerShape(5.dp))
+                        .background(Color.Black.copy(alpha = 0.62f))
+                        .padding(horizontal = 5.dp, vertical = 1.dp),
+                ) {
+                    Text(
+                        text = "GIF",
+                        style = PiTheme.text.monoSmall.copy(
+                            fontSize = 10.sp,
+                            lineHeight = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        ),
+                        color = Color.White,
+                    )
+                }
+            }
+
+            if (badgeIndex != null && overflow <= 0) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(5.dp)
+                        .clip(RoundedCornerShape(5.dp))
+                        .background(Color.Black.copy(alpha = 0.54f))
+                        .padding(horizontal = 5.dp, vertical = 1.dp),
+                ) {
+                    Text(
+                        text = badgeIndex.toString(),
+                        style = PiTheme.text.monoSmall.copy(
+                            fontSize = 10.sp,
+                            lineHeight = 13.sp,
+                            fontWeight = FontWeight.Medium,
+                        ),
+                        color = Color.White,
+                    )
+                }
+            }
+
+            if (overflow > 0) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.Black.copy(alpha = 0.56f)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = "+$overflow",
+                        style = PiTheme.text.mono.copy(
+                            fontSize = 18.sp,
+                            lineHeight = 22.sp,
+                            fontWeight = FontWeight.Bold,
+                        ),
+                        color = Color(0xFFF7F8FA),
+                    )
                 }
             }
         }
     }
 }
 
-/**
- * One cell's picture, with "not decoded yet" told apart from "the platform codec refused
- * these bytes".
- *
- * The distinction is a sizing requirement, not bookkeeping. The labelled fallback belongs
- * to bytes that cannot be a picture, and showing it while a decode is still running is
- * what the cell used to do — on a decode that takes a tenth of a second that is a visible
- * flash of 「图片 1 / image/png」 exactly where the picture is about to appear. A
- * `produceState<Bitmap?>` whose initial value is `null` cannot express the difference
- * (both "in flight" and "failed" read as null), so the cell's state is three-valued and
- * the pending case draws an empty box of the final size.
- */
 private sealed interface CellImage {
-    /** The decode is still running — or still queued behind [piImageDecodeGate]. */
     data object Pending : CellImage
-
-    /** The decode finished; [bitmap] is null when the bytes are not decodable. */
     data class Ready(val bitmap: Bitmap?) : CellImage
 }
 
 /**
- * Decoded from the wire's inline base64; null keeps the labelled placeholder.
- *
- * Shared with the composer's attachment preview (`ChatScreen`) **and** with the
- * full-screen viewer: both directions of the same wire value (`PiImage`) must use
- * one decoder, or a picture that renders in the transcript could fail in the
- * thumbnail for no visible reason — and a viewer with its own decoder is how the
- * two would end up disagreeing about what an image is.
- *
- * [targetWidth]/[targetHeight] are a **bounding box in pixels**; `0` (the default,
- * and what the composer's preview passes) means "the natural size". When a box is
- * given the decode is sampled with Android's `inSampleSize`, so the result stays
- * within 2× of the box on each axis. That matters because these bytes are a
- * full-resolution screenshot as often as not: a 1080×2400 ARGB result is ~10 MB
- * decoded, and the viewer (one screen) would otherwise pay for all of it. The cell
- * hands in [fitBoxPx] — the pixels that will actually be drawn inside its card, which is
- * smaller than the card whenever the picture is much taller or wider than it — so the
- * transcript never decodes a full-width bitmap to paint a narrow column.
- *
- * The box rule is Android's canonical one (halve while **both** axes still cover the
- * box), which never decodes below what will be drawn — but it is blind to aspect
- * ratio, and `inSampleSize` is uniform. A 1:5 screenshot in a square grid cell would
- * therefore decode at full resolution: 1080×5400 is ~23 MB, and four of them in one
- * grid is an out-of-memory on a mid-range phone. So one more rule bounds the **area**
- * at [DECODE_AREA_BUDGET_FACTOR] box-areas; it can only ever fire for a picture whose
- * aspect ratio is nothing like its box, and it does not touch the normal case at all.
- *
- * The bytes themselves: `PiImage` 是 wire 的形状（inline base64），所以这条入口自己解一次
- * base64 再交给 [decodePiImageBytes] —— 采样、面积预算、`inJustDecodeBounds` 那一套都在那里，
- * 两个入口共用同一份（见 [decodePiImageFile]）。
- *
- * 解码之前先过 [encodedImageWithinBudget] 那把 8 MiB 的尺子（[MAX_INLINE_IMAGE_BYTES]）：这条
- * 入口的 base64 是**整份**解出来的，没有上限时一份超大 payload 就是一次没有边界的分配。超限的
- * 答案与「平台解码器不认这些字节」完全一样（null），所以两个调用点各自的回退文案不用变。
+ * Decoded from the wire's inline base64 (with EXIF orientation normalized); null keeps the placeholder.
  */
 internal fun decodePiImage(base64: String, targetWidth: Int = 0, targetHeight: Int = 0): Bitmap? {
     if (!encodedImageWithinBudget(base64DecodedBytes(base64.length))) return null
@@ -406,14 +392,7 @@ internal fun decodePiImage(base64: String, targetWidth: Int = 0, targetHeight: I
 }
 
 /**
- * 同一把解码器，吃**已经在这边的字节**：工作区/文件查看器里的图片是磁盘上的一个文件。
- *
- * 为什么不让调用方自己 base64 一下再交给 [decodePiImage]：一张手机截图 2–10 MB，多一趟
- * 编码 + 解码就是多一份峰值内存，而两种来源真正不同的只有"字节从哪来"。采样与面积预算
- * 一行未动，仍在 [decodePiImageBytes] 里。
- *
- * 同一个 8 MiB 尺子，但这次量的是**文件本身**（`length()`，一次 stat）而不是 base64 长度：
- * 这条路上最贵的错法是一个几百 MB 的文件名以 `.png` 结尾，`readBytes()` 会照单全收。
+ * Decoded from a local host file (with EXIF orientation normalized and 8 MiB encoded guard).
  */
 internal fun decodePiImageFile(file: File, targetWidth: Int = 0, targetHeight: Int = 0): Bitmap? {
     if (!encodedImageWithinBudget(file.length())) return null
@@ -422,49 +401,64 @@ internal fun decodePiImageFile(file: File, targetWidth: Int = 0, targetHeight: I
         ?.let { bytes -> decodePiImageBytes(bytes, targetWidth, targetHeight) }
 }
 
-/** 解码本身：wire 与宿主文件都走这里，所以"一次解码"这件事只有一份实现。 */
+/**
+ * 统一位图解码入口：wire base64 与宿主文件共用，内含 SVG 栅格化、按框降采样、面积预算守卫，
+ * 以及 EXIF 方向自动摆正（解决竖拍快路径 JPEG 在缩略图与全屏查看器中侧倒的问题）。
+ */
 private fun decodePiImageBytes(bytes: ByteArray, targetWidth: Int, targetHeight: Int): Bitmap? =
     runCatching {
-        // SVG 不是 BitmapFactory 认得的格式：交给 AndroidSVG 栅格化（查看器按 2× 画布宽画，缩放时不糊）。
         if (app.pi.bridge.GuestImageBytes.looksLikeSvg(bytes)) {
             return@runCatching app.pi.bridge.rasterizeSvg(bytes, targetWidth * 2, allowUpscaleFactor = 8f)
         }
-        if (targetWidth <= 0 || targetHeight <= 0) {
-            return@runCatching BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+        val transform = PiExifOrientation.transformFor(PiExifOrientation.read(bytes))
+        val swapsAxes = PiExifOrientation.swapsAxes(transform)
+        val raw = if (targetWidth <= 0 || targetHeight <= 0) {
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+        } else {
+            val reqW = if (swapsAxes) targetHeight else targetWidth
+            val reqH = if (swapsAxes) targetWidth else targetHeight
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@runCatching null
+            var width = bounds.outWidth
+            var height = bounds.outHeight
+            var sample = 1
+            while (width / 2 >= reqW && height / 2 >= reqH) {
+                width /= 2
+                height /= 2
+                sample *= 2
+            }
+            val budget = reqW.toLong() * reqH.toLong() * DECODE_AREA_BUDGET_FACTOR
+            while (width >= 2 && height >= 2 && width.toLong() * height > budget) {
+                width /= 2
+                height /= 2
+                sample *= 2
+            }
+            val options = BitmapFactory.Options().apply { inSampleSize = sample }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
+        } ?: return@runCatching null
+
+        if (transform == PiExifOrientation.Transform.NONE) return@runCatching raw
+        val matrix = Matrix().apply {
+            setValues(PiExifOrientation.matrixFor(transform, raw.width, raw.height))
         }
-        // Pass one reads the header only (`inJustDecodeBounds`), which is how the
-        // sampling factor is chosen before any pixels are allocated.
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@runCatching null
-        var width = bounds.outWidth
-        var height = bounds.outHeight
-        var sample = 1
-        while (width / 2 >= targetWidth && height / 2 >= targetHeight) {
-            width /= 2
-            height /= 2
-            sample *= 2
+        val oriented = runCatching {
+            Bitmap.createBitmap(raw, 0, 0, raw.width, raw.height, matrix, false)
+        }.getOrNull()
+        if (oriented != null && oriented !== raw) {
+            raw.recycle()
+            oriented
+        } else {
+            raw
         }
-        // The aspect guard (see the KDoc): a decoded bitmap may not exceed
-        // [DECODE_AREA_BUDGET_FACTOR] times the box's area, whatever its shape.
-        val budget = targetWidth.toLong() * targetHeight.toLong() * DECODE_AREA_BUDGET_FACTOR
-        while (width >= 2 && height >= 2 && width.toLong() * height > budget) {
-            width /= 2
-            height /= 2
-            sample *= 2
-        }
-        val options = BitmapFactory.Options().apply { inSampleSize = sample }
-        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
     }.getOrNull()
 
-/**
- * How much area a decoded bitmap may cover, in multiples of its requested box.
- *
- * Android's box rule already allows up to 4× (it halves only while *both* axes still
- * cover the box), so 4 is the value that binds the aspect-ratio case without ever
- * changing a normal one — see [decodePiImage].
- */
 private const val DECODE_AREA_BUDGET_FACTOR = 4L
 
-/** Spec cap: more than four images collapse into a grid with a `+N` badge. */
-private const val MAX_GRID_IMAGES = 4
+/** 最多展示 3×3 = 9 张缩略图，超出部分由末格 `+N` 表示且点击可滑动浏览全组。 */
+private const val MAX_GRID_IMAGES = 9
+
+private val SINGLE_IMAGE_MIN_WIDTH = 96.dp
+private val COMPACT_SINGLE_MAX_HEIGHT = 148.dp
+private val COMPACT_MULTI_STRIP_HEIGHT = 96.dp
+private val COMPACT_STRIP_SHAPE = RoundedCornerShape(10.dp)

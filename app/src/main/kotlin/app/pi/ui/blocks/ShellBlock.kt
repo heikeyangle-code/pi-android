@@ -88,8 +88,8 @@ internal fun ShellBlock(
     item: ToolCall,
     modifier: Modifier = Modifier,
     defaultExpanded: Boolean = false,
-    /** A tap on a returned image opens it full screen ([PiImageViewer]). */
-    onImageClick: ((PiImage) -> Unit)? = null,
+    /** A tap on a returned image opens the gallery ([PiImageViewer]) at the tapped index. */
+    onImageClick: ((List<PiImage>, Int) -> Unit)? = null,
     /**
      * `UiState.nowMs`: the ViewModel's 1 Hz coarse clock, non-null exactly while a
      * tool card is pending. Null keeps the pre-clock behaviour (one read per

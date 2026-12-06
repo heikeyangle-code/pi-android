@@ -523,4 +523,46 @@ class TailFollowTest {
         assertTrue(shouldAnchorCollapsedRow(rowOffset = -29, viewportStartOffset = -28))
         assertTrue(shouldAnchorCollapsedRow(rowOffset = -420, viewportStartOffset = -28))
     }
+
+    @Test
+    fun `countRowsAfterTailKey returns zero when older history is prepended at head`() {
+        val before = listOf("r1", "r2", "r3")
+        val seenTail = before.last()
+        assertEquals(0, countRowsAfterTailKey(before, seenTail))
+
+        // Prepending 50 older history rows at the top MUST keep unread count at 0!
+        val afterPrepend = (1..50).map { "old-$it" } + before
+        assertEquals(0, countRowsAfterTailKey(afterPrepend, seenTail))
+
+        // Appending 2 truly new visible rows at the bottom yields exactly 2.
+        val afterAppend = afterPrepend + listOf("new-1", "new-2")
+        assertEquals(2, countRowsAfterTailKey(afterAppend, seenTail))
+
+        // Null / missing tail key or empty list never fabricates unread counts.
+        assertEquals(0, countRowsAfterTailKey(afterAppend, null))
+        assertEquals(0, countRowsAfterTailKey(afterAppend, "unknown-key"))
+        assertEquals(0, countRowsAfterTailKey(emptyList(), seenTail))
+    }
+
+    @Test
+    fun `shouldShowScrollToTop uses distance hysteresis for both short and tall rows`() {
+        val vh = 1000
+        // Cannot scroll backward -> always hidden regardless of previous state.
+        assertFalse(shouldShowScrollToTop(currentlyShown = true, canScrollBackward = false, firstVisibleIndex = 5, firstVisibleOffsetPx = 0, viewportHeightPx = vh))
+        assertFalse(shouldShowScrollToTop(currentlyShown = false, canScrollBackward = false, firstVisibleIndex = 0, firstVisibleOffsetPx = 2000, viewportHeightPx = vh))
+
+        // Shallow scroll on short messages does not summon button prematurely.
+        assertFalse(shouldShowScrollToTop(currentlyShown = false, canScrollBackward = true, firstVisibleIndex = 2, firstVisibleOffsetPx = 100, viewportHeightPx = vh))
+
+        // Deep enough by item index -> appears.
+        assertTrue(shouldShowScrollToTop(currentlyShown = false, canScrollBackward = true, firstVisibleIndex = 4, firstVisibleOffsetPx = 0, viewportHeightPx = vh))
+
+        // Single giant multi-screen first message (index 0, > 1.1x viewport scrolled) -> appears!
+        assertTrue(shouldShowScrollToTop(currentlyShown = false, canScrollBackward = true, firstVisibleIndex = 0, firstVisibleOffsetPx = 1200, viewportHeightPx = vh))
+
+        // Hysteresis keeps it steady inside the deadband, then hides near the very top.
+        assertTrue(shouldShowScrollToTop(currentlyShown = true, canScrollBackward = true, firstVisibleIndex = 2, firstVisibleOffsetPx = 0, viewportHeightPx = vh))
+        assertTrue(shouldShowScrollToTop(currentlyShown = true, canScrollBackward = true, firstVisibleIndex = 0, firstVisibleOffsetPx = 500, viewportHeightPx = vh))
+        assertFalse(shouldShowScrollToTop(currentlyShown = true, canScrollBackward = true, firstVisibleIndex = 0, firstVisibleOffsetPx = 100, viewportHeightPx = vh))
+    }
 }

@@ -96,16 +96,17 @@ class TermuxProvisioner(
         revision: String,
         apkStamp: String,
         rebuild: Boolean = false,
+        repair: Boolean = false,
         onStep: (RuntimeProvisioner.Step) -> Unit = {},
     ) {
         val mode = when {
             rebuild -> RuntimeProvisioner.InstallMode.Rebuild
-            isReady(paths) -> RuntimeProvisioner.InstallMode.Update
+            repair || isReady(paths) -> RuntimeProvisioner.InstallMode.Update
             else -> RuntimeProvisioner.InstallMode.FirstInstall
         }
         val expectedStamp = expectedReadyStamp(revision, apkStamp)
 
-        if (!rebuild && isReady(paths)) {
+        if (!rebuild && !repair && isReady(paths)) {
             val currentStamp = runCatching { paths.readyStampFile.readText().trim() }.getOrNull()
             if (currentStamp == expectedStamp) {
                 paths.prepareSkeleton()
@@ -152,8 +153,16 @@ class TermuxProvisioner(
 
         if (rebuild) {
             wipeVolatileTermuxTree()
+        } else if (repair) {
+            // Non-destructive repair: re-extract Pi engine, sdk-host, and APT relocation hook
+            // while preserving bootstrap, installed pkg packages, and $HOME user data.
+            runCatching { paths.engineStampFile.delete() }
+            runCatching { paths.readyStampFile.delete() }
         }
         paths.prepareSkeleton()
+        if (repair && TermuxBootstrapInstaller.isInstalled(paths)) {
+            runCatching { TermuxRelocation.installAptRelocationHook(paths) }
+        }
 
         // Fast-path: if neither bootstrap nor toolchain is complete, try CI prebuilt single-bundle first.
         var installedFromPrebuilt = false

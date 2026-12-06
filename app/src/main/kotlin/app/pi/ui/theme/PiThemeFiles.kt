@@ -841,11 +841,16 @@ object PiThemeLoader {
     private fun hostPathOf(entry: String, agentDir: File, workspace: File): File? {
         val path = entry.trim()
         if (path.isEmpty() || path.contains('*') || path.startsWith("!")) return null
-        val agentPrefixes = listOf("/root/.pi/agent/", "~/.pi/agent/")
+        val agentAbs = agentDir.absolutePath.trimEnd('/')
+        val agentNorm = app.pi.runtime.termux.TermuxPaths.normalizeAndroidDataPath(agentAbs)
+        val agentPrefixes = listOf("/root/.pi/agent/", "~/.pi/agent/", "$agentAbs/", "$agentNorm/")
         for (prefix in agentPrefixes) {
             if (path.startsWith(prefix)) return File(agentDir, path.removePrefix(prefix))
         }
-        if (path == "/root/.pi/agent" || path == "~/.pi/agent") return agentDir
+        if (path == "/root/.pi/agent" || path == "~/.pi/agent" || path == agentAbs || path == agentNorm) return agentDir
+        if (path.startsWith("/data/data/") || path.startsWith("/data/user/")) {
+            return File(path).takeIf { it.exists() }
+        }
         if (path.startsWith('/')) return null
         return File(workspace, path.removePrefix("./"))
     }

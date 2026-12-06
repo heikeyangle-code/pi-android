@@ -51,6 +51,42 @@ class HostEngineApi(private val commands: HostCommands) {
         return RawEntriesPage(entries, leafId)
     }
 
+    /**
+     * 按官方 Pi SDK `sessionManager.getBranch()` 倒序游标分页读取**当前活跃分支**的历史记录：
+     *  - `branchOnly = true`：天然过滤已废弃的 `/tree` 分支，只返回根到 `leafId` 路径；
+     *  - `beforeId = null`：取最新一页（普通会话 1 次调用拿全量，超长/多图会话按安全预算切片）；
+     *  - `beforeId != null`：无缝向更早翻页，绝不碰磁盘物理字节偏移，Ubuntu/Termux 双系统一致。
+     */
+    suspend fun getBranchPage(
+        beforeId: String? = null,
+        limit: Int = 120,
+        maxChars: Int = 6_000_000,
+    ): RawEntriesPage {
+        val data = guarded("session.entries") {
+            commands.client.callObject(
+                "session.entries",
+                obj {
+                    put("branchOnly", JsonPrimitive(true))
+                    beforeId?.let { put("beforeId", JsonPrimitive(it)) }
+                    put("limit", JsonPrimitive(limit))
+                    put("maxChars", JsonPrimitive(maxChars))
+                },
+            )
+        }
+        val entries = (data["entries"] as? JsonArray)?.mapNotNull { it as? JsonObject } ?: emptyList()
+        val leafId = (data["leafId"] as? JsonPrimitive)?.takeIf { it.isString }?.content
+        val hasMore = (data["hasMore"] as? JsonPrimitive)?.content == "true"
+        val nextBeforeId = (data["nextBeforeId"] as? JsonPrimitive)?.takeIf { it.isString }?.content
+        val totalCount = (data["totalCount"] as? JsonPrimitive)?.content?.toIntOrNull() ?: entries.size
+        return RawEntriesPage(
+            entries = entries,
+            leafId = leafId,
+            hasMore = hasMore,
+            nextBeforeId = nextBeforeId,
+            totalCount = totalCount,
+        )
+    }
+
     suspend fun getTree(): PiResponses.TreePage = required("session.tree", PiResponses.tree(read("session.tree")))
 
     suspend fun getForkMessages(): List<PiResponses.ForkMessage> = PiResponses.forkMessages(read("session.forkMessages"))
@@ -278,8 +314,14 @@ class HostEngineApi(private val commands: HostCommands) {
     }
 }
 
-/** [HostEngineApi.getEntriesRaw] 的答案：pi 的原始条目加它的 `leafId`。 */
-data class RawEntriesPage(val entries: List<JsonObject>, val leafId: String?)
+/** [HostEngineApi.getEntriesRaw] / [HostEngineApi.getBranchPage] 的答案：pi 原始条目与分页游标。 */
+data class RawEntriesPage(
+    val entries: List<JsonObject>,
+    val leafId: String?,
+    val hasMore: Boolean = false,
+    val nextBeforeId: String? = null,
+    val totalCount: Int = entries.size,
+)
 
 private inline fun obj(build: MutableMap<String, JsonElement>.() -> Unit): JsonObject =
     JsonObject(LinkedHashMap<String, JsonElement>().apply(build))

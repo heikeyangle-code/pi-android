@@ -22,6 +22,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -39,6 +40,7 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -56,12 +58,13 @@ import app.pi.protocol.ToolStatus
 import app.pi.protocol.TranscriptItem
 import app.pi.ui.blocks.BlockColumn
 import app.pi.ui.blocks.BlockRenderer
+import app.pi.ui.blocks.CompactActivityImageStrip
 import app.pi.ui.blocks.DiffStatsBadges
 import app.pi.ui.blocks.LocalInActivitySpine
 import app.pi.ui.blocks.ToggleContent
-import app.pi.ui.blocks.ToolImages
 import app.pi.ui.blocks.formatDuration
 import app.pi.ui.blocks.toolBlocked
+import app.pi.ui.theme.PiSpacing
 import app.pi.ui.theme.PiTheme
 
 private val ACTIVITY_BAR_SHAPE = RoundedCornerShape(10.dp)
@@ -74,9 +77,10 @@ private val SPINE_CONTENT_INDENT = 16.dp
  * Keeps the assistant's prose visually dominant while folding intermediate thinking + tool calls
  * into a single serene, hairline-framed summary bar:
  *  - Running: breathing status dot + live active action + step count (constant 1-line height).
- *  - Settled: natural semantic summary + optional `+N −M` diff badge + quiet duration + chevron.
- *  - Safety: failed steps surface an error tint + 1-line inline snippet; returned images stay
- *    visible even while collapsed.
+ *  - Settled: natural semantic summary + optional `+N −M` diff badge + quiet image count & duration + chevron.
+ *  - Safety: failed steps surface an error tint + 1-line inline snippet; returned images appear in
+ *    a compact horizontal strip ([CompactActivityImageStrip]) that stays calm and prose-first while
+ *    keeping every single image tappable into the full multi-image gallery.
  *  - Expanded: clean vertical timeline spine delegating each step directly to [BlockRenderer]
  *    (zero duplicate tool renderers, zero `animateContentSize` jitter).
  */
@@ -91,7 +95,7 @@ fun ActivityGroupBlock(
     showTimestamps: Boolean = false,
     onBranchClick: ((BranchSummary) -> Unit)? = null,
     onForkFromMessage: ((String) -> Unit)? = null,
-    onImageClick: ((PiImage) -> Unit)? = null,
+    onImageClick: ((List<PiImage>, Int) -> Unit)? = null,
     nowMs: Long? = null,
 ) {
     val palette = PiTheme.palette
@@ -138,6 +142,8 @@ fun ActivityGroupBlock(
         if (summary.isRunning) null
         else summary.totalElapsedMs?.takeIf { it >= 1_000L }?.let { formatDuration(it) }
     }
+    val screenWidthDp = LocalConfiguration.current.screenWidthDp
+    val stripMaxWidthDp = (screenWidthDp.dp - PiSpacing.pageHorizontal * 2).coerceAtLeast(160.dp)
 
     BlockColumn(modifier) {
         Column(modifier = Modifier.fillMaxWidth()) {
@@ -174,6 +180,26 @@ fun ActivityGroupBlock(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
+                        if (summary.images.isNotEmpty()) {
+                            Spacer(Modifier.width(8.dp))
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(3.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Image,
+                                    contentDescription = tr("包含 ${summary.images.size} 张图片", "Contains ${summary.images.size} images"),
+                                    modifier = Modifier.size(13.dp),
+                                    tint = palette.muted.copy(alpha = 0.85f),
+                                )
+                                Text(
+                                    text = "${summary.images.size}",
+                                    style = PiTheme.text.monoSmall,
+                                    color = palette.muted.copy(alpha = 0.85f),
+                                    maxLines = 1,
+                                )
+                            }
+                        }
                         if (summary.totalAdded > 0 || summary.totalRemoved > 0) {
                             Spacer(Modifier.width(8.dp))
                             DiffStatsBadges(summary.totalAdded, summary.totalRemoved)
@@ -229,10 +255,14 @@ fun ActivityGroupBlock(
                 }
             }
 
-            // Surface screenshots / returned tool images even while the process trace is collapsed.
+            // 专注折叠态紧凑图片带：单图精巧等比预览，多图恒定 96dp 横向胶片带，点击任意张直进整组多图画廊。
             if (!expanded && summary.images.isNotEmpty()) {
                 Spacer(Modifier.height(6.dp))
-                ToolImages(summary.images, onImageClick)
+                CompactActivityImageStrip(
+                    images = summary.images,
+                    maxWidthDp = stripMaxWidthDp,
+                    onImageClick = onImageClick,
+                )
             }
 
             // Expanded vertical trace spine: clean hairline timeline delegating each step to BlockRenderer.

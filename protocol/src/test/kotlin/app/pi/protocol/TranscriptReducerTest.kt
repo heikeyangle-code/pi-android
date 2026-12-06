@@ -495,13 +495,39 @@ class TranscriptReducerTest {
     }
 
     @Test
-    fun `a send pi refused does not swallow the next user message`() {
+    fun `a send pi refused retracts its ghost bubble and does not swallow the next user message`() {
         val r = reducer()
         r.onUserPrompt("rejected")
-        r.onEvent(PiEvents.parse("""{"type":"response","command":"prompt","success":false,"error":"no model"}"""))
+        val retracted = r.onEvent(PiEvents.parse("""{"type":"response","command":"prompt","success":false,"error":"no model"}"""))
+        assertTrue(retracted is TranscriptChange.RemovedFrom)
+        assertEquals(0, r.transcript.size)
         r.onEvent(userEnd("from the extension"))
+        assertEquals(1, r.transcript.size)
+        assertEquals("from the extension", (r.transcript[0] as UserMessage).text)
+    }
+
+    @Test
+    fun `image-only prompt confirms cleanly on message_end and retracts cleanly on rejection`() {
+        val img = PiImage("AAAA", "image/png")
+        val r = reducer()
+        r.onUserPrompt("", listOf(img))
+        assertEquals(1, r.transcript.size)
+        assertEquals(1, (r.transcript[0] as UserMessage).images.size)
+
+        // Confirming message_end for the same image-only send does not duplicate the bubble
+        r.onEvent(
+            PiEvents.parse(
+                """{"type":"message_end","message":{"role":"user","content":[{"type":"text","text":""},{"type":"image","data":"AAAA","mimeType":"image/png"}]}}""",
+            ),
+        )
+        assertEquals(1, r.transcript.size)
+
+        // A rejected second image-only send retracts ONLY its own ghost bubble, leaving the first intact
+        r.onUserPrompt("", listOf(img))
         assertEquals(2, r.transcript.size)
-        assertEquals("from the extension", (r.transcript[1] as UserMessage).text)
+        val change = r.onEvent(PiEvents.parse("""{"type":"response","command":"session.prompt","success":false,"error":"rejected"}"""))
+        assertTrue(change is TranscriptChange.RemovedFrom)
+        assertEquals(1, r.transcript.size)
     }
 
     @Test
@@ -873,5 +899,75 @@ class TranscriptReducerTest {
         )
         assertEquals(256L, r.lastUsage?.imageOutput)
         assertEquals(768L, r.turnUsage?.imageOutput)
+    }
+
+    @Test
+    fun `prependOlderHistory preserves newly chatted and streaming rows and shifts active indices`() {
+        val r = reducer()
+        // Initial newest page (day 2)
+        val page2 = listOf(
+            obj("""{"type":"message","id":"u2","timestamp":"2026-05-02T10:00:00Z","message":{"role":"user","content":"second q","timestamp":1777716000000}}"""),
+            obj("""{"type":"message","id":"a2","timestamp":"2026-05-02T10:00:05Z","message":{"role":"assistant","content":[{"type":"text","text":"second a"}],"timestamp":1777716005000}}"""),
+        )
+        r.seedFromHistory(page2)
+        // User sends a live prompt on the same day (2026-05-02) and assistant begins streaming + runs a tool!
+        clock = 1_777_716_100_000L
+        r.onUserPrompt("live q")
+        r.onEvent(PiEvents.parse("""{"type":"agent_start"}"""))
+        r.onEvent(thinking("plan "))
+        r.onEvent(text("hello "))
+        r.onEvent(PiEvents.parse("""{"type":"tool_execution_start","toolCallId":"tc-live","toolName":"bash","args":{"command":"ls"}}"""))
+
+        // Now older page (day 1) prepends while streaming is still in progress!
+        val page1 = listOf(
+            obj("""{"type":"message","id":"u1","timestamp":"2026-05-01T09:00:00Z","message":{"role":"user","content":"first q","timestamp":1777626000000}}"""),
+            obj("""{"type":"message","id":"a1","timestamp":"2026-05-01T09:00:05Z","message":{"role":"assistant","content":[{"type":"text","text":"first a"}],"timestamp":1777626005000}}"""),
+        )
+        val prepended = r.prependOlderHistory(page1)
+        assertTrue(prepended > 0)
+
+        // Subsequent streaming deltas & tool end MUST still update the shifted live rows!
+        r.onEvent(thinking("more"))
+        r.onEvent(text("world"))
+        r.onEvent(PiEvents.parse("""{"type":"tool_execution_end","toolCallId":"tc-live","toolName":"bash","isError":false,"result":{"content":[{"type":"text","text":"done"}]}}"""))
+
+        val userTexts = r.transcript.filterIsInstance<UserMessage>().map { it.text }
+        assertEquals(listOf("first q", "second q", "live q"), userTexts)
+
+        val assistantTexts = r.transcript.filterIsInstance<AssistantText>().map { it.text }
+        assertEquals(listOf("first a", "second a", "hello world"), assistantTexts)
+
+        val thinkingRow = r.transcript.filterIsInstance<ThinkingBlock>().single()
+        assertEquals("plan more", thinkingRow.text)
+
+        val toolRow = r.transcript.filterIsInstance<ToolCall>().single()
+        assertEquals(ToolStatus.Success, toolRow.status)
+        assertEquals("done", toolRow.output)
+
+        // Distinct days keep both DateSeparators.
+        val dates = r.transcript.filterIsInstance<DateSeparator>()
+        assertEquals(2, dates.size)
+    }
+
+    @Test
+    fun `prependOlderHistory deduplicates same-day boundary DateSeparator and duplicate entry keys`() {
+        val r = reducer()
+        val newerSameDay = listOf(
+            obj("""{"type":"message","id":"u2","timestamp":"2026-05-02T14:00:00Z","message":{"role":"user","content":"afternoon","timestamp":1777730400000}}"""),
+        )
+        r.seedFromHistory(newerSameDay)
+        val olderSameDay = listOf(
+            obj("""{"type":"message","id":"u1","timestamp":"2026-05-02T09:00:00Z","message":{"role":"user","content":"morning","timestamp":1777712400000}}"""),
+            // Overlapping entry id should not duplicate!
+            obj("""{"type":"message","id":"u2","timestamp":"2026-05-02T14:00:00Z","message":{"role":"user","content":"afternoon","timestamp":1777730400000}}"""),
+        )
+        r.prependOlderHistory(olderSameDay)
+
+        val userTexts = r.transcript.filterIsInstance<UserMessage>().map { it.text }
+        assertEquals(listOf("morning", "afternoon"), userTexts)
+        // Same calendar day across boundary -> collapsed into a single leading DateSeparator!
+        val dates = r.transcript.filterIsInstance<DateSeparator>()
+        assertEquals(1, dates.size)
+        assertTrue(r.transcript.first() is DateSeparator)
     }
 }

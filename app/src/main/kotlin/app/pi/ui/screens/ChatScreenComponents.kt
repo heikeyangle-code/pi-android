@@ -3,8 +3,6 @@ package app.pi.ui.screens
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import app.pi.i18n.tr
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -16,16 +14,10 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -35,20 +27,13 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.listSaver
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalConfiguration
-import androidx.compose.material3.LocalTextStyle
-import androidx.compose.ui.text.rememberTextMeasurer
-import androidx.compose.ui.unit.Constraints
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.graphics.Brush
@@ -57,106 +42,74 @@ import androidx.compose.ui.draw.drawBehind
 import app.pi.protocol.TranscriptItem
 import app.pi.protocol.UserMessage
 import app.pi.ui.chat.TailFollow
-import app.pi.ui.chat.earlierRowHeightPx
-import app.pi.ui.render.LocalPiMarkdownImmediate
+import app.pi.ui.components.PiSpinner
+import app.pi.ui.components.PiTactile
 import app.pi.ui.theme.PiSpacing
 import app.pi.ui.theme.PiTheme
 import app.pi.ui.theme.contrastOn
-import kotlinx.coroutines.delay
 import androidx.compose.ui.platform.LocalView
-import app.pi.ui.components.PiTactile
-
-/** `Icon`'s default box, which is what the 「加载更早」 row's glyph measures at. */
-private val EARLIER_ROW_ICON = 24.dp
-
-
-/** The 6 dp between that glyph and its label (`Spacer(Modifier.width(6.dp))`). */
-private val EARLIER_ROW_ICON_GAP = 6.dp
-
-
-/** The row's own vertical padding (`padding(vertical = 8.dp)`), 8 top and 8 bottom. */
-private val EARLIER_ROW_PADDING = 8.dp
-
 
 /**
- * 「加载更早」 drawn as an **overlay** over the transcript list, not as its item 0.
- *
- * It is the same row it always was — same `Icon`, same 6 dp, same `Text(PiTheme.text.meta)`,
- * same centred `Row`, same `fillMaxWidth().clickable{…}.padding(vertical = 8.dp)` order so the
- * ripple covers the same area and the tap target is the same one. What changed is where it
- * lives: `docs/scroll-diagnosis.md` §3.4 (landed as D51) took it out of the `LazyColumn`
- * because while it was item 0 its key stayed at index 0 across a prepend, which defeated the
- * list's own key anchoring and made every 「加载更早」 batch move the content under the reader.
- * The caller owns its position and the band the list reserves for it.
+ * Unobtrusive floating capsule shown near the top edge ONLY while an older active-branch SDK page
+ * is actively loading or when a page fetch failed and needs a manual retry. Never occupies a
+ * `LazyColumn` slot, so item indices and key anchoring remain completely undisturbed.
  */
 @Composable
-internal fun EarlierRowsRow(
-    text: String,
-    onClick: () -> Unit,
+internal fun HistoryLoadStatusPill(
+    loading: Boolean,
+    errorReason: String?,
+    onRetry: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val palette = PiTheme.palette
+    val shape = RoundedCornerShape(999.dp)
+    val isError = !loading && errorReason != null
+    val bg = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.96f)
+    val borderColor = if (isError) palette.error.copy(alpha = 0.45f) else palette.borderMuted.copy(alpha = 0.65f)
     Row(
         modifier = modifier
-            .fillMaxWidth()
-            .clickable(onClick = onClick)
-            .padding(vertical = EARLIER_ROW_PADDING),
-        horizontalArrangement = Arrangement.Center,
+            .clip(shape)
+            .background(bg)
+            .border(PiSpacing.hairlineThin, borderColor, shape)
+            .then(
+                if (isError) {
+                    Modifier.clickable(
+                        onClickLabel = tr("重试加载更早记录", "Retry loading earlier history"),
+                        onClick = onRetry,
+                    )
+                } else {
+                    Modifier
+                },
+            )
+            .padding(horizontal = 12.dp, vertical = 6.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(
-            Icons.Filled.KeyboardArrowUp,
-            contentDescription = null,
-            tint = PiTheme.palette.muted,
-            modifier = Modifier.size(EARLIER_ROW_ICON),
-        )
-        Spacer(Modifier.width(EARLIER_ROW_ICON_GAP))
-        Text(
-            text = text,
-            style = PiTheme.text.meta,
-            color = PiTheme.palette.muted,
-        )
+        if (loading) {
+            PiSpinner(size = 13.dp, strokeWidth = 1.6.dp, color = palette.muted)
+            Text(
+                text = tr("正在加载更早记录…", "Loading earlier…"),
+                style = PiTheme.text.meta,
+                color = palette.muted,
+                maxLines = 1,
+            )
+        } else if (errorReason != null) {
+            Text(
+                text = errorReason,
+                style = PiTheme.text.meta,
+                color = palette.error,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false),
+            )
+            Text(
+                text = tr("重试", "Retry"),
+                style = PiTheme.text.meta.copy(fontWeight = FontWeight.SemiBold),
+                color = palette.accent,
+                maxLines = 1,
+            )
+        }
     }
-}
-
-
-/**
- * The height that row occupies, in dp — computed **before** the list is laid out, because two
- * things depend on it and both would otherwise need a second layout pass: the band the list
- * reserves in `contentPadding.top`, and the overlay's own offset. A measure → pad → measure
- * dependency is what this avoids (`design/ui-refactor/08-hang-diagnosis.md`).
- *
- * `Row` is as tall as its tallest child plus its padding, so the number is
- * `max(icon, the label's line box) + 16` — `earlierRowHeightPx` in `ui/chat/TailFollow.kt`,
- * where the harness pins the arithmetic. The label's line box is measured with the same
- * `TextMeasurer` the `Text` composable uses internally: the same merged `TextStyle` (the
- * composition's `LocalTextStyle` merged with `PiTheme.text.meta`, which is exactly what
- * `Text(text, style = …)` renders), the same `LocalDensity` (font scale included), the same
- * font resolver and the same `softWrap`/`maxLines`/`overflow` defaults, and the width the
- * `Row` leaves it — the window minus the list's own horizontal padding, the icon and the
- * spacer. That is what makes this exact rather than an estimate of "one line of meta text".
- *
- * Keyed on the inputs, so a recomposition per streamed token re-measures nothing.
- */
-@Composable
-internal fun earlierRowHeight(text: String): Dp {
-    val density = LocalDensity.current
-    val measurer = rememberTextMeasurer()
-    val labelStyle = LocalTextStyle.current.merge(PiTheme.text.meta)
-    val windowWidthPx = with(density) { LocalConfiguration.current.screenWidthDp.dp.roundToPx() }
-    val heightPx = remember(text, labelStyle, density, windowWidthPx, measurer) {
-        val pagePx = with(density) { PiSpacing.pageHorizontal.roundToPx() }
-        val iconPx = with(density) { EARLIER_ROW_ICON.roundToPx() }
-        val gapPx = with(density) { EARLIER_ROW_ICON_GAP.roundToPx() }
-        val paddingPx = with(density) { (EARLIER_ROW_PADDING * 2).roundToPx() }
-        val availablePx = (windowWidthPx - pagePx * 2 - iconPx - gapPx).coerceAtLeast(0)
-        val linePx = measurer.measure(
-            text = text,
-            style = labelStyle,
-            constraints = Constraints(maxWidth = availablePx),
-        ).size.height
-        earlierRowHeightPx(iconPx = iconPx, textHeightPx = linePx, verticalPaddingPx = paddingPx)
-    }
-    return with(density) { heightPx.toDp() }
 }
 
 /**
@@ -213,30 +166,10 @@ internal const val MENTION_DEBOUNCE_MS: Long = 150L
 /** 参数补全的防抖：每个按键都去问扩展太吵，停 120 ms 再问；旧应答由 ViewModel 丢弃。 */
 internal const val ARG_COMPLETION_DEBOUNCE_MS: Long = 120L
 
-
 /**
- * F34 / spec §4.5: how many transcript rows are rendered
- * at once, and how many more each "load earlier" step (or a scroll to the top) reveals.
- * The spec's number is 50 for the first paint; the same step is used for the batches,
- * so the window grows in the units the spec describes.
- *
- * This is a *rendering* bound, not a data bound: the reducer keeps every row, which is
- * what makes the earlier batches instant and keeps search, the prompt jumps and the
- * reducer's own replay independent of how much is on screen.
- */
-internal const val TRANSCRIPT_WINDOW_STEP = 50
-
-
-/**
- * How many row keys are remembered as "the window has just brought this row in, and it has
- * never been measured" — the gate for the one synchronous markdown parse a row may pay for
- * (`LocalPiMarkdownImmediate`, P3 of `docs/scroll-diagnosis.md` §1.2).
- *
- * One batch is at most [TRANSCRIPT_WINDOW_STEP] rows (the file read's rows enter the *window*
- * at that step too, however many entries it read), and the window's head can be grown again
- * before the reader has composed the previous batch's rows — so this holds several batches'
- * worth. A key dropped off the end costs that row the old behaviour (one frame at zero
- * height); it never costs correctness, and the set cannot grow with the session.
+ * How many row keys are remembered as "an older history page has just prepended this row, and
+ * it has never been measured" — the gate for the one synchronous markdown parse a row may pay for
+ * (`LocalPiMarkdownImmediate`). Bounded so the set never grows with the session.
  */
 internal const val FRESH_ROW_KEYS_MAX = 200
 

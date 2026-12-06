@@ -413,14 +413,6 @@ class PiPaths(
      */
     val prorootTmp: File get() = prorootTmpDir().also { it.mkdirs() }
 
-    /**
-     * Records the proroot probe gate's verdict for one revision + binary digest
-     * ([ProrootProbeCache]). Inside the volatile tree on purpose: it describes this
-     * unpacked rootfs and these payloads, and a verdict that outlived them would be
-     * a pass for a tree that no longer exists.
-     */
-    fun prorootProbeCache(): File = File(runtime, ".proroot-probe")
-
     // ------------------------------------------------------------------ tawcroot
     // 一个静态二进制，以 `libtawcroot.so` 放进 `nativeLibraryDir`（jniLib 提取器只认 `lib*.so`，
     // 不校验 ELF 类型；它是静态非 PIE 的 `ET_EXEC`，直接被内核加载，不经 bionic linker）。
@@ -433,49 +425,12 @@ class PiPaths(
     fun missingTawcrootComponents(): List<String> =
         RuntimeChoice.TAWCROOT_REQUIRED_FILES.filter { !File(nativeLibDir, it).isFile }
 
-    /** tawcroot 探针结论缓存，与 [prorootProbeCache] 同在易失树里、同理由。 */
-    fun tawcrootProbeCache(): File = File(runtime, ".tawcroot-probe")
-
-    fun clearTawcrootProbeCache(): Boolean = tawcrootProbeCache().delete()
-
-    /** chroot (Root) 探针结论缓存，与 [tawcrootProbeCache] 同在易失树里。 */
-    fun chrootProbeCache(): File = File(runtime, ".chroot-probe")
-
-    fun clearChrootProbeCache(): Boolean = chrootProbeCache().delete()
-
-    /**
-     * Throw the cached verdict away so the next proroot launch re-runs the gate.
-     *
-     * Called when the user turns the switch on — see
-     * [RuntimeChoice.invalidatesProbeCache] for the defect that makes this necessary
-     * (a cached *failure* whose key cannot change would otherwise disable proroot
-     * permanently, and re-opening the switch would appear to do nothing).
-     *
-     * It lives here, next to [prorootProbeCache], because the file this deletes and the
-     * file the gate reads and writes must be **the same file**; that is the kind of
-     * agreement that drifts when it is spelled twice. Returns whether a file was there —
-     * "nothing to invalidate" is the ordinary case and is not an error.
-     */
-    fun clearProrootProbeCache(): Boolean = prorootProbeCache().delete()
-
-    /**
-     * The **engine-failure autopsy** of the last proroot engine launch
-     * ([ProrootProbe.autopsy]), or a missing file when there has not been one.
-     *
-     * It lives next to [prorootProbeCache] and inside the same volatile tree for the same
-     * reason: it is a statement about *this* unpacked rootfs, this Node and these proroot
-     * bytes, so it must not outlive them — a forensic block from an older tree would send
-     * the next reader after a defect that is already gone.
-     *
-     * A file rather than a field of the live session because the failure outlives the
-     * session: `PiEngineHost.publish(null)` drops the engine that produced it, and the
-     * diagnostic report is assembled later, from `Context` + [PiPaths] alone. Writing it
-     * here is also what makes the report's own reader (`DiagnosticsReport`) independent of
-     * whoever happens to hold the engine — it reads the same file the settings row can.
-     *
-     * Written **only after a launch failure**; a normal start neither creates nor reads it.
-     */
-    fun prorootEngineForensics(): File = File(runtime, ".proroot-engine-forensics")
+    /** Remove any leftover legacy probe cache files from older versions during safe cache cleanup. */
+    fun clearLegacyProbeCaches() {
+        listOf(".proroot-probe", ".tawcroot-probe", ".chroot-probe", ".proroot-engine-forensics").forEach { name ->
+            runCatching { File(runtime, name).delete() }
+        }
+    }
 
     /**
      * proot links against `libtalloc.so.2`, but jniLibs only lets files named

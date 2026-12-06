@@ -700,17 +700,26 @@ private fun HtmlCode(node: PiHtmlNode.Code) {
 private fun HtmlImage(node: PiHtmlNode.Image, modifier: Modifier = Modifier) {
     val palette = PiTheme.palette
     val transformer = LocalPiImageTransformer.current
-    val image = if (isSafeImageUrl(node.src)) transformer.transform(node.src) else null
+    val safeUrl = node.src.takeIf { isSafeImageUrl(it) }
+    val image = if (safeUrl != null) transformer.transform(safeUrl) else null
 
     if (image != null) {
-        Image(
-            painter = image.painter,
-            contentDescription = node.alt.ifBlank { node.title ?: node.src },
-            modifier = modifier
-                .fillMaxWidth()
-                .padding(vertical = 4.dp),
-            contentScale = ContentScale.Fit,
-        )
+        val shape = RoundedCornerShape(12.dp)
+        Box(modifier = modifier.padding(vertical = 4.dp)) {
+            app.pi.ui.render.PiImageViewerTap(safeUrl) {
+                Image(
+                    painter = image.painter,
+                    contentDescription = node.alt.ifBlank { node.title ?: node.src },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 420.dp)
+                        .clip(shape)
+                        .background(palette.cardBg)
+                        .border(0.5.dp, palette.borderMuted.copy(alpha = 0.42f), shape),
+                    contentScale = ContentScale.Fit,
+                )
+            }
+        }
         return
     }
 

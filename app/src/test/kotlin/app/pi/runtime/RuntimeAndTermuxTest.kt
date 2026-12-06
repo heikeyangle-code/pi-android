@@ -14,7 +14,6 @@ import app.pi.engine.EngineFailureKind
 import app.pi.engine.RetryMode
 import app.pi.runtime.termux.TermuxProvisioner
 import app.pi.runtime.termux.TermuxRelocation
-import app.pi.ui.settings.RuntimeSwitchAction
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -35,68 +34,51 @@ import java.util.zip.ZipOutputStream
 class RuntimeAndTermuxTest {
 
     @Test
-    fun `default engine is Tawcroot and decideFor handles all four engines including Chroot`() {
+    fun `default engine is Tawcroot and probe-free decideFor handles all four engines including Chroot`() {
         assertEquals(GuestEngine.Tawcroot, RuntimeChoice.DEFAULT_ENGINE)
         assertEquals(4, GuestEngine.entries.size)
 
-        // Tawcroot passes when files present & probe passed
+        // Tawcroot passes when binaries are available (zero pre-launch probe)
         assertEquals(
             EngineDecision(GuestEngine.Tawcroot, EngineFallback.None),
-            RuntimeChoice.decideFor(GuestEngine.Tawcroot, filesPresent = true, probePassed = true, consecutiveFailures = 0),
+            RuntimeChoice.decideFor(GuestEngine.Tawcroot, available = true),
         )
 
-        // Chroot passes when root+chroot present & probe passed
+        // Chroot passes when root+chroot are available
         assertEquals(
             EngineDecision(GuestEngine.Chroot, EngineFallback.None),
-            RuntimeChoice.decideFor(GuestEngine.Chroot, filesPresent = true, probePassed = true, consecutiveFailures = 0),
+            RuntimeChoice.decideFor(GuestEngine.Chroot, available = true),
         )
 
-        // Chroot without root produces RootUnavailable (not RuntimeFilesMissing)
+        // Chroot without root produces RootUnavailable (not BinariesMissing)
         assertEquals(
             EngineDecision(GuestEngine.Proot, EngineFallback.RootUnavailable),
-            RuntimeChoice.decideFor(GuestEngine.Chroot, filesPresent = false, probePassed = false, consecutiveFailures = 0),
+            RuntimeChoice.decideFor(GuestEngine.Chroot, available = false),
         )
 
-        // Tawcroot failure streak falls back to Proot
+        // Tawcroot/Proroot without binaries produce BinariesMissing
         assertEquals(
-            EngineDecision(GuestEngine.Proot, EngineFallback.FailureStreak),
-            RuntimeChoice.decideFor(
-                GuestEngine.Tawcroot,
-                filesPresent = true,
-                probePassed = true,
-                consecutiveFailures = RuntimeChoice.MAX_CONSECUTIVE_FAILURES,
-            ),
+            EngineDecision(GuestEngine.Proot, EngineFallback.BinariesMissing),
+            RuntimeChoice.decideFor(GuestEngine.Tawcroot, available = false),
+        )
+        assertEquals(
+            EngineDecision(GuestEngine.Proot, EngineFallback.BinariesMissing),
+            RuntimeChoice.decideFor(GuestEngine.Proroot, available = false),
         )
 
-        // Every EngineFallback produces a non-blank description
+        // Proot always selects Proot directly
+        assertEquals(
+            EngineDecision(GuestEngine.Proot, EngineFallback.SelectedProot),
+            RuntimeChoice.decideFor(GuestEngine.Proot, available = true),
+        )
+
+        // Every EngineFallback and GuestEngine produces a non-blank display name / description
         for (fb in EngineFallback.entries) {
             for (eng in GuestEngine.entries) {
-                assertTrue(RuntimeChoice.describe(fb, eng).isNotBlank())
+                assertTrue(RuntimeChoice.displayName(eng).isNotBlank())
+                assertTrue(RuntimeChoice.describeFallback(fb, eng).isNotBlank())
             }
         }
-    }
-
-    @Test
-    fun `RuntimeSwitchAction handles all four engine targets including Chroot`() {
-        assertEquals(RuntimeSwitchAction.Step.Probing, RuntimeSwitchAction.onWrite(RuntimeSwitchAction.Target.Chroot))
-        assertEquals(
-            RuntimeSwitchAction.Step.RestartingToChroot,
-            RuntimeSwitchAction.afterProbe(
-                selected = RuntimeSwitchAction.Target.Chroot,
-                written = RuntimeSwitchAction.Target.Chroot,
-                probePassed = true,
-            ),
-        )
-        assertEquals(
-            RuntimeSwitchAction.Step.Idle,
-            RuntimeSwitchAction.afterProbe(
-                selected = RuntimeSwitchAction.Target.Chroot,
-                written = RuntimeSwitchAction.Target.Chroot,
-                probePassed = false,
-            ),
-        )
-        assertTrue(RuntimeSwitchAction.probingStatus(RuntimeSwitchAction.Target.Chroot).contains("chroot"))
-        assertNotNull(RuntimeSwitchAction.statusLine(RuntimeSwitchAction.Step.RestartingToChroot))
     }
 
     @Test

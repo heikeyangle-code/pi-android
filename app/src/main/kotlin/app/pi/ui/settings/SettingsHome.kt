@@ -231,8 +231,8 @@ fun SettingsHome(
                             PiSettingsEntryRow(
                                 title = tr("引擎与运行环境", "Engine & Runtime"),
                                 supporting = runtimeSummary ?: tr(
-                                    "引擎状态、容器运行时（proot / proroot / tawcroot）、工具链自检与诊断报告",
-                                    "Engine status, container runtime (proot / proroot / tawcroot), self-check & diagnostics",
+                                    "Ubuntu 24.04 / Termux 双系统、容器引擎、环境自检与诊断报告",
+                                    "Ubuntu 24.04 / Termux dual-system, container engines, self-check & diagnostics",
                                 ),
                                 onClick = onOpenRuntime,
                                 leadingIcon = Icons.Filled.Memory,
@@ -348,8 +348,8 @@ private fun buildCustomSearchEntries(): List<CustomSearchEntry> = listOf(
     CustomSearchEntry(
         routeKey = "hub:runtime",
         title = tr("引擎与运行环境", "Engine & Runtime"),
-        subtitle = tr("proot / proroot / tawcroot、后台保活、自检与诊断报告", "proot / proroot / tawcroot, keep-alive, self-check & diagnostics"),
-        keywords = "proot proroot tawcroot runtime engine diagnostics report",
+        subtitle = tr("Ubuntu / Termux 双系统、容器引擎、环境自检与诊断报告", "Ubuntu / Termux dual-system, container engines, self-check & diagnostics"),
+        keywords = "ubuntu termux bionic chroot root proot proroot tawcroot runtime engine diagnostics report 双系统 容器 引擎 诊断 自检 维护",
     ),
     CustomSearchEntry(
         routeKey = "hub:update",

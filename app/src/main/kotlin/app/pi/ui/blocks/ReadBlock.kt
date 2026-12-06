@@ -43,8 +43,8 @@ internal fun ReadBlock(
     item: ToolCall,
     modifier: Modifier = Modifier,
     defaultExpanded: Boolean = false,
-    /** A tap on a returned image opens it full screen ([PiImageViewer]). */
-    onImageClick: ((PiImage) -> Unit)? = null,
+    /** A tap on a returned image opens the gallery ([PiImageViewer]) at the tapped index. */
+    onImageClick: ((List<PiImage>, Int) -> Unit)? = null,
 ) {
     val palette = PiTheme.palette
     val state = toolStateOf(item)

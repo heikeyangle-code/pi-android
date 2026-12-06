@@ -162,7 +162,7 @@ internal suspend fun PiSessionViewModel.switchWorkspaceImpl(name: String, allowI
         filesDir = app.filesDir,
         nativeLibDir = File(app.applicationInfo.nativeLibraryDir),
     )
-    val reachable = !GuestWorkspacePath.needsBind(piPaths.rootfs, target.host, target.guestPath) ||
+    val reachable = !piPaths.layout().needsBindForWorkspace(target.host, target.guestPath) ||
         target.host.absolutePath in host.boundExternalHostPaths
     if (liveApi != null && reachable && !engineDownNow()) {
         val wasBusyLive = host.turnRunning

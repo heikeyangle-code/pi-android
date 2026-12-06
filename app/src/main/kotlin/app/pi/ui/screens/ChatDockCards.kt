@@ -1,5 +1,6 @@
 package app.pi.ui.screens
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -51,11 +52,16 @@ internal fun ChatDockStatusAndWidgets(
     onDraft: (String) -> Unit,
     attachments: List<PiImage>,
     onAttachments: (List<PiImage>) -> Unit,
+    stagedFiles: List<app.pi.ui.StagedFile> = emptyList(),
+    onRemoveStagedFile: (Int) -> Unit = {},
+    processingAttachmentsCount: Int = 0,
+    showNonVisionWarning: Boolean = false,
     imeVisible: Boolean,
     hiddenWidgetKeys: Set<String>,
     onHideWidget: (String) -> Unit,
     onInteractWidget: (ExtPanel) -> Unit,
-    onPreviewAttachment: (PiImage) -> Unit = {},
+    onPreviewAttachment: (Int) -> Unit = {},
+    onClearAllAttachments: (() -> Unit)? = null,
     onOpenQueuePolicy: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
@@ -178,26 +184,123 @@ internal fun ChatDockStatusAndWidgets(
         }
 
         androidx.compose.animation.AnimatedVisibility(
-            visible = attachments.isNotEmpty(),
+            visible = processingAttachmentsCount > 0,
+            enter = androidx.compose.animation.expandVertically(androidx.compose.animation.core.tween(140)) + androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(120)),
+            exit = androidx.compose.animation.shrinkVertically(androidx.compose.animation.core.tween(120)) + androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(100)),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = PiSpacing.composerPageMargin, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp),
+            ) {
+                app.pi.ui.components.PiSpinner(
+                    size = 13.dp,
+                    strokeWidth = 1.6.dp,
+                    color = app.pi.ui.theme.PiTheme.palette.accent,
+                )
+                androidx.compose.material3.Text(
+                    text = tr("正在处理附件…", "Processing attachments…"),
+                    style = app.pi.ui.theme.PiTheme.text.meta,
+                    color = app.pi.ui.theme.PiTheme.palette.muted,
+                )
+            }
+        }
+
+        androidx.compose.animation.AnimatedVisibility(
+            visible = showNonVisionWarning && attachments.isNotEmpty(),
+            enter = androidx.compose.animation.expandVertically(androidx.compose.animation.core.tween(140)) + androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(120)),
+            exit = androidx.compose.animation.shrinkVertically(androidx.compose.animation.core.tween(120)) + androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(100)),
+        ) {
+            androidx.compose.material3.Text(
+                text = tr(
+                    "当前模型不支持识图，发送前可切换支持视觉的模型",
+                    "Current model does not support images; switch to a vision model if needed",
+                ),
+                style = app.pi.ui.theme.PiTheme.text.meta,
+                color = app.pi.ui.theme.PiTheme.palette.warning,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = PiSpacing.composerPageMargin, vertical = 2.dp),
+            )
+        }
+
+        androidx.compose.animation.AnimatedVisibility(
+            visible = attachments.isNotEmpty() || stagedFiles.isNotEmpty(),
             enter = androidx.compose.animation.expandVertically(androidx.compose.animation.core.tween(160)) + androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(140)),
             exit = androidx.compose.animation.shrinkVertically(androidx.compose.animation.core.tween(130)) + androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(110)),
         ) {
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = PiSpacing.composerPageMargin, vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                attachments.forEachIndexed { index, image ->
-                    AttachmentThumb(
-                        image = image,
-                        index = index,
-                        onPreview = { onPreviewAttachment(image) },
-                        onRemove = {
-                            onAttachments(attachments.filterIndexed { i, _ -> i != index })
-                        },
-                    )
+            val totalStaged = attachments.size + stagedFiles.size
+            val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
+            Column(modifier = Modifier.fillMaxWidth()) {
+                if (totalStaged >= 2) {
+                    val summaryLabel = when {
+                        attachments.isNotEmpty() && stagedFiles.isNotEmpty() -> tr(
+                            "已选 ${attachments.size} 张图片 · ${stagedFiles.size} 个文件",
+                            "${attachments.size} images · ${stagedFiles.size} files",
+                        )
+                        attachments.isNotEmpty() -> tr(
+                            "已选 ${attachments.size} 张图片 · 点击缩略图查看大图",
+                            "${attachments.size} images · tap to preview",
+                        )
+                        else -> tr(
+                            "已选 ${stagedFiles.size} 个文件",
+                            "${stagedFiles.size} files staged",
+                        )
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = PiSpacing.composerPageMargin)
+                            .padding(top = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = androidx.compose.foundation.layout.Arrangement.SpaceBetween,
+                    ) {
+                        androidx.compose.material3.Text(
+                            text = summaryLabel,
+                            style = app.pi.ui.theme.PiTheme.text.meta,
+                            color = app.pi.ui.theme.PiTheme.palette.muted,
+                        )
+                        if (onClearAllAttachments != null) {
+                            androidx.compose.material3.Text(
+                                text = tr("清空", "Clear"),
+                                style = app.pi.ui.theme.PiTheme.text.meta,
+                                color = app.pi.ui.theme.PiTheme.palette.muted,
+                                modifier = Modifier
+                                    .clickable(onClickLabel = tr("清空待发送附件", "Clear staged attachments")) {
+                                        haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
+                                        onClearAllAttachments()
+                                    }
+                                    .padding(horizontal = 6.dp, vertical = 2.dp),
+                            )
+                        }
+                    }
+                }
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = PiSpacing.composerPageMargin, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    attachments.forEachIndexed { index, image ->
+                        AttachmentThumb(
+                            image = image,
+                            index = index,
+                            totalCount = attachments.size,
+                            onPreview = { onPreviewAttachment(index) },
+                            onRemove = {
+                                onAttachments(attachments.filterIndexed { i, _ -> i != index })
+                            },
+                        )
+                    }
+                    stagedFiles.forEachIndexed { index, file ->
+                        StagedFileChip(
+                            file = file,
+                            onRemove = { onRemoveStagedFile(index) },
+                        )
+                    }
                 }
             }
         }

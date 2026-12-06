@@ -222,7 +222,12 @@ object PiFileMentions {
      * bind, `PiEngineHost.kt:548-555`), which is pi's `basePath`
      * (`interactive-mode.ts:727-733`).
      */
-    fun plan(prefix: String, workspace: String, home: String = GUEST_HOME): Plan {
+    fun plan(
+        prefix: String,
+        workspace: String,
+        home: String = GUEST_HOME,
+        fdBinary: String = FD,
+    ): Plan {
         val scoped = command(prefix, workspace, home)
         val raw = toDisplayPath(parse(prefix).raw)
         val fallback = Command(
@@ -238,11 +243,11 @@ object PiFileMentions {
             append(" ]; then echo ")
             append(shellQuote(SCOPE_MARKER + "scoped"))
             append(" >&2; ")
-            append(fdCommand(scoped))
+            append(fdCommand(scoped, fdBinary))
             append("; else echo ")
             append(shellQuote(SCOPE_MARKER + "unscoped"))
             append(" >&2; ")
-            append(fdCommand(fallback))
+            append(fdCommand(fallback, fdBinary))
             append("; fi")
         }
         return Plan(scoped = scoped, fallback = fallback, shell = shell)
@@ -277,17 +282,11 @@ object PiFileMentions {
     }
 
     /**
-     * pi's fd argv for one pass (`autocomplete.ts:132-161`): the same flags, in the
-     * same order, with the binary named by [FD] and every argument quoted for the
-     * `bash -lc` that `app.pi.packages.GuestCommand` runs.
-     *
-     * fd's own defaults are what make the list correct and are *not* overridden:
-     * no `--no-ignore`, so the layered ignore files still apply, and `--hidden`
-     * with the `.git` exclusion reproduces pi's visible-hidden-files-but-never-git
-     * rule (`:143-149`, `:209-211`; `packages/tui/test/autocomplete.test.ts:315-335`).
+     * pi's fd argv for one pass (`autocomplete.ts:132-161`) using the active system's [fdBinary]
+     * (`/usr/local/bin/fd` on Ubuntu or `$PREFIX/bin/fd` on Termux).
      */
-    private fun fdCommand(command: Command): String = buildList {
-        add(FD)
+    private fun fdCommand(command: Command, fdBinary: String = FD): String = buildList {
+        add(fdBinary)
         add("--base-directory")
         add(command.baseDir)
         add("--max-results")
@@ -307,6 +306,32 @@ object PiFileMentions {
         if (command.fullPath) add("--full-path")
         if (command.query.isNotEmpty()) add(command.query)
     }.joinToString(" ") { shellQuote(it) }
+
+    /** Score and shape pre-collected [entries] (used by host-side fallback when `fd` is absent). */
+    fun itemsFromEntries(entries: List<Entry>, branch: Command, prefix: String): List<Item> {
+        val quoted = parse(prefix).quoted
+        val scored = entries
+            .map { entry -> entry to if (branch.query.isEmpty()) 1 else score(entry.path, branch.query, entry.isDirectory) }
+            .filter { (_, score) -> score > 0 }
+            .sortedWith(
+                compareByDescending<Pair<Entry, Int>> { (_, score) -> score }
+                    .thenBy { (entry, _) -> depth(entry.path) }
+                    .thenBy { (entry, _) -> entry.path.length }
+                    .thenBy { (entry, _) -> entry.path },
+            )
+        return scored.take(MAX_ITEMS).map { (entry, _) ->
+            val pathWithoutSlash = if (entry.isDirectory) entry.path.dropLast(1) else entry.path
+            val displayPath = branch.displayBase
+                ?.let { displayBase -> scopedPathForDisplay(displayBase, pathWithoutSlash) }
+                ?: pathWithoutSlash
+            val completionPath = if (entry.isDirectory) "$displayPath/" else displayPath
+            Item(
+                value = buildCompletionValue(completionPath, quoted),
+                label = baseName(pathWithoutSlash) + if (entry.isDirectory) "/" else "",
+                description = displayPath,
+            )
+        }
+    }
 
     /**
      * Single-quote an argument for the guest's `bash -lc`.

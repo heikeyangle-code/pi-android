@@ -49,7 +49,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
@@ -91,7 +90,6 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
@@ -112,7 +110,6 @@ import app.pi.protocol.UserMessage
 import app.pi.ui.Boot
 import app.pi.ui.NavRequest
 import app.pi.ui.PiSessionViewModel
-import app.pi.ui.earlierRowText
 import app.pi.ui.blocks.BlockRenderer
 import app.pi.ui.blocks.LocalTranscriptRowAnchor
 import app.pi.ui.blocks.PiImageViewer
@@ -131,13 +128,11 @@ import app.pi.ui.chat.activity.chatRowGap
 import app.pi.ui.chat.activity.pairEditDiffs
 import app.pi.ui.chat.TailSnapshot
 import app.pi.ui.chat.TailViewport
-import app.pi.ui.chat.mayLoadEarlier
+import app.pi.ui.chat.countRowsAfterTailKey
 import app.pi.ui.chat.mergeRestoredQueue
 import app.pi.ui.chat.routeComposerText
 import app.pi.ui.chat.freshRowKeysAfter
-import app.pi.ui.chat.hiddenRows
-import app.pi.ui.chat.itemIndexOfVisibleRow
-import app.pi.ui.chat.mayArmEarlier
+import app.pi.ui.chat.shouldShowScrollToTop
 import app.pi.ui.chat.CLIENT_BUILTINS
 import app.pi.ui.chat.unsupportedReason
 import app.pi.ui.render.LocalPiMarkdownImmediate
@@ -282,6 +277,8 @@ internal fun ChatBody(
     // revision that merely gets aligned (the startup reconcile) does not.
     var draft by session.composerDraft.text
     var attachments by session.composerDraft.attachments
+    var stagedFiles by session.composerDraft.files
+    var processingAttachments by remember { mutableIntStateOf(0) }
     var draftSelection by remember(state.workspace.revision) { mutableStateOf(TextRange(draft.length)) }
     var selectionRev by remember(state.workspace.revision) { mutableIntStateOf(0) }
     var historyIndex by remember(state.workspace.revision) { mutableIntStateOf(-1) }
@@ -339,7 +336,7 @@ internal fun ChatBody(
     // (`PiImageViewer`) and therefore its own window: nothing here unmounts the
     // `LazyColumn`, so closing the viewer returns to the exact scroll position
     // without a single line of restoration logic.
-    var viewedImage by remember { mutableStateOf<PiImage?>(null) }
+    var viewedGallery by remember { mutableStateOf<ViewedGallery?>(null) }
     // The app-local display preferences, read from pi's settings documents. They
     // are preferences this screen actually obeys — before that they were rows
     // whose value nothing consulted (`PiSessionViewModel.UiPrefs`).
@@ -479,157 +476,181 @@ internal fun ChatBody(
     val clipboardManager = rememberPiClipboard()
     var attachmentSheetOpen by remember { mutableStateOf(false) }
 
-    // 统一处理单选/多选/剪贴板粘贴来的 URI：逐个在 IO 线程流式拷贝或按模型档位压缩，
+    // 统一处理单选/多选/分享/剪贴板粘贴来的 URI：逐个在 IO 线程流式拷贝或按模型档位压缩，
     // 顺序累计本条消息的 base64 预算并遵守模型发布的 `inputLimits.images.maxPerMessage`。
     fun handlePickedUris(uris: List<android.net.Uri>) {
         if (uris.isEmpty()) return
         pickerScope.launch {
-            val resolver = context.contentResolver
-            val limits = AttachmentBudget.limitsFor(state.meta.model?.inputLimits)
-            val maxPerMessage = state.meta.model?.inputLimits?.images?.maxPerMessage
-            val autoResize = session.settingsStore.readBoolean("images.autoResize") ?: true
-            var workingAttachments = attachments
+            processingAttachments += 1
+            try {
+                val resolver = context.contentResolver
+                val workspaceDir = state.workspace.hostPath?.let { java.io.File(it) }
+                val limits = AttachmentBudget.limitsFor(state.meta.model?.inputLimits)
+                val maxPerMessage = state.meta.model?.inputLimits?.images?.maxPerMessage
+                val autoResize = session.settingsStore.readBoolean("images.autoResize") ?: true
+                var workingAttachments = attachments
+                var workingFiles = stagedFiles
 
-            suspend fun appendPath(relativePath: String) {
-                historyIndex = -1
-                setDraftWithCursor(if (draft.isBlank()) relativePath else "$draft $relativePath")
-            }
-
-            suspend fun reportCopyFailure(failure: WorkspaceCopy) {
-                when (failure) {
-                    WorkspaceCopy.Unreadable -> session.notifyUser(
-                        tr(
-                            "读不到这个文件：来源没有把它打开（权限被拒或文件已被删除）。请重新选择，或先把文件存到手机上再选。",
-                            "Cannot read this file: the source could not open it (permission denied or file deleted). Try picking it again or save it locally first.",
-                        ),
-                        warning = true,
+                fun stageCopiedFile(copied: WorkspaceCopy.Copied) {
+                    val staged = app.pi.ui.StagedFile(
+                        relativePath = copied.relativePath,
+                        displayName = copied.displayName,
+                        sizeBytes = copied.sizeBytes,
+                        hostPath = copied.hostPath,
                     )
-                    is WorkspaceCopy.OutOfSpace -> session.notifyUser(workspaceOutOfSpaceText(failure), warning = true)
-                    WorkspaceCopy.WriteFailed -> session.notifyUser(
-                        tr(
-                            "写不进工作区（目录不可写，或写入过程中空间用尽）。这个文件没有被复制，也没有加进这条消息。",
-                            "Could not write to workspace (directory not writable or disk full). The file was not copied or added to this message.",
-                        ),
-                        warning = true,
-                    )
-                    is WorkspaceCopy.Copied -> Unit
+                    workingFiles = workingFiles + staged
+                    stagedFiles = workingFiles
                 }
-            }
 
-            suspend fun fallbackInline(uri: android.net.Uri, sourceUri: android.net.Uri?, bytes: ByteArray?, why: String) {
-                val fallback = withContext(Dispatchers.IO) {
-                    when {
-                        sourceUri != null -> copyIntoWorkspace(context, sourceUri)
-                        bytes != null -> copyBytesIntoWorkspace(context, bytes, displayNameOf(context, uri))
-                        else -> WorkspaceCopy.WriteFailed
+                fun reportCopyFailure(failure: WorkspaceCopy) {
+                    when (failure) {
+                        WorkspaceCopy.Unreadable -> session.notifyUser(
+                            tr(
+                                "读不到这个文件：来源没有把它打开（权限被拒或文件已被删除）。请重新选择，或先把文件存到手机上再选。",
+                                "Cannot read this file: the source could not open it (permission denied or file deleted). Try picking it again or save it locally first.",
+                            ),
+                            warning = true,
+                        )
+                        is WorkspaceCopy.OutOfSpace -> session.notifyUser(workspaceOutOfSpaceText(failure), warning = true)
+                        WorkspaceCopy.WriteFailed -> session.notifyUser(
+                            tr(
+                                "写不进工作区（目录不可写，或写入过程中空间用尽）。这个文件没有被复制，也没有加进这条消息。",
+                                "Could not write to workspace (directory not writable or disk full). The file was not copied or added to this message.",
+                            ),
+                            warning = true,
+                        )
+                        is WorkspaceCopy.Copied -> Unit
                     }
                 }
-                when (fallback) {
-                    is WorkspaceCopy.Copied -> {
-                        appendPath(fallback.relativePath)
-                        session.notifyUser(inlineDowngradeText(fallback.relativePath, why))
-                    }
-                    else -> reportCopyFailure(fallback)
-                }
-            }
 
-            for (uri in uris) {
-                val mime = resolver.getType(uri).orEmpty()
-                if (!mime.startsWith("image/")) {
-                    val result = withContext(Dispatchers.IO) { copyIntoWorkspace(context, uri) }
-                    when (result) {
-                        is WorkspaceCopy.Copied -> appendPath(result.relativePath)
-                        else -> reportCopyFailure(result)
-                    }
-                    continue
-                }
-
-                // 遵守模型声明的单条消息图片上限（`inputLimits.images.maxPerMessage`）：超额不丢弃，自动降级为工作区路径。
-                if (maxPerMessage != null && workingAttachments.size >= maxPerMessage) {
-                    fallbackInline(
-                        uri = uri,
-                        sourceUri = uri,
-                        bytes = null,
-                        why = tr(
-                            "当前模型单条消息最多内联 $maxPerMessage 张图片",
-                            "the current model allows at most $maxPerMessage inline images per message",
-                        ),
-                    )
-                    continue
-                }
-
-                val bytes = withContext(Dispatchers.IO) {
-                    runCatching {
-                        resolver.openInputStream(uri)
-                            ?.use { readBounded(it, AttachmentBudget.MAX_PICKED_IMAGE_BYTES) }
-                    }.getOrNull()
-                }
-                when {
-                    bytes == null || bytes.isEmpty() -> session.notifyUser(
-                        tr(
-                            "读取所选图片失败：无法打开这个文件（权限被拒或文件已被删除）。请重新选择，或换一张本地图片。",
-                            "Failed to read selected image: unable to open file (permission denied or deleted). Please pick another image.",
-                        ),
-                        warning = true,
-                    )
-                    bytes.size > AttachmentBudget.MAX_PICKED_IMAGE_BYTES -> fallbackInline(
-                        uri = uri,
-                        sourceUri = uri,
-                        bytes = null,
-                        why = tr(
-                            "原图超过 ${mibLabel(AttachmentBudget.MAX_PICKED_IMAGE_BYTES)} MB，没有整张读进内存来压缩",
-                            "original image exceeds ${mibLabel(AttachmentBudget.MAX_PICKED_IMAGE_BYTES)} MB and was not loaded into memory for resizing",
-                        ),
-                    )
-                    else -> {
-                        val image = withContext(Dispatchers.IO) {
-                            compressAttachment(bytes, mime, limits, autoResize)
+                suspend fun fallbackInline(
+                    uri: android.net.Uri,
+                    displayName: String?,
+                    sourceUri: android.net.Uri?,
+                    bytes: ByteArray?,
+                    why: String,
+                ) {
+                    val fallback = withContext(Dispatchers.IO) {
+                        when {
+                            sourceUri != null -> copyIntoWorkspace(context, sourceUri, workspaceDir)
+                            bytes != null -> copyBytesIntoWorkspace(context, bytes, displayName, workspaceDir)
+                            else -> WorkspaceCopy.WriteFailed
                         }
-                        if (image == null) {
-                            fallbackInline(
-                                uri = uri,
-                                sourceUri = null,
-                                bytes = bytes,
-                                why = if (autoResize) {
-                                    tr(
-                                        "按当前模型的上限（最长边 ${limits.maxWidth}×${limits.maxHeight}、" +
-                                            "base64 ${mibLabel(limits.maxBase64Chars)} MB）压不出足够小的版本",
-                                        "could not resize within the current model's limits (max ${limits.maxWidth}×${limits.maxHeight}, " +
-                                            "base64 ${mibLabel(limits.maxBase64Chars)} MB)",
-                                    )
-                                } else {
-                                    tr(
-                                        "自动缩放关着（images.autoResize: false），这张图也不是 pi 能直接内联的格式，转换不出来",
-                                        "auto-resize is off (images.autoResize: false) and this format could not be converted for inline sending",
-                                    )
-                                },
-                            )
-                        } else {
-                            val staged = workingAttachments.map { it.base64.length }
-                            when (val verdict = AttachmentBudget.decide(staged, image.base64.length)) {
-                                AttachmentBudget.Verdict.Fits -> {
-                                    workingAttachments = workingAttachments + image
-                                    attachments = workingAttachments
-                                }
-                                is AttachmentBudget.Verdict.MessageFull -> fallbackInline(
+                    }
+                    when (fallback) {
+                        is WorkspaceCopy.Copied -> {
+                            stageCopiedFile(fallback)
+                            session.notifyUser(inlineDowngradeText(fallback.relativePath, why))
+                        }
+                        else -> reportCopyFailure(fallback)
+                    }
+                }
+
+                for (uri in uris) {
+                    val displayName = withContext(Dispatchers.IO) { displayNameOf(context, uri) }
+                    val imageMime = app.pi.ui.chat.inferImageMime(resolver.getType(uri), displayName)
+                    if (imageMime == null) {
+                        val result = withContext(Dispatchers.IO) { copyIntoWorkspace(context, uri, workspaceDir) }
+                        when (result) {
+                            is WorkspaceCopy.Copied -> stageCopiedFile(result)
+                            else -> reportCopyFailure(result)
+                        }
+                        continue
+                    }
+
+                    // 遵守模型声明的单条消息图片上限（`inputLimits.images.maxPerMessage`）：超额不丢弃，自动降级为工作区文件附件。
+                    if (maxPerMessage != null && workingAttachments.size >= maxPerMessage) {
+                        fallbackInline(
+                            uri = uri,
+                            displayName = displayName,
+                            sourceUri = uri,
+                            bytes = null,
+                            why = tr(
+                                "当前模型单条消息最多内联 $maxPerMessage 张图片",
+                                "the current model allows at most $maxPerMessage inline images per message",
+                            ),
+                        )
+                        continue
+                    }
+
+                    val bytes = withContext(Dispatchers.IO) {
+                        runCatching {
+                            resolver.openInputStream(uri)
+                                ?.use { readBounded(it, AttachmentBudget.MAX_PICKED_IMAGE_BYTES) }
+                        }.getOrNull()
+                    }
+                    when {
+                        bytes == null || bytes.isEmpty() -> session.notifyUser(
+                            tr(
+                                "读取所选图片失败：无法打开这个文件（权限被拒或文件已被删除）。请重新选择，或换一张本地图片。",
+                                "Failed to read selected image: unable to open file (permission denied or deleted). Please pick another image.",
+                            ),
+                            warning = true,
+                        )
+                        bytes.size > AttachmentBudget.MAX_PICKED_IMAGE_BYTES -> fallbackInline(
+                            uri = uri,
+                            displayName = displayName,
+                            sourceUri = uri,
+                            bytes = null,
+                            why = tr(
+                                "原图超过 ${mibLabel(AttachmentBudget.MAX_PICKED_IMAGE_BYTES)} MB，没有整张读进内存来压缩",
+                                "original image exceeds ${mibLabel(AttachmentBudget.MAX_PICKED_IMAGE_BYTES)} MB and was not loaded into memory for resizing",
+                            ),
+                        )
+                        else -> {
+                            val image = withContext(Dispatchers.IO) {
+                                compressAttachment(bytes, imageMime, limits, autoResize)
+                            }
+                            if (image == null) {
+                                fallbackInline(
                                     uri = uri,
+                                    displayName = displayName,
                                     sourceUri = null,
                                     bytes = bytes,
-                                    why = tr(
-                                        "本条消息的内联额度不够（上限 ${mibLabel(verdict.limitBytes)} MB，" +
-                                            "已用 ${mibLabel(verdict.usedBytes)} MB，这张" +
-                                            (if (autoResize) "压缩后 " else "原图 ") +
-                                            "${mibLabel(verdict.candidateBytes)} MB）",
-                                        "not enough inline budget left in this message (limit ${mibLabel(verdict.limitBytes)} MB, " +
-                                            "used ${mibLabel(verdict.usedBytes)} MB, this image " +
-                                            (if (autoResize) "resized " else "original ") +
-                                            "${mibLabel(verdict.candidateBytes)} MB)",
-                                    ),
+                                    why = if (autoResize) {
+                                        tr(
+                                            "按当前模型的上限（最长边 ${limits.maxWidth}×${limits.maxHeight}、" +
+                                                "base64 ${mibLabel(limits.maxBase64Chars)} MB）压不出足够小的版本",
+                                            "could not resize within the current model's limits (max ${limits.maxWidth}×${limits.maxHeight}, " +
+                                                "base64 ${mibLabel(limits.maxBase64Chars)} MB)",
+                                        )
+                                    } else {
+                                        tr(
+                                            "自动缩放关着（images.autoResize: false），这张图也不是 pi 能直接内联的格式，转换不出来",
+                                            "auto-resize is off (images.autoResize: false) and this format could not be converted for inline sending",
+                                        )
+                                    },
                                 )
+                            } else {
+                                val staged = workingAttachments.map { it.base64.length }
+                                when (val verdict = AttachmentBudget.decide(staged, image.base64.length)) {
+                                    AttachmentBudget.Verdict.Fits -> {
+                                        workingAttachments = workingAttachments + image
+                                        attachments = workingAttachments
+                                    }
+                                    is AttachmentBudget.Verdict.MessageFull -> fallbackInline(
+                                        uri = uri,
+                                        displayName = displayName,
+                                        sourceUri = null,
+                                        bytes = bytes,
+                                        why = tr(
+                                            "本条消息的内联额度不够（上限 ${mibLabel(verdict.limitBytes)} MB，" +
+                                                "已用 ${mibLabel(verdict.usedBytes)} MB，这张" +
+                                                (if (autoResize) "压缩后 " else "原图 ") +
+                                                "${mibLabel(verdict.candidateBytes)} MB）",
+                                            "not enough inline budget left in this message (limit ${mibLabel(verdict.limitBytes)} MB, " +
+                                                "used ${mibLabel(verdict.usedBytes)} MB, this image " +
+                                                (if (autoResize) "resized " else "original ") +
+                                                "${mibLabel(verdict.candidateBytes)} MB)",
+                                        ),
+                                    )
+                                }
                             }
                         }
                     }
                 }
+            } finally {
+                processingAttachments = (processingAttachments - 1).coerceAtLeast(0)
             }
         }
     }
@@ -762,99 +783,13 @@ internal fun ChatBody(
     // while a command runs, and its absence of change at rest is why it costs nothing then:
     // the value is null and never moves.
     val nowMs = state.nowMs
-    // F34 / spec §4.5: a long session opens on its last
-    // [TRANSCRIPT_WINDOW_STEP] rows and grows that window upwards in the same steps.
-    // This is a **rendering** window only — the reducer keeps every row, which is the
-    // whole reason "load earlier" can be local. pi cannot answer the question this
-    // window asks: `get_entries` is documented with a forward-only `since` cursor
-    // (`packages/coding-agent/src/modes/rpc/rpc-types.ts:65`,
-    // `modes/rpc/rpc-mode.ts:638-648`), so no command returns the *earlier* half of a
-    // session, and inventing one would be begging pi for a protocol it does not have.
-    // (The spec's parenthetical "`get_entries` 天然支持增量" is only true forwards.)
-    //
-    // The window belongs to **one opening of one session**, which is why its
-    // `rememberSaveable` input is the session's identity:
-    //
-    //  - switching, forking, cloning or starting a session rebinds in place and the
-    //    ViewModel re-reads `get_state` (`PiSessionViewModel.afterSessionReplaced`), so
-    //    `sessionFile`/`sessionId` change — a changed input discards the saved value and
-    //    re-runs the initialiser, and session B opens on its own last 50 rows instead of
-    //    inheriting session A's expanded window. Without this, "打开时先渲染最后 50 条"
-    //    (spec §4.5) would be true only for the first session of the process.
-    //  - inside one opening the key is **constant**: `refreshState` runs on attach and
-    //    after every `agent_settled`, but it writes the same `sessionId`/`sessionFile`
-    //    those calls already returned, and pi answers `get_state` with an id for an
-    //    in-memory session too — so there is no null-then-id transition to reset a
-    //    window the user has grown. Even so, only growth would be lost, never rows.
-    //  - a configuration change (rotation) keeps the same key, so the window the user
-    //    built up is *restored* rather than reset — that is what `rememberSaveable`
-    //    rather than plain `remember` buys here.
     val sessionKey = state.meta.sessionFile ?: state.meta.sessionId
-    var renderWindow by rememberSaveable(sessionKey) { mutableStateOf(TRANSCRIPT_WINDOW_STEP) }
-    // A window the user opened **all the way** — by tapping 「回到顶部」, which goes to
-    // row 0 and therefore has to materialise every row above the window — stays open.
-    // Without this flag the window would be a *count* (`renderWindow`) while the
-    // transcript only grows, so the next streamed row would re-hide itself behind a
-    // fresh「加载更早的 1 条」row and the user would be looking at the top of the
-    // conversation with the newest text hidden from them. `reArmTail()` closes it
-    // again, so following the tail costs the last-50 window exactly as before.
-    var windowOpen by rememberSaveable(sessionKey) { mutableStateOf(false) }
-    val renderedItems = remember(displayRows, renderWindow, windowOpen) {
-        if (windowOpen) displayRows else displayRows.takeLast(renderWindow)
-    }
-    // The same number `renderedItems` implies, but computed from the *window* rather
-    // than from the list it produced: the anchor restore below needs to know how many
-    // rows sit above a given row without having to build that list
-    // (`TailFollow.hiddenRows`, pinned by the `tail-follow` harness).
-    val hiddenCount = hiddenRows(displayRows.size, renderWindow, windowOpen)
-    // While anything is above the rendered window the loading row is item 0, so a
-    // full-list index is a rendered index plus `hiddenCount` plus that one row — the
-    // arithmetic every jump/reveal below relies on.
-    //
-    // The second term is why this is not just `hiddenCount > 0`: the same row is also
-    // where "the transcript holds everything loaded, but the session file has more
-    // above it" is stated. `earlierRowText` is the one owner of what that row says (and
-    // of whether it exists at all): it distinguishes a count already in memory, a read
-    // in flight, a read that could not happen — with its reason — and the two states in
-    // which there is nothing to offer. It answers null exactly when the reader is
-    // holding the file's first entry, so the screen can never offer to load earlier when
-    // the reader believes it is at the start. See `ui/HistoryRetention.kt`.
-    val earlierText = earlierRowText(
-        hiddenCount = hiddenCount,
-        cursorKnown = state.history != null,
-        loading = state.history?.loading == true,
-        reachedStart = state.history?.reachedStart == true,
-        stop = state.history?.stop,
-    )
-    val showsEarlierRow = earlierText != null
+    val rowKeys = remember(displayRows) { displayRows.map { it.key } }
     val searchMatches = remember { mutableStateOf(SearchHits.None) }
     // Published-scan counter: the reveal effect below is keyed on it rather than on the
     // result object, so it re-runs when a scan *lands* (not while one is running) and
     // never has to compare two multi-thousand-element lists.
     var searchMatchesSeq by remember { mutableIntStateOf(0) }
-    // **The scan itself runs off the frame thread.**
-    //
-    // It used to be a `remember(searchQuery, hideThinkingBlock, searchScan)` — a
-    // synchronous pass over the whole loaded transcript, taken *during composition*.
-    // The pass is `searchHits` over every row, and the dominant term is the
-    // case-insensitive `contains` over each tool card's output: measured on this
-    // device's JVM against the real `TranscriptItem`s, 500 rows (375×2 KB prose +
-    // 125×20 KB tool output) cost a median **80.6 ms** (min 32.3 ms) per pass. The
-    // streaming tick below re-runs it every `SEARCH_RESCAN_MS` (200 ms) while a turn
-    // is in flight, so with the search bar open the frame thread was busy ~40 % of
-    // the time in 80 ms slabs — every scroll taken during a stream dropped frames.
-    //
-    // The same pass on `Dispatchers.Default`, published into snapshot state when it
-    // lands, costs the UI nothing: the frame thread only reads the result. The
-    // answer is identical (the items are immutable data classes and the list is
-    // captured at launch); what changes is that it appears one dispatch later
-    // instead of in the frame that asked for it — a frame or two, invisible next to
-    // the 80 ms it used to block with.
-    //
-    // It deliberately does **not** compete with the frame thread's own markdown
-    // parses: those run on the same `Dispatchers.Default` pool, but the pool is as
-    // wide as the device's cores and the alternative is blocking the only thread
-    // that can draw. The last key (`searchScan`) is the streaming/settle tick.
     LaunchedEffect(searchQuery, prefs.hideThinkingBlock, prefs.toolDisplayMode, searchScan) {
         val rows = displayRows
         val query = searchQuery
@@ -862,8 +797,6 @@ internal fun ChatBody(
         val hits = if (query.isBlank()) {
             SearchHits.None
         } else {
-            // `withContext` re-checks cancellation on the way back, so a superseded
-            // scan (a new keystroke, a new tick) can never publish over a newer one.
             withContext(Dispatchers.Default) { scanChatRowSearchHits(rows, query, hideThinking) }
         }
         searchMatches.value = hits
@@ -871,47 +804,14 @@ internal fun ChatBody(
     }
     LaunchedEffect(searchQuery) { searchCursor = 0 }
 
-    // pi's `tui.altScreen.previousPrompt` / `nextPrompt` (`keybindings.md:112`):
-    // jump between the messages the *user* wrote. Computed over the same list the
-    // LazyColumn renders, so a hidden day separator cannot shift the target row.
-    //
-    // F34: derived **on demand** rather than per composition. It is an O(n) scan of
-    // the whole session and it is read only when one of the two overflow entries is
-    // tapped, so deriving it here meant paying that scan on every streamed token.
-    // The result is unchanged: it is still the full list that is scanned, which also
-    // keeps the jumps working across rows the window has not rendered yet.
     fun userRowIndices(): List<Int> =
         displayRows.mapIndexedNotNull { index, row ->
             if (row is ChatRow.Single && row.item is UserMessage) index else null
         }
 
-    // §4.8's 编辑并从此分叉, hoisted out of the item lambda and given a **stable
-    // identity** on purpose.
-    //
-    // It was written inline in the `itemsIndexed` content lambda, where it captured
-    // `visibleItems` — a list the reducer replaces whenever a row changes. Under the
-    // Compose compiler's strong skipping (on by default since Kotlin 2.0.20; this
-    // tree is 2.2.21) a lambda with unstable captures is memoized **keyed on those
-    // captures by instance equality**, so a new `visibleItems` produced a new
-    // lambda, `BlockRenderer`'s parameter was
-    // never equal, and every visible `UserMessage` row re-executed its whole block
-    // on every publication — the 「发完消息、回答在流式输出时滑动发顿」 half that
-    // has nothing to do with layout. Reading the list through
-    // `rememberUpdatedState` at *call* time instead of capturing it keeps the
-    // lambda (and therefore the row's skippability) stable, while the callback
-    // still sees the current list because it is read when it runs.
-    //
-    // The other two callbacks are already stable under the same rule: `onBranchClick`
-    // captures `session` (one instance for the ViewModel's life) and `onImageClick`
-    // captures the `viewedImage` state object, not its value.
     val latestVisibleItems = rememberUpdatedState(visibleItems)
     val onForkFromMessage: (String) -> Unit = remember(session) {
         { key ->
-            // The order that is reliable lives here: a bubble drawn for a prompt sent
-            // in this run carries a synthetic key, so the row's position among the user
-            // rows and its text are read from the full list (not just the rendered
-            // window) and handed to the ViewModel, which matches them against
-            // `get_fork_messages` — pi's own list of legal fork points.
             val items = latestVisibleItems.value
             val row = items.firstOrNull { it is UserMessage && it.key == key } as? UserMessage
             session.forkFromMessage(
@@ -922,147 +822,57 @@ internal fun ChatBody(
         }
     }
 
-    // F34: a jump target may sit in the part of the session the window has not
-    // rendered, and `LazyListState` cannot be asked for an index the current item list
-    // does not have. So a jump is two-phased: grow the window until the target is the
-    // *first* rendered row, then scroll from an effect that runs once that list
-    // exists. `hiddenCount` then equals the target's full index, which is why the
-    // second phase can compute its index from state rather than from a captured one.
-    var pendingJump by remember { mutableStateOf<Int?>(null) }
-    // The pixel offset that goes with [pendingJump]. Every *navigation* jump lands its
-    // target at the top of the viewport (offset 0, pi's own reveal — see the consumer
-    // below); the one caller that needs a real offset is the anchor restore
-    // ([anchorKey]), which is putting back the exact position the reader left rather
-    // than navigating to a row. A separate slot instead of an extra parameter on
-    // `reveal` keeps the four navigation call sites unchanged.
-    var pendingJumpOffset by remember { mutableIntStateOf(0) }
-    fun reveal(row: Int) {
-        val needed = displayRows.size - row
-        if (needed > renderWindow) renderWindow = needed
-        pendingJumpOffset = 0
-        pendingJump = row
-    }
-
     // ---------------------------------------------------------------- follow the tail
-    //
-    // Spec §4.5: follow the newest block by default, and **never steal the scroll**
-    // once the user has scrolled up — pause the follow and show a "back to newest"
-    // affordance instead. The rules themselves live in `ui/chat/TailFollow.kt`, a
-    // Compose-free state machine pinned by `TailFollowCheck` on a bare JVM; what is
-    // left here is the reading of `LazyListState` and the one call that acts on the
-    // decision.
-    //
-    // What drives the follow, and why it is **data** and never layout.
-    //
-    // Spec §4.5 wants three things: follow the newest block by default, never steal the
-    // scroll once the user has moved the viewport, and re-arm from the 「回到最新」
-    // affordance. The rules themselves live in `ui/chat/TailFollow.kt` — Compose-free,
-    // pinned by `TailFollowCheck` on a bare JVM — and what is left here is reading
-    // `LazyListState` once per trigger and calling the one primitive that acts on the
-    // decision (`requestScrollToItem`).
-    //
-    // **The trigger is the part that has to be right.** It used to be a long-lived
-    // `snapshotFlow { listState.layoutInfo … }`, chosen so the effect could not be
-    // starved per token the way `LaunchedEffect(state.revision, …)` with a suspending
-    // `scrollToItem` could. But an effect that
-    // *observes the layout* and then *requests a scroll* is an effect whose own output
-    // can write its input: `requestScrollToItem` ends in a measure pass, a measure pass
-    // writes `LazyListLayoutInfo`, and that write is what the observation was watching.
-    // Convergence then rests on "the geometry stops changing" — a claim about a
-    // measurement rather than about this code — and a remeasure loop on the frame
-    // thread is exactly the reported 「卡住不动 / 没有响应」.
-    //
-    // So the trigger is data. The keys below move on a publication (once per streamed
-    // event), on a row being added, on the user's own gestures, on a session change and
-    // on an inset change; **a scroll or a measure cannot move any of them.** The body
-    // may request a scroll, and a scroll cannot change a key, so this effect cannot
-    // re-enter itself. That is the termination argument, in one sentence.
-    //
-    // The user's hand is still observed, but narrowly: one `snapshotFlow` over
-    // `isScrollInProgress` *alone*. That input cannot be written by anything this code
-    // calls — `requestScrollToItem` starts no scroll session (`TailFollow`'s KDoc, from
-    // `LazyListState`'s own source) — so, unlike the old observation, this one cannot
-    // see its own effect.
-    //
-    // **But the collector no longer pauses the follow by itself.** Pausing is a decision
-    // about a *movement* (the anchor went backwards) and only the machine can make it:
-    // an `isScrollInProgress` that a layout pass started (an optimistic row landing, an
-    // inset change, a fling settling) is not the user's hand, and a pause written from
-    // it could not be taken back — which is exactly the reported 「明明就在底部发消息，
-    // 发完就不跟随」. The collector keeps `scrolling` as a *key* so the machine re-decides
-    // on both edges of a session, and only mirrors the row count into `pausedRows` while
-    // the machine is still deciding; the machine's own `TailDecision.following` is what
-    // writes the state.
-    //
-    // **The machine is the only owner of `following`.** It is written by a `TailDecision`
-    // (and by `pauseTail()`/`reArmTail()` for the explicit navigation and "go to newest"
-    // actions, which set their own machine flags); the effect that feeds it is therefore
-    // **not keyed on `following`**, or its own write would cancel and restart it. It must
-    // also never return early while paused: a machine that is not observed cannot learn
-    // that the user scrolled back to the end, which is the second half of the same report.
-    //
-    // `rememberSaveable(sessionKey, ...)`: the rules belong to one opening of one
-    // session, and a rotation must not resurrect a paused follow as "keep following"
-    // (`LazyListState` restores its own position, so the next token would yank a reader
-    // who had scrolled up into history back to the bottom).
     val tail = rememberSaveable(sessionKey, saver = TailFollowSaver) { TailFollow() }
     var following by remember { mutableStateOf(tail.following) }
-    // The transcript's size when the follow was paused: the count on the affordance is
-    // then a subtraction from data already in hand, instead of a per-frame reading of
-    // the list (which is what the machine's own `unseenRows` used to be fed by). Saved
-    // across rotation, like the window, so the pause the user comes back to keeps its
-    // count.
-    var pausedRows by rememberSaveable(sessionKey) { mutableStateOf(0) }
+    // Anchor the unread counter to the *last visible display row key* the reader actually saw
+    // at the bottom. Prepending older history pages at the top leaves this key at the tail,
+    // yielding 0 unread instead of falsely inflating the down-arrow badge with prepended rows
+    // or hidden/collapsed internal items.
+    var lastSeenTailKey by rememberSaveable(sessionKey) { mutableStateOf<String?>(null) }
     // Bumped by the affordance and by a send: an explicit "go to the newest" must pin
     // even when no other key would have moved.
     var tailPoke by remember { mutableLongStateOf(0L) }
-    // The *whole* transcript's row count, not the rendered window's: the count must
-    // include rows the window has not materialised. `rememberUpdatedState` because the
-    // gesture observer below is started once and would otherwise capture the first
-    // composition's value forever.
     val transcriptRows by rememberUpdatedState(state.transcript.size)
-    val unseenRows = if (following) 0 else (transcriptRows - pausedRows).coerceAtLeast(0)
+    val latestRowKeys by rememberUpdatedState(rowKeys)
+    val unseenRows = if (following) 0 else countRowsAfterTailKey(rowKeys, lastSeenTailKey)
+
+    LaunchedEffect(following, rowKeys.lastOrNull()) {
+        if (following) {
+            rowKeys.lastOrNull()?.let { lastSeenTailKey = it }
+        }
+    }
 
     fun pauseTail() {
+        val wasFollowing = following
         tail.pause()
         following = false
-        pausedRows = transcriptRows
+        if (wasFollowing || lastSeenTailKey == null) {
+            lastSeenTailKey = latestRowKeys.lastOrNull()
+        }
     }
 
     fun reArmTail() {
         tail.reArm()
         following = true
-        pausedRows = transcriptRows
+        lastSeenTailKey = latestRowKeys.lastOrNull()
         tailPoke++
     }
 
-    /** Stamp the unread counter's baseline without touching the machine. */
-    fun markPausedRows() {
-        pausedRows = transcriptRows
+    /** Stamp the last seen tail row when the user starts scrolling up from the bottom. */
+    fun markSeenTail() {
+        lastSeenTailKey = latestRowKeys.lastOrNull()
     }
 
-    // The user's hand, mirrored into snapshot state: the follow effect needs the session's
-    // two edges as keys, and the "load earlier" rule below needs a session as a key too.
-    // Started once; `collect` sees the current value first, and every later `true` is a
-    // drag or a fling — this code starts no scroll session (`requestScrollToItem` is not
-    // one, and the two jumps below use it for exactly that reason).
     var scrolling by remember { mutableStateOf(false) }
 
-    // `!canScrollForward` — the end test `TailFollow` uses (`TailViewport.atBottom`), and
-    // for the same reason: it is true exactly when the last row's bottom is inside the
-    // viewport, including the tail of a row taller than the viewport. Declared here
-    // because it is a *key* of the follow effect: the moment the user's own scroll reaches
-    // the end is the moment a paused follow has to be observed again so it can re-arm.
     val atBottom by remember(listState) {
         computedStateOf { !listState.canScrollForward }
     }
 
     // 触底跟随核心信号：通过长生命周期 snapshotFlow + conflate() 连续观测真实布局与流式更新。
-    // 不再用 `LaunchedEffect(state.revision, ...)`——高频 token 到达时重启协程会打断 `withFrameNanos`，
-    // 且旧版在流式期间禁用了末行高度监听导致 Markdown 异步排版撑高后漏钉。
-    // 现在流式增长、Markdown 异步落地、图片解码、软键盘升降、扩展面板展开/收起都走同一条非阻塞观测链。
     val latestRevision by rememberUpdatedState(state.revision)
-    val latestRenderedCount by rememberUpdatedState(renderedItems.size)
+    val latestDisplayCount by rememberUpdatedState(displayRows.size)
     LaunchedEffect(listState, sessionKey) {
         snapshotFlow {
             val info = listState.layoutInfo
@@ -1074,7 +884,7 @@ internal fun ChatBody(
             // 若在非拖动期订阅该字段，会在同一帧内反复唤醒 snapshotFlow 造成主线程死循环 ANR！
             TailObservation(
                 revision = latestRevision,
-                renderedCount = latestRenderedCount,
+                renderedCount = latestDisplayCount,
                 poke = tailPoke,
                 totalItems = info.totalItemsCount,
                 firstVisibleIndex = if (scrollingNow) listState.firstVisibleItemIndex else -1,
@@ -1111,7 +921,7 @@ internal fun ChatBody(
                 ),
             )
             following = decision.following
-            if (wasFollowing && !decision.following) pausedRows = transcriptRows
+            if (wasFollowing && !decision.following) markSeenTail()
             val pin = decision.pin
             if (pin != null && !listState.isScrollInProgress) {
                 listState.requestScrollToItem(pin.index, pin.offsetPx)
@@ -1122,312 +932,131 @@ internal fun ChatBody(
         }
     }
 
-    // The user's hand, mirrored into snapshot state: the "load earlier" rule below needs
-    // a scroll session as a *key*, and the follow effect needs the session's two edges.
-    // Started once; `collect` sees the current value first, and every later `true` is a
-    // drag or a fling — this code starts no scroll session (`requestScrollToItem` is not
-    // one, and the two jumps below use it for exactly that reason).
     LaunchedEffect(listState) {
         snapshotFlow { listState.isScrollInProgress }.collect { inProgress ->
             scrolling = inProgress
-            // The gesture that pauses the follow is the machine's to make (see above), but
-            // the unread count has to start from the row the user left. Stamping it on the
-            // session's rising edge is early by one frame at most, and is what keeps the
-            // badge honest if the machine's own pause is a frame later.
-            if (inProgress && following) markPausedRows()
+            if (inProgress && following) markSeenTail()
         }
     }
-    // Spec §4.5: "向上滚动时分批加载更早的 entry". Reaching the top grows the window by
-    // one step. The `earlierArmed` guard is what keeps that from looping: while the
-    // user stays at the top the flag is cleared by the load itself, and it is re-armed
-    // once they scroll away — after a prepend, `LazyColumn` keeps the row they were
-    // looking at anchored by key, so "still at the top" means the same batch would
-    // otherwise be requested again on the next frame.
-    //
-    // The flag has a **second** arming edge, and it is what keeps a collapsed transcript
-    // from wedging: a viewport that cannot scroll forward at all (`reArmsEarlier`). Short
-    // rows — collapsed tool cards are exactly that — make the list shorter than the screen,
-    // `atTop` is then true for ever, and the original single edge could never fire again:
-    // one batch was prepended and `hiddenCount` stayed above zero permanently, which also
-    // gated off the session-file read (`hiddenCount == 0`). See `reArmsEarlier`'s KDoc.
-    val atTop by remember(listState) {
-        computedStateOf { listState.firstVisibleItemIndex == 0 }
+
+    val firstVisibleIndex by remember(listState) {
+        computedStateOf { listState.firstVisibleItemIndex }
     }
-    // A key of the rule below: entering or leaving "the list cannot scroll" is precisely
-    // when the second arming edge becomes true, and nothing else about the list changes
-    // when it happens.
     val canScrollForward by remember(listState) {
         computedStateOf { listState.canScrollForward }
     }
-    // (`atBottom` is declared above, next to the follow effect that is keyed on it.)
-    var earlierArmed by rememberSaveable(sessionKey) { mutableStateOf(false) }
-    // Spec §4.5's second half. The client-side window below only re-reveals rows the
-    // **transcript already holds**, and what the transcript holds used to be the whole
-    // session (one `get_entries`), so the two were the same list. It now starts as the
-    // newest window of the session *file* and grows backwards on demand, which means
-    // reaching the top of it is no longer the same as reaching the start of the
-    // conversation. This is what asks for more: `history.hasEarlier` is the reader's own
-    // position (`HistoryCursor.startOffset`), not an inference from the row count, so it
-    // stops exactly when the file's first entry has been loaded — and, since the row is
-    // the only way to ask again, a step that delivered nothing (a range that could not be
-    // read) clears it too, so a failed read cannot become a retry loop. That second half
-    // is why the row's own visibility is `HistoryCursor.showsEarlierRow` rather than
-    // `hasEarlier`: a failure still has to be on screen to say what happened.
     val earlierHistory = state.history
 
     // ------------------------------------------------- the reader's place, by row key
-    //
-    // **What was wrong without this.** `rememberLazyListState()` restores its position
-    // through `LazyListState.Saver`, which saves **`firstVisibleItemIndex` and
-    // `firstVisibleItemScrollOffset` and nothing else** (verified against
-    // `foundation-android:1.8.3`'s bytecode: the saver is
-    // `listOf(getFirstVisibleItemIndex, getFirstVisibleItemScrollOffset)`). An index is
-    // only a position while the *item list* is the same list — and this list is a
-    // **suffix** of the transcript (`renderedItems = visibleItems.takeLast(renderWindow)`).
-    // Every row the engine publishes while the user is on 工作区 / 设置 moves the
-    // content under that index towards the newest row: come back and the same index is
-    // `g` rows further along, where `g` is how many rows arrived. Measured with
-    // `/tmp/probe/scroll/WindowAnchorProbe.kt` (group A): `g = 3 → 3 rows`, `g = 40 →
-    // 40 rows`, `g = 250 → 250 rows`. At the bottom the suffix window makes the
-    // *relative* index invariant, which is why the symptom is "sometimes".
-    //
-    // The fix is to save the **key of the row the reader is on** next to the offset, and
-    // to put that row back when the item list has changed underneath the position. It
-    // also covers the two head-side disturbances the same window arithmetic causes
-    // (both in `docs/scroll-diagnosis.md` §1.2): the session-file read inserts rows at
-    // the *transcript* head, which re-cuts the suffix window and adds up to
-    // `renderWindow - rows` rows *between* the sentinel and the reading position (P2),
-    // and the sentinel itself disappears when a read starts (`hasEarlier` is false while
-    // `HistoryCursor.loading`) or when the last batch lands, which shifts every index by
-    // one (`headerRows`).
-    //
-    // The anchor is **not** the row at index 0 when index 0 is the sentinel — that row's
-    // key means "the 加载更早 row", not "the message the reader is on"; the tracker below
-    // therefore records the first *content* row (`index - headerRows`), and skips the
-    // frame where that is negative. Keeping that row pinned is what `prependAnchoredIndex`
-    // already does for the client-side batch, and what the file read and the destination
-    // switch were missing.
     var anchorKey by rememberSaveable(sessionKey) { mutableStateOf<String?>(null) }
+    var anchorFallbackKey by rememberSaveable(sessionKey) { mutableStateOf<String?>(null) }
     var anchorOffset by rememberSaveable(sessionKey) { mutableIntStateOf(0) }
     // 分支跳转（/tree navigate）或会话替换后，清空旧分支阅读锚点并重新触底到新分支末尾。
     LaunchedEffect(state.transcriptResetSeq) {
         if (state.transcriptResetSeq > 0L) {
             anchorKey = null
+            anchorFallbackKey = null
             anchorOffset = 0
-            windowOpen = false
+            lastSeenTailKey = null
             reArmTail()
         }
     }
-    // False until the correction below has run once for this composition. The tracker
-    // must not write before that: on the frame a destination is re-entered, the position
-    // it would read is the *restored, already drifted* one, and recording that would
-    // destroy the very value the correction needs. (The two effects are launched in the
-    // same apply-changes batch and this is what makes their order irrelevant.)
+    fun reveal(row: Int) {
+        if (row in displayRows.indices) {
+            anchorKey = displayRows[row].key
+            anchorFallbackKey = displayRows.getOrNull(row + 1)?.key
+            anchorOffset = 0
+            listState.requestScrollToItem(row, 0)
+        }
+    }
+
     val anchorSettled = remember { mutableStateOf(false) }
-    // Read by the tracker at the moment it fires, not captured at composition: the
-    // tracker outlives every individual item list.
-    val anchorWindow by rememberUpdatedState(renderedItems)
-    // The correction. Keyed on the three numbers that describe the *shape* of the item
-    // list — how many rows are hidden, whether the sentinel is there, and how big the
-    // loaded list is — rather than on the item list itself. `visibleItems.size` is a key
-    // on purpose: while the reader is paused and a turn streams in, an append can push
-    // their row out of the suffix window entirely, and that is the live version of the
-    // same drift (the destination-switch case is only the most visible one). A pure
-    // content update costs one early return (the guard below runs first) plus, while
-    // paused, one `indexOfFirst` over the loaded list. It never runs for a position it
-    // does not own — a gesture in flight, a navigation jump, or a following tail.
-    LaunchedEffect(hiddenCount, displayRows.size) {
-        // The user's hand, a reveal/search jump, or the follow: all three own the
-        // position, and one of them is where the reader asked to be.
-        if (listState.isScrollInProgress || following || pendingJump != null) {
+    val anchorRows by rememberUpdatedState(displayRows)
+    LaunchedEffect(displayRows.size, displayRows.firstOrNull()?.key) {
+        if (listState.isScrollInProgress || following) {
             anchorSettled.value = true
             return@LaunchedEffect
         }
         val key = anchorKey
         if (key != null) {
-            val visibleRow = displayRows.indexOfFirst { it.key == key }
-            if (visibleRow >= 0) {
-                val index = itemIndexOfVisibleRow(
-                    visibleRow = visibleRow,
-                    visibleRows = displayRows.size,
-                    renderWindow = renderWindow,
-                    windowOpen = windowOpen,
-                    headerRows = 0,
-                )
-                if (index < 0) {
-                    // The row is in the hidden prefix: enough rows arrived that the suffix
-                    // window no longer reaches their row. Grow the window until it is the
-                    // window's head, and let the deferred consumer below land on it — that
-                    // is what computes the index in the *new* list's coordinates
-                    // (`reveal`'s two-phase trick, without the navigation).
-                    renderWindow = maxOf(renderWindow, displayRows.size - visibleRow)
-                    pendingJumpOffset = anchorOffset
-                    pendingJump = visibleRow
-                } else if (index != listState.firstVisibleItemIndex) {
-                    listState.requestScrollToItem(index, anchorOffset)
+            val exactIndex = displayRows.indexOfFirst { it.key == key }
+            if (exactIndex >= 0) {
+                if (exactIndex != listState.firstVisibleItemIndex) {
+                    listState.requestScrollToItem(exactIndex, anchorOffset)
+                }
+            } else {
+                // If index 0 was a same-day DateSeparator merged during head prepend, anchor to
+                // the adjacent message row so the viewport stays put instead of jumping to index 0.
+                val fallback = anchorFallbackKey
+                val fallbackIndex = if (fallback != null) displayRows.indexOfFirst { it.key == fallback } else -1
+                if (fallbackIndex >= 0 && fallbackIndex != listState.firstVisibleItemIndex) {
+                    listState.requestScrollToItem(fallbackIndex, 0)
+                    anchorKey = fallback
+                    anchorOffset = 0
                 }
             }
         }
         anchorSettled.value = true
     }
-    // The tracker: remember which row the viewport is parked on, so the next re-entry
-    // has a key to restore. Written only on a real change, so a settled screen writes
-    // nothing; and only after the correction above has had its one shot.
     LaunchedEffect(listState) {
         var firstEmission = true
         snapshotFlow { listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset }
             .collect { (index, offset) ->
-                // The first value a `snapshotFlow` reads is the state as it is *now*,
-                // which on the frame a destination is re-entered is the restored (and
-                // possibly drifted) position — never record it.
                 if (firstEmission) {
                     firstEmission = false
                     return@collect
                 }
                 if (!anchorSettled.value) return@collect
-                val key = anchorWindow.getOrNull(index)?.key
-                if (key != null && key != anchorKey) anchorKey = key
+                val rows = anchorRows
+                val key = rows.getOrNull(index)?.key
+                if (key != null && key != anchorKey) {
+                    anchorKey = key
+                    anchorFallbackKey = rows.getOrNull(index + 1)?.key
+                }
                 if (offset != anchorOffset) anchorOffset = offset
             }
     }
 
-    // ------------------------------------------------- rows that must not arrive at zero height
-    //
-    // `RowHeightCache`/`rememberedRowHeight` restore the height of a row that has been
-    // measured *before* it was composed again (a destination switch, a scroll back into
-    // known content). A row a batch has just brought in has never been measured, so there is
-    // no height to restore — and it is the one that matters most: a row entering the viewport
-    // from **above** (which is what 「加载更早」 hands the reader) pushes every visible row down
-    // by its own height on the frame its markdown parse lands. That is P3 of
-    // `docs/scroll-diagnosis.md` §1.2.
-    //
-    // The only way to have that height on the first frame is to have the content ready on the
-    // first frame, which is the library's `immediate = true` (`LocalPiMarkdownImmediate`).
-    // This is the gate that makes paying for it bounded:
-    //
-    //  - the rows the *window* has just gained at its head — the client batches, the session
-    //    file read (whose rows the window picks up when it is re-cut from the tail), the two
-    //    navigation paths that grow it (`reveal`, the anchor restore). One effect computes
-    //    them all from the one thing they have in common: `renderedItems.size` grew, so the
-    //    rows `[hiddenCount, hiddenCount + gained)` are the ones that just became visible;
-    //  - only while the transcript is **not streaming**: a row published mid-turn arrives at
-    //    the *bottom*, where its height correction is off-screen, and marking it would make
-    //    every streamed tool card parse synchronously for nothing;
-    //  - and each row at most once: `RowHeightCache` is the latch (the item lambda asks only
-    //    when there is no remembered height), so a row that has been measured — including one
-    //    that scrolls out and back — never asks again.
-    //
-    // The set is bounded by `FRESH_ROW_KEYS_MAX` keys and never accumulates with the session.
+    // Track rows freshly prepended at the head of the transcript so their first layout
+    // parses synchronously within budget rather than flashing zero-height above the viewport.
     var freshRowKeys by remember(sessionKey) { mutableStateOf<Set<String>>(emptySet()) }
-    var lastRenderedRows by remember(sessionKey) { mutableIntStateOf(renderedItems.size) }
-    LaunchedEffect(renderedItems.size, hiddenCount, state.streaming) {
-        val gained = renderedItems.size - lastRenderedRows
-        lastRenderedRows = renderedItems.size
-        if (gained <= 0 || state.streaming) return@LaunchedEffect
-        val keys = ArrayList<String>(minOf(gained, FRESH_ROW_KEYS_MAX))
-        for (i in hiddenCount until minOf(hiddenCount + gained, displayRows.size)) {
+    var lastHeadKey by remember(sessionKey) { mutableStateOf(displayRows.firstOrNull()?.key) }
+    LaunchedEffect(displayRows.firstOrNull()?.key, displayRows.size, state.streaming) {
+        val currentHead = displayRows.firstOrNull()?.key
+        val previousHead = lastHeadKey
+        lastHeadKey = currentHead
+        if (currentHead == null || previousHead == null || currentHead == previousHead) return@LaunchedEffect
+        val oldHeadPos = displayRows.indexOfFirst { it.key == previousHead }
+        if (oldHeadPos <= 0) return@LaunchedEffect
+        val count = minOf(oldHeadPos, FRESH_ROW_KEYS_MAX)
+        val keys = ArrayList<String>(count)
+        for (i in 0 until count) {
             keys += displayRows[i].key
         }
-        if (keys.isEmpty()) return@LaunchedEffect
-        // `freshRowKeysAfter` owns the trim and its bound (`ui/chat/TailFollow.kt`, where the
-        // harness pins it): the keys the window has just gained are the rows whose first
-        // layout must not be a zero-height one, and the set may not grow with the session.
-        freshRowKeys = freshRowKeysAfter(freshRowKeys, keys, FRESH_ROW_KEYS_MAX)
+        if (keys.isNotEmpty()) {
+            freshRowKeys = freshRowKeysAfter(freshRowKeys, keys, FRESH_ROW_KEYS_MAX)
+        }
     }
-    // True for the first composition of a *restored* screen (a destination switch, a
-    // rotation): its visible rows have remembered heights but no parsed content yet, so
-    // without this the reader gets a column of correctly-sized **blank** rows for a frame.
-    // Best-effort on purpose — the height cache is what makes the geometry correct; this only
-    // removes the blank frame. It is a `remember`, so a fresh composition starts it again.
     var restoring by remember { mutableStateOf(true) }
     LaunchedEffect(Unit) {
         withFrameNanos { }
         restoring = false
     }
 
-    LaunchedEffect(atTop, canScrollForward, hiddenCount, scrolling, earlierHistory) {
-        // Two arming edges, one rule: away from the top, or a viewport with nowhere left to
-        // scroll (a transcript shorter than the screen — see `reArmsEarlier`). Armed *and*
-        // at the top is the only state that loads.
-        //
-        // `mayArmEarlier` and not `reArmsEarlier`: a `LazyListState` reports
-        // `canScrollForward == false` until its **first measure** (`mutableStateOf(false)`
-        // in its constructor, bytecode again), so on the first frame of every re-entered
-        // destination the second edge is true for a reason that has nothing to do with the
-        // content — see that function's KDoc.
-        if (mayArmEarlier(atTop, canScrollForward, listState.layoutInfo.totalItemsCount > 0)) {
-            earlierArmed = true
-        }
-        if (!atTop) return@LaunchedEffect
-        // Asked for only once the loaded rows are exhausted: while `hiddenCount > 0`
-        // the batch below is a slice of rows already in memory, and starting a file
-        // read at the same moment would do both jobs for one gesture.
-        if (hiddenCount == 0 && earlierHistory != null && earlierHistory.hasEarlier) {
+    // Silent near-top SDK auto-pagination: only fires on giant sessions (> 120 entries or > 6 MiB)
+    // once scrolling settles near the head of the currently loaded branch.
+    LaunchedEffect(firstVisibleIndex, scrolling, earlierHistory) {
+        if (!scrolling && firstVisibleIndex <= 4 && earlierHistory != null && earlierHistory.hasEarlier) {
             session.expandEarlierHistory()
         }
-        // `mayLoadEarlier` is the whole fix for 「用力往旧消息方向一划就跳到最顶部」: a
-        // batch may only be prepended once the gesture is over. Prepending *while a
-        // fling is running* grows the list in the direction the fling is travelling,
-        // so the fling never reaches an end and one flick walks the whole session.
-        if (!mayLoadEarlier(atTop, earlierArmed, hiddenCount, scrolling)) return@LaunchedEffect
-        earlierArmed = false
-        renderWindow += TRANSCRIPT_WINDOW_STEP
-        // **No position request here any more.** While 「加载更早」 was the list's item 0,
-        // a batch had to be compensated for by hand: the sentinel kept its key at index 0,
-        // so the `LazyColumn`'s own key anchoring held *it* still while the whole batch was
-        // inserted under it. Now that the row lives outside the list, the viewport's first
-        // item is a real transcript row whose key survives the prepend, and the anchoring
-        // does exactly what this call used to do by hand — with the padding rather than the
-        // viewport top as the reference (the old call landed the row at the content start,
-        // which is where it already was).
-        //
-        // `prependAnchoredIndex` is gone with it: the sentinel leaving the list is what
-        // `docs/scroll-diagnosis.md` §3.4 called the only way to remove the last few tens of
-        // dp of movement, and it removes the function's whole reason to exist.
     }
-    // Keyed on the **published-scan counter**, the cursor and nothing else: the list is
-    // rebuilt by every scan, and a `LaunchedEffect` keyed on it would compare two
-    // thousand-element lists with `equals` on every recomposition. The counter moves
-    // exactly when a scan *lands* (see the scan effect above), which is also the moment
-    // this reveal has a fresh answer to act on — the old code was keyed on the tick
-    // that *started* a scan, so it could reveal against the previous scan's list.
+
     LaunchedEffect(searchMatchesSeq, searchCursor) {
         val matches = searchMatches.value.ordered
         val index = matches.getOrNull(searchCursor.coerceIn(0, (matches.size - 1).coerceAtLeast(0)))
         if (index != null) {
-            // Jumping to a match is navigation, so following stops until the user
-            // asks for the newest block again — pi's `disableFollow` semantics, which
-            // keep it stopped even if the hit is in the last row
-            // (`packages/tui/src/components/scroll-view.ts:131`, the search reveal at
-            // `tui-alt-screen.ts:636`).
             pauseTail()
             reveal(index)
-        }
-    }
-    LaunchedEffect(pendingJump, renderedItems.size, hiddenCount) {
-        val row = pendingJump ?: return@LaunchedEffect
-        val index = itemIndexOfVisibleRow(
-            visibleRow = row,
-            visibleRows = displayRows.size,
-            renderWindow = renderWindow,
-            windowOpen = windowOpen,
-            headerRows = 0,
-        )
-        if (renderedItems.isNotEmpty() && index in 0 until renderedItems.size) {
-            // A direct position change, not `animateScrollToItem`: the jump is a
-            // navigation, and an animation is a *scroll session*, which the follow
-            // machine would read as the user's own hand and which would clear the
-            // "this was navigation" suppression that keeps a reveal to the last row
-            // from re-arming the follow. pi's own reveal is a direct `scrollTo`
-            // (`tui-alt-screen.ts:636` → `scroll-view.ts:127`).
-            //
-            // The offset is `pendingJumpOffset`, which every navigation leaves at 0
-            // (`reveal` resets it) and the anchor restore sets to the pixel offset the
-            // reader left — the one caller for which "put the target at the top" is not
-            // the same as "put the reader back where they were".
-            listState.requestScrollToItem(index, pendingJumpOffset)
-            pendingJump = null
-            pendingJumpOffset = 0
         }
     }
 
@@ -1676,7 +1305,7 @@ internal fun ChatBody(
     fun pick(command: PiSlashCommand, args: String) = perform(command.action, command, args)
 
     val jumpPrompt: (Boolean) -> Unit = { forward ->
-        val firstFull = listState.firstVisibleItemIndex + hiddenCount
+        val firstFull = listState.firstVisibleItemIndex
         val target = if (forward) {
             userRowIndices().firstOrNull { it > firstFull }
         } else {
@@ -1743,8 +1372,6 @@ internal fun ChatBody(
                 )
             } else {
             val blockSpacing = prefs.typographyProfile.blockSpacing
-            val earlierRowHeightValue = earlierRowHeight(earlierText.orEmpty())
-            val earlierBand = if (showsEarlierRow) earlierRowHeightValue + blockSpacing else 0.dp
             val sharedToolRenderer = remember(renderRev, session) {
                 app.pi.ui.extension.ToolRenderer { item, expanded -> session.toolRenderer.render(item, expanded) }
             }
@@ -1760,10 +1387,14 @@ internal fun ChatBody(
             val onBranchClick: (app.pi.protocol.BranchSummary) -> Unit = remember(session) {
                 { session.requestNav(NavRequest.SessionTree) }
             }
-            val onImageClick: (PiImage) -> Unit = remember {
-                { viewedImage = it }
+            val onImageClick: (List<PiImage>, Int) -> Unit = remember {
+                { images, index ->
+                    if (images.isNotEmpty()) {
+                        viewedGallery = ViewedGallery.Static(images, index.coerceIn(0, images.lastIndex))
+                    }
+                }
             }
-            val latestRenderedItems by rememberUpdatedState(renderedItems)
+            val latestDisplayRows by rememberUpdatedState(displayRows)
             LaunchedEffect(listState) {
                 // Observe only `firstVisibleItemIndex` (changes strictly on item-boundary crossings,
                 // NOT every pixel frame like `layoutInfo`), and read `lastVisible` without snapshot
@@ -1771,7 +1402,7 @@ internal fun ChatBody(
                 snapshotFlow { listState.firstVisibleItemIndex }
                     .distinctUntilChanged()
                     .collectLatest { firstIdx ->
-                        val items = latestRenderedItems
+                        val items = latestDisplayRows
                         if (items.isEmpty()) return@collectLatest
                         val lastIdx = androidx.compose.runtime.snapshots.Snapshot.withoutReadObservation {
                             listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index
@@ -1810,6 +1441,7 @@ internal fun ChatBody(
                     }
             }
             val listTopInWindowRef = remember { floatArrayOf(0f) }
+            var listViewportHeightPx by remember { mutableIntStateOf(0) }
             val latestFollowing by rememberUpdatedState(following)
             val latestTopChromePx by rememberUpdatedState(topChromeHeightPx.toFloat())
             val viewportTopCompensator = remember(listState) {
@@ -1868,32 +1500,20 @@ internal fun ChatBody(
                 state = listState,
                 modifier = Modifier
                     .fillMaxSize()
+                    .onSizeChanged { listViewportHeightPx = it.height }
                     .onGloballyPositioned { coords ->
                         listTopInWindowRef[0] = coords.positionInWindow().y
                     },
                 contentPadding = PaddingValues(
                     start = PiSpacing.pageHorizontal,
                     end = PiSpacing.pageHorizontal,
-                    top = topChromeHeightDp + 8.dp + earlierBand,
+                    top = topChromeHeightDp + 8.dp,
                     bottom = listBottomPad,
                 ),
                 verticalArrangement = Arrangement.spacedBy(blockSpacing),
             ) {
-                // The 「加载更早」 row is the overlay below, not an item here — see the block
-                // above for why, and for the three things that had to stay identical.
-                //
-                // Keyed by the reducer's stable per-block key, which is what lets
-                // Compose animate the row that changed while streaming instead of
-                // recomposing the list.
-                //
-                // F33: without a `contentType` the
-                // `LazyColumn` cannot reuse a slot when the block kind changes, so
-                // scrolling a long mixed session re-inflates every row it passes.
-                // The item types are already distinct sealed subtypes, which is
-                // exactly the granularity the slot table reuses on, so the class is
-                // the content type — no new taxonomy needed.
                 itemsIndexed(
-                    renderedItems,
+                    displayRows,
                     key = { _, row -> row.key },
                     contentType = { _, row ->
                         when (row) {
@@ -1901,13 +1521,12 @@ internal fun ChatBody(
                             is ChatRow.ActivityGroup -> ChatRow.ActivityGroup::class
                         }
                     },
-                ) { sliceIndex, row ->
-                    val index = sliceIndex + hiddenCount
+                ) { index, row ->
                     val isMatch = searchMatches.value.present.contains(index)
                     val isCurrentMatch = isMatch && searchMatches.value.ordered.getOrNull(searchCursor) == index
                     val extraTop = (
                         prefs.typographyProfile
-                            .gapFor(chatRowGap(displayRows, hiddenCount + sliceIndex)) - blockSpacing
+                            .gapFor(chatRowGap(displayRows, index)) - blockSpacing
                         ).coerceAtLeast(0.dp)
                     val highlightModifier = when {
                         isCurrentMatch -> Modifier
@@ -1931,7 +1550,7 @@ internal fun ChatBody(
                         (singleItem is AssistantText || singleItem is UserMessage) &&
                         !itemText.isNullOrBlank()
                     val enteringFromAbove = androidx.compose.runtime.snapshots.Snapshot
-                        .withoutReadObservation { sliceIndex <= listState.firstVisibleItemIndex }
+                        .withoutReadObservation { index <= listState.firstVisibleItemIndex }
                     val itemCharCount = itemText?.length ?: 0
                     val docCached = !itemText.isNullOrEmpty() && hasPiMarkdownDocCached(itemText)
                     // 屏幕上方即将滑入视口的已定稿消息（含大表格，<=64 KiB，解析一次后永久命中
@@ -1960,10 +1579,10 @@ internal fun ChatBody(
                             contentReady = markdownParsed.value,
                             hasMarkdown = hasMarkdownContent,
                         )
-                    val rowAnchor = remember(listState, sliceIndex, row.key) {
+                    val rowAnchor = remember(listState, index, row.key) {
                         TranscriptRowAnchor(
                             listState = listState,
-                            index = sliceIndex,
+                            index = index,
                             isFollowing = { following },
                             onLocalLayoutToggle = { tail.holdOnLocalLayoutToggle() },
                             onEvictHeight = { RowHeightCache.shared.evict(row.key) },
@@ -2009,68 +1628,44 @@ internal fun ChatBody(
                 }
             }
             }
-            // 「加载更早」 — the same row, drawn *outside* the list so that inserting a batch
-            // cannot move it and cannot move the reader (the block above has the mechanism
-            // and the three things that stay identical). Its position is the list's own
-            // geometry, read at layout time (`Modifier.offset`'s lambda runs there, so this
-            // costs no recomposition per frame): one band above the list's first item, which
-            // is exactly where the item was.
-            if (earlierText != null) {
-                val bandPx = with(LocalDensity.current) { earlierBand.roundToPx() }
-                EarlierRowsRow(
-                    text = earlierText,
-                    onClick = {
-                        if (hiddenCount > 0) {
-                            renderWindow += TRANSCRIPT_WINDOW_STEP
-                        } else {
-                            // The press is also the retry after a failed reading: the
-                            // cursor keeps `reachedStart` false and carries the reason,
-                            // so this is the reader asking again, not the effect looping.
-                            session.expandEarlierHistory()
-                        }
-                    },
-                    modifier = Modifier
-                        .align(Alignment.TopStart)
-                        .offset {
-                            val info = listState.layoutInfo
-                            val first = info.visibleItemsInfo.firstOrNull { it.index == 0 }
-                            IntOffset(0, if (first == null) -bandPx else info.beforeContentPadding + first.offset - bandPx)
-                        }
-                        .padding(horizontal = PiSpacing.pageHorizontal),
+
+            // Subtle top status capsule: shown ONLY while fetching an older active-branch page on
+            // giant sessions (> 120 entries / > 6 MiB) or when a fetch failed and can be retried.
+            // Floating outside LazyColumn so item indices and key anchoring are never disturbed.
+            androidx.compose.animation.AnimatedVisibility(
+                visible = earlierHistory?.showsTopStatus == true,
+                enter = fadeIn(tween(150)),
+                exit = fadeOut(tween(150)),
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = topChromeHeightDp + 8.dp, start = PiSpacing.pageHorizontal, end = PiSpacing.pageHorizontal),
+            ) {
+                HistoryLoadStatusPill(
+                    loading = earlierHistory?.loading == true,
+                    errorReason = earlierHistory?.stop?.reason,
+                    onRetry = { session.expandEarlierHistory() },
                 )
             }
 
-            // Spec §4.5's affordance, in its second shape. It used to be one bordered
-            // pill reading 「回到最新 · N」; the user's ruling was 「弄得小一点，只剩一个
-            // 箭头，半透明一点，现在太遮挡视线了。弄成上下两个箭头」, so it is now two
-            // round arrow buttons — one to the first row, one to the newest — and the
-            // count moved into a 5 dp badge, which is the board's own badge swatch
-            // (`06-v2-construction-reference.md` §「徽标」: 色块 5×5 圆角 1). v2 has no
-            // floating-button row, so this borrows the pill's exact tokens rather than
-            // inventing any: `surfaceContainerHigh` ground, a `borderMuted` hairline,
-            // no elevation (`direction-b-v2.html:1510`, and `04 §2.3`: 层级不用阴影).
-            //
-            // **When each is shown.** Up: once the reader is roughly two screens
-            // away from the first row — approximated by 2× the number of rows the
-            // viewport currently shows, so a small nudge does not summon it. Down:
-            // when there is something below **or** the follow is paused — the second
-            // half matters, because a navigation that lands on the last row
-            // deliberately keeps the follow off (`TailFollow.pause`, pi's
-            // `disableFollow`), and hiding the button there would leave no way to
-            // re-arm it. A viewport that is at the bottom *and* following shows
-            // neither, which is the state the transcript is in most of the time.
-            // 「回到顶部」：带迟滞的开关。原来是 `firstVisibleItemIndex >= 可见行数 * 2` 的单阈值，
-            // 而「可见行数」会随流式增长的末行变高而抖（末行越高，同屏行数越少），首行下标
-            // 又在阈值附近，于是按钮在跟随期间一帧出、一帧没。现在：**越过 2 倍屏才出现，
-            // 回落到 1 倍屏以内才消失**，中间这一段不换状态，抖动被带宽吃掉。
-            var showUp by remember(listState) { mutableStateOf(false) }
-            LaunchedEffect(listState) {
+            // 「回到顶部」：按真实距顶距离 + 迟滞判断，彻底摆脱旧版 `visibleItemsInfo.size` 随流式末行
+            // 变高而抖动、或单条超长回复永远不出现按钮的问题；且完全不订阅 layoutInfo，零逐帧开销。
+            var showUp by remember(listState, sessionKey) { mutableStateOf(false) }
+            val fallbackViewportPx = with(density) { 700.dp.roundToPx() }
+            val latestViewportHeightPx by rememberUpdatedState(listViewportHeightPx)
+            LaunchedEffect(listState, sessionKey) {
                 snapshotFlow {
-                    listState.firstVisibleItemIndex to listState.layoutInfo.visibleItemsInfo.size
-                }.collect { (first, visible) ->
-                    if (visible > 0) {
-                        showUp = if (showUp) first >= visible else first >= visible * 2
-                    }
+                    val canBack = listState.canScrollBackward
+                    val first = listState.firstVisibleItemIndex
+                    val offset = if (first <= 2) listState.firstVisibleItemScrollOffset else 0
+                    Triple(canBack, first, offset)
+                }.distinctUntilChanged().collect { (canBack, first, offset) ->
+                    showUp = shouldShowScrollToTop(
+                        currentlyShown = showUp,
+                        canScrollBackward = canBack,
+                        firstVisibleIndex = first,
+                        firstVisibleOffsetPx = offset,
+                        viewportHeightPx = latestViewportHeightPx.takeIf { it > 0 } ?: fallbackViewportPx,
+                    )
                 }
             }
 
@@ -2104,8 +1699,8 @@ internal fun ChatBody(
 
             val showDown = !following && (canScrollForward || unseenRows > 0)
             var scrollButtonsDimmed by remember { mutableStateOf(false) }
-            LaunchedEffect(listState.isScrollInProgress, unseenRows, showUp, showDown) {
-                if (listState.isScrollInProgress || unseenRows > 0 || (!showUp && !showDown)) {
+            LaunchedEffect(scrolling, unseenRows, showUp, showDown) {
+                if (scrolling || unseenRows > 0 || (!showUp && !showDown)) {
                     scrollButtonsDimmed = false
                 } else {
                     kotlinx.coroutines.delay(2200)
@@ -2131,7 +1726,6 @@ internal fun ChatBody(
                             dimmed = scrollButtonsDimmed,
                             onClick = {
                                 pauseTail()
-                                windowOpen = true
                                 reveal(0)
                             },
                         )
@@ -2143,8 +1737,13 @@ internal fun ChatBody(
                             unreadCount = unseenRows,
                             dimmed = scrollButtonsDimmed,
                             onClick = {
-                                windowOpen = false
                                 reArmTail()
+                                if (displayRows.isNotEmpty()) {
+                                    listState.requestScrollToItem(
+                                        displayRows.lastIndex,
+                                        app.pi.ui.chat.PIN_TO_END_PX,
+                                    )
+                                }
                             },
                         )
                     }
@@ -2402,13 +2001,38 @@ internal fun ChatBody(
                     },
                     attachments = attachments,
                     onAttachments = { attachments = it },
+                    stagedFiles = stagedFiles,
+                    onRemoveStagedFile = { idx ->
+                        val removed = stagedFiles.getOrNull(idx)
+                        stagedFiles = stagedFiles.filterIndexed { i, _ -> i != idx }
+                        removed?.hostPath?.let { path ->
+                            pickerScope.launch(Dispatchers.IO) { runCatching { java.io.File(path).delete() } }
+                        }
+                    },
+                    processingAttachmentsCount = processingAttachments,
+                    showNonVisionWarning = state.meta.model?.let { !it.acceptsImages } == true,
                     imeVisible = imeVisible,
                     hiddenWidgetKeys = hiddenWidgetSet,
                     onHideWidget = { key ->
                         if (key !in hiddenWidgetKeys) hiddenWidgetKeys = hiddenWidgetKeys + key
                     },
                     onInteractWidget = { panel -> interactingWidgetKey = panel.key },
-                    onPreviewAttachment = { image -> viewedImage = image },
+                    onPreviewAttachment = { idx ->
+                        if (attachments.isNotEmpty()) {
+                            viewedGallery = ViewedGallery.Staged(idx.coerceIn(0, attachments.lastIndex))
+                        }
+                    },
+                    onClearAllAttachments = {
+                        val toDelete = stagedFiles.mapNotNull { it.hostPath }
+                        attachments = emptyList()
+                        stagedFiles = emptyList()
+                        if (viewedGallery is ViewedGallery.Staged) viewedGallery = null
+                        if (toDelete.isNotEmpty()) {
+                            pickerScope.launch(Dispatchers.IO) {
+                                toDelete.forEach { path -> runCatching { java.io.File(path).delete() } }
+                            }
+                        }
+                    },
                     onOpenQueuePolicy = { perform(ChatAction.ToolsSheet) },
                 )
 
@@ -2431,6 +2055,7 @@ internal fun ChatBody(
                             setDraftWithCursor(next, start + 1)
                         }
                     }
+                    val hasAnyStaged = attachments.isNotEmpty() || stagedFiles.isNotEmpty()
                     Composer(
                         draft = draft,
                         onPickAttachment = { attachmentSheetOpen = true },
@@ -2449,8 +2074,8 @@ internal fun ChatBody(
                         thinkingLevel = state.meta.thinkingLevel,
                         thinkingSupported = state.meta.supportsThinking,
                         streaming = state.streaming,
-                        canFollowUp = state.streaming && (draft.isNotBlank() || attachments.isNotEmpty()),
-                        canSteer = state.streaming && (draft.isNotBlank() || attachments.isNotEmpty()),
+                        canFollowUp = state.streaming && (draft.isNotBlank() || hasAnyStaged),
+                        canSteer = state.streaming && (draft.isNotBlank() || hasAnyStaged),
                         onCycleThinking = { session.cycleThinkingLevel() },
                         onPickThinking = {
                             if (state.meta.thinkingLevels.isEmpty()) session.refreshThinkingLevels()
@@ -2489,26 +2114,41 @@ internal fun ChatBody(
                         },
                         onOpenMention = insertMentionAtCursor,
                         onSteer = {
-                            session.send(draft, attachments)
+                            val textToSend = app.pi.ui.chat.composePromptWithFiles(
+                                draft,
+                                stagedFiles.map { it.relativePath },
+                            )
+                            session.send(textToSend, attachments)
                             historyIndex = -1
                             setDraftWithCursor("")
                             attachments = emptyList()
+                            stagedFiles = emptyList()
                             reArmTail()
                             dismissKeys()
                         },
                         onSend = {
                             when (val route = routeComposerText(draft, activeCommands)) {
-                                ComposerRoute.Empty -> if (attachments.isNotEmpty()) {
-                                    session.send("", attachments)
+                                ComposerRoute.Empty -> if (hasAnyStaged) {
+                                    val textToSend = app.pi.ui.chat.composePromptWithFiles(
+                                        "",
+                                        stagedFiles.map { it.relativePath },
+                                    )
+                                    session.send(textToSend, attachments)
                                     attachments = emptyList()
+                                    stagedFiles = emptyList()
                                     reArmTail()
                                     dismissKeys()
                                 }
                                 is ComposerRoute.Message -> {
-                                    session.send(route.text, attachments)
+                                    val textToSend = app.pi.ui.chat.composePromptWithFiles(
+                                        route.text,
+                                        stagedFiles.map { it.relativePath },
+                                    )
+                                    session.send(textToSend, attachments)
                                     historyIndex = -1
                                     setDraftWithCursor("")
                                     attachments = emptyList()
+                                    stagedFiles = emptyList()
                                     reArmTail()
                                     dismissKeys()
                                 }
@@ -2527,17 +2167,31 @@ internal fun ChatBody(
                                 is ComposerRoute.Unknown -> session.notifyUnknownCommand(route.name)
                             }
                         },
-                        canClear = draft.isNotBlank() || attachments.isNotEmpty(),
+                        canClear = draft.isNotBlank() || hasAnyStaged,
                         onClear = {
+                            val removedFiles = stagedFiles
                             historyIndex = -1
                             setDraftWithCursor("")
                             attachments = emptyList()
+                            stagedFiles = emptyList()
+                            if (removedFiles.isNotEmpty()) {
+                                pickerScope.launch(Dispatchers.IO) {
+                                    removedFiles.forEach { f ->
+                                        f.hostPath?.let { path -> runCatching { java.io.File(path).delete() } }
+                                    }
+                                }
+                            }
                         },
                         onFollowUp = {
-                            session.sendFollowUp(draft, attachments)
+                            val textToSend = app.pi.ui.chat.composePromptWithFiles(
+                                draft,
+                                stagedFiles.map { it.relativePath },
+                            )
+                            session.sendFollowUp(textToSend, attachments)
                             historyIndex = -1
                             setDraftWithCursor("")
                             attachments = emptyList()
+                            stagedFiles = emptyList()
                             reArmTail()
                             dismissKeys()
                         },
@@ -2764,15 +2418,44 @@ internal fun ChatBody(
     // item, and a viewer whose state died with its row would vanish under the
     // dialog. `PiImageViewer` is a `Dialog` (a separate window), so this placement
     // does not overlay the list; it only decides who owns "which image is open".
-    viewedImage?.let { image ->
-        PiImageViewer(
-            image = image,
-            onDismiss = { viewedImage = null },
-            // 「保存到下载目录」的结果走全应用同一条通知队列（`ExtensionUiHost` 的 snackbar），
-            // 与这个屏里其它 UI 层的失败（例如选择器什么都没返回）同一条路。
-            onMessage = { session.notifyUser(it) },
-        )
+    viewedGallery?.let { gallery ->
+        when (gallery) {
+            is ViewedGallery.Static -> {
+                if (gallery.images.isNotEmpty()) {
+                    PiImageViewer(
+                        images = gallery.images,
+                        initialIndex = gallery.initialIndex.coerceIn(0, gallery.images.lastIndex),
+                        onDismiss = { viewedGallery = null },
+                        onMessage = { session.notifyUser(it) },
+                    )
+                } else {
+                    viewedGallery = null
+                }
+            }
+            is ViewedGallery.Staged -> {
+                if (attachments.isNotEmpty()) {
+                    PiImageViewer(
+                        images = attachments,
+                        initialIndex = gallery.initialIndex.coerceIn(0, attachments.lastIndex),
+                        onDismiss = { viewedGallery = null },
+                        onMessage = { session.notifyUser(it) },
+                        onRemoveAt = { removeIdx ->
+                            val next = attachments.filterIndexed { i, _ -> i != removeIdx }
+                            attachments = next
+                            if (next.isEmpty()) viewedGallery = null
+                        },
+                    )
+                } else {
+                    viewedGallery = null
+                }
+            }
+        }
     }
+}
+
+private sealed interface ViewedGallery {
+    data class Static(val images: List<PiImage>, val initialIndex: Int = 0) : ViewedGallery
+    data class Staged(val initialIndex: Int = 0) : ViewedGallery
 }
 
 @Composable

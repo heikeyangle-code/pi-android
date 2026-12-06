@@ -95,8 +95,8 @@ data class OpenArgs(
 /**
  * 具名命令层：每条命令一个 suspend 函数，参数是类型化的，返回 [HostReply] / 小 data class。
  *
- * 命名沿用旧 RPC 的（`prompt`、`abort`…）以减少 ViewModel 的改动点，对照表见
- * docs/sdk-host/rpc-to-host.md。**只放最常用的那批**；其余命令一律走 [call] / [sdkCall]，
+ * 命名简洁直观（`prompt`、`abort`…），底层均直调 `sdk-host` 协议（docs/sdk-host/protocol.md）。
+ * **只放最常用的那批**；其余命令一律走 [call] / [sdkCall]，
  * 这是故意的：宿主加命令不该逼着这个文件跟着改（docs/sdk-host/upgrading.md）。
  *
  * 每个变更类命令的应答里的 `state` 都会喂给 [stateStore]，UI 状态因此只有一个来源。

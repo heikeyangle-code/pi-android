@@ -81,8 +81,8 @@ fun UserMessageBlock(
     modifier: Modifier = Modifier,
     /** §4.8: 编辑并从此分叉 — `session.forkFrom(entryId)`; null hides the action. */
     onForkFromMessage: ((String) -> Unit)? = null,
-    /** A tap on an attached image opens it full screen ([PiImageViewer]). */
-    onImageClick: ((PiImage) -> Unit)? = null,
+    /** A tap on an attached image opens the gallery ([PiImageViewer]) at the tapped index. */
+    onImageClick: ((List<PiImage>, Int) -> Unit)? = null,
     /**
      * `app.appearance.showTimestamps`. **Off hides this bubble's clock**, and off is the
      * default.
@@ -96,6 +96,14 @@ fun UserMessageBlock(
     showTimestamps: Boolean = false,
 ) {
     val palette = PiTheme.palette
+    val screenWidthDp = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp
+    val imageOnly = item.text.isEmpty() && item.images.isNotEmpty()
+    val horizontalPad = if (imageOnly) 6.dp else 14.dp
+    val verticalPad = if (imageOnly) 6.dp else 10.dp
+    val bubbleMaxContentWidth = ((screenWidthDp.dp - PiSpacing.pageHorizontal * 2) * 0.86f - horizontalPad * 2)
+        .coerceAtLeast(140.dp)
+    val singleImageClick: ((PiImage) -> Unit)? = onImageClick?.let { open -> { img -> open(listOf(img), 0) } }
+
     BlockColumn(modifier) {
         // 气泡右对齐、宽度跟内容走、最宽 86%；MessageActionTarget 只包住气泡本身，不吞掉左侧空白画布。
         androidx.compose.foundation.layout.Box(
@@ -122,14 +130,8 @@ fun UserMessageBlock(
                 border = BorderStroke(0.5.dp, palette.borderMuted.copy(alpha = 0.42f)),
             ) {
             Column(
-                // The board's `padding:12`, both axes.
-                // 水平 14、垂直 10：16 sp / 27 sp 的正文自带上下半行的空气（约 5 dp），
-                // 垂直再给 12 就比水平松；14/10 让气泡四边的视觉留白接近。
-                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                // `ImageGrid mb={8}`: the gap that follows the grid. The board has no
-                // gap between the body and the grid, and 8 is the nearest step of v2's
-                // own rhythm to the 10 this used to be.
-                verticalArrangement = Arrangement.spacedBy(PiSpacing.blockGap),
+                modifier = Modifier.padding(horizontal = horizontalPad, vertical = verticalPad),
+                verticalArrangement = Arrangement.spacedBy(if (imageOnly) 4.dp else PiSpacing.blockGap),
             ) {
                 if (item.text.isNotEmpty()) {
                     val transform = app.pi.ui.extension.LocalMarkdownTransform.current
@@ -140,32 +142,29 @@ fun UserMessageBlock(
                         markdown = shownText,
                         modifier = Modifier,
                         textColor = palette.userMessageText,
-                        // 用户自己消息里 markdown 写的图：与同一个气泡里那张附件网格走同一个
-                        // 出口（下面 `ImageGridBlock` 的 `onImageClick`），不然"附件能点开、
-                        // 自己写的 `![]()` 不能"就是同一条气泡里的两种行为。
-                        onImageClick = onImageClick,
+                        onImageClick = singleImageClick,
                     )
                 }
                 if (item.images.isNotEmpty()) {
+                    val gridModifier = if (item.images.size == 1) {
+                        Modifier
+                    } else {
+                        Modifier.widthIn(min = 200.dp, max = bubbleMaxContentWidth)
+                    }
                     ImageGridBlock(
                         images = item.images,
-                        modifier = Modifier.widthIn(min = 160.dp),
+                        modifier = gridModifier,
                         onImageClick = onImageClick,
+                        maxWidthDp = bubbleMaxContentWidth,
                     )
                 }
                 if (showTimestamps) {
                     Text(
                         text = formatClock(item.ts),
-                        modifier = Modifier.align(Alignment.End),
-                        // `mono t12`: the machine face at v2's label step, which is exactly
-                        // the `monoSmall` role (12/18, `PiMonoFamily`). `meta` is the same
-                        // size in the *system* face, and the board's markup asks for `.mono`
-                        // on this timestamp specifically.
+                        modifier = Modifier
+                            .align(Alignment.End)
+                            .then(if (imageOnly) Modifier.padding(horizontal = 4.dp) else Modifier),
                         style = PiTheme.text.monoSmall,
-                        // `c-muted` (`--muted: #808080`), the v2 palette's `muted` token.
-                        // It measures 3.07:1 on `userMessageBg`: over spec §9's 3:1
-                        // metadata floor, which is why the board's colour can be used
-                        // literally here (F12 kept `dim` — 2.11:1 — out of this bubble).
                         color = palette.muted,
                     )
                 }

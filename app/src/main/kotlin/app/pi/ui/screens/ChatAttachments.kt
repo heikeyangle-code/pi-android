@@ -129,45 +129,45 @@ import kotlinx.coroutines.sync.withPermit
  * The copy is still **streamed**: one 64 KiB buffer, so a 2 GB provider document never
  * lives in memory. What changed is only which question stops it.
  */
-internal fun copyIntoWorkspace(context: Context, uri: android.net.Uri): WorkspaceCopy {
+internal fun copyIntoWorkspace(
+    context: Context,
+    uri: android.net.Uri,
+    workspaceDir: java.io.File? = null,
+): WorkspaceCopy {
     // Opened first, so a source that will not open is [WorkspaceCopy.Unreadable] rather
     // than a directory problem — the same order, and the same two failure arms, as before.
     val source = runCatching { context.contentResolver.openInputStream(uri) }.getOrNull()
         ?: return WorkspaceCopy.Unreadable
-    return source.use { input -> copyAttachment(context, input, displayNameOf(context, uri)) }
+    return source.use { input -> copyAttachment(context, input, displayNameOf(context, uri), workspaceDir) }
 }
 
 
-/**
- * The same copy, from bytes the caller already holds: the **inline fallback** for a picked
- * image ([fallbackInline] in the picker callback).
- *
- * It exists because an image that cannot be inlined is still a file the agent should be
- * able to read, and because the bytes in hand are the user's own pick — writing the
- * *re-encoded* picture instead would hand the agent a different file than the one that was
- * chosen. The name goes through the same sanitiser and the same
- * `attachments/`-containment guard as any other copy, and the space rule is the same one.
- */
-internal fun copyBytesIntoWorkspace(context: Context, bytes: ByteArray, displayName: String?): WorkspaceCopy =
-    java.io.ByteArrayInputStream(bytes).use { copyAttachment(context, it, displayName) }
+internal fun copyBytesIntoWorkspace(
+    context: Context,
+    bytes: ByteArray,
+    displayName: String?,
+    workspaceDir: java.io.File? = null,
+): WorkspaceCopy =
+    java.io.ByteArrayInputStream(bytes).use { copyAttachment(context, it, displayName, workspaceDir) }
 
 
 /** Where one copy will land, after every guard has passed. */
-private class AttachmentTarget(val directory: java.io.File, val file: java.io.File, val relativePath: String)
+private class AttachmentTarget(
+    val directory: java.io.File,
+    val file: java.io.File,
+    val displayName: String,
+    val relativePath: String,
+)
 
 
-/**
- * The file one copy will land in, or null when the workspace cannot be created or the name
- * would not land inside `attachments/`.
- *
- * Both guards are unchanged and neither depends on the other: the name comes from
- * [app.pi.ui.chat.sanitizeAttachmentName] and [app.pi.ui.chat.uniqueAttachmentName], and
- * then the **canonical path** of the file about to be written must be exactly
- * `<attachments>/<that name>`. A name that escapes the directory is a path this app would
- * be writing on a stranger's behalf.
- */
-private fun attachmentTarget(context: Context, displayName: String?): AttachmentTarget? {
-    val directory = java.io.File(app.pi.runtime.PtyLauncher.workspaceHost(context), ATTACHMENTS_DIR)
+private fun attachmentTarget(
+    context: Context,
+    displayName: String?,
+    workspaceDir: java.io.File? = null,
+): AttachmentTarget? {
+    val rootWorkspace = workspaceDir?.takeIf { it.isDirectory || it.mkdirs() }
+        ?: app.pi.runtime.PtyLauncher.workspaceHost(context)
+    val directory = java.io.File(rootWorkspace, ATTACHMENTS_DIR)
     if (!directory.isDirectory && !directory.mkdirs()) return null
     val name = app.pi.ui.chat.uniqueAttachmentName(
         app.pi.ui.chat.sanitizeAttachmentName(displayName),
@@ -176,31 +176,30 @@ private fun attachmentTarget(context: Context, displayName: String?): Attachment
     val root = runCatching { directory.canonicalPath }.getOrNull() ?: return null
     val resolved = runCatching { target.canonicalPath }.getOrNull() ?: return null
     if (resolved != "$root${java.io.File.separator}$name") return null
-    return AttachmentTarget(directory, target, "$ATTACHMENTS_DIR/$name")
+    return AttachmentTarget(directory, target, name, "$ATTACHMENTS_DIR/$name")
 }
 
 
-/**
- * Stream [input] into a new file under `attachments/`, bounded only by free space.
- *
- * The space reading is taken once, before the first byte is written ([availableBytesOf]);
- * the running total is then compared against it chunk by chunk. That is the honest reading
- * for a number the user is shown: if some other writer fills the disk while this copy runs,
- * the `write` throws and the answer is [WorkspaceCopy.WriteFailed] — never a made-up figure.
- */
-private fun copyAttachment(context: Context, input: java.io.InputStream, displayName: String?): WorkspaceCopy {
-    val target = attachmentTarget(context, displayName) ?: return WorkspaceCopy.WriteFailed
+private fun copyAttachment(
+    context: Context,
+    input: java.io.InputStream,
+    displayName: String?,
+    workspaceDir: java.io.File? = null,
+): WorkspaceCopy {
+    val target = attachmentTarget(context, displayName, workspaceDir) ?: return WorkspaceCopy.WriteFailed
     val available = availableBytesOf(target.directory)
     val margin = AttachmentBudget.WORKSPACE_SPACE_MARGIN_BYTES
     val streamed = runCatching {
         target.file.outputStream().use { sink -> copyStreamed(input, sink, available, margin) }
     }.getOrNull()
     return when (streamed) {
-        is Streamed.Done -> WorkspaceCopy.Copied(target.relativePath)
+        is Streamed.Done -> WorkspaceCopy.Copied(
+            relativePath = target.relativePath,
+            displayName = target.displayName,
+            sizeBytes = streamed.writtenBytes,
+            hostPath = target.file.absolutePath,
+        )
 
-        // **No half file is ever left behind**, for either reason: the user was told this
-        // file did not make it, so a truncated copy in 工作区 would be a lie. (Only the
-        // over-limit arm deleted before; a mid-write failure used to leave its partial.)
         is Streamed.NoSpace -> {
             runCatching { target.file.delete() }
             WorkspaceCopy.OutOfSpace(
@@ -220,26 +219,12 @@ private fun copyAttachment(context: Context, input: java.io.InputStream, display
 
 /** What one [copyStreamed] did. */
 private sealed interface Streamed {
-    data object Done : Streamed
+    data class Done(val writtenBytes: Long) : Streamed
 
-    /**
-     * The disk ran out at [neededBytes] (a **lower bound** — the source had that many
-     * bytes to give). [availableBytes] and [marginBytes] are the two numbers the sentence
-     * needs, carried rather than recomputed.
-     */
     data class NoSpace(val neededBytes: Long, val availableBytes: Long, val marginBytes: Long) : Streamed
 }
 
 
-/**
- * The streaming loop: one 64 KiB buffer, and [AttachmentBudget.workspaceSpace] asked before
- * every write.
- *
- * `availableBytes` is the free space read once before the copy started; `total` is what has
- * been written. The question asked is about the **next** chunk (`total + read`), so a chunk
- * is never written into the margin. `null` means the filesystem would not say, and then no
- * chunk is refused here.
- */
 private fun copyStreamed(
     input: java.io.InputStream,
     sink: java.io.OutputStream,
@@ -250,7 +235,7 @@ private fun copyStreamed(
     var total = 0L
     while (true) {
         val read = input.read(buffer)
-        if (read < 0) return Streamed.Done
+        if (read < 0) return Streamed.Done(total)
         if (read == 0) continue
         val needed = total + read
         when (val space = AttachmentBudget.workspaceSpace(needed, availableBytes, marginBytes)) {
@@ -268,15 +253,6 @@ private fun copyStreamed(
 }
 
 
-/**
- * Free bytes on the filesystem [directory] sits on, or null when it cannot be read.
- *
- * `StatFs` on the directory itself, not on the workspace root or the app's `filesDir`: the
- * attachments directory is where the bytes land, and on a device with an adopted external
- * `filesDir` those are not necessarily the same filesystem. A reading of 0 or a throw is
- * reported as **unknown** rather than as "no space" — an unreadable number must not become
- * a refusal (`RuntimeSpaceBudget.shortfall` makes the same call for the same reason).
- */
 private fun availableBytesOf(directory: java.io.File): Long? = runCatching {
     android.os.StatFs(directory.path).availableBytes.takeIf { it > 0L }
 }.getOrNull()
@@ -302,19 +278,17 @@ private const val ATTACHMENTS_DIR = "attachments"
 
 /** One picked file that was put into the workspace. */
 internal sealed interface WorkspaceCopy {
-    /** The workspace-relative path to insert, e.g. `attachments/report.pdf`. */
-    data class Copied(val relativePath: String) : WorkspaceCopy
+    /** The workspace-relative path to insert, e.g. `attachments/report.pdf`, plus chip metadata. */
+    data class Copied(
+        val relativePath: String,
+        val displayName: String,
+        val sizeBytes: Long,
+        val hostPath: String,
+    ) : WorkspaceCopy
 
     /** The provider would not open the document: permission, or it is gone. */
     data object Unreadable : WorkspaceCopy
 
-    /**
-     * The disk filled up (or was already too full to keep
-     * [AttachmentBudget.WORKSPACE_SPACE_MARGIN_BYTES] spare); the partial file was removed.
-     *
-     * Not a size limit: this path's only bound is free space, and the numbers come from the
-     * measurement that stopped the copy rather than from a constant.
-     */
     data class OutOfSpace(
         val neededBytes: Long,
         val availableBytes: Long,
@@ -338,13 +312,21 @@ internal sealed interface WorkspaceCopy {
  * staged photo is up to pi's 2000 px ceiling and this paints a 48 dp square. The note
  * inside has the arithmetic and the shared decode gate.
  */
-private val ATTACHMENT_THUMB_SIZE = 56.dp
+private val ATTACHMENT_THUMB_SIZE = 68.dp
 
 
+/**
+ * 输入框上方待发送图片缩略图：
+ *  - 68dp 圆角图卡整面点击打开全屏多图画廊并定位到当前张（支持左右滑切与查看器内移除）；
+ *  - 右上角移除键使用精确 24dp 独立 `Box.clickable`（绝不用会隐式扩张到 48dp 隐形热区的 M3
+ *    `Surface(onClick = ...)`），彻底根除「点图片想预览结果误删」的交互缺陷；
+ *  - 暂存多张图时左下角显示安静的序号标，便于确认发送顺序。
+ */
 @Composable
 internal fun AttachmentThumb(
     image: PiImage,
     index: Int,
+    totalCount: Int = 1,
     onPreview: () -> Unit,
     onRemove: () -> Unit,
 ) {
@@ -358,21 +340,25 @@ internal fun AttachmentThumb(
             }
         }
     }
-    val palette = PiTheme.palette
     val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
+    val thumbShape = RoundedCornerShape(12.dp)
     Box(
         modifier = Modifier
-            .padding(end = 8.dp, top = 4.dp)
+            .padding(end = 10.dp, top = 6.dp)
             .size(ATTACHMENT_THUMB_SIZE + 8.dp),
     ) {
         Surface(
             modifier = Modifier
                 .align(Alignment.BottomStart)
                 .size(ATTACHMENT_THUMB_SIZE)
-                .clickable(onClickLabel = tr("预览第 ${index + 1} 张图片", "Preview image ${index + 1}"), onClick = onPreview),
-            shape = androidx.compose.foundation.shape.RoundedCornerShape(12.dp),
+                .clip(thumbShape)
+                .clickable(
+                    onClickLabel = tr("预览第 ${index + 1} 张图片", "Preview image ${index + 1}"),
+                    onClick = onPreview,
+                ),
+            shape = thumbShape,
             color = MaterialTheme.colorScheme.surfaceContainerHigh,
-            border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant),
         ) {
             Box(contentAlignment = Alignment.Center) {
                 val decoded = bitmap
@@ -390,30 +376,128 @@ internal fun AttachmentThumb(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
+                if (totalCount > 1) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomStart)
+                            .padding(4.dp)
+                            .clip(RoundedCornerShape(5.dp))
+                            .background(Color.Black.copy(alpha = 0.58f))
+                            .padding(horizontal = 5.dp, vertical = 1.dp),
+                    ) {
+                        Text(
+                            text = "${index + 1}",
+                            style = PiTheme.text.monoSmall.copy(fontWeight = FontWeight.Medium),
+                            color = Color.White,
+                        )
+                    }
+                }
             }
         }
-        Surface(
-            onClick = {
-                haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
-                onRemove()
-            },
+        // 独立 24dp 精确点击区域（不触发 Material 3 的 48dp 隐形热区扩张），不会侵吞图片预览点击。
+        Box(
             modifier = Modifier
                 .align(Alignment.TopEnd)
-                .size(22.dp),
-            shape = androidx.compose.foundation.shape.CircleShape,
-            color = palette.error,
+                .size(24.dp)
+                .clip(androidx.compose.foundation.shape.CircleShape)
+                .background(Color(0xD91C1C22))
+                .clickable(
+                    onClickLabel = tr("移除第 ${index + 1} 张图片", "Remove image ${index + 1}"),
+                    onClick = {
+                        haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
+                        onRemove()
+                    },
+                ),
+            contentAlignment = Alignment.Center,
         ) {
-            Box(contentAlignment = Alignment.Center) {
+            Icon(
+                imageVector = Icons.Filled.Close,
+                contentDescription = tr("移除第 ${index + 1} 张图片", "Remove image ${index + 1}"),
+                modifier = Modifier.size(13.dp),
+                tint = Color.White,
+            )
+        }
+    }
+}
+
+/**
+ * Compact removable chip for a staged non-image workspace file (`<workspace>/attachments/<name>`).
+ * Inline trailing close button keeps touch targets cleanly separated from the filename.
+ */
+@Composable
+internal fun StagedFileChip(
+    file: app.pi.ui.StagedFile,
+    onRemove: () -> Unit,
+) {
+    val palette = PiTheme.palette
+    val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
+    Box(
+        modifier = Modifier
+            .padding(end = 10.dp, top = 6.dp)
+            .height(ATTACHMENT_THUMB_SIZE + 8.dp),
+        contentAlignment = Alignment.BottomStart,
+    ) {
+        Surface(
+            modifier = Modifier.height(ATTACHMENT_THUMB_SIZE),
+            shape = RoundedCornerShape(12.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant),
+        ) {
+            Row(
+                modifier = Modifier.padding(start = 10.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                 Icon(
-                    imageVector = androidx.compose.material.icons.Icons.Filled.Close,
-                    contentDescription = tr("移除第 ${index + 1} 张图片", "Remove image ${index + 1}"),
-                    modifier = Modifier.size(13.dp),
-                    tint = palette.contrastOn(palette.error),
+                    imageVector = Icons.Filled.Description,
+                    contentDescription = null,
+                    tint = palette.accent,
+                    modifier = Modifier.size(18.dp),
                 )
+                Column(
+                    modifier = Modifier.width(118.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Text(
+                        text = file.displayName,
+                        style = PiTheme.text.meta.copy(fontWeight = FontWeight.Medium),
+                        color = palette.text,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = app.pi.ui.chat.formatAttachmentSize(file.sizeBytes),
+                        style = PiTheme.text.monoSmall,
+                        color = palette.muted,
+                        maxLines = 1,
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .size(24.dp)
+                        .clip(androidx.compose.foundation.shape.CircleShape)
+                        .background(MaterialTheme.colorScheme.surfaceContainerHighest)
+                        .clickable(
+                            onClickLabel = tr("移除附件 ${file.displayName}", "Remove attachment ${file.displayName}"),
+                            onClick = {
+                                haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
+                                onRemove()
+                            },
+                        ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Close,
+                        contentDescription = tr("移除附件 ${file.displayName}", "Remove attachment ${file.displayName}"),
+                        modifier = Modifier.size(13.dp),
+                        tint = palette.muted,
+                    )
+                }
             }
         }
     }
 }
+
 
 
 /**

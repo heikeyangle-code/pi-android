@@ -277,6 +277,16 @@ try {
   expect("chat.stop 返回 state", chat.ok && chat.data.state && typeof chat.data.state.isStreaming === "boolean");
   const badPrompt = await h.call("session.prompt", {});
   expect("prompt 缺 message → bad_args", !badPrompt.ok && badPrompt.error.code === "bad_args");
+  const emptyPrompt = await h.call("session.prompt", { message: "" });
+  expect("prompt 空 message 且无 images → bad_args", !emptyPrompt.ok && emptyPrompt.error.code === "bad_args");
+  const markImg = h.frames.length;
+  const imgOnlyPng = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2dIAAAAASUVORK5CYII=";
+  const imgOnlyPrompt = await h.call("session.prompt", {
+    message: "",
+    images: [{ type: "image", data: imgOnlyPng, mimeType: "image/png" }],
+  });
+  expect("prompt 空 message + 非空 images 正常放行（纯图片发送）", imgOnlyPrompt.ok && imgOnlyPrompt.data.disposition === "started", JSON.stringify(imgOnlyPrompt));
+  await h.waitFor((f) => h.frames.indexOf(f) >= markImg && h.evt("agent", (d) => d.type === "agent_settled")(f), 30000).catch(() => {});
 
   const named = await h.call("session.name", { name: "测试会话" });
   expect("session.name", named.ok);
@@ -1023,6 +1033,66 @@ try {
     expect("到助手消息：叶子就是它自己，没有 editorText", jump.ok && !("editorText" in jump.data) && (await h.call("session.tree")).data.leafId === "a2", JSON.stringify(jump.error ?? jump.data));
     const missing = await h.call("session.navigate", { targetId: "nope" });
     expect("不存在的 id → 报错并带 pi 的原话", !missing.ok && /not found/.test(missing.error?.message ?? ""), JSON.stringify(missing.error ?? missing.data));
+  }
+
+  // ---- 7b-entries. 活动分支游标分页（session.entries branchOnly / beforeId / limit / maxChars） ----
+  {
+    const branchFile = join(dir, "2026-03-02T00-00-00-000Z_branch-page.jsonl");
+    const usage = { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } };
+    const um = (id, parent, text, n) => ({ type: "message", id, parentId: parent, timestamp: new Date(Date.UTC(2026, 2, 2, 0, 0, n)).toISOString(), message: { role: "user", content: text, timestamp: n } });
+    const am = (id, parent, text, n) => ({ type: "message", id, parentId: parent, timestamp: new Date(Date.UTC(2026, 2, 2, 0, 0, n)).toISOString(), message: { role: "assistant", content: [{ type: "text", text }], api: "openai-completions", provider: "probe", model: "probe-model", usage, stopReason: "stop", timestamp: n } });
+    // Tree with an abandoned branch (dead_u -> dead_a) branching off a1, while active leaf is a3.
+    writeFileSync(branchFile, [
+      { type: "session", version: 3, id: "branch-page", timestamp: new Date().toISOString(), cwd: here0.cwd },
+      um("u1", null, "q1", 1), am("a1", "u1", "ans1", 2),
+      um("dead_u", "a1", "abandoned branch question", 3), am("dead_a", "dead_u", "abandoned branch answer", 4),
+      um("u2", "a1", "q2", 5), am("a2", "u2", "ans2", 6),
+      um("u3", "a2", "q3-" + "X".repeat(600), 7), am("a3", "u3", "ans3", 8),
+    ].map((x) => JSON.stringify(x)).join("\n") + "\n");
+    const sw = await bounce("session.switch", { sessionPath: branchFile });
+    expect("分支分页夹具会话可以打开", sw.ok, JSON.stringify(sw.error ?? sw.data?.cancelled));
+    // Jump leaf explicitly to a3 (active branch: u1 -> a1 -> u2 -> a2 -> u3 -> a3, 6 entries; dead_u/dead_a excluded).
+    await h.call("session.navigate", { targetId: "a3" });
+
+    const full = await h.call("session.entries", { branchOnly: true, limit: 50 });
+    const fullIds = (full.data?.entries ?? []).map((e) => e.id);
+    expect(
+      "session.entries(branchOnly) 只返回活动分支 6 条且不含废弃分支 dead_u/dead_a",
+      full.ok && JSON.stringify(fullIds) === JSON.stringify(["u1", "a1", "u2", "a2", "u3", "a3"]) && full.data.hasMore === false && full.data.totalCount === 6,
+      JSON.stringify({ ids: fullIds, hasMore: full.data?.hasMore, totalCount: full.data?.totalCount }),
+    );
+
+    // Page 1 (newest 2): u3, a3
+    const p1 = await h.call("session.entries", { branchOnly: true, limit: 2 });
+    expect(
+      "session.entries(branchOnly, limit=2) 返回最新 2 条并给出 nextBeforeId=u3",
+      p1.ok && JSON.stringify(p1.data.entries.map((e) => e.id)) === JSON.stringify(["u3", "a3"]) && p1.data.hasMore === true && p1.data.nextBeforeId === "u3",
+      JSON.stringify(p1.data),
+    );
+
+    // Page 2 (before u3, limit 2): u2, a2
+    const p2 = await h.call("session.entries", { branchOnly: true, beforeId: p1.data.nextBeforeId, limit: 2 });
+    expect(
+      "session.entries(beforeId=u3, limit=2) 精确返回前 2 条 [u2, a2]",
+      p2.ok && JSON.stringify(p2.data.entries.map((e) => e.id)) === JSON.stringify(["u2", "a2"]) && p2.data.hasMore === true && p2.data.nextBeforeId === "u2",
+      JSON.stringify(p2.data),
+    );
+
+    // Page 3 (before u2, limit 2): u1, a1, hasMore=false
+    const p3 = await h.call("session.entries", { branchOnly: true, beforeId: p2.data.nextBeforeId, limit: 2 });
+    expect(
+      "session.entries(beforeId=u2, limit=2) 到达分支根 [u1, a1] 且 hasMore=false",
+      p3.ok && JSON.stringify(p3.data.entries.map((e) => e.id)) === JSON.stringify(["u1", "a1"]) && p3.data.hasMore === false,
+      JSON.stringify(p3.data),
+    );
+
+    // Tight maxChars (smaller than u3 alone) must still admit the newest entry whole without wedging!
+    const pTiny = await h.call("session.entries", { branchOnly: true, beforeId: "a3", limit: 10, maxChars: 100 });
+    expect(
+      "session.entries 超出 maxChars 的单条大消息仍完整返回不卡死游标",
+      pTiny.ok && JSON.stringify(pTiny.data.entries.map((e) => e.id)) === JSON.stringify(["u3"]) && pTiny.data.hasMore === true && pTiny.data.nextBeforeId === "u3",
+      JSON.stringify(pTiny.data),
+    );
   }
 
   // ---- 7z. 会话列表树与分组视图（内存断言） ---------------------------------

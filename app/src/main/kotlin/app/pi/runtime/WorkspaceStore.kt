@@ -177,6 +177,42 @@ object WorkspaceStore {
         return GuestWorkspacePath.ensureProjectDir(projectRoot, name)
     }
 
+    /**
+     * List workspaces for an explicit [system] without mutating [RuntimePreferences.selectedSystem].
+     * Used during uncommitted atomic switches so booting Ubuntu from Termux never binds Termux's
+     * external workspaces (and vice versa).
+     */
+    fun listForSystem(context: Context, system: app.pi.runtime.termux.GuestSystem): List<Entry> {
+        val explicitPaths = PiPaths(
+            filesDir = context.filesDir,
+            nativeLibDir = File(context.applicationInfo.nativeLibraryDir),
+            systemOverride = system,
+        )
+        if (explicitPaths.activeSystem == pathsOf(context).activeSystem) {
+            return list(context)
+        }
+        val projectRoot = explicitPaths.projectsRoot.also { it.mkdirs() }
+        val settingsFile = File(explicitPaths.agentDir, "settings.json")
+        val settingsStore = PiSettingsFileStore(globalFile = settingsFile)
+        val extList = runCatching {
+            (settingsStore.read(EXTERNAL_KEY) as? JsonArray)
+                ?.mapNotNull { (it as? JsonPrimitive)?.content?.trim()?.takeIf { p -> p.isNotEmpty() } }
+                .orEmpty()
+        }.getOrDefault(emptyList())
+        return extList.map { path ->
+            val dir = File(path)
+            Entry(
+                name = path,
+                label = dir.name.ifBlank { path },
+                host = dir,
+                guestPath = explicitPaths.hostToGuest(dir),
+                isCurrent = false,
+                external = true,
+                available = dir.isDirectory && !Files.isSymbolicLink(dir.toPath()),
+            )
+        }
+    }
+
     fun existing(context: Context, name: String): Entry? {
         if (!isOwned(name) && !externals(context).contains(name)) return null
         val dir = if (isOwned(name)) File(root(context), name) else File(name)

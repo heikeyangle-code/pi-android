@@ -276,6 +276,20 @@ class PiEngineSession(
     private val rescueRequests = Channel<HostRequest>(Channel.UNLIMITED)
     private var rescueRequestJob: Job? = null
 
+    /** Distinguishes intentional teardown (switch/restart/stop) from unexpected process exits. */
+    enum class StopCause { None, Intentional, Unexpected }
+
+    @Volatile
+    var stopCause: StopCause = StopCause.None
+        private set
+
+    /** True when the App explicitly initiated shutdown/restart/switch for this session. */
+    val wasIntentionalClose: Boolean
+        get() = stopCause == StopCause.Intentional
+
+    /** Completed when `startHost()` finishes `host.ready` + `session.open`, or fails/exits. */
+    private val handshakeResult = CompletableDeferred<Result<Unit>>()
+
     /**
      * True once [close] has begun.
      *
@@ -521,13 +535,17 @@ class PiEngineSession(
         waitJob = scope.launch {
             val code = runCatching { process.waitFor() }.getOrDefault(-1)
             lastExitCode = code
-            if (!closing) {
-                _state.value = if (code == 0) EngineState.Stopped else EngineState.Failed
-            }
             val reason = buildString {
                 append("engine exited with code ").append(code)
                 val tail = stderrTail()
                 if (tail.isNotEmpty()) append("；stderr：").append(tail)
+            }
+            if (!closing && stopCause != StopCause.Intentional) {
+                stopCause = StopCause.Unexpected
+                handshakeResult.complete(Result.failure(IllegalStateException(reason)))
+                _state.value = if (code == 0) EngineState.Stopped else EngineState.Failed
+            } else {
+                handshakeResult.complete(Result.failure(IllegalStateException("会话已主动关闭")))
             }
             readyHello.complete(null)
             client.close(reason)
@@ -542,6 +560,24 @@ class PiEngineSession(
             else -> "…" + text.takeLast(EXIT_STDERR_TAIL_CHARS)
         }
     }.replace('\n', ' ')
+
+    /**
+     * Wait for [startHost] to finish `host.ready` + `session.open` (or fail/exit).
+     * Used by atomic dual-system switching and container runtime switching so preferences are
+     * committed ONLY after the new engine truly comes online.
+     */
+    suspend fun awaitHandshake(timeoutMs: Long = HANDSHAKE_VERIFY_TIMEOUT_MS): Result<Unit> {
+        return withTimeoutOrNull(timeoutMs) { handshakeResult.await() }
+            ?: Result.failure(
+                IllegalStateException(
+                    buildString {
+                        append("等待新引擎握手超时（${timeoutMs / 1000}s）")
+                        val tail = stderrTail()
+                        if (tail.isNotEmpty()) append("；stderr：").append(tail)
+                    },
+                ),
+            )
+    }
 
     fun startHost(open: OpenArgs, timeoutMs: Long = SERVING_PROBE_TIMEOUT_MS) {
         startHostJob?.cancel()
@@ -570,16 +606,29 @@ class PiEngineSession(
                 commands.open(open, remainingMs)
                 lastServingMs = (System.nanoTime() - startedAt) / 1_000_000
                 if (!closing && _state.value == EngineState.Starting) _state.value = EngineState.Ready
+                handshakeResult.complete(Result.success(Unit))
             } catch (e: HostException) {
-                if (closing) return@launch
+                if (closing || stopCause == StopCause.Intentional) {
+                    handshakeResult.complete(Result.failure(e))
+                    return@launch
+                }
                 when (e.code) {
-                    HostException.TIMEOUT -> Unit // 慢，不是坏：留在 Starting
-                    HostException.CLOSED -> Unit // 进程退出由 waitJob 报
+                    HostException.TIMEOUT -> handshakeResult.complete(Result.failure(e))
+                    HostException.CLOSED -> handshakeResult.complete(Result.failure(e))
                     else -> {
                         lastOpenError = e.message
+                        stopCause = StopCause.Unexpected
+                        handshakeResult.complete(Result.failure(e))
                         _state.value = EngineState.Failed
                         reportProblem("宿主拒绝打开会话：${e.message}", rateLimited = false)
                     }
+                }
+            } catch (e: Throwable) {
+                handshakeResult.complete(Result.failure(e))
+                if (!closing && stopCause != StopCause.Intentional) {
+                    lastOpenError = e.message
+                    stopCause = StopCause.Unexpected
+                    _state.value = EngineState.Failed
                 }
             }
         }
@@ -1094,9 +1143,12 @@ class PiEngineSession(
                         error = e.message ?: e.code,
                         data = null,
                     )
-                    // Clear any optimistic PendingUserEcho so a rejected prompt cannot swallow
-                    // the next user message confirmation.
-                    synchronized(transcriptLock) { transcript.onEvent(response) }
+                    // Retract any trailing optimistic PendingUserEcho so a rejected prompt never
+                    // leaves a ghost user bubble behind or swallows the next confirmation.
+                    synchronized(transcriptLock) {
+                        val change = transcript.onEvent(response)
+                        if (change != TranscriptChange.None) publish(change)
+                    }
                     emitEvent(response)
                 }
             }
@@ -1298,6 +1350,28 @@ class PiEngineSession(
     }
 
     /**
+     * Losslessly prepend an older active-branch history page ahead of the current transcript
+     * without clearing newly chatted messages or disturbing an active streaming turn.
+     *
+     * Guards against racing with a newer [seedHistory] session switch via [adoptedSeedAttempt].
+     */
+    suspend fun prependHistory(olderEntries: List<JsonObject>): Int {
+        if (olderEntries.isEmpty()) return 0
+        val baseAttempt = synchronized(transcriptLock) { adoptedSeedAttempt }
+        val prepared = withContext(Dispatchers.Default) {
+            TranscriptReducer(messageDeltaThrottleMs = 0L).also { it.seedFromHistory(olderEntries) }
+        }
+        return synchronized(transcriptLock) {
+            if (adoptedSeedAttempt != baseAttempt) return@synchronized 0
+            val added = reducer.prependPrepared(prepared)
+            if (added > 0) {
+                publish(TranscriptChange.None, replaced = true)
+            }
+            added
+        }
+    }
+
+    /**
      * Take every queued message back out of pi **without** touching the turn in
      * flight: pi's `app.message.dequeue` (`alt+up`), wired to that keybinding at
      * `modes/interactive/interactive-mode.js:2463` and implemented by
@@ -1374,16 +1448,7 @@ class PiEngineSession(
      * leaking the process.
      */
     suspend fun closeAfterSettling(timeoutMs: Long = SETTLE_TIMEOUT_MS) {
-        // An engine that has already exited has nothing to settle, and asking it
-        // anything costs the whole timeout: `request` below would write into a closed
-        // pipe (dropped, see [send]) and then wait out `get_state`'s entire budget
-        // before falling through to [close] anyway. That path is reachable from the
-        // user — the notification's 停止 and the ViewModel's teardown both run it
-        // after pi has exited on its own — and it turned an immediately-correct
-        // teardown into a 30-second no-op wait on the IO dispatcher.
-        //
-        // The evidence is the process's own ([waitJob] writes `Stopped`/`Failed` from
-        // `waitFor`), not a guess from a flag nobody sets.
+        stopCause = StopCause.Intentional
         if (alreadyExited()) {
             close()
             return
@@ -1422,7 +1487,9 @@ class PiEngineSession(
             _state.value == EngineState.Failed
 
     fun close() {
+        stopCause = StopCause.Intentional
         closing = true
+        handshakeResult.complete(Result.failure(IllegalStateException("会话已主动关闭")))
         startHostJob?.cancel()
         messageDeltaFlushJob?.cancel()
         messageDeltaFlushJob = null
@@ -1463,6 +1530,9 @@ class PiEngineSession(
     }
 
     companion object {
+        /** Timeout for awaiting `host.ready` + `session.open` during atomic system/runtime switches. */
+        const val HANDSHAKE_VERIFY_TIMEOUT_MS = 35_000L
+
         /** Keep diagnostics bounded; the settings screen shows the tail. */
         private const val MAX_STDERR_CHARS = 64 * 1024
 

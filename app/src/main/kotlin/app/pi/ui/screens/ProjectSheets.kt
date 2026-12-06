@@ -1064,6 +1064,8 @@ internal fun WorkspaceLocationSheet(
     projectInRootfs: Boolean,
     browsingHostFs: Boolean,
     crumbs: List<String>,
+    quickLocations: List<app.pi.runtime.ActiveSystemLayout.QuickJumpLocation> = emptyList(),
+    isTermux: Boolean = false,
     onClose: () -> Unit,
     onCopyPath: (String) -> Unit,
     onJumpProject: () -> Unit,
@@ -1082,68 +1084,64 @@ internal fun WorkspaceLocationSheet(
     }
 
     val sameFsAsProject = browsingHostFs == !projectInRootfs
-    val quickItems = listOf(
-        QuickLocationItem(
-            title = tr("当前项目", "Current Project"),
-            subtitle = prettyProject,
-            icon = Icons.Rounded.FolderSpecial,
-            active = sameFsAsProject && currentPath.trimEnd('/') == projectGuestPath.trimEnd('/'),
-            onClick = {
-                onClose()
-                onJumpProject()
-            },
-        ),
-        QuickLocationItem(
-            title = tr("容器根 /", "Container /"),
-            subtitle = "/",
-            icon = Icons.Rounded.Dns,
-            active = !browsingHostFs && crumbs.isEmpty(),
-            onClick = {
-                onClose()
-                onJumpContainer("/")
-            },
-        ),
-        QuickLocationItem(
-            title = tr("主目录", "Home ~"),
-            subtitle = "/root",
-            icon = Icons.Rounded.Home,
-            active = !browsingHostFs && currentPath == "/root",
-            onClick = {
-                onClose()
-                onJumpContainer("/root")
-            },
-        ),
-        QuickLocationItem(
-            title = tr("Pi 配置", "Pi Config"),
-            subtitle = "~/.pi/agent",
-            icon = Icons.Rounded.Tune,
-            active = !browsingHostFs && currentPath == "/root/.pi/agent",
-            onClick = {
-                onClose()
-                onJumpContainer("/root/.pi/agent")
-            },
-        ),
-        QuickLocationItem(
-            title = tr("临时目录", "Temp"),
-            subtitle = "/tmp",
-            icon = Icons.Rounded.Schedule,
-            active = !browsingHostFs && currentPath == "/tmp",
-            onClick = {
-                onClose()
-                onJumpContainer("/tmp")
-            },
-        ),
-        QuickLocationItem(
-            title = tr("手机存储", "Phone Storage"),
-            subtitle = "/storage/emulated/0",
-            icon = Icons.Rounded.PhoneAndroid,
-            active = browsingHostFs && currentPath.startsWith("/storage/emulated/0"),
-            onClick = {
-                onClose()
-                onJumpPhoneStorage("/storage/emulated/0")
-            },
-        ),
-    )
+    val resolvedQuick = quickLocations.ifEmpty {
+        listOf(
+            app.pi.runtime.ActiveSystemLayout.QuickJumpLocation(app.pi.runtime.ActiveSystemLayout.QuickJumpKind.Root, "/", "/"),
+            app.pi.runtime.ActiveSystemLayout.QuickJumpLocation(app.pi.runtime.ActiveSystemLayout.QuickJumpKind.Home, "/root", "/root"),
+            app.pi.runtime.ActiveSystemLayout.QuickJumpLocation(app.pi.runtime.ActiveSystemLayout.QuickJumpKind.AgentConfig, "/root/.pi/agent", "~/.pi/agent"),
+            app.pi.runtime.ActiveSystemLayout.QuickJumpLocation(app.pi.runtime.ActiveSystemLayout.QuickJumpKind.Temp, "/tmp", "/tmp"),
+        )
+    }
+    val quickItems = buildList {
+        add(
+            QuickLocationItem(
+                title = tr("当前项目", "Current Project"),
+                subtitle = prettyProject,
+                icon = Icons.Rounded.FolderSpecial,
+                active = sameFsAsProject && currentPath.trimEnd('/') == projectGuestPath.trimEnd('/'),
+                onClick = {
+                    onClose()
+                    onJumpProject()
+                },
+            ),
+        )
+        for (loc in resolvedQuick) {
+            val (title, icon) = when (loc.kind) {
+                app.pi.runtime.ActiveSystemLayout.QuickJumpKind.Root ->
+                    (if (isTermux) tr("Termux 前缀", "Termux Prefix") else tr("容器根 /", "Container /")) to Icons.Rounded.Dns
+                app.pi.runtime.ActiveSystemLayout.QuickJumpKind.Home ->
+                    tr("主目录", "Home ~") to Icons.Rounded.Home
+                app.pi.runtime.ActiveSystemLayout.QuickJumpKind.AgentConfig ->
+                    tr("Pi 配置", "Pi Config") to Icons.Rounded.Tune
+                app.pi.runtime.ActiveSystemLayout.QuickJumpKind.Temp ->
+                    tr("临时目录", "Temp") to Icons.Rounded.Schedule
+            }
+            add(
+                QuickLocationItem(
+                    title = title,
+                    subtitle = loc.subtitle,
+                    icon = icon,
+                    active = !browsingHostFs && (if (loc.browserPath == "/") crumbs.isEmpty() else currentPath == loc.browserPath),
+                    onClick = {
+                        onClose()
+                        onJumpContainer(loc.browserPath)
+                    },
+                ),
+            )
+        }
+        add(
+            QuickLocationItem(
+                title = tr("手机存储", "Phone Storage"),
+                subtitle = "/storage/emulated/0",
+                icon = Icons.Rounded.PhoneAndroid,
+                active = browsingHostFs && currentPath.startsWith("/storage/emulated/0"),
+                onClick = {
+                    onClose()
+                    onJumpPhoneStorage("/storage/emulated/0")
+                },
+            ),
+        )
+    }
 
     WsSheet(
         title = tr("跳转位置", "Jump to Location"),

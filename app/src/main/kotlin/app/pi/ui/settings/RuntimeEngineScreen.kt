@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -30,12 +31,14 @@ import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CleaningServices
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Error
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Verified
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -43,7 +46,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.computedStateOf
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -61,26 +64,26 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.pi.BuildConfig
 import app.pi.engine.EngineExitCause
 import app.pi.engine.PiEngineSession
 import app.pi.i18n.PiLocale
 import app.pi.i18n.tr
 import app.pi.packages.EngineRestartCoordinator
+import app.pi.runtime.EnvironmentCheck
 import app.pi.runtime.GuestEngine
-import app.pi.runtime.GuestToolProbe
 import app.pi.runtime.PiPaths
-import app.pi.runtime.ProrootProbeNarrative
 import app.pi.runtime.RuntimeChoice
 import app.pi.runtime.RuntimePreferences
 import app.pi.runtime.RuntimeSelection
 import app.pi.runtime.termux.GuestSystem
-import app.pi.runtime.termux.TermuxBootstrapInstaller
 import app.pi.runtime.termux.TermuxCapability
-import app.pi.runtime.termux.TermuxProvisioner
 import app.pi.ui.PiTopBar
 import app.pi.ui.PiTopBarIcon
+import app.pi.ui.RuntimeSwitchState
 import app.pi.ui.components.PiSpinner
+import app.pi.ui.components.rememberPiClipboard
 import app.pi.ui.models.ModelsCard
 import app.pi.ui.models.ModelsCardPadding
 import app.pi.ui.models.ModelsDivider
@@ -94,32 +97,39 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Locale
-import app.pi.ui.components.rememberPiClipboard
 
 /**
- * 「引擎与运行环境」专页：
- *  1. 实时引擎状态主卡（毫秒级快读，绝不被磁盘扫描阻塞）；
- *  2. 独立「存储与环境占用」可视化分解卡（单次硬链接去重遍历，分离系统/引擎/用户数据/可清理缓存，一键无损清缓存）；
- *  3. 容器运行时三选一（proot / proroot / tawcroot）与逐阶段探针日志；
- *  4. 后台保活与设备环境参数；
- *  5. 崩溃取证、rg/fd 工具链实测、脱敏诊断报告导出、安全无损修复与重建。
+ * Redesigned Dual-System 「引擎与运行环境」 Screen.
+ *
+ * Built from the ground up around the isolated dual-system architecture (**Ubuntu 24.04** +
+ * **Termux Native**) with ZERO legacy pre-launch probe gates:
+ *  1. **Active Engine Hero Card**: instant (<5ms) active-system metrics (`Pi SDK`, `Node.js`,
+ *     foreground service, home directory), Restart/Start control, and 1-tap dual-system
+ *     [EnvironmentCheck] (`node`, `pi`, `git`, `rg`, `fd`).
+ *  2. **Dual-System Switcher**: Ubuntu 24.04 vs Termux Native with per-system readiness,
+ *     per-system disk size, one-tap atomic switch, and clean Termux uninstall.
+ *  3. **Context-Aware Execution Layer**:
+ *     - Ubuntu active -> direct zero-probe 4-engine selector (`TAWCROOT`, `PRoot`, `Proroot`,
+ *       `Chroot (Root)`) with instant local availability and fast Root refresh.
+ *     - Termux active -> native Android Bionic execution & APT auto-relocation hook status.
+ *  4. **Dual-System Storage & Safe Cleanup**: single-pass hardlink-deduplicated scan across BOTH
+ *     systems separating Ubuntu, Termux, protected user data, and cleanable caches.
+ *  5. **Diagnostics & System-Specific Maintenance**: recent unexpected incident card (never shown
+ *     on intentional switches), redacted Diagnostics Report export, and active-system Repair/Rebuild.
  */
 @Composable
 fun RuntimeEngineScreen(
     contentPadding: PaddingValues,
     onBack: () -> Unit,
-    store: PiSettingsStore,
-    freshness: Int = 0,
-    onSettingWritten: (String) -> Unit,
-    activeSystem: () -> GuestSystem = { GuestSystem.Ubuntu },
-    onSelectSystem: (GuestSystem) -> Unit = {},
-    onUninstallTermux: () -> Unit = {},
+    activeSystem: GuestSystem,
+    onSelectSystem: (GuestSystem) -> Unit,
+    onUninstallTermux: () -> Unit,
     activeEngine: () -> GuestEngine?,
     engineState: () -> PiEngineSession.EngineState?,
     engineDiagnostics: () -> EngineDiagnostics?,
     recentFailures: () -> List<String>,
     engineEntry: () -> String?,
-    runtimeSwitch: RuntimeSwitchAction.Step,
+    runtimeSwitch: RuntimeSwitchState,
     onSelectEngine: (GuestEngine) -> Unit,
     restartEngine: (suspend (reason: String, allowInterrupt: Boolean) -> EngineRestartCoordinator.Outcome)?,
     isTurnRunning: () -> Boolean,
@@ -141,27 +151,29 @@ fun RuntimeEngineScreen(
     }
     val runtimePrefs = remember(context) { RuntimePreferences.get(context) }
     val runtimeSelection = remember(paths, runtimePrefs) { RuntimeSelection(paths, runtimePrefs) }
+    val selectedEngine by runtimePrefs.selectedEngineFlow.collectAsStateWithLifecycle()
+
+    val termuxCap = remember(context) {
+        TermuxCapability.check(context.applicationInfo.targetSdkVersion, Build.SUPPORTED_ABIS)
+    }
 
     var refreshEpoch by remember { mutableIntStateOf(0) }
     var storageEpoch by remember { mutableIntStateOf(0) }
+    var rootCheckEpoch by remember { mutableIntStateOf(0) }
+    var checkingRoot by remember { mutableStateOf(false) }
 
     var fastFacts by remember { mutableStateOf<RuntimeFacts.FastSnapshot?>(null) }
+    var availability by remember { mutableStateOf<Map<GuestEngine, RuntimeSelection.Availability>>(emptyMap()) }
     var storage by remember { mutableStateOf<RuntimeFacts.StorageBreakdown?>(null) }
     var storageScanning by remember { mutableStateOf(true) }
-
-    var selectedEngine by remember { mutableStateOf(RuntimeChoice.DEFAULT_ENGINE) }
-    var statuses by remember { mutableStateOf<Map<GuestEngine, RuntimeSelection.Status>>(emptyMap()) }
 
     var bannerText by remember { mutableStateOf<String?>(null) }
     var bannerIsWarning by remember { mutableStateOf(false) }
 
-    var expandedProbeEngine by remember { mutableStateOf<GuestEngine?>(null) }
+    var envCheckRunning by remember { mutableStateOf(false) }
+    var envCheckReport by remember { mutableStateOf<EnvironmentCheck.Report?>(null) }
+
     var showStderr by remember { mutableStateOf(false) }
-
-    var toolProbeRunning by remember { mutableStateOf(false) }
-    var toolProbeEngine by remember { mutableStateOf<GuestEngine?>(null) }
-    var toolProbeReport by remember { mutableStateOf<GuestToolProbe.Report?>(null) }
-
     var reportText by remember { mutableStateOf<String?>(null) }
     var reportBusy by remember { mutableStateOf(false) }
     var showReportPreview by remember { mutableStateOf(false) }
@@ -173,33 +185,58 @@ fun RuntimeEngineScreen(
     var confirmRepair by remember { mutableStateOf(false) }
     var confirmRebuild by remember { mutableStateOf(false) }
     var confirmUninstallTermux by remember { mutableStateOf(false) }
-    var termuxInstalled by remember { mutableStateOf(false) }
-    var termuxReady by remember { mutableStateOf(false) }
-    val termuxCap = remember(context) {
-        TermuxCapability.check(context.applicationInfo.targetSdkVersion, Build.SUPPORTED_ABIS)
-    }
-    val selectedSystem = activeSystem()
 
-    // 1) 快路径元数据（< 5ms）：绝不等待 3 万文件遍历，进页立刻渲染版本、服务状态、运行时与保活开关。
-    LaunchedEffect(refreshEpoch, runtimeSwitch, freshness, PiLocale.isZh) {
+    fun setNotice(text: String, warning: Boolean = false) {
+        bannerText = text
+        bannerIsWarning = warning
+    }
+
+    // Clear stale self-check report when switching between Ubuntu and Termux.
+    LaunchedEffect(activeSystem) {
+        if (envCheckReport?.system != activeSystem) {
+            envCheckReport = null
+        }
+        reportText = null
+    }
+
+    // 1) Fast metadata snapshot (<5ms) + local Ubuntu container availability (zero 60s probes).
+    LaunchedEffect(activeSystem, selectedEngine, refreshEpoch, runtimeSwitch.inFlight, PiLocale.isZh) {
         val loaded = withContext(Dispatchers.IO) {
-            val fast = RuntimeFacts(paths).readFast()
-            val sel = runtimeSelection.selectedEngine
-            val map = GuestEngine.entries.associateWith { runtimeSelection.statusFor(it) }
-            FastLoadResult(fast, sel, map)
+            val fast = RuntimeFacts(paths).readFast(activeSystem)
+            val availMap = if (activeSystem == GuestSystem.Ubuntu) {
+                GuestEngine.entries.associateWith { runtimeSelection.availability(it, forceRefreshRoot = false) }
+            } else {
+                emptyMap()
+            }
+            fast to availMap
         }
-        fastFacts = loaded.fast
-        selectedEngine = loaded.selected
-        statuses = loaded.statuses
-        val (tInstalled, tReady) = withContext(Dispatchers.IO) {
-            TermuxBootstrapInstaller.isInstalled(paths.termux) to TermuxProvisioner.isReady(paths.termux)
+        fastFacts = loaded.first
+        if (activeSystem == GuestSystem.Ubuntu) {
+            availability = loaded.second
         }
-        termuxInstalled = tInstalled
-        termuxReady = tReady
     }
 
-    // 2) 异步单遍硬链接去重磁盘统计：独立协程运行，仅更新「存储与环境占用」卡。
-    LaunchedEffect(storageEpoch, refreshEpoch, runtimeSwitch) {
+    // Dedicated on-demand Root refresh for Chroot row.
+    LaunchedEffect(rootCheckEpoch) {
+        if (rootCheckEpoch == 0) return@LaunchedEffect
+        checkingRoot = true
+        val chrootAvail = withContext(Dispatchers.IO) {
+            runtimeSelection.availability(GuestEngine.Chroot, forceRefreshRoot = true)
+        }
+        availability = availability + (GuestEngine.Chroot to chrootAvail)
+        checkingRoot = false
+        setNotice(
+            if (chrootAvail.available) {
+                tr("已检测到 Root 与 chroot 可用。", "Root & chroot detected and ready.")
+            } else {
+                chrootAvail.detail ?: tr("未检测到可用的 Root（su）权限。", "No usable Root (su) permission found.")
+            },
+            warning = !chrootAvail.available,
+        )
+    }
+
+    // 2) Asynchronous single-pass hardlink-deduplicated dual-system storage scan.
+    LaunchedEffect(storageEpoch, refreshEpoch, activeSystem, runtimeSwitch.inFlight) {
         storageScanning = true
         val measured = withContext(Dispatchers.IO) {
             runCatching { RuntimeFacts(paths).measureStorage(context.cacheDir) }.getOrNull()
@@ -214,78 +251,56 @@ fun RuntimeEngineScreen(
     val failures = recentFailures()
     val entryLabel = engineEntry()
 
-    fun setNotice(text: String, warning: Boolean = false) {
-        bannerText = text
-        bannerIsWarning = warning
-    }
-
-    fun runRestart(allowInterrupt: Boolean) {
-        val handler = restartEngine
-        if (handler == null) {
-            setNotice(
-                tr("重启入口未连接，请返回对话页重试。", "Restart handler is not connected."),
-                warning = true,
-            )
-            return
-        }
-        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-        restarting = true
-        scope.launch {
-            val outcome = handler(tr("在引擎与运行环境页手动重启", "Manual restart from Engine & Runtime"), allowInterrupt)
-            restarting = false
-            when (outcome) {
-                is EngineRestartCoordinator.Outcome.Ok -> {
-                    setNotice(tr("引擎已重启并重新连接。", "Engine restarted and reconnected."))
-                    refreshEpoch++
-                }
-                is EngineRestartCoordinator.Outcome.Refused -> setNotice(outcome.message, warning = true)
-                is EngineRestartCoordinator.Outcome.Failed -> setNotice(outcome.message, warning = true)
-            }
-        }
-    }
-
-    fun runToolSelfCheck() {
-        if (toolProbeRunning) return
-        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-        val target = liveEngine ?: statuses[selectedEngine]?.engine ?: GuestEngine.Proot
-        toolProbeRunning = true
-        toolProbeEngine = target
-        scope.launch {
-            val result = withContext(Dispatchers.IO) {
-                runCatching {
-                    GuestToolProbe.run(
-                        paths = paths,
-                        storage = android.os.Environment.getExternalStorageDirectory(),
-                        engine = target,
-                    )
-                }.getOrElse { err ->
-                    GuestToolProbe.Report(
-                        emptyList(),
-                        launchError = tr(
-                            "自检运行异常：${err::class.java.simpleName}: ${err.message}",
-                            "Self-check threw: ${err::class.java.simpleName}: ${err.message}",
-                        ),
-                    )
-                }
-            }
-            toolProbeReport = result
-            toolProbeRunning = false
-        }
-    }
-
     suspend fun ensureReport(): String {
-        val existing = reportText
-        if (existing != null) return existing
+        reportText?.let { return it }
         reportBusy = true
-        val built = withContext(Dispatchers.IO) {
-            DiagnosticsReport.build(context, paths, engineDiagnostics(), recentFailures(), engineEntry())
+        val built = try {
+            withContext(Dispatchers.IO) {
+                DiagnosticsReport.build(
+                    context = context,
+                    paths = paths,
+                    engine = engineDiagnostics(),
+                    failures = recentFailures(),
+                    engineEntry = entryLabel,
+                )
+            }
+        } finally {
+            reportBusy = false
         }
         reportText = built
-        reportBusy = false
         return built
     }
 
-    fun clearRuntimeCaches() {
+    fun runEnvironmentCheck() {
+        if (envCheckRunning) return
+        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        envCheckRunning = true
+        scope.launch {
+            val report = withContext(Dispatchers.IO) {
+                EnvironmentCheck.run(
+                    paths = paths,
+                    storage = android.os.Environment.getExternalStorageDirectory(),
+                    system = activeSystem,
+                    ubuntuEngine = if (activeSystem == GuestSystem.Ubuntu) (liveEngine ?: selectedEngine) else null,
+                )
+            }
+            envCheckReport = report
+            envCheckRunning = false
+            setNotice(
+                if (report.ok) {
+                    tr(
+                        "环境自检通过（${report.engineLabel} · ${report.durationMs} ms）。",
+                        "Environment check passed (${report.engineLabel} · ${report.durationMs} ms).",
+                    )
+                } else {
+                    tr("环境自检发现异常，请展开结果查看详情。", "Environment check found issues; see details below.")
+                },
+                warning = !report.ok,
+            )
+        }
+    }
+
+    fun runCacheCleanup() {
         if (clearingCache) return
         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
         clearingCache = true
@@ -293,32 +308,40 @@ fun RuntimeEngineScreen(
             val res = withContext(Dispatchers.IO) {
                 RuntimeFacts(paths).clearSafeCaches(
                     appCacheDir = context.cacheDir,
-                    sweepProrootConfigs = { runCatching { runtimeSelection.sweepProrootConfigs().dead }.getOrDefault(0) },
+                    sweepProrootConfigs = { runtimeSelection.sweepProrootConfigs().dead },
                 )
             }
             clearingCache = false
-            reportText = null
             storageEpoch++
             refreshEpoch++
             val freedText = if (res.freedBytes > 0L) RuntimeFacts.formatBytes(res.freedBytes) else "0 B"
-            val extras = buildList {
-                if (res.removedConfigs > 0) add(tr("${res.removedConfigs} 份过期配置", "${res.removedConfigs} stale configs"))
-                if (res.removedProotTmp > 0) add(tr("${res.removedProotTmp} 项临时残留", "${res.removedProotTmp} temp entries"))
-            }
-            val extraSuffix = if (extras.isEmpty()) "" else tr("，以及 ${extras.joinToString("、")}", ", plus ${extras.joinToString(", ")}")
             setNotice(
                 tr(
-                    "已安全清理缓存（释放 $freedText$extraSuffix），并重置探针缓存。",
-                    "Cleared caches ($freedText freed$extraSuffix) and reset probe caches.",
+                    "已安全清理双系统缓存（释放 $freedText），用户数据与已装软件未受影响。",
+                    "Safely cleared dual-system caches ($freedText freed); user data and installed packages untouched.",
                 ),
             )
         }
     }
 
-    val listState = androidx.compose.foundation.lazy.rememberLazyListState()
-    val scrolled by remember(listState) {
-        computedStateOf { listState.canScrollBackward }
+    fun requestSystemSwitch(target: GuestSystem) {
+        if (target == activeSystem || runtimeSwitch.inFlight) return
+        if (isTurnRunning()) {
+            setNotice(
+                tr("当前有回合正在运行，请等待结束后再切换系统。", "A turn is currently running; wait for it to finish before switching systems."),
+                warning = true,
+            )
+            return
+        }
+        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        onSelectSystem(target)
     }
+
+    val listState = rememberLazyListState()
+    val scrolled by remember(listState) {
+        derivedStateOf { listState.canScrollBackward }
+    }
+
     Column(Modifier.fillMaxSize().settingsPageTopInset(contentPadding)) {
         PiTopBar(
             title = tr("引擎与运行环境", "Engine & Runtime"),
@@ -343,11 +366,11 @@ fun RuntimeEngineScreen(
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(
                 top = 8.dp,
-                bottom = contentPadding.calculateBottomPadding() + 24.dp,
+                bottom = contentPadding.calculateBottomPadding() + 28.dp,
             ),
             verticalArrangement = Arrangement.spacedBy(PiSpacing.small),
         ) {
-            // 顶部即时操作反馈条
+            // Instant feedback banner
             val notice = bannerText
             if (notice != null) {
                 item(key = "banner", contentType = "banner") {
@@ -358,7 +381,7 @@ fun RuntimeEngineScreen(
                             .padding(horizontal = PiSettingsMetrics.pageHorizontal),
                         shape = RoundedCornerShape(12.dp),
                         color = tone.copy(alpha = 0.10f),
-                        border = BorderStroke(0.5.dp, tone.copy(alpha = 0.30f)),
+                        border = BorderStroke(0.5.dp, tone.copy(alpha = 0.28f)),
                     ) {
                         Row(
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
@@ -382,400 +405,198 @@ fun RuntimeEngineScreen(
                 }
             }
 
-            // ------------------------------------------------------------------
-            // 1. 实时引擎状态主卡（毫秒级快读，绝不阻塞）
-            // ------------------------------------------------------------------
-            item(key = "hero", contentType = "hero") {
-                val isHealthy = liveState == PiEngineSession.EngineState.Ready ||
-                    liveState == PiEngineSession.EngineState.Busy
-                val statusColor = when (liveState) {
-                    PiEngineSession.EngineState.Ready -> palette.success
-                    PiEngineSession.EngineState.Busy -> palette.accent
-                    PiEngineSession.EngineState.Starting -> palette.warning
-                    PiEngineSession.EngineState.Failed -> palette.error
-                    PiEngineSession.EngineState.Stopped, null -> palette.muted
-                }
-                val statusLabel = when (liveState) {
-                    PiEngineSession.EngineState.Ready -> tr("运行中", "Running")
-                    PiEngineSession.EngineState.Busy -> tr("回合执行中", "Turn Running")
-                    PiEngineSession.EngineState.Starting -> tr("正在启动…", "Starting…")
-                    PiEngineSession.EngineState.Failed -> tr("异常退出", "Exited with Error")
-                    PiEngineSession.EngineState.Stopped -> tr("已停止", "Stopped")
-                    null -> tr("未运行", "Not Running")
-                }
-                val entryShort = when {
-                    entryLabel == null -> null
-                    entryLabel.contains("bundle") -> "bundle"
-                    entryLabel.contains("dist/index.js") -> "dist"
-                    else -> null
-                }
-                val startupText = formatStartupMs(fastFacts?.engineStartupMs)
-                val serviceText = when {
-                    fastFacts == null -> "…"
-                    fastFacts!!.serviceRunning && fastFacts!!.wakeLockHeld ->
-                        tr("运行中 · 唤醒锁", "Active · WakeLock")
-                    fastFacts!!.serviceRunning ->
-                        tr("运行中 · 待机", "Active · Idle")
-                    else -> tr("未启动", "Stopped")
-                }
-                val revText = when {
-                    fastFacts == null -> "…"
-                    !fastFacts!!.runtimeUnpacked -> tr("未解包", "Not unpacked")
-                    else -> fastFacts!!.stampRevision?.take(8) ?: tr("已解包", "Unpacked")
-                }
+            // =================================================================
+            // 1. Active Engine Hero Card + Inline Dual-System Environment Check
+            // =================================================================
+            item(key = "hero", contentType = "card") {
+                ActiveEngineHeroCard(
+                    activeSystem = activeSystem,
+                    liveState = liveState,
+                    liveEngine = liveEngine,
+                    selectedEngine = selectedEngine,
+                    fastFacts = fastFacts,
+                    runtimeSwitch = runtimeSwitch,
+                    restarting = restarting,
+                    envCheckRunning = envCheckRunning,
+                    onStart = {
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onStartEngine()
+                        setNotice(tr("正在启动引擎…", "Starting engine…"))
+                    },
+                    onRestart = {
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        confirmRestart = true
+                    },
+                    onEnvCheck = { runEnvironmentCheck() },
+                )
+            }
 
-                ModelsCard(accent = isHealthy) {
-                    Column(
-                        modifier = Modifier.padding(ModelsCardPadding),
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Box(
-                                Modifier
-                                    .size(9.dp)
-                                    .clip(CircleShape)
-                                    .background(statusColor),
-                            )
-                            Text(
-                                statusLabel,
-                                style = PiTheme.text.prose.copy(fontWeight = FontWeight.SemiBold),
-                                color = palette.text,
-                                modifier = Modifier.weight(1f),
-                            )
-                            if (selectedSystem == GuestSystem.Termux) {
-                                TagPill("Termux Native", tone = statusColor)
-                            } else if (liveEngine != null) {
-                                TagPill(liveEngine.name.lowercase(), tone = statusColor)
-                            }
-                            if (startupText != null) {
-                                TagPill(startupText, tone = palette.muted)
-                            }
-                        }
-
-                        // 2×2 即时遥测指标（全快读，0ms 阻塞）
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            MetricTile(
-                                label = "Pi SDK",
-                                value = buildString {
-                                    append(fastFacts?.piVersion ?: "—")
-                                    if (entryShort != null) append(" · $entryShort")
-                                },
-                                modifier = Modifier.weight(1f),
-                            )
-                            MetricTile(
-                                label = "Node.js",
-                                value = fastFacts?.nodeVersion ?: "—",
-                                modifier = Modifier.weight(1f),
-                            )
-                        }
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            MetricTile(
-                                label = tr("前台服务", "Background Service"),
-                                value = serviceText,
-                                modifier = Modifier.weight(1f),
-                            )
-                            MetricTile(
-                                label = tr("运行载荷版本", "Runtime Revision"),
-                                value = revText,
-                                modifier = Modifier.weight(1f),
-                            )
-                        }
-
-                        // 主操作按钮栏
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            val canStartOnly = liveState == null ||
-                                liveState == PiEngineSession.EngineState.Stopped ||
-                                liveState == PiEngineSession.EngineState.Failed
-                            RuntimeActionButton(
-                                icon = if (canStartOnly) Icons.Filled.PlayArrow else Icons.Filled.Refresh,
-                                text = when {
-                                    restarting -> tr("正在重启…", "Restarting…")
-                                    canStartOnly -> tr("启动引擎", "Start Engine")
-                                    else -> tr("重启引擎", "Restart Engine")
-                                },
-                                primary = true,
-                                enabled = !restarting && !runtimeSwitch.inFlight,
-                                onClick = {
-                                    if (canStartOnly) {
-                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        onStartEngine()
-                                        setNotice(tr("已触发引擎启动。", "Engine startup requested."))
-                                    } else if (isTurnRunning()) {
-                                        confirmRestart = true
-                                    } else {
-                                        runRestart(allowInterrupt = false)
-                                    }
-                                },
-                                modifier = Modifier.weight(1f),
-                            )
-                            RuntimeActionButton(
-                                icon = Icons.Filled.Build,
-                                text = if (toolProbeRunning) {
-                                    tr("自检中…", "Checking…")
-                                } else {
-                                    tr("工具链自检", "Check Tools")
-                                },
-                                primary = false,
-                                enabled = !toolProbeRunning && !runtimeSwitch.inFlight,
-                                onClick = ::runToolSelfCheck,
-                                modifier = Modifier.weight(1f),
-                            )
-                        }
-                    }
+            if (envCheckReport != null || envCheckRunning) {
+                item(key = "env-check", contentType = "card") {
+                    EnvironmentCheckResultCard(
+                        running = envCheckRunning,
+                        report = envCheckReport,
+                        activeSystem = activeSystem,
+                        onDismiss = { envCheckReport = null },
+                    )
                 }
             }
 
-            // ------------------------------------------------------------------
-            // 2. 存储与环境占用（全新重做：单遍硬链接去重 + 4 项可视化拆解 + 一键清缓存）
-            // ------------------------------------------------------------------
+            // =================================================================
+            // 2. Dual-System Switcher (Ubuntu 24.04 vs Termux Native)
+            // =================================================================
+            item(key = "label:system", contentType = "label") {
+                ModelsSectionLabel(tr("运行系统", "Guest System"), Modifier.padding(top = 8.dp))
+            }
+            item(key = "system-card", contentType = "card") {
+                DualSystemSwitcherCard(
+                    activeSystem = activeSystem,
+                    fastFacts = fastFacts,
+                    storage = storage,
+                    termuxCap = termuxCap,
+                    busy = runtimeSwitch.inFlight,
+                    onSelect = ::requestSystemSwitch,
+                    onRequestUninstallTermux = {
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        confirmUninstallTermux = true
+                    },
+                )
+            }
+
+            // =================================================================
+            // 3. Context-Aware Execution Layer (Ubuntu Engines OR Termux Native)
+            // =================================================================
+            item(key = "label:executor", contentType = "label") {
+                ModelsSectionLabel(
+                    if (activeSystem == GuestSystem.Termux) {
+                        tr("原生执行层", "Native Execution")
+                    } else {
+                        tr("Ubuntu 容器引擎", "Ubuntu Container Engine")
+                    },
+                    Modifier.padding(top = 8.dp),
+                )
+            }
+            item(key = "executor-card", contentType = "card") {
+                if (activeSystem == GuestSystem.Termux) {
+                    TermuxNativeExecutionCard(
+                        fastFacts = fastFacts,
+                    )
+                } else {
+                    UbuntuContainerEngineCard(
+                        selectedEngine = selectedEngine,
+                        liveEngine = liveEngine,
+                        availability = availability,
+                        busy = runtimeSwitch.inFlight,
+                        checkingRoot = checkingRoot,
+                        onSelectEngine = { engine ->
+                            if (!runtimeSwitch.inFlight) {
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onSelectEngine(engine)
+                            }
+                        },
+                        onRefreshRoot = {
+                            if (!checkingRoot && !runtimeSwitch.inFlight) {
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                rootCheckEpoch++
+                            }
+                        },
+                    )
+                }
+            }
+
+            // =================================================================
+            // 4. Dual-System Storage & Safe Cache Cleanup
+            // =================================================================
             item(key = "label:storage", contentType = "label") {
-                ModelsSectionLabel(tr("存储与环境占用", "Storage & Disk Usage"), Modifier.padding(top = 10.dp))
+                ModelsSectionLabel(tr("存储与缓存", "Storage & Cache"), Modifier.padding(top = 8.dp))
             }
             item(key = "storage-card", contentType = "card") {
-                RuntimeStorageCard(
+                DualSystemStorageCard(
                     breakdown = storage,
                     scanning = storageScanning,
-                    clearingCache = clearingCache,
-                    runtimeUnpacked = fastFacts?.runtimeUnpacked != false,
+                    clearing = clearingCache,
                     onRescan = {
                         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         storageEpoch++
                     },
-                    onClearCaches = ::clearRuntimeCaches,
+                    onClearCaches = { runCacheCleanup() },
                 )
             }
 
-            // ------------------------------------------------------------------
-            // 2.5 双系统环境（Ubuntu 24.04 容器 vs 内置 Termux 原生第二系统）
-            // ------------------------------------------------------------------
-            item(key = "label:dual-system", contentType = "label") {
-                ModelsSectionLabel(tr("双系统环境", "Dual-System Environment"), Modifier.padding(top = 10.dp))
+            // =================================================================
+            // 5. Diagnostics & System-Specific Maintenance
+            // =================================================================
+            item(key = "label:diag", contentType = "label") {
+                ModelsSectionLabel(tr("诊断与维护", "Diagnostics & Maintenance"), Modifier.padding(top = 8.dp))
             }
-            item(key = "dual-system-card", contentType = "card") {
-                val ubuntuReady = fastFacts?.runtimeUnpacked == true
-                ModelsCard {
-                    Column(Modifier.fillMaxWidth()) {
-                        DualSystemRow(
-                            title = "Ubuntu 24.04",
-                            subtitle = tr(
-                                "离线内置 glibc 容器 · 独立目录 <files>/pi · 默认 tawcroot（支持 4 种容器引擎）",
-                                "Offline glibc container · Isolated <files>/pi · Default tawcroot (4 engines)",
-                            ),
-                            badge = when {
-                                selectedSystem == GuestSystem.Ubuntu -> tr("当前运行", "Active")
-                                ubuntuReady -> tr("已安装", "Installed")
-                                else -> tr("离线内置", "Built-in")
-                            },
-                            badgeTone = if (selectedSystem == GuestSystem.Ubuntu) palette.accent else palette.muted,
-                            selected = selectedSystem == GuestSystem.Ubuntu,
-                            enabled = true,
-                            onClick = {
-                                if (selectedSystem != GuestSystem.Ubuntu) {
-                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    onSelectSystem(GuestSystem.Ubuntu)
-                                }
-                            },
-                        )
-                        ModelsDivider()
-                        DualSystemRow(
-                            title = tr("Termux 原生第二系统", "Termux Native Second System"),
-                            subtitle = if (termuxCap.supported) {
-                                tr(
-                                    "零容器 Android Bionic 原生执行 · 独立目录 <files>/tmx · 多镜像自动装 Node.js/git/rg/fd + Pi SDK",
-                                    "Zero-container Android Bionic · Isolated <files>/tmx · Multi-mirror Node.js/git/rg/fd + Pi SDK",
-                                )
-                            } else {
-                                termuxCap.reason ?: tr("需要 sideload28 构建", "Requires sideload28 build")
-                            },
-                            badge = when {
-                                !termuxCap.supported -> tr("需 sideload28", "sideload28 only")
-                                selectedSystem == GuestSystem.Termux -> tr("当前运行", "Active")
-                                termuxReady -> tr("已就绪", "Ready")
-                                termuxInstalled -> tr("待补齐工具链", "Incomplete")
-                                else -> tr("一键联网安装", "Online Install")
-                            },
-                            badgeTone = when {
-                                !termuxCap.supported -> palette.warning
-                                selectedSystem == GuestSystem.Termux -> palette.accent
-                                termuxReady -> palette.success
-                                else -> palette.muted
-                            },
-                            selected = selectedSystem == GuestSystem.Termux,
-                            enabled = termuxCap.supported,
-                            onClick = {
-                                if (termuxCap.supported && selectedSystem != GuestSystem.Termux) {
-                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    onSelectSystem(GuestSystem.Termux)
-                                }
-                            },
-                            trailingActionLabel = if (termuxInstalled || termuxReady) {
-                                tr("卸载 Termux", "Uninstall")
-                            } else {
-                                null
-                            },
-                            onTrailingAction = {
-                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                confirmUninstallTermux = true
-                            },
-                        )
-                    }
+
+            if (lastExit != null || failures.isNotEmpty()) {
+                item(key = "incident-card", contentType = "card") {
+                    RecentIncidentCard(
+                        lastExit = lastExit,
+                        failures = failures,
+                        showStderr = showStderr,
+                        onToggleStderr = { showStderr = !showStderr },
+                    )
                 }
             }
 
-            // ------------------------------------------------------------------
-            // 3. 容器运行时选择（Ubuntu 下展示四选一；Termux 下展示原生运行说明）
-            // ------------------------------------------------------------------
-            item(key = "label:runtime", contentType = "label") {
-                ModelsSectionLabel(
-                    if (selectedSystem == GuestSystem.Termux) {
-                        tr("Termux 原生运行时", "Termux Native Runtime")
-                    } else {
-                        tr("容器运行时（Ubuntu 24.04）", "Container Runtime (Ubuntu 24.04)")
+            item(key = "report-card", contentType = "card") {
+                DiagnosticsExportCard(
+                    busy = reportBusy,
+                    onCopy = {
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        scope.launch {
+                            val text = ensureReport()
+                            clipboard.copy(tr("Pi 诊断报告", "Pi Diagnostics Report"), text)
+                            setNotice(tr("已复制脱敏诊断报告到剪贴板。", "Copied redacted diagnostics report to clipboard."))
+                        }
                     },
-                    Modifier.padding(top = 10.dp),
+                    onShare = {
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        scope.launch {
+                            val text = ensureReport()
+                            val msg = DiagnosticsExport.share(context, text, DiagnosticsExport.fileName())
+                            setNotice(msg)
+                        }
+                    },
+                    onPreview = {
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        scope.launch {
+                            ensureReport()
+                            showReportPreview = true
+                        }
+                    },
+                    onSave = {
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        scope.launch {
+                            val text = ensureReport()
+                            val msg = withContext(Dispatchers.IO) {
+                                DiagnosticsExport.saveToDownloads(context, text, DiagnosticsExport.fileName())
+                            }
+                            setNotice(msg)
+                        }
+                    },
                 )
             }
 
-            if (runtimeSwitch.inFlight) {
-                item(key = "switch-progress", contentType = "progress") {
-                    val switchTarget = when (runtimeSwitch) {
-                        RuntimeSwitchAction.Step.RestartingToProot -> RuntimeSwitchAction.Target.Proot
-                        RuntimeSwitchAction.Step.RestartingToProroot -> RuntimeSwitchAction.Target.Proroot
-                        RuntimeSwitchAction.Step.RestartingToTawcroot -> RuntimeSwitchAction.Target.Tawcroot
-                        RuntimeSwitchAction.Step.RestartingToChroot -> RuntimeSwitchAction.Target.Chroot
-                        else -> runCatching { RuntimeSwitchAction.Target.valueOf(selectedEngine.name) }
-                            .getOrDefault(RuntimeSwitchAction.Target.Proot)
-                    }
-                    val stepText = RuntimeSwitchAction.statusLine(runtimeSwitch, switchTarget)
-                        ?: tr("正在切换运行时…", "Switching runtime…")
-                    Surface(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = PiSettingsMetrics.pageHorizontal),
-                        shape = RoundedCornerShape(12.dp),
-                        color = palette.accent.copy(alpha = 0.10f),
-                        border = BorderStroke(0.5.dp, palette.accent.copy(alpha = 0.28f)),
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        ) {
-                            PiSpinner(
-                                size = 18.dp,
-                                strokeWidth = 1.8.dp,
-                                color = palette.accent,
-                            )
-                            Text(
-                                stepText,
-                                style = PiTheme.text.meta.copy(fontWeight = FontWeight.Medium),
-                                color = palette.text,
-                            )
-                        }
-                    }
-                }
+            item(key = "maintenance-card", contentType = "card") {
+                SystemMaintenanceCard(
+                    activeSystem = activeSystem,
+                    busy = runtimeSwitch.inFlight,
+                    onRepair = {
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        confirmRepair = true
+                    },
+                    onRebuild = {
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        confirmRebuild = true
+                    },
+                )
             }
 
-            item(key = "runtime-cards", contentType = "card") {
-                if (selectedSystem == GuestSystem.Termux) {
-                    ModelsCard {
-                        Column(
-                            modifier = Modifier.padding(ModelsCardPadding),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Filled.CheckCircle,
-                                    contentDescription = null,
-                                    tint = palette.success,
-                                    modifier = Modifier.size(18.dp),
-                                )
-                                Text(
-                                    tr("直接运行在 Android Bionic（无需容器引擎）", "Running natively on Android Bionic (no container)"),
-                                    style = PiTheme.text.prose.copy(fontWeight = FontWeight.SemiBold),
-                                    color = palette.text,
-                                )
-                            }
-                            Text(
-                                tr(
-                                    "Termux 第二系统通过 16 字节原地重定位（com.termux/files → app.pi/files/tmx）直接执行原生 ARM64 二进制，不经 proot / tawcroot 转译。\n" +
-                                        "• 隔离数据：~/.pi/agent 与 ~/projects 独立存放于 <files>/tmx/home\n" +
-                                        "• 共享扩展：全部 Android 原生扩展（媒体、剪辑、GPU 着色器、无头浏览器、Shizuku）与公共存储（/sdcard）完整可用\n" +
-                                        "• 自动重定位：终端中执行 pkg install / apt install 时会自动完成 .deb 重定位",
-                                    "Termux Second System runs native ARM64 Bionic binaries via exact 16-byte relocation (com.termux/files -> app.pi/files/tmx) with zero container translation.\n" +
-                                        "• Isolated data: ~/.pi/agent and ~/projects live in <files>/tmx/home\n" +
-                                        "• Shared Android bridge: Media, Video Edit, GPU Shaders, Headless Browser, Shizuku & /sdcard work identically\n" +
-                                        "• Auto-relocation: future pkg/apt installs relocate .deb archives automatically",
-                                ),
-                                style = PiTheme.text.meta,
-                                color = palette.muted,
-                            )
-                        }
-                    }
-                } else {
-                ModelsCard {
-                    Column(Modifier.fillMaxWidth()) {
-                        val orderedEngines = listOf(GuestEngine.Tawcroot, GuestEngine.Proot, GuestEngine.Proroot, GuestEngine.Chroot)
-                        orderedEngines.forEachIndexed { index, engine ->
-                            if (index > 0) ModelsDivider()
-                            val st = statuses[engine]
-                            val isSelected = selectedEngine == engine
-                            val isLive = liveEngine == engine
-                            val expanded = expandedProbeEngine == engine
-                            RuntimeEngineOptionRow(
-                                engine = engine,
-                                status = st,
-                                selected = isSelected,
-                                live = isLive,
-                                busy = runtimeSwitch.inFlight,
-                                expanded = expanded,
-                                onSelect = {
-                                    if (!runtimeSwitch.inFlight) {
-                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        onSelectEngine(engine)
-                                        refreshEpoch++
-                                    }
-                                },
-                                onToggleDetail = {
-                                    expandedProbeEngine = if (expanded) null else engine
-                                },
-                                onReprobe = {
-                                    if (!runtimeSwitch.inFlight) {
-                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        onSelectEngine(engine)
-                                        refreshEpoch++
-                                    }
-                                },
-                            )
-                        }
-                    }
-                }
-                }
-            }
-
-            // ------------------------------------------------------------------
-            // 4. 进程与保活设置
-            // ------------------------------------------------------------------
-            item(key = "label:process", contentType = "label") {
-                ModelsSectionLabel(tr("进程与设备环境", "Process & Environment"), Modifier.padding(top = 10.dp))
-            }
-            item(key = "process-card", contentType = "card") {
+            // Compact build & device footer
+            item(key = "build-footer", contentType = "card") {
                 ModelsCard {
                     Column(Modifier.fillMaxWidth()) {
                         InfoFactRow(
@@ -784,353 +605,13 @@ fun RuntimeEngineScreen(
                         )
                         ModelsDivider()
                         InfoFactRow(
-                            label = tr("系统与架构", "Android & ABI"),
+                            label = tr("设备与架构", "Android & ABI"),
                             value = "Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT}) · ${Build.SUPPORTED_ABIS.firstOrNull().orEmpty()}",
                         )
                         ModelsDivider()
                         InfoFactRow(
-                            label = tr("完整修订号", "Full Revision"),
-                            value = fastFacts?.stampRevision ?: tr("未解包", "Not unpacked"),
-                        )
-                    }
-                }
-            }
-
-            // ------------------------------------------------------------------
-            // 5. 诊断与日志（引擎退出后依然完整可用）
-            // ------------------------------------------------------------------
-            item(key = "label:diag", contentType = "label") {
-                ModelsSectionLabel(tr("诊断与排障", "Diagnostics & Troubleshooting"), Modifier.padding(top = 10.dp))
-            }
-
-            if (lastExit != null || failures.isNotEmpty()) {
-                item(key = "exit-card", contentType = "card") {
-                    val cause = lastExit?.let { EngineExitCause.summary(it.exitCode, it.stderr) }
-                    val stderrText = lastExit?.stderr?.trim().orEmpty()
-                    ModelsCard {
-                        Column(
-                            modifier = Modifier.padding(ModelsCardPadding),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                Icon(
-                                    Icons.Filled.Error,
-                                    contentDescription = null,
-                                    tint = palette.error,
-                                    modifier = Modifier.size(18.dp),
-                                )
-                                Text(
-                                    tr("最近一次引擎异常", "Recent Engine Incident"),
-                                    style = PiTheme.text.prose.copy(fontWeight = FontWeight.SemiBold),
-                                    color = palette.text,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                lastExit?.exitCode?.let { code ->
-                                    TagPill(
-                                        tr("退出码 $code", "Exit $code"),
-                                        tone = if (code == 0) palette.muted else palette.error,
-                                    )
-                                }
-                            }
-                            if (!cause.isNullOrBlank()) {
-                                Text(
-                                    cause,
-                                    style = PiTheme.text.meta,
-                                    color = palette.text,
-                                )
-                            }
-                            if (failures.isNotEmpty()) {
-                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    failures.take(4).forEach { msg ->
-                                        Text(
-                                            "• $msg",
-                                            style = PiTheme.text.meta,
-                                            color = palette.muted,
-                                            maxLines = 2,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                    }
-                                }
-                            }
-                            if (stderrText.isNotEmpty()) {
-                                Row(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .clickable { showStderr = !showStderr }
-                                        .padding(vertical = 4.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                ) {
-                                    Icon(
-                                        if (showStderr) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
-                                        contentDescription = null,
-                                        tint = palette.accent,
-                                        modifier = Modifier.size(16.dp),
-                                    )
-                                    Text(
-                                        if (showStderr) {
-                                            tr("收起 stderr 尾部输出", "Hide stderr tail")
-                                        } else {
-                                            tr("查看 stderr 尾部输出", "Show stderr tail")
-                                        },
-                                        style = PiTheme.text.meta.copy(fontWeight = FontWeight.Medium),
-                                        color = palette.accent,
-                                    )
-                                }
-                                if (showStderr) {
-                                    Surface(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .heightIn(max = 220.dp),
-                                        shape = RoundedCornerShape(10.dp),
-                                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                    ) {
-                                        SelectionContainer {
-                                            Text(
-                                                stderrText.takeLast(3000),
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .verticalScroll(rememberScrollState())
-                                                    .padding(10.dp),
-                                                style = PiTheme.text.monoSmall,
-                                                color = palette.text,
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            if (toolProbeReport != null || toolProbeRunning) {
-                item(key = "tool-probe-card", contentType = "card") {
-                    val report = toolProbeReport
-                    ModelsCard {
-                        Column(
-                            modifier = Modifier.padding(ModelsCardPadding),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                Text(
-                                    tr("工具链真调用结果", "Live Toolchain Check"),
-                                    style = PiTheme.text.prose.copy(fontWeight = FontWeight.SemiBold),
-                                    color = palette.text,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                toolProbeEngine?.let { TagPill(it.name.lowercase(), tone = palette.accent) }
-                                if (report != null) {
-                                    TagPill(
-                                        if (report.ok) tr("通过", "Pass") else tr("异常", "Failed"),
-                                        tone = if (report.ok) palette.success else palette.error,
-                                    )
-                                }
-                            }
-                            if (toolProbeRunning) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                ) {
-                                    PiSpinner(
-                                        size = 16.dp,
-                                        strokeWidth = 1.8.dp,
-                                        color = palette.accent,
-                                    )
-                                    Text(
-                                        tr("正在 guest 内实测 rg / fd 执行与路径解析…", "Running rg / fd inside guest…"),
-                                        style = PiTheme.text.meta,
-                                        color = palette.muted,
-                                    )
-                                }
-                            } else if (report != null) {
-                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    report.describe().forEach { line ->
-                                        val isFail = line.trimStart().startsWith("✗")
-                                        Text(
-                                            line,
-                                            style = PiTheme.text.monoSmall,
-                                            color = if (isFail) palette.error else palette.text,
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            item(key = "report-card", contentType = "card") {
-                ModelsCard {
-                    Column(
-                        modifier = Modifier.padding(ModelsCardPadding),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Text(
-                                    tr("诊断报告", "Diagnostics Report"),
-                                    style = PiTheme.text.prose.copy(fontWeight = FontWeight.SemiBold),
-                                    color = palette.text,
-                                )
-                                Text(
-                                    tr(
-                                        "汇总引擎日志、运行时探针、载荷清单与设备状态；密钥自动脱敏，绝不发给模型。",
-                                        "Bundles engine logs, runtime probes, payloads & device info. Secrets redacted; never sent to models.",
-                                    ),
-                                    style = PiTheme.text.meta,
-                                    color = palette.muted,
-                                )
-                            }
-                            if (reportBusy) {
-                                PiSpinner(
-                                    size = 18.dp,
-                                    strokeWidth = 1.8.dp,
-                                    color = palette.accent,
-                                )
-                            }
-                        }
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            SmallActionChip(
-                                icon = Icons.Filled.ContentCopy,
-                                label = tr("复制", "Copy"),
-                                enabled = !reportBusy,
-                                onClick = {
-                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    scope.launch {
-                                        val text = ensureReport()
-                                        clipboard.copy(text)
-                                        setNotice(tr("已复制脱敏诊断报告到剪贴板。", "Redacted diagnostics report copied."))
-                                    }
-                                },
-                                modifier = Modifier.weight(1f),
-                            )
-                            SmallActionChip(
-                                icon = Icons.Filled.Share,
-                                label = tr("分享", "Share"),
-                                enabled = !reportBusy,
-                                onClick = {
-                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    scope.launch {
-                                        val text = ensureReport()
-                                        val name = DiagnosticsExport.fileName()
-                                        val result = withContext(Dispatchers.IO) {
-                                            DiagnosticsExport.share(context, text, name)
-                                        }
-                                        setNotice(result)
-                                    }
-                                },
-                                modifier = Modifier.weight(1f),
-                            )
-                            SmallActionChip(
-                                icon = if (showReportPreview) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
-                                label = if (showReportPreview) tr("收起", "Hide") else tr("预览", "Preview"),
-                                enabled = !reportBusy,
-                                onClick = {
-                                    if (showReportPreview) {
-                                        showReportPreview = false
-                                    } else {
-                                        scope.launch {
-                                            ensureReport()
-                                            showReportPreview = true
-                                        }
-                                    }
-                                },
-                                modifier = Modifier.weight(1f),
-                            )
-                        }
-
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-                                .clickable(enabled = !reportBusy) {
-                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    scope.launch {
-                                        val text = ensureReport()
-                                        val name = DiagnosticsExport.fileName()
-                                        val result = withContext(Dispatchers.IO) {
-                                            DiagnosticsExport.saveToDownloads(context, text, name)
-                                        }
-                                        setNotice(result)
-                                    }
-                                }
-                                .padding(horizontal = 12.dp, vertical = 9.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.Center,
-                        ) {
-                            Text(
-                                tr("导出到 Download 目录（.txt）", "Save to Downloads Folder (.txt)"),
-                                style = PiTheme.text.meta.copy(fontWeight = FontWeight.Medium),
-                                color = palette.accent,
-                            )
-                        }
-
-                        if (showReportPreview && reportText != null) {
-                            Surface(
-                                modifier = Modifier.fillMaxWidth(),
-                                shape = RoundedCornerShape(10.dp),
-                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant),
-                            ) {
-                                SelectionContainer {
-                                    Text(
-                                        reportText.orEmpty(),
-                                        modifier = Modifier.padding(12.dp),
-                                        style = PiTheme.text.monoSmall,
-                                        color = palette.text,
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            // ------------------------------------------------------------------
-            // 6. 安全维护与修复（克制单色图标井 + 仅高危项用红）
-            // ------------------------------------------------------------------
-            item(key = "label:maintenance", contentType = "label") {
-                ModelsSectionLabel(tr("维护与修复", "Maintenance & Repair"), Modifier.padding(top = 10.dp))
-            }
-            item(key = "maintenance-card", contentType = "card") {
-                ModelsCard {
-                    Column(Modifier.fillMaxWidth()) {
-                        MaintenanceActionRow(
-                            icon = Icons.Filled.Build,
-                            title = tr("修复内置运行载荷（无损）", "Repair Built-in Payloads (Safe)"),
-                            subtitle = tr(
-                                "停止当前引擎并重新解包内置 Node、Pi 与基础工具，保留你自己安装的 apt / npm 包与全部用户数据。",
-                                "Stops the engine and re-extracts bundled Node, Pi & core tools while keeping your apt/npm packages and user data.",
-                            ),
-                            enabled = !runtimeSwitch.inFlight,
-                            onClick = { confirmRepair = true },
-                        )
-                        ModelsDivider()
-                        MaintenanceActionRow(
-                            icon = Icons.Filled.Warning,
-                            title = tr("重建 Linux 运行环境", "Rebuild Linux Runtime"),
-                            subtitle = tr(
-                                "停止当前引擎并清空重建 Linux 系统树（重置自行安装的 apt/npm 全局包）；项目、对话、设置与凭证均保留。",
-                                "Stops the engine and rebuilds the Linux rootfs (resets custom apt/npm packages); projects, chats, settings & keys are preserved.",
-                            ),
-                            dangerous = true,
-                            enabled = !runtimeSwitch.inFlight,
-                            onClick = { confirmRebuild = true },
+                            label = tr("当前环境版本戳", "Active Revision"),
+                            value = fastFacts?.stampRevision ?: tr("未就绪", "Not ready"),
                         )
                     }
                 }
@@ -1138,19 +619,45 @@ fun RuntimeEngineScreen(
         }
     }
 
+    // =========================================================================
+    // Dialogs
+    // =========================================================================
     if (confirmRestart) {
         PiSettingsDialog(
             onDismissRequest = { confirmRestart = false },
-            title = tr("中止当前回合并重启引擎？", "Interrupt Turn & Restart Engine?"),
-            body = tr(
-                "当前有对话回合正在执行。立即重启会中止这次模型响应与正在运行的工具命令；已保存的对话记录不会丢失。",
-                "A turn is currently running. Restarting now will abort the active response and running tool commands. Saved sessions will not be lost.",
-            ),
+            title = tr("重启引擎", "Restart Engine"),
+            body = if (isTurnRunning()) {
+                tr(
+                    "当前有回合正在执行。重启将等待安全停止或拒绝中断，已写入磁盘的会话不会丢失。",
+                    "A turn is currently running. Saved sessions on disk will not be lost.",
+                )
+            } else {
+                tr(
+                    "重新拉起当前系统的本地 Node 与 Pi SDK 宿主进程，已保存的会话与设置不会丢失。",
+                    "Restart the local Node & Pi SDK host for the active system. Saved sessions and settings are preserved.",
+                )
+            },
             confirmationLabel = tr("重启", "Restart"),
-            confirmationTone = palette.warning,
             onConfirm = {
                 confirmRestart = false
-                runRestart(allowInterrupt = true)
+                val fn = restartEngine
+                if (fn == null) {
+                    setNotice(tr("重启入口未接入。", "Restart handler unavailable."), warning = true)
+                } else {
+                    restarting = true
+                    scope.launch {
+                        val outcome = fn(tr("引擎页手动重启", "Manual restart from Engine screen"), false)
+                        restarting = false
+                        when (outcome) {
+                            is EngineRestartCoordinator.Outcome.Ok -> {
+                                setNotice(tr("引擎已重启并就绪。", "Engine restarted and ready."))
+                                refreshEpoch++
+                            }
+                            is EngineRestartCoordinator.Outcome.Refused -> setNotice(outcome.message, warning = true)
+                            is EngineRestartCoordinator.Outcome.Failed -> setNotice(outcome.message, warning = true)
+                        }
+                    }
+                }
             },
             dismissalLabel = tr("取消", "Cancel"),
             onDismissButton = { confirmRestart = false },
@@ -1158,30 +665,28 @@ fun RuntimeEngineScreen(
     }
 
     if (confirmRepair) {
-        val runningTurn = isTurnRunning()
+        val isTermux = activeSystem == GuestSystem.Termux
         PiSettingsDialog(
             onDismissRequest = { confirmRepair = false },
-            title = tr("修复内置运行载荷", "Repair Built-in Payloads"),
-            body = buildString {
-                if (runningTurn) {
-                    append(
-                        tr(
-                            "注意：当前有对话回合正在运行，修复会先安全停止当前引擎。\n\n",
-                            "Note: A turn is currently running and will be stopped before repair.\n\n",
-                        ),
-                    )
-                }
-                append(
-                    tr(
-                        "将重新解包内置的 Linux / Node / Pi 载荷并重启引擎。这个操作不会清空你安装的 apt/npm 包，也不会删除项目、会话、设置或凭证。",
-                        "Re-extracts bundled Linux / Node / Pi payloads and restarts the engine. Your apt/npm packages, projects, sessions, settings, and credentials stay intact.",
-                    ),
+            title = if (isTermux) {
+                tr("修复 Termux Pi 引擎", "Repair Termux Pi Engine")
+            } else {
+                tr("无损修复 Ubuntu 运行时", "Repair Ubuntu Runtime")
+            },
+            body = if (isTermux) {
+                tr(
+                    "重新解压内置 Pi SDK 与 sdk-host，并检查 APT 自动重定位钩子。不会删除你通过 pkg 安装的软件、~/.pi/agent 或 ~/projects。",
+                    "Re-extracts built-in Pi SDK & sdk-host and verifies the APT auto-relocation hook. User pkg packages, ~/.pi/agent, and ~/projects are preserved.",
+                )
+            } else {
+                tr(
+                    "按内置载荷重新校验并覆盖系统核心文件，不删除你通过 apt/npm/pip 安装的软件、~/.pi/agent 或 ~/projects。",
+                    "Re-verifies and re-extracts built-in core payloads without deleting apt/npm/pip packages, ~/.pi/agent, or ~/projects.",
                 )
             },
             confirmationLabel = tr("开始修复", "Repair"),
             onConfirm = {
                 confirmRepair = false
-                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 onRepairRuntime()
             },
             dismissalLabel = tr("取消", "Cancel"),
@@ -1189,303 +694,524 @@ fun RuntimeEngineScreen(
         )
     }
 
-    if (confirmUninstallTermux) {
-        PiSettingsDialog(
-            onDismissRequest = { confirmUninstallTermux = false },
-            title = tr("卸载内置 Termux 第二系统", "Uninstall Built-in Termux"),
-            body = tr(
-                "会删除独立的 Termux 系统目录（<files>/tmx，含其内部安装的 pkg 包、Termux 会话与 Termux 项目）。\n\n" +
-                    "• 绝不触碰：Ubuntu 24.04 系统、Ubuntu 项目、会话与登录凭证，以及手机共享存储（/sdcard）\n" +
-                    "• 若当前正处于 Termux，将自动切回 Ubuntu 24.04。",
-                "Deletes ONLY the isolated Termux tree (<files>/tmx, including its pkg installs, sessions, and projects).\n\n" +
-                    "• Untouched: Ubuntu 24.04, Ubuntu projects/sessions/credentials, and shared storage (/sdcard)\n" +
-                    "• If currently on Termux, Pi will automatically switch back to Ubuntu 24.04.",
-            ),
-            confirmationLabel = tr("确认卸载", "Uninstall"),
-            confirmationTone = palette.error,
-            onConfirm = {
-                confirmUninstallTermux = false
-                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                onUninstallTermux()
-                refreshEpoch++
-                storageEpoch++
-                setNotice(tr("已卸载内置 Termux 第二系统。", "Built-in Termux uninstalled."))
-            },
-            dismissalLabel = tr("取消", "Cancel"),
-            onDismissButton = { confirmUninstallTermux = false },
-        )
-    }
-
     if (confirmRebuild) {
-        val runningTurn = isTurnRunning()
+        val isTermux = activeSystem == GuestSystem.Termux
         PiSettingsDialog(
             onDismissRequest = { confirmRebuild = false },
-            title = tr("重建 Linux 运行环境", "Rebuild Linux Runtime"),
-            body = buildString {
-                if (runningTurn) {
-                    append(
-                        tr(
-                            "注意：当前有对话回合正在运行，重建会先安全停止当前引擎。\n\n",
-                            "Note: A turn is currently running and will be stopped before rebuilding.\n\n",
-                        ),
-                    )
-                }
-                append(
-                    tr(
-                        "会安全停止引擎后清空易失 Linux 系统目录并重新解包（耗时约 1~2 分钟）。\n\n" +
-                            "• 会清空：在终端里自行安装的 apt / pip / npm -g 系统工具\n" +
-                            "• 完整保留：全部项目文件、所有对话会话、设置与 API Key / 登录凭证",
-                        "Stops the engine, resets the volatile Linux rootfs, and re-extracts (~1–2 minutes).\n\n" +
-                            "• Reset: custom apt / pip / global npm packages\n" +
-                            "• Preserved: all projects, sessions, settings, and API keys / logins",
-                    ),
+            title = if (isTermux) {
+                tr("重装 Termux 环境", "Reinstall Termux Environment")
+            } else {
+                tr("重建 Ubuntu 容器", "Rebuild Ubuntu Container")
+            },
+            body = if (isTermux) {
+                tr(
+                    "将清空 Termux 的 \$PREFIX（tmx/usr）与包缓存并重新部署。tmx/home 下的 ~/.pi/agent、~/projects 以及 Ubuntu 系统完全不受影响。",
+                    "Wipes Termux \$PREFIX (tmx/usr) and package caches and reinstalls cleanly. ~/.pi/agent, ~/projects under tmx/home, and Ubuntu remain untouched.",
+                )
+            } else {
+                tr(
+                    "将删除 Ubuntu 容器系统目录并重新解压（你在容器内手动安装的 apt/npm/pip 软件会被清除）。~/.pi/agent、~/projects、persist 与 Termux 系统会被完整保留。",
+                    "Deletes and re-extracts the Ubuntu container rootfs (custom apt/npm/pip packages will be removed). ~/.pi/agent, ~/projects, persist, and Termux are preserved.",
                 )
             },
-            confirmationLabel = tr("确认重建", "Rebuild"),
+            confirmationLabel = if (isTermux) tr("重装 Termux", "Reinstall") else tr("重建 Ubuntu", "Rebuild"),
             confirmationTone = palette.error,
             onConfirm = {
                 confirmRebuild = false
-                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                 onRebuildRuntime()
             },
             dismissalLabel = tr("取消", "Cancel"),
             onDismissButton = { confirmRebuild = false },
         )
     }
+
+    if (confirmUninstallTermux) {
+        PiSettingsDialog(
+            onDismissRequest = { confirmUninstallTermux = false },
+            title = tr("卸载 Termux 原生系统", "Uninstall Termux Native System"),
+            body = tr(
+                "将删除整个 Termux 目录（<files>/tmx 与 <cache>/tmx），释放全部占用空间。若当前正在使用 Termux，会自动切回 Ubuntu 24.04。Ubuntu 的会话、设置与项目完全不受影响。",
+                "Deletes the entire Termux tree (<files>/tmx and <cache>/tmx) to free disk space. If Termux is currently active, Pi will switch back to Ubuntu 24.04. Ubuntu data is untouched.",
+            ),
+            confirmationLabel = tr("确认卸载", "Uninstall"),
+            confirmationTone = palette.error,
+            onConfirm = {
+                confirmUninstallTermux = false
+                onUninstallTermux()
+                refreshEpoch++
+                storageEpoch++
+            },
+            dismissalLabel = tr("取消", "Cancel"),
+            onDismissButton = { confirmUninstallTermux = false },
+        )
+    }
+
+    if (showReportPreview) {
+        val preview = reportText.orEmpty()
+        PiSettingsDialog(
+            onDismissRequest = { showReportPreview = false },
+            title = tr("诊断报告预览", "Diagnostics Report Preview"),
+            content = {
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 360.dp),
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                ) {
+                    SelectionContainer {
+                        Text(
+                            preview,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .verticalScroll(rememberScrollState())
+                                .padding(10.dp),
+                            style = PiTheme.text.monoSmall,
+                            color = palette.text,
+                        )
+                    }
+                }
+            },
+            confirmationLabel = tr("复制全文", "Copy All"),
+            onConfirm = {
+                clipboard.copy(tr("Pi 诊断报告", "Pi Diagnostics Report"), preview)
+                showReportPreview = false
+                setNotice(tr("已复制脱敏诊断报告到剪贴板。", "Copied redacted diagnostics report to clipboard."))
+            },
+            dismissalLabel = tr("关闭", "Close"),
+            onDismissButton = { showReportPreview = false },
+        )
+    }
 }
 
-private data class FastLoadResult(
-    val fast: RuntimeFacts.FastSnapshot,
-    val selected: GuestEngine,
-    val statuses: Map<GuestEngine, RuntimeSelection.Status>,
-)
+// =============================================================================
+// Section Composables
+// =============================================================================
 
 @Composable
-private fun RuntimeStorageCard(
-    breakdown: RuntimeFacts.StorageBreakdown?,
-    scanning: Boolean,
-    clearingCache: Boolean,
-    runtimeUnpacked: Boolean,
-    onRescan: () -> Unit,
-    onClearCaches: () -> Unit,
+private fun ActiveEngineHeroCard(
+    activeSystem: GuestSystem,
+    liveState: PiEngineSession.EngineState?,
+    liveEngine: GuestEngine?,
+    selectedEngine: GuestEngine,
+    fastFacts: RuntimeFacts.FastSnapshot?,
+    runtimeSwitch: RuntimeSwitchState,
+    restarting: Boolean,
+    envCheckRunning: Boolean,
+    onStart: () -> Unit,
+    onRestart: () -> Unit,
+    onEnvCheck: () -> Unit,
 ) {
     val palette = PiTheme.palette
-    val linuxColor = palette.accent
-    val engineColor = palette.success
-    val userColor = palette.warning
-    val cacheColor = palette.muted
+    val statusColor = when {
+        runtimeSwitch.inFlight || restarting -> palette.accent
+        liveState == PiEngineSession.EngineState.Ready -> palette.success
+        liveState == PiEngineSession.EngineState.Busy -> palette.accent
+        liveState == PiEngineSession.EngineState.Starting -> palette.warning
+        liveState == PiEngineSession.EngineState.Failed -> palette.error
+        else -> palette.muted
+    }
+    val statusTitle = when {
+        runtimeSwitch.inFlight -> tr("切换中", "Switching")
+        restarting -> tr("重启中", "Restarting")
+        liveState == PiEngineSession.EngineState.Ready -> tr("运行中", "Running")
+        liveState == PiEngineSession.EngineState.Busy -> tr("回合执行中", "Turn Active")
+        liveState == PiEngineSession.EngineState.Starting -> tr("启动中", "Starting")
+        liveState == PiEngineSession.EngineState.Failed -> tr("异常退出", "Exited")
+        else -> tr("已停止", "Stopped")
+    }
+    val executorSubtitle = when (activeSystem) {
+        GuestSystem.Termux -> tr("Termux 原生系统 · Android Bionic", "Termux Native · Android Bionic")
+        GuestSystem.Ubuntu -> {
+            val eng = liveEngine ?: selectedEngine
+            tr("Ubuntu 24.04 · ${RuntimeChoice.displayName(eng)}", "Ubuntu 24.04 · ${RuntimeChoice.displayName(eng)}")
+        }
+    }
+    val serviceValue = when {
+        fastFacts == null -> "—"
+        fastFacts.serviceRunning && fastFacts.wakeLockHeld -> tr("保活 · 唤醒锁", "Alive · WakeLock")
+        fastFacts.serviceRunning -> tr("运行中", "Running")
+        else -> tr("未运行", "Idle")
+    }
+    val isStoppedOrDead = liveState == null ||
+        liveState == PiEngineSession.EngineState.Stopped ||
+        liveState == PiEngineSession.EngineState.Failed
 
     ModelsCard {
         Column(
             modifier = Modifier.padding(ModelsCardPadding),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            // 顶部总占用 + 扫描状态/重测
+            // Top status header
             Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(
-                        text = when {
-                            breakdown != null -> RuntimeFacts.formatBytes(breakdown.totalBytes)
-                            !runtimeUnpacked -> tr("未解包", "Not unpacked")
-                            else -> tr("正在统计…", "Calculating…")
-                        },
-                        style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold),
-                        color = palette.text,
-                    )
-                    Text(
-                        text = tr(
-                            "按实际物理块去重统计（与 du 一致，不重复计硬链接）",
-                            "Allocated blocks with hardlink deduplication (matches du)",
-                        ),
-                        style = PiTheme.text.meta,
-                        color = palette.muted,
-                    )
-                }
-                if (scanning) {
-                    PiSpinner(size = 16.dp, strokeWidth = 1.8.dp, color = palette.accent)
-                } else {
-                    Surface(
-                        onClick = onRescan,
-                        shape = RoundedCornerShape(999.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                        border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant),
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            Icon(
-                                Icons.Filled.Refresh,
-                                contentDescription = null,
-                                tint = palette.muted,
-                                modifier = Modifier.size(13.dp),
-                            )
-                            Text(
-                                tr("重测", "Rescan"),
-                                style = PiTheme.text.meta.copy(fontWeight = FontWeight.Medium),
-                                color = palette.text,
-                            )
-                        }
-                    }
-                }
-            }
-
-            // 4 段比例可视化进度条
-            val total = (breakdown?.totalBytes ?: 0L).coerceAtLeast(1L)
-            val segments = remember(breakdown, linuxColor, engineColor, userColor, cacheColor) {
-                if (breakdown == null || breakdown.totalBytes <= 0L) {
-                    emptyList()
-                } else {
-                    listOf(
-                        breakdown.linuxSystemBytes to linuxColor,
-                        breakdown.engineRuntimeBytes to engineColor,
-                        breakdown.userDataBytes to userColor,
-                        breakdown.cleanableCacheBytes to cacheColor,
-                    ).filter { it.first > 0L }
-                }
-            }
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(8.dp)
-                    .clip(RoundedCornerShape(999.dp))
-                    .background(MaterialTheme.colorScheme.surfaceContainerHigh),
-            ) {
-                if (segments.isNotEmpty()) {
-                    Row(
-                        modifier = Modifier.fillMaxSize(),
-                        horizontalArrangement = Arrangement.spacedBy(2.dp),
-                    ) {
-                        segments.forEach { (bytes, color) ->
-                            val weight = (bytes.toFloat() / total.toFloat()).coerceAtLeast(0.025f)
-                            Box(
-                                modifier = Modifier
-                                    .weight(weight)
-                                    .fillMaxHeight()
-                                    .clip(RoundedCornerShape(999.dp))
-                                    .background(color),
-                            )
-                        }
-                    }
-                }
-            }
-
-            // 4 类明细分项
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                StorageBreakdownRow(
-                    dotColor = linuxColor,
-                    title = tr("Linux 基础系统", "Linux Base System"),
-                    subtitle = tr("Ubuntu 用户态、Git 与终端工具", "Ubuntu userland, Git & CLI tools"),
-                    sizeText = breakdown?.let { RuntimeFacts.formatBytes(it.linuxSystemBytes) } ?: "—",
-                )
-                StorageBreakdownRow(
-                    dotColor = engineColor,
-                    title = tr("Node.js 与 Pi 引擎", "Node.js & Pi Engine"),
-                    subtitle = tr("/opt/node 运行时与内置 Pi SDK", "/opt/node runtime & bundled Pi SDK"),
-                    sizeText = breakdown?.let { RuntimeFacts.formatBytes(it.engineRuntimeBytes) } ?: "—",
-                )
-                StorageBreakdownRow(
-                    dotColor = userColor,
-                    title = tr("用户数据与项目", "User Data & Projects"),
-                    subtitle = tr("会话记录、设置、扩展与本地项目目录", "Sessions, settings, extensions & projects"),
-                    badge = tr("重建保留", "Preserved"),
-                    sizeText = breakdown?.let { RuntimeFacts.formatBytes(it.userDataBytes) } ?: "—",
-                )
-                StorageBreakdownRow(
-                    dotColor = cacheColor,
-                    title = tr("可清理缓存", "Cleanable Caches"),
-                    subtitle = buildCacheSubtitle(breakdown),
-                    sizeText = breakdown?.let { RuntimeFacts.formatBytes(it.cleanableCacheBytes) } ?: "—",
-                )
-            }
-
-            if (breakdown != null && !breakdown.complete) {
-                Text(
-                    text = buildString {
-                        append(tr("注：", "Note: "))
-                        val parts = buildList {
-                            if (breakdown.unmeasured > 0) {
-                                add(tr("${breakdown.unmeasured} 项无法读取块信息", "${breakdown.unmeasured} entries unmeasured"))
-                            }
-                            if (breakdown.unreadableDirectories > 0) {
-                                add(tr("${breakdown.unreadableDirectories} 个目录无权限枚举", "${breakdown.unreadableDirectories} unreadable dirs"))
-                            }
-                        }
-                        append(parts.joinToString(tr("；", "; ")))
-                    },
-                    style = PiTheme.text.meta,
-                    color = palette.muted,
-                )
-            }
-
-            ModelsDivider()
-
-            // 底部：设备可用空间 + 一键清理缓存
-            Row(
-                modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                if (runtimeSwitch.inFlight || restarting || liveState == PiEngineSession.EngineState.Starting) {
+                    PiSpinner(size = 14.dp, strokeWidth = 2.dp, color = statusColor)
+                } else {
+                    Box(
+                        Modifier
+                            .size(10.dp)
+                            .clip(CircleShape)
+                            .background(statusColor),
+                    )
+                }
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(
-                        tr("设备可用存储", "Device Free Space"),
+                        statusTitle,
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = palette.text,
+                    )
+                    Text(
+                        executorSubtitle,
+                        style = PiTheme.text.meta,
+                        color = palette.muted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                fastFacts?.engineStartupMs?.let { ms ->
+                    TagPill(
+                        text = formatStartupMs(ms),
+                        tone = palette.muted,
+                    )
+                }
+            }
+
+            // In-flight atomic switch strip
+            if (runtimeSwitch.inFlight) {
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(10.dp),
+                    color = palette.accent.copy(alpha = 0.08f),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        PiSpinner(size = 14.dp, strokeWidth = 1.8.dp, color = palette.accent)
+                        Text(
+                            runtimeSwitch.label ?: tr("正在原子切换运行环境…", "Switching runtime atomically…"),
+                            style = PiTheme.text.meta,
+                            color = palette.text,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+            }
+
+            // 2x2 real active-system metrics grid
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    HeroMetricTile(
+                        label = "Pi SDK",
+                        value = fastFacts?.piVersion ?: "—",
+                        modifier = Modifier.weight(1f),
+                    )
+                    HeroMetricTile(
+                        label = "Node.js",
+                        value = fastFacts?.nodeVersion ?: "—",
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    HeroMetricTile(
+                        label = tr("前台保活", "Keep-Alive"),
+                        value = serviceValue,
+                        modifier = Modifier.weight(1f),
+                    )
+                    HeroMetricTile(
+                        label = tr("宿主家目录", "Guest Home"),
+                        value = if (activeSystem == GuestSystem.Termux) "~/ (tmx/home)" else "/root",
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+
+            // Primary action buttons
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                ActionButton(
+                    icon = if (isStoppedOrDead) Icons.Filled.PlayArrow else Icons.Filled.Refresh,
+                    label = if (isStoppedOrDead) tr("启动引擎", "Start Engine") else tr("重启引擎", "Restart Engine"),
+                    primary = true,
+                    enabled = !runtimeSwitch.inFlight && !restarting,
+                    onClick = if (isStoppedOrDead) onStart else onRestart,
+                    modifier = Modifier.weight(1f),
+                )
+                ActionButton(
+                    icon = Icons.Filled.Verified,
+                    label = if (envCheckRunning) tr("自检中…", "Checking…") else tr("环境自检", "Self-Check"),
+                    primary = false,
+                    enabled = !envCheckRunning && !runtimeSwitch.inFlight,
+                    onClick = onEnvCheck,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun HeroMetricTile(
+    label: String,
+    value: String,
+    modifier: Modifier = Modifier,
+) {
+    val palette = PiTheme.palette
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(10.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Text(
+                label,
+                style = PiTheme.text.meta,
+                color = palette.muted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                value,
+                style = PiTheme.text.meta.copy(fontWeight = FontWeight.Medium),
+                color = palette.text,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+@Composable
+private fun EnvironmentCheckResultCard(
+    running: Boolean,
+    report: EnvironmentCheck.Report?,
+    activeSystem: GuestSystem,
+    onDismiss: () -> Unit,
+) {
+    val palette = PiTheme.palette
+    ModelsCard {
+        Column(
+            modifier = Modifier.padding(ModelsCardPadding),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    tr("环境自检结果", "Environment Self-Check"),
+                    style = PiTheme.text.prose.copy(fontWeight = FontWeight.SemiBold),
+                    color = palette.text,
+                    modifier = Modifier.weight(1f),
+                )
+                if (report != null) {
+                    TagPill(
+                        text = "${report.engineLabel} · ${report.durationMs} ms",
+                        tone = palette.muted,
+                    )
+                    TagPill(
+                        text = if (report.ok) tr("通过", "Pass") else tr("异常", "Issues"),
+                        tone = if (report.ok) palette.success else palette.error,
+                    )
+                }
+            }
+            if (running) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    PiSpinner(size = 15.dp, strokeWidth = 1.8.dp, color = palette.accent)
+                    Text(
+                        if (activeSystem == GuestSystem.Termux) {
+                            tr("正在 Termux 原生环境中验证 node / pi / git / rg / fd…", "Checking node / pi / git / rg / fd in Termux…")
+                        } else {
+                            tr("正在 Ubuntu 容器中验证 node / pi / git / rg / fd…", "Checking node / pi / git / rg / fd in Ubuntu…")
+                        },
                         style = PiTheme.text.meta,
                         color = palette.muted,
                     )
+                }
+            } else if (report != null) {
+                if (report.launchError != null) {
                     Text(
-                        text = if (breakdown != null && breakdown.deviceAvailableBytes > 0L) {
-                            val free = RuntimeFacts.formatBytes(breakdown.deviceAvailableBytes)
-                            if (breakdown.deviceTotalBytes > 0L) {
-                                "$free / ${RuntimeFacts.formatBytes(breakdown.deviceTotalBytes)}"
-                            } else {
-                                free
+                        report.launchError,
+                        style = PiTheme.text.monoSmall,
+                        color = palette.error,
+                    )
+                } else {
+                    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                        report.items.forEach { item ->
+                            val tone = when {
+                                item.ok -> palette.success
+                                item.required -> palette.error
+                                else -> palette.warning
                             }
-                        } else {
-                            "—"
-                        },
-                        style = PiTheme.text.monoSmall.copy(fontWeight = FontWeight.Medium),
-                        color = palette.text,
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Box(
+                                    Modifier
+                                        .size(7.dp)
+                                        .clip(CircleShape)
+                                        .background(tone),
+                                )
+                                Text(
+                                    item.name,
+                                    style = PiTheme.text.monoSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = palette.text,
+                                    modifier = Modifier.width(46.dp),
+                                )
+                                Text(
+                                    item.version ?: if (item.ok) "ok" else tr("未安装", "missing"),
+                                    style = PiTheme.text.monoSmall,
+                                    color = if (item.ok) palette.muted else tone,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                        }
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
+                ) {
+                    Text(
+                        tr("收起", "Dismiss"),
+                        style = PiTheme.text.meta.copy(fontWeight = FontWeight.Medium),
+                        color = palette.accent,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .clickable(onClick = onDismiss)
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
                     )
                 }
+            }
+        }
+    }
+}
 
-                val cacheBytes = breakdown?.cleanableCacheBytes ?: 0L
-                val cleanLabel = when {
-                    clearingCache -> tr("清理中…", "Cleaning…")
-                    cacheBytes >= 1024L -> tr("清理缓存 (${RuntimeFacts.formatBytes(cacheBytes)})", "Clear (${RuntimeFacts.formatBytes(cacheBytes)})")
-                    else -> tr("清理缓存", "Clear Caches")
-                }
-                Surface(
-                    onClick = onClearCaches,
-                    enabled = !clearingCache,
-                    shape = RoundedCornerShape(10.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant),
+@Composable
+private fun DualSystemSwitcherCard(
+    activeSystem: GuestSystem,
+    fastFacts: RuntimeFacts.FastSnapshot?,
+    storage: RuntimeFacts.StorageBreakdown?,
+    termuxCap: TermuxCapability,
+    busy: Boolean,
+    onSelect: (GuestSystem) -> Unit,
+    onRequestUninstallTermux: () -> Unit,
+) {
+    val palette = PiTheme.palette
+    val ubuntuSelected = activeSystem == GuestSystem.Ubuntu
+    val termuxSelected = activeSystem == GuestSystem.Termux
+    val termuxInstalled = fastFacts?.termuxInstalled == true
+    val termuxReady = fastFacts?.termuxReady == true
+    val ubuntuReady = fastFacts?.ubuntuReady == true
+
+    val ubuntuSize = storage?.ubuntuTotalBytes?.takeIf { it > 0L }?.let(RuntimeFacts::formatBytes)
+    val termuxSize = storage?.termuxTotalBytes?.takeIf { it > 0L }?.let(RuntimeFacts::formatBytes)
+
+    ModelsCard {
+        Column(Modifier.fillMaxWidth()) {
+            // Ubuntu 24.04 row
+            SystemOptionRow(
+                title = tr("Ubuntu 24.04 容器", "Ubuntu 24.04 Container"),
+                subtitle = tr(
+                    "完整 glibc Linux 发行版与 apt 生态，内置离线包，无需网络即可启动。",
+                    "Full glibc Linux container with apt ecosystem; bundled offline and ready anywhere.",
+                ),
+                badgeText = when {
+                    ubuntuSelected -> tr("当前系统", "Active")
+                    ubuntuReady -> tr("已就绪", "Ready")
+                    else -> tr("未解包", "Not unpacked")
+                },
+                badgeTone = when {
+                    ubuntuSelected -> palette.success
+                    ubuntuReady -> palette.accent
+                    else -> palette.muted
+                },
+                sizeLabel = ubuntuSize,
+                selected = ubuntuSelected,
+                enabled = !busy,
+                onClick = { onSelect(GuestSystem.Ubuntu) },
+            )
+            ModelsDivider()
+            // Termux Native row
+            SystemOptionRow(
+                title = tr("Termux 原生系统", "Termux Native System"),
+                subtitle = if (!termuxCap.supported) {
+                    termuxCap.reason ?: tr("当前构建或架构不支持 Termux 原生执行。", "Current build or ABI does not support native Termux.")
+                } else {
+                    tr(
+                        "Android Bionic 原生零转译执行，极速冷启动，独立数据区（~/.pi/agent 与 projects 互不干扰）。",
+                        "Zero-translation native Bionic execution with fast startup and strictly isolated user data.",
+                    )
+                },
+                badgeText = when {
+                    !termuxCap.supported -> tr("不支持", "Unsupported")
+                    termuxSelected -> tr("当前系统", "Active")
+                    termuxReady -> tr("已就绪", "Ready")
+                    termuxInstalled -> tr("待补全", "Incomplete")
+                    else -> tr("可部署", "Installable")
+                },
+                badgeTone = when {
+                    !termuxCap.supported -> palette.muted
+                    termuxSelected -> palette.success
+                    termuxReady -> palette.accent
+                    termuxInstalled -> palette.warning
+                    else -> palette.muted
+                },
+                sizeLabel = termuxSize,
+                selected = termuxSelected,
+                enabled = !busy && termuxCap.supported,
+                onClick = { onSelect(GuestSystem.Termux) },
+            )
+
+            if (termuxInstalled) {
+                ModelsDivider()
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable(enabled = !busy, onClick = onRequestUninstallTermux)
+                        .padding(horizontal = ModelsCardPadding, vertical = 11.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        if (clearingCache) {
-                            PiSpinner(size = 14.dp, strokeWidth = 1.6.dp, color = palette.accent)
-                        } else {
-                            Icon(
-                                Icons.Filled.CleaningServices,
-                                contentDescription = null,
-                                tint = palette.text,
-                                modifier = Modifier.size(15.dp),
-                            )
-                        }
+                    Icon(
+                        Icons.Filled.DeleteOutline,
+                        contentDescription = null,
+                        tint = palette.error,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Text(
+                        tr("卸载 Termux 系统并释放空间", "Uninstall Termux & free space"),
+                        style = PiTheme.text.meta.copy(fontWeight = FontWeight.Medium),
+                        color = palette.error,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (termuxSize != null) {
                         Text(
-                            cleanLabel,
-                            style = PiTheme.text.meta.copy(fontWeight = FontWeight.Medium),
-                            color = if (clearingCache) palette.muted else palette.text,
-                            maxLines = 1,
+                            termuxSize,
+                            style = PiTheme.text.meta,
+                            color = palette.muted,
                         )
                     }
                 }
@@ -1494,115 +1220,740 @@ private fun RuntimeStorageCard(
     }
 }
 
-private fun buildCacheSubtitle(breakdown: RuntimeFacts.StorageBreakdown?): String {
-    if (breakdown == null || breakdown.cleanableCacheBytes <= 0L) {
-        return tr(
-            "V8 编译缓存、apt/npm 缓存、临时目录与更新安装包",
-            "V8 compile cache, apt/npm caches, tmp & update APKs",
-        )
-    }
-    val parts = buildList {
-        if (breakdown.compileCacheBytes > 0L) {
-            add(tr("编译 ${RuntimeFacts.formatBytes(breakdown.compileCacheBytes)}", "V8 ${RuntimeFacts.formatBytes(breakdown.compileCacheBytes)}"))
-        }
-        if (breakdown.pkgCacheBytes > 0L) {
-            add(tr("包缓存 ${RuntimeFacts.formatBytes(breakdown.pkgCacheBytes)}", "pkgs ${RuntimeFacts.formatBytes(breakdown.pkgCacheBytes)}"))
-        }
-        if (breakdown.scratchCacheBytes > 0L) {
-            add(tr("临时 ${RuntimeFacts.formatBytes(breakdown.scratchCacheBytes)}", "tmp ${RuntimeFacts.formatBytes(breakdown.scratchCacheBytes)}"))
-        }
-    }
-    return parts.joinToString(" · ")
-}
-
 @Composable
-private fun StorageBreakdownRow(
-    dotColor: Color,
+private fun SystemOptionRow(
     title: String,
     subtitle: String,
-    sizeText: String,
-    badge: String? = null,
+    badgeText: String,
+    badgeTone: Color,
+    sizeLabel: String?,
+    selected: Boolean,
+    enabled: Boolean,
+    onClick: () -> Unit,
 ) {
     val palette = PiTheme.palette
     Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(enabled = enabled && !selected, onClick = onClick)
+            .padding(ModelsCardPadding),
+        verticalAlignment = Alignment.Top,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Box(
-            modifier = Modifier
-                .size(8.dp)
-                .clip(CircleShape)
-                .background(dotColor),
-        )
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+        RadioDot(selected = selected, enabled = enabled)
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 Text(
                     title,
-                    style = PiTheme.text.meta.copy(fontWeight = FontWeight.Medium),
-                    color = palette.text,
+                    style = PiTheme.text.prose.copy(fontWeight = FontWeight.SemiBold),
+                    color = if (enabled) palette.text else palette.muted,
+                    modifier = Modifier.weight(1f),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                if (badge != null) {
-                    TagPill(badge, tone = palette.muted)
+                if (sizeLabel != null) {
+                    Text(
+                        sizeLabel,
+                        style = PiTheme.text.meta,
+                        color = palette.muted,
+                    )
                 }
+                TagPill(text = badgeText, tone = badgeTone)
             }
             Text(
                 subtitle,
                 style = PiTheme.text.meta,
                 color = palette.muted,
+            )
+        }
+    }
+}
+
+@Composable
+private fun UbuntuContainerEngineCard(
+    selectedEngine: GuestEngine,
+    liveEngine: GuestEngine?,
+    availability: Map<GuestEngine, RuntimeSelection.Availability>,
+    busy: Boolean,
+    checkingRoot: Boolean,
+    onSelectEngine: (GuestEngine) -> Unit,
+    onRefreshRoot: () -> Unit,
+) {
+    val palette = PiTheme.palette
+    val ordered = listOf(GuestEngine.Tawcroot, GuestEngine.Proot, GuestEngine.Proroot, GuestEngine.Chroot)
+
+    ModelsCard {
+        Column(Modifier.fillMaxWidth()) {
+            ordered.forEachIndexed { index, engine ->
+                if (index > 0) ModelsDivider()
+                val avail = availability[engine]
+                val isSelected = selectedEngine == engine
+                val isLive = liveEngine == engine
+                val canRun = avail?.available ?: (engine != GuestEngine.Chroot)
+                val (badgeText, badgeTone) = when {
+                    isLive -> tr("运行中", "Live") to palette.success
+                    isSelected -> tr("已选择", "Selected") to palette.accent
+                    !canRun && engine == GuestEngine.Chroot -> tr("需 Root", "Root needed") to palette.muted
+                    !canRun -> tr("缺组件", "Missing") to palette.error
+                    engine == GuestEngine.Tawcroot -> tr("推荐", "Recommended") to palette.accent
+                    else -> tr("可用", "Ready") to palette.muted
+                }
+                val description = when (engine) {
+                    GuestEngine.Tawcroot -> tr(
+                        "静态单二进制容器，无 Root、极低 syscall 开销，适合绝大多数机型。",
+                        "Static container binary; rootless with minimal syscall overhead.",
+                    )
+                    GuestEngine.Proot -> tr(
+                        "经典 ptrace 兼容引擎，稳定性最高，适合作为任意设备兜底。",
+                        "Classic ptrace container with broadest device compatibility.",
+                    )
+                    GuestEngine.Proroot -> tr(
+                        "实验性用户态 LD_PRELOAD 挂钩，部分内核下更快，失败自动回滚。",
+                        "Experimental user-space LD_PRELOAD hook; rolls back automatically on failure.",
+                    )
+                    GuestEngine.Chroot -> tr(
+                        "内核原生 chroot，零转译开销；需要 Magisk / KernelSU / APatch 授予 su。",
+                        "Kernel-native chroot with zero translation overhead; requires su root access.",
+                    )
+                }
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable(enabled = !busy && (canRun || engine == GuestEngine.Chroot)) {
+                            onSelectEngine(engine)
+                        }
+                        .padding(ModelsCardPadding),
+                    verticalAlignment = Alignment.Top,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    RadioDot(selected = isSelected, enabled = canRun || engine == GuestEngine.Chroot)
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Text(
+                                RuntimeChoice.displayName(engine),
+                                style = PiTheme.text.prose.copy(fontWeight = FontWeight.SemiBold),
+                                color = if (canRun || isSelected) palette.text else palette.muted,
+                                modifier = Modifier.weight(1f),
+                            )
+                            TagPill(text = badgeText, tone = badgeTone)
+                        }
+                        Text(
+                            description,
+                            style = PiTheme.text.meta,
+                            color = palette.muted,
+                        )
+                        if (engine == GuestEngine.Chroot) {
+                            Row(
+                                modifier = Modifier.padding(top = 2.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                val detail = avail?.detail
+                                if (!detail.isNullOrBlank()) {
+                                    Text(
+                                        detail,
+                                        style = PiTheme.text.meta,
+                                        color = if (canRun) palette.success else palette.muted,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                } else {
+                                    Spacer(Modifier.weight(1f))
+                                }
+                                Text(
+                                    if (checkingRoot) tr("检测中…", "Checking…") else tr("刷新 Root", "Refresh Root"),
+                                    style = PiTheme.text.meta.copy(fontWeight = FontWeight.Medium),
+                                    color = palette.accent,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .clickable(enabled = !checkingRoot && !busy, onClick = onRefreshRoot)
+                                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                                )
+                            }
+                        } else {
+                            val detailText = avail?.detail
+                            if (!canRun && !detailText.isNullOrBlank()) {
+                                Text(
+                                    detailText,
+                                    style = PiTheme.text.meta,
+                                    color = palette.error,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TermuxNativeExecutionCard(
+    fastFacts: RuntimeFacts.FastSnapshot?,
+) {
+    val palette = PiTheme.palette
+    val hookOk = fastFacts?.termuxAptHookInstalled == true
+    ModelsCard {
+        Column(
+            modifier = Modifier.padding(ModelsCardPadding),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(
+                    Icons.Filled.CheckCircle,
+                    contentDescription = null,
+                    tint = palette.success,
+                    modifier = Modifier.size(18.dp),
+                )
+                Text(
+                    tr("直接运行在 Android Bionic（零容器转译）", "Direct Android Bionic execution (zero container)"),
+                    style = PiTheme.text.prose.copy(fontWeight = FontWeight.SemiBold),
+                    color = palette.text,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+            Text(
+                tr(
+                    "通过精确 16 字节重定位（com.termux/files → app.pi/files/tmx），Node.js、git、rg、fd 与全部 pkg 软件直接原生执行，无需 proot / tawcroot。",
+                    "Exact 16-byte ELF relocation (com.termux/files -> app.pi/files/tmx) runs Node.js, git, rg, fd, and pkg binaries natively with zero container overhead.",
+                ),
+                style = PiTheme.text.meta,
+                color = palette.muted,
+            )
+            ModelsDivider()
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    tr("APT / pkg 自动重定位钩子", "APT / pkg auto-relocation hook"),
+                    style = PiTheme.text.meta,
+                    color = palette.text,
+                )
+                TagPill(
+                    text = if (hookOk) tr("已启用", "Active") else tr("待修复", "Missing"),
+                    tone = if (hookOk) palette.success else palette.warning,
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    tr("数据隔离与设备桥接", "Data isolation & Android bridge"),
+                    style = PiTheme.text.meta,
+                    color = palette.text,
+                )
+                TagPill(
+                    text = tr("独立 home · 全能力共享", "Isolated home · Shared bridge"),
+                    tone = palette.accent,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun DualSystemStorageCard(
+    breakdown: RuntimeFacts.StorageBreakdown?,
+    scanning: Boolean,
+    clearing: Boolean,
+    onRescan: () -> Unit,
+    onClearCaches: () -> Unit,
+) {
+    val palette = PiTheme.palette
+    val total = breakdown?.totalBytes ?: 0L
+    val ubuntuSys = breakdown?.ubuntuSystemBytes ?: 0L
+    val termuxSys = breakdown?.termuxSystemBytes ?: 0L
+    val userData = breakdown?.userDataBytes ?: 0L
+    val cleanable = breakdown?.cleanableCacheBytes ?: 0L
+
+    val ubuntuColor = palette.accent
+    val termuxColor = palette.success
+    val userColor = palette.muted
+    val cacheColor = palette.warning
+
+    ModelsCard {
+        Column(
+            modifier = Modifier.padding(ModelsCardPadding),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        tr("双系统总占用", "Total Dual-System Usage"),
+                        style = PiTheme.text.meta,
+                        color = palette.muted,
+                    )
+                    Text(
+                        when {
+                            breakdown != null -> RuntimeFacts.formatBytes(total)
+                            scanning -> tr("正在扫描…", "Scanning…")
+                            else -> "—"
+                        },
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = palette.text,
+                    )
+                }
+                if (breakdown != null && breakdown.deviceTotalBytes > 0L) {
+                    TagPill(
+                        text = tr(
+                            "剩余 ${RuntimeFacts.formatBytes(breakdown.deviceAvailableBytes)}",
+                            "${RuntimeFacts.formatBytes(breakdown.deviceAvailableBytes)} free",
+                        ),
+                        tone = palette.muted,
+                    )
+                }
+            }
+
+            // Proportional segmented bar
+            if (total > 0L) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(8.dp)
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(MaterialTheme.colorScheme.surfaceContainerHigh),
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    val segs = listOf(
+                        ubuntuSys to ubuntuColor,
+                        termuxSys to termuxColor,
+                        userData to userColor,
+                        cleanable to cacheColor,
+                    ).filter { it.first > 0L }
+                    segs.forEach { (bytes, color) ->
+                        val frac = (bytes.toFloat() / total.toFloat()).coerceAtLeast(0.03f)
+                        Box(
+                            Modifier
+                                .weight(frac)
+                                .fillMaxHeight()
+                                .background(color),
+                        )
+                    }
+                }
+            }
+
+            // Category legend
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                StorageLegendRow(
+                    color = ubuntuColor,
+                    label = tr("Ubuntu 24.04 系统与引擎", "Ubuntu 24.04 System & Runtime"),
+                    size = breakdown?.let { RuntimeFacts.formatBytes(it.ubuntuSystemBytes) } ?: "—",
+                )
+                StorageLegendRow(
+                    color = termuxColor,
+                    label = tr("Termux 原生系统与包", "Termux Native System & Packages"),
+                    size = breakdown?.let { RuntimeFacts.formatBytes(it.termuxSystemBytes) } ?: "—",
+                )
+                StorageLegendRow(
+                    color = userColor,
+                    label = tr("受保护用户数据（会话 / 设置 / 项目）", "Protected User Data (Sessions / Projects)"),
+                    size = breakdown?.let { RuntimeFacts.formatBytes(it.userDataBytes) } ?: "—",
+                )
+                StorageLegendRow(
+                    color = cacheColor,
+                    label = tr("可安全清理缓存", "Cleanable Caches"),
+                    subtitle = buildCacheSubtitle(breakdown),
+                    size = breakdown?.let { RuntimeFacts.formatBytes(it.cleanableCacheBytes) } ?: "—",
+                )
+            }
+
+            // Action row
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                ActionButton(
+                    icon = Icons.Filled.Refresh,
+                    label = if (scanning) tr("扫描中…", "Scanning…") else tr("重新扫描", "Rescan"),
+                    primary = false,
+                    enabled = !scanning && !clearing,
+                    onClick = onRescan,
+                    modifier = Modifier.weight(1f),
+                )
+                ActionButton(
+                    icon = Icons.Filled.CleaningServices,
+                    label = when {
+                        clearing -> tr("清理中…", "Clearing…")
+                        cleanable >= 1024L -> tr("清理缓存 (${RuntimeFacts.formatBytes(cleanable)})", "Clear (${RuntimeFacts.formatBytes(cleanable)})")
+                        else -> tr("清理缓存", "Clear Caches")
+                    },
+                    primary = cleanable >= 1024L * 1024L,
+                    enabled = !clearing,
+                    onClick = onClearCaches,
+                    modifier = Modifier.weight(1.25f),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun StorageLegendRow(
+    color: Color,
+    label: String,
+    size: String,
+    subtitle: String? = null,
+) {
+    val palette = PiTheme.palette
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Box(
+            Modifier
+                .size(8.dp)
+                .clip(CircleShape)
+                .background(color),
+        )
+        Column(Modifier.weight(1f)) {
+            Text(
+                label,
+                style = PiTheme.text.meta,
+                color = palette.text,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
+            if (!subtitle.isNullOrBlank()) {
+                Text(
+                    subtitle,
+                    style = PiTheme.text.meta,
+                    color = palette.muted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
         }
         Text(
-            sizeText,
-            style = PiTheme.text.monoSmall.copy(fontWeight = FontWeight.Medium),
-            color = palette.text,
-            maxLines = 1,
+            size,
+            style = PiTheme.text.monoSmall,
+            color = palette.muted,
         )
     }
 }
 
 @Composable
-private fun MetricTile(
-    label: String,
-    value: String,
-    modifier: Modifier = Modifier,
+private fun RecentIncidentCard(
+    lastExit: EngineDiagnostics?,
+    failures: List<String>,
+    showStderr: Boolean,
+    onToggleStderr: () -> Unit,
 ) {
     val palette = PiTheme.palette
-    Column(
-        modifier = modifier
-            .clip(RoundedCornerShape(10.dp))
-            .background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f))
-            .padding(horizontal = 10.dp, vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(2.dp),
-    ) {
-        Text(
-            label,
-            style = PiTheme.text.meta,
-            color = palette.muted,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-        Text(
-            value,
-            style = PiTheme.text.monoSmall.copy(fontWeight = FontWeight.Medium),
-            color = palette.text,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
+    val cause = lastExit?.let { EngineExitCause.summary(it.exitCode, it.stderr) }
+    val stderrText = lastExit?.stderr?.trim().orEmpty()
+
+    ModelsCard {
+        Column(
+            modifier = Modifier.padding(ModelsCardPadding),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(
+                    Icons.Filled.Error,
+                    contentDescription = null,
+                    tint = palette.error,
+                    modifier = Modifier.size(18.dp),
+                )
+                Text(
+                    tr("最近一次异常退出", "Recent Engine Incident"),
+                    style = PiTheme.text.prose.copy(fontWeight = FontWeight.SemiBold),
+                    color = palette.text,
+                    modifier = Modifier.weight(1f),
+                )
+                lastExit?.exitCode?.let { code ->
+                    TagPill(
+                        text = tr("退出码 $code", "Exit $code"),
+                        tone = if (code == 0) palette.muted else palette.error,
+                    )
+                }
+            }
+            if (!cause.isNullOrBlank()) {
+                Text(cause, style = PiTheme.text.meta, color = palette.text)
+            }
+            if (failures.isNotEmpty()) {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    failures.take(4).forEach { msg ->
+                        Text(
+                            "• $msg",
+                            style = PiTheme.text.meta,
+                            color = palette.muted,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+            if (stderrText.isNotEmpty()) {
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable(onClick = onToggleStderr)
+                        .padding(vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Icon(
+                        if (showStderr) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
+                        contentDescription = null,
+                        tint = palette.accent,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Text(
+                        if (showStderr) tr("收起 stderr 尾部输出", "Hide stderr tail") else tr("查看 stderr 尾部输出", "Show stderr tail"),
+                        style = PiTheme.text.meta.copy(fontWeight = FontWeight.Medium),
+                        color = palette.accent,
+                    )
+                }
+                if (showStderr) {
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 220.dp),
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    ) {
+                        SelectionContainer {
+                            Text(
+                                stderrText.takeLast(3000),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .verticalScroll(rememberScrollState())
+                                    .padding(10.dp),
+                                style = PiTheme.text.monoSmall,
+                                color = palette.text,
+                            )
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
 @Composable
-private fun RuntimeActionButton(
+private fun DiagnosticsExportCard(
+    busy: Boolean,
+    onCopy: () -> Unit,
+    onShare: () -> Unit,
+    onPreview: () -> Unit,
+    onSave: () -> Unit,
+) {
+    val palette = PiTheme.palette
+    ModelsCard {
+        Column(
+            modifier = Modifier.padding(ModelsCardPadding),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        tr("诊断报告", "Diagnostics Report"),
+                        style = PiTheme.text.prose.copy(fontWeight = FontWeight.SemiBold),
+                        color = palette.text,
+                    )
+                    Text(
+                        tr(
+                            "汇总双系统状态、环境自检、崩溃日志与路径审计，自动脱敏密钥与令牌。",
+                            "Collects dual-system state, live self-check, crash logs, and path audit with automatic secret redaction.",
+                        ),
+                        style = PiTheme.text.meta,
+                        color = palette.muted,
+                    )
+                }
+                if (busy) {
+                    PiSpinner(size = 16.dp, strokeWidth = 1.8.dp, color = palette.accent)
+                }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                ActionButton(
+                    icon = Icons.Filled.ContentCopy,
+                    label = tr("复制", "Copy"),
+                    primary = false,
+                    enabled = !busy,
+                    onClick = onCopy,
+                    modifier = Modifier.weight(1f),
+                )
+                ActionButton(
+                    icon = Icons.Filled.Share,
+                    label = tr("分享", "Share"),
+                    primary = false,
+                    enabled = !busy,
+                    onClick = onShare,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(16.dp),
+            ) {
+                Text(
+                    tr("预览原文", "Preview"),
+                    style = PiTheme.text.meta.copy(fontWeight = FontWeight.Medium),
+                    color = palette.accent,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .clickable(enabled = !busy, onClick = onPreview)
+                        .padding(horizontal = 4.dp, vertical = 4.dp),
+                )
+                Text(
+                    tr("保存到 Download", "Save to Downloads"),
+                    style = PiTheme.text.meta.copy(fontWeight = FontWeight.Medium),
+                    color = palette.accent,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .clickable(enabled = !busy, onClick = onSave)
+                        .padding(horizontal = 4.dp, vertical = 4.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SystemMaintenanceCard(
+    activeSystem: GuestSystem,
+    busy: Boolean,
+    onRepair: () -> Unit,
+    onRebuild: () -> Unit,
+) {
+    val palette = PiTheme.palette
+    val isTermux = activeSystem == GuestSystem.Termux
+    ModelsCard {
+        Column(Modifier.fillMaxWidth()) {
+            MaintenanceRow(
+                icon = Icons.Filled.Build,
+                title = if (isTermux) tr("修复 Termux Pi 引擎", "Repair Termux Pi Engine") else tr("无损修复 Ubuntu 运行时", "Repair Ubuntu Runtime"),
+                subtitle = if (isTermux) {
+                    tr("重解内置 Pi SDK、sdk-host 并校验 APT 重定位钩子，保留 pkg 与用户数据。", "Re-extract Pi SDK, sdk-host & APT hook; keeps pkg packages and user data.")
+                } else {
+                    tr("重新校验并覆盖内置核心载荷，不删除已装软件与用户数据。", "Re-extract built-in payloads without deleting installed packages or user data.")
+                },
+                tone = palette.accent,
+                enabled = !busy,
+                onClick = onRepair,
+            )
+            ModelsDivider()
+            MaintenanceRow(
+                icon = Icons.Filled.Warning,
+                title = if (isTermux) tr("重装 Termux 环境", "Reinstall Termux Environment") else tr("重建 Ubuntu 容器", "Rebuild Ubuntu Container"),
+                subtitle = if (isTermux) {
+                    tr("清空 tmx/usr 并全新部署；保留 ~/.pi/agent、~/projects 与 Ubuntu。", "Wipes tmx/usr and reinstalls; preserves ~/.pi/agent, ~/projects, and Ubuntu.")
+                } else {
+                    tr("删除 Ubuntu rootfs 并重新解压；保留 ~/.pi/agent、~/projects 与 Termux。", "Resets Ubuntu rootfs; preserves ~/.pi/agent, ~/projects, and Termux.")
+                },
+                tone = palette.error,
+                enabled = !busy,
+                onClick = onRebuild,
+            )
+        }
+    }
+}
+
+@Composable
+private fun MaintenanceRow(
     icon: ImageVector,
-    text: String,
+    title: String,
+    subtitle: String,
+    tone: Color,
+    enabled: Boolean,
+    onClick: () -> Unit,
+) {
+    val palette = PiTheme.palette
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(ModelsCardPadding),
+        verticalAlignment = Alignment.Top,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = if (enabled) tone else palette.muted,
+            modifier = Modifier
+                .padding(top = 2.dp)
+                .size(18.dp),
+        )
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+                title,
+                style = PiTheme.text.prose.copy(fontWeight = FontWeight.SemiBold),
+                color = if (enabled) palette.text else palette.muted,
+            )
+            Text(
+                subtitle,
+                style = PiTheme.text.meta,
+                color = palette.muted,
+            )
+        }
+    }
+}
+
+// =============================================================================
+// Primitives & Formatters
+// =============================================================================
+
+@Composable
+private fun RadioDot(selected: Boolean, enabled: Boolean) {
+    val palette = PiTheme.palette
+    val ringColor = when {
+        selected -> palette.accent
+        enabled -> palette.borderMuted
+        else -> palette.borderMuted.copy(alpha = 0.5f)
+    }
+    Box(
+        modifier = Modifier
+            .padding(top = 3.dp)
+            .size(18.dp)
+            .clip(CircleShape)
+            .border(1.5.dp, ringColor, CircleShape),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (selected) {
+            Box(
+                Modifier
+                    .size(9.dp)
+                    .clip(CircleShape)
+                    .background(palette.accent),
+            )
+        }
+    }
+}
+
+@Composable
+private fun ActionButton(
+    icon: ImageVector,
+    label: String,
     primary: Boolean,
     enabled: Boolean,
     onClick: () -> Unit,
@@ -1610,66 +1961,35 @@ private fun RuntimeActionButton(
 ) {
     val palette = PiTheme.palette
     val bg = when {
-        !enabled -> MaterialTheme.colorScheme.surfaceContainerHigh
-        primary -> palette.accent
-        else -> MaterialTheme.colorScheme.surfaceContainerHigh
+        primary && enabled -> palette.accent
+        primary -> palette.accent.copy(alpha = 0.35f)
+        else -> MaterialTheme.colorScheme.surfaceContainerLow
     }
     val fg = when {
-        !enabled -> palette.muted
         primary -> palette.contrastOn(palette.accent)
-        else -> palette.text
+        enabled -> palette.text
+        else -> palette.muted
     }
-    val border = if (!primary || !enabled) BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant) else null
     Surface(
-        onClick = onClick,
-        enabled = enabled,
-        modifier = modifier,
+        modifier = modifier
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(enabled = enabled, onClick = onClick),
         shape = RoundedCornerShape(10.dp),
         color = bg,
-        border = border,
+        border = if (primary) null else BorderStroke(0.5.dp, palette.borderMuted),
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.Center,
         ) {
-            Icon(icon, contentDescription = null, tint = fg, modifier = Modifier.size(16.dp))
-            Spacer(Modifier.width(6.dp))
-            Text(
-                text,
-                style = PiTheme.text.meta.copy(fontWeight = FontWeight.Medium),
-                color = fg,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = fg,
+                modifier = Modifier.size(16.dp),
             )
-        }
-    }
-}
-
-@Composable
-private fun SmallActionChip(
-    icon: ImageVector,
-    label: String,
-    enabled: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val fg = if (enabled) PiTheme.palette.text else PiTheme.palette.muted
-    Surface(
-        onClick = onClick,
-        enabled = enabled,
-        modifier = modifier,
-        shape = RoundedCornerShape(10.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-        border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant),
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.Center,
-        ) {
-            Icon(icon, contentDescription = null, tint = fg, modifier = Modifier.size(15.dp))
-            Spacer(Modifier.width(5.dp))
+            Spacer(Modifier.width(6.dp))
             Text(
                 label,
                 style = PiTheme.text.meta.copy(fontWeight = FontWeight.Medium),
@@ -1682,202 +2002,8 @@ private fun SmallActionChip(
 }
 
 @Composable
-private fun RuntimeEngineOptionRow(
-    engine: GuestEngine,
-    status: RuntimeSelection.Status?,
-    selected: Boolean,
-    live: Boolean,
-    busy: Boolean,
-    expanded: Boolean,
-    onSelect: () -> Unit,
-    onToggleDetail: () -> Unit,
-    onReprobe: () -> Unit,
-) {
+private fun InfoFactRow(label: String, value: String) {
     val palette = PiTheme.palette
-    val title = engine.name.lowercase()
-    val subtitle = when (engine) {
-        GuestEngine.Tawcroot -> tr(
-            "默认推荐 · 单进程 seccomp 陷阱，无 ptrace 开销，开源可审计。",
-            "Recommended default · Single-process seccomp trap, zero ptrace overhead, open-source.",
-        )
-        GuestEngine.Proot -> tr(
-            "兼容兜底 · 全机型兼容，其他引擎探针失败时自动回退。",
-            "Compatibility fallback · Highest compatibility; automatic safety net.",
-        )
-        GuestEngine.Proroot -> tr(
-            "进程内路径翻译 · 启动与文件 I/O 更快。",
-            "In-process path hook · Faster startup and file I/O.",
-        )
-        GuestEngine.Chroot -> tr(
-            "内核原生 chroot · 零转译开销，需要 Root（su）权限与私有挂载隔离。",
-            "Native kernel chroot · Zero translation overhead; requires Root (su) with mount isolation.",
-        )
-    }
-
-    val (badgeLabel, badgeTone) = when {
-        live -> tr("运行中", "Live") to palette.success
-        engine == GuestEngine.Proot -> tr("内置可用", "Built-in") to palette.muted
-        status == null -> tr("读取中", "Loading") to palette.muted
-        engine == GuestEngine.Chroot && status.missingComponents.isNotEmpty() ->
-            tr("需要 Root", "Needs Root") to palette.warning
-        status.missingComponents.isNotEmpty() -> tr("缺组件", "Missing") to palette.error
-        RuntimeChoice.exhausted(status.failures) -> tr("连续失败", "Tripped") to palette.error
-        status.probePassed == false -> tr("探针未过", "Probe Failed") to palette.warning
-        status.probePassed == true -> tr("探针通过", "Ready") to palette.accent
-        else -> tr("首次需自检", "Untested") to palette.muted
-    }
-
-    val fellBackStatus = status?.takeIf { selected && engine != GuestEngine.Proot && it.engine != engine }
-    val probeLines = remember(status) {
-        if (status == null || engine == GuestEngine.Proot) {
-            emptyList()
-        } else {
-            ProrootProbeNarrative.detailLines(
-                fallback = status.fallback,
-                probePassed = status.probePassed,
-                probeDetail = status.probeDetail,
-            )
-        }
-    }
-
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(enabled = !busy, onClick = onSelect)
-            .padding(horizontal = ModelsCardPadding, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(20.dp)
-                    .clip(CircleShape)
-                    .border(
-                        width = if (selected) 2.dp else 1.5.dp,
-                        color = if (selected) palette.accent else MaterialTheme.colorScheme.outline,
-                        shape = CircleShape,
-                    ),
-                contentAlignment = Alignment.Center,
-            ) {
-                if (selected) {
-                    Box(
-                        Modifier
-                            .size(10.dp)
-                            .clip(CircleShape)
-                            .background(palette.accent),
-                    )
-                }
-            }
-
-            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Text(
-                        title,
-                        style = PiTheme.text.prose.copy(fontWeight = FontWeight.SemiBold),
-                        color = palette.text,
-                    )
-                    TagPill(badgeLabel, tone = badgeTone)
-                }
-                Text(
-                    subtitle,
-                    style = PiTheme.text.meta,
-                    color = palette.muted,
-                )
-            }
-        }
-
-        if (fellBackStatus != null) {
-            Surface(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = 32.dp),
-                shape = RoundedCornerShape(8.dp),
-                color = palette.warning.copy(alpha = 0.10f),
-            ) {
-                Text(
-                    tr("已自动回退到 proot：", "Fell back to proot: ") + fellBackStatus.summary,
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                    style = PiTheme.text.meta,
-                    color = palette.text,
-                )
-            }
-        }
-
-        if (engine != GuestEngine.Proot && status != null && (probeLines.isNotEmpty() || selected)) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = 32.dp),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                if (probeLines.isNotEmpty()) {
-                    Row(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(6.dp))
-                            .clickable(onClick = onToggleDetail)
-                            .padding(vertical = 2.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(3.dp),
-                    ) {
-                        Icon(
-                            if (expanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
-                            contentDescription = null,
-                            tint = palette.accent,
-                            modifier = Modifier.size(15.dp),
-                        )
-                        Text(
-                            if (expanded) tr("收起探针记录", "Hide probe log") else tr("查看探针记录", "Probe log"),
-                            style = PiTheme.text.meta.copy(fontWeight = FontWeight.Medium),
-                            color = palette.accent,
-                        )
-                    }
-                }
-                if (selected && !busy && status.missingComponents.isEmpty()) {
-                    Text(
-                        tr("重新检测并切换", "Re-probe & apply"),
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(6.dp))
-                            .clickable(onClick = onReprobe)
-                            .padding(vertical = 2.dp),
-                        style = PiTheme.text.meta.copy(fontWeight = FontWeight.Medium),
-                        color = palette.accent,
-                    )
-                }
-            }
-        }
-
-        if (expanded && probeLines.isNotEmpty()) {
-            Surface(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = 32.dp),
-                shape = RoundedCornerShape(8.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerHigh,
-            ) {
-                Text(
-                    probeLines.joinToString("\n"),
-                    modifier = Modifier.padding(10.dp),
-                    style = PiTheme.text.monoSmall,
-                    color = palette.muted,
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun InfoFactRow(
-    label: String,
-    value: String,
-) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -1888,155 +2014,37 @@ private fun InfoFactRow(
         Text(
             label,
             style = PiTheme.text.meta,
-            color = PiTheme.palette.muted,
+            color = palette.muted,
         )
-        Spacer(Modifier.weight(1f))
         Text(
             value,
-            style = PiTheme.text.meta.copy(fontWeight = FontWeight.Medium),
-            color = PiTheme.palette.text,
+            style = PiTheme.text.monoSmall,
+            color = palette.text,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+            textAlign = androidx.compose.ui.text.style.TextAlign.End,
         )
     }
 }
 
-@Composable
-private fun MaintenanceActionRow(
-    icon: ImageVector,
-    title: String,
-    subtitle: String,
-    dangerous: Boolean = false,
-    enabled: Boolean = true,
-    onClick: () -> Unit,
-) {
-    val palette = PiTheme.palette
-    val iconColor = when {
-        !enabled -> palette.muted
-        dangerous -> palette.error
-        else -> palette.text
-    }
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = ModelsCardPadding, vertical = 12.dp),
-        verticalAlignment = Alignment.Top,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        Box(
-            modifier = Modifier
-                .padding(top = 2.dp)
-                .size(34.dp)
-                .clip(RoundedCornerShape(10.dp))
-                .background(
-                    if (dangerous) palette.error.copy(alpha = 0.10f)
-                    else MaterialTheme.colorScheme.surfaceContainerHigh,
-                )
-                .border(
-                    width = 0.5.dp,
-                    color = if (dangerous) palette.error.copy(alpha = 0.28f)
-                    else MaterialTheme.colorScheme.outlineVariant,
-                    shape = RoundedCornerShape(10.dp),
-                ),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(icon, contentDescription = null, tint = iconColor, modifier = Modifier.size(17.dp))
-        }
-        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-            Text(
-                title,
-                style = PiTheme.text.prose.copy(fontWeight = FontWeight.Medium),
-                color = if (!enabled) palette.muted else if (dangerous) palette.error else palette.text,
-            )
-            Text(
-                subtitle,
-                style = PiTheme.text.meta,
-                color = palette.muted,
-            )
-        }
-    }
+private fun formatStartupMs(ms: Long): String = when {
+    ms < 1000L -> "$ms ms"
+    else -> String.format(Locale.US, "%.1f s", ms / 1000.0)
 }
 
-private fun formatStartupMs(ms: Long?): String? = when {
-    ms == null -> null
-    ms < 1000L -> "${ms}ms"
-    else -> String.format(Locale.US, "%.1fs", ms / 1000.0)
-}
-
-
-@Composable
-private fun DualSystemRow(
-    title: String,
-    subtitle: String,
-    badge: String,
-    badgeTone: Color,
-    selected: Boolean,
-    enabled: Boolean,
-    onClick: () -> Unit,
-    trailingActionLabel: String? = null,
-    onTrailingAction: (() -> Unit)? = null,
-) {
-    val palette = PiTheme.palette
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(enabled = enabled, onClick = onClick)
-            .padding(ModelsCardPadding),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        Box(
-            modifier = Modifier
-                .size(18.dp)
-                .clip(CircleShape)
-                .background(if (selected) palette.accent else Color.Transparent)
-                .border(
-                    width = 1.5.dp,
-                    color = if (selected) palette.accent else palette.muted.copy(alpha = 0.5f),
-                    shape = CircleShape,
-                ),
-            contentAlignment = Alignment.Center,
-        ) {
-            if (selected) {
-                Box(
-                    modifier = Modifier
-                        .size(7.dp)
-                        .clip(CircleShape)
-                        .background(palette.contrastOn(palette.accent)),
-                )
-            }
+private fun buildCacheSubtitle(breakdown: RuntimeFacts.StorageBreakdown?): String? {
+    if (breakdown == null || breakdown.cleanableCacheBytes <= 0L) return null
+    val parts = buildList {
+        if (breakdown.compileCacheBytes > 0L) {
+            add(tr("编译 ${RuntimeFacts.formatBytes(breakdown.compileCacheBytes)}", "V8 ${RuntimeFacts.formatBytes(breakdown.compileCacheBytes)}"))
         }
-        Column(
-            modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Text(
-                    text = title,
-                    style = PiTheme.text.prose.copy(fontWeight = FontWeight.SemiBold),
-                    color = if (enabled) palette.text else palette.muted,
-                )
-                TagPill(badge, tone = badgeTone)
-            }
-            Text(
-                text = subtitle,
-                style = PiTheme.text.meta,
-                color = palette.muted,
-            )
-            if (trailingActionLabel != null && onTrailingAction != null) {
-                Text(
-                    text = trailingActionLabel,
-                    style = PiTheme.text.meta.copy(fontWeight = FontWeight.Medium),
-                    color = palette.error,
-                    modifier = Modifier
-                        .padding(top = 2.dp)
-                        .clickable(onClick = onTrailingAction),
-                )
-            }
+        if (breakdown.pkgCacheBytes > 0L) {
+            add(tr("包缓存 ${RuntimeFacts.formatBytes(breakdown.pkgCacheBytes)}", "pkgs ${RuntimeFacts.formatBytes(breakdown.pkgCacheBytes)}"))
+        }
+        if (breakdown.scratchCacheBytes > 0L) {
+            add(tr("临时 ${RuntimeFacts.formatBytes(breakdown.scratchCacheBytes)}", "tmp ${RuntimeFacts.formatBytes(breakdown.scratchCacheBytes)}"))
         }
     }
+    return parts.takeIf { it.isNotEmpty() }?.joinToString(" · ")
 }
