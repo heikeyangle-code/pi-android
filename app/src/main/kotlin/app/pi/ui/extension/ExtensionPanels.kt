@@ -144,22 +144,29 @@ fun ExtensionFooterStatusStrip(
             }
         }
         val hideLabel = tr("收起状态栏", "Hide status bar")
-        PiIconTile(
-            icon = PiIcons.VisibilityOff,
-            modifier = Modifier.piClickable(
-                role = Role.Button,
-                onClickLabel = hideLabel,
-                pressedScale = PiMotion.pressScaleStrong,
-                haptic = PiHaptic.Tick,
-                onClick = onHide,
-            ),
-            size = 26.dp,
-            iconSize = 13.dp,
-            tone = palette.muted,
-            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f),
-            shape = CircleShape,
-            contentDescription = hideLabel,
-        )
+        Box(
+            modifier = Modifier
+                .size(26.dp)
+                .piInteractiveSurface(
+                    depth = PiDepth.Flat,
+                    shape = CircleShape,
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.78f),
+                    borderColor = palette.borderMuted.copy(alpha = 0.36f),
+                    role = Role.Button,
+                    onClickLabel = hideLabel,
+                    pressedScale = PiMotion.pressScaleStrong,
+                    haptic = PiHaptic.Tick,
+                    onClick = onHide,
+                ),
+            contentAlignment = Alignment.Center,
+        ) {
+            PiIcon(
+                icon = PiIcons.VisibilityOff,
+                size = PiIconSize.Inline,
+                tint = palette.muted,
+                contentDescription = hideLabel,
+            )
+        }
     }
 }
 
@@ -668,7 +675,7 @@ fun ExtensionWorkingStrip(
     }
 
     val palette = PiTheme.palette
-    val pillShape = RoundedCornerShape(11.dp)
+    val pillShape = RoundedCornerShape(12.dp)
     Row(
         modifier = modifier
             .fillMaxWidth()
@@ -745,7 +752,7 @@ internal fun ExtensionPanelCard(
             ),
         borderColor = if (onInteract != null) palette.borderAccent.copy(alpha = 0.30f) else palette.borderMuted.copy(alpha = 0.45f),
         padding = BlockCardRowPadding,
-        shape = RoundedCornerShape(10.dp),
+        shape = RoundedCornerShape(12.dp),
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
             if (caption != null || canExpand || onInteract != null || onToggleHide != null || onHide != null) {
@@ -1029,22 +1036,29 @@ private fun VisibilityTogglePill(hidden: Boolean, onClick: () -> Unit) {
 private fun HideWidgetPill(onClick: () -> Unit) {
     val palette = PiTheme.palette
     val hideLabel = tr("收纳进扩展中心", "Hide to Extensions")
-    PiIconTile(
-        icon = PiIcons.VisibilityOff,
-        modifier = Modifier.piClickable(
-            role = Role.Button,
-            onClickLabel = hideLabel,
-            pressedScale = PiMotion.pressScaleStrong,
-            haptic = PiHaptic.Tick,
-            onClick = onClick,
-        ),
-        size = 26.dp,
-        iconSize = 13.dp,
-        tone = palette.muted,
-        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f),
-        shape = CircleShape,
-        contentDescription = hideLabel,
-    )
+    Box(
+        modifier = Modifier
+            .size(26.dp)
+            .piInteractiveSurface(
+                depth = PiDepth.Flat,
+                shape = CircleShape,
+                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.78f),
+                borderColor = palette.borderMuted.copy(alpha = 0.36f),
+                role = Role.Button,
+                onClickLabel = hideLabel,
+                pressedScale = PiMotion.pressScaleStrong,
+                haptic = PiHaptic.Tick,
+                onClick = onClick,
+            ),
+        contentAlignment = Alignment.Center,
+    ) {
+        PiIcon(
+            icon = PiIcons.VisibilityOff,
+            size = PiIconSize.Inline,
+            tint = palette.muted,
+            contentDescription = hideLabel,
+        )
+    }
 }
 
 @Composable

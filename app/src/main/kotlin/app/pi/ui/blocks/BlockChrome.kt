@@ -1,6 +1,7 @@
 package app.pi.ui.blocks
 
 import androidx.compose.foundation.background
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -34,6 +35,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -42,8 +46,10 @@ import androidx.compose.ui.text.font.FontWeight
 import app.pi.i18n.tr
 import app.pi.ui.components.PiDepth
 import app.pi.ui.components.PiIcons
+import app.pi.ui.components.PiTactile
 import app.pi.ui.components.piSurface
 import app.pi.ui.theme.PiProseFamily
+import app.pi.ui.theme.PiMotion
 import app.pi.ui.theme.PiShapes
 import app.pi.ui.theme.PiSpacing
 import app.pi.ui.theme.PiTheme
@@ -220,6 +226,7 @@ internal fun BlockActionMenu(
     }
     var open by remember { mutableStateOf(false) }
     val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
+    val view = LocalView.current
     Box(
         modifier.combinedClickable(
             onClickLabel = null,
@@ -272,6 +279,7 @@ internal fun BlockActionMenu(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clickable {
+                                        PiTactile.tick(view)
                                         open = false
                                         action.onSelect()
                                     }
@@ -301,7 +309,7 @@ internal fun BlockActionMenu(
  * [app.pi.ui.blocks.TOOL_CARD_SHAPE] because it is an *inner* surface, the way
  * [PiShapes.cardInner] is inner everywhere else.
  */
-internal val BlockCardShape = PiShapes.card
+internal val BlockCardShape = PiShapes.cardInner
 
 /**
  * A tonal container card: v2's 10dp radius, no elevation, palette colour.
@@ -434,28 +442,42 @@ internal fun AccentStripe(
  * 同色字），和文字内容一起被读到；竖条留给真正需要拉警觉的卡（错误、警告）。
  */
 @Composable
-internal fun CardChip(text: String, color: Color, modifier: Modifier = Modifier) {
+internal fun CardChip(
+    text: String,
+    color: Color,
+    modifier: Modifier = Modifier,
+    icon: ImageVector? = null,
+) {
     val shape = RoundedCornerShape(6.dp)
     Row(
         modifier = modifier
             .piSurface(
                 depth = PiDepth.Flat,
                 shape = shape,
-                containerColor = color.copy(alpha = 0.09f),
+                containerColor = color.copy(alpha = 0.10f),
                 borderColor = color.copy(alpha = 0.24f),
                 borderWidth = 0.5.dp,
             )
-            .padding(horizontal = 7.dp, vertical = 3.dp),
+            .padding(horizontal = 7.dp, vertical = 2.5.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(5.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.5.dp),
     ) {
-        Box(
-            modifier = Modifier
-                .width(2.dp)
-                .height(10.dp)
-                .clip(RoundedCornerShape(1.dp))
-                .background(color.copy(alpha = 0.82f)),
-        )
+        if (icon != null) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                modifier = Modifier.size(11.dp),
+                tint = color.copy(alpha = 0.90f),
+            )
+        } else {
+            Box(
+                modifier = Modifier
+                    .width(2.dp)
+                    .height(10.dp)
+                    .clip(RoundedCornerShape(1.dp))
+                    .background(color.copy(alpha = 0.84f)),
+            )
+        }
         Text(
             text = text,
             style = PiTheme.text.monoSmall.copy(fontWeight = FontWeight.Medium),
@@ -475,6 +497,11 @@ internal fun ExpandLabel(
     color: Color? = null,
 ) {
     val tint = color ?: PiTheme.palette.muted
+    val chevronAngle by animateFloatAsState(
+        targetValue = if (expanded) 90f else 0f,
+        animationSpec = PiMotion.tweenQuick(),
+        label = "expand-label-chevron",
+    )
     Row(
         modifier = modifier,
         verticalAlignment = Alignment.CenterVertically,
@@ -488,13 +515,11 @@ internal fun ExpandLabel(
             softWrap = false,
         )
         Icon(
-            imageVector = if (expanded) {
-                PiIcons.ChevronDown
-            } else {
-                PiIcons.ChevronRight
-            },
+            imageVector = PiIcons.ChevronRight,
             contentDescription = null,
-            modifier = Modifier.size(EXPAND_CHEVRON_SIZE),
+            modifier = Modifier
+                .size(EXPAND_CHEVRON_SIZE)
+                .graphicsLayer { rotationZ = chevronAngle },
             tint = tint,
         )
     }

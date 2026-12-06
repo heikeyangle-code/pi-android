@@ -8,8 +8,9 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -22,23 +23,28 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.pi.i18n.tr
 import app.pi.protocol.ExtensionEntry
+import app.pi.ui.components.PiDepth
+import app.pi.ui.components.PiIcons
+import app.pi.ui.components.PiTactile
+import app.pi.ui.components.piSurface
 import app.pi.ui.extension.LocalEntryRenderer
 import app.pi.ui.extension.RenderedAnsiBlock
 import app.pi.ui.extension.chromeText
 import app.pi.ui.extension.panelRows
 import app.pi.ui.extension.trimEmptyEdgeLines
-import app.pi.ui.components.PiDepth
-import app.pi.ui.components.piSurface
+import app.pi.ui.theme.PiShapes
+import app.pi.ui.theme.PiSpacing
 import app.pi.ui.theme.PiTheme
 
 /**
  * 扩展自己的 `custom` 会话条目：按扩展通过 `registerEntryRenderer` 注册的渲染器呈现，
- * 与 `HookMessageBlock` 共用精简顶栏 + 细竖色标 + 清晰正文区的统一视觉语言。
+ * 与 `HookMessageBlock` 共用 12dp 一体化陶瓷卡片、扩展图标徽章与清晰正文区的统一视觉语言。
  */
 @Composable
 fun ExtensionEntryBlock(
@@ -47,6 +53,7 @@ fun ExtensionEntryBlock(
     defaultExpanded: Boolean = false,
 ) {
     val renderer = LocalEntryRenderer.current
+    val view = LocalView.current
     var expanded by rememberSaveable(item.key, defaultExpanded) { mutableStateOf(defaultExpanded) }
     val lines by produceState<List<String>?>(null, item.key, item.data, expanded, renderer) {
         value = renderer?.render(item, expanded) ?: value
@@ -57,8 +64,7 @@ fun ExtensionEntryBlock(
     val plainCopy = remember(cleaned) { cleaned.joinToString("\n") { chromeText(it) } }
     val collapsible = cleaned.size > COLLAPSED_ENTRY_LINES
     val palette = PiTheme.palette
-    val cardShape = RoundedCornerShape(10.dp)
-    val headerBg = remember(palette) { lerp(palette.cardBg, palette.text, 0.03f) }
+    val headerBg = remember(palette) { lerp(palette.cardBg, palette.text, 0.032f) }
 
     ToolActionMenu(command = null, output = plainCopy, fullOutputPath = null) {
         BlockColumn(modifier) {
@@ -68,32 +74,42 @@ fun ExtensionEntryBlock(
                         .fillMaxWidth()
                         .piSurface(
                             depth = PiDepth.Flat,
-                            shape = cardShape,
+                            shape = PiShapes.cardInner,
                             containerColor = palette.cardBg,
-                            borderColor = palette.borderMuted.copy(alpha = 0.50f),
-                            borderWidth = 0.5.dp,
+                            borderColor = palette.borderMuted.copy(alpha = 0.52f),
+                            borderWidth = PiSpacing.hairlineThin,
                         ),
                 ) {
                     ToggleContent(
                         expanded = expanded,
-                        onToggle = { expanded = !expanded },
+                        onToggle = {
+                            PiTactile.tick(view)
+                            expanded = !expanded
+                        },
                         enabled = collapsible,
                     ) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .background(headerBg)
-                                .padding(horizontal = 12.dp, vertical = 7.dp),
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             Box(
                                 modifier = Modifier
-                                    .width(2.5.dp)
-                                    .height(12.dp)
-                                    .clip(RoundedCornerShape(1.5.dp))
-                                    .background(palette.customMessageLabel.copy(alpha = 0.78f)),
-                            )
+                                    .size(20.dp)
+                                    .clip(CircleShape)
+                                    .background(palette.customMessageLabel.copy(alpha = 0.13f)),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = PiIcons.Extension,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(11.dp),
+                                    tint = palette.customMessageLabel,
+                                )
+                            }
                             Text(
                                 text = item.customType.ifEmpty { "extension" },
                                 style = PiTheme.text.monoSmall.copy(fontWeight = FontWeight.Medium),
@@ -107,7 +123,7 @@ fun ExtensionEntryBlock(
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(0.5.dp)
+                                .height(PiSpacing.hairlineThin)
                                 .background(palette.borderMuted.copy(alpha = 0.34f)),
                         )
                         Box(

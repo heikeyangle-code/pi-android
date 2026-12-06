@@ -1,40 +1,46 @@
 package app.pi.ui.blocks
 
-import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.pi.i18n.tr
 import app.pi.protocol.SkillInvocation
+import app.pi.ui.components.PiDepth
+import app.pi.ui.components.PiIcons
+import app.pi.ui.components.PiTactile
+import app.pi.ui.components.piSurface
 import app.pi.ui.render.PiMarkdownText
-import app.pi.ui.theme.PiTheme
+import app.pi.ui.theme.PiShapes
 import app.pi.ui.theme.PiSpacing
+import app.pi.ui.theme.PiTheme
 
 /**
- * `skill-invocation`: a card headed
- * 技能 /skill:name with an expand arrow; expanding shows the SKILL.md body as
- * markdown — pi's expanded branch is a `Markdown`
- * (`packages/coding-agent/src/modes/interactive/components/skill-invocation-message.ts:36-45`)
- * and the spec asks for the same. Collapsed it shows the header only, which is
- * what pi's collapsed branch does too (one `[skill] name (… to expand)` line,
- * `skill-invocation-message.ts:46-53`) — so, unlike its neighbours, this block
- * has no collapsed text preview and therefore no `maxLines` to preserve.
- *
- * The three pi decisions this card follows literally, all from that one file:
- * the `customMessageBg` surface (`:17`), the `customMessageLabel` accents
- * (`:38` expanded, `:49` collapsed), and `customMessageText` for the body
- * markdown (`:43`).
+ * `skill-invocation` 技能调用卡：
+ * 一体化 12dp 陶瓷卡片（淡紫语义顶栏 + 图标徽章 + `/skill:name` + 细分割线 + Markdown 正文区），
+ * 折叠态轻盈收束为单行头栏，长按可复制完整技能正文。
  */
 @Composable
 fun SkillInvocationBlock(
@@ -43,58 +49,96 @@ fun SkillInvocationBlock(
     defaultExpanded: Boolean = false,
 ) {
     val palette = PiTheme.palette
-    // Keyed on the parameter so the AppBar's expand/collapse-all switch (pi's
-    // `app.tools.expand`, interactive-mode.ts `setToolsExpanded`) reaches every
-    // row, exactly as pi re-applies expansion to all of its children.
-    var expanded by rememberSaveable(defaultExpanded) { mutableStateOf(defaultExpanded) }
+    val view = LocalView.current
+    var expanded by rememberSaveable(item.key, defaultExpanded) { mutableStateOf(defaultExpanded) }
+    val skillTitle = "/skill:" + item.skillName.ifEmpty { tr("未知技能", "unknown") }
+    val bodyBg = remember(palette) { lerp(palette.cardBg, palette.customMessageBg, 0.28f) }
+    val headerBg = remember(palette) { lerp(palette.cardBg, palette.customMessageBg, 0.52f) }
+    val borderColor = remember(palette) {
+        lerp(palette.borderMuted, palette.customMessageLabel, 0.22f).copy(alpha = 0.54f)
+    }
+    val dividerColor = remember(palette) {
+        lerp(palette.borderMuted, palette.customMessageLabel, 0.16f).copy(alpha = 0.34f)
+    }
 
-    BlockColumn(modifier) {
-        BlockCard(
-            // pi's skill box paints the *custom message* surface, not the generic
-            // card one: `super(1, 1, (t) => theme.bg("customMessageBg", t))`
-            // (`packages/coding-agent/src/modes/interactive/components/skill-invocation-message.ts:17`),
-            // with the file's own comment saying it is the "same background color
-            // as custom messages for visual consistency". It is not
-            // interchangeable with `cardBg`: pi's dark theme has
-            // `customMessageBg` `#2d2838` vs `cardBg` `#1e1e24`, light has
-            // `#ede7f6` vs `#ffffff` (`interactive/theme/dark.json:20,88`,
-            // `light.json:19,87`).
-            color = palette.customMessageBg,
-            borderColor = palette.customMessageLabel.copy(alpha = 0.20f),
-        ) {
-            // F28: pi's only toggle is the content region (see `ToggleContent`);
-            // the header row is not a separate hit target.
-            ToggleContent(expanded = expanded, onToggle = { expanded = !expanded }) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(PiSpacing.inline),
+    ToolActionMenu(command = skillTitle, output = item.body, fullOutputPath = null) {
+        BlockColumn(modifier) {
+            SelectableContent {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .piSurface(
+                            depth = PiDepth.Flat,
+                            shape = PiShapes.cardInner,
+                            containerColor = bodyBg,
+                            borderColor = borderColor,
+                            borderWidth = PiSpacing.hairlineThin,
+                        ),
                 ) {
-                    CardChip(text = tr("技能", "Skill"), color = palette.customMessageLabel)
-                    Text(
-                        text = "/skill:" + item.skillName.ifEmpty { tr("未知技能", "unknown") },
-                        modifier = Modifier.weight(1f),
-                        style = PiTheme.text.mono,
-                        // pi paints this name with `customMessageText`:
-                        //   `theme.fg("customMessageLabel", "[skill] ") + theme.fg("customMessageText",
-                        //    this.skillBlock.name) + theme.fg("dim", " (… to expand)")`
-                        // (`components/skill-invocation-message.js:39-42`). This cell carries that
-                        // name, and its two neighbours already use their own tokens
-                        // (`customMessageLabel` for 「技能」), so `text` was the one value on this
-                        // row that pi's own line does not use.
-                        color = palette.customMessageText,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    ExpandLabel(expanded)
-                }
-                if (expanded) {
-                    PiMarkdownText(
-                        markdown = item.body.ifEmpty { tr("（技能没有正文）", "(Empty skill body)") },
-                        modifier = Modifier.fillMaxWidth(),
-                        textColor = palette.customMessageText,
-                        immediate = true,
-                    )
+                    ToggleContent(
+                        expanded = expanded,
+                        onToggle = {
+                            PiTactile.tick(view)
+                            expanded = !expanded
+                        },
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(headerBg)
+                                .padding(horizontal = 12.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(20.dp)
+                                    .clip(CircleShape)
+                                    .background(palette.customMessageLabel.copy(alpha = 0.14f)),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = PiIcons.Sparkles,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(11.dp),
+                                    tint = palette.customMessageLabel,
+                                )
+                            }
+                            CardChip(
+                                text = tr("技能", "Skill"),
+                                color = palette.customMessageLabel,
+                            )
+                            Text(
+                                text = skillTitle,
+                                modifier = Modifier.weight(1f),
+                                style = PiTheme.text.monoSmall.copy(fontWeight = FontWeight.Medium),
+                                color = palette.customMessageText,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            ExpandLabel(expanded)
+                        }
+                        if (expanded) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(PiSpacing.hairlineThin)
+                                    .background(dividerColor),
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                            ) {
+                                PiMarkdownText(
+                                    markdown = item.body.ifEmpty { tr("（技能没有正文）", "(Empty skill body)") },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    textColor = palette.customMessageText,
+                                    immediate = true,
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }

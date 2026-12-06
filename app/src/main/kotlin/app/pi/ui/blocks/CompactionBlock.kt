@@ -1,44 +1,56 @@
 package app.pi.ui.blocks
 
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
 import app.pi.i18n.tr
 import app.pi.protocol.CompactionMarker
 import app.pi.ui.components.PiBilledCostLine
+import app.pi.ui.components.PiDepth
+import app.pi.ui.components.PiIcons
+import app.pi.ui.components.PiTactile
+import app.pi.ui.components.piSurface
 import app.pi.ui.render.PiMarkdownText
+import app.pi.ui.theme.PiMotion
+import app.pi.ui.theme.PiShapes
 import app.pi.ui.theme.PiSpacing
 import app.pi.ui.theme.PiTheme
 
 /**
- * `compaction`: a full-width `customMessageBg` card whose
- * label row states what happened. The summary is collapsed to a two-line plain-text preview
- * and expands to the full markdown document in place — the split pi's own
- * `compaction-summary-message.ts:40-57` makes, for the same reason.
- *
- * The card shape (and its `customMessageBg` fill) is pi's own
- * (`compaction-summary-message.js:13`), shared with the app's other three
- * `customMessageBg` messages; v2's prototype drew this one as a chip between two hairlines
- * on the canvas, which is the shape this block used to have — see the note at the card below.
- *
- * [showBilledCost] is pi's `showCacheMissNotices` (`core/settings-manager.ts:120`,
- * default `false`). pi prints a separate `compaction_cost` row for the
- * summarization's own usage when it is on
- * (`modes/interactive/interactive-mode.ts:3430-3436` live, `:3791-3793` on
- * replay); the row is rendered here instead of as its own transcript item
- * because the app keeps that usage on [CompactionMarker.usage] rather than as a
- * separate entry. The text is pi's, verbatim — see [PiBilledCostLine].
+ * `compaction` 上下文压缩摘要卡：
+ * 一体化 12dp 陶瓷卡片（语义状态顶栏 + 释放 token 数值徽章 + 细分割线 + 折叠预览/展开 Markdown 正文）。
  */
 @Composable
 fun CompactionBlock(
@@ -47,7 +59,14 @@ fun CompactionBlock(
     showBilledCost: Boolean = false,
 ) {
     val palette = PiTheme.palette
-    var expanded by rememberSaveable { mutableStateOf(false) }
+    val view = LocalView.current
+    var expanded by rememberSaveable(item.key) { mutableStateOf(false) }
+    val isRunning = item.status == CompactionMarker.Status.Running
+    val accentColor = when (item.status) {
+        CompactionMarker.Status.Failed -> palette.error
+        CompactionMarker.Status.Aborted -> palette.warning
+        else -> palette.customMessageLabel
+    }
     val label = when (item.status) {
         CompactionMarker.Status.Running -> tr("正在压缩上下文…", "Compacting context…")
         CompactionMarker.Status.Done -> tr("上下文已压缩", "Context compacted")
@@ -58,117 +77,177 @@ fun CompactionBlock(
     val caption = when {
         item.status == CompactionMarker.Status.Failed && !item.errorMessage.isNullOrBlank() ->
             item.errorMessage.orEmpty()
-        item.status == CompactionMarker.Status.Running ->
+        isRunning ->
             tr("pi 正在总结更早的对话", "pi is summarizing earlier conversation") + (item.reason?.let { " · $it" } ?: "")
-        tokensFreed != null -> tr("释放 ${formatTokens(tokensFreed)} tokens", "Freed ${formatTokens(tokensFreed)} tokens")
         else -> item.reason?.let { tr("原因：$it", "Reason: $it") } ?: ""
     }
 
-    // F28: the whole block is the content region that toggles (pi's rule).
-    //
-    // It is also a **card now**, because pi's is: the compaction component's constructor paints
-    // the whole box with `customMessageBg` —
-    //   `super(1, 1, (t) => theme.bg("customMessageBg", t))`
-    // (`modes/interactive/components/compaction-summary-message.js:13`) — full width, not a
-    // chip. This block was the only one of the four `customMessageBg` messages that was not a
-    // card (a chip between two hairlines drawn on the canvas), which is where the "5.6 pp of
-    // colour" the area audit measured had gone. The two hairlines and the chip's own `Surface`
-    // go with it: a chip of the card's own colour inside the card is invisible, and a hairline
-    // across a card cuts it in half.
+    val pulse: State<Float>? = if (isRunning && android.animation.ValueAnimator.areAnimatorsEnabled()) {
+        rememberInfiniteTransition(label = "compaction-pulse").animateFloat(
+            initialValue = 0.35f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(850, easing = PiMotion.emphasized),
+                repeatMode = RepeatMode.Reverse,
+            ),
+            label = "compaction-pulse-alpha",
+        )
+    } else {
+        null
+    }
+
+    val bodyBg = remember(palette, accentColor, item.status) {
+        when (item.status) {
+            CompactionMarker.Status.Failed -> lerp(palette.cardBg, palette.error, 0.045f)
+            CompactionMarker.Status.Aborted -> lerp(palette.cardBg, palette.warning, 0.045f)
+            else -> lerp(palette.cardBg, palette.customMessageBg, 0.28f)
+        }
+    }
+    val headerBg = remember(palette, accentColor, item.status) {
+        when (item.status) {
+            CompactionMarker.Status.Failed -> lerp(palette.cardBg, palette.error, 0.085f)
+            CompactionMarker.Status.Aborted -> lerp(palette.cardBg, palette.warning, 0.085f)
+            else -> lerp(palette.cardBg, palette.customMessageBg, 0.52f)
+        }
+    }
+    val borderColor = remember(palette, accentColor) {
+        lerp(palette.borderMuted, accentColor, 0.24f).copy(alpha = 0.54f)
+    }
+    val dividerColor = remember(palette, accentColor) {
+        lerp(palette.borderMuted, accentColor, 0.16f).copy(alpha = 0.34f)
+    }
+    val hasBody = caption.isNotEmpty() || item.summary.isNotEmpty() || showBilledCost
+
     BlockColumn(modifier) {
-        BlockCard(
-            color = palette.customMessageBg,
-            borderColor = palette.customMessageLabel.copy(alpha = 0.20f),
-            modifier = Modifier.toggleContent(expanded, { expanded = !expanded }),
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(PiSpacing.inline),
+        SelectableContent {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .piSurface(
+                        depth = PiDepth.Flat,
+                        shape = PiShapes.cardInner,
+                        containerColor = bodyBg,
+                        borderColor = borderColor,
+                        borderWidth = PiSpacing.hairlineThin,
+                    ),
             ) {
-                // 失败用错误色、中止用警告色：状态一眼看出，不必读字。
-                CardChip(
-                    text = label,
-                    color = when (item.status) {
-                        CompactionMarker.Status.Failed -> palette.error
-                        CompactionMarker.Status.Aborted -> palette.warning
-                        else -> palette.customMessageLabel
+                ToggleContent(
+                    expanded = expanded,
+                    onToggle = {
+                        PiTactile.tick(view)
+                        expanded = !expanded
                     },
-                )
-                Spacer(Modifier.weight(1f))
-                if (item.summary.isNotEmpty()) ExpandLabel(expanded)
-            }
-            if (caption.isNotEmpty()) {
-                Text(
-                    // Left-aligned: it used to be centred under the chip, and with the chip gone
-                    // there is nothing left in the card for it to be centred against (pi's own
-                    // collapsed line sits under the label, at the card's left edge).
-                    text = caption,
-                    modifier = Modifier.fillMaxWidth(),
-                    style = PiTheme.text.meta,
-                    color = palette.muted,
-                )
-            }
-            if (item.summary.isNotEmpty()) {
-                // Collapsed: plain text cut to a preview. Expanded: markdown.
-                //
-                // pi makes the same split for the same reason: its collapsed branch
-                // is a plain `Text` carrying the expand hint
-                // (`packages/coding-agent/src/modes/interactive/components/compaction-summary-message.ts:47-57`)
-                // and only the expanded branch builds a `Markdown`
-                // (`compaction-summary-message.ts:40-46`). The renderer has no
-                // `maxLines`, so the collapsed branch staying a `Text` is exactly
-                // what keeps the preview alive.
-                // Both branches are one selection scope: the summary is model prose the
-                // user may want to quote. It sits outside the `if` because the expanded
-                // branch paints several `Text` nodes through the markdown renderer (a
-                // per-paragraph scope could not be dragged across), while the collapsed
-                // branch is a single [ProseText] — one scope covers both shapes, and
-                // neither branch contains another one, so nothing is nested.
-                if (expanded) {
-                    val transform = app.pi.ui.extension.LocalMarkdownTransform.current
-                    val transformedSummary by androidx.compose.runtime.produceState(item.summary, item.key, item.summary, transform) {
-                        value = if (item.summary.isEmpty() || transform == null) {
-                            item.summary
-                        } else {
-                            transform.transform(item.summary, "summary", item.key)
-                        }
-                    }
-                    PiMarkdownText(
-                        markdown = transformedSummary,
+                    enabled = item.summary.isNotEmpty(),
+                ) {
+                    Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(top = PiSpacing.tiny),
-                        textColor = palette.customMessageText,
-                        immediate = true,
-                    )
-                } else {
-                    ProseText(
-                        text = item.summary,
-                        modifier = Modifier.fillMaxWidth(),
-                        color = palette.customMessageText,
-                        maxLines = COLLAPSED_SUMMARY_LINES,
-                    )
+                            .background(headerBg)
+                            .padding(horizontal = 12.dp, vertical = 8.5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(20.dp)
+                                .graphicsLayer { alpha = pulse?.value ?: 1f }
+                                .clip(CircleShape)
+                                .background(accentColor.copy(alpha = 0.14f)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = when (item.status) {
+                                    CompactionMarker.Status.Failed -> PiIcons.Error
+                                    CompactionMarker.Status.Aborted -> PiIcons.Warning
+                                    else -> PiIcons.Compress
+                                },
+                                contentDescription = null,
+                                modifier = Modifier.size(11.dp),
+                                tint = accentColor,
+                            )
+                        }
+                        CardChip(text = label, color = accentColor)
+                        if (tokensFreed != null) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(palette.success.copy(alpha = 0.11f))
+                                    .padding(horizontal = 6.dp, vertical = 2.dp),
+                            ) {
+                                Text(
+                                    text = tr("释放 ${formatTokens(tokensFreed)}", "-${formatTokens(tokensFreed)}"),
+                                    style = PiTheme.text.monoSmall.copy(
+                                        fontWeight = FontWeight.Medium,
+                                        fontFeatureSettings = "tnum",
+                                    ),
+                                    color = palette.success,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+                        Spacer(Modifier.weight(1f))
+                        if (item.summary.isNotEmpty()) ExpandLabel(expanded)
+                    }
+
+                    if (hasBody) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(PiSpacing.hairlineThin)
+                                .background(dividerColor),
+                        )
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            if (caption.isNotEmpty()) {
+                                Text(
+                                    text = caption,
+                                    modifier = Modifier.fillMaxWidth(),
+                                    style = PiTheme.text.meta,
+                                    color = palette.muted,
+                                )
+                            }
+                            if (item.summary.isNotEmpty()) {
+                                if (expanded) {
+                                    val transform = app.pi.ui.extension.LocalMarkdownTransform.current
+                                    val transformedSummary by produceState(item.summary, item.key, item.summary, transform) {
+                                        value = if (item.summary.isEmpty() || transform == null) {
+                                            item.summary
+                                        } else {
+                                            transform.transform(item.summary, "summary", item.key)
+                                        }
+                                    }
+                                    PiMarkdownText(
+                                        markdown = transformedSummary,
+                                        modifier = Modifier.fillMaxWidth(),
+                                        textColor = palette.customMessageText,
+                                        immediate = true,
+                                    )
+                                } else {
+                                    ProseText(
+                                        text = item.summary,
+                                        modifier = Modifier.fillMaxWidth(),
+                                        color = palette.customMessageText,
+                                        maxLines = COLLAPSED_SUMMARY_LINES,
+                                    )
+                                }
+                            }
+                            if (showBilledCost) {
+                                PiBilledCostLine(
+                                    label = "Compaction",
+                                    usage = item.usage,
+                                    modifier = Modifier.fillMaxWidth().padding(top = PiSpacing.tiny),
+                                )
+                            }
+                        }
+                    }
                 }
-            }
-            // F18: the summarization's own billing, gated by pi's switch.
-            if (showBilledCost) {
-                PiBilledCostLine(
-                    label = "Compaction",
-                    usage = item.usage,
-                    modifier = Modifier.fillMaxWidth().padding(top = PiSpacing.tiny),
-                )
             }
         }
     }
 }
 
-/**
- * How much of the summary the collapsed block previews.
- *
- * pi's collapsed compaction line is one line plus the expand hint
- * (`compaction-summary-message.ts:47-57`); on a phone the summary itself is
- * worth a two-line peek, and two lines is what this block's neighbour
- * (`BranchSummaryBlock.kt`) uses for the same affordance.
- */
 private const val COLLAPSED_SUMMARY_LINES = 2

@@ -1,47 +1,49 @@
 package app.pi.ui.blocks
 
-import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.pi.i18n.tr
 import app.pi.protocol.BranchSummary
 import app.pi.ui.components.PiBilledCostLine
+import app.pi.ui.components.PiDepth
+import app.pi.ui.components.PiIcons
+import app.pi.ui.components.PiTactile
+import app.pi.ui.components.piSurface
 import app.pi.ui.render.PiMarkdownText
-import app.pi.ui.theme.PiTheme
+import app.pi.ui.theme.PiShapes
 import app.pi.ui.theme.PiSpacing
+import app.pi.ui.theme.PiTheme
 
 /**
- * `branch-summary`: a `customMessageBg` card
- * labelled 分支摘要 with the branch id. Clicking either jumps to that branch
- * (when the host provides [onClick]) or expands the summary in place.
- *
- * 标签下面是**一句说清这张卡是什么的话**（「跳转离开一条分支时留下的摘要，不是分叉。」）。
- * 它补的是用户的原话「不知道那是干啥的」：`分支摘要` 四个字说的是它属于哪一族卡片，没有说它是
- * 什么时候、被什么动作写下来的，而"分叉"与"分支"又只差一个字。上游 TUI 在同一个位置也有
- * 一句关于这张卡自己的话（`branch-summary-message.ts:46-56`），只是那句讲的是怎么展开。
- *
- * The summary is a two-line plain-text preview while collapsed and markdown once
- * expanded — the same split pi's `branch-summary-message.ts:41-56` makes.
- *
- * [showBilledCost] is pi's `showCacheMissNotices`; when on, pi prints the
- * summarization's own usage as a `branch_summary` billing row
- * (`modes/interactive/interactive-mode.ts:4053-4067`, dispatched at `:3953`, fed on replay at `:4035`).
- * See [PiBilledCostLine] for why the text is pi's English verbatim.
+ * `branch-summary` 分支摘要卡：
+ * 一体化 12dp 陶瓷卡片（淡紫语义顶栏 + 分支树图标 + 跳转指示 / 独立展开控制 + 细分割线 + 摘要正文）。
+ * 点顶栏跳转分支（当宿主提供 [onClick] 时），点右侧「展开/收起」在原地阅读完整摘要。
  */
 @Composable
 fun BranchSummaryBlock(
@@ -51,93 +53,134 @@ fun BranchSummaryBlock(
     showBilledCost: Boolean = false,
 ) {
     val palette = PiTheme.palette
-    var expanded by rememberSaveable { mutableStateOf(false) }
+    val view = LocalView.current
+    var expanded by rememberSaveable(item.key) { mutableStateOf(false) }
+
+    val bodyBg = remember(palette) { lerp(palette.cardBg, palette.customMessageBg, 0.28f) }
+    val headerBg = remember(palette) { lerp(palette.cardBg, palette.customMessageBg, 0.52f) }
+    val borderColor = remember(palette) {
+        lerp(palette.borderMuted, palette.customMessageLabel, 0.22f).copy(alpha = 0.54f)
+    }
+    val dividerColor = remember(palette) {
+        lerp(palette.borderMuted, palette.customMessageLabel, 0.16f).copy(alpha = 0.34f)
+    }
 
     BlockColumn(modifier) {
-        BlockCard(
-            color = palette.customMessageBg,
-            borderColor = palette.customMessageLabel.copy(alpha = 0.20f),
-        ) {
-            Row(
+        SelectableContent {
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clickable(onClickLabel = if (onClick != null) tr("跳转分支", "Jump to branch") else tr("展开摘要", "Expand summary")) {
-                        if (onClick != null) onClick(item) else expanded = !expanded
-                    },
-                verticalAlignment = Alignment.CenterVertically,
+                    .piSurface(
+                        depth = PiDepth.Flat,
+                        shape = PiShapes.cardInner,
+                        containerColor = bodyBg,
+                        borderColor = borderColor,
+                        borderWidth = PiSpacing.hairlineThin,
+                    ),
             ) {
-                Column(Modifier.weight(1f)) {
-                    // 身份药丸取代细竖条（见 [CardChip]）；药丸占一行，下面是那句解释。
-                    CardChip(text = tr("分支摘要", "Branch Summary"), color = palette.customMessageLabel)
-                    // 一句话说清这张卡是什么 —— 用户的原话是「不知道那是干啥的」，而且把它和
-                    // 「分叉」记混了（「那分叉分支啊，有时候都搞不清」）。两句都是真话，且都有 pi
-                    // 的依据：这张卡由 `branchWithSummary` 在**离开一条分支**时写下
-                    // （`session-manager.ts:1600-1625`；TUI 的对应动作是 `/tree` 之后回答
-                    // "Summarize branch?"，`interactive-mode.ts:5516-5551`），而**分叉不会产生它**
-                    // —— `/fork` 只是把原会话到那一点为止的条目复制进一个新文件
-                    // （`agent-session-runtime.ts:262-350`；`docs/sessions.md:26-31` 那张表把
-                    // `/tree` / `/fork` / `/clone` 三件事分开写）。
-                    //
-                    // 放在**折叠态也看得见**的位置：这正是这张卡片自己无法自证的那件事，而 pi 的
-                    // TUI 在同一个位置也有一句话（`branch-summary-message.ts:46-56`：
-                    // "Branch summary (ctrl+o to expand)"）—— 那句说的是怎么展开，这句说的是它
-                    // 是什么。
-                    val branchId = item.branchId
-                    if (!branchId.isNullOrBlank()) {
-                        Text(
-                            text = branchId,
-                            style = PiTheme.text.monoSmall,
-                            // F12: `dim` is 2.89:1 on
-                            // this card's `customMessageBg`, under spec §9's 3:1
-                            // metadata floor. `muted` is 4.20:1 on a card surface,
-                            // and the token stays pi's own.
-                            color = palette.muted,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(headerBg)
+                        .clickable(
+                            onClickLabel = if (onClick != null) tr("跳转分支", "Jump to branch") else tr("展开摘要", "Expand summary"),
+                        ) {
+                            PiTactile.tick(view)
+                            if (onClick != null) onClick(item) else expanded = !expanded
+                        }
+                        .padding(start = 12.dp, end = 6.dp, top = 7.dp, bottom = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(20.dp)
+                            .clip(CircleShape)
+                            .background(palette.customMessageLabel.copy(alpha = 0.14f)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = PiIcons.Tree,
+                            contentDescription = null,
+                            modifier = Modifier.size(11.dp),
+                            tint = palette.customMessageLabel,
+                        )
+                    }
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            CardChip(
+                                text = tr("分支摘要", "Branch Summary"),
+                                color = palette.customMessageLabel,
+                            )
+                            val branchId = item.branchId
+                            if (!branchId.isNullOrBlank()) {
+                                Text(
+                                    text = branchId,
+                                    style = PiTheme.text.monoSmall,
+                                    color = palette.muted,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false),
+                                )
+                            }
+                        }
+                    }
+                    ExpandLabel(
+                        expanded = expanded,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(7.dp))
+                            .toggleContent(expanded, {
+                                PiTactile.tick(view)
+                                expanded = !expanded
+                            })
+                            .padding(horizontal = 8.dp, vertical = 5.dp),
+                    )
+                }
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(PiSpacing.hairlineThin)
+                        .background(dividerColor),
+                )
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                ) {
+                    if (expanded) {
+                        val transform = app.pi.ui.extension.LocalMarkdownTransform.current
+                        val transformedSummary by produceState(item.summary, item.key, item.summary, transform) {
+                            value = if (item.summary.isEmpty() || transform == null) {
+                                item.summary
+                            } else {
+                                transform.transform(item.summary, "summary", item.key)
+                            }
+                        }
+                        PiMarkdownText(
+                            markdown = transformedSummary.ifEmpty { tr("（无摘要）", "(No summary)") },
+                            modifier = Modifier.fillMaxWidth(),
+                            textColor = palette.customMessageText,
+                            immediate = true,
+                        )
+                    } else {
+                        ProseText(
+                            text = item.summary.ifEmpty { tr("（无摘要）", "(No summary)") },
+                            modifier = Modifier.fillMaxWidth(),
+                            color = palette.customMessageText,
+                            maxLines = COLLAPSED_SUMMARY_LINES,
                         )
                     }
                 }
-                // F19: now that the host supplies
-                // `onClick`, the row itself jumps to the session tree (spec §7.4
-                // branch-summary 点击跳转), so the label has to carry the expand —
-                // otherwise the summary body would become unreachable. A nested
-                // `clickable` consumes the tap before the row's.
-                ExpandLabel(
-                    expanded = expanded,
-                    modifier = Modifier
-                        .toggleContent(expanded, { expanded = !expanded })
-                        .padding(horizontal = 10.dp, vertical = 8.dp),
-                )
-            }
-            if (expanded) {
-                val transform = app.pi.ui.extension.LocalMarkdownTransform.current
-                val transformedSummary by androidx.compose.runtime.produceState(item.summary, item.key, item.summary, transform) {
-                    value = if (item.summary.isEmpty() || transform == null) {
-                        item.summary
-                    } else {
-                        transform.transform(item.summary, "summary", item.key)
-                    }
-                }
-                PiMarkdownText(
-                    markdown = transformedSummary.ifEmpty { tr("（无摘要）", "(No summary)") },
-                    modifier = Modifier.fillMaxWidth(),
-                    textColor = palette.customMessageText,
-                    immediate = true,
-                )
-            } else {
-                // Collapsed: plain text cut to the same preview this block has
-                // always shown. pi's collapsed branch is likewise plain
-                // (`branch-summary-message.ts:46-56`), and a markdown renderer
-                // has no `maxLines` to carry the preview with.
-                ProseText(
-                    text = item.summary.ifEmpty { tr("（无摘要）", "(No summary)") },
-                    modifier = Modifier.fillMaxWidth(),
-                    color = palette.customMessageText,
-                    maxLines = COLLAPSED_SUMMARY_LINES,
-                )
             }
         }
-        // F18: pi's `branch_summary` billing row, gated by its own switch.
         if (showBilledCost) {
             PiBilledCostLine(
                 label = "Branch summary",
@@ -148,9 +191,4 @@ fun BranchSummaryBlock(
     }
 }
 
-/**
- * The collapsed line count, unchanged from this block's original preview. pi has
- * no numeric equivalent here — a terminal line is not a wrapped phone line — so
- * the existing value is kept rather than invented.
- */
 private const val COLLAPSED_SUMMARY_LINES = 2

@@ -1,7 +1,5 @@
 package app.pi.ui.blocks
 
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -14,7 +12,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -26,32 +23,43 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.pi.i18n.tr
 import app.pi.protocol.Notice
+import app.pi.ui.components.PiDepth
+import app.pi.ui.components.PiHaptic
 import app.pi.ui.components.PiIcons
+import app.pi.ui.components.PiTactile
+import app.pi.ui.components.piInteractiveBackground
+import app.pi.ui.components.piSurface
+import app.pi.ui.components.rememberPiClipboard
 import app.pi.ui.extension.ExtensionSpans
 import app.pi.ui.extension.chromeSpans
 import app.pi.ui.extension.chromeText
+import app.pi.ui.theme.PiMotion
+import app.pi.ui.theme.PiShapes
+import app.pi.ui.theme.PiSpacing
 import app.pi.ui.theme.PiTheme
 import kotlinx.coroutines.delay
-import app.pi.ui.components.rememberPiClipboard
 
 private const val COLLAPSE_LINE_LIMIT = 4
 private const val COLLAPSE_CHAR_LIMIT = 180
 
 /**
  * 聊天流内的状态/通知块（对齐官方 Pi `chatContainer` 中的 `showStatus` / `showWarning` / `showError`）：
- * - 短通知保持极轻单行样式；
- * - 超过 4 行或 180 字的长通知自动折叠为前 4 行，点击原地展开/收起；
- * - 完整保留扩展 ANSI 样式，支持一键复制与长按复制纯文本（自动去 ANSI 码）。
+ * - 短普通通知保持极轻单行样式；
+ * - 警告/错误与长通知使用 12dp 统一陶瓷卡 + 内嵌圆角语义竖轨 + Lucide 徽章图标；
+ * - 完整保留扩展 ANSI 样式，支持触感一键复制与长按复制纯文本（自动去 ANSI 码）。
  */
 @Composable
 fun NoticeBlock(
@@ -60,6 +68,7 @@ fun NoticeBlock(
     showTimestamps: Boolean = false,
 ) {
     val palette = PiTheme.palette
+    val view = LocalView.current
     val clipboard = rememberPiClipboard()
     val displayRaw = item.text.ifEmpty { tr("（无内容）", "(Empty)") }
     val spans = remember(displayRaw) { chromeSpans(displayRaw) }
@@ -90,21 +99,29 @@ fun NoticeBlock(
         Notice.Tone.Warning -> palette.warning
         Notice.Tone.Error -> palette.error
     }
+    val iconVector = when (item.tone) {
+        Notice.Tone.Info -> PiIcons.Info
+        Notice.Tone.Warning -> PiIcons.Warning
+        Notice.Tone.Error -> PiIcons.Error
+    }
     val textColor = when (item.tone) {
         Notice.Tone.Info -> if (collapsible) palette.text else palette.muted
         Notice.Tone.Warning, Notice.Tone.Error -> palette.text
     }
     val framed = item.tone != Notice.Tone.Info || collapsible
-    val bg = when {
-        item.tone == Notice.Tone.Warning -> lerp(palette.cardBg, palette.warning, 0.045f)
-        item.tone == Notice.Tone.Error -> lerp(palette.cardBg, palette.error, 0.045f)
-        collapsible -> lerp(palette.cardBg, palette.accent, 0.025f)
-        else -> Color.Transparent
+    val hasAccentBar = item.tone == Notice.Tone.Warning || item.tone == Notice.Tone.Error
+    val bg = remember(palette, item.tone, collapsible) {
+        when {
+            item.tone == Notice.Tone.Warning -> lerp(palette.cardBg, palette.warning, 0.048f)
+            item.tone == Notice.Tone.Error -> lerp(palette.cardBg, palette.error, 0.048f)
+            collapsible -> lerp(palette.cardBg, palette.accent, 0.025f)
+            else -> Color.Transparent
+        }
     }
-    val border = when {
-        item.tone == Notice.Tone.Warning -> BorderStroke(0.5.dp, palette.warning.copy(alpha = 0.28f))
-        item.tone == Notice.Tone.Error -> BorderStroke(0.5.dp, palette.error.copy(alpha = 0.28f))
-        collapsible -> BorderStroke(0.5.dp, palette.borderMuted.copy(alpha = 0.45f))
+    val borderColor = when {
+        item.tone == Notice.Tone.Warning -> palette.warning.copy(alpha = 0.28f)
+        item.tone == Notice.Tone.Error -> palette.error.copy(alpha = 0.28f)
+        collapsible -> palette.borderMuted.copy(alpha = 0.48f)
         else -> null
     }
 
@@ -118,147 +135,147 @@ fun NoticeBlock(
 
     BlockActionMenu(actions = actions) {
         BlockColumn(modifier) {
-            Surface(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .then(
-                        if (collapsible) {
-                            Modifier.clickable(
-                                role = Role.Button,
-                                onClickLabel = if (expanded) tr("收起通知", "Collapse notice") else tr("展开通知", "Expand notice"),
-                            ) { expanded = !expanded }
-                        } else {
-                            Modifier
-                        },
-                    ),
-                shape = RoundedCornerShape(10.dp),
-                color = bg,
-                border = border,
+            val containerModifier = Modifier
+                .fillMaxWidth()
+                .then(
+                    if (framed) {
+                        Modifier.piSurface(
+                            depth = PiDepth.Flat,
+                            shape = PiShapes.cardInner,
+                            containerColor = bg,
+                            borderColor = borderColor,
+                            borderWidth = PiSpacing.hairlineThin,
+                        )
+                    } else {
+                        Modifier
+                    },
+                )
+                .then(
+                    if (collapsible) {
+                        Modifier.clickable(
+                            role = Role.Button,
+                            onClickLabel = if (expanded) tr("收起通知", "Collapse notice") else tr("展开通知", "Expand notice"),
+                        ) {
+                            PiTactile.tick(view)
+                            expanded = !expanded
+                        }
+                    } else {
+                        Modifier
+                    },
+                )
+                .then(
+                    if (hasAccentBar) {
+                        Modifier.drawBehind {
+                            val barW = 2.5.dp.toPx()
+                            val insetV = 8.dp.toPx()
+                            val barH = (size.height - insetV * 2f).coerceAtLeast(10.dp.toPx())
+                            drawRoundRect(
+                                color = iconColor.copy(alpha = 0.85f),
+                                topLeft = Offset(4.dp.toPx(), (size.height - barH) / 2f),
+                                size = Size(barW, barH),
+                                cornerRadius = CornerRadius(barW / 2f, barW / 2f),
+                            )
+                        }
+                    } else {
+                        Modifier
+                    },
+                )
+
+            Column(
+                modifier = containerModifier.padding(
+                    start = when {
+                        hasAccentBar -> 13.dp
+                        framed -> 11.dp
+                        else -> 2.dp
+                    },
+                    end = if (framed) 10.dp else 2.dp,
+                    top = if (framed) 9.dp else 3.dp,
+                    bottom = if (framed) 9.dp else 3.dp,
+                ),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(
-                            horizontal = if (framed) 10.dp else 2.dp,
-                            vertical = if (framed) 8.dp else 2.dp,
-                        ),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = if (collapsible || lineCount > 1) Alignment.Top else Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = if (collapsible || lineCount > 1) Alignment.Top else Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    Box(
+                        modifier = Modifier
+                            .padding(top = if (collapsible || lineCount > 1) 1.dp else 0.dp)
+                            .size(19.dp)
+                            .clip(CircleShape)
+                            .background(iconColor.copy(alpha = if (item.tone == Notice.Tone.Info) 0.11f else 0.14f)),
+                        contentAlignment = Alignment.Center,
                     ) {
+                        Icon(
+                            imageVector = iconVector,
+                            contentDescription = null,
+                            modifier = Modifier.size(11.dp),
+                            tint = iconColor,
+                        )
+                    }
+
+                    ExtensionSpans(
+                        spans = spans,
+                        defaultColor = textColor,
+                        style = PiTheme.text.meta,
+                        modifier = Modifier.weight(1f),
+                        maxLines = if (collapsible && !expanded) COLLAPSE_LINE_LIMIT else Int.MAX_VALUE,
+                        overflow = if (collapsible && !expanded) TextOverflow.Ellipsis else TextOverflow.Clip,
+                        richStyle = true,
+                    )
+
+                    if (plainText.isNotEmpty()) {
                         Box(
                             modifier = Modifier
-                                .padding(top = if (collapsible || lineCount > 1) 1.dp else 0.dp)
-                                .size(18.dp)
-                                .clip(CircleShape)
-                                .background(iconColor.copy(alpha = if (item.tone == Notice.Tone.Info) 0.12f else 0.14f)),
+                                .size(24.dp)
+                                .piInteractiveBackground(
+                                    color = if (copied) palette.success.copy(alpha = 0.14f) else Color.Transparent,
+                                    shape = RoundedCornerShape(6.dp),
+                                    role = Role.Button,
+                                    onClickLabel = tr("复制通知", "Copy notice"),
+                                    pressedScale = PiMotion.pressScaleStrong,
+                                    haptic = PiHaptic.Confirm,
+                                    onClick = copyPlainText,
+                                ),
                             contentAlignment = Alignment.Center,
                         ) {
-                            Canvas(modifier = Modifier.size(10.dp)) {
-                                val stroke = 1.5.dp.toPx()
-                                when (item.tone) {
-                                    Notice.Tone.Info -> {
-                                        drawCircle(color = iconColor, radius = 2.dp.toPx())
-                                    }
-                                    Notice.Tone.Warning -> {
-                                        val cx = size.width / 2f
-                                        drawLine(
-                                            color = iconColor,
-                                            start = Offset(cx, size.height * 0.14f),
-                                            end = Offset(cx, size.height * 0.62f),
-                                            strokeWidth = stroke,
-                                            cap = StrokeCap.Round,
-                                        )
-                                        drawCircle(
-                                            color = iconColor,
-                                            radius = stroke * 0.58f,
-                                            center = Offset(cx, size.height * 0.84f),
-                                        )
-                                    }
-                                    Notice.Tone.Error -> {
-                                        val pad = size.width * 0.22f
-                                        drawLine(
-                                            color = iconColor,
-                                            start = Offset(pad, pad),
-                                            end = Offset(size.width - pad, size.height - pad),
-                                            strokeWidth = stroke,
-                                            cap = StrokeCap.Round,
-                                        )
-                                        drawLine(
-                                            color = iconColor,
-                                            start = Offset(size.width - pad, pad),
-                                            end = Offset(pad, size.height - pad),
-                                            strokeWidth = stroke,
-                                            cap = StrokeCap.Round,
-                                        )
-                                    }
-                                }
-                            }
-                        }
-
-                        ExtensionSpans(
-                            spans = spans,
-                            defaultColor = textColor,
-                            style = PiTheme.text.meta,
-                            modifier = Modifier.weight(1f),
-                            maxLines = if (collapsible && !expanded) COLLAPSE_LINE_LIMIT else Int.MAX_VALUE,
-                            overflow = if (collapsible && !expanded) TextOverflow.Ellipsis else TextOverflow.Clip,
-                            richStyle = true,
-                        )
-
-                        if (plainText.isNotEmpty()) {
-                            Box(
-                                modifier = Modifier
-                                    .size(24.dp)
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .clickable(
-                                        role = Role.Button,
-                                        onClickLabel = tr("复制通知", "Copy notice"),
-                                        onClick = copyPlainText,
-                                    ),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Icon(
-                                    imageVector = if (copied) PiIcons.Check else PiIcons.Copy,
-                                    contentDescription = tr("复制", "Copy"),
-                                    tint = if (copied) palette.success else palette.muted.copy(alpha = 0.68f),
-                                    modifier = Modifier.size(13.dp),
-                                )
-                            }
-                        }
-
-                        if (showTimestamps) {
-                            Text(
-                                text = formatClock(item.ts),
-                                style = PiTheme.text.monoSmall,
-                                color = palette.metaOnCanvas,
+                            Icon(
+                                imageVector = if (copied) PiIcons.Check else PiIcons.Copy,
+                                contentDescription = tr("复制", "Copy"),
+                                tint = if (copied) palette.success else palette.muted.copy(alpha = 0.68f),
+                                modifier = Modifier.size(13.dp),
                             )
                         }
                     }
 
-                    if (collapsible) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(start = 26.dp),
-                            horizontalArrangement = Arrangement.Start,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                text = if (expanded) {
-                                    tr("收起", "Collapse")
-                                } else if (lineCount > COLLAPSE_LINE_LIMIT) {
-                                    tr("展开全部（共 $lineCount 行）", "Expand all ($lineCount lines)")
-                                } else {
-                                    tr("展开全部", "Expand all")
-                                },
-                                style = PiTheme.text.meta.copy(fontWeight = FontWeight.Medium),
-                                color = palette.accent,
-                            )
-                        }
+                    if (showTimestamps) {
+                        Text(
+                            text = formatClock(item.ts),
+                            style = PiTheme.text.monoSmall,
+                            color = palette.metaOnCanvas,
+                        )
+                    }
+                }
+
+                if (collapsible) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 27.dp),
+                        horizontalArrangement = Arrangement.Start,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        ExpandLabel(
+                            expanded = expanded,
+                            expandText = if (lineCount > COLLAPSE_LINE_LIMIT) {
+                                tr("展开全部（共 $lineCount 行）", "Expand all ($lineCount lines)")
+                            } else {
+                                tr("展开全部", "Expand all")
+                            },
+                            collapseText = tr("收起", "Collapse"),
+                            color = palette.accent,
+                        )
                     }
                 }
             }

@@ -8,8 +8,9 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -22,21 +23,25 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.pi.i18n.tr
 import app.pi.protocol.HookMessage
-import app.pi.ui.render.PiMarkdownText
 import app.pi.ui.components.PiDepth
+import app.pi.ui.components.PiIcons
+import app.pi.ui.components.PiTactile
 import app.pi.ui.components.piSurface
+import app.pi.ui.render.PiMarkdownText
+import app.pi.ui.theme.PiShapes
 import app.pi.ui.theme.PiSpacing
 import app.pi.ui.theme.PiTheme
 
 /**
  * 扩展自定义消息（`custom_message` / `registerMessageRenderer`）：
- * 采用一体化精简卡片（柔和顶栏 + 细竖色标 + 清晰分割线 + 干净正文画布），
- * 既保留 Pi 主题的 `customMessageBg` / `customMessageLabel` 语义色，又避免厚重默认 M3 色块与圆药丸。
+ * 统一 12dp 一体化陶瓷卡片（淡紫语义顶栏 + 扩展徽章图标 + 细分割线 + 清晰正文画布），
+ * 完整支持自定义 ANSI 渲染器、Markdown 转换器、长按复制与原地展开/收起。
  */
 @Composable
 fun HookMessageBlock(
@@ -45,6 +50,7 @@ fun HookMessageBlock(
     defaultExpanded: Boolean = false,
 ) {
     val palette = PiTheme.palette
+    val view = LocalView.current
     var expanded by rememberSaveable(item.key, defaultExpanded) { mutableStateOf(defaultExpanded) }
     val messageRenderer = app.pi.ui.extension.LocalMessageRenderer.current
     val rendered by produceState<List<String>?>(null, item.key, item.markdown, item.details, expanded, messageRenderer) {
@@ -60,11 +66,13 @@ fun HookMessageBlock(
             item.markdown
         }
     }
-    val cardShape = RoundedCornerShape(10.dp)
-    val bodyBg = remember(palette) { lerp(palette.cardBg, palette.customMessageBg, 0.22f) }
-    val headerBg = remember(palette) { lerp(palette.cardBg, palette.customMessageBg, 0.44f) }
+    val bodyBg = remember(palette) { lerp(palette.cardBg, palette.customMessageBg, 0.24f) }
+    val headerBg = remember(palette) { lerp(palette.cardBg, palette.customMessageBg, 0.48f) }
     val borderColor = remember(palette) {
-        lerp(palette.borderMuted, palette.customMessageLabel, 0.18f).copy(alpha = 0.56f)
+        lerp(palette.borderMuted, palette.customMessageLabel, 0.20f).copy(alpha = 0.54f)
+    }
+    val dividerColor = remember(palette) {
+        lerp(palette.borderMuted, palette.customMessageLabel, 0.14f).copy(alpha = 0.34f)
     }
 
     ToolActionMenu(command = null, output = copyBody, fullOutputPath = null) {
@@ -75,32 +83,42 @@ fun HookMessageBlock(
                         .fillMaxWidth()
                         .piSurface(
                             depth = PiDepth.Flat,
-                            shape = cardShape,
+                            shape = PiShapes.cardInner,
                             containerColor = bodyBg,
                             borderColor = borderColor,
-                            borderWidth = 0.5.dp,
+                            borderWidth = PiSpacing.hairlineThin,
                         ),
                 ) {
                     ToggleContent(
                         expanded = expanded,
-                        onToggle = { expanded = !expanded },
+                        onToggle = {
+                            PiTactile.tick(view)
+                            expanded = !expanded
+                        },
                         enabled = collapsible,
                     ) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .background(headerBg)
-                                .padding(horizontal = 12.dp, vertical = 7.dp),
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             Box(
                                 modifier = Modifier
-                                    .width(2.5.dp)
-                                    .height(12.dp)
-                                    .clip(RoundedCornerShape(1.5.dp))
-                                    .background(palette.customMessageLabel.copy(alpha = 0.85f)),
-                            )
+                                    .size(20.dp)
+                                    .clip(CircleShape)
+                                    .background(palette.customMessageLabel.copy(alpha = 0.14f)),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = PiIcons.Extension,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(11.dp),
+                                    tint = palette.customMessageLabel,
+                                )
+                            }
                             Text(
                                 text = item.customType.ifEmpty { "extension" },
                                 style = PiTheme.text.monoSmall.copy(fontWeight = FontWeight.Medium),
@@ -114,8 +132,8 @@ fun HookMessageBlock(
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(0.5.dp)
-                                .background(palette.borderMuted.copy(alpha = 0.36f)),
+                                .height(PiSpacing.hairlineThin)
+                                .background(dividerColor),
                         )
                         Box(
                             modifier = Modifier

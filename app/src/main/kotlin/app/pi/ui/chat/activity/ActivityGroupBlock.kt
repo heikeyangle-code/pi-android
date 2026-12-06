@@ -11,6 +11,8 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -20,6 +22,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -34,8 +37,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -59,27 +66,33 @@ import app.pi.ui.blocks.ToggleContent
 import app.pi.ui.blocks.ToolImages
 import app.pi.ui.blocks.formatDuration
 import app.pi.ui.blocks.toolBlocked
+import app.pi.ui.components.PiDepth
+import app.pi.ui.components.PiHaptic
 import app.pi.ui.components.PiIcon
 import app.pi.ui.components.PiIconSize
 import app.pi.ui.components.PiIcons
+import app.pi.ui.components.PiTactile
+import app.pi.ui.components.piInteractiveBackground
+import app.pi.ui.components.piSurface
+import app.pi.ui.theme.PiMotion
+import app.pi.ui.theme.PiSpacing
 import app.pi.ui.theme.PiTheme
 
-private val ACTIVITY_BAR_SHAPE = RoundedCornerShape(10.dp)
-private val SPINE_RAIL_X = 6.5.dp
-private val SPINE_CONTENT_INDENT = 16.dp
+private val ACTIVITY_CARD_SHAPE = RoundedCornerShape(13.dp)
+private val SPINE_RAIL_X = 7.dp
+private val SPINE_CONTENT_INDENT = 20.dp
+private const val MAX_TRAIL_DOTS = 12
 
 /**
- * Compact Trace row (`app.appearance.toolDisplayMode == "compact"`).
+ * 专注折叠过程卡（`app.appearance.toolDisplayMode == "compact"`）：
  *
- * Keeps the assistant's prose visually dominant while folding intermediate thinking + tool calls
- * into a single serene, hairline-framed summary bar:
- *  - Running: breathing status dot + live active action + step count (constant 1-line height).
- *  - Settled: natural semantic summary + optional `+N −M` diff badge + quiet duration + chevron.
- *  - Safety: failed steps surface an error tint + 1-line inline snippet; returned images stay
- *    visible even while collapsed.
- *  - Expanded: clean vertical timeline spine delegating each step directly to [BlockRenderer]
- *    (zero duplicate tool renderers, zero `animateContentSize` jitter).
+ * 将一次回复前的思考与多步工具执行收纳进**同一张一体化的过程卡片**中：
+ * - 运行态：双环呼吸信标 + 当前动作实时播报 + 固定单行步骤圆点进度轨迹（零跳动）；
+ * - 定稿折叠态：自然标题 + 语义分类徽章流（思考/读/搜/改/写/命令/+N -M/异常，绝不因省略号截断看不清）；
+ * - 异常保护：有失败步骤时在卡内嵌淡红错误摘要条；工具返回的图片在折叠态也直接展示；
+ * - 展开态：顶栏与细分割线下方无缝承接同一张卡片内的时间轴脊柱，并附「展开全部步骤 / 收起步骤」一键开关。
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ActivityGroupBlock(
     group: ChatRow.ActivityGroup,
@@ -95,135 +108,397 @@ fun ActivityGroupBlock(
     nowMs: Long? = null,
 ) {
     val palette = PiTheme.palette
+    val view = LocalView.current
     val summary = group.summary
     var expanded by rememberSaveable(group.key, defaultExpanded) { mutableStateOf(defaultExpanded) }
+    var expandAllSteps by rememberSaveable(group.key) { mutableStateOf(false) }
 
     val pulse: State<Float>? = if (summary.isRunning && android.animation.ValueAnimator.areAnimatorsEnabled()) {
         rememberInfiniteTransition(label = "activity-pulse").animateFloat(
-            initialValue = 0.25f,
-            targetValue = 0.95f,
-            animationSpec = infiniteRepeatable(tween(850), RepeatMode.Reverse),
-            label = "activity-pulse-alpha",
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(860, easing = PiMotion.emphasized),
+                repeatMode = RepeatMode.Reverse,
+            ),
+            label = "activity-pulse-phase",
         )
     } else {
         null
     }
     val chevronAngle by animateFloatAsState(
         targetValue = if (expanded) 90f else 0f,
-        animationSpec = tween(160),
+        animationSpec = PiMotion.tweenQuick(),
         label = "activity-chevron",
     )
 
     val hasError = summary.failedCount > 0
-    val containerBg = remember(palette, summary.isRunning, expanded) {
-        when {
-            summary.isRunning -> lerp(palette.cardBg, palette.accent, 0.05f)
-            expanded -> lerp(palette.cardBg, palette.text, 0.028f)
-            else -> lerp(palette.pageBg, palette.cardBg, 0.65f)
-        }
-    }
-    val borderColor = when {
-        summary.isRunning -> palette.accent.copy(alpha = 0.36f)
-        expanded -> palette.borderMuted.copy(alpha = 0.72f)
-        else -> palette.borderMuted.copy(alpha = 0.56f)
-    }
-    val dotColor = when {
-        hasError -> palette.error
-        summary.isRunning -> palette.accent
-        else -> palette.muted.copy(alpha = 0.68f)
+    val activeTone = if (summary.activeStepKind == ActiveStepKind.Thinking) {
+        palette.thinking("medium")
+    } else {
+        palette.accent
     }
 
-    val headline = remember(summary, PiLocale.isZh) { formatActivityHeadline(summary) }
+    val containerBg = remember(palette, summary.isRunning, hasError, expanded, activeTone) {
+        when {
+            summary.isRunning -> lerp(palette.cardBg, activeTone, 0.055f)
+            hasError -> lerp(palette.cardBg, palette.error, 0.035f)
+            expanded -> palette.cardBg
+            else -> lerp(palette.pageBg, palette.cardBg, 0.72f)
+        }
+    }
+    val borderColor = remember(palette, summary.isRunning, hasError, expanded, activeTone) {
+        when {
+            summary.isRunning -> activeTone.copy(alpha = 0.36f)
+            hasError -> palette.error.copy(alpha = 0.30f)
+            expanded -> palette.borderMuted.copy(alpha = 0.64f)
+            else -> palette.borderMuted.copy(alpha = 0.52f)
+        }
+    }
+    val dividerColor = remember(palette, hasError) {
+        if (hasError) palette.error.copy(alpha = 0.16f) else palette.borderMuted.copy(alpha = 0.34f)
+    }
+
+    val isMultiBreakdown = !summary.isRunning && (
+        summary.singleToolName == null ||
+            hasError ||
+            summary.rejectedCount > 0 ||
+            summary.stepCount > 2
+        )
+
+    val headline = remember(summary, isMultiBreakdown, PiLocale.isZh) {
+        when {
+            summary.isRunning -> formatActivityHeadline(summary)
+            !isMultiBreakdown -> formatActivityHeadline(summary)
+            summary.failedCount > 0 -> tr(
+                "执行了 ${summary.stepCount} 步 · ${summary.failedCount} 项失败",
+                "${summary.stepCount} steps · ${summary.failedCount} failed",
+            )
+            summary.rejectedCount > 0 -> tr(
+                "执行了 ${summary.stepCount} 步 · ${summary.rejectedCount} 项未执行",
+                "${summary.stepCount} steps · ${summary.rejectedCount} blocked",
+            )
+            else -> tr(
+                "完成了 ${summary.stepCount} 步操作",
+                "Completed ${summary.stepCount} steps",
+            )
+        }
+    }
+
     val durationText = remember(summary.totalElapsedMs, summary.isRunning) {
-        if (summary.isRunning) null
-        else summary.totalElapsedMs?.takeIf { it >= 1_000L }?.let { formatDuration(it) }
+        if (summary.isRunning) {
+            null
+        } else {
+            summary.totalElapsedMs?.takeIf { it >= 1_000L }?.let { formatDuration(it) }
+        }
     }
 
     BlockColumn(modifier) {
         Column(modifier = Modifier.fillMaxWidth()) {
-            // Top summary bar: wrapped in ToggleContent so expanding/collapsing holds viewport
-            // anchor & tail-follow rock-steady with zero jump.
-            ToggleContent(expanded = expanded, onToggle = { expanded = !expanded }) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(ACTIVITY_BAR_SHAPE)
-                        .background(containerBg)
-                        .border(0.5.dp, borderColor, ACTIVITY_BAR_SHAPE)
-                        .padding(horizontal = 12.dp, vertical = 9.dp),
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .piSurface(
+                        depth = PiDepth.Flat,
+                        shape = ACTIVITY_CARD_SHAPE,
+                        containerColor = containerBg,
+                        borderColor = borderColor,
+                        borderWidth = PiSpacing.hairlineThin,
+                    ),
+            ) {
+                // Header zone: wrapped in ToggleContent so expanding/collapsing holds viewport
+                // anchor & tail-follow rock-steady with zero jump.
+                ToggleContent(
+                    expanded = expanded,
+                    onToggle = {
+                        PiTactile.tick(view)
+                        expanded = !expanded
+                    },
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .size(6.dp)
-                                .graphicsLayer { alpha = pulse?.value ?: 1f }
-                                .clip(CircleShape)
-                                .background(dotColor),
-                        )
-                        Spacer(Modifier.width(9.dp))
-                        Text(
-                            text = headline,
-                            modifier = Modifier.weight(1f),
-                            style = PiTheme.text.meta.copy(
-                                fontWeight = if (summary.isRunning) FontWeight.Medium else FontWeight.Normal,
-                            ),
-                            color = if (summary.isRunning) palette.text else palette.muted,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        if (summary.totalAdded > 0 || summary.totalRemoved > 0) {
-                            Spacer(Modifier.width(8.dp))
-                            DiffStatsBadges(summary.totalAdded, summary.totalRemoved)
-                        }
-                        if (durationText != null) {
-                            Spacer(Modifier.width(8.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            ActivityStatusEmblem(
+                                isRunning = summary.isRunning,
+                                hasError = hasError,
+                                activeTone = activeTone,
+                                pulse = pulse,
+                            )
+                            Spacer(Modifier.width(9.dp))
                             Text(
-                                text = durationText,
-                                style = PiTheme.text.monoSmall,
-                                color = palette.muted.copy(alpha = 0.85f),
+                                text = headline,
+                                modifier = Modifier.weight(1f),
+                                style = PiTheme.text.meta.copy(
+                                    fontWeight = FontWeight.Medium,
+                                    fontFeatureSettings = "tnum",
+                                ),
+                                color = when {
+                                    summary.isRunning -> palette.text
+                                    hasError -> palette.text
+                                    else -> palette.text.copy(alpha = 0.88f)
+                                },
                                 maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            if (!isMultiBreakdown && (summary.totalAdded > 0 || summary.totalRemoved > 0)) {
+                                Spacer(Modifier.width(8.dp))
+                                DiffStatsBadges(summary.totalAdded, summary.totalRemoved)
+                            }
+                            if (durationText != null) {
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    text = durationText,
+                                    style = PiTheme.text.monoSmall.copy(fontFeatureSettings = "tnum"),
+                                    color = palette.muted.copy(alpha = 0.86f),
+                                    maxLines = 1,
+                                )
+                            }
+                            Spacer(Modifier.width(6.dp))
+                            PiIcon(
+                                icon = PiIcons.ChevronRight,
+                                modifier = Modifier.graphicsLayer { rotationZ = chevronAngle },
+                                size = PiIconSize.Inline,
+                                tint = if (summary.isRunning) activeTone.copy(alpha = 0.85f) else palette.muted,
+                                contentDescription = if (expanded) tr("收起执行过程", "Collapse activity") else tr("展开执行过程", "Expand activity"),
                             )
                         }
-                        Spacer(Modifier.width(6.dp))
-                        PiIcon(
-                            icon = PiIcons.ChevronRight,
-                            modifier = Modifier.graphicsLayer { rotationZ = chevronAngle },
-                            size = PiIconSize.Inline,
-                            tint = palette.muted,
-                            contentDescription = if (expanded) tr("收起执行过程", "Collapse activity") else tr("展开执行过程", "Expand activity"),
+
+                        // Running live progress dot trail: constant 1-line height, zero layout jump.
+                        if (summary.isRunning && !expanded && group.items.size > 1) {
+                            Spacer(Modifier.height(7.dp))
+                            RunningStepTrail(
+                                items = group.items,
+                                pulse = pulse,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = 29.dp),
+                            )
+                        }
+
+                        // Settled semantic breakdown chips: scannable at a glance without ellipsis.
+                        if (isMultiBreakdown && !expanded) {
+                            Spacer(Modifier.height(7.dp))
+                            ActivityBreakdownStrip(
+                                summary = summary,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = 29.dp),
+                            )
+                        }
+
+                        // Surface the first failed tool's message cleanly even when collapsed.
+                        if (!expanded && hasError && !summary.firstErrorSnippet.isNullOrEmpty()) {
+                            Spacer(Modifier.height(7.dp))
+                            val titlePrefix = summary.firstErrorTitle?.takeIf { it.isNotBlank() }
+                            val errorLine = remember(titlePrefix, summary.firstErrorSnippet, palette) {
+                                buildAnnotatedString {
+                                    if (titlePrefix != null) {
+                                        withStyle(SpanStyle(color = palette.text.copy(alpha = 0.88f), fontWeight = FontWeight.Medium)) {
+                                            append(titlePrefix)
+                                        }
+                                        withStyle(SpanStyle(color = palette.dim)) {
+                                            append(" · ")
+                                        }
+                                    }
+                                    withStyle(SpanStyle(color = palette.error.copy(alpha = 0.94f))) {
+                                        append(summary.firstErrorSnippet)
+                                    }
+                                }
+                            }
+                            val calloutShape = RoundedCornerShape(8.dp)
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = 29.dp)
+                                    .clip(calloutShape)
+                                    .background(palette.error.copy(alpha = 0.08f))
+                                    .border(PiSpacing.hairlineThin, palette.error.copy(alpha = 0.22f), calloutShape)
+                                    .padding(horizontal = 8.dp, vertical = 5.dp),
+                            ) {
+                                Text(
+                                    text = errorLine,
+                                    style = PiTheme.text.monoSmall,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Unified expanded timeline inside the exact same card shell.
+                if (expanded) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(PiSpacing.hairlineThin)
+                            .background(dividerColor),
+                    )
+                    if (group.items.size >= 2) {
+                        val subHeaderBg = remember(palette) { lerp(palette.cardBg, palette.text, 0.025f) }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(subHeaderBg)
+                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = tr("执行步骤 · ${group.items.size}", "Steps · ${group.items.size}"),
+                                style = PiTheme.text.monoSmall.copy(
+                                    fontWeight = FontWeight.Medium,
+                                    fontFeatureSettings = "tnum",
+                                ),
+                                color = palette.muted,
+                                modifier = Modifier.weight(1f),
+                            )
+                            val toggleBg = remember(palette, expandAllSteps) {
+                                if (expandAllSteps) palette.accent.copy(alpha = 0.12f)
+                                else lerp(palette.cardBg, palette.text, 0.055f)
+                            }
+                            Row(
+                                modifier = Modifier
+                                    .piInteractiveBackground(
+                                        color = toggleBg,
+                                        shape = RoundedCornerShape(7.dp),
+                                        borderWidth = PiSpacing.hairlineThin,
+                                        borderColor = if (expandAllSteps) palette.accent.copy(alpha = 0.30f) else palette.borderMuted.copy(alpha = 0.42f),
+                                        role = Role.Button,
+                                        onClickLabel = if (expandAllSteps) tr("收起全部步骤", "Collapse all steps") else tr("展开全部步骤", "Expand all steps"),
+                                        pressedScale = PiMotion.pressScale,
+                                        haptic = PiHaptic.Tick,
+                                        onClick = { expandAllSteps = !expandAllSteps },
+                                    )
+                                    .padding(horizontal = 8.dp, vertical = 3.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Icon(
+                                    imageVector = if (expandAllSteps) PiIcons.UnfoldLess else PiIcons.UnfoldMore,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(12.dp),
+                                    tint = if (expandAllSteps) palette.accent else palette.muted,
+                                )
+                                Text(
+                                    text = if (expandAllSteps) tr("收起详情", "Collapse all") else tr("展开详情", "Expand all"),
+                                    style = PiTheme.text.meta.copy(fontWeight = FontWeight.Medium),
+                                    color = if (expandAllSteps) palette.accent else palette.muted,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(PiSpacing.hairlineThin)
+                                .background(dividerColor.copy(alpha = 0.65f)),
                         )
                     }
 
-                    // Surface the first failed tool's message cleanly even when collapsed so errors are never hidden,
-                    // without tinting the entire trace bar red.
-                    if (!expanded && hasError && !summary.firstErrorSnippet.isNullOrEmpty()) {
-                        Spacer(Modifier.height(5.dp))
-                        val titlePrefix = summary.firstErrorTitle?.takeIf { it.isNotBlank() }
-                        val errorLine = remember(titlePrefix, summary.firstErrorSnippet, palette) {
-                            buildAnnotatedString {
-                                if (titlePrefix != null) {
-                                    withStyle(SpanStyle(color = palette.muted, fontWeight = FontWeight.Medium)) {
-                                        append(titlePrefix)
+                    val railColor = palette.borderMuted.copy(alpha = 0.58f)
+                    val lastIdx = group.items.lastIndex
+                    CompositionLocalProvider(LocalInActivitySpine provides true) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 10.dp, vertical = 9.dp),
+                            verticalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            group.items.forEachIndexed { idx, child ->
+                                val nodeColor = stepNodeColor(child)
+                                val isLiveNode = (child is ThinkingBlock && child.streaming) ||
+                                    (child is ToolCall && child.status == ToolStatus.Pending)
+                                val isErrorNode = child is ToolCall && child.status == ToolStatus.Error && !toolBlocked(child.output)
+                                val dotTopDp = if (child is ThinkingBlock) 9.dp else 13.dp
+                                val hasAbove = idx > 0
+                                val hasBelow = idx < lastIdx
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .drawBehind {
+                                            if (!hasAbove && !hasBelow) return@drawBehind
+                                            val x = SPINE_RAIL_X.toPx()
+                                            val stroke = 1.dp.toPx()
+                                            val dotTop = dotTopDp.toPx()
+                                            val dotBottom = (dotTopDp + 6.dp).toPx()
+                                            val halo = 2.5.dp.toPx()
+                                            if (hasAbove) {
+                                                drawLine(
+                                                    color = railColor,
+                                                    start = Offset(x, -5.dp.toPx()),
+                                                    end = Offset(x, (dotTop - halo).coerceAtLeast(0f)),
+                                                    strokeWidth = stroke,
+                                                )
+                                            }
+                                            if (hasBelow) {
+                                                val startY = dotBottom + halo
+                                                if (size.height > startY) {
+                                                    drawLine(
+                                                        color = railColor,
+                                                        start = Offset(x, startY),
+                                                        end = Offset(x, size.height),
+                                                        strokeWidth = stroke,
+                                                    )
+                                                }
+                                            }
+                                        },
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .padding(start = 1.dp, top = dotTopDp - 3.dp)
+                                            .size(12.dp),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        if (isLiveNode || isErrorNode) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(12.dp)
+                                                    .graphicsLayer {
+                                                        alpha = if (isLiveNode) {
+                                                            0.16f + (pulse?.value ?: 0.5f) * 0.22f
+                                                        } else {
+                                                            0.18f
+                                                        }
+                                                    }
+                                                    .clip(CircleShape)
+                                                    .background(nodeColor),
+                                            )
+                                        }
+                                        Box(
+                                            modifier = Modifier
+                                                .size(6.dp)
+                                                .clip(CircleShape)
+                                                .background(nodeColor),
+                                        )
                                     }
-                                    withStyle(SpanStyle(color = palette.dim)) {
-                                        append(" · ")
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(start = SPINE_CONTENT_INDENT),
+                                    ) {
+                                        BlockRenderer(
+                                            item = child,
+                                            hideThinking = hideThinking,
+                                            thinkingDefaultExpanded = expandAllSteps,
+                                            toolsDefaultExpanded = expandAllSteps,
+                                            showBilledCost = showBilledCost,
+                                            showTimestamps = showTimestamps,
+                                            onBranchClick = onBranchClick,
+                                            onForkFromMessage = onForkFromMessage,
+                                            onImageClick = onImageClick,
+                                            nowMs = if (child is ToolCall && child.status == ToolStatus.Pending) nowMs else null,
+                                            pairedDiff = (child as? ToolCall)?.let { pairedDiffByCallId[it.toolCallId] },
+                                        )
                                     }
-                                }
-                                withStyle(SpanStyle(color = palette.error.copy(alpha = 0.90f))) {
-                                    append(summary.firstErrorSnippet)
                                 }
                             }
                         }
-                        Text(
-                            text = errorLine,
-                            style = PiTheme.text.monoSmall,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.padding(start = 15.dp),
-                        )
                     }
                 }
             }
@@ -233,102 +508,266 @@ fun ActivityGroupBlock(
                 Spacer(Modifier.height(6.dp))
                 ToolImages(summary.images, onImageClick)
             }
+        }
+    }
+}
 
-            // Expanded vertical trace spine: clean hairline timeline delegating each step to BlockRenderer.
-            // Per-item rail segments stop 2dp before/after each 5dp node dot so the rail never cuts through
-            // a node and never extends past the last dot even when the last step card is expanded.
-            if (expanded) {
-                Spacer(Modifier.height(5.dp))
-                val railColor = palette.borderMuted.copy(alpha = 0.62f)
-                val lastIdx = group.items.lastIndex
-                CompositionLocalProvider(LocalInActivitySpine provides true) {
-                    Column(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        group.items.forEachIndexed { idx, child ->
-                            val nodeColor = stepNodeColor(child)
-                            val dotTopDp = if (child is ThinkingBlock) 10.dp else 13.dp
-                            val hasAbove = idx > 0
-                            val hasBelow = idx < lastIdx
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .drawBehind {
-                                        if (!hasAbove && !hasBelow) return@drawBehind
-                                        val x = SPINE_RAIL_X.toPx()
-                                        val stroke = 1.dp.toPx()
-                                        val dotTop = dotTopDp.toPx()
-                                        val dotBottom = (dotTopDp + 5.dp).toPx()
-                                        val halo = 2.dp.toPx()
-                                        if (hasAbove) {
-                                            drawLine(
-                                                color = railColor,
-                                                start = Offset(x, -4.dp.toPx()),
-                                                end = Offset(x, (dotTop - halo).coerceAtLeast(0f)),
-                                                strokeWidth = stroke,
-                                            )
-                                        }
-                                        if (hasBelow) {
-                                            val startY = dotBottom + halo
-                                            if (size.height > startY) {
-                                                drawLine(
-                                                    color = railColor,
-                                                    start = Offset(x, startY),
-                                                    end = Offset(x, size.height),
-                                                    strokeWidth = stroke,
-                                                )
-                                            }
-                                        }
-                                    },
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .padding(start = 4.dp, top = dotTopDp)
-                                        .size(5.dp)
-                                        .clip(CircleShape)
-                                        .background(nodeColor),
-                                )
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(start = SPINE_CONTENT_INDENT),
-                                ) {
-                                    BlockRenderer(
-                                        item = child,
-                                        hideThinking = hideThinking,
-                                        thinkingDefaultExpanded = false,
-                                        toolsDefaultExpanded = false,
-                                        showBilledCost = showBilledCost,
-                                        showTimestamps = showTimestamps,
-                                        onBranchClick = onBranchClick,
-                                        onForkFromMessage = onForkFromMessage,
-                                        onImageClick = onImageClick,
-                                        nowMs = if (child is ToolCall && child.status == ToolStatus.Pending) nowMs else null,
-                                        pairedDiff = (child as? ToolCall)?.let { pairedDiffByCallId[it.toolCallId] },
-                                    )
-                                }
-                            }
+@Composable
+private fun ActivityStatusEmblem(
+    isRunning: Boolean,
+    hasError: Boolean,
+    activeTone: Color,
+    pulse: State<Float>?,
+) {
+    val palette = PiTheme.palette
+    when {
+        isRunning -> {
+            Box(
+                modifier = Modifier.size(20.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(18.dp)
+                        .graphicsLayer {
+                            val phase = pulse?.value ?: 0.5f
+                            val s = 0.72f + phase * 0.36f
+                            scaleX = s
+                            scaleY = s
+                            alpha = 0.32f - phase * 0.20f
                         }
-                    }
-                }
+                        .clip(CircleShape)
+                        .background(activeTone),
+                )
+                Box(
+                    modifier = Modifier
+                        .size(7.dp)
+                        .graphicsLayer {
+                            val phase = pulse?.value ?: 0.7f
+                            alpha = 0.72f + phase * 0.28f
+                        }
+                        .clip(CircleShape)
+                        .background(activeTone),
+                )
+            }
+        }
+        hasError -> {
+            Box(
+                modifier = Modifier
+                    .size(20.dp)
+                    .clip(CircleShape)
+                    .background(palette.error.copy(alpha = 0.14f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = PiIcons.Error,
+                    contentDescription = null,
+                    modifier = Modifier.size(12.dp),
+                    tint = palette.error,
+                )
+            }
+        }
+        else -> {
+            Box(
+                modifier = Modifier
+                    .size(20.dp)
+                    .clip(CircleShape)
+                    .background(palette.success.copy(alpha = 0.13f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = PiIcons.Check,
+                    contentDescription = null,
+                    modifier = Modifier.size(11.dp),
+                    tint = palette.success,
+                )
             }
         }
     }
 }
 
 @Composable
+private fun RunningStepTrail(
+    items: List<TranscriptItem>,
+    pulse: State<Float>?,
+    modifier: Modifier = Modifier,
+) {
+    val palette = PiTheme.palette
+    val overflow = (items.size - MAX_TRAIL_DOTS).coerceAtLeast(0)
+    val visible = if (overflow > 0) items.takeLast(MAX_TRAIL_DOTS) else items
+    Row(
+        modifier = modifier,
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        if (overflow > 0) {
+            Text(
+                text = "+$overflow",
+                style = PiTheme.text.monoSmall.copy(fontFeatureSettings = "tnum"),
+                color = palette.dim,
+                maxLines = 1,
+            )
+        }
+        visible.forEach { step ->
+            val color = stepNodeColor(step)
+            val live = (step is ThinkingBlock && step.streaming) ||
+                (step is ToolCall && step.status == ToolStatus.Pending)
+            Box(
+                modifier = Modifier
+                    .size(if (live) 6.5.dp else 5.dp)
+                    .graphicsLayer {
+                        alpha = if (live) 0.55f + (pulse?.value ?: 0.5f) * 0.45f else 0.85f
+                    }
+                    .clip(CircleShape)
+                    .background(color),
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ActivityBreakdownStrip(
+    summary: ActivitySummary,
+    modifier: Modifier = Modifier,
+) {
+    val palette = PiTheme.palette
+    val neutralBg = remember(palette) { lerp(palette.cardBg, palette.text, 0.052f) }
+    val thinkColor = palette.thinking("medium")
+    FlowRow(
+        modifier = modifier,
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+        verticalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
+        if (summary.thinkingCount > 0) {
+            BreakdownChip(
+                icon = PiIcons.Brain,
+                label = if (summary.thinkingCount == 1) tr("思考", "Thought") else tr("思考 ${summary.thinkingCount}", "Thought ${summary.thinkingCount}"),
+                tint = thinkColor,
+                containerColor = thinkColor.copy(alpha = 0.11f),
+            )
+        }
+        if (summary.readCount > 0) {
+            BreakdownChip(
+                icon = PiIcons.FileText,
+                label = tr("读 ${summary.readCount}", "Read ${summary.readCount}"),
+                tint = palette.muted,
+                containerColor = neutralBg,
+            )
+        }
+        if (summary.searchCount > 0) {
+            BreakdownChip(
+                icon = PiIcons.Search,
+                label = tr("搜 ${summary.searchCount}", "Search ${summary.searchCount}"),
+                tint = palette.muted,
+                containerColor = neutralBg,
+            )
+        }
+        if (summary.editCount > 0) {
+            BreakdownChip(
+                icon = PiIcons.Edit,
+                label = tr("改 ${summary.editCount}", "Edit ${summary.editCount}"),
+                tint = palette.muted,
+                containerColor = neutralBg,
+            )
+        }
+        if (summary.writeCount > 0) {
+            BreakdownChip(
+                icon = PiIcons.File,
+                label = tr("写 ${summary.writeCount}", "Write ${summary.writeCount}"),
+                tint = palette.muted,
+                containerColor = neutralBg,
+            )
+        }
+        if (summary.shellCount > 0) {
+            BreakdownChip(
+                icon = PiIcons.Terminal,
+                label = tr("命令 ${summary.shellCount}", "Shell ${summary.shellCount}"),
+                tint = palette.muted,
+                containerColor = neutralBg,
+            )
+        }
+        if (summary.otherToolCount > 0) {
+            BreakdownChip(
+                icon = PiIcons.Build,
+                label = tr("工具 ${summary.otherToolCount}", "Tools ${summary.otherToolCount}"),
+                tint = palette.muted,
+                containerColor = neutralBg,
+            )
+        }
+        if (summary.totalAdded > 0 || summary.totalRemoved > 0) {
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(neutralBg)
+                    .padding(horizontal = 6.dp, vertical = 2.dp),
+            ) {
+                DiffStatsBadges(summary.totalAdded, summary.totalRemoved)
+            }
+        }
+        if (summary.failedCount > 0) {
+            BreakdownChip(
+                icon = PiIcons.Error,
+                label = tr("${summary.failedCount} 失败", "${summary.failedCount} failed"),
+                tint = palette.error,
+                containerColor = palette.error.copy(alpha = 0.11f),
+            )
+        } else if (summary.rejectedCount > 0) {
+            BreakdownChip(
+                icon = PiIcons.Warning,
+                label = tr("${summary.rejectedCount} 未执行", "${summary.rejectedCount} blocked"),
+                tint = palette.warning,
+                containerColor = palette.warning.copy(alpha = 0.11f),
+            )
+        }
+    }
+}
+
+@Composable
+private fun BreakdownChip(
+    icon: ImageVector,
+    label: String,
+    tint: Color,
+    containerColor: Color,
+) {
+    Row(
+        modifier = Modifier
+            .clip(RoundedCornerShape(6.dp))
+            .background(containerColor)
+            .padding(horizontal = 6.dp, vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(3.5.dp),
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            modifier = Modifier.size(10.5.dp),
+            tint = tint.copy(alpha = 0.88f),
+        )
+        Text(
+            text = label,
+            style = PiTheme.text.monoSmall.copy(
+                fontWeight = FontWeight.Medium,
+                fontFeatureSettings = "tnum",
+            ),
+            color = tint,
+            maxLines = 1,
+        )
+    }
+}
+
+@Composable
 private fun stepNodeColor(item: TranscriptItem) = when (item) {
     is ThinkingBlock -> PiTheme.palette.thinking(item.level ?: "medium").copy(
-        alpha = if (item.streaming) 0.95f else 0.68f,
+        alpha = if (item.streaming) 0.96f else 0.72f,
     )
     is ToolCall -> when (item.status) {
         ToolStatus.Pending -> PiTheme.palette.accent
-        ToolStatus.Error -> if (toolBlocked(item.output)) PiTheme.palette.muted else PiTheme.palette.error
-        ToolStatus.Success -> PiTheme.palette.muted.copy(alpha = 0.72f)
+        ToolStatus.Error -> if (toolBlocked(item.output)) PiTheme.palette.warning else PiTheme.palette.error
+        ToolStatus.Success -> PiTheme.palette.success.copy(alpha = 0.80f)
     }
-    is ToolDiff -> PiTheme.palette.toolDiffAdded.copy(alpha = 0.8f)
-    else -> PiTheme.palette.muted.copy(alpha = 0.6f)
+    is ToolDiff -> PiTheme.palette.toolDiffAdded.copy(alpha = 0.84f)
+    else -> PiTheme.palette.muted.copy(alpha = 0.65f)
 }
 
 internal fun formatActivityHeadline(s: ActivitySummary): String {

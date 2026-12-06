@@ -7,7 +7,10 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.LocalIndication
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
@@ -46,7 +49,7 @@ import app.pi.ui.components.PiDepth
 import app.pi.ui.components.PiHaptic
 import app.pi.ui.components.PiIconTile
 import app.pi.ui.components.PiIcons
-import app.pi.ui.components.piClickable
+import app.pi.ui.components.piPressScale
 import app.pi.ui.components.piInteractiveSurface
 import app.pi.ui.components.piSurface
 import app.pi.ui.theme.PiMotion
@@ -245,16 +248,17 @@ private fun ExtensionSnack(
     val shape = RoundedCornerShape(ToastRadius)
     val currentOnDismiss by rememberUpdatedState(onDismiss)
     val dismissThresholdPx = with(LocalDensity.current) { ToastSwipeDismissThreshold.toPx() }
+    val interaction = remember { MutableInteractionSource() }
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .piPressScale(interaction, pressedScale = PiMotion.pressScaleSubtle)
             .piSurface(
                 depth = PiDepth.Floating,
                 shape = shape,
                 containerColor = container,
                 borderColor = accent.copy(alpha = 0.28f),
                 borderWidth = 0.5.dp,
-                elevation = 8.dp,
             )
             .pointerInput(dismissThresholdPx) {
                 var accumY = 0f
@@ -269,11 +273,11 @@ private fun ExtensionSnack(
                     },
                 )
             }
-            .piClickable(
+            .clickable(
+                interactionSource = interaction,
+                indication = LocalIndication.current,
                 role = Role.Button,
                 onClickLabel = tr("关闭提示", "Dismiss notice"),
-                pressedScale = PiMotion.pressScaleSubtle,
-                haptic = PiHaptic.None,
                 onClick = onDismiss,
             )
             .padding(horizontal = ToastPaddingHorizontal, vertical = ToastPaddingVertical),
