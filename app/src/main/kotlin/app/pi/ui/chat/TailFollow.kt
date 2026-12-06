@@ -223,36 +223,6 @@ internal data class TailDecision(
     val pin: TailPin?,
 )
 
-internal fun mayLoadEarlier(
-    atWindowTop: Boolean,
-    armed: Boolean,
-    hiddenRows: Int,
-    isScrollInProgress: Boolean,
-): Boolean = atWindowTop && armed && hiddenRows > 0 && !isScrollInProgress
-
-internal fun reArmsEarlier(atWindowTop: Boolean, canScrollForward: Boolean): Boolean =
-    !atWindowTop || !canScrollForward
-
-internal fun mayArmEarlier(
-    atWindowTop: Boolean,
-    canScrollForward: Boolean,
-    hasLaidOut: Boolean,
-): Boolean = hasLaidOut && reArmsEarlier(atWindowTop, canScrollForward)
-
-internal fun hiddenRows(visibleRows: Int, renderWindow: Int, windowOpen: Boolean): Int =
-    if (windowOpen) 0 else (visibleRows - minOf(renderWindow, visibleRows)).coerceAtLeast(0)
-
-internal fun itemIndexOfVisibleRow(
-    visibleRow: Int,
-    visibleRows: Int,
-    renderWindow: Int,
-    windowOpen: Boolean,
-    headerRows: Int,
-): Int = visibleRow - hiddenRows(visibleRows, renderWindow, windowOpen) + headerRows
-
-internal fun earlierRowHeightPx(iconPx: Int, textHeightPx: Int, verticalPaddingPx: Int): Int =
-    maxOf(iconPx, textHeightPx) + verticalPaddingPx
-
 internal fun freshRowKeysAfter(
     previous: Collection<String>,
     added: Collection<String>,
@@ -265,3 +235,44 @@ internal fun freshRowKeysAfter(
     while (next.size > max) next.remove(next.first())
     return next
 }
+
+/**
+ * Counts how many visible display rows were appended strictly AFTER [lastSeenTailKey].
+ *
+ * Prepending older history pages at the top of [rowKeys] leaves [lastSeenTailKey] at the tail,
+ * returning `0` — structurally eliminating false unread badge counts when scrolling up or
+ * auto-loading older history, and counting collapsed Focus Mode groups as 1 row rather than
+ * inflating by hidden internal tool/diff/model-change items.
+ */
+internal fun countRowsAfterTailKey(rowKeys: List<String>, lastSeenTailKey: String?): Int {
+    if (rowKeys.isEmpty() || lastSeenTailKey.isNullOrEmpty()) return 0
+    val idx = rowKeys.lastIndexOf(lastSeenTailKey)
+    if (idx < 0) return 0
+    return (rowKeys.lastIndex - idx).coerceAtLeast(0)
+}
+
+/**
+ * Distance-aware hysteresis rule for the floating "Scroll to top" button, independent of how
+ * tall or short individual chat rows are (works equally well for a 4-screen-tall code block
+ * and 1-line bubbles, and never flickers when streaming changes visible item count).
+ */
+internal fun shouldShowScrollToTop(
+    currentlyShown: Boolean,
+    canScrollBackward: Boolean,
+    firstVisibleIndex: Int,
+    firstVisibleOffsetPx: Int,
+    viewportHeightPx: Int,
+): Boolean {
+    if (!canScrollBackward) return false
+    val vh = viewportHeightPx.coerceAtLeast(1)
+    return if (currentlyShown) {
+        firstVisibleIndex >= 2 ||
+            (firstVisibleIndex == 1 && firstVisibleOffsetPx > (vh * 0.35f).toInt()) ||
+            (firstVisibleIndex == 0 && firstVisibleOffsetPx > (vh * 0.45f).toInt())
+    } else {
+        firstVisibleIndex >= 4 ||
+            (firstVisibleIndex >= 1 && firstVisibleOffsetPx > (vh * 0.65f).toInt()) ||
+            (firstVisibleIndex == 0 && firstVisibleOffsetPx > (vh * 1.1f).toInt())
+    }
+}
+

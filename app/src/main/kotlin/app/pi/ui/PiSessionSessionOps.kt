@@ -15,7 +15,6 @@ import app.pi.protocol.UserMessage
 import app.pi.runtime.GuestWorkspacePath
 import app.pi.runtime.WorkspaceStore
 import app.pi.session.SessionExportNaming
-import app.pi.session.SessionFileReader
 import app.pi.session.SessionImport
 import app.pi.session.SessionLibrary
 import app.pi.session.SessionSummary
@@ -906,32 +905,8 @@ internal fun PiSessionViewModel.navigateToImpl(
  * onto the new context.
  */
 private suspend fun PiSessionViewModel.replayActiveBranch(engine: PiEngineSession) {
-    val page = try {
-        // 同 [replayHistoryFromHost]：分支过滤要吃 `id` / `parentId`，那是原始条目才有的字段。
-        engine.api.getEntriesRaw()
-    } catch (e: HostCommandException) {
-        fail(tr("跳转成功，但读回会话内容失败：${e.reason}。重新打开会话即可看到新的位置。", "Navigated, but failed to reload transcript: ${e.reason}. Reopen session to view."))
-        return
-    } catch (e: Exception) {
-        fail(tr("跳转成功，但没能读回这个会话的内容；重新打开会话即可看到新的位置。", "Navigated, but failed to reload transcript. Reopen session to view."))
-        return
-    }
-    val branch = activeBranch(page.entries, page.leafId)
-    val chars = withContext(Dispatchers.IO) { retainedChars(branch) }
-    engine.seedHistory(branch)
-    loadedHistoryChars = chars
-    // Same as the whole-session fallback above: a branch replay starts at the
-    // branch's root and the cursor is `reachedStart`, so no byte range is ever read
-    // back and there is no evicted copy.
-    retainedChunks = listOf(RetainedChunk(branch, 0L, chars))
-    evictedFrom = 0L
-    loadedUntil = 0L
-    evictedEntries = 0
-    _state.update { s -> s.copy(
-        history = HistoryCursor(startOffset = 0L, reachedStart = true),
-        transcriptResetSeq = s.transcriptResetSeq + 1L,
-    ) }
-    syncTranscript(engine, engine.publication.value)
+    replayHistory(engine, brandNew = false)
+    _state.update { s -> s.copy(transcriptResetSeq = s.transcriptResetSeq + 1L) }
 }
 
 /**

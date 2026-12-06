@@ -1,21 +1,15 @@
-// `fontFeatureSettings = "tnum"`：等宽数字让「11分钟前」那一列不抖。
-@file:OptIn(androidx.compose.ui.text.ExperimentalTextApi::class)
-
 package app.pi.ui.screens
 
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
@@ -48,7 +42,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.computedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -61,23 +54,23 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.draw.rotate
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.pi.i18n.PiLocale
 import app.pi.i18n.tr
 import app.pi.protocol.PiResponses
@@ -111,13 +104,15 @@ import app.pi.ui.components.PiIllustrationScene
 import app.pi.ui.components.PiMenu
 import app.pi.ui.components.PiMenuItem
 import app.pi.ui.components.PiMenuPlacement
-import app.pi.ui.components.PiSectionHeader
 import app.pi.ui.components.PiSheet
 import app.pi.ui.components.PiSheetChromeMetrics
+import app.pi.ui.components.PiSkeletonCard
+import app.pi.ui.components.PiTactile
 import app.pi.ui.components.PiType
 import app.pi.ui.components.piClickable
 import app.pi.ui.components.piInteractiveSurface
 import app.pi.ui.components.piSurface
+import app.pi.ui.components.rememberPiShimmerPhase
 import app.pi.ui.settings.PiSettingsMetrics
 import app.pi.ui.settings.settingsPageTopInset
 import app.pi.ui.theme.PiMotion
@@ -130,10 +125,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
-import app.pi.ui.components.PiSkeletonCard
-import app.pi.ui.components.PiTactile
-import app.pi.ui.components.rememberPiShimmerPhase
-import androidx.compose.ui.platform.LocalView
 
 private data class SessionsOverlaySlice(
     val sessionFile: String?,
@@ -166,11 +157,13 @@ enum class SessionsView {
 }
 
 /**
- * 官方 Pi 移动端会话与会话树面板：
- *  - 与 [ChatTopBar] 完全统一的 56dp 顶栏几何与 44dp/22dp 图标节奏；
- *  - 顶栏中置「会话 | 会话树」分段切换，省去重复标题行，搜索键同时服务两个视图；
+ * 旗舰会话与会话树面板：
+ *  - 列表页常驻极简陶瓷搜索框（零额外点击直达搜索）+ 柔和筛选胶囊 + 右对齐等宽计数；
+ *  - 独立 14dp 呼吸感会话卡片，当前会话带柔和主色釉面与状态标识，一眼定位；
+ *  - 标题行右对齐相对时间，次行承载条数/项目/分支标签与紧凑操作键，信息层次清晰不拥挤；
+ *  - 分支模式在卡片外侧绘制柔和圆角折线轨道，不侵占正文排版；
  *  - 严格保留全部防回退不变量：常驻 VM 缓存秒开、0 消息新会话即时置顶、局部进度不抹除缓存、
- *    非空搜索词自动展开搜索框、中文拼音 IME 独立状态、搜索态保持官方相关度平铺排序、多路径 CWD 兼容。
+ *    中文拼音 IME 独立状态、搜索态保持官方相关度平铺排序、多路径 CWD 兼容。
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -195,16 +188,11 @@ fun SessionsScreen(
     var viewIndex by rememberSaveable { mutableIntStateOf(initialView.ordinal) }
     var menuOpen by remember { mutableStateOf(false) }
 
-    // 防幽灵过滤不变量：VM 仍有残留搜索词时自动展开搜索框。
-    var listSearchOpen by rememberSaveable { mutableStateOf(list.query.query.isNotEmpty()) }
     var treeSearchOpen by rememberSaveable { mutableStateOf(false) }
     var treeShowStamps by rememberSaveable { mutableStateOf(false) }
     var treeJumpCurrentTick by remember { mutableIntStateOf(0) }
     var currentProjectOnly by rememberSaveable { mutableStateOf(false) }
 
-    LaunchedEffect(list.query.query) {
-        if (list.query.query.isNotEmpty() && !listSearchOpen) listSearchOpen = true
-    }
     val view = SessionsView.entries.getOrNull(viewIndex) ?: SessionsView.List
     LaunchedEffect(initialView) { viewIndex = initialView.ordinal }
 
@@ -273,7 +261,6 @@ fun SessionsScreen(
         computedStateOf { listState.canScrollBackward }
     }
     var treeScrolled by remember { mutableStateOf(false) }
-    val activeSearchOpen = if (view == SessionsView.List) listSearchOpen else treeSearchOpen
 
     Column(
         modifier = Modifier
@@ -310,20 +297,13 @@ fun SessionsScreen(
                         contentDescription = tr("定位当前位置", "Jump to current position"),
                         icon = PiIcons.Locate,
                     )
+                    PiTopBarIcon(
+                        onClick = { treeSearchOpen = !treeSearchOpen },
+                        contentDescription = if (treeSearchOpen) tr("收起搜索", "Hide search") else tr("搜索", "Search"),
+                        icon = PiIcons.Search,
+                        highlighted = treeSearchOpen,
+                    )
                 }
-                PiTopBarIcon(
-                    onClick = {
-                        if (view == SessionsView.List) {
-                            listSearchOpen = !listSearchOpen
-                            if (!listSearchOpen) session.setSessionQuery("")
-                        } else {
-                            treeSearchOpen = !treeSearchOpen
-                        }
-                    },
-                    contentDescription = if (activeSearchOpen) tr("收起搜索", "Hide search") else tr("搜索", "Search"),
-                    icon = PiIcons.Search,
-                    highlighted = activeSearchOpen,
-                )
                 Box {
                     PiTopBarIcon(
                         onClick = { menuOpen = true },
@@ -430,16 +410,25 @@ fun SessionsScreen(
                 )
             } else {
                 Column(Modifier.fillMaxSize()) {
-                    // 单行筛选条 + 右端固定计数/进度（彻底去除冗余的双行顶部 Chrome 与 ASCII 符号）
                     val searching = list.query.query.isNotBlank()
+
+                    // 常驻极简陶瓷搜索框：零多余点击直接检索名字、内容与目录
+                    SessionSearchField(
+                        query = list.query.query,
+                        loading = list.loading && searching,
+                        onChange = session::setSessionQuery,
+                        error = list.queryError,
+                    )
+
+                    // 轻量单行筛选胶囊 + 右端等宽计数
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(
                                 start = PiSettingsMetrics.pageHorizontal,
                                 end = PiSettingsMetrics.pageHorizontal,
-                                top = PiSpacing.gutter,
-                                bottom = PiSpacing.inline,
+                                top = 2.dp,
+                                bottom = 10.dp,
                             ),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
@@ -448,7 +437,7 @@ fun SessionsScreen(
                                 .weight(1f)
                                 .horizontalScroll(rememberScrollState()),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(7.dp),
                         ) {
                             if (allGroups.size > 1 || currentProjectOnly) {
                                 SessionFilterPill(
@@ -496,9 +485,6 @@ fun SessionsScreen(
                             if (!currentProjectOnly) uniqueRows
                             else uniqueRows.filter { it.cwd.trimEnd('/') in currentCwds }
                         }
-                        // The count is a footnote to the filter row, not a second label
-                        // competing with the pills: machine face, the dimmest ink on the
-                        // page, and only the accent while it is still counting.
                         Text(
                             text = sessionCountText(
                                 list = list,
@@ -514,26 +500,12 @@ fun SessionsScreen(
                         )
                     }
 
-                    AnimatedVisibility(
-                        visible = listSearchOpen,
-                        enter = fadeIn(tween(150)) + expandVertically(tween(180)),
-                        exit = fadeOut(tween(120)) + shrinkVertically(tween(150)),
-                    ) {
-                        SessionSearchField(
-                            query = list.query.query,
-                            loading = list.loading && list.query.query.isNotBlank(),
-                            onChange = session::setSessionQuery,
-                            error = list.queryError,
-                        )
-                    }
-
                     Box(Modifier.weight(1f).fillMaxWidth()) {
                         val rows = remember(uniqueRows, currentProjectOnly, currentCwds) {
                             if (!currentProjectOnly) uniqueRows
                             else uniqueRows.filter { it.cwd.trimEnd('/') in currentCwds }
                         }
                         val noQuery = list.query.query.isBlank()
-                        val searching = !noQuery
                         when {
                             uniqueRows.isEmpty() && list.loading -> SessionsLoading(list.loaded, list.loadTotal)
                             uniqueRows.isEmpty() && list.failed -> SessionsEmpty(
@@ -596,7 +568,7 @@ fun SessionsScreen(
                                 state = listState,
                                 modifier = Modifier.fillMaxSize(),
                                 contentPadding = PaddingValues(
-                                    top = 4.dp,
+                                    top = 2.dp,
                                     bottom = contentPadding.calculateBottomPadding() + PiSpacing.scrollBottom,
                                 ),
                             ) {
@@ -609,13 +581,13 @@ fun SessionsScreen(
                                             workspacesRoot,
                                             workspaceLabels,
                                         )
-                                        SessionListRow(
-                                            modifier = Modifier.piStagger(index = index, key = summary.file.absolutePath, played = played),
+                                        SessionCardItem(
+                                            modifier = Modifier
+                                                .piStagger(index = index, key = summary.file.absolutePath, played = played)
+                                                .padding(bottom = 8.dp),
                                             summary = summary,
                                             active = isActive,
                                             tree = false,
-                                            first = index == 0,
-                                            last = index == rows.lastIndex,
                                             showPath = list.showPath,
                                             forkedFrom = forkParentNames[summary.file.absolutePath],
                                             workspaceTag = wsLabel,
@@ -635,7 +607,9 @@ fun SessionsScreen(
                                         val collapsed = group.cwd in collapsedGroups
                                         item(key = "hdr:${group.cwd}", contentType = "group_hdr") {
                                             WorkspaceGroupHeader(
-                                                modifier = Modifier.piStagger(index = groupIndex, key = "hdr:${group.cwd}", played = played),
+                                                modifier = Modifier
+                                                    .piStagger(index = groupIndex, key = "hdr:${group.cwd}", played = played)
+                                                    .padding(top = if (groupIndex == 0) 0.dp else 10.dp, bottom = 6.dp),
                                                 label = group.label,
                                                 count = group.rows.size,
                                                 current = group.current,
@@ -651,42 +625,43 @@ fun SessionsScreen(
                                             )
                                         }
                                         if (collapsed) {
-                                            item(key = "gap:${group.cwd}", contentType = "group_gap") { Spacer(Modifier.height(PiSpacing.inline)) }
+                                            item(key = "gap:${group.cwd}", contentType = "group_gap") {
+                                                Spacer(Modifier.height(4.dp))
+                                            }
                                             return@forEachIndexed
                                         }
                                         if (group.rows.isEmpty()) {
                                             item(key = "empty:${group.cwd}", contentType = "group_empty") {
-                                                Text(
-                                                    tr("这个项目还没有会话", "No sessions in this project yet"),
+                                                Box(
                                                     modifier = Modifier
-                                                        .piStagger(index = groupIndex, key = "empty:${group.cwd}", played = played)
                                                         .fillMaxWidth()
                                                         .padding(horizontal = PiSettingsMetrics.pageHorizontal)
+                                                        .padding(bottom = 8.dp)
                                                         .piSurface(
-                                                            depth = PiDepth.Card,
-                                                            shape = sessionCardShape(first = true, last = true),
+                                                            depth = PiDepth.Flat,
+                                                            shape = SESSION_CARD_SHAPE,
                                                             containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                                                            borderColor = MaterialTheme.colorScheme.outlineVariant.copy(
+                                                                alpha = if (PiTheme.isDark) 0.35f else 0.55f,
+                                                            ),
                                                         )
-                                                        .padding(
-                                                            start = PiSettingsMetrics.rowPaddingHorizontal,
-                                                            end = PiSettingsMetrics.rowPaddingHorizontal,
-                                                            top = PiSettingsMetrics.rowPaddingVertical,
-                                                            bottom = PiSettingsMetrics.rowPaddingVertical,
-                                                        ),
-                                                    style = PiTheme.text.meta,
-                                                    color = PiTheme.palette.muted,
-                                                )
+                                                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                                                ) {
+                                                    Text(
+                                                        tr("这个项目还没有会话，点右上角 + 开始新对话", "No sessions in this project yet — tap + above to start one"),
+                                                        style = PiTheme.text.meta,
+                                                        color = PiTheme.palette.muted,
+                                                    )
+                                                }
                                             }
                                         }
                                         itemsIndexed(group.rows, key = { _, r -> r.file.absolutePath }, contentType = { _, _ -> "session_row" }) { index, summary ->
                                             val isActive = summary.isCurrent || (activeFile != null && summary.file.name == activeFile)
-                                            SessionListRow(
+                                            SessionCardItem(
                                                 modifier = Modifier.piStagger(index = index, key = summary.file.absolutePath, played = played),
                                                 summary = summary,
                                                 active = isActive,
                                                 tree = tree,
-                                                first = index == 0,
-                                                last = index == group.rows.lastIndex,
                                                 showPath = list.showPath,
                                                 forkedFrom = if (tree) null else forkParentNames[summary.file.absolutePath],
                                                 onOpen = {
@@ -700,7 +675,9 @@ fun SessionsScreen(
                                                 },
                                             )
                                         }
-                                        item(key = "gap:${group.cwd}", contentType = "group_gap") { Spacer(Modifier.height(PiSpacing.inline)) }
+                                        item(key = "gap:${group.cwd}", contentType = "group_gap") {
+                                            Spacer(Modifier.height(6.dp))
+                                        }
                                     }
                                 }
                             }
@@ -728,13 +705,27 @@ fun SessionsScreen(
                         bottom = PiSettingsMetrics.sheetHeadBottom,
                     ),
             ) {
-                Text(
-                    sessionTitleOf(acting),
-                    style = PiType.title,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    if (actingIsCurrent) {
+                        Box(
+                            modifier = Modifier
+                                .size(7.dp)
+                                .clip(CircleShape)
+                                .background(PiTheme.palette.accent),
+                        )
+                    }
+                    Text(
+                        sessionTitleOf(acting),
+                        modifier = Modifier.weight(1f, fill = false),
+                        style = PiType.title,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
                 Text(
                     buildString {
                         append(sessionAgeLabel(System.currentTimeMillis() - acting.lastActivityAt, zh))
@@ -742,7 +733,7 @@ fun SessionsScreen(
                         if (acting.cwdShort.isNotEmpty()) append(" · ").append(acting.cwdShort)
                     },
                     modifier = Modifier.padding(top = PiSettingsMetrics.supportingGap),
-                    style = PiTheme.text.meta,
+                    style = PiTheme.text.meta.copy(fontFeatureSettings = "tnum"),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -763,7 +754,7 @@ fun SessionsScreen(
                     .padding(horizontal = PiSettingsMetrics.pageHorizontal)
                     .padding(bottom = 16.dp),
                 depth = PiDepth.Card,
-                shape = RoundedCornerShape(PiSettingsMetrics.cardRadius),
+                shape = SESSION_CARD_SHAPE,
                 containerColor = PiSheetChromeMetrics.sheetCardBg,
                 borderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = if (isDark) 0.45f else 0.70f),
             ) {
@@ -781,7 +772,7 @@ fun SessionsScreen(
                         HorizontalDivider(
                             modifier = Modifier.padding(start = 58.dp),
                             thickness = PiSpacing.hairlineThin,
-                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
+                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.50f),
                         )
                         SessionActionRow(
                             icon = PiIcons.Tree,
@@ -801,7 +792,7 @@ fun SessionsScreen(
                     HorizontalDivider(
                         modifier = Modifier.padding(start = 58.dp),
                         thickness = PiSpacing.hairlineThin,
-                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.50f),
                     )
                     SessionActionRow(
                         icon = PiIcons.Delete,
@@ -866,7 +857,6 @@ fun SessionsScreen(
             }
         }
     }
-
 }
 
 private fun sessionTitleOf(summary: SessionSummary): String =
@@ -930,7 +920,7 @@ private fun SessionsEmpty(
             illustration = illustration,
             title = title,
             body = body,
-            modifier = Modifier.padding(top = 72.dp),
+            modifier = Modifier.padding(top = 64.dp),
             action = actionSlot,
         )
     }
@@ -938,56 +928,54 @@ private fun SessionsEmpty(
 
 @Composable
 private fun SessionSearchField(query: String, loading: Boolean, onChange: (String) -> Unit, error: String?) {
-    val focus = remember { FocusRequester() }
     val isDark = PiTheme.isDark
     // 本地独立状态：避免后台全文索引回流触发重组时打断中文拼音 IME 组合态。
     var localInput by remember { mutableStateOf(query) }
     LaunchedEffect(query) {
         if (query.isEmpty() && localInput.isNotEmpty()) localInput = ""
     }
-    LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .padding(
                 start = PiSettingsMetrics.pageHorizontal,
                 end = PiSettingsMetrics.pageHorizontal,
-                top = 2.dp,
+                top = 6.dp,
                 bottom = 8.dp,
             ),
     ) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(min = 40.dp)
+                .heightIn(min = 42.dp)
                 .piSurface(
                     depth = PiDepth.Flat,
-                    shape = RoundedCornerShape(12.dp),
+                    shape = RoundedCornerShape(13.dp),
                     containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-                    borderColor = if (error != null) {
-                        PiTheme.palette.error.copy(alpha = 0.65f)
-                    } else {
-                        MaterialTheme.colorScheme.outlineVariant.copy(alpha = if (isDark) 0.55f else 0.75f)
+                    borderColor = when {
+                        error != null -> PiTheme.palette.error.copy(alpha = 0.65f)
+                        localInput.isNotEmpty() -> PiTheme.palette.accent.copy(alpha = 0.40f)
+                        else -> MaterialTheme.colorScheme.outlineVariant.copy(alpha = if (isDark) 0.45f else 0.68f)
                     },
-                    borderWidth = if (error != null) 1.dp else PiSpacing.hairlineThin,
+                    borderWidth = if (error != null || localInput.isNotEmpty()) 1.dp else PiSpacing.hairlineThin,
                 ),
             propagateMinConstraints = true,
         ) {
             Row(
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                modifier = Modifier.padding(horizontal = 13.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(9.dp),
             ) {
                 PiIcon(
                     PiIcons.Search,
                     size = PiIconSize.Control,
-                    tint = PiTheme.palette.muted,
+                    tint = if (localInput.isNotEmpty()) PiTheme.palette.accent else PiTheme.palette.muted,
                     contentDescription = null,
                 )
                 Box(Modifier.weight(1f)) {
                     if (localInput.isEmpty()) {
                         Text(
-                            tr("搜索名字、内容、目录…", "Search name, content, or folder…"),
+                            tr("搜索会话、内容或目录…", "Search sessions, content, or folder…"),
                             style = PiTheme.text.prose,
                             color = PiTheme.palette.muted,
                             maxLines = 1,
@@ -1000,7 +988,7 @@ private fun SessionSearchField(query: String, loading: Boolean, onChange: (Strin
                             localInput = next
                             onChange(next)
                         },
-                        modifier = Modifier.fillMaxWidth().focusRequester(focus),
+                        modifier = Modifier.fillMaxWidth(),
                         singleLine = true,
                         textStyle = PiTheme.text.prose.copy(color = MaterialTheme.colorScheme.onSurface),
                         cursorBrush = SolidColor(PiTheme.palette.accent),
@@ -1016,8 +1004,9 @@ private fun SessionSearchField(query: String, loading: Boolean, onChange: (Strin
                 if (localInput.isNotEmpty()) {
                     Box(
                         modifier = Modifier
-                            .size(28.dp)
+                            .size(26.dp)
                             .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
                             .piClickable(
                                 onClickLabel = tr("清除", "Clear"),
                                 pressedScale = PiMotion.pressScaleStrong,
@@ -1030,7 +1019,7 @@ private fun SessionSearchField(query: String, loading: Boolean, onChange: (Strin
                     ) {
                         PiIcon(
                             PiIcons.Close,
-                            size = PiIconSize.Control,
+                            size = PiIconSize.Inline,
                             tint = PiTheme.palette.muted,
                             contentDescription = tr("清除", "Clear"),
                         )
@@ -1038,12 +1027,12 @@ private fun SessionSearchField(query: String, loading: Boolean, onChange: (Strin
                 }
             }
         }
-        if (error != null || localInput.isEmpty()) {
+        if (error != null) {
             Text(
-                error ?: tr("支持 re:<正则> 与 \"短语\" 精确匹配", "Supports re:<regex> and \"exact phrase\""),
+                error,
                 modifier = Modifier.padding(top = 4.dp, start = 4.dp),
                 style = PiTheme.text.meta,
-                color = if (error != null) PiTheme.palette.error else PiTheme.palette.dim,
+                color = PiTheme.palette.error,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -1052,22 +1041,17 @@ private fun SessionSearchField(query: String, loading: Boolean, onChange: (Strin
 }
 
 /**
- * The row's leading anchor: the session's first character in a tile.
- *
- * A list of sentences has no left edge to scan along — the eye has to read every
- * title to find the one it wants. A monogram gives each row a shape, so the eye
- * can match a glyph instead of parsing a line, and the active session's tile is
- * the only accented one on the screen.
+ * 独立陶瓷会话卡片：
+ *  - 当前会话使用柔和主色釉面 + 清晰细描边 + 轻抬升，一眼识别；
+ *  - 第一行左标题右相对时间（tnum），第二行元信息 + 紧凑胶囊操作键，杜绝右侧大块空白挤压正文；
+ *  - 分支模式下在卡片外侧绘制柔和圆角折线轨道，卡片内部始终保持干净排版。
  */
-
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun SessionListRow(
+private fun SessionCardItem(
     summary: SessionSummary,
     active: Boolean,
     tree: Boolean,
-    first: Boolean = false,
-    last: Boolean,
     showPath: Boolean,
     forkedFrom: String?,
     workspaceTag: String? = null,
@@ -1075,167 +1059,179 @@ private fun SessionListRow(
     onLongPress: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val levels = if (tree) summary.depth.coerceAtMost(4) else 0
-    val accent = PiTheme.palette.accent
-    val lineColor = PiTheme.palette.borderMuted
+    val isDark = PiTheme.isDark
+    val palette = PiTheme.palette
+    val accent = palette.accent
+    val levels = if (tree) summary.depth.coerceAtMost(3) else 0
+    val lineColor = palette.borderMuted.copy(alpha = if (isDark) 0.65f else 0.78f)
     val named = !summary.name.isNullOrBlank()
     val zh = PiLocale.isZh
-    val cardShape = sessionCardShape(first = first, last = last)
     val title = sessionTitleOf(summary)
+    val ageText = sessionAgeLabel(System.currentTimeMillis() - summary.lastActivityAt, zh)
+    val baseSurface = MaterialTheme.colorScheme.surfaceContainerLow
+    val cardBg = if (active) {
+        lerp(baseSurface, accent, if (isDark) 0.11f else 0.065f)
+    } else {
+        baseSurface
+    }
+    val cardBorder = if (active) {
+        accent.copy(alpha = if (isDark) 0.42f else 0.36f)
+    } else {
+        MaterialTheme.colorScheme.outlineVariant.copy(alpha = if (isDark) 0.42f else 0.62f)
+    }
+    val treeIndent = SESSIONS_TREE_UNIT * levels
 
-    Column(
-        modifier
+    Box(
+        modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = PiSettingsMetrics.pageHorizontal)
-            .piSurface(
-                depth = PiDepth.Flat,
-                shape = cardShape,
-                containerColor = if (active) {
-                    MaterialTheme.colorScheme.surfaceContainer
-                } else {
-                    MaterialTheme.colorScheme.surfaceContainerLow
-                },
-                borderColor = if (active) accent.copy(alpha = 0.30f) else null,
-            ),
+            .drawBehind {
+                if (levels > 0) {
+                    val unit = SESSIONS_TREE_UNIT.toPx()
+                    val stroke = 1.25.dp.toPx()
+                    val cardMid = (size.height - 8.dp.toPx()) / 2f
+                    val r = 6.dp.toPx()
+                    summary.ancestorContinues.forEachIndexed { i, continues ->
+                        if (i in 1 until levels && continues) {
+                            val x = (i - 0.5f) * unit
+                            drawLine(lineColor, Offset(x, 0f), Offset(x, size.height), stroke, cap = StrokeCap.Round)
+                        }
+                    }
+                    val x = (levels - 0.5f) * unit
+                    val endX = levels * unit - 3.dp.toPx()
+                    if (!summary.isLast) {
+                        drawLine(lineColor, Offset(x, 0f), Offset(x, size.height), stroke, cap = StrokeCap.Round)
+                        drawLine(lineColor, Offset(x, cardMid), Offset(endX, cardMid), stroke, cap = StrokeCap.Round)
+                    } else {
+                        val elbow = Path().apply {
+                            moveTo(x, 0f)
+                            lineTo(x, (cardMid - r).coerceAtLeast(0f))
+                            quadraticTo(x, cardMid, (x + r).coerceAtMost(endX), cardMid)
+                            lineTo(endX, cardMid)
+                        }
+                        drawPath(elbow, color = lineColor, style = Stroke(width = stroke, cap = StrokeCap.Round))
+                    }
+                }
+            }
+            .padding(start = treeIndent, bottom = 8.dp),
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .then(if (active) Modifier.background(accent.copy(alpha = 0.055f)) else Modifier)
-                .drawBehind {
-                    val unit = SESSIONS_TREE_UNIT.toPx()
-                    val stroke = 1.2.dp.toPx()
-                    val start = PiSettingsMetrics.rowPaddingHorizontal.toPx()
-                    if (levels > 0) {
-                        val mid = size.height / 2f
-                        val r = 5.dp.toPx()
-                        summary.ancestorContinues.forEachIndexed { i, continues ->
-                            if (i in 1..levels && continues) {
-                                val x = start + (i - 1 + 0.5f) * unit
-                                drawLine(lineColor, Offset(x, 0f), Offset(x, size.height), stroke, cap = StrokeCap.Round)
-                            }
-                        }
-                        val x = start + (levels - 1 + 0.5f) * unit
-                        val endX = start + levels * unit - 2.dp.toPx()
-                        if (!summary.isLast) {
-                            drawLine(lineColor, Offset(x, 0f), Offset(x, size.height), stroke, cap = StrokeCap.Round)
-                            drawLine(lineColor, Offset(x, mid), Offset(endX, mid), stroke, cap = StrokeCap.Round)
-                        } else {
-                            val elbow = Path().apply {
-                                moveTo(x, 0f)
-                                lineTo(x, (mid - r).coerceAtLeast(0f))
-                                quadraticTo(x, mid, (x + r).coerceAtMost(endX), mid)
-                                lineTo(endX, mid)
-                            }
-                            drawPath(elbow, color = lineColor, style = Stroke(width = stroke, cap = StrokeCap.Round))
-                        }
-                    }
+                .piSurface(
+                    depth = if (active) PiDepth.Card else PiDepth.Flat,
+                    shape = SESSION_CARD_SHAPE,
+                    containerColor = cardBg,
+                    borderColor = cardBorder,
+                    borderWidth = if (active) 1.dp else PiSpacing.hairlineThin,
+                )
+                .combinedClickable(onClick = onOpen, onLongClick = onLongPress)
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(7.dp),
+        ) {
+            // Row 1：主标题 + 命名标记 + 右对齐相对时间
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.Top,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Row(
+                    modifier = Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
                     if (active) {
-                        val inset = 11.dp.toPx()
-                        val width = 2.5.dp.toPx()
-                        drawRoundRect(
-                            color = accent,
-                            topLeft = Offset(0f, inset),
-                            size = Size(width, (size.height - inset * 2).coerceAtLeast(0f)),
-                            cornerRadius = CornerRadius(width / 2f),
+                        Box(
+                            modifier = Modifier
+                                .size(7.dp)
+                                .clip(CircleShape)
+                                .background(accent),
+                        )
+                    }
+                    Text(
+                        text = title,
+                        modifier = Modifier.weight(1f, fill = false),
+                        style = PiType.rowTitle.copy(
+                            fontWeight = if (active || named) FontWeight.SemiBold else FontWeight.Medium,
+                        ),
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (named) {
+                        PiIcon(
+                            icon = PiIcons.Bookmark,
+                            size = PiIconSize.Inline,
+                            tint = if (active) accent else palette.muted,
+                            contentDescription = tr("已命名", "Named"),
                         )
                     }
                 }
-                .combinedClickable(onClick = onOpen, onLongClick = onLongPress)
-                .padding(
-                    start = PiSettingsMetrics.rowPaddingHorizontal + SESSIONS_TREE_UNIT * levels,
-                    end = PiSettingsMetrics.rowPaddingHorizontal,
-                    top = 11.dp,
-                    bottom = 11.dp,
-                ),
-        ) {
+                Text(
+                    text = ageText,
+                    modifier = Modifier.padding(top = 2.dp),
+                    style = PiType.caption.copy(fontFeatureSettings = "tnum"),
+                    color = if (active) accent.copy(alpha = 0.88f) else palette.muted,
+                    maxLines = 1,
+                )
+            }
+
+            // Row 2：清晰元信息标签 + 紧凑操作按钮
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(PiSpacing.inner),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(PiSpacing.gutter),
-                    ) {
+                Row(
+                    modifier = Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    if (active) {
                         Text(
-                            text = title,
+                            text = tr("当前对话", "Active"),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(accent.copy(alpha = if (isDark) 0.18f else 0.13f))
+                                .padding(horizontal = 6.dp, vertical = 2.dp),
+                            style = PiType.label.copy(fontWeight = FontWeight.SemiBold),
+                            color = accent,
+                            maxLines = 1,
+                        )
+                    }
+                    Text(
+                        text = summary.messageCount.toString() + tr(" 条消息", if (summary.messageCount == 1) " msg" else " msgs"),
+                        style = PiType.monoSmall.copy(fontFeatureSettings = "tnum"),
+                        color = palette.muted,
+                        maxLines = 1,
+                    )
+                    if (!workspaceTag.isNullOrBlank()) {
+                        SessionTag(
+                            text = workspaceTag,
+                            icon = PiIcons.FolderOpen,
                             modifier = Modifier.weight(1f, fill = false),
-                            style = PiType.rowTitle,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
                         )
-                        if (named) {
-                            PiIcon(
-                                icon = PiIcons.Bookmark,
-                                size = PiIconSize.Inline,
-                                tint = PiTheme.palette.muted,
-                                contentDescription = tr("已命名", "Named"),
-                            )
-                        }
                     }
-                    Row(
-                        modifier = Modifier.padding(top = PiSpacing.small),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(PiSpacing.gutter),
-                    ) {
-                        Text(
-                            text = sessionAgeLabel(System.currentTimeMillis() - summary.lastActivityAt, zh),
-                            style = PiType.caption.copy(fontFeatureSettings = "tnum"),
-                            color = PiTheme.palette.muted,
-                            maxLines = 1,
-                        )
-                        Text(
-                            text = "·",
-                            style = PiType.monoSmall,
-                            color = PiTheme.palette.dim,
-                            maxLines = 1,
-                        )
-                        Text(
-                            text = summary.messageCount.toString() + tr(" 条", if (summary.messageCount == 1) " msg" else " msgs"),
-                            style = PiType.monoSmall,
-                            color = PiTheme.palette.dim,
-                            maxLines = 1,
-                        )
-                        if (active) {
-                            Text(
-                                text = tr("当前", "Active"),
-                                modifier = Modifier
-                                    .clip(PiShapes.badge)
-                                    .background(accent.copy(alpha = 0.13f))
-                                    .padding(horizontal = PiSpacing.gutter, vertical = PiSpacing.tiny),
-                                style = PiType.label,
-                                color = accent,
-                                maxLines = 1,
-                            )
-                        }
-                        if (!workspaceTag.isNullOrBlank()) {
-                            SessionTag(workspaceTag, Modifier.weight(1f, fill = false))
-                        }
-                        if (forkedFrom != null) {
-                            SessionTag(
-                                text = if (forkedFrom.length > 10) tr("分支", "Fork") else tr("自 $forkedFrom", "From $forkedFrom"),
-                                modifier = Modifier.weight(1f, fill = false),
-                            )
-                        }
-                    }
-                    if (showPath) {
-                        Text(
-                            summary.pathShort,
-                            modifier = Modifier.padding(top = PiSpacing.small),
-                            style = PiType.monoSmall,
-                            color = PiTheme.palette.dim,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
+                    if (forkedFrom != null) {
+                        SessionTag(
+                            text = if (forkedFrom.length > 10) tr("分支", "Fork") else tr("自 $forkedFrom", "From $forkedFrom"),
+                            icon = PiIcons.Tree,
+                            modifier = Modifier.weight(1f, fill = false),
                         )
                     }
                 }
+
                 Box(
                     modifier = Modifier
-                        .size(PiSpacing.controlHeight)
+                        .size(28.dp)
                         .clip(CircleShape)
+                        .background(
+                            if (active) {
+                                accent.copy(alpha = if (isDark) 0.14f else 0.10f)
+                            } else {
+                                MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f)
+                            },
+                        )
                         .piClickable(
                             onClickLabel = tr("会话操作", "Session actions"),
                             pressedScale = PiMotion.pressScaleStrong,
@@ -1245,20 +1241,23 @@ private fun SessionListRow(
                     contentAlignment = Alignment.Center,
                 ) {
                     PiIcon(
-                        icon = PiIcons.More,
-                        size = PiIconSize.Control,
-                        tint = if (active) PiTheme.palette.muted else PiTheme.palette.dim.copy(alpha = 0.72f),
+                        icon = PiIcons.MoreHorizontal,
+                        size = PiIconSize.Inline,
+                        tint = if (active) accent else palette.muted,
                         contentDescription = tr("更多操作", "More actions"),
                     )
                 }
             }
-        }
-        if (!tree && !last) {
-            HorizontalDivider(
-                modifier = Modifier.padding(horizontal = PiSettingsMetrics.rowPaddingHorizontal),
-                thickness = PiSpacing.hairlineThin,
-                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f),
-            )
+
+            if (showPath) {
+                Text(
+                    summary.pathShort,
+                    style = PiType.monoSmall,
+                    color = palette.dim,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
         }
     }
 }
@@ -1299,23 +1298,8 @@ private fun buildSessionGroups(
     )
 }
 
-private fun sessionCardShape(first: Boolean, last: Boolean): RoundedCornerShape {
-    val r = PiSettingsMetrics.cardRadius
-    return RoundedCornerShape(
-        topStart = if (first) r else 0.dp,
-        topEnd = if (first) r else 0.dp,
-        bottomEnd = if (last) r else 0.dp,
-        bottomStart = if (last) r else 0.dp,
-    )
-}
-
 /**
- * A project's group label: the app's one section header, not a card of its own.
- *
- * The header used to be the top slice of the session card, which made every
- * project look like a separate table with its own header row — four levels of
- * chrome stacked on one screen. It is now a quiet tracked caption with a count
- * and a chevron, and the rows below it own the card.
+ * 项目分组头：柔和文件夹图标槽 + 清晰项目名 + 当前标记 + 等宽数量胶囊 + GPU 旋转箭头。
  */
 @Composable
 private fun WorkspaceGroupHeader(
@@ -1327,50 +1311,94 @@ private fun WorkspaceGroupHeader(
     modifier: Modifier = Modifier,
 ) {
     val angle by animateFloatAsState(if (collapsed) 0f else 90f, PiMotion.tweenQuick(), label = "group-chevron")
-    val accent = PiTheme.palette.accent
-    PiSectionHeader(
-        label = label,
+    val palette = PiTheme.palette
+    val accent = palette.accent
+    val isDark = PiTheme.isDark
+
+    Row(
         modifier = modifier
             .fillMaxWidth()
-            .padding(
-                start = PiSettingsMetrics.pageHorizontal + PiSpacing.small,
-                end = PiSettingsMetrics.pageHorizontal + PiSpacing.small,
-                top = PiSpacing.inline,
-                bottom = PiSpacing.gutter,
-            )
-            .clip(PiShapes.tag)
+            .padding(horizontal = PiSettingsMetrics.pageHorizontal)
+            .clip(RoundedCornerShape(10.dp))
             .piClickable(
                 pressedScale = PiMotion.pressScaleSubtle,
-                haptic = PiHaptic.Click,
+                haptic = PiHaptic.Tick,
                 onClick = onToggle,
-            ),
-        count = "$count",
-        aside = {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(PiSpacing.gutter),
-            ) {
-                if (current) {
-                    Box(
-                        modifier = Modifier
-                            .size(PiSpacing.gutter)
-                            .clip(CircleShape)
-                            .background(accent),
-                    )
-                }
-                PiIcon(
-                    icon = PiIcons.ChevronRight,
-                    modifier = Modifier.rotate(angle),
-                    size = PiIconSize.Control,
-                    tint = PiTheme.palette.muted,
-                    contentDescription = null,
+            )
+            .padding(horizontal = 4.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .size(24.dp)
+                .clip(RoundedCornerShape(7.dp))
+                .background(
+                    if (current) {
+                        accent.copy(alpha = if (isDark) 0.18f else 0.12f)
+                    } else {
+                        MaterialTheme.colorScheme.surfaceContainerHigh
+                    },
+                ),
+            contentAlignment = Alignment.Center,
+        ) {
+            PiIcon(
+                icon = PiIcons.FolderOpen,
+                size = PiIconSize.Inline,
+                tint = if (current) accent else palette.muted,
+                contentDescription = null,
+            )
+        }
+        Row(
+            modifier = Modifier.weight(1f),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(7.dp),
+        ) {
+            Text(
+                text = label,
+                modifier = Modifier.weight(1f, fill = false),
+                style = PiType.rowTitle.copy(
+                    fontSize = 13.5.sp,
+                    fontWeight = if (current) FontWeight.SemiBold else FontWeight.Medium,
+                ),
+                color = if (current) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (current) {
+                Text(
+                    text = tr("当前项目", "Current"),
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(accent.copy(alpha = if (isDark) 0.16f else 0.10f))
+                        .padding(horizontal = 6.dp, vertical = 1.5.dp),
+                    style = PiType.label,
+                    color = accent,
+                    maxLines = 1,
                 )
             }
-        },
-    )
+        }
+        Text(
+            text = "$count",
+            modifier = Modifier
+                .clip(CircleShape)
+                .background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f))
+                .padding(horizontal = 7.dp, vertical = 1.5.dp),
+            style = PiType.monoSmall.copy(fontFeatureSettings = "tnum"),
+            color = palette.muted,
+            maxLines = 1,
+        )
+        PiIcon(
+            icon = PiIcons.ChevronRight,
+            modifier = Modifier.graphicsLayer { rotationZ = angle },
+            size = PiIconSize.Inline,
+            tint = palette.muted,
+            contentDescription = null,
+        )
+    }
 }
 
-/** 极简克制筛选胶囊：非选中细描边轻悬浮面、选中高对比反白 + 轻触觉反馈。 */
+/** 柔和主色釉面筛选胶囊：选中态使用克制主色底 + 细描边，避免黑底白字突兀硬块。 */
 @Composable
 private fun SessionFilterPill(
     text: String,
@@ -1379,31 +1407,44 @@ private fun SessionFilterPill(
     onClick: () -> Unit,
 ) {
     val isDark = PiTheme.isDark
+    val accent = PiTheme.palette.accent
     val shape = RoundedCornerShape(999.dp)
     val bg by animateColorAsState(
-        targetValue = if (active) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.surfaceContainerLow,
+        targetValue = if (active) {
+            lerp(MaterialTheme.colorScheme.surfaceContainerLow, accent, if (isDark) 0.18f else 0.12f)
+        } else {
+            MaterialTheme.colorScheme.surfaceContainerLow
+        },
         animationSpec = PiMotion.tweenQuick(),
         label = "pill-bg",
     )
     val fg by animateColorAsState(
-        targetValue = if (active) MaterialTheme.colorScheme.surface else MaterialTheme.colorScheme.onSurfaceVariant,
+        targetValue = if (active) accent else MaterialTheme.colorScheme.onSurfaceVariant,
         animationSpec = PiMotion.tweenQuick(),
         label = "pill-fg",
+    )
+    val border by animateColorAsState(
+        targetValue = if (active) {
+            accent.copy(alpha = if (isDark) 0.45f else 0.36f)
+        } else {
+            MaterialTheme.colorScheme.outlineVariant.copy(alpha = if (isDark) 0.48f else 0.68f)
+        },
+        animationSpec = PiMotion.tweenQuick(),
+        label = "pill-border",
     )
     Box(
         modifier = Modifier
             .heightIn(min = 30.dp)
             .piInteractiveSurface(
-                depth = if (active) PiDepth.Raised else PiDepth.Flat,
+                depth = PiDepth.Flat,
                 shape = shape,
                 containerColor = bg,
-                borderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = if (isDark) 0.55f else 0.72f),
-                borderWidth = if (active) 0.dp else PiSpacing.hairlineThin,
+                borderColor = border,
+                borderWidth = if (active) 1.dp else PiSpacing.hairlineThin,
                 role = Role.Button,
                 pressedScale = PiMotion.pressScale,
                 haptic = PiHaptic.Tick,
                 onClick = onClick,
-            
             ),
         contentAlignment = Alignment.Center,
         propagateMinConstraints = true,
@@ -1438,7 +1479,7 @@ private fun SessionsLoading(loaded: Int, total: Int) {
         modifier = Modifier
             .fillMaxSize()
             .padding(horizontal = PiSettingsMetrics.pageHorizontal, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         if (total > 0) {
             Text(
@@ -1452,7 +1493,13 @@ private fun SessionsLoading(loaded: Int, total: Int) {
             )
         }
         PiSkeletonCard(
-            rows = 3,
+            rows = 2,
+            phase = shimmer,
+            showLeading = false,
+            showTrailing = true,
+        )
+        PiSkeletonCard(
+            rows = 2,
             phase = shimmer,
             showLeading = false,
             showTrailing = true,
@@ -1467,23 +1514,35 @@ private fun SessionsLoading(loaded: Int, total: Int) {
 }
 
 @Composable
-private fun SessionTag(text: String, modifier: Modifier = Modifier) {
-    Text(
-        text = text,
+private fun SessionTag(
+    text: String,
+    icon: ImageVector? = null,
+    modifier: Modifier = Modifier,
+) {
+    Row(
         modifier = modifier
-            .piSurface(
-                depth = PiDepth.Flat,
-                shape = PiShapes.tag,
-                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                borderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
-                borderWidth = PiSpacing.hairlineThin,
+            .clip(RoundedCornerShape(6.dp))
+            .background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.78f))
+            .padding(horizontal = 6.dp, vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        if (icon != null) {
+            PiIcon(
+                icon = icon,
+                size = PiIconSize.Inline,
+                tint = PiTheme.palette.muted,
+                contentDescription = null,
             )
-            .padding(horizontal = 6.dp, vertical = 1.dp),
-        style = PiTheme.text.meta,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-        maxLines = 1,
-        overflow = TextOverflow.Ellipsis,
-    )
+        }
+        Text(
+            text = text,
+            style = PiTheme.text.meta,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
 }
 
 @Composable
@@ -1539,4 +1598,5 @@ private fun SessionActionRow(
     }
 }
 
+private val SESSION_CARD_SHAPE = RoundedCornerShape(14.dp)
 private val SESSIONS_TREE_UNIT = 16.dp

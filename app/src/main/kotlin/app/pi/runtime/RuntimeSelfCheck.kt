@@ -317,7 +317,10 @@ class RuntimeSelfCheck(private val paths: PiPaths) {
                 val bin = paths.prorootLauncher()
                 "${bin.length()}:${bin.lastModified()}"
             }
-            GuestEngine.Chroot -> ChrootProbe.digestOf()
+            GuestEngine.Chroot -> {
+                val caps = ChrootCommand.detectCapabilities()
+                if (caps.ready) "root:${caps.chrootBinary}:${if (caps.supportsUnshareMount) "ns1" else "ns0"}" else ""
+            }
         }
         return "v3:${engine.name}:$ubuntuDigest:$binMeta"
     }

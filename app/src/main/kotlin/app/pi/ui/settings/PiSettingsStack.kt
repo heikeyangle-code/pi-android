@@ -24,6 +24,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.pi.bridge.DeviceCapabilityStore
 import app.pi.engine.PiEngineSession
 import app.pi.i18n.tr
@@ -33,7 +34,10 @@ import app.pi.runtime.GuestEngine
 import app.pi.runtime.PiPaths
 import app.pi.runtime.PiProjectConfig
 import app.pi.runtime.PtyLauncher
+import app.pi.runtime.RuntimeChoice
 import app.pi.runtime.RuntimePreferences
+import app.pi.runtime.termux.GuestSystem
+import app.pi.ui.RuntimeSwitchState
 import app.pi.ui.device.DeviceCapabilityScreen
 import app.pi.ui.theme.PiThemeEntry
 import app.pi.ui.theme.PiTwoPane
@@ -159,9 +163,9 @@ fun PiSettingsStack(
      * `null` 时那一行不画（与 设备能力 / 扩展包 / 开源许可 三行的约定一致）。
      */
     onOpenTerminal: (() -> Unit)? = null,
-    runtimeSwitch: RuntimeSwitchAction.Step = RuntimeSwitchAction.Step.Idle,
-    activeGuestSystem: () -> app.pi.runtime.termux.GuestSystem = { app.pi.runtime.termux.GuestSystem.Ubuntu },
-    onSelectGuestSystem: (app.pi.runtime.termux.GuestSystem) -> Unit = {},
+    runtimeSwitch: RuntimeSwitchState = RuntimeSwitchState(),
+    activeGuestSystem: () -> GuestSystem = { GuestSystem.Ubuntu },
+    onSelectGuestSystem: (GuestSystem) -> Unit = {},
     onUninstallTermux: () -> Unit = {},
     activeRuntimeEngine: () -> GuestEngine? = { null },
     liveEngineState: () -> PiEngineSession.EngineState? = { null },
@@ -279,17 +283,17 @@ fun PiSettingsStack(
     // keep reading the old workspace for the rest of the process's life
     // (`PiSessionViewModel.switchWorkspace`). The path is computed once per
     // composition — it is a settings read, not a directory scan.
-    // 仅在设置/工作区 epoch 变化时解析一次，不在每次重组上触发磁盘 stat/mkdirs。
-    val workspace = remember(context, rowsEpoch) { PtyLauncher.workspaceHost(context) }
+    val runtimePrefs = remember(context) { RuntimePreferences.get(context) }
+    val currentSystem by runtimePrefs.selectedSystemFlow.collectAsStateWithLifecycle()
+    val selectedEngine by runtimePrefs.selectedEngineFlow.collectAsStateWithLifecycle()
+    val activeAgentDir = remember(paths, currentSystem) { paths.layoutFor(currentSystem).hostAgentDir }
+
+    // 仅在设置/工作区 epoch 或系统切换时解析一次，不在每次重组上触发磁盘 stat/mkdirs。
+    val workspace = remember(context, rowsEpoch, currentSystem) { PtyLauncher.workspaceHost(context) }
     PiDirectoryWatch(
-        directories = remember(paths, workspace) { listOf(paths.agentDir, PiProjectConfig.root(workspace)) },
+        directories = remember(activeAgentDir, workspace) { listOf(activeAgentDir, PiProjectConfig.root(workspace)) },
         names = remember { SETTINGS_WATCHED },
         onChanged = {
-            // Drop the caches, then warm them **on IO** before bumping the epoch. The rows
-            // read `store.read(...)` during composition, so a cold cache made the frame that
-            // noticed an external change parse the whole document on the main thread — the
-            // second half of §B10. `theme` covers the global and project documents (it is
-            // read through the merge); the appearance key covers the app-local sidecar.
             onExternalSettingsWrite()
             scope.launch {
                 withContext(Dispatchers.IO) {
@@ -301,20 +305,23 @@ fun PiSettingsStack(
         },
     )
 
-    val runtimePrefs = remember(context) { RuntimePreferences.get(context) }
     val runtimeHomeSummary = run {
         val active = activeRuntimeEngine()
         val state = liveEngineState()
-        val engineName = (active ?: runtimePrefs.selectedEngine).name.lowercase()
         val stateText = when {
             runtimeSwitch.inFlight -> tr("切换中…", "Switching…")
             state == PiEngineSession.EngineState.Ready -> tr("运行中", "Running")
             state == PiEngineSession.EngineState.Busy -> tr("回合执行中", "Busy")
             state == PiEngineSession.EngineState.Starting -> tr("启动中", "Starting")
             state == PiEngineSession.EngineState.Failed -> tr("异常退出", "Failed")
-            else -> tr("未运行", "Stopped")
+            else -> tr("已停止", "Stopped")
         }
-        tr("$engineName · $stateText · 诊断与维护", "$engineName · $stateText · Diagnostics & repair")
+        if (currentSystem == GuestSystem.Termux) {
+            tr("Termux 原生 · $stateText · 诊断与维护", "Termux Native · $stateText · Diagnostics & repair")
+        } else {
+            val engineName = RuntimeChoice.displayName(active ?: selectedEngine)
+            tr("Ubuntu · $engineName · $stateText", "Ubuntu · $engineName · $stateText")
+        }
     }
 
     val handleSettingWritten: (String) -> Unit = { key ->
@@ -468,7 +475,7 @@ fun PiSettingsStack(
                 route == "mcp" -> McpServersScreen(
                     contentPadding = contentPadding,
                     onBack = { mcp = false },
-                    userFile = File(paths.agentDir, "mcp.json"),
+                    userFile = File(activeAgentDir, "mcp.json"),
                     projectFile = File(PiProjectConfig.root(workspace), "mcp.json"),
                     access = extensionsAccess,
                     onFilesWritten = onExternalSettingsWrite,
@@ -482,10 +489,7 @@ fun PiSettingsStack(
                 route == "runtime" -> RuntimeEngineScreen(
                     contentPadding = contentPadding,
                     onBack = { runtimeScreen = false },
-                    store = activeStore,
-                    freshness = rowsEpoch,
-                    onSettingWritten = handleSettingWritten,
-                    activeSystem = activeGuestSystem,
+                    activeSystem = currentSystem,
                     onSelectSystem = onSelectGuestSystem,
                     onUninstallTermux = onUninstallTermux,
                     activeEngine = activeRuntimeEngine,
@@ -552,7 +556,7 @@ fun PiSettingsStack(
 
                 route == "appearance" -> AppearanceScreen(
                     store = activeStore,
-                    agentDir = paths.agentDir,
+                    agentDir = activeAgentDir,
                     freshness = rowsEpoch,
                     contentPadding = contentPadding,
                     knownThemes = knownThemes,
@@ -674,6 +678,7 @@ fun PiSettingsStack(
                     },
                     onOpenKey = openSetting,
                     onOpenModels = openModelFlow,
+                    activeModelLabel = liveModelLabel,
                     onOpenRuntime = { runtimeScreen = true },
                     runtimeSummary = runtimeHomeSummary,
                     onOpenMcp = { mcp = true },

@@ -104,3 +104,53 @@ private const val MAX_ATTACHMENT_EXTENSION_CHARS = 10
 
 /** How many `-2`, `-3`, … candidates are tried before the last one is reused. */
 private const val MAX_ATTACHMENT_NAME_ATTEMPTS = 999
+
+/**
+ * Resolve an image MIME type from [reportedMime] or — when third-party pickers / share sources
+ * report empty, wildcard MIME, or `application/octet-stream` — fall back to [displayName]'s extension.
+ * Returns `null` when the file should be handled as a workspace file attachment.
+ */
+internal fun inferImageMime(reportedMime: String?, displayName: String?): String? {
+    val cleanMime = reportedMime?.substringBefore(';')?.trim()?.lowercase().orEmpty()
+    if (cleanMime.startsWith("image/")) return cleanMime
+    if (cleanMime.isNotEmpty() && cleanMime != "application/octet-stream" && cleanMime != "*/*") {
+        return null
+    }
+    val ext = displayName?.substringAfterLast('.', "")?.trim()?.lowercase().orEmpty()
+    return when (ext) {
+        "jpg", "jpeg" -> "image/jpeg"
+        "png" -> "image/png"
+        "webp" -> "image/webp"
+        "gif" -> "image/gif"
+        "heic", "heif" -> "image/heic"
+        "bmp" -> "image/bmp"
+        else -> null
+    }
+}
+
+/**
+ * Combine user draft [text] with staged workspace-relative [filePaths].
+ *
+ * Each file path is placed on its own line so filenames containing spaces remain unambiguous
+ * both in the user bubble and when the agent reads them; paths already mentioned verbatim in
+ * [text] are not duplicated.
+ */
+internal fun composePromptWithFiles(text: String, filePaths: List<String>): String {
+    val trimmed = text.trim()
+    val missing = filePaths
+        .map { it.trim() }
+        .filter { it.isNotEmpty() && !trimmed.contains(it) }
+        .distinct()
+    if (missing.isEmpty()) return trimmed
+    val pathsBlock = missing.joinToString("\n")
+    return if (trimmed.isEmpty()) pathsBlock else "$trimmed\n\n$pathsBlock"
+}
+
+/** Concise human-readable file size for staged file chips. */
+internal fun formatAttachmentSize(bytes: Long): String = when {
+    bytes >= 1024L * 1024L * 1024L -> String.format(java.util.Locale.US, "%.1f GB", bytes / 1073741824.0)
+    bytes >= 1024L * 1024L -> String.format(java.util.Locale.US, "%.1f MB", bytes / 1048576.0)
+    bytes >= 1024L -> "${bytes / 1024L} KB"
+    else -> "$bytes B"
+}
+

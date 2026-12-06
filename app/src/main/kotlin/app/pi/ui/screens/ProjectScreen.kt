@@ -136,7 +136,10 @@ fun ProjectScreen(
             nativeLibDir = File(context.applicationInfo.nativeLibraryDir),
         )
     }
-    val guestRootfs = remember(paths) { paths.rootfs }
+    val runtimePrefs = remember(context) { app.pi.runtime.RuntimePreferences.get(context) }
+    val activeSystem by runtimePrefs.selectedSystemFlow.collectAsStateWithLifecycle()
+    val activeLayout = remember(paths, activeSystem) { paths.layoutFor(activeSystem) }
+    val guestRootfs = activeLayout.fileBrowserRoot
 
     val canonicalPaths by produceState(
         initialValue = Triple(
@@ -1771,6 +1774,8 @@ fun ProjectScreen(
             projectInRootfs = workspaceInRootfs,
             browsingHostFs = browsingHostFs,
             crumbs = crumbs,
+            quickLocations = remember(activeLayout) { activeLayout.quickJumpLocations() },
+            isTermux = activeSystem == app.pi.runtime.termux.GuestSystem.Termux,
             onClose = { locationSheet = false },
             onCopyPath = { copied -> say(tr("已复制路径 · $copied", "Copied path · $copied")) },
             onJumpProject = { goHome() },

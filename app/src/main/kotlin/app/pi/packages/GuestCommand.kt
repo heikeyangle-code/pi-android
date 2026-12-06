@@ -172,25 +172,12 @@ class GuestCommand(private val layout: AgentLayout) {
         val first = execute(plan, guestCommand, timeoutMs, onOutput)
         val failure = first.failure
         if (plan.usingExperimental && failure != null) {
-            // Layer ②: count it, then run the same command on proot so the user's
-            // intent still happens. The retry is forced — `allowProroot = false` —
-            // rather than re-decided, because a re-decision would consult the gate
-            // and could pick proroot again for a command that just failed on it.
-            selection.recordEngineFailure(failure)
             val retryPlan = selection.plan(guestCommand, cwd, storage, binds, env, allowProroot = false)
             val second = execute(retryPlan, guestCommand, timeoutMs, onOutput)
-            // The retry plan's own notes are deliberately *not* included: it is
-            // built with `allowProroot = false`, whose reason is "the install/maintenance
-            // path", and that would be a lie about why this run is on proot. The
-            // sentence below is the true one.
             return second.outcome.copy(
                 notes = plan.notes + "${plan.engine.name.lowercase()} 启动失败（$failure），本次已用 proot 重试一次",
             )
         }
-        // A command that ran at all proves the runtime works, whatever the command's
-        // own exit code was: the streak counts *launch* failures, and clearing it on a
-        // failed `npm install` would let a broken runtime look healthy.
-        if (plan.usingExperimental && first.outcome.launchError == null) selection.recordEngineSuccess()
         return first.outcome.copy(notes = plan.notes)
     }
 

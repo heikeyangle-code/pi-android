@@ -346,10 +346,12 @@ fun ModelsScreen(
                 }
             }
 
+            val cardBaseIndex = (if (notice != null) 1 else 0) + (if (refresh != null) 1 else 0)
+
             // ---- 1. 当前模型与即时思考等级 ----
             item(key = "current", contentType = "current_model") {
                 val palette = PiTheme.palette
-                ModelsCard(modifier = Modifier.piStagger(index = 2, key = "current", played = played), accent = current != null) {
+                ModelsCard(modifier = Modifier.piStagger(index = cardBaseIndex, key = "current", played = played), accent = current != null) {
                     Column(Modifier.padding(ModelsCardPadding), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -401,19 +403,28 @@ fun ModelsScreen(
                                     style = PiTheme.text.meta.copy(fontWeight = FontWeight.Medium),
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
+                                fun selectSessionThinking(level: String) {
+                                    if (d.thinkingLevel == level) return
+                                    val h = host() ?: return
+                                    val previous = d.thinkingLevel
+                                    data = d.copy(thinkingLevel = level)
+                                    scope.launch {
+                                        runCatching { h.setThinking(level) }
+                                            .onSuccess {
+                                                onExternalSettingsWrite()
+                                                reload++
+                                            }
+                                            .onFailure { err ->
+                                                data = data?.copy(thinkingLevel = previous)
+                                                notice = tr("切换思考等级失败：${err.message}", "Failed to switch thinking level: ${err.message}")
+                                            }
+                                    }
+                                }
                                 if (d.thinkingLevels.size <= 4) {
                                     McpSegmentedTrack(
                                         options = d.thinkingLevels.map { thinkingLabel(it) },
                                         selectedIndex = d.thinkingLevels.indexOf(d.thinkingLevel).coerceAtLeast(0),
-                                        onSelect = { idx ->
-                                            val level = d.thinkingLevels[idx]
-                                            val h = host() ?: return@McpSegmentedTrack
-                                            scope.launch {
-                                                runCatching { h.setThinking(level) }
-                                                    .onSuccess { reload++ }
-                                                    .onFailure { notice = tr("切换思考等级失败：${it.message}", "Failed to switch thinking level: ${it.message}") }
-                                            }
-                                        },
+                                        onSelect = { idx -> selectSessionThinking(d.thinkingLevels[idx]) },
                                     )
                                 } else {
                                     Row(
@@ -424,14 +435,7 @@ fun ModelsScreen(
                                             PiSettingsChip(
                                                 text = thinkingLabel(level),
                                                 active = d.thinkingLevel == level,
-                                                onClick = {
-                                                    val h = host() ?: return@PiSettingsChip
-                                                    scope.launch {
-                                                        runCatching { h.setThinking(level) }
-                                                            .onSuccess { reload++ }
-                                                            .onFailure { notice = tr("切换思考等级失败：${it.message}", "Failed to switch thinking level: ${it.message}") }
-                                                    }
-                                                },
+                                                onClick = { selectSessionThinking(level) },
                                             )
                                         }
                                     }
@@ -926,7 +930,7 @@ fun ModelsScreen(
                 available = d.models.filter { it.provider == p.id },
                 current = d.current,
                 custom = customProviders[p.id],
-                onChanged = { reload++; onLoadAvailableModels() },
+                onChanged = { onExternalSettingsWrite(); reload++; onLoadAvailableModels() },
                 onDismiss = { openProvider = null; reload++ },
                 onEditCustom = { json -> openProvider = null; form = FormRequest(ProviderForm.from(p.id, json), isNew = false) },
                 onOverrideBuiltin = {
@@ -943,7 +947,7 @@ fun ModelsScreen(
                 providerNames = names,
                 current = d.current,
                 onDismiss = { picker = false },
-                onSwitched = { msg -> notice = msg; reload++ },
+                onSwitched = { msg -> notice = msg; onExternalSettingsWrite(); reload++ },
             )
         }
 

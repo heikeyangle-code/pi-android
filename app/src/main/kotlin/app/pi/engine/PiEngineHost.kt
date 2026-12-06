@@ -8,9 +8,7 @@ import app.pi.runtime.GuestCommandLine
 import app.pi.runtime.GuestTreeReaper
 import app.pi.runtime.GuestWorkspacePath
 import app.pi.runtime.PiPaths
-import app.pi.runtime.ProrootExecProbe
 import app.pi.runtime.ProrootLaunchHandle
-import app.pi.runtime.ProrootProbe
 import app.pi.runtime.RuntimeProvisioner
 import app.pi.runtime.RuntimeSelection
 import app.pi.runtime.RuntimeSelfCheck
@@ -116,75 +114,6 @@ class PiEngineHost(private val appContext: Context) {
     }
 
     /**
-     * Turn "the proroot engine ended with 126/127" into bounded, readable evidence.
-     *
-     * ## What it does, in order
-     *
-     *  1. re-runs the dynamic-binary stage through the **same** proroot launch shape
-     *     ([ProrootProbe.autopsy]) — `/usr/bin/env true` and
-     *     `/opt/node/bin/node --version`, with a timeout and an output cap;
-     *  2. keeps the result in memory ([lastProrootForensics]) and in
-     *     [PiPaths.prorootEngineForensics] so the report and the settings row can read it
-     *     after this host (and its session) is gone;
-     *  3. logs it, because a device with no UI access still has logcat;
-     *  4. counts the failure in the runtime's three-strike budget **only when the engine
-     *     really exited** — the spawn-time failure is already counted by the caller's own
-     *     `recordProrootFailure`, and counting one launch twice would abandon proroot after
-     *     two attempts instead of three.
-     *
-     * ## What it deliberately does not do
-     *
-     * It never runs on a healthy start (only a launch-failure exit code gets here), it never
-     * quotes anything but the probe's own marker lines and proroot's `[proroot] …` lines
-     * ([ProrootExecProbe.launcherLinesFrom]), and it never throws: a broken autopsy is a
-     * line of evidence saying so, not a second failure.
-     */
-    private fun autopsyProrootFailure(
-        selection: RuntimeSelection,
-        storage: File?,
-        exitCode: Int?,
-        launcherSource: String?,
-        cwd: String? = null,
-        extraBinds: List<Pair<String, String>> = emptyList(),
-    ) {
-        val lines = runCatching {
-            // The engine's own `-w` and its own extra binds, not the probe's shape: a guest
-            // working directory that does not exist or a bind the launcher refuses is a
-            // launch-shape failure the gate cannot see, and this is the only place that can
-            // reproduce it without slowing a healthy start.
-            ProrootProbe.autopsy(
-                paths = paths,
-                storage = storage,
-                exitCode = exitCode,
-                launcherSource = launcherSource,
-                // The autopsy re-runs the same launch shape, so it can time out the same way;
-                // handing the launcher back to the Android-side reaper here is what keeps a
-                // timed-out autopsy from leaking the tree it started.
-                onTimeoutTree = GuestTreeReaper::reapTimeoutedProbe,
-                cwd = cwd,
-                extraBinds = extraBinds,
-            )
-        }.getOrElse { error ->
-            listOf(
-                "proroot 引擎启动失败取证没能运行：" +
-                    "${error::class.java.simpleName}: ${error.message}",
-            )
-        }
-        lastProrootForensics = lines
-        lines.forEach { Log.w(TAG, "proroot 引擎失败取证：$it") }
-        runCatching {
-            val file = paths.prorootEngineForensics()
-            file.parentFile?.mkdirs()
-            file.writeText(lines.joinToString("\n") + "\n")
-        }
-        if (ProrootExecProbe.isLaunchFailure(exitCode)) {
-            selection.recordProrootFailure(
-                "引擎启动失败（退出码 $exitCode）：${lines.firstOrNull().orEmpty()}",
-            )
-        }
-    }
-
-    /**
      * Stop a captured engine tree, without blocking the caller.
      *
      * Asynchronous on purpose: `restart` is driven from a UI coroutine, and a reap that
@@ -278,31 +207,6 @@ class PiEngineHost(private val appContext: Context) {
      */
     @Volatile
     var lastBootAuditError: String? = null
-        private set
-
-    /**
-     * The **engine-failure autopsy** of the most recent proroot launch that ended with
-     * `126`/`127`, or null when there has not been one.
-     *
-     * ## Why the number alone was not enough
-     *
-     * On the reference device the whole report was `引擎以退出码 126 退出。` — a sentence that
-     * names no binary, no stage and no next step, produced by a runtime whose own components
-     * write exactly that information to stderr (`[proroot] child: stage=… target=… errno=…`)
-     * and by a shell that names the file it could not execute. Neither line reached a surface
-     * a user could read: `EngineExitCause` did not know the shapes, and the boot had already
-     * returned `Ready` by the time the process died.
-     *
-     * So a proroot engine that dies with a *launch* code ([ProrootExecProbe.isLaunchFailure])
-     * gets one bounded re-run of the dynamic-binary stage under the same proroot launch shape
-     * ([ProrootProbe.autopsy]), and this field holds what it found. It is written to
-     * [PiPaths.prorootEngineForensics] as well, because the failure outlives the session that
-     * produced it (`DiagnosticsReport` reads the file).
-     *
-     * Null is a real state — "no proroot launch failure to explain" — not "not collected yet".
-     */
-    @Volatile
-    var lastProrootForensics: List<String>? = null
         private set
 
     /**
@@ -423,11 +327,23 @@ class PiEngineHost(private val appContext: Context) {
         rebuild: Boolean = false,
         repair: Boolean = false,
         targetSystem: app.pi.runtime.termux.GuestSystem? = null,
+        targetEngineOverride: app.pi.runtime.GuestEngine? = null,
+        awaitHandshake: Boolean = false,
         onStep: (RuntimeProvisioner.Step) -> Unit = {},
     ): Boot = withContext(Dispatchers.IO) {
         lifecycleLock.withLock {
             val resolvedRevision = revision ?: RuntimeProvisioner.packagedRevision(appContext.assets)
-            bootLocked(resolvedRevision, workspaceProvider, onStep, launch, rebuild, repair, targetSystem)
+            bootLocked(
+                revision = resolvedRevision,
+                workspaceProvider = workspaceProvider,
+                onStep = onStep,
+                launch = launch,
+                rebuild = rebuild,
+                repair = repair,
+                targetSystem = targetSystem,
+                targetEngineOverride = targetEngineOverride,
+                awaitHandshake = awaitHandshake,
+            )
         }
     }
 
@@ -436,8 +352,6 @@ class PiEngineHost(private val appContext: Context) {
      *
      * `Mutex` is not reentrant, so `restart` — which holds the lock for the whole
      * stop-then-start sequence — cannot call the public [boot] without deadlocking.
-     * Splitting the body out is what keeps the sequence atomic: nothing else can
-     * boot or shut down between the old engine dying and the new one appearing.
      */
     private suspend fun bootLocked(
         revision: String,
@@ -447,12 +361,12 @@ class PiEngineHost(private val appContext: Context) {
         rebuild: Boolean = false,
         repair: Boolean = false,
         targetSystem: app.pi.runtime.termux.GuestSystem? = null,
+        targetEngineOverride: app.pi.runtime.GuestEngine? = null,
+        awaitHandshake: Boolean = false,
     ): Boot =
         withContext(Dispatchers.IO) {
-            // 0. If an engine is already running (e.g. user triggered Repair or Rebuild from
-            //    Settings), stop and reap it BEFORE touching the volatile runtime tree so
-            //    `wipe()` / overwrite extraction never deletes files underneath a live Node/PRoot
-            //    process or leaks an orphan guest process tree.
+            // 0. If an engine is already running, stop and reap it intentionally BEFORE
+            //    touching the volatile tree or spawning a replacement process.
             val existing = _session.value
             if (existing != null) {
                 exitWatcherJob?.cancel()
@@ -482,9 +396,17 @@ class PiEngineHost(private val appContext: Context) {
                     onStep = onStep,
                     launch = launch,
                     rebuild = rebuild,
+                    repair = repair,
+                    awaitHandshake = awaitHandshake,
                 )
                 is app.pi.runtime.UbuntuSystemLayout -> Unit
             }
+
+            // Use explicit layout-bound paths for EVERY Ubuntu launch parameter so uncommitted
+            // Termux -> Ubuntu switches NEVER leak Termux's agentDir/sessionDir into Ubuntu!
+            val targetGuestAgentDir = activeLayout.guestAgentDir
+            val targetSessionDir = "$targetGuestAgentDir/sessions"
+            val targetBridgeFile = activeLayout.guestBridgeFile
 
             // 1. Runtime payload (Ubuntu 24.04 container).
             val provisioned = provisioner.ensureReady(
@@ -499,14 +421,7 @@ class PiEngineHost(private val appContext: Context) {
                 (outcome.reextracted.isNotEmpty() || outcome.rebuilt) &&
                 outcome.totalSteps >= 2
 
-            // 1b. The durable boot audit (BootAudit). Recorded on the background scope,
-            //     never awaited: it walks the workspace root and the agent dir's direct
-            //     children, and even that bounded work must not sit between the user and
-            //     the first frame. It fires only when this boot is the first after an
-            //     upgrade (the APK's lastUpdateTime/versionCode or the runtime revision
-            //     changed since the last line), so an ordinary cold start only reads one
-            //     small state file. A failure is logged as one readable sentence; it
-            //     never fails a boot.
+            // 1b. Durable boot audit (async, never blocks cold start).
             scope.launch {
                 val reason = runCatching {
                     BootAudit.recordIfUpgraded(
@@ -521,8 +436,8 @@ class PiEngineHost(private val appContext: Context) {
                                 done.reextracted.joinToString(",")
                             }
                         } ?: "provision-failed",
-                        workspaceRoot = WorkspaceStore.root(appContext),
-                        agentDir = paths.agentDir,
+                        workspaceRoot = activeLayout.hostProjectsRoot,
+                        agentDir = activeLayout.hostAgentDir,
                     )
                 }.getOrElse { error -> "启动审计异常：${error::class.java.simpleName}: ${error.message}" }
                 if (reason != null) {
@@ -540,54 +455,34 @@ class PiEngineHost(private val appContext: Context) {
                 )
             }
 
-            // 2. Prove the runtime can actually execute before pretending it can.
-            //    Cheap, and it converts an inscrutable mid-turn failure into a clear
-            //    diagnosis (see RuntimeSelfCheck for why this cannot be assumed).
-            if (showTrailingSteps && outcome != null) {
-                onStep(
-                    RuntimeProvisioner.Step(
-                        label = app.pi.i18n.tr("验证容器运行环境", "Verifying container runtime"),
-                        index = outcome.totalSteps - 2,
-                        total = outcome.totalSteps,
-                        detail = app.pi.i18n.tr("检查 Linux 容器与 Node.js 执行能力", "Probing Linux container & Node.js execution"),
-                        subProgress = 0.35f,
-                        mode = outcome.mode,
-                        phaseKey = "selfcheck",
-                    ),
-                )
-            }
-            val selfCheck = RuntimeSelfCheck(paths)
-            val check = selfCheck.run(storage = android.os.Environment.getExternalStorageDirectory())
-            if (!check.ok) {
-                // `summarize` is the check's own rendering of an outcome — it carries
-                // the ✗/· marker that says whether proot failed or the guest binary was
-                // refused, the sentence naming the cause, and the last 12 lines of what
-                // the probe actually wrote. This is its only caller: the boot failure
-                // card is the one place a user can act on any of that, and its
-                // `message`/`detail` pair is exactly the headline-plus-body shape
-                // `BootErrorCard` renders. Using it here also removes the hand-rolled
-                // `check.stderr.takeIf { … }` that could only ever show the stderr and
-                // never the marker or the reason.
-                // The tree description is appended, and only on failure: proot's `not
-                // found` cannot say whether the file is absent, the `/bin` link is
-                // dangling, or the whole rootfs is empty, and that difference decides
-                // whether the next step is 「重建运行时」 or a bug report. Four `stat`s on a
-                // boot that has already failed. ([RuntimeTreeAudit] is what the provisioner
-                // checks too, so the two agree on what "the guest cannot run" means.)
-                return@withContext Boot.Failed(
-                    message = "运行时自检未通过",
-                    detail = selfCheck.summarize(check) + "\n\n" +
-                        RuntimeTreeAudit.describe(paths.rootfs),
-                )
+            // 2. Verify container execution (fast stamped path; skipped when testing an explicit engine switch).
+            if (targetEngineOverride == null) {
+                if (showTrailingSteps && outcome != null) {
+                    onStep(
+                        RuntimeProvisioner.Step(
+                            label = app.pi.i18n.tr("验证容器运行环境", "Verifying container runtime"),
+                            index = outcome.totalSteps - 2,
+                            total = outcome.totalSteps,
+                            detail = app.pi.i18n.tr("检查 Linux 容器与 Node.js 执行能力", "Probing Linux container & Node.js execution"),
+                            subProgress = 0.35f,
+                            mode = outcome.mode,
+                            phaseKey = "selfcheck",
+                        ),
+                    )
+                }
+                val selfCheck = RuntimeSelfCheck(paths)
+                val check = selfCheck.run(storage = android.os.Environment.getExternalStorageDirectory())
+                if (!check.ok) {
+                    return@withContext Boot.Failed(
+                        message = "运行时自检未通过",
+                        detail = selfCheck.summarize(check) + "\n\n" +
+                            RuntimeTreeAudit.describe(paths.rootfs),
+                        system = app.pi.runtime.termux.GuestSystem.Ubuntu,
+                    )
+                }
             }
 
-            // 3. The device bridge, before pi rather than after it: the `pi-android-bridge`
-            //    extension reads its bearer token from the guest filesystem while the
-            //    engine loads, so a bridge that came up later would stay invisible to
-            //    the model until the next boot. Starting it here also means the token
-            //    is re-published on every boot, which is the documented recovery path
-            //    after a rootfs re-extract. Idempotent and non-fatal by design — a
-            //    device-bridge failure must not cost the user their agent.
+            // 3. Parallel pre-spawn IO (device bridge, scandir fix, sdk-host, external workspaces).
             if (showTrailingSteps && outcome != null) {
                 onStep(
                     RuntimeProvisioner.Step(
@@ -609,7 +504,8 @@ class PiEngineHost(private val appContext: Context) {
                 val scandirJob = async(Dispatchers.IO) { installScandirFix(revision) }
                 val sdkHostJob = async(Dispatchers.IO) { installSdkHost(revision) }
                 val workspacesJob = async(Dispatchers.IO) {
-                    runCatching { WorkspaceStore.list(appContext) }.getOrDefault(emptyList())
+                    runCatching { WorkspaceStore.listForSystem(appContext, activeLayout.system) }
+                        .getOrDefault(emptyList())
                 }
                 bridgeJob.await()
                 lastScandirFix = scandirJob.await()
@@ -623,21 +519,21 @@ class PiEngineHost(private val appContext: Context) {
                 else -> null
             }
             if (lastSdkHostInstall != null && sdkHostEntryFile == null) {
-                return@withContext Boot.Failed("sdk-host 安装失败", lastSdkHostInstall)
+                return@withContext Boot.Failed(
+                    message = "sdk-host 安装失败",
+                    detail = lastSdkHostInstall,
+                    system = app.pi.runtime.termux.GuestSystem.Ubuntu,
+                )
             }
 
             // Background maintenance: sweep stale `proot-*` scratch dirs in PROOT_TMP_DIR.
             scope.launch { runCatching { paths.sweepStaleProotTmp() } }
 
-            // 4. Spawn pi inside the guest.
+            // 4. Spawn sdk-host inside Ubuntu container.
             val workspace = workspaceProvider()
             workspace.mkdirs()
             val guestWorkspace = activeLayout.hostToGuest(workspace)
 
-            // The two SDK entries pi ships, matching `sdk-host/sdk.mjs`:
-            // `dist/bundle/index.js` first (packed SDK build) and `dist/index.js` fallback.
-            // **Keep shipping the whole `dist/` tree.** The bundle is not self-contained
-            // (templates, themes, extensions, and internal modules resolve relative to dist/).
             val engineRoot = "$ENGINE_GUEST_ROOT/node_modules/$PI_PACKAGE"
             val entryCandidates = listOf(
                 EngineEntry.Bundled to "$engineRoot/${EngineEntry.Bundled.relativePath}",
@@ -646,56 +542,25 @@ class PiEngineHost(private val appContext: Context) {
             val chosen = entryCandidates.firstOrNull { (_, candidate) ->
                 File(paths.rootfs, candidate.removePrefix("/")).isFile
             } ?: return@withContext Boot.Failed(
-                "引擎未安装",
-                "找不到引擎入口，试过这两个：\n" +
+                message = "引擎未安装",
+                detail = "找不到引擎入口，试过这两个：\n" +
                     entryCandidates.joinToString("\n") { "  · ${it.second}" } +
                     "\n打包运行时需要包含 pi 引擎（tools/fetch-runtime.mjs）",
+                system = app.pi.runtime.termux.GuestSystem.Ubuntu,
             )
-            val entry = chosen.first
-            // Recorded here rather than threaded through `Boot.Ready`/`Restart.Ok`: it is a
-            // property of *this host's* last launch, and the diagnostic report asks for it
-            // while the engine is running (not only at the exit it captures). Written before
-            // the process exists, so a run that dies immediately still names its entry.
-            lastEngineEntry = entry
-
+            lastEngineEntry = chosen.first
             launchOptions = launch
 
-            // 启动 sdk-host（不再是 pi 的 RPC 入口）。proot 与 proroot 共用这一条命令
-            // （docs/sdk-host/runtimes.md）；用户的启动前设置不再拼成命令行 flag，而是在握手后
-            // 以结构化参数交给 `session.open`（见下面的 `startHost`、`PiLaunchOptions.toOpenArgs`）。
-            // `entry`（打包版/解包版）只用来确认引擎已安装：宿主自己的 `loadSdk` 优先用 bundle、
-            // 缺了回退 dist（`sdkVia`），不需要 App 再替它挑。
             val guestArgv = SdkHostLaunch.argv(
                 cwd = guestWorkspace,
-                agentDir = guestAgentDir,
-                sessionDir = "$guestAgentDir/sessions",
+                agentDir = targetGuestAgentDir,
+                sessionDir = targetSessionDir,
                 piDir = engineRoot,
                 entry = sdkHostEntryFile ?: SdkHostLaunch.GUEST_ENTRY,
                 androidExtensions = true,
             )
 
-            // The engine is the largest and most latency-sensitive guest process —
-            // Node plus pi, and the thing the user waits for on every cold start — so
-            // it is the first caller that takes the optional proroot runtime
-            // (`RuntimeSelection`). The install/maintenance paths deliberately do not;
-            // see that class's KDoc for where the line is drawn and why.
             val selection = RuntimeSelection.of(appContext, paths)
-            // **内部工作区没有任何额外 bind** (2026-09-23)。引擎的 cwd
-            // (`/workspace/pi/workspaces/<name>`) 与 pi 的家 (`/root/.pi/agent`) 的拼法
-            // 就是它们在 rootfs 里的宿主目录，靠根前缀就能到，不需要挂载。那两个 bind
-            // 正是让 `git` 在 proroot 下不可用的东西：`scandir`/`mkstemp`/`mkdtemp` 在
-            // 任何"宿主源是本应用私有目录"的 bind 下都返回 `ENOENT`
-            //，而 `.git/tXXXXXX` 就创建在工作区里。
-            //
-            // **外部工作区（用户在手机上选的 `/storage/...` 目录）相反：必须有 bind。**
-            // `GuestWorkspacePath.under` 把它们映射成 `/workspace/storage/emulated/0/Foo`，
-            // 而那个路径在 rootfs 里并不存在 —— 没有 bind 时 pi 的 `chdir` 失败、进程立刻
-            // 退出，界面就是「切换工作区失败」，而且**重试永远同一结果**（映射是确定的）。
-            // 2026-11-02 用户报的就是这个：选手机目录 → 引擎起不来 → 以为只能重建。
-            //
-            // 挂载点必须先在 rootfs 里存在：proot/proroot 不会替我们创建 `-b` 的目标。
-            // 内部项目和 `/storage/emulated/0`（`GuestRecipe.binds` 已在启动时挂好）都无需额外 bind；
-            // 只有真正未挂载的外部卷（例如可移除 SD 卡）才需要加 `-b` 挂载。
             val externalEntries = preSpawnExternalEntries
                 .filter { it.external && it.available && it.host.isDirectory }
             val extraBinds = buildList {
@@ -711,32 +576,13 @@ class PiEngineHost(private val appContext: Context) {
             }
             boundExternalHostPaths = extraBinds.map { it.first }.toSet()
             val extraEnv = mapOf(
-                // pi's file surface is 1:1 with a desktop install, so settings,
-                // skills, extensions and themes are interchangeable with one.
-                "PI_CODING_AGENT_DIR" to guestAgentDir,
-                "PI_CODING_AGENT_SESSION_DIR" to "$guestAgentDir/sessions",
-                // The app owns update checks; pi's own would be a surprise network
-                // call from inside a phone app.
+                "PI_CODING_AGENT_DIR" to targetGuestAgentDir,
+                "PI_CODING_AGENT_SESSION_DIR" to targetSessionDir,
                 "PI_SKIP_VERSION_CHECK" to "1",
-                // Where the device-bridge extension finds its bearer token. The
-                // extension also probes this path and $PI_CODING_AGENT_DIR on its
-                // own, so this is the explicit form of a contract that already
-                // works — kept because an env var is visible in `env` output when
-                // someone has to debug why the bridge looks absent.
-                "PI_ANDROID_BRIDGE_FILE" to "/root/.pi/device-bridge.json",
-                // **打包入口（`dist/bundle/index.js`）上启用 `NODE_COMPILE_CACHE`。**
-                // 早期在未打包的 `dist/cli.js`（969 个模块）上测过无效，因为当时瓶颈是 proot 下
-                // 4000 次路径翻译 syscall 而非 V8 编译。切到单文件 `dist/bundle/index.js` 后，
-                // 实测热缓存能省掉 ~12–15% 的 bundle 解析编译耗时（ARM64 移动端收益更大）。
-                // 放在 `<rootfs>/tmp/` 内：跨冷启动持久化、重建运行时自动随易失树清空，不污染用户 agentDir。
-                "NODE_COMPILE_CACHE" to "/tmp/pi-node-compile-cache",
-                // The user-chosen pre-spawn knobs. `PiLaunchOptions.environment`
-                // only ever adds keys — pi tests some of them for presence, so a
-                // "0" would be worse than omitting them.
+                "PI_ANDROID_BRIDGE_FILE" to targetBridgeFile,
+                "NODE_COMPILE_CACHE" to activeLayout.guestNodeCompileCache,
             ) + launch.environment()
 
-            // pi works relative to its cwd and stores sessions per cwd, so the guest
-            // must start in the workspace rather than at /.
             val storage = android.os.Environment.getExternalStorageDirectory()
             val firstPlan = selection.planDirect(
                 guestArgv = guestArgv,
@@ -744,14 +590,20 @@ class PiEngineHost(private val appContext: Context) {
                 storage = storage,
                 extraBinds = extraBinds,
                 extraEnv = extraEnv,
+                engineOverride = targetEngineOverride,
             )
-            // Armed **before** the process exists: the handle identifies this launch
-            // by the config table proroot writes afterwards, matched to this plan's
-            // token, which is the only way to learn the launcher's pid on this platform
-            // (`ProrootLaunchHandle`). Without it the engine's guest tree could not be
-            // reaped at all — proroot rejects `--kill-on-exit` and
-            // `PiEngineSession.close()` only destroys the direct child, so every stop
-            // would leave `bash` and a Node engine behind.
+            // If user explicitly requested an engine (e.g. Chroot) whose prerequisites are missing,
+            // fail explicitly rather than silently pretending the switch succeeded on Proot.
+            if (targetEngineOverride != null && firstPlan.engine != targetEngineOverride) {
+                val reason = firstPlan.notes.drop(1).joinToString("；")
+                    .ifBlank { "${targetEngineOverride.name.lowercase()} 当前不可用" }
+                return@withContext Boot.Failed(
+                    message = "无法切换到 ${targetEngineOverride.name.lowercase()}",
+                    detail = reason,
+                    system = app.pi.runtime.termux.GuestSystem.Ubuntu,
+                )
+            }
+
             var engineHandle = firstPlan.armHandle(paths)
             val first = runCatching {
                 PiEngineSession.spawn(
@@ -761,14 +613,11 @@ class PiEngineHost(private val appContext: Context) {
                     scope = scope,
                 )
             }
-            var prorootSpawnError: Throwable? = null
             var actualEngine = firstPlan.engine
             val spawned = first.recoverCatching { error ->
-                if (!firstPlan.usingExperimental) throw error
-                prorootSpawnError = error
-                // Clear handle on fallback to proot so we never stall 1.5 s polling for a dead launcher PID.
+                // Explicit engine switch: surface the exact failure instead of silently switching to Proot.
+                if (targetEngineOverride != null || !firstPlan.usingExperimental) throw error
                 engineHandle = null
-                selection.recordEngineFailure("${error::class.java.simpleName}: ${error.message}")
                 val retry = selection.planDirect(
                     guestArgv = guestArgv,
                     cwd = guestWorkspace,
@@ -790,21 +639,45 @@ class PiEngineHost(private val appContext: Context) {
                 onSuccess = { session ->
                     activeSystem = app.pi.runtime.termux.GuestSystem.Ubuntu
                     activeEngine = actualEngine
-                    if (firstPlan.usingExperimental && actualEngine == firstPlan.engine) {
-                        selection.recordEngineSuccess()
-                    }
                     session.onRecordProblem = { message -> Log.w(TAG, message) }
-                    // O(1) direct PID fast path from Process; never stalls 1.5 s on fast-exiting launches.
                     val handleForSession = engineHandle
                     handleForSession?.resolveLauncherPid(process = session.rawProcess)
                     engineLaunch = handleForSession
+                    session.startHost(launch.toOpenArgs(sessionDir = targetSessionDir))
+
+                    if (awaitHandshake) {
+                        val handshake = session.awaitHandshake()
+                        if (handshake.isFailure) {
+                            val err = handshake.exceptionOrNull()
+                            val capturedStderr = session.stderrSnapshot()
+                            val tree = captureEngineTree(handleForSession)
+                            runCatching { session.close() }
+                            reapEngineTree(tree, handleForSession, "握手失败回收进程树")
+                            engineLaunch = null
+                            activeEngine = null
+                            publish(null)
+                            val detailText = buildString {
+                                append(err?.message ?: "宿主握手失败")
+                                if (capturedStderr.isNotBlank() && !contains(capturedStderr.take(80))) {
+                                    append("\n").append(capturedStderr.takeLast(800))
+                                }
+                            }
+                            return@withContext Boot.Failed(
+                                message = "Ubuntu 引擎启动失败（${actualEngine.name.lowercase()}）",
+                                detail = detailText,
+                                system = app.pi.runtime.termux.GuestSystem.Ubuntu,
+                                cause = err,
+                            )
+                        }
+                    }
+
                     exitWatcherJob?.cancel()
                     exitWatcherJob = scope.launch {
                         val end = session.state.first {
                             it == PiEngineSession.EngineState.Stopped ||
                                 it == PiEngineSession.EngineState.Failed
                         }
-                        if (end == PiEngineSession.EngineState.Failed) {
+                        if (end == PiEngineSession.EngineState.Failed && !session.wasIntentionalClose) {
                             app.pi.runtime.PiCrashStore.recordEngineExit(
                                 paths = paths,
                                 engineName = actualEngine.name,
@@ -816,85 +689,32 @@ class PiEngineHost(private val appContext: Context) {
                         if (handleForSession?.launcherPid != null && engineLaunch === handleForSession) {
                             val tree = captureEngineTree(handleForSession)
                             reapEngineTree(tree, handleForSession, "引擎自行结束（$end）")
-                            if (session.lastExitCode?.let { ProrootExecProbe.isLaunchFailure(it) } == true) {
-                                autopsyProrootFailure(
-                                    selection = selection,
-                                    storage = android.os.Environment.getExternalStorageDirectory(),
-                                    exitCode = session.lastExitCode,
-                                    launcherSource = session.stderrSnapshot(),
-                                    cwd = guestWorkspace,
-                                    extraBinds = extraBinds,
-                                )
-                            }
                             if (engineLaunch === handleForSession) engineLaunch = null
                         }
                     }
                     publish(session)
-                    session.startHost(launch.toOpenArgs(sessionDir = "$guestAgentDir/sessions"))
                     Boot.Ready(session)
                 },
                 onFailure = { error ->
-                    // Fail closed: whoever was holding the previous session must not keep
-                    // talking to a process that is no longer the engine.
                     publish(null)
-                    // If the first attempt was proroot and it never produced a process, run
-                    // the autopsy here: this is the `Boot.Failed` the failure card renders,
-                    // and "无法启动 pi 引擎 / Java 异常名" alone says nothing about *why* the
-                    // runtime refused.
-                    if (firstPlan.usingProroot && prorootSpawnError != null) {
-                        autopsyProrootFailure(
-                            selection = selection,
-                            storage = storage,
-                            exitCode = null,
-                            launcherSource = prorootSpawnError?.message,
-                            cwd = guestWorkspace,
-                            extraBinds = extraBinds,
-                        )
-                    }
                     Boot.Failed(
-                        "无法启动 pi 引擎",
-                        buildString {
-                            append("${error::class.java.simpleName}: ${error.message}")
-                            lastProrootForensics?.let { forensics ->
-                                append("\n\n")
-                                forensics.forEach { line -> append(line).append('\n') }
-                            }
-                        }.trimEnd(),
+                        message = "无法启动 Ubuntu 引擎（${actualEngine.name.lowercase()}）",
+                        detail = "${error::class.java.simpleName}: ${error.message}",
+                        system = app.pi.runtime.termux.GuestSystem.Ubuntu,
+                        cause = error,
                     )
                 },
             )
         }
 
-    /**
-     * Stop the running engine and bring a fresh one up — the app's substitute for
-     * `/reload` (see the class KDoc for why `/reload` is unreachable over RPC).
-     *
-     * Ordering matters and is not negotiable: the old process is closed **before**
-     * the new one is spawned, because two engines on one cwd both write the same
-     * session JSONL and both load the same extensions into two processes.
-     *
-     * @param reason free text for the failure messages, e.g. "安装 npm:foo 后重载扩展".
-     * @param allowInterrupt the user has explicitly accepted that the in-flight turn
-     *        will be killed. Without it, a running turn is a refusal, never an
-     *        interruption.
-     * @param launch the process configuration for the **new** engine. Null replays
-     *        the set the running one was started with, which is what a restart
-     *        asked for by an install wants. A caller that changed one of pi's
-     *        process knobs must pass the new set here: those knobs are read only
-     *        when the process starts ([PiLaunchOptions]), so replaying the old set
-     *        would silently keep the old behaviour and report success.
-     * @param workspaceProvider the workspace for the **new** engine. Defaults to
-     *        [WorkspaceStore]'s current one, exactly like [boot]. A workspace
-     *        switch passes the target directory here, so the engine's new cwd is
-     *        the caller's decision rather than something read back out of a
-     *        settings file that might not have been written yet.
-     */
     suspend fun restart(
         reason: String,
         workspaceProvider: () -> File = { WorkspaceStore.currentHost(appContext) },
         allowInterrupt: Boolean = false,
         revision: String? = null,
         launch: PiLaunchOptions? = null,
+        targetEngineOverride: app.pi.runtime.GuestEngine? = null,
+        awaitHandshake: Boolean = false,
         onStep: (RuntimeProvisioner.Step) -> Unit = {},
     ): Restart = withContext(Dispatchers.IO) {
         lifecycleLock.withLock {
@@ -927,7 +747,16 @@ class PiEngineHost(private val appContext: Context) {
                 _session.value = null
             }
 
-            return@withLock when (val boot = bootLocked(resolvedRevision, workspaceProvider, onStep, launch ?: launchOptions)) {
+            return@withLock when (
+                val boot = bootLocked(
+                    revision = resolvedRevision,
+                    workspaceProvider = workspaceProvider,
+                    onStep = onStep,
+                    launch = launch ?: launchOptions,
+                    targetEngineOverride = targetEngineOverride,
+                    awaitHandshake = awaitHandshake,
+                )
+            ) {
                 is Boot.Ready -> Restart.Ok(boot.session, replaced = current != null)
                 is Boot.Failed -> Restart.Failed(
                     message = "重启失败：${boot.message}",
@@ -1078,6 +907,8 @@ class PiEngineHost(private val appContext: Context) {
         onStep: (RuntimeProvisioner.Step) -> Unit,
         launch: PiLaunchOptions,
         rebuild: Boolean,
+        repair: Boolean = false,
+        awaitHandshake: Boolean = false,
     ): Boot = withContext(Dispatchers.IO) {
         val termuxPaths = activeLayout.termux
         val provisionError = runCatching {
@@ -1085,6 +916,7 @@ class PiEngineHost(private val appContext: Context) {
                 revision = revision,
                 apkStamp = apkStamp(),
                 rebuild = rebuild,
+                repair = repair,
                 onStep = onStep,
             )
         }.exceptionOrNull()
@@ -1154,13 +986,37 @@ class PiEngineHost(private val appContext: Context) {
                 activeEngine = null
                 session.onRecordProblem = { message -> Log.w(TAG, message) }
                 engineLaunch = null
+                session.startHost(launch.toOpenArgs(sessionDir = sessionDir))
+
+                if (awaitHandshake) {
+                    val handshake = session.awaitHandshake()
+                    if (handshake.isFailure) {
+                        val err = handshake.exceptionOrNull()
+                        val capturedStderr = session.stderrSnapshot()
+                        runCatching { session.close() }
+                        publish(null)
+                        val detailText = buildString {
+                            append(err?.message ?: "Termux 宿主握手失败")
+                            if (capturedStderr.isNotBlank() && !contains(capturedStderr.take(80))) {
+                                append("\n").append(capturedStderr.takeLast(800))
+                            }
+                        }
+                        return@withContext Boot.Failed(
+                            message = "Termux 引擎启动失败",
+                            detail = detailText,
+                            system = app.pi.runtime.termux.GuestSystem.Termux,
+                            cause = err,
+                        )
+                    }
+                }
+
                 exitWatcherJob?.cancel()
                 exitWatcherJob = scope.launch {
                     val end = session.state.first {
                         it == PiEngineSession.EngineState.Stopped ||
                             it == PiEngineSession.EngineState.Failed
                     }
-                    if (end == PiEngineSession.EngineState.Failed) {
+                    if (end == PiEngineSession.EngineState.Failed && !session.wasIntentionalClose) {
                         app.pi.runtime.PiCrashStore.recordEngineExit(
                             paths = paths,
                             engineName = "Termux",
@@ -1171,7 +1027,6 @@ class PiEngineHost(private val appContext: Context) {
                     }
                 }
                 publish(session)
-                session.startHost(launch.toOpenArgs(sessionDir = sessionDir))
                 Boot.Ready(session)
             },
             onFailure = { error ->

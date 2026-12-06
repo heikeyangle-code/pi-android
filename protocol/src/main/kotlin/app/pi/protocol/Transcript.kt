@@ -1196,58 +1196,39 @@ class TranscriptReducer(
 
     fun onUserPrompt(text: String, images: List<PiImage> = emptyList()): TranscriptChange {
         val ts = now()
+        val hadDayBefore = items.size
         maybeDaySeparator(ts)
+        val dayAdded = items.size > hadDayBefore
         val before = items.size
         val change = projectUser(text, images, ts) { prefix -> nextKey(prefix) }
-        // Remember the optimistic row(s) so pi's own `message_end` for this send is
-        // recognised as a confirmation instead of appended as a second bubble (see
-        // [onUserMessageEnd]). The position is kept as well as the text: a pasted
-        // skill block projects to a card, and a rewrite has to be able to take
-        // exactly those rows back out.
         val count = items.size - before
         if (count > 0) {
-            pendingUserEchoes.addLast(PendingUserEcho(text, before, count))
+            pendingUserEchoes.addLast(
+                PendingUserEcho(
+                    text = text,
+                    start = before,
+                    count = count,
+                    imageCount = images.size,
+                    addedDaySeparator = dayAdded,
+                ),
+            )
         }
         return change
     }
 
-    /**
-     * Fold a `role: "user"` `message_end`.
-     *
-     * pi draws the user's row from this event, not from the editor buffer: on
-     * `message_start` with `role === "user"` its TUI calls
-     * `addMessageToChat(event.message)` (`modes/interactive/interactive-mode.ts:3222-3225`),
-     * and the event is whatever pi actually queued — the app's own prompt, an
-     * extension's `pi.sendUserMessage()` (`core/agent-session.ts:1569-1605`), or a
-     * `steer`/`follow_up` message delivered at a turn boundary
-     * (`core/agent-session.ts:1444-1474` -> `packages/agent/src/agent-loop.ts:200-208`).
-     * The app additionally echoes locally for instant feedback (F1), so this
-     * branch has to tell the two apart: a matching pending echo is a confirmation
-     * and must not create a row, anything else is a message the app never showed
-     * and is projected through the same [projectUser] path history replay uses.
-     *
-     * Text is matched before position because a rejected prompt (no model, no
-     * auth) produces no event at all and would otherwise leave a stale echo at
-     * the head of the queue, swallowing the next unrelated message.
-     */
     private fun onUserMessageEnd(
         text: String,
         images: List<PiImage>,
         fallback: TranscriptChange,
     ): TranscriptChange {
-        val matching = pendingUserEchoes.indexOfFirst { it.text == text }
+        val matching = pendingUserEchoes.indexOfFirst { echo ->
+            echo.text == text && (text.isNotEmpty() || echo.imageCount == images.size)
+        }
         if (matching >= 0) {
             pendingUserEchoes.removeAt(matching)
             return fallback
         }
         if (pendingUserEchoes.isNotEmpty()) {
-            // Same send, different text: pi rewrote it on the way in
-            // (`_expandSkillCommand` / `expandPromptTemplate`,
-            // `core/agent-session.ts:1211-1216`, or an `input` handler's
-            // `transform`). pi's own row shows this event, skill split included
-            // (`modes/interactive/interactive-mode.ts:3631-3650`), so the optimistic
-            // rows are replaced by the same projection history replay uses — never
-            // appended, which would render one send as two bubbles.
             return replaceEchoWithProjection(pendingUserEchoes.removeFirst(), text, images)
         }
         if (text.isEmpty() && images.isEmpty()) return fallback
@@ -1502,8 +1483,11 @@ class TranscriptReducer(
         // optimistic row's echo must not stay in the queue: it would otherwise be
         // consumed by the next unrelated user message and hide it.
         is PiEvent.Response -> {
-            if (!event.success && event.command in ECHOED_COMMANDS) pendingUserEchoes.clear()
-            TranscriptChange.None
+            if (!event.success && event.command in ECHOED_COMMANDS) {
+                retractRejectedEchoes()
+            } else {
+                TranscriptChange.None
+            }
         }
 
         // Anything newer than this build. A handful of entry-shaped types are
@@ -2514,6 +2498,114 @@ class TranscriptReducer(
         return if (items.isEmpty()) TranscriptChange.None else TranscriptChange.Appended(items.lastIndex)
     }
 
+    /**
+     * Losslessly prepend an older history page ahead of the existing transcript rows — without
+     * wiping newer messages or interrupting an in-flight streaming turn at the tail.
+     *
+     * Projects [olderEntries] in an isolated reducer, deduplicates keys, reconciles the boundary
+     * [DateSeparator] when the older page and existing head fall on the same calendar day, shifts
+     * all live index maps by the exact head delta, and leaves tail streaming state untouched.
+     *
+     * @return net number of items inserted at the head (0 if nothing was added).
+     */
+    fun prependOlderHistory(olderEntries: List<JsonObject>): Int {
+        if (olderEntries.isEmpty()) return 0
+        val older = TranscriptReducer(messageDeltaThrottleMs = 0L, now = now).also {
+            it.seedFromHistory(olderEntries)
+        }
+        return prependPrepared(older)
+    }
+
+    /**
+     * Merges a pre-projected [older] reducer ahead of [items]. Separating projection from adoption
+     * allows callers (`PiEngineSession.prependHistory`) to fold JSON on `Dispatchers.Default` and
+     * only hold `transcriptLock` for the O(n) list prepend + index shift.
+     */
+    fun prependPrepared(older: TranscriptReducer): Int {
+        if (older.items.isEmpty()) return 0
+        val existingKeys = items.mapTo(HashSet(items.size)) { it.key }
+        val toInsert = ArrayList<TranscriptItem>(older.items.size)
+        for (raw in older.items) {
+            when {
+                raw is DateSeparator -> {
+                    val safeKey = if (raw.key in existingKeys) nextKey("date") else raw.key
+                    existingKeys += safeKey
+                    toInsert += if (safeKey == raw.key) raw else raw.copy(key = safeKey)
+                }
+                raw.key !in existingKeys -> {
+                    existingKeys += raw.key
+                    toInsert += raw
+                }
+            }
+        }
+        while (toInsert.isNotEmpty() && toInsert.last() is DateSeparator) {
+            toInsert.removeAt(toInsert.lastIndex)
+        }
+        if (toInsert.isEmpty()) return 0
+
+        // Reconcile boundary DateSeparator: if the head of existing items is a DateSeparator on the
+        // same calendar day as the tail of the newly prepended page, drop the redundant separator.
+        val dropExistingHeadSep = items.firstOrNull() is DateSeparator &&
+            epochDay(items.first().ts) == epochDay(toInsert.last().ts)
+        if (dropExistingHeadSep) {
+            items.removeAt(0)
+        }
+        val delta = toInsert.size - if (dropExistingHeadSep) 1 else 0
+
+        items.addAll(0, toInsert)
+        shiftIndices(delta)
+
+        // Populate tool/diff lookup maps for older items without overwriting live tail entries.
+        for ((index, item) in toInsert.withIndex()) {
+            when (item) {
+                is ToolCall -> if (item.toolCallId.isNotEmpty() && item.toolCallId !in toolIndexByCallId) {
+                    toolIndexByCallId[item.toolCallId] = index
+                }
+                is ToolDiff -> {
+                    val callId = item.toolCallId
+                    if (!callId.isNullOrEmpty() && callId !in diffIndexByCallId) {
+                        diffIndexByCallId[callId] = index
+                    }
+                }
+                else -> Unit
+            }
+        }
+        if (currentDay == null) {
+            currentDay = epochDay(items.last().ts)
+        }
+        return delta
+    }
+
+    private fun shiftIndices(delta: Int) {
+        if (delta == 0) return
+        fun shiftMap(map: MutableMap<*, Int>) {
+            @Suppress("UNCHECKED_CAST")
+            val typed = map as MutableMap<Any?, Int>
+            for (k in typed.keys.toList()) {
+                val old = typed[k] ?: continue
+                typed[k] = old + delta
+            }
+        }
+        shiftMap(toolIndexByCallId)
+        shiftMap(diffIndexByCallId)
+        shiftMap(textIndexByContentIndex)
+        shiftMap(thinkingIndexByContentIndex)
+        shiftMap(settledThinkingIndexByContentIndex)
+        runningCompactionIndex = runningCompactionIndex?.let { it + delta }
+        summarizationNoticeIndex = summarizationNoticeIndex?.let { it + delta }
+        suppressedToolUpdate = suppressedToolUpdate?.let { it + delta }
+        if (suppressedMessageIndices.isNotEmpty()) {
+            val shifted = suppressedMessageIndices.map { it + delta }
+            suppressedMessageIndices.clear()
+            suppressedMessageIndices.addAll(shifted)
+        }
+        if (pendingUserEchoes.isNotEmpty()) {
+            val shifted = pendingUserEchoes.map { it.copy(start = it.start + delta) }
+            pendingUserEchoes.clear()
+            pendingUserEchoes.addAll(shifted)
+        }
+    }
+
     /** [turnUsage] over a session log: assistant messages after the last user entry. */
     private fun turnUsageOf(entries: List<JsonObject>): TokenUsage? {
         val lastUser = entries.indexOfLast { entry ->
@@ -2998,10 +3090,42 @@ class TranscriptReducer(
     }
 
     /**
+     * Retract unconfirmed trailing optimistic user rows when the host rejects a prompt before
+     * accepting it, so no ghost bubble stays in the chat. Only removes rows strictly at the
+     * tail of [items] so earlier indices (tool/diff maps) can never shift.
+     */
+    private fun retractRejectedEchoes(): TranscriptChange {
+        var firstRemoved: Int? = null
+        while (pendingUserEchoes.isNotEmpty()) {
+            val echo = pendingUserEchoes.removeLast()
+            if (echo.start + echo.count == items.size && echo.start >= 0) {
+                repeat(echo.count) { items.removeAt(echo.start) }
+                var removedIdx = echo.start
+                if (echo.addedDaySeparator && items.lastOrNull() is DateSeparator) {
+                    items.removeAt(items.lastIndex)
+                    removedIdx = items.size
+                }
+                firstRemoved = firstRemoved?.let { minOf(it, removedIdx) } ?: removedIdx
+            }
+        }
+        if (firstRemoved != null) {
+            currentDay = items.lastOrNull()?.let { epochDay(it.ts) }
+            return TranscriptChange.RemovedFrom(firstRemoved)
+        }
+        return TranscriptChange.None
+    }
+
+    /**
      * One optimistic user row (or row group) awaiting pi's confirming
      * `message_end`: the text that was echoed, and where its projection landed.
      */
-    private data class PendingUserEcho(val text: String, val start: Int, val count: Int)
+    private data class PendingUserEcho(
+        val text: String,
+        val start: Int,
+        val count: Int,
+        val imageCount: Int = 0,
+        val addedDaySeparator: Boolean = false,
+    )
 
     private companion object {
 

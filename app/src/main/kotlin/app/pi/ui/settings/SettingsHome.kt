@@ -1,13 +1,20 @@
 package app.pi.ui.settings
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -19,8 +26,12 @@ import androidx.compose.runtime.setValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
 import app.pi.i18n.PiLocale
 import app.pi.i18n.tr
 import app.pi.ui.PiTopBar
@@ -45,6 +56,7 @@ import app.pi.ui.theme.piStagger
 import app.pi.update.AppUpdater
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonPrimitive
 
 /**
  * 设置首页：1 张焦点卡（模型与供应商）+ 4 个清晰视觉分组，所有高频入口直达（无嵌套「其他」中间页）。
@@ -60,6 +72,7 @@ fun SettingsHome(
     onOpenGroup: (String) -> Unit,
     onOpenKey: ((String) -> Unit)? = null,
     onOpenModels: (() -> Unit)? = null,
+    activeModelLabel: String? = null,
     freshness: Int = 0,
     onOpenRuntime: (() -> Unit)? = null,
     runtimeSummary: String? = null,
@@ -218,14 +231,15 @@ fun SettingsHome(
                 }
             }
 
-            // The one thing this screen is *for*: pick the model you talk to. It is
-            // the only raised, accent-rimmed surface on the page, so the eye has
-            // somewhere to land before it starts reading rows.
+            // 首页焦点卡：实时呈现当前会话/默认模型与思考等级，直达供应商与模型配置。
+            val heroModelStatus = remember(store, activeModelLabel, freshness, PiLocale.isZh) {
+                resolveHomeModelStatus(store, activeModelLabel)
+            }
             val modelsEntry = onOpenModels?.let {
                 HomeEntry(
                     tr("模型与供应商", "Models & Providers"),
                     tr("订阅登录、API Key、自定义模型、思考等级与缓存", "Subscriptions, API keys, custom models, thinking level, and caching"),
-                    PiIcons.Timeline,
+                    PiIcons.Sparkles,
                     palette.accent,
                     it,
                     sharedRouteKey = "models",
@@ -235,6 +249,7 @@ fun SettingsHome(
                 item(key = "hero:models", contentType = "hero") {
                     HomeHeroCard(
                         entry = modelsEntry,
+                        status = heroModelStatus,
                         modifier = Modifier
                             .piStagger(index = 1, key = "hero:models", played = played)
                             .padding(bottom = PiSpacing.blockGap),
@@ -243,9 +258,9 @@ fun SettingsHome(
             }
 
             groupSection(
-                sectionKey = "models-conn",
-                label = tr("模型与连接", "Models & Connections"),
-                ids = emptyList(),
+                sectionKey = "ext-tools",
+                label = tr("扩展、MCP 与工具", "Extensions, MCP & Tools"),
+                ids = listOf("resources", "tools"),
                 lead = listOfNotNull(
                     onOpenMcp?.let {
                         HomeEntry(
@@ -258,9 +273,9 @@ fun SettingsHome(
                         )
                     },
                 ),
-                index = 1,
+                tint = palette.success,
+                index = 2,
             )
-            groupSection("ext-tools", tr("扩展与工具", "Extensions & Tools"), listOf("resources", "tools"), tint = palette.success, index = 2)
             groupSection("chat-prompts", tr("对话与外观", "Chat & Appearance"), listOf("prompts", "messages", "compaction", "retry", "appearance"), tint = palette.mdLink, index = 3)
 
             item(key = "section:system", contentType = "section") {
@@ -279,8 +294,8 @@ fun SettingsHome(
                             PiSettingsEntryRow(
                                 title = tr("引擎与运行环境", "Engine & Runtime"),
                                 supporting = runtimeSummary ?: tr(
-                                    "引擎状态、容器运行时（proot / proroot / tawcroot）、工具链自检与诊断报告",
-                                    "Engine status, container runtime (proot / proroot / tawcroot), self-check & diagnostics",
+                                    "Ubuntu 24.04 / Termux 双系统、容器引擎、环境自检与诊断报告",
+                                    "Ubuntu 24.04 / Termux dual-system, container engines, self-check & diagnostics",
                                 ),
                                 onClick = onOpenRuntime,
                                 leadingIcon = PiIcons.Memory,
@@ -399,8 +414,8 @@ private fun buildCustomSearchEntries(): List<CustomSearchEntry> = listOf(
     CustomSearchEntry(
         routeKey = "hub:runtime",
         title = tr("引擎与运行环境", "Engine & Runtime"),
-        subtitle = tr("proot / proroot / tawcroot、后台保活、自检与诊断报告", "proot / proroot / tawcroot, keep-alive, self-check & diagnostics"),
-        keywords = "proot proroot tawcroot runtime engine diagnostics report",
+        subtitle = tr("Ubuntu / Termux 双系统、容器引擎、环境自检与诊断报告", "Ubuntu / Termux dual-system, container engines, self-check & diagnostics"),
+        keywords = "ubuntu termux bionic chroot root proot proroot tawcroot runtime engine diagnostics report 双系统 容器 引擎 诊断 自检 维护",
     ),
     CustomSearchEntry(
         routeKey = "hub:update",
@@ -459,25 +474,69 @@ private fun sharedRouteKeyForGroup(groupId: String): String = when (groupId) {
  * step of depth, an accented icon well and the heading role is what turns a stack
  * of ten equal cards into a page with a first thing to look at.
  */
+private data class HomeModelStatus(
+    val modelLabel: String?,
+    val thinkingLabel: String?,
+    val isLive: Boolean,
+)
+
+private fun resolveHomeModelStatus(store: PiSettingsStore, activeModelLabel: String?): HomeModelStatus {
+    val live = activeModelLabel?.trim()?.takeIf { it.isNotEmpty() }
+    val defaultModel = (store.read("defaultModel") as? JsonPrimitive)?.takeIf { it.isString }?.content?.trim().orEmpty()
+    val defaultProvider = (store.read("defaultProvider") as? JsonPrimitive)?.takeIf { it.isString }?.content?.trim().orEmpty()
+    val configured = when {
+        defaultProvider.isNotEmpty() && defaultModel.isNotEmpty() -> "$defaultProvider / $defaultModel"
+        defaultModel.isNotEmpty() -> defaultModel
+        else -> null
+    }
+    val thinkingRaw = (store.read("defaultThinkingLevel") as? JsonPrimitive)?.takeIf { it.isString }?.content?.trim().orEmpty()
+    val thinkingText = when (thinkingRaw) {
+        "off" -> tr("思考关", "Thinking off")
+        "minimal" -> tr("极简思考", "Minimal")
+        "low" -> tr("轻度思考", "Low")
+        "medium" -> tr("标准思考", "Medium")
+        "high" -> tr("深度思考", "High")
+        "xhigh" -> tr("极深思考", "Extra high")
+        "max" -> tr("最大思考", "Max")
+        else -> null
+    }
+    return HomeModelStatus(
+        modelLabel = live ?: configured,
+        thinkingLabel = thinkingText,
+        isLive = live != null,
+    )
+}
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun HomeHeroCard(entry: HomeEntry, modifier: Modifier = Modifier) {
+private fun HomeHeroCard(
+    entry: HomeEntry,
+    status: HomeModelStatus,
+    modifier: Modifier = Modifier,
+) {
     val accent = PiTheme.palette.accent
+    val isDark = PiTheme.isDark
+    val cardBg = lerp(
+        MaterialTheme.colorScheme.surfaceContainerLow,
+        accent,
+        if (isDark) 0.10f else 0.055f,
+    )
     Column(
         modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = PiSettingsMetrics.pageHorizontal)
             .piInteractiveSurface(
-                depth = PiDepth.Raised,
+                depth = PiDepth.Card,
                 shape = PiShapes.card,
-                containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-                borderColor = accent.copy(alpha = 0.45f),
+                containerColor = cardBg,
+                borderColor = accent.copy(alpha = if (isDark) 0.36f else 0.30f),
+                borderWidth = 1.dp,
                 pressedScale = PiMotion.pressScaleSubtle,
                 haptic = PiHaptic.Click,
                 onClick = entry.onClick,
-            
             )
             .padding(PiSpacing.cardPadding),
-        verticalArrangement = Arrangement.spacedBy(PiSpacing.inner),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -490,30 +549,76 @@ private fun HomeHeroCard(entry: HomeEntry, modifier: Modifier = Modifier) {
                 tone = accent,
                 shape = PiShapes.cardInner,
             )
-            Text(
-                text = entry.title,
-                modifier = Modifier
-                    .weight(1f)
-                    .then(settingsSharedTitleModifier(entry.sharedRouteKey)),
-                style = PiType.sectionTitle,
-                color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Text(
+                    text = entry.title,
+                    modifier = settingsSharedTitleModifier(entry.sharedRouteKey),
+                    style = PiType.sectionTitle,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = entry.supporting,
+                    style = PiType.caption,
+                    color = PiTheme.palette.muted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
             PiIcon(
                 icon = PiIcons.ChevronRight,
                 size = PiIconSize.Control,
-                tint = PiTheme.palette.muted,
+                tint = accent.copy(alpha = 0.85f),
                 contentDescription = null,
             )
         }
-        Text(
-            text = entry.supporting,
-            style = PiType.caption,
-            color = PiTheme.palette.muted,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-        )
+        if (status.modelLabel != null || status.thinkingLabel != null) {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                status.modelLabel?.let { modelText ->
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(accent.copy(alpha = if (isDark) 0.18f else 0.12f))
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(6.dp)
+                                .clip(CircleShape)
+                                .background(if (status.isLive) accent else PiTheme.palette.muted),
+                        )
+                        Text(
+                            text = modelText,
+                            style = PiType.caption.copy(fontWeight = FontWeight.SemiBold),
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+                status.thinkingLabel?.let { thinkingText ->
+                    Text(
+                        text = thinkingText,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.78f))
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                        style = PiType.caption.copy(fontWeight = FontWeight.Medium),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                    )
+                }
+            }
+        }
     }
 }
 

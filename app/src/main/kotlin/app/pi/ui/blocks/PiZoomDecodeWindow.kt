@@ -534,3 +534,154 @@ internal fun Flow<ZoomProbe?>.settledProbes(settleMillis: Long): Flow<ZoomProbe>
         delay(settleMillis)
         emit(probe)
     }
+
+// ------------------------------------------------------------------ 视口手势与 EXIF 区域换算 ----
+
+/** Result of applying a viewport-space transform (pinch/pan or double-tap) to the viewer layer. */
+internal data class ViewportTransform(
+    val scale: Float,
+    val panX: Float,
+    val panY: Float,
+)
+
+/**
+ * Standard mobile gallery double-tap target magnification:
+ *  - High-resolution photos: smooth ~2.75× reading magnification (instead of an abrupt 8× jump
+ *    that destroys surrounding context; pinch still goes all the way up to [maxScale]).
+ *  - Smaller screenshots where `maxScale` is 2×: zooms to `maxScale`.
+ */
+internal fun doubleTapTargetScale(maxScale: Float, minScale: Float = 1f): Float {
+    val safeMax = maxScale.coerceAtLeast(minScale)
+    if (safeMax <= minScale) return minScale
+    return min(safeMax, max(2f, DOUBLE_TAP_PREFERRED_SCALE)).coerceIn(minScale, safeMax)
+}
+
+internal const val DOUBLE_TAP_PREFERRED_SCALE = 2.75f
+
+/**
+ * Applies a viewport-coordinate pinch + pan step centered on `(centroidX, centroidY)`.
+ *
+ * The image node (`fittedWidthPx × fittedHeightPx`) sits centered inside the viewport
+ * (`boxWidthPx × boxHeightPx`), transformed by `graphicsLayer(scaleX = s, scaleY = s,
+ * translationX = panX, translationY = panY)` around `TransformOrigin.Center`.
+ *
+ * Keeping the exact image pixel under `(centroidX, centroidY)` pinned under
+ * `(centroidX + panDeltaX, centroidY + panDeltaY)` yields:
+ *   `T_new = (centroid - center) * (1 - s_new / s_old) + T_old * (s_new / s_old) + panDelta`
+ * clamped cleanly to `[±panLimit(s_new, fitted, box)]` so the image never drifts away from
+ * the viewport edges.
+ */
+internal fun transformWithCentroid(
+    currentScale: Float,
+    currentPanX: Float,
+    currentPanY: Float,
+    zoomChange: Float,
+    panDeltaX: Float,
+    panDeltaY: Float,
+    centroidX: Float,
+    centroidY: Float,
+    fittedWidthPx: Float,
+    fittedHeightPx: Float,
+    boxWidthPx: Float,
+    boxHeightPx: Float,
+    minScale: Float = 1f,
+    maxScale: Float = 8f,
+): ViewportTransform {
+    val safeCurrent = if (currentScale.isFinite() && currentScale > 0f) currentScale else minScale
+    val safeZoom = if (zoomChange.isFinite() && zoomChange > 0f) zoomChange else 1f
+    val nextScale = (safeCurrent * safeZoom).coerceIn(minScale, max(minScale, maxScale))
+    if (nextScale <= 1.0001f) {
+        return ViewportTransform(scale = nextScale, panX = 0f, panY = 0f)
+    }
+    val ratio = nextScale / safeCurrent
+    val ux = centroidX - boxWidthPx / 2f
+    val uy = centroidY - boxHeightPx / 2f
+    val rawPanX = ux * (1f - ratio) + currentPanX * ratio + panDeltaX
+    val rawPanY = uy * (1f - ratio) + currentPanY * ratio + panDeltaY
+    val limitX = panLimit(nextScale, fittedWidthPx, boxWidthPx)
+    val limitY = panLimit(nextScale, fittedHeightPx, boxHeightPx)
+    return ViewportTransform(
+        scale = nextScale,
+        panX = rawPanX.coerceIn(-limitX, limitX),
+        panY = rawPanY.coerceIn(-limitY, limitY),
+    )
+}
+
+/**
+ * Target transform for a double-tap at viewport coordinates `(tapX, tapY)`:
+ *  - If already zoomed (`currentScale > 1.05f`), smoothly returns to centered `1×`.
+ *  - If at `1×`, zooms to [doubleTapTargetScale] while keeping the exact tapped image point
+ *    anchored under `(tapX, tapY)` (clamped within viewport bounds).
+ */
+internal fun doubleTapZoomTarget(
+    currentScale: Float,
+    tapX: Float,
+    tapY: Float,
+    fittedWidthPx: Float,
+    fittedHeightPx: Float,
+    boxWidthPx: Float,
+    boxHeightPx: Float,
+    minScale: Float = 1f,
+    maxScale: Float = 8f,
+): ViewportTransform {
+    if (currentScale > minScale + 0.05f) {
+        return ViewportTransform(scale = minScale, panX = 0f, panY = 0f)
+    }
+    val targetScale = doubleTapTargetScale(maxScale = maxScale, minScale = minScale)
+    return transformWithCentroid(
+        currentScale = minScale,
+        currentPanX = 0f,
+        currentPanY = 0f,
+        zoomChange = targetScale / minScale,
+        panDeltaX = 0f,
+        panDeltaY = 0f,
+        centroidX = tapX,
+        centroidY = tapY,
+        fittedWidthPx = fittedWidthPx,
+        fittedHeightPx = fittedHeightPx,
+        boxWidthPx = boxWidthPx,
+        boxHeightPx = boxHeightPx,
+        minScale = minScale,
+        maxScale = maxScale,
+    )
+}
+
+/** Normalized `0f..1f` progress of a vertical swipe-to-dismiss drag. */
+internal fun swipeDismissProgress(offsetYPx: Float, dismissDistancePx: Float): Float {
+    if (dismissDistancePx <= 0f || !offsetYPx.isFinite()) return 0f
+    return (kotlin.math.abs(offsetYPx) / dismissDistancePx).coerceIn(0f, 1f)
+}
+
+/**
+ * Maps an oriented-image source rectangle `[left, right) × [top, bottom)` back to raw stored
+ * pixel coordinates for `BitmapRegionDecoder.decodeRegion`, supporting all 8 EXIF orientations.
+ */
+internal fun orientedRectToStoredRect(
+    rect: SourceRect,
+    orientedWidth: Int,
+    orientedHeight: Int,
+    transform: app.pi.ui.screens.PiExifOrientation.Transform,
+): SourceRect {
+    val l = rect.left.coerceIn(0, max(0, orientedWidth - 1))
+    val t = rect.top.coerceIn(0, max(0, orientedHeight - 1))
+    val r = rect.right.coerceIn(l + 1, max(l + 1, orientedWidth))
+    val b = rect.bottom.coerceIn(t + 1, max(t + 1, orientedHeight))
+    return when (transform) {
+        app.pi.ui.screens.PiExifOrientation.Transform.NONE ->
+            SourceRect(l, t, r, b)
+        app.pi.ui.screens.PiExifOrientation.Transform.FLIP_H ->
+            SourceRect(orientedWidth - r, t, orientedWidth - l, b)
+        app.pi.ui.screens.PiExifOrientation.Transform.ROTATE_180 ->
+            SourceRect(orientedWidth - r, orientedHeight - b, orientedWidth - l, orientedHeight - t)
+        app.pi.ui.screens.PiExifOrientation.Transform.FLIP_V ->
+            SourceRect(l, orientedHeight - b, r, orientedHeight - t)
+        app.pi.ui.screens.PiExifOrientation.Transform.TRANSPOSE ->
+            SourceRect(t, l, b, r)
+        app.pi.ui.screens.PiExifOrientation.Transform.ROTATE_90_CW ->
+            SourceRect(t, orientedWidth - r, b, orientedWidth - l)
+        app.pi.ui.screens.PiExifOrientation.Transform.TRANSVERSE ->
+            SourceRect(orientedHeight - b, orientedWidth - r, orientedHeight - t, orientedWidth - l)
+        app.pi.ui.screens.PiExifOrientation.Transform.ROTATE_90_CCW ->
+            SourceRect(orientedHeight - b, l, orientedHeight - t, r)
+    }
+}

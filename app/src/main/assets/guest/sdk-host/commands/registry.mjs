@@ -2,7 +2,7 @@
  * 命令表。一条命令 = 一个名字 + 一个 `(args, call) => data` 函数。
  *
  * 命名规则：`<领域>.<动作>`，领域对应 App 里的一块功能（session / model / catalog / ui / packages …），
- * **不**对应 pi 的 RPC 命令名。旧 RPC 命令与新命令的对照表在 docs/sdk-host/rpc-to-host.md。
+ * 协议规范见 docs/sdk-host/protocol.md。
  *
  * 处理函数的契约：
  *  - 正常返回值 → `res.ok=true, data=返回值`（undefined 当成 {}）；

@@ -10,15 +10,16 @@ import app.pi.bridge.AppFileExport
 import app.pi.i18n.tr
 import app.pi.runtime.BootAudit
 import app.pi.runtime.DurableLayout
+import app.pi.runtime.EnvironmentCheck
 import app.pi.runtime.GuestEngine
-import app.pi.runtime.GuestToolProbe
 import app.pi.runtime.PiCrashStore
 import app.pi.runtime.PiPaths
 import app.pi.runtime.ProrootConfigSweep
-import app.pi.runtime.ProrootProbeNarrative
 import app.pi.runtime.RuntimeChoice
+import app.pi.runtime.RuntimePreferences
 import app.pi.runtime.RuntimeProvisioner
 import app.pi.runtime.RuntimeSelection
+import app.pi.runtime.termux.GuestSystem
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -108,11 +109,8 @@ data class EngineDiagnostics(
  *  - Reading is blocking IO (a tree walk for the runtime size, an asset read per
  *    payload, and one bounded guest invocation for the tool-chain section); callers
  *    run [build] off the main thread.
- *  - The tool-chain section is a **real** invocation, not a file-existence check,
- *    and it is bounded: [`GuestToolProbe.TIMEOUT_MS`][GuestToolProbe.TIMEOUT_MS].
- *    A tool that cannot be executed must appear here as a failure with its exit
- *    code, because the callers that lose their backend when it is missing (pi's
- *    `find` and the `@` completion) fail silently.
+ *  - The environment self-check is a **real** bounded invocation via [EnvironmentCheck]
+ *    for whichever guest system (Ubuntu 24.04 or Termux Native) is currently active.
  */
 object DiagnosticsReport {
 
@@ -146,14 +144,12 @@ object DiagnosticsReport {
          * (`PiEngineHost.EngineEntry`), or null when no engine has been launched in this
          * process. A plain string because this layer must not depend on the engine package;
          * the caller passes `EngineEntry.label`, which names the relative path.
-         *
-         * It is printed **outside** the exit section on purpose: the whole point is to say
-         * which entry is in use *while the engine is running*, so that a startup time in this
-         * report is not an ambiguous reading (2.0 s bundled against 18–20 s unpacked).
          */
         engineEntry: String? = null,
     ): String {
-        val facts = RuntimeFacts(paths).read()
+        val activeSystem = RuntimePreferences.get(context).selectedSystem
+        val activeLayout = paths.layoutFor(activeSystem)
+        val facts = RuntimeFacts(paths).read(system = activeSystem, appCacheDir = context.cacheDir)
         // A local, not state on this object: a report is a snapshot, and an error
         // from one call must not leak into the next report's payload section.
         var payloadInventoryError: String? = null
@@ -293,19 +289,28 @@ object DiagnosticsReport {
             }
             appendLine()
 
-            appendLine(tr("── 运行时事实 ──", "-- Runtime Facts --"))
+            appendLine(tr("── 双系统与运行时事实 ──", "-- Dual-System & Runtime Facts --"))
+            val activeSystemName = when (activeSystem) {
+                GuestSystem.Ubuntu -> tr("Ubuntu 24.04 容器", "Ubuntu 24.04 Container")
+                GuestSystem.Termux -> tr("Termux 原生系统", "Termux Native System")
+            }
+            appendLine(tr("当前活动系统：$activeSystemName", "Active system: $activeSystemName"))
             appendLine(
                 tr(
-                    "运行时已解包：${if (facts.runtimeUnpacked) "是" else "否"}",
-                    "Runtime unpacked: ${if (facts.runtimeUnpacked) "yes" else "no"}",
+                    "Ubuntu 24.04：${if (facts.ubuntuReady) "就绪" else if (facts.ubuntuUnpacked) "已解包但未就绪" else "未安装"}（stamp：${readStamp(paths)}，占用：${facts.ubuntuUsage ?: "0 B"}）",
+                    "Ubuntu 24.04: ${if (facts.ubuntuReady) "ready" else if (facts.ubuntuUnpacked) "unpacked (incomplete)" else "not installed"} (stamp: ${readStamp(paths)}, disk: ${facts.ubuntuUsage ?: "0 B"})",
                 ),
             )
-            appendLine(tr("已解包的 revision（stamp）：${readStamp(paths)}", "Unpacked revision (stamp): ${readStamp(paths)}"))
-            appendLine(tr("APK 内的 revision：${RuntimeProvisioner.packagedRevision(context.assets)}", "Packaged revision: ${RuntimeProvisioner.packagedRevision(context.assets)}"))
-            appendLine(tr("RUNTIME_REVISION 兜底常量：${RuntimeProvisioner.RUNTIME_REVISION}", "RUNTIME_REVISION fallback: ${RuntimeProvisioner.RUNTIME_REVISION}"))
-            appendLine(tr("pi 版本：${facts.piVersion ?: "读不到"}", "pi version: ${facts.piVersion ?: "unreadable"}"))
-            appendLine(tr("Node 版本：${facts.nodeVersion ?: "读不到"}", "Node version: ${facts.nodeVersion ?: "unreadable"}"))
-            appendLine(tr("运行时占用：${facts.runtimeUsage ?: "读不到"}", "Runtime disk usage: ${facts.runtimeUsage ?: "unreadable"}"))
+            appendLine(
+                tr(
+                    "Termux 原生：${if (facts.termuxReady) "就绪" else if (facts.termuxInstalled) "已安装但未就绪" else "未安装"}（stamp：${facts.termuxStampRevision ?: "无"}，APT 自动重定位钩子：${if (facts.termuxAptHookInstalled) "已安装" else "未安装"}，占用：${facts.termuxUsage ?: "0 B"}）",
+                    "Termux Native: ${if (facts.termuxReady) "ready" else if (facts.termuxInstalled) "installed (incomplete)" else "not installed"} (stamp: ${facts.termuxStampRevision ?: "none"}, APT hook: ${if (facts.termuxAptHookInstalled) "installed" else "missing"}, disk: ${facts.termuxUsage ?: "0 B"})",
+                ),
+            )
+            appendLine(tr("APK 内置 revision：${RuntimeProvisioner.packagedRevision(context.assets)}", "Packaged revision: ${RuntimeProvisioner.packagedRevision(context.assets)}"))
+            appendLine(tr("当前系统 pi 版本：${facts.piVersion ?: "读不到"}", "Active pi version: ${facts.piVersion ?: "unreadable"}"))
+            appendLine(tr("当前系统 Node 版本：${facts.nodeVersion ?: "读不到"}", "Active Node version: ${facts.nodeVersion ?: "unreadable"}"))
+            appendLine(tr("双系统总占用：${facts.runtimeUsage ?: "读不到"}", "Total dual-system disk usage: ${facts.runtimeUsage ?: "unreadable"}"))
             appendLine(
                 tr(
                     "唤醒锁：${if (facts.wakeLockHeld) "持有中" else "未持有"}",
@@ -351,28 +356,24 @@ object DiagnosticsReport {
             }
             appendLine()
 
-            appendLine(tr("── 关键路径 ──", "-- Key Paths --"))
-            pathLine(this, "home", paths.home)
-            pathLine(this, "agentDir", paths.agentDir)
-            pathLine(this, "projectsRoot", paths.projectsRoot)
-            pathLine(this, "persist", paths.persist)
-            pathLine(this, "runtime", paths.runtime)
-            pathLine(this, "rootfs", paths.rootfs)
-            pathLine(this, "engines", paths.engines)
+            appendLine(tr("── 关键路径（当前活动系统与耐久区）──", "-- Key Paths (Active System & Durable Layout) --"))
+            pathLine(this, "active.home", activeLayout.hostHome)
+            pathLine(this, "active.agentDir", activeLayout.hostAgentDir)
+            pathLine(this, "active.projectsRoot", activeLayout.hostProjectsRoot)
+            pathLine(this, "active.engineDir", activeLayout.hostEngineDir)
+            pathLine(this, "active.fd", activeLayout.hostFdFile)
+            pathLine(this, "ubuntu.rootfs", paths.rootfs)
+            pathLine(this, "ubuntu.persist", paths.persist)
+            pathLine(this, "termux.root", paths.termux.root)
+            pathLine(this, "termux.cacheRoot", paths.termux.cacheRoot)
             pathLine(this, "nativeLib", paths.nativeLib)
-            pathLine(this, tr("proot 二进制", "proot binary"), paths.prootBinary())
-            pathLine(this, "proot loader", paths.prootLoader())
-            pathLine(this, "stamp", paths.stampFile())
             val layoutViolations = DurableLayout.violations(paths.home, paths.runtime)
             appendLine(
                 tr("耐久目录是否落在无保护的易失区：", "Durable dirs in unprotected volatile area: ") +
                     if (layoutViolations.isEmpty()) {
                         tr(
-                            "否。projectsRoot（root/projects）与 agentDir（root/.pi/agent）在 rootfs 内（${paths.runtime.name}/rootfs/ 之下），" +
-                                "由「重建运行时」删树前先搬出、删完再搬回的 DurablePreserve 保护；" +
-                                "persist 在 ${paths.runtime.name}/ 之外，任何删除都碰不到。" +
-                                "三者都不在易失树内、rootfs 之外的位置。",
-                            "No. projectsRoot (root/projects) and agentDir (root/.pi/agent) live under ${paths.runtime.name}/rootfs/ and are preserved by DurablePreserve during rebuilds; persist lives outside ${paths.runtime.name}/.",
+                            "否。Ubuntu 用户目录由 DurablePreserve 在重建前迁出并迁回；Termux 目录独立存放于 <files>/tmx/home；persist 在易失树之外。",
+                            "No. Ubuntu user dirs are preserved by DurablePreserve across rebuilds; Termux lives independently under <files>/tmx/home; persist lives outside the volatile tree.",
                         )
                     } else {
                         layoutViolations.joinToString(tr("；", "; "))
@@ -384,11 +385,8 @@ object DiagnosticsReport {
             val auditFile = BootAudit.file(paths.persist)
             appendLine(
                 tr(
-                    "文件：${auditFile.absolutePath}" +
-                        "（每次启动检查一次，只有 APK 的 lastUpdateTime/versionCode 或运行时 revision " +
-                        "相对上次记录发生变化时才追加一行；只保留最近 ${BootAudit.MAX_LINES} 行，" +
-                        "被挤掉的条数写在文件头部）",
-                    "File: ${auditFile.absolutePath} (checked on launch; appends on APK or runtime revision change; keeps last ${BootAudit.MAX_LINES} lines)",
+                    "文件：${auditFile.absolutePath}（仅在 APK 或运行时 revision 变化时追加，保留最近 ${BootAudit.MAX_LINES} 行）",
+                    "File: ${auditFile.absolutePath} (appends on APK or runtime revision change; keeps last ${BootAudit.MAX_LINES} lines)",
                 ),
             )
             val auditText = BootAudit.readTail(auditFile)
@@ -410,159 +408,55 @@ object DiagnosticsReport {
             }
             appendLine()
 
-            // ---- 运行时选择（proroot）--------------------------------------
-            // The effective runtime and *why*, plus the five binaries whose presence
-            // is only one of the three conditions. `status()` reads the cached gate
-            // verdict and never runs the gate: a report must not be the thing that
-            // starts the closed-source runtime, and it must not spend seconds
-            // probing on the way out of a crash.
-            appendLine(tr("── 运行时选择 ──", "-- Runtime Selection --"))
+            appendLine(tr("── Ubuntu 容器引擎状态 ──", "-- Ubuntu Container Engines --"))
             val runtimeSelection = RuntimeSelection.of(context, paths)
-            val runtimeStatus = runCatching { runtimeSelection.status() }.getOrNull()
-            if (runtimeStatus == null) {
-                appendLine(tr("（读不到运行时选择状态）", "(runtime selection status unreadable)"))
-            } else {
-                // 句子本身已经先写运行时（`RuntimeChoice.describe`），所以这里不再前置
-                // `runtimeStatus.engine` 的枚举名 —— 那会印成
-                // 「实际生效：Proot（proot（探针未通过）…）」，同一个答案说两遍，还一遍是
-                // Kotlin 枚举名。开关的状态在下一行单独报。
-                appendLine(tr("  实际生效：${runtimeStatus.summary}", "  Active: ${runtimeStatus.summary}"))
-                appendLine(
-                    tr(
-                        "  选择：${runtimeStatus.selected.name.lowercase()} · 连续失败：${runtimeStatus.failures}/${RuntimeChoice.MAX_CONSECUTIVE_FAILURES}",
-                        "  Selected: ${runtimeStatus.selected.name.lowercase()} · Consecutive failures: ${runtimeStatus.failures}/${RuntimeChoice.MAX_CONSECUTIVE_FAILURES}",
-                    ),
-                )
-                // The 档 in force, named here rather than only implied by a probe verdict:
-                // it is what the probe's rules are relative to ("is an untranslated raw
-                // syscall disqualifying?") and what the cache key identifies. The `tag` is
-                // the machine-readable half and the disclosure is the user-readable one, so
-                // a report can be matched to a `ProrootProbeCache` file without guessing.
-                if (runtimeStatus.selected == app.pi.runtime.GuestEngine.Proroot) {
-                    appendLine(
-                        tr(
-                            "  proroot 档：${runtimeStatus.mode.tag}（${runtimeStatus.mode.disclosure}）",
-                            "  proroot mode: ${runtimeStatus.mode.tag} (${runtimeStatus.mode.disclosure})",
-                        ),
-                    )
-                }
-                appendLine(
-                    tr(
-                        "  ${runtimeStatus.selected.name.lowercase()} 探针：",
-                        "  ${runtimeStatus.selected.name.lowercase()} probe: ",
-                    ) + when (runtimeStatus.probePassed) {
-                        true -> tr("已通过（缓存）", "passed (cached)")
-                        false -> tr("未通过（缓存）", "failed (cached)")
-                        null -> tr("尚未运行", "not run yet")
-                    },
-                )
-                if (runtimeStatus.missingComponents.isNotEmpty()) {
-                    appendLine(
-                        tr(
-                            "  缺少运行时文件：${runtimeStatus.missingComponents.joinToString("、")}",
-                            "  Missing runtime files: ${runtimeStatus.missingComponents.joinToString(", ")}",
-                        ),
-                    )
-                }
-                // The same assembly the settings row uses (`ProrootProbeNarrative`): the
-                // report prints it **unbounded**, because the export is where the whole
-                // evidence belongs, while the row shows a capped prefix and says how many
-                // lines it left out. Two renderings of one list, so a line here and a line
-                // under the row cannot disagree, and the "尚未运行/读不到" cases say so in
-                // both places instead of printing nothing.
-                ProrootProbeNarrative.detailLines(
-                    fallback = runtimeStatus.fallback,
-                    probePassed = runtimeStatus.probePassed,
-                    probeDetail = runtimeStatus.probeDetail,
-                ).forEach { appendLine("  $it") }
+            val selectedEngine = runtimeSelection.selectedEngine
+            appendLine(
+                tr(
+                    "  已选引擎：${RuntimeChoice.displayName(selectedEngine)}（${selectedEngine.name.lowercase()}）",
+                    "  Selected engine: ${RuntimeChoice.displayName(selectedEngine)} (${selectedEngine.name.lowercase()})",
+                ),
+            )
+            GuestEngine.entries.forEach { eng ->
+                val avail = runCatching { runtimeSelection.availability(eng) }.getOrNull()
+                val mark = if (avail?.available == true) "✓" else "✗"
+                val detail = avail?.detail?.takeIf { it.isNotBlank() }?.let { " — $it" }.orEmpty()
+                val selectedTag = if (eng == selectedEngine) tr(" [当前选择]", " [selected]") else ""
+                appendLine("  $mark ${RuntimeChoice.displayName(eng)} (${eng.name.lowercase()})$selectedTag$detail")
             }
-            pathLine(this, "tawcroot", paths.tawcrootBinary())
-            pathLine(this, "proroot launcher", paths.prorootLauncher())
-            pathLine(this, "proroot runtime", paths.prorootRuntimeHook())
-            pathLine(this, "proroot linker", paths.prorootLinker())
-            pathLine(this, "proroot trampoline", paths.prorootBridge())
-            pathLine(this, "proroot stub loader", paths.prorootStubLoader())
-            // `prorootTmpDir`, not `prorootTmp`: reading a report must not create a
-            // directory, or every proot-only user would grow an empty `proroot-tmp`
-            // just by exporting diagnostics.
-            pathLine(this, "proroot tmp", paths.prorootTmpDir())
-            // What proroot leaves behind: one fixed-size table per launch, named for
-            // the launcher's pid. Counted here because the sweep only runs before a
-            // proroot launch, so a device that stopped using proroot keeps whatever it
-            // had until then.
             val prorootConfigs = runCatching {
                 paths.prorootTmpDir().listFiles()
                     ?.count { it.name.startsWith(ProrootConfigSweep.PREFIX) } ?: 0
             }.getOrDefault(0)
             appendLine(tr("  .proroot-config 现存 $prorootConfigs 份", "  .proroot-config count: $prorootConfigs"))
-            // The engine-failure autopsy: written by `PiEngineHost` when a proroot engine
-            // exited 126/127, and read here **from the file** because the session that
-            // produced it is gone by the time a report is exported — publishing null is what
-            // a failed boot does, so an in-memory-only copy would make this section empty
-            // exactly when it matters (`PiPaths.prorootEngineForensics`).
-            //
-            // An absent file is stated with its meaning ("no proroot engine died this way"),
-            // not left blank: a missing block and an empty block are the two things a reader
-            // cannot tell apart, and the whole point of this section is that 126 should stop
-            // being a bare number.
-            val forensicsFile = paths.prorootEngineForensics()
-            if (forensicsFile.isFile) {
-                appendLine(
-                    tr(
-                        "  proroot 引擎失败取证（${forensicsFile.name}）：",
-                        "  proroot failure forensics (${forensicsFile.name}):",
-                    ),
-                )
-                runCatching { forensicsFile.readLines() }
-                    .getOrElse { error ->
-                        listOf(
-                            tr(
-                                "（读不到取证文件：${error::class.java.simpleName}: ${error.message}）",
-                                "(could not read forensics file: ${error::class.java.simpleName}: ${error.message})",
-                            ),
-                        )
-                    }
-                    .forEach { appendLine("    $it") }
-            } else {
-                appendLine(
-                    tr(
-                        "  proroot 引擎失败取证：没有（本运行时树里还没有 proroot 引擎以 126/127 退出的记录）",
-                        "  proroot failure forensics: none",
-                    ),
-                )
-            }
             appendLine()
 
-            appendLine(tr("── 工具链自检（真调用） ──", "-- Toolchain Self-Check (Live Invocation) --"))
-            appendLine(
-                tr(
-                    "说明：这里不看文件是否存在，而是在 guest 里真的运行一次 rg / fd：" +
-                        "先 --version，再真的搜索一个 guest 文件，两次都要求退出码 0 且有输出。" +
-                        "软链悬空、二进制跑不起来、或它读不到 guest 路径，都会在这里变成一条 ✗。",
-                    "Note: Runs rg / fd inside the guest (--version and a real search); broken binaries or paths show as ✗.",
-                ),
-            )
-            // Probed through the runtime that would actually run, so the report shows
-            // the same answer a real tool call would get. When proroot is in effect
-            // this doubles as the second half of the gate's evidence; `GuestToolProbe`
-            // takes the engine as a parameter for exactly this reason.
-            val probeEngine = runtimeStatus?.engine ?: GuestEngine.Proot
-            appendLine(tr("  （本次通过 ${probeEngine} 调用）", "  (invoked via ${probeEngine})"))
-            val toolProbe = runCatching {
-                GuestToolProbe.run(paths, android.os.Environment.getExternalStorageDirectory(), probeEngine)
+            appendLine(tr("── 活动系统环境自检（真调用） ──", "-- Active System Environment Self-Check (Live) --"))
+            val envCheck = runCatching {
+                EnvironmentCheck.run(
+                    paths = paths,
+                    storage = android.os.Environment.getExternalStorageDirectory(),
+                    system = activeSystem,
+                )
             }.getOrElse { error ->
-                GuestToolProbe.Report(
-                    emptyList(),
+                EnvironmentCheck.Report(
+                    system = activeSystem,
+                    engineLabel = if (activeSystem == GuestSystem.Termux) "Termux Native" else selectedEngine.name.lowercase(),
+                    items = emptyList(),
+                    durationMs = 0L,
                     launchError = tr(
-                        "探针本身抛了异常：${error::class.java.simpleName}: ${error.message}",
-                        "Probe threw: ${error::class.java.simpleName}: ${error.message}",
+                        "自检抛了异常：${error::class.java.simpleName}: ${error.message}",
+                        "Self-check threw: ${error::class.java.simpleName}: ${error.message}",
                     ),
                 )
             }
-            toolProbe.describe().forEach { appendLine("  $it") }
-            if (toolProbe.exitCode != null) {
-                appendLine(tr("  （guest 命令退出码 ${toolProbe.exitCode}）", "  (guest exit code ${toolProbe.exitCode})"))
-            }
+            appendLine(
+                tr(
+                    "  系统：$activeSystemName · 执行层：${envCheck.engineLabel} · 耗时：${envCheck.durationMs} ms · 结果：${if (envCheck.ok) "通过" else "异常"}",
+                    "  System: $activeSystemName · Executor: ${envCheck.engineLabel} · Duration: ${envCheck.durationMs} ms · Result: ${if (envCheck.ok) "PASS" else "FAIL"}",
+                ),
+            )
+            envCheck.describe().forEach { appendLine("  $it") }
             appendLine()
             appendLine(tr("── 最近的失败与错误 ──", "-- Recent Failures & Errors --"))
             if (failures.isEmpty()) {

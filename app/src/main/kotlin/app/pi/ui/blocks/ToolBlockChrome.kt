@@ -784,16 +784,20 @@ internal fun toolFooterText(item: ToolCall, state: ToolState): String? {
 @Composable
 internal fun ToolImages(
     images: List<PiImage>,
-    onImageClick: ((PiImage) -> Unit)?,
+    onImageClick: ((List<PiImage>, Int) -> Unit)?,
     modifier: Modifier = Modifier,
 ) {
     if (images.isEmpty()) return
+    val screenWidthDp = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp
+    val inSpine = LocalInActivitySpine.current
+    val horizontalOverhead = if (inSpine) 44.dp else 28.dp
+    val maxWidthDp = (screenWidthDp.dp - PiSpacing.pageHorizontal * 2 - horizontalOverhead)
+        .coerceAtLeast(120.dp)
     ImageGridBlock(
         images = images,
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(top = PiSpacing.tiny),
+        modifier = modifier.padding(top = PiSpacing.tiny),
         onImageClick = onImageClick,
+        maxWidthDp = maxWidthDp,
     )
 }
 

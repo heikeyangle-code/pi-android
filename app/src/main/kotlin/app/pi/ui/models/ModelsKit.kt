@@ -28,6 +28,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
@@ -69,7 +70,14 @@ internal fun ModelsCard(
     accent: Boolean = false,
     content: @Composable () -> Unit,
 ) {
-    val border = if (accent) PiTheme.palette.accent.copy(alpha = 0.42f) else null
+    val isDark = PiTheme.isDark
+    val accentColor = PiTheme.palette.accent
+    val bg = if (accent) {
+        lerp(MaterialTheme.colorScheme.surfaceContainerLow, accentColor, if (isDark) 0.09f else 0.05f)
+    } else {
+        MaterialTheme.colorScheme.surfaceContainerLow
+    }
+    val border = if (accent) accentColor.copy(alpha = if (isDark) 0.36f else 0.30f) else null
     val cardModifier = modifier
         .fillMaxWidth()
         .padding(horizontal = PiSettingsMetrics.pageHorizontal)
@@ -78,7 +86,7 @@ internal fun ModelsCard(
             modifier = cardModifier.piInteractiveSurface(
                 depth = PiDepth.Card,
                 shape = ModelsCardShape,
-                containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                containerColor = bg,
                 borderColor = border,
                 pressedScale = PiMotion.pressScaleSubtle,
                 haptic = PiHaptic.Click,
@@ -92,7 +100,7 @@ internal fun ModelsCard(
             modifier = cardModifier.piSurface(
                 depth = PiDepth.Card,
                 shape = ModelsCardShape,
-                containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                containerColor = bg,
                 borderColor = border,
             ),
         ) {

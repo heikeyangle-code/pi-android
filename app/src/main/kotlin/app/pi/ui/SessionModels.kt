@@ -10,7 +10,6 @@ import app.pi.runtime.GuestWorkspacePath
 import app.pi.runtime.RuntimeProvisioner
 import app.pi.runtime.WorkspaceStore
 import app.pi.session.SessionExportNaming
-import app.pi.session.SessionFileReader
 import app.pi.service.PiEngineService
 import app.pi.ui.theme.PiTypographyProfile
 import kotlinx.coroutines.flow.StateFlow
@@ -57,6 +56,18 @@ sealed interface Boot {
         val fallback: app.pi.runtime.DualSystemSwitchState.FallbackOption? = null,
     ) : Boot
 }
+
+/**
+ * In-flight status for an atomic dual-system switch or Ubuntu container engine switch.
+ * Replaces the legacy 60-second probe state machine (`RuntimeSwitchAction`).
+ */
+@Immutable
+data class RuntimeSwitchState(
+    val inFlight: Boolean = false,
+    val label: String? = null,
+    val targetEngine: app.pi.runtime.GuestEngine? = null,
+    val targetSystem: app.pi.runtime.termux.GuestSystem? = null,
+)
 
 /**
  * Which workspace the engine is in, and the one signal the composer needs about a
@@ -321,62 +332,36 @@ data class ExportedFile(
  * rows were deleted with the 终端与 Shell group; the keys still work when a
  * `settings.json` names them.)
  */
+/** Reason a backward SDK history page request failed (shown as a clean retry pill). */
+@Immutable
+data class HistoryStop(val reason: String)
+
 /**
- * How much of a session's history the transcript currently holds.
- *
- * The transcript is no longer "the whole session": it is the **newest window** of
- * it, extended backwards on demand. This cursor is what makes that progressive, and
- * it is deliberately *not* part of `get_entries` — pi's `since` cursor only moves
- * forwards (`modes/rpc/rpc-mode.ts:638-648`), so the backward direction has to be
- * answered by the session file, which [SessionFileReader] reads in bounded windows.
- * The `session-replay-cost` harness pins that the two agree.
- *
- * **Not a second source of truth for the session.** It is not itself an entry list
- * and nothing outside the ViewModel's transcript path reads it: the tree overlay,
- * fork messages, export and search still go through pi. It is the *reader's*
- * position, the same way a file offset is, and it is dropped whenever the
- * transcript comes from somewhere else ([UiState.history] becomes null).
+ * Active-branch backward pagination cursor driven directly by `sdk-host` `session.entries`
+ * (`sessionManager.getBranch()`):
+ *  - Normal conversations (≤ 120 entries, ≤ 6 MB) arrive in one shot with [reachedStart] = true.
+ *  - Very long or image-heavy sessions load the newest page immediately and silently auto-prepend
+ *    older active-branch pages as the user scrolls near the top, without ever losing newly chatted
+ *    live rows or leaking abandoned `/tree` branches.
  */
 @Immutable
 data class HistoryCursor(
-    /**
-     * Byte offset in the session file of the **first** entry [UiState.transcript]
-     * holds. Zero means the loaded range starts at the file's first entry.
-     *
-     * A byte offset rather than an entry index on purpose: the reader has to seek to
-     * it, and pi's `get_entries` cursor is an *entry id* whose index pi computes by
-     * scanning its own list — which is the O(history) work this whole path exists to
-     * avoid.
-     */
-    val startOffset: Long,
-    /**
-     * True when [startOffset] is the beginning of the file: no earlier history.
-     *
-     * **Only a read that establishes it may set this** — a window
-     * `SessionFileReader.readBefore` flagged `reachedStart`, or a range that already
-     * begins at byte 0 ([BackwardRead]). Neither a read that failed nor a step that
-     * delivered nothing may set it: doing so deletes the 「加载更早」 row and makes every
-     * entry above the loaded range unreachable for the rest of the session, which is the
-     * reported 「之前的内容都被截掉了，都没了」.
-     */
+    /** Oldest loaded entry id on the active branch (`null` when at root or empty). */
+    val nextBeforeId: String? = null,
+    /** True when the active branch root is already loaded — no earlier pages exist. */
     val reachedStart: Boolean,
-    /** A backward window is being read right now; the screen must not ask again. */
+    /** True while an older active-branch page is currently in flight. */
     val loading: Boolean = false,
-    /**
-     * Why the last backward step delivered nothing, or null when it delivered.
-     *
-     * The reason the screen shows. A non-null stop means "do not ask again by yourself,
-     * but the reader may press the row" — [hasEarlier] is false for the scroll effect
-     * (`ChatScreen.kt:1312`), while the row itself stays because [showsEarlierRow] is
-     * about whether there is anything to say, not about whether a step is automatic.
-     */
+    /** Non-null only when the last page request failed (allows manual retry without loop). */
     val stop: HistoryStop? = null,
+    /** Total entries on the active branch as reported by `sdk-host`. */
+    val totalBranchEntries: Int = 0,
 ) {
-    /** Whether the scroll effect may ask for another window without the reader's press. */
-    val hasEarlier: Boolean get() = !reachedStart && !loading && stop == null
+    /** Whether scrolling near the top should automatically fetch the next older page. */
+    val hasEarlier: Boolean get() = !reachedStart && !loading && stop == null && !nextBeforeId.isNullOrEmpty()
 
-    /** Whether the 「加载更早」 row belongs on screen at all. */
-    val showsEarlierRow: Boolean get() = !reachedStart
+    /** Only show a subtle top banner while actively loading or when a retryable error occurred. */
+    val showsTopStatus: Boolean get() = !reachedStart && (loading || stop != null)
 }
 
 @Immutable
@@ -468,6 +453,22 @@ data class UiPrefs(
  * per-keystroke: a `UiState` copy per character would recompose the whole transcript
  * for a text field that lives above it.
  */
+/**
+ * A non-image file staged for the next message (already streamed into `<workspace>/attachments/`).
+ * Displayed as a removable chip alongside image thumbnails instead of dumping bare paths into draft text.
+ */
+@Immutable
+data class StagedFile(
+    /** Workspace-relative path handed to Pi, e.g. `attachments/report.pdf`. */
+    val relativePath: String,
+    /** Clean filename shown on the chip, e.g. `report.pdf`. */
+    val displayName: String,
+    /** Copied file size in bytes. */
+    val sizeBytes: Long,
+    /** Host absolute path so removing the chip before sending can clean up the unused copy. */
+    val hostPath: String? = null,
+)
+
 class ComposerDraft {
     /** The editor's text. */
     val text: MutableState<String> = mutableStateOf("")
@@ -475,9 +476,13 @@ class ComposerDraft {
     /** The images staged for the next message, in the order the user picked them. */
     val attachments: MutableState<List<PiImage>> = mutableStateOf(emptyList())
 
-    /** 文字与待发图片一起清空；`发送` 与用户主动清空走它，**工作区切换不走**。 */
+    /** Non-image files copied into `<workspace>/attachments/` and staged for the next message. */
+    val files: MutableState<List<StagedFile>> = mutableStateOf(emptyList())
+
+    /** 文字、待发图片与待发文件一起清空；`发送` 与用户主动清空走它，**工作区切换不走**。 */
     fun clear() {
         text.value = ""
         attachments.value = emptyList()
+        files.value = emptyList()
     }
 }

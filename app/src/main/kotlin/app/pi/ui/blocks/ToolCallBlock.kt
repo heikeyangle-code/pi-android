@@ -48,8 +48,8 @@ fun ToolCallBlock(
     item: ToolCall,
     modifier: Modifier = Modifier,
     defaultExpanded: Boolean = false,
-    /** A tap on a returned image opens it full screen ([PiImageViewer]). */
-    onImageClick: ((PiImage) -> Unit)? = null,
+    /** A tap on a returned image opens the gallery ([PiImageViewer]) at the tapped index. */
+    onImageClick: ((List<PiImage>, Int) -> Unit)? = null,
     /** Coarse 1 Hz clock while a tool is running, so slow extension/MCP tools show live elapsed time. */
     nowMs: Long? = null,
 ) {

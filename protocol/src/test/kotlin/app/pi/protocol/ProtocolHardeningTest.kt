@@ -65,7 +65,7 @@ class ProtocolHardeningTest {
     fun `TranscriptReducer clears pending user echo when session prompt is rejected`() {
         val reducer = TranscriptReducer(now = { 1_000L })
         reducer.onUserPrompt("first message")
-        reducer.onEvent(
+        val rejectChange = reducer.onEvent(
             PiEvent.Response(
                 id = null,
                 command = "session.prompt",
@@ -74,6 +74,8 @@ class ProtocolHardeningTest {
                 data = null,
             ),
         )
+        assertTrue(rejectChange is TranscriptChange.RemovedFrom)
+        assertTrue(reducer.transcript.filterIsInstance<UserMessage>().isEmpty())
         // Next message confirmation must not be swallowed by the rejected first echo.
         val change = reducer.onEvent(
             PiEvent.MessageEnd(
@@ -85,6 +87,6 @@ class ProtocolHardeningTest {
         )
         assertTrue(change is TranscriptChange.Appended)
         val users = reducer.transcript.filterIsInstance<UserMessage>()
-        assertEquals(listOf("first message", "second message"), users.map { it.text })
+        assertEquals(listOf("second message"), users.map { it.text })
     }
 }

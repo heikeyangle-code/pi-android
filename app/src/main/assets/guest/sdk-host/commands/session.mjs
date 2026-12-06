@@ -35,6 +35,19 @@ function plannedSessionFile(controller) {
   return join(dir, `${timestamp}_${randomUUID()}.jsonl`);
 }
 
+/**
+ * 校验对话消息参数：允许纯图片消息（`message === ""` 且 `images` 非空数组），
+ * 严格对齐官方 Pi SDK (`AgentSession.prompt/steer/followUp`) 与多模态提供商层；
+ * 文本与图片皆为空时仍按 `BAD_ARGS` 拒绝。
+ */
+function promptMessage(args) {
+  const value = args?.message;
+  if (typeof value !== "string") throw bad("参数 message 必须是字符串");
+  const hasImages = Array.isArray(args?.images) && args.images.length > 0;
+  if (value === "" && !hasImages) throw bad("缺少字符串参数 message");
+  return value;
+}
+
 export function register(reg, { controller }) {
   // `controller.open` 已经内置 `state: initialState`，避免再算第二次 snapshotOf。
   reg.add("session.open", async (args) => await controller.open(args));
@@ -45,7 +58,7 @@ export function register(reg, { controller }) {
   // 预检失败走 reject；整轮跑完之后的失败不再有「应答」可发，作为 `agent.error` 事件报告。
   reg.add("session.prompt", (args, call) => {
     const s = controller.requireSession();
-    const message = str(args, "message");
+    const message = promptMessage(args);
     const reply = call.defer();
     let preflighted = false;
     Promise.resolve(controller.ensureHttpSettings?.())
@@ -73,10 +86,10 @@ export function register(reg, { controller }) {
     return DEFERRED;
   });
   reg.add("session.steer", async (args) =>
-    withState(controller, { disposition: await controller.requireSession().steer(str(args, "message"), args.images, { source: "interactive" }) }),
+    withState(controller, { disposition: await controller.requireSession().steer(promptMessage(args), args.images, { source: "interactive" }) }),
   );
   reg.add("session.followUp", async (args) =>
-    withState(controller, { disposition: await controller.requireSession().followUp(str(args, "message"), args.images, { source: "interactive" }) }),
+    withState(controller, { disposition: await controller.requireSession().followUp(promptMessage(args), args.images, { source: "interactive" }) }),
   );
   reg.add("session.abort", async () => {
     await controller.requireSession().abort();
@@ -89,7 +102,7 @@ export function register(reg, { controller }) {
   // 应答规则与 session.prompt 相同（预检通过即回），并带最新状态。App 的发送按钮只需要这一条。
   reg.add("chat.send", (args, call) => {
     const s = controller.requireSession();
-    const message = str(args, "message");
+    const message = promptMessage(args);
     const behavior = optStr(args, "behavior") ?? "steer";
     if (behavior !== "steer" && behavior !== "followUp") throw bad("behavior 必须是 steer 或 followUp");
     const reply = call.defer();
@@ -191,14 +204,57 @@ export function register(reg, { controller }) {
   reg.add("session.messages", () => ({ messages: controller.requireSession().messages }));
   reg.add("session.entries", (args) => {
     const sm = controller.requireSession().sessionManager;
-    let entries = sm.getEntries();
+    const branchOnly = args?.branchOnly === true;
+    const beforeId = optStr(args, "beforeId");
+    const limit = typeof args?.limit === "number" && Number.isFinite(args.limit) && args.limit > 0
+      ? Math.floor(args.limit)
+      : null;
+    const maxChars = typeof args?.maxChars === "number" && Number.isFinite(args.maxChars) && args.maxChars > 0
+      ? Math.floor(args.maxChars)
+      : null;
+    let entries = branchOnly ? sm.getBranch() : sm.getEntries();
+    const totalCount = entries.length;
+    const leafId = sm.getLeafId();
+
     const since = optStr(args, "since");
     if (since !== undefined) {
       const index = entries.findIndex((e) => e.id === since);
       if (index === -1) throw new HostError(ERR.NOT_FOUND, `条目不存在：${since}`);
       entries = entries.slice(index + 1);
+      return { entries, leafId };
     }
-    return { entries, leafId: sm.getLeafId() };
+
+    if (branchOnly || beforeId !== undefined || limit !== null || maxChars !== null) {
+      let end = entries.length;
+      if (beforeId !== undefined) {
+        const idx = entries.findIndex((e) => e.id === beforeId);
+        if (idx === -1) {
+          return { entries: [], leafId, hasMore: false, nextBeforeId: null, totalCount };
+        }
+        end = idx;
+      }
+      if (end <= 0) {
+        return { entries: [], leafId, hasMore: false, nextBeforeId: null, totalCount };
+      }
+      let start = limit !== null ? Math.max(0, end - limit) : 0;
+      if (maxChars !== null) {
+        let used = 0;
+        let cut = end;
+        for (let i = end - 1; i >= start; i--) {
+          const size = JSON.stringify(entries[i]).length;
+          if (cut < end && used + size > maxChars) break;
+          used += size;
+          cut = i;
+        }
+        start = cut;
+      }
+      const page = entries.slice(start, end);
+      const hasMore = start > 0;
+      const nextBeforeId = hasMore && page.length > 0 ? (page[0]?.id ?? null) : null;
+      return { entries: page, leafId, hasMore, nextBeforeId, totalCount };
+    }
+
+    return { entries, leafId };
   });
   reg.add("session.tree", () => {
     const sm = controller.requireSession().sessionManager;

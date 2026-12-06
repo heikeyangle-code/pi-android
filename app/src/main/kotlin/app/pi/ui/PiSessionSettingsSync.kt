@@ -2,39 +2,37 @@ package app.pi.ui
 
 import android.app.Application
 import androidx.lifecycle.viewModelScope
+import app.pi.engine.PiEngineHost
 import app.pi.engine.PiEngineSession
 import app.pi.i18n.AppLanguage
 import app.pi.i18n.PiLocale
 import app.pi.i18n.tr
-import app.pi.packages.EngineRestartCoordinator
+import app.pi.packages.PiResourceCatalog
+import app.pi.runtime.GuestEngine
+import app.pi.runtime.RuntimeChoice
 import app.pi.runtime.RuntimePreferences
 import app.pi.runtime.RuntimeSelection
+import app.pi.runtime.termux.GuestSystem
+import app.pi.session.ResumeTarget
 import app.pi.settings.PiSettingsFileStore
 import app.pi.settings.readBoolean
 import app.pi.settings.readString
-import app.pi.ui.settings.RuntimeSwitchAction
+import app.pi.ui.theme.PiThemeEntry
 import app.pi.ui.theme.PiThemeLoader
+import app.pi.ui.theme.PiThemeScope
 import app.pi.ui.theme.PiTypographyProfile
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import app.pi.packages.PiResourceCatalog
-import app.pi.ui.theme.PiThemeEntry
-import app.pi.ui.theme.PiThemeScope
-import java.io.File
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.coroutines.flow.update
+import java.io.File
 
 /**
  * Seed the app-side preferences and palette before the engine is up.
- *
- * Called by `MainActivity` for the first frame and again whenever the system
- * appearance changes, because the automatic theme form `light/dark` is
- * resolved against it.
  */
 internal fun PiSessionViewModel.startUiPreferencesImpl(systemDark: Boolean) {
     lastSystemDark = systemDark
@@ -42,12 +40,13 @@ internal fun PiSessionViewModel.startUiPreferencesImpl(systemDark: Boolean) {
     refreshTheme(systemDark)
 }
 
-/** Re-read pi's theme selection and re-resolve the palette. */
+/** Re-read pi's theme selection and re-resolve the palette (dual-system aware). */
 internal fun PiSessionViewModel.refreshThemeImpl(systemDark: Boolean = lastSystemDark) {
     lastSystemDark = systemDark
     viewModelScope.launch {
         val configured = configuredThemePaths()
         val setting = runCatching { settingsStore.readString("theme") }.getOrNull()
+        val activeLayout = host.paths().layout()
         val packageThemes: List<PiThemeEntry> = if (session?.state?.value == PiEngineSession.EngineState.Ready) {
             val loaded = withTimeoutOrNull(400) {
                 runCatching { extensionsAccess()?.resources?.loaded() }.getOrNull()
@@ -56,11 +55,14 @@ internal fun PiSessionViewModel.refreshThemeImpl(systemDark: Boolean = lastSyste
                 is PiResourceCatalog.Parsed.Ok -> loaded.value.themes
                 else -> emptyList()
             }
-            val rootfs = host.paths().rootfs
             rawThemes.mapNotNull { t ->
                 val name = t.name?.trim()?.takeIf { it.isNotEmpty() && !it.contains('/') } ?: return@mapNotNull null
                 val guestPath = t.path?.trim()?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
-                val hostFile = if (guestPath.startsWith("/")) File(rootfs, guestPath.removePrefix("/")) else File(defaultWorkspace(), guestPath)
+                val hostFile = if (guestPath.startsWith("/")) {
+                    activeLayout.guestToHost(guestPath)
+                } else {
+                    File(defaultWorkspace(), guestPath)
+                } ?: return@mapNotNull null
                 if (!hostFile.isFile) return@mapNotNull null
                 PiThemeEntry(name = name, path = hostFile.absolutePath, scope = PiThemeScope.Package)
             }
@@ -69,7 +71,7 @@ internal fun PiSessionViewModel.refreshThemeImpl(systemDark: Boolean = lastSyste
         }
         val resolved = withContext(Dispatchers.IO) {
             PiThemeLoader.load(
-                agentDir = host.paths().agentDir,
+                agentDir = activeLayout.hostAgentDir,
                 workspace = defaultWorkspace(),
                 configured = configured,
                 setting = setting,
@@ -79,7 +81,7 @@ internal fun PiSessionViewModel.refreshThemeImpl(systemDark: Boolean = lastSyste
         }
         val entries = withContext(Dispatchers.IO) {
             runCatching {
-                PiThemeLoader.discover(host.paths().agentDir, defaultWorkspace(), configured, packageThemes)
+                PiThemeLoader.discover(activeLayout.hostAgentDir, defaultWorkspace(), configured, packageThemes)
             }.getOrDefault(emptyList())
         }
         _theme.value = resolved
@@ -95,13 +97,6 @@ private fun PiSessionViewModel.configuredThemePaths(): List<String> =
             .orEmpty()
     }.getOrDefault(emptyList())
 
-/**
- * Re-read [UiPrefs] from the settings documents.
- *
- * Runs off the main thread because the first read of each document hits the
- * disk; `PiSettingsFileStore` caches afterwards, so the settings stack's own
- * per-frame reads are unaffected.
- */
 internal fun PiSessionViewModel.refreshPrefsImpl() {
     viewModelScope.launch {
         val prefs = withContext(Dispatchers.IO) { readPrefs() }
@@ -116,11 +111,9 @@ internal fun PiSessionViewModel.readPrefs(): UiPrefs {
     fun bool(key: String, fallback: Boolean): Boolean =
         settingsStore.readBoolean(key) ?: fallback
 
-    /** The raw primitive's own text, or null: used by the two migrations below. */
     fun raw(key: String): String? =
         (settingsStore.read(key) as? JsonPrimitive)?.content?.takeIf { it.isNotBlank() }
 
-    // Mirror app.appearance.language from app-prefs.json into PiLocale on startup/refresh.
     val langWire = raw(PiLocale.SETTING_KEY)
     if (langWire != null) {
         val targetLang = AppLanguage.fromWire(langWire)
@@ -147,33 +140,10 @@ internal fun PiSessionViewModel.readPrefs(): UiPrefs {
             raw(app.pi.ui.chat.activity.ActivityDisplayMode.SETTING_KEY),
         ),
         hideThinkingBlock = bool("hideThinkingBlock", false),
-        // Pi 1.6.1：`notices.compactionCosts` 控制压缩/分支摘要计费行（向后兼容旧键 `showCacheMissNotices`）。
         showCompactionCostNotices = bool("notices.compactionCosts", bool("showCacheMissNotices", false)),
     )
 }
 
-/**
- * A setting the settings stack just wrote was read by the app itself.
- *
- * The settings screens write straight to the store (which is what keeps
- * pi's files authoritative), so app-side behaviour has to be told that the
- * document changed. Without this an appearance edit would only take effect
- * after a restart, i.e. the row would still look inert.
- *
- * Two things happen here: the app re-reads what *it* renders, and every pi
- * setting is forwarded live to sdk-host via `settings.set` / `settings.reload`
- * (and the live session accessors below) so changes take effect immediately. Everything else the
- * settings page writes is picked up by pi the next time it reads a settings
- * document — a new session, or a new process.
- *
- * The one exception to that last sentence is `app.runtime.proroot`: which binary
- * launches the guest is decided **per launch**, before pi exists, so no document
- * pi reads is involved — but the engine that is already running will not change
- * runtime on its own. That row used to require the user to exit the app
- * (「为什么还要退出软件重进呢？」), so the write is now the trigger for the
- * probe-then-restart sequence; see [applyRuntimeSwitch] and
- * `RuntimeSwitchAction` (the pure decision, executed by a bare-JVM harness).
- */
 internal fun PiSessionViewModel.onSettingWrittenImpl(key: String) {
     if (key == PiLocale.SETTING_KEY) {
         val lang = AppLanguage.fromWire(settingsStore.readString(key))
@@ -187,11 +157,6 @@ internal fun PiSessionViewModel.onSettingWrittenImpl(key: String) {
         syncEngineSetting(key)
         return
     }
-    // The four agent-level switches whose settings rows are a second editor of
-    // a value the chat screen already changes live. Writing `settings.json`
-    // alone would not reach the running process: pi loads its `SettingsManager`
-    // once per process **and** once per session, so a file write is invisible
-    // to the running session unless forwarded or reloaded via `settings.reload`.
     when (key) {
         "steeringMode" -> queueModeOf(settingsStore.readString(key))?.let(::setSteeringMode)
         "followUpMode" -> queueModeOf(settingsStore.readString(key))?.let(::setFollowUpMode)
@@ -214,7 +179,6 @@ internal fun PiSessionViewModel.onSettingWrittenImpl(key: String) {
         key == "themes"
     ) {
         refreshPrefs()
-        // 仅主题目录变更时才重扫主题与调宿主 `resources.loaded`，避免普通开关触发无效磁盘与 IPC 扫描。
         if (key == "themes") refreshTheme()
     }
     if (key == "enableSkillCommands") {
@@ -232,11 +196,6 @@ internal fun PiSessionViewModel.onSettingWrittenImpl(key: String) {
     }
 }
 
-/**
- * 将设置变更同步给运行中的 SDK `SettingsManager`：
- * 优先走宿主 `settings.set`（与 Pi TUI `SettingsSelectorComponent` 相同路径，带 SDK 校验、实时同步与 flush），
- * 键被删除或没有直接 setter 时走 `settings.reload` 让宿主从盘上重读最新文档。
- */
 private fun PiSessionViewModel.syncEngineSetting(key: String? = null) {
     val c = session?.commands ?: return
     val sdkCall = key?.let { sdkSetterFor(it) }
@@ -295,160 +254,142 @@ private fun PiSessionViewModel.sdkSetterFor(key: String): Pair<String, List<Json
     }
 }
 
-/** 当前实际运行中的容器运行时（proot / proroot / tawcroot），引擎未运行时为 null。 */
-internal fun PiSessionViewModel.activeRuntimeEngineImpl(): app.pi.runtime.GuestEngine? = host.activeEngine
+/** Currently running Ubuntu container engine, or null when stopped or running Termux Native. */
+internal fun PiSessionViewModel.activeRuntimeEngineImpl(): GuestEngine? = host.activeEngine
 
-/** 当前引擎会话状态，未启动时为 null。 */
+/** Current engine session state, or null when stopped. */
 internal fun PiSessionViewModel.liveEngineStateImpl(): PiEngineSession.EngineState? = session?.state?.value
 
-/**
- * 在「引擎与运行环境」页选中目标容器运行时：清探针缓存与失败计数 → 必要时跑探针 → 自动重启引擎。
- */
-internal fun PiSessionViewModel.selectRuntimeEngineImpl(engine: app.pi.runtime.GuestEngine) {
-    val context = getApplication<Application>()
-    RuntimeSelection.of(context, host.paths()).setSelectedEngine(engine)
-    applyRuntimeSwitch()
-}
-
-/** 无损修复内置运行载荷（重解包，保留用户安装的包与全部数据）。 */
+/** Non-destructive payload repair (re-extracts built-in payloads without wiping user installs). */
 internal fun PiSessionViewModel.repairRuntimeImpl() = boot(rebuild = false, forceRepair = true)
 
-internal fun PiSessionViewModel.applyRuntimeSwitch() {
+/**
+ * Direct, probe-free, atomic Ubuntu container runtime switch.
+ *
+ * 1. Immediately verifies local prerequisites (binaries / Root for Chroot) without any 60-second probe gate.
+ * 2. Refuses cleanly if an AI turn is currently running (never kills an active turn).
+ * 3. Boots the real `sdk-host` on [engine] with `awaitHandshake = true` BEFORE committing
+ *    [RuntimePreferences.selectedEngine].
+ * 4. If handshake fails, leaves the previous working engine untouched on disk, restores the
+ *    previous engine cleanly, and reports the exact real error.
+ */
+internal fun PiSessionViewModel.selectRuntimeEngineImpl(engine: GuestEngine) {
     val context = getApplication<Application>()
     val prefs = RuntimePreferences.get(context)
-    val selection = RuntimeSelection.of(context, host.paths())
-    val target = RuntimeSwitchAction.Target.valueOf(prefs.selectedEngine.name)
-    val generation = ++runtimeSwitchGeneration
-    // 用户可以在探针跑着的时候改选别的。上一次切换在挂起点上被取消；探针是阻塞调用，
-    // 取消打断不了它，所以下面每一步都重新核对 `generation` 与此刻的选择——过期的结论
-    // 绝不能再去重启引擎。
-    runtimeSwitchJob?.cancel()
-    runtimeSwitchJob = viewModelScope.launch {
-        _runtimeSwitch.value = RuntimeSwitchAction.onWrite(target)
-        if (target == RuntimeSwitchAction.Target.Proot) {
-            notifyUser(tr("已选择 proot：正在重启引擎，把运行时换回 proot。", "Selected proot: restarting engine to switch runtime back to proot."))
-            restartForRuntimeSwitch(generation, selection, prefs, target)
-        } else {
-            notifyUser(tr("已选择 ${target.name.lowercase()}：正在这台设备上测探针（最长约 60 秒），通过后会立刻重启引擎。", "Selected ${target.name.lowercase()}: probing device compatibility (up to ~60s); engine will restart automatically if passed."))
-            probeThenSwitch(generation, selection, prefs, target)
-        }
-    }
-}
+    if (prefs.selectedSystem != GuestSystem.Ubuntu) return
 
-/**
- * 现在跑一次所选运行时的门禁，再按结论决定要不要重启引擎。
- *
- * 门禁就在 `plan()` 后面：`plan()` 不启动任何进程，在选中的运行时上咨询或运行门禁
- * （`RuntimeSelection.gate`），revision / digest / 缓存 key 与真正那次启动一模一样，
- * 所以这里写下的结论 `status()` 读得到。
- */
-private suspend fun PiSessionViewModel.probeThenSwitch(
-    generation: Int,
-    selection: RuntimeSelection,
-    prefs: RuntimePreferences,
-    target: RuntimeSwitchAction.Target,
-) {
-    val name = target.name.lowercase()
-    val plan = withContext(Dispatchers.IO) {
-        runCatching {
-            selection.plan(
-                // 永远不会被执行：`plan` 只拼 argv/env，签名要求一个 guest 命令而已。
-                guestCommand = "true",
-                cwd = "/",
-                storage = android.os.Environment.getExternalStorageDirectory(),
-            )
-        }.getOrNull()
-    }
-    if (generation != runtimeSwitchGeneration) return
-    if (plan == null) {
-        _runtimeSwitch.value = RuntimeSwitchAction.Step.Idle
-        notifyUser(tr("$name 探针没能跑完：仍然走 proot。稍后再选一次这个运行时可以重测。", "$name probe did not finish; staying on proot. Select this runtime again later to retry."), warning = true)
+    val selection = RuntimeSelection.of(context, host.paths())
+    val previousEngine = prefs.selectedEngine
+    val engineLabel = RuntimeChoice.displayName(engine)
+
+    if (engine == previousEngine && host.activeEngine == engine && session != null) {
+        notifyUser(tr("当前已运行在 $engineLabel。", "Already running on $engineLabel."))
         return
     }
-    val selectedNow = RuntimeSwitchAction.Target.valueOf(prefs.selectedEngine.name)
-    val passed = plan.usingExperimental && plan.engine.name == target.name
-    _runtimeSwitch.value = RuntimeSwitchAction.afterProbe(selectedNow, target, passed)
-    if (!passed) {
-        val rowSentence = withContext(Dispatchers.IO) {
-            runCatching { selection.status() }.getOrNull()?.summary
-        }
+    if (host.turnRunning) {
         notifyUser(
-            tr(
-                "没有切换到 $name。实际生效：${rowSentence ?: plan.summary}——可在「引擎与运行环境」页查看逐阶段探针记录。",
-                "Did not switch to $name. Active runtime: ${rowSentence ?: plan.summary}. See per-stage probe log in Engine & Runtime.",
-            ),
+            tr("当前有回合正在运行，请等待结束后再切换容器引擎。", "A turn is currently running; wait for it to finish before switching container engine."),
             warning = true,
         )
         return
     }
-    restartForRuntimeSwitch(generation, selection, prefs, target)
+
+    val generation = ++runtimeSwitchGeneration
+    runtimeSwitchJob?.cancel()
+    runtimeSwitchJob = viewModelScope.launch {
+        _runtimeSwitch.value = RuntimeSwitchState(
+            inFlight = true,
+            label = tr("正在切换到 $engineLabel…", "Switching to $engineLabel…"),
+            targetEngine = engine,
+        )
+        val avail = withContext(Dispatchers.IO) {
+            selection.availability(engine, forceRefreshRoot = engine == GuestEngine.Chroot)
+        }
+        if (generation != runtimeSwitchGeneration) return@launch
+        if (!avail.available) {
+            _runtimeSwitch.value = RuntimeSwitchState()
+            val detail = avail.detail?.takeIf { it.isNotBlank() }
+                ?: tr("缺少必要组件或权限。", "Missing required components or permissions.")
+            notifyUser(
+                tr("无法切换到 $engineLabel：$detail", "Cannot switch to $engineLabel: $detail"),
+                warning = true,
+            )
+            return@launch
+        }
+
+        val resume = resumeTarget()
+        val launch = when (resume) {
+            is ResumeTarget.ById -> launchOptions(continueSessionId = resume.id)
+            is ResumeTarget.ByPath -> launchOptions(resumeSessionPath = resume.guestPath)
+            ResumeTarget.None -> launchOptions()
+        }
+        val hadRunningEngine = session != null
+
+        engineTransition = true
+        val outcome = try {
+            detachCurrentEngine()
+            host.boot(
+                workspaceProvider = ::defaultWorkspace,
+                launch = launch,
+                targetSystem = GuestSystem.Ubuntu,
+                targetEngineOverride = engine,
+                awaitHandshake = true,
+            )
+        } finally {
+            engineTransition = false
+        }
+
+        if (generation != runtimeSwitchGeneration) return@launch
+
+        when (outcome) {
+            is PiEngineHost.Boot.Ready -> {
+                selection.setSelectedEngine(engine)
+                attach(outcome.session)
+                _runtimeSwitch.value = RuntimeSwitchState()
+                notifyUser(tr("已切换到 $engineLabel。", "Switched to $engineLabel."))
+            }
+            is PiEngineHost.Boot.Failed -> {
+                val reason = outcome.detail?.lineSequence()?.firstOrNull { it.isNotBlank() }?.take(140)
+                    ?: outcome.message
+                if (hadRunningEngine) {
+                    val rollbackEngine = if (previousEngine != engine) previousEngine else GuestEngine.Proot
+                    _runtimeSwitch.value = RuntimeSwitchState(
+                        inFlight = true,
+                        label = tr("正在恢复 ${RuntimeChoice.displayName(rollbackEngine)}…", "Restoring ${RuntimeChoice.displayName(rollbackEngine)}…"),
+                        targetEngine = rollbackEngine,
+                    )
+                    engineTransition = true
+                    val restored = try {
+                        host.boot(
+                            workspaceProvider = ::defaultWorkspace,
+                            launch = launch,
+                            targetSystem = GuestSystem.Ubuntu,
+                            targetEngineOverride = rollbackEngine,
+                            awaitHandshake = true,
+                        )
+                    } finally {
+                        engineTransition = false
+                    }
+                    if (restored is PiEngineHost.Boot.Ready) {
+                        attach(restored.session)
+                    }
+                }
+                _runtimeSwitch.value = RuntimeSwitchState()
+                notifyUser(
+                    tr(
+                        "切换 $engineLabel 失败（已保持 ${RuntimeChoice.displayName(previousEngine)}）：$reason",
+                        "Failed to switch to $engineLabel (kept ${RuntimeChoice.displayName(previousEngine)}): $reason",
+                    ),
+                    warning = true,
+                )
+            }
+            else -> {
+                _runtimeSwitch.value = RuntimeSwitchState()
+            }
+        }
+    }
 }
 
-/**
- * 重启引擎换运行时，再按结论定下选择的最终值。
- *
- * 走「重启引擎」同一条路（`restartEngine`）；能不能打断回合由目标决定
- * （`RuntimeSwitchAction.allowInterrupt`）：换回 proot 当场生效，换到实验性运行时不中断、
- * 被拒就落回 proot。最终值由 `RuntimeSwitchAction.settle` 定，这里只负责写下去。
- */
-private suspend fun PiSessionViewModel.restartForRuntimeSwitch(
-    generation: Int,
-    selection: RuntimeSelection,
-    prefs: RuntimePreferences,
-    target: RuntimeSwitchAction.Target,
-) {
-    val name = target.name.lowercase()
-    _runtimeSwitch.value = RuntimeSwitchAction.restartingTo(target)
-    val outcome = restartEngine(
-        reason = tr("在设置里把运行时选成了 $name", "Selected runtime $name in Settings"),
-        allowInterrupt = RuntimeSwitchAction.allowInterrupt(target),
-    )
-    if (generation != runtimeSwitchGeneration) return
-    val result = when (outcome) {
-        is EngineRestartCoordinator.Outcome.Ok -> RuntimeSwitchAction.RestartResult.Ok
-        is EngineRestartCoordinator.Outcome.Refused -> RuntimeSwitchAction.RestartResult.Refused
-        is EngineRestartCoordinator.Outcome.Failed -> RuntimeSwitchAction.RestartResult.Failed
-    }
-    val finalTarget = RuntimeSwitchAction.settle(target, result)
-    if (prefs.selectedEngine.name != finalTarget.name) {
-        if (finalTarget == RuntimeSwitchAction.Target.Proot) {
-            selection.setSelectedEngine(app.pi.runtime.GuestEngine.Proot)
-        } else {
-            // 只写偏好，不删探针结论：结论描述的是这台机器，不是这个选择。
-            prefs.setSelectedEngine(app.pi.runtime.GuestEngine.valueOf(finalTarget.name))
-        }
-    }
-    _runtimeSwitch.value = RuntimeSwitchAction.Step.Idle
-    val message = when (outcome) {
-        is EngineRestartCoordinator.Outcome.Ok -> tr("引擎已在 $name 上重启。", "Engine restarted on $name.")
-        is EngineRestartCoordinator.Outcome.Refused -> outcome.message + if (target != RuntimeSwitchAction.Target.Proot) {
-            tr("已退回 proot：等这一段跑完再选 $name。", " Reverted to proot: wait for this turn to finish before selecting $name.")
-        } else {
-            tr("已选 proot 并会保持；引擎这一次没有重启成功，仍在原来的运行时上跑，下次重启引擎就会走 proot。", " proot selected and kept; engine did not restart yet and will use proot next time.")
-        }
-
-        is EngineRestartCoordinator.Outcome.Failed -> outcome.message + if (target != RuntimeSwitchAction.Target.Proot) {
-            tr("探针已经通过，下次启动引擎时会用 $name。", " Probe passed; $name will be used on next engine start.")
-        } else {
-            tr("已选 proot；下次启动引擎时会走 proot。", " proot selected; it will be used on next engine start.")
-        }
-    }
-    notifyUser(message, warning = outcome !is EngineRestartCoordinator.Outcome.Ok)
-}
-
-/**
- * Drop the settings store's cached documents after a write that did not go
- * through it.
- *
- * `PiSettingsFileStore` caches each document after its first read
- * (`global`/`project`), and every other writer bypasses that cache: pi itself,
- * `pi install` (guest-side).
- * That last one invalidates a store instance of its *own*
- * (`PiConfigFiles.kt:579`), so the app's reader kept the pre-write values —
- * which is why this lives here, next to [settingsStore], rather than in the
- * settings UI, and why [attach] calls it as well: a restarted engine is
- * exactly the moment those files may have changed underneath us.
- */
 internal fun PiSessionViewModel.invalidateSettingsCacheImpl() {
     (settingsStore as? PiSettingsFileStore)?.invalidate()
 }

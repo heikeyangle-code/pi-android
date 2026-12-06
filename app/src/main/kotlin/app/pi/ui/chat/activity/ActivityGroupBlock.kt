@@ -63,7 +63,7 @@ import app.pi.ui.blocks.BlockRenderer
 import app.pi.ui.blocks.DiffStatsBadges
 import app.pi.ui.blocks.LocalInActivitySpine
 import app.pi.ui.blocks.ToggleContent
-import app.pi.ui.blocks.ToolImages
+import app.pi.ui.blocks.CompactActivityImageStrip
 import app.pi.ui.blocks.formatDuration
 import app.pi.ui.blocks.toolBlocked
 import app.pi.ui.components.PiDepth
@@ -104,7 +104,7 @@ fun ActivityGroupBlock(
     showTimestamps: Boolean = false,
     onBranchClick: ((BranchSummary) -> Unit)? = null,
     onForkFromMessage: ((String) -> Unit)? = null,
-    onImageClick: ((PiImage) -> Unit)? = null,
+    onImageClick: ((List<PiImage>, Int) -> Unit)? = null,
     nowMs: Long? = null,
 ) {
     val palette = PiTheme.palette
@@ -505,8 +505,14 @@ fun ActivityGroupBlock(
 
             // Surface screenshots / returned tool images even while the process trace is collapsed.
             if (!expanded && summary.images.isNotEmpty()) {
+                val screenWidthDp = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp
+                val stripMaxWidthDp = (screenWidthDp.dp - PiSpacing.pageHorizontal * 2).coerceAtLeast(160.dp)
                 Spacer(Modifier.height(6.dp))
-                ToolImages(summary.images, onImageClick)
+                CompactActivityImageStrip(
+                    images = summary.images,
+                    maxWidthDp = stripMaxWidthDp,
+                    onImageClick = onImageClick,
+                )
             }
         }
     }

@@ -86,7 +86,7 @@ fun BlockRenderer(
      * `onImageClick`; now that [PiImageViewer] exists, the callback has somewhere to
      * go and is supplied by `ChatScreen`. Null keeps every image inert.
      */
-    onImageClick: ((PiImage) -> Unit)? = null,
+    onImageClick: ((List<PiImage>, Int) -> Unit)? = null,
     /**
      * `UiState.nowMs` — the ViewModel's 1 Hz coarse clock, or null when nothing in
      * the transcript is pending. Only [ShellBlock] reads it (a running `bash` is the
@@ -114,7 +114,11 @@ fun BlockRenderer(
     when (item) {
         is UserMessage -> UserMessageBlock(item, modifier, onForkFromMessage, onImageClick, showTimestamps)
 
-        is AssistantText -> AssistantTextBlock(item, modifier, onImageClick)
+        is AssistantText -> AssistantTextBlock(
+            item = item,
+            modifier = modifier,
+            onImageClick = onImageClick?.let { open -> { img -> open(listOf(img), 0) } },
+        )
 
         is ThinkingBlock -> if (!hideThinking) {
             ThinkingBlockBlock(item, modifier, thinkingDefaultExpanded)

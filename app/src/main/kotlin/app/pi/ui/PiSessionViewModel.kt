@@ -103,7 +103,6 @@ import app.pi.ui.extension.trimNoticeQueue
 import app.pi.ui.settings.EngineDiagnostics
 import app.pi.ui.settings.PiSettingsCatalog
 import app.pi.ui.settings.PiSettingsStore
-import app.pi.ui.settings.RuntimeSwitchAction
 import app.pi.ui.settings.boolIn
 import app.pi.ui.theme.PiResolvedTheme
 import app.pi.ui.theme.PiThemeEntry
@@ -427,69 +426,8 @@ class PiSessionViewModel(app: Application) : AndroidViewModel(app) {
     internal val host = PiEngineHost(app)
     internal var session: PiEngineSession? = null
 
-    /**
-     * The entries the current transcript was seeded from, held as the windows they were
-     * read in and **newest window first**.
-     *
-     * Held **only to be re-seeded**: [expandEarlierHistory] rebuilds the transcript
-     * from an older window plus this list, and the reducer cannot give the list back
-     * because it stores rows (day separators, merged tool cards, optimistic echoes),
-     * not entries. It is therefore bounded by what the user has actually scrolled
-     * through — never by the session — and it is replaced wholesale, never appended
-     * to, so a session switch cannot leave one session's entries in the next one's
-     * rebuild. [replayHistory] is the only writer.
-     *
-     * **It is a copy.** The rows it was folded into live in the reducer; this list only
-     * exists so a later rebuild can reproduce them. That is what makes it the one thing
-     * an eviction may drop, and why an eviction costs no row: the dropped range is
-     * `[evictedFrom, loadedUntil)`, and the next rebuild reads it back from the file.
-     *
-     * The **chunk** boundaries (one per window the reader walked through) are what
-     * `evictablePrefix` needs: eviction has to drop whole windows, and it has to know
-     * where a window starts in the file to read it back.
-     */
-    internal var retainedChunks: List<RetainedChunk> = emptyList()
-
-    /**
-     * Retained characters in [retainedChunks], against [HISTORY_RETAINED_CHARS].
-     *
-     * Kept **incrementally** — a read adds its own window's count and an eviction
-     * subtracts the dropped chunks' — rather than re-summed, because the measure
-     * serialises every entry ([entryChars]) and re-summing would make each step cost
-     * the whole retained range. Additivity is what makes that the same number, and the
-     * `history-retention` harness pins it.
-     */
-    internal var loadedHistoryChars: Long = 0L
-
-    /**
-     * The byte range of the loaded session that is **no longer in RAM**:
-     * `[evictedFrom, loadedUntil)`, read back on the next rebuild.
-     *
-     * `evictedFrom == loadedUntil` means nothing has been evicted. Both are line-start
-     * byte offsets of the session file, and both stay valid while pi appends to it,
-     * because [loadedUntil] is fixed at the file's size when it was replayed.
-     */
-    internal var evictedFrom: Long = 0L
-    internal var loadedUntil: Long = 0L
-
-    /** Entries in `[evictedFrom, loadedUntil)`, so a read-back that disagrees is refused. */
-    internal var evictedEntries: Int = 0
-
-    /**
-     * The retained size of one entry, as the bound in [HISTORY_RETAINED_CHARS] counts it.
-     *
-     * The measurement itself lives in `HistoryRetention.kt` — the same package, and a
-     * file with no Android dependency — because its cost is what moved every caller onto
-     * `Dispatchers.IO` and `tools/run-app-pure-checks.sh` pins its arithmetic there. Read
-     * that file's KDoc before changing how a window is counted here.
-     *
-     * **Every call site must be off the frame thread.** `viewModelScope` is
-     * `Dispatchers.Main.immediate`, and the measure renders each entry back to JSON: ~135
-     * ms for one 6 MiB base64 entry, ~460 ms for a 4000-entry text window, ~830 ms for the
-     * same window with twenty 2 MiB images (desktop JVM, measured). All three loaders used
-     * to sum it inline on the frame thread, which is the freeze this fixes.
-     */
-    internal fun retainedChars(entries: List<JsonObject>): Long = entryCharsOf(entries)
+    /** Guards concurrent backward SDK history page fetches on the same session. */
+    private var historyLoadJob: Job? = null
 
     /**
      * Prompts typed before an engine attached, replayed in order by [attach].
@@ -533,6 +471,14 @@ class PiSessionViewModel(app: Application) : AndroidViewModel(app) {
     internal fun parkUntilAttached(action: () -> Unit): Boolean {
         if (api != null) return false
         pendingPrompts += action
+        val current = _state.value
+        if (!bootInFlight &&
+            !engineTransition &&
+            current.boot is Boot.Ready &&
+            current.engine == PiEngineSession.EngineState.Stopped
+        ) {
+            boot()
+        }
         return true
     }
 
@@ -1087,51 +1033,87 @@ class PiSessionViewModel(app: Application) : AndroidViewModel(app) {
     fun onSettingWritten(key: String) = onSettingWrittenImpl(key)
 
 
-    // ------------------------------------------------- 运行时加速开关（当场生效）
-    //
-    // 用户原话：「只要在开关里点开开关，就自动重启切换。为什么还要退出软件重进呢？」
-    //
-    // 「写完这个开关该做什么」是纯逻辑，在 `ui/settings/RuntimeSwitchAction.kt`：判定、
-    // 回滚目标、「只要还有引擎在跑，开关的值就必须等于它的运行时」这条不变量，以及状态行
-    // 的那句话，都由 `runtime-switch` harness 在裸 JVM 上真跑。这里只有 IO 与重启。
-    //
-    // 为什么这一层在 ViewModel 而不是 `PiSettingsStack`（它已经持有 `RuntimeSelection`、
-    // 状态行与重启入口）：探针要 10~60 秒，而设置目的地一旦离开组合就被销毁，
-    // `rememberCoroutineScope()` 随之取消 —— 拨完开关就回对话页是完全正常的动作，那会把
-    // 探针连同「要么切过去、要么回滚」的收尾一起丢掉，留下一个开着却什么都没发生的开关。
-    // `viewModelScope` 活到 Activity 结束；这里也是唯一同时拿得到 `restartEngine`（私有的
-    // `host`）与偏好存储的地方。
+    // ------------------------------------------------- 双系统与容器引擎切换
 
-    /** 开关切换的进度，[RuntimeSwitchAction.Step.Idle] 表示没有动作在跑。 */
-    internal val _runtimeSwitch = MutableStateFlow(RuntimeSwitchAction.Step.Idle)
+    internal val _runtimeSwitch = MutableStateFlow(RuntimeSwitchState())
+    val runtimeSwitch: StateFlow<RuntimeSwitchState> = _runtimeSwitch.asStateFlow()
 
-    /**
-     * 给设置页看的进度：`true == inFlight` 的取值让「运行时（实际生效）」那一行显示
-     * 「正在测探针 / 正在重启」，值回到 [RuntimeSwitchAction.Step.Idle] 时那一行重新读
-     * `RuntimeSelection.status()`——探针最长一分钟，没有这个状态，屏幕在那一分钟里什么都
-     * 不说（用户会以为开关没反应，这正是这个改动要消灭的形状）。
-     */
-    val runtimeSwitch: StateFlow<RuntimeSwitchAction.Step> = _runtimeSwitch.asStateFlow()
-
-    /** 最后一次写入的序号：探针跑完时用它判断这次写入是否已被后来的写入取代。 */
     internal var runtimeSwitchGeneration = 0
-
-    /** 手上那一次切换。新的一次写入会取消它；取消不打断阻塞中的探针，见 [applyRuntimeSwitch]。 */
     internal var runtimeSwitchJob: Job? = null
 
-    /**
-     * 用户在设置里拨动了「运行时加速（实验性）」。
-     *
-     * 这个键**不在** pi 的 `settings.json` 里（`AppOnlySettingsStore` 拦下了它），它的
-     * 权威副本是 `RuntimePreferences`；写入本身已经清了失败计数与缓存的探针结论
-     * （`RuntimeSelection.setProrootEnabled` → `ProrootRetry`），也就是「关掉再打开＝重试
-     * 一次」那件事 —— 这个改动把它从「下一次启动 guest 时重测」变成「现在重测、现在切换」。
-     */
+    val activeGuestSystemFlow: StateFlow<app.pi.runtime.termux.GuestSystem>
+        get() = app.pi.runtime.RuntimePreferences.get(getApplication()).selectedSystemFlow
+
+    val selectedRuntimeEngineFlow: StateFlow<app.pi.runtime.GuestEngine>
+        get() = app.pi.runtime.RuntimePreferences.get(getApplication()).selectedEngineFlow
+
     fun activeRuntimeEngine(): app.pi.runtime.GuestEngine? = activeRuntimeEngineImpl()
     fun activeGuestSystem(): app.pi.runtime.termux.GuestSystem =
         app.pi.runtime.RuntimePreferences.get(getApplication()).selectedSystem
     fun liveEngineState(): PiEngineSession.EngineState? = liveEngineStateImpl()
     fun selectRuntimeEngine(engine: app.pi.runtime.GuestEngine) = selectRuntimeEngineImpl(engine)
+
+    /**
+     * Cleanly detach all collectors and live handles before intentional teardown / switching
+     * so the retired session can never race with or pollute the incoming engine's UI state.
+     */
+    internal fun detachCurrentEngine() {
+        extUiJob?.cancel(); extUiJob = null
+        hostStateJob?.cancel(); hostStateJob = null
+        renderInvalidateJob?.cancel(); renderInvalidateJob = null
+        hostRequestJob?.cancel(); hostRequestJob = null
+        engineStateJob?.cancel(); engineStateJob = null
+        enginePublicationJob?.cancel(); enginePublicationJob = null
+        engineEventsJob?.cancel(); engineEventsJob = null
+        cancelAllDialogs()
+        clearExtensionChrome()
+        api = null
+        session = null
+    }
+
+    /**
+     * Complete state reset when switching between Ubuntu 24.04 and Termux Native.
+     * Clears every system-scoped cache, session list flag, model list, metadata, and render cache
+     * so nothing from the previous system ever leaks into the new system.
+     */
+    internal suspend fun resetStateForSystemChange(application: Application) {
+        app.pi.runtime.WorkspaceStore.invalidateCache()
+        rebuildWorkspaceScopedCaches()
+        sessionListPrimed = false
+        sessionListLoadedOnce = false
+        sessionListGeneration += 1
+        sessionListJob?.cancel()
+        sessionListJob = null
+        _sessionList.value = SessionListState()
+        _trustPrompt.value = null
+        toolRenderCache.reset()
+        messageRenderCache.reset()
+        entryRenderCache.reset()
+        markdownTransformCache.reset()
+        _renderRev.value += 1
+        PiMemoryTrimmer.onSessionReplaced()
+        _state.update { s ->
+            s.copy(
+                models = emptyList(),
+                meta = EngineMeta(),
+                stats = null,
+                commands = emptyList(),
+                transcript = emptyList(),
+                revision = 0,
+                streaming = false,
+                busy = null,
+                bash = null,
+                lastUsage = null,
+                turnUsage = null,
+                lastError = null,
+            )
+        }
+        runCatching { app.pi.bridge.DeviceBridgeController.refreshTokenSnapshot(application) }
+        val nextWorkspace = withContext(Dispatchers.IO) {
+            app.pi.runtime.WorkspaceStore.refresh(application).name
+        }
+        publishWorkspaceState(nextWorkspace, note = null, bumped = true)
+    }
 
     private var dualSystemState: app.pi.runtime.DualSystemSwitchState? = null
 
@@ -1169,26 +1151,57 @@ class PiSessionViewModel(app: Application) : AndroidViewModel(app) {
         dualSystemState = ensureDualSystemState().beginSwitch(system)
         provisioningRepairAttempted = false
         _state.update { it.copy(boot = Boot.Idle) }
-        boot(targetSystemOverride = system)
+        boot(targetSystemOverride = system, awaitHandshake = true)
     }
 
     /**
-     * Atomic dual-system switch: prepares and boots [system] WITHOUT overwriting the persisted
-     * `RuntimePreferences.selectedSystem` until [system] actually reaches Ready.
-     *
-     * If [system] fails to prepare or start, the previously working system remains untouched on
-     * disk and the failure screen offers an instant one-tap return.
+     * Atomic dual-system switch:
+     * 1. Marks intentional transition and detaches the old engine BEFORE shutting it down
+     *    (zero false crash-recovery / zero "auto-restarting attempt N" banner spam).
+     * 2. Boots the target system with `awaitHandshake = true` using explicit `activeLayout` paths
+     *    so `RuntimePreferences.selectedSystem` is committed ONLY after `host.ready` + `session.open` succeed.
+     * 3. On failure, keeps the previously working system untouched on disk with one-tap return.
      */
     fun selectGuestSystem(system: app.pi.runtime.termux.GuestSystem) {
         val cur = ensureDualSystemState()
         if (cur.committedSystem == system && cur.pendingSystem == null && session != null) return
+        if (bootInFlight || _runtimeSwitch.value.inFlight) return
         dualSystemState = cur.beginSwitch(system)
         provisioningRepairAttempted = false
+        val targetLabel = when (system) {
+            app.pi.runtime.termux.GuestSystem.Ubuntu -> "Ubuntu 24.04"
+            app.pi.runtime.termux.GuestSystem.Termux -> tr("Termux 原生", "Termux Native")
+        }
         viewModelScope.launch {
-            app.pi.ui.terminal.PiTerminalManager.closeAll()
-            withContext(Dispatchers.IO) { host.shutdown() }
-            _state.update { it.copy(boot = Boot.Idle) }
-            boot(targetSystemOverride = system)
+            _runtimeSwitch.value = RuntimeSwitchState(
+                inFlight = true,
+                label = tr("正在切换到 $targetLabel…", "Switching to $targetLabel…"),
+                targetSystem = system,
+            )
+            _state.update { s ->
+                s.copy(
+                    boot = Boot.Working(
+                        app.pi.runtime.RuntimeProvisioner.Step(
+                            label = tr("正在切换到 $targetLabel", "Switching to $targetLabel"),
+                            index = 0,
+                            total = 2,
+                            detail = tr("正在安全停止当前引擎并准备目标环境…", "Stopping current engine and preparing target environment…"),
+                            subProgress = 0.25f,
+                            phaseKey = "switch",
+                        ),
+                    ),
+                )
+            }
+            engineTransition = true
+            try {
+                detachCurrentEngine()
+                app.pi.ui.terminal.PiTerminalManager.closeAll()
+                withContext(Dispatchers.IO) { host.shutdown() }
+            } finally {
+                engineTransition = false
+            }
+            // Start boot immediately without dropping to Boot.Idle (prevents flash)
+            boot(targetSystemOverride = system, awaitHandshake = true, allowFromWorking = true)
         }
     }
 
@@ -1197,7 +1210,7 @@ class PiSessionViewModel(app: Application) : AndroidViewModel(app) {
         dualSystemState = ensureDualSystemState().fallbackTo(system)
         provisioningRepairAttempted = false
         _state.update { it.copy(boot = Boot.Idle) }
-        boot(targetSystemOverride = system)
+        boot(targetSystemOverride = system, awaitHandshake = true)
     }
 
     fun uninstallTermux() {
@@ -1207,8 +1220,14 @@ class PiSessionViewModel(app: Application) : AndroidViewModel(app) {
             ensureDualSystemState().targetSystem == app.pi.runtime.termux.GuestSystem.Termux
         viewModelScope.launch {
             if (wasOnTermux) {
-                app.pi.ui.terminal.PiTerminalManager.closeAll()
-                withContext(Dispatchers.IO) { host.shutdown() }
+                engineTransition = true
+                try {
+                    detachCurrentEngine()
+                    app.pi.ui.terminal.PiTerminalManager.closeAll()
+                    withContext(Dispatchers.IO) { host.shutdown() }
+                } finally {
+                    engineTransition = false
+                }
                 prefs.setSelectedSystem(app.pi.runtime.termux.GuestSystem.Ubuntu)
                 dualSystemState = app.pi.runtime.DualSystemSwitchState(
                     committedSystem = app.pi.runtime.termux.GuestSystem.Ubuntu,
@@ -1220,16 +1239,9 @@ class PiSessionViewModel(app: Application) : AndroidViewModel(app) {
                 app.pi.runtime.termux.TermuxBootstrapInstaller.uninstall(host.paths().termux)
             }
             if (wasOnTermux) {
-                app.pi.runtime.WorkspaceStore.invalidateCache()
-                rebuildWorkspaceScopedCaches()
-                sessionListPrimed = false
-                _sessionList.value = SessionListState()
-                val nextWorkspace = withContext(Dispatchers.IO) {
-                    app.pi.runtime.WorkspaceStore.refresh(application).name
-                }
-                publishWorkspaceState(nextWorkspace, note = null, bumped = true)
+                resetStateForSystemChange(application)
                 _state.update { it.copy(boot = Boot.Idle) }
-                boot(targetSystemOverride = app.pi.runtime.termux.GuestSystem.Ubuntu)
+                boot(targetSystemOverride = app.pi.runtime.termux.GuestSystem.Ubuntu, awaitHandshake = true)
             }
         }
     }
@@ -1568,7 +1580,7 @@ class PiSessionViewModel(app: Application) : AndroidViewModel(app) {
      * header 读不出来、header 的 id 不是本机 `get_state` 报的那一个 —— 一律退回 id 形式
      * （也就是今天的行为），因为拿错文件去开等于把用户换到另一段对话里。
      */
-    private suspend fun resumeTarget(): ResumeTarget {
+    internal suspend fun resumeTarget(): ResumeTarget {
         val meta = _state.value.meta
         val guestPath = meta.sessionFile
         return withContext(Dispatchers.IO) {
@@ -1660,8 +1672,10 @@ class PiSessionViewModel(app: Application) : AndroidViewModel(app) {
         rebuild: Boolean = false,
         forceRepair: Boolean = false,
         targetSystemOverride: app.pi.runtime.termux.GuestSystem? = null,
+        awaitHandshake: Boolean = false,
+        allowFromWorking: Boolean = false,
     ) {
-        if (bootInFlight || _state.value.boot is Boot.Working) return
+        if (bootInFlight || (!allowFromWorking && _state.value.boot is Boot.Working)) return
         if (!rebuild && !forceRepair) {
             val live = session
             if (live != null &&
@@ -1672,8 +1686,6 @@ class PiSessionViewModel(app: Application) : AndroidViewModel(app) {
             }
         }
         bootInFlight = true
-        // 「重试」不是"再跑一遍同样的东西"：运行环境那类失败第一次重试要走不删数据的修复
-        // （重新解包），否则戳记相符的快路径会让它永远返回成功、引擎永远起不来。
         val retryMode = if (rebuild) {
             RetryMode.Plain
         } else {
@@ -1700,35 +1712,13 @@ class PiSessionViewModel(app: Application) : AndroidViewModel(app) {
                     return@launch
                 }
             }
-            // Read the preferences first: `app.runtime.keepAlive` decides whether
-            // the foreground service is started at all, so it cannot be read
-            // after the service would have been. This is the switch's consumer —
-            // without it the row wrote a JSON value nothing consulted.
             val prefs = withContext(Dispatchers.IO) { readPrefs() }
             _state.update { s -> s.copy(prefs = prefs) }
-            // Bring the foreground service up first. A pi turn is a model call plus
-            // an unbounded sequence of tool calls; with the screen off and no
-            // foreground service, Android is free to kill the whole process tree
-            // mid-write. The service is what keeps that process tree alive — the
-            // engine itself is a child of this process (`host`). `keepAlive = false`
-            // is the user asking for exactly that risk.
-            // **安装运行时/冷启动这一段无条件开前台服务**：它是整条链上最容易被系统打断的
-            // 窗口（解包几十秒、node 冷启动），被打断就留下半棵树 —— 那正是下一次"重建"
-            // 的来由。`keepAlive` 只决定**空闲之后**还留不留着。
             startEngineService()
-            // Unpacking the runtime and pi's cold start are CPU-bound with nothing on
-            // screen, so the wake lock has to be held across them; the service takes
-            // it when it starts (`startForegroundWithNotification`), and the engine
-            // state collector releases it once the engine is up and idle
-            // (`reportWork`).
             engineTransition = true
-            // **冷启动不钉 id**：这里交给 pi 的是 `-c`（[launchOptions] 的 `continueMostRecent`，
-            // 受 `app.sessions.resumeLast` 管辖），由 pi 自己按「同一 cwd + mtime 最近」挑一段
-            // （`session-manager.ts:636-653`）。要钉 id 的是 `restartEngine`：只有进程内重启那一刻，
-            // App 才既知道用户在哪条对话上、又保证 cwd 没变。这条 `boot()` 同时是崩溃后「重试」按钮
-            // 走的路，那条路也交给 `-c` —— 与这一行开关对用户的说法一致（关掉就是"每次启动新对话"）。
             val launchOptions = launchOptions()
             reportExtensionArgsRefusal(launchOptions)
+            val verifyHandshake = awaitHandshake || switchSnapshot.isSwitching
             val boot = try {
                 val application = getApplication<Application>()
                 host.boot(
@@ -1739,6 +1729,7 @@ class PiSessionViewModel(app: Application) : AndroidViewModel(app) {
                     rebuild = rebuild,
                     repair = repair,
                     targetSystem = targetSystem,
+                    awaitHandshake = verifyHandshake,
                 ) { step ->
                     _state.update { s -> s.copy(boot = Boot.Working(step)) }
                 }
@@ -1753,15 +1744,7 @@ class PiSessionViewModel(app: Application) : AndroidViewModel(app) {
                     rPrefs.setSelectedSystem(targetSystem)
                     dualSystemState = ensureDualSystemState().commitReady()
                     if (systemChanged) {
-                        app.pi.runtime.WorkspaceStore.invalidateCache()
-                        rebuildWorkspaceScopedCaches()
-                        sessionListPrimed = false
-                        _sessionList.value = SessionListState()
-                        runCatching { app.pi.bridge.DeviceBridgeController.refreshTokenSnapshot(application) }
-                        val nextWorkspace = withContext(Dispatchers.IO) {
-                            app.pi.runtime.WorkspaceStore.refresh(application).name
-                        }
-                        publishWorkspaceState(nextWorkspace, note = null, bumped = true)
+                        resetStateForSystemChange(application)
                     }
                     attach(boot.session)
                 }
@@ -1778,14 +1761,6 @@ class PiSessionViewModel(app: Application) : AndroidViewModel(app) {
                             fallback = fallback,
                         ),
                     ) }
-                    // There is no engine and none is coming, so the service has
-                    // nothing to protect: leaving it up would keep a notification
-                    // saying 「PI 正在运行」 over a process that failed to start.
-                    // The retry button on the same screen calls `boot()` again, and
-                    // that starts the service again if it is still wanted. Both
-                    // reports are needed here because the boot is over: the wake lock
-                    // was held for it (`engineTransition`), and the engine state
-                    // collector never ran (there is no engine to collect).
                     syncEngineService(engineAttached = session != null, bootInProgress = false)
                     reportWakeLockNeed()
                 }
@@ -1793,6 +1768,9 @@ class PiSessionViewModel(app: Application) : AndroidViewModel(app) {
             }
             } finally {
                 bootInFlight = false
+                if (_runtimeSwitch.value.targetSystem != null) {
+                    _runtimeSwitch.value = RuntimeSwitchState()
+                }
             }
         }
     }
@@ -2177,105 +2155,86 @@ class PiSessionViewModel(app: Application) : AndroidViewModel(app) {
                     engineState == PiEngineSession.EngineState.Stopped ||
                     engineState == PiEngineSession.EngineState.Failed
                 ) {
-                    // A dead engine can never answer a dialog, and its stale
-                    // extension chrome would keep claiming that a long-gone
-                    // extension is still "工作中". Clear those, drop the façade —
-                    // every action checks `api != null`, so this is what makes
-                    // them no-ops instead of writes into a closed pipe — and drop
-                    // a bash run nobody can observe any more.
-                    //
-                    // `session = null` is part of the same statement, and it is not
-                    // cosmetic: `send`/`sendFollowUp`/`runPromptCommand` read
-                    // `session` directly (that is what echoes a queued message into
-                    // the transcript), so leaving the dead object in place let the
-                    // composer write into a closed pipe. `PiEngineSession.send` no
-                    // longer throws, but a message that silently goes nowhere is not
-                    // an acceptable answer either — hence the failure state below,
-                    // which is what replaces the composer with 重试
-                    // (`ChatScreen.kt:176-183`).
                     api = null
                     session = null
                     cancelAllDialogs()
                     clearExtensionChrome()
-                    // Capture the exit facts **now**, while the dead session is still
-                    // in hand: the next statement drops the last reference to it, and
-                    // these four values (exit code, captured stderr, the startup
-                    // measurement, and which of Stopped/Failed it ended in) are the
-                    // only evidence the failure leaves behind. `DiagnosticsReport`
-                    // renders them; nothing else can still read them once this
-                    // function returns.
-                    val capturedStderr = engine.stderrSnapshot()
-                    lastEngineExit = EngineDiagnostics(
-                        state = engineState.name,
-                        exitCode = engine.lastExitCode,
-                        stderr = capturedStderr.ifBlank { null },
-                        startupMs = PiEngineSession.lastServingMs,
-                        droppedEvents = engine.droppedEvents,
-                        reducerFailures = engine.reducerFailures,
-                        lastRecordProblem = engine.lastRecordProblem,
-                    )
                     bashStream.setLength(0)
                     lastBashPublishAt = 0L
                     bashStreamTrimmed = false
-                    val crashedMidSession = !engineTransition
-                    val recovery = if (crashedMidSession) {
-                        EngineCrashRecovery.decide(
+
+                    val intentional = engine.wasIntentionalClose || engineTransition
+                    if (intentional) {
+                        // Clean intentional teardown (dual-system switch, runtime engine switch,
+                        // rebuild, workspace switch, or explicit stop from notification bar):
+                        // NEVER record as a crash incident, NEVER fire crash recovery, and NEVER
+                        // show "auto-restarting attempt N" banners.
+                        _state.update { s ->
+                            s.copy(
+                                bash = null,
+                                busy = null,
+                                streaming = false,
+                            )
+                        }
+                        if (!engineTransition) {
+                            syncEngineService(engineAttached = false, bootInProgress = false)
+                        }
+                    } else {
+                        val capturedStderr = engine.stderrSnapshot()
+                        lastEngineExit = EngineDiagnostics(
+                            state = engineState.name,
+                            exitCode = engine.lastExitCode,
+                            stderr = capturedStderr.ifBlank { null },
+                            startupMs = PiEngineSession.lastServingMs,
+                            droppedEvents = engine.droppedEvents,
+                            reducerFailures = engine.reducerFailures,
+                            lastRecordProblem = engine.lastRecordProblem,
+                        )
+                        val recovery = EngineCrashRecovery.decide(
                             attempts = autoEngineRestarts,
                             exitCode = engine.lastExitCode,
                             stderr = capturedStderr,
                         )
-                    } else {
-                        EngineCrashRecovery.Decision.GiveUp
-                    }
-                    val autoRestarting = recovery == EngineCrashRecovery.Decision.Restart
-                    val failedBoot = if (autoRestarting) {
-                        null
-                    } else {
-                        val fallback = withContext(Dispatchers.IO) { computeFallbackOption(host.activeSystem) }
-                        Boot.Failed(
-                            failure = EngineFailureClassify.exit(
-                                exitCode = engine.lastExitCode,
-                                stderr = capturedStderr,
-                                detail = EngineExitCause.detail(
-                                    engine.lastExitCode,
-                                    capturedStderr,
-                                    extensionArgsStore.read(),
+                        val autoRestarting = recovery == EngineCrashRecovery.Decision.Restart
+                        val failedBoot = if (autoRestarting) {
+                            null
+                        } else {
+                            val fallback = withContext(Dispatchers.IO) { computeFallbackOption(host.activeSystem) }
+                            Boot.Failed(
+                                failure = EngineFailureClassify.exit(
+                                    exitCode = engine.lastExitCode,
+                                    stderr = capturedStderr,
+                                    detail = EngineExitCause.detail(
+                                        engine.lastExitCode,
+                                        capturedStderr,
+                                        extensionArgsStore.read(),
+                                    ),
+                                    system = host.activeSystem,
                                 ),
-                                system = host.activeSystem,
-                            ),
-                            fallback = fallback,
-                        )
-                    }
-                    _state.update { s ->
-                        s.copy(
-                            bash = null,
-                            busy = null,
-                            streaming = false,
-                            boot = failedBoot ?: s.boot,
-                        )
-                    }
-                    if (autoRestarting) {
-                        autoEngineRestarts += 1
-                        pushNotice(
-                            tr("引擎已退出，正在自动重启（第 $autoEngineRestarts 次）…", "Engine exited; auto-restarting (attempt $autoEngineRestarts)…"),
-                            Notice.Tone.Warning,
-                        )
-                        viewModelScope.launch {
-                            delay(EngineCrashRecovery.RESTART_DELAY_MS)
-                            // 等一下再起：立刻 fork 一个 pi 会在同一份内存压力下再死一次。
-                            // 只有此刻仍然没有引擎时才起 —— 期间用户可能已经点了重试、
-                            // 换了工作区，或者别的路径把它拉起来了。
-                            // 这一条是**没人看着**的路径：失败也必须变成状态，而不是一个
-                            // 未捕获异常（`viewModelScope` 的默认处理器会直接把 App 带走）。
-                            if (session == null) runCatching { boot() }
+                                fallback = fallback,
+                            )
                         }
-                    } else if (!engineTransition) {
-                        // Not a restart: nothing is replacing this engine, so the
-                        // foreground service has nothing left to protect a retry
-                        // (the new failure screen's button) is a *new* engine.
-                        // During a restart that is not true, which is what
-                        // `engineTransition` is for.
-                        syncEngineService(engineAttached = false, bootInProgress = false)
+                        _state.update { s ->
+                            s.copy(
+                                bash = null,
+                                busy = null,
+                                streaming = false,
+                                boot = failedBoot ?: s.boot,
+                            )
+                        }
+                        if (autoRestarting) {
+                            autoEngineRestarts += 1
+                            pushNotice(
+                                tr("引擎连接中断，正在自动恢复…", "Engine disconnected; restoring automatically…"),
+                                Notice.Tone.Warning,
+                            )
+                            viewModelScope.launch {
+                                delay(EngineCrashRecovery.RESTART_DELAY_MS)
+                                if (session == null && !engineTransition) runCatching { boot() }
+                            }
+                        } else {
+                            syncEngineService(engineAttached = false, bootInProgress = false)
+                        }
                     }
                 }
                 reportWakeLockNeed()
@@ -2392,6 +2351,9 @@ class PiSessionViewModel(app: Application) : AndroidViewModel(app) {
                 delay(800)
                 if (session === engine && !sessionListLoadedOnce && !_sessionList.value.loading) {
                     refreshSessions()
+                }
+                if (session === engine && _state.value.models.isEmpty()) {
+                    refreshModels()
                 }
             }
             // **没有"接回"这一步了。** 会话由 argv 钉住（[launchOptions] 的
@@ -2702,8 +2664,13 @@ class PiSessionViewModel(app: Application) : AndroidViewModel(app) {
                 }
             }
 
-            is PiEvent.Response -> if (!event.success && event.error != null && event.command != null) {
-                _state.update { s -> s.copy(lastError = "${event.command}: ${event.error}") }
+            is PiEvent.Response -> {
+                val err = event.error
+                val cmd = event.command
+                if (!event.success && err != null && cmd != null) {
+                    _state.update { s -> s.copy(lastError = "$cmd: $err") }
+                    pushNotice(err, Notice.Tone.Error)
+                }
             }
 
             else -> Unit
@@ -2966,417 +2933,237 @@ class PiSessionViewModel(app: Application) : AndroidViewModel(app) {
      * failure: a rebuild that cannot repopulate its rows must not destroy them.
      */
     /**
-     * @param brandNew the session was created **in this engine, in place** — `new_session`,
-     *   fork and clone rebind without emitting an event, so there is no file to read. pi
-     *   writes a session on its first `message_end`, so a brand-new one either has no file
-     *   at all or, worse, `meta.sessionFile` still names **the session we just left**.
+     * Rebuild the transcript directly from the official Pi SDK active branch (`session.entries`
+     * with `branchOnly = true`, backed by `sessionManager.getBranch()`).
      *
-     *   Reading that file is the 「新建会话点 1/2/3 次，直到成功为止」 defect: `readTail`
-     *   succeeds against the *old* session, `seedHistory` puts the old conversation back on
-     *   screen, and the `return` below means **the engine is never asked what it actually
-     *   holds**. When the timing happens to work the file is absent, `resolveSessionFile`
-     *   answers null, and the RPC path below produces the blank conversation the user
-     *   expects — which is why the symptom looked random.
-     *
-     *   For a brand-new session the engine is the only authority: `get_entries` answers an
-     *   empty page for it (`replayHistoryFromHost`, whose KDoc says so). So this flag skips
-     *   the file question entirely rather than trying to answer it.
+     *  - For ordinary conversations (≤ [HISTORY_PAGE_ENTRIES] entries and ≤ [HISTORY_PAGE_CHARS]),
+     *    the entire active branch arrives in one fast SDK call (`reachedStart = true`).
+     *  - For giant or multi-image sessions, the newest bounded page lands immediately and older
+     *    active-branch pages silently auto-prepend via [expandEarlierHistory] as the user scrolls
+     *    near the top — never leaking abandoned `/tree` branches, never wiping newly chatted live
+     *    messages, and completely independent of Ubuntu vs Termux host file paths.
      */
     internal suspend fun replayHistory(engine: PiEngineSession, brandNew: Boolean = false) {
-        // Cleared first: the replay either replaces it or fails, and a stale list
-        // would let the next scroll-up prepend one session's entries onto another's.
-        loadedHistoryChars = 0L
-        retainedChunks = emptyList()
-        // No evicted copy and no defined end until a file is actually read: the whole
-        // range is in RAM, so `evictedFrom == loadedUntil` and nothing is re-read.
-        evictedFrom = 0L
-        loadedUntil = 0L
-        evictedEntries = 0
-        val file = if (brandNew) null else resolveSessionFile()
-        if (file != null) {
-            // The read and the retained-size accounting are one IO hop, not two: the
-            // accounting serialises every entry to measure it ([entryChars]) and it is
-            // the same decision ("are we about to retain this window?") as the read
-            // itself. It also keeps the count and the rows it describes in one
-            // publication: a scroll-up on the next frame must not read a stale 0 and
-            // take an extra window.
-            //
-            // `sizeOf` is in the same hop because it is the *end* of the loaded range
-            // ([loadedUntil]): it is where the first eviction range starts from, and it
-            // must be the size the read above saw, not a later one.
-            val (window, windowChars, until) = withContext(Dispatchers.IO) {
-                val read = SessionFileReader.readTail(file, HISTORY_WINDOW_CHARS, HISTORY_WINDOW_ENTRIES)
-                val chars =
-                    if (read != null && read.entries.isNotEmpty() && read.complete) {
-                        retainedChars(read.entries)
-                    } else {
-                        0L
-                    }
-                Triple(read, chars, SessionFileReader.sizeOf(file))
-            }
-            if (window != null && window.entries.isNotEmpty() && window.complete) {
-                engine.seedHistory(window.entries)
-                loadedHistoryChars = windowChars
-                retainedChunks = listOf(RetainedChunk(window.entries, window.startOffset, windowChars))
-                // The tail window ends at the file's end, so the evicted range is empty:
-                // `[until, until)`.
-                loadedUntil = until
-                evictedFrom = until
-                evictedEntries = 0
-                _state.update { s -> s.copy(
+        historyLoadJob?.cancel()
+        historyLoadJob = null
+        if (brandNew) {
+            engine.seedHistory(emptyList())
+            _state.update { s ->
+                s.copy(
                     history = HistoryCursor(
-                        startOffset = window.startOffset,
-                        reachedStart = window.reachedStart,
+                        nextBeforeId = null,
+                        reachedStart = true,
+                        totalBranchEntries = 0,
                     ),
-                ) }
-                syncTranscript(engine, engine.publication.value)
-                return
+                )
             }
+            syncTranscript(engine, engine.publication.value)
+            return
         }
-        replayHistoryFromHost(engine)
-    }
-
-    /**
-     * The host file pi is on, or null when it cannot be resolved *safely*.
-     *
-     * Two independent identifications, because a wrong file here would show the
-     * previous conversation in the new session's place:
-     *
-     *  1. [UiState.meta]'s `sessionFile` must be pi's own path for the session pi is
-     *     on **right now**, so it is only trusted once the header's `id` matches the
-     *     `sessionId` from the same `get_state`. `switch_session` / `new_session` /
-     *     `fork` / `clone` rebind in place and emit no replay, so between the command
-     *     and the next `get_state` the meta still describes the session the user just
-     *     left — reading its file would replay the wrong history, which is worse than
-     *     the slow open this path replaces.
-     *  2. [SessionHints.file] is set by the one caller that already knows the answer
-     *     from disk ([switchSession] holds the `SessionSummary` the user
-     *     tapped, and [importSession] the file it just copied), so the common case —
-     *     opening a conversation from the list — needs no round trip at all.
-     */
-    private suspend fun resolveSessionFile(): File? {
-        val meta = _state.value.meta
-        val hinted = SessionHints.file
-        return withContext(Dispatchers.IO) {
-            if (hinted != null && hinted.isFile) {
-                return@withContext hinted
-            }
-            val file = hostSessionFile(meta.sessionFile) ?: return@withContext null
-            val sessionId = meta.sessionId
-            if (sessionId != null) {
-                val header = SessionFileReader.readHeader(file) ?: return@withContext null
-                val headerId = (header["id"] as? JsonPrimitive)?.takeIf { it.isString }?.content
-                if (headerId != null && headerId != sessionId) return@withContext null
-            }
-            file
-        }
-    }
-
-    /** The one file a session command already knows, until the meta catches up. */
-    internal object SessionHints {
-        var file: File? = null
-    }
-
-    /**
-     * The whole-session `get_entries` replay — the fallback, and the path the tree
-     * overlay and export still take.
-     *
-     * Kept in one place so the two callers cannot drift, and so the reason it is now
-     * the *second* choice is written down next to it.
-     */
-    internal suspend fun replayHistoryFromHost(engine: PiEngineSession) {
         val page = try {
-            // 原始条目而不是类型化的 `SessionEntry`：`seedHistory` 折的是 pi 那一层 JSON。
-            engine.api.getEntriesRaw()
+            engine.api.getBranchPage(
+                beforeId = null,
+                limit = HISTORY_PAGE_ENTRIES,
+                maxChars = HISTORY_PAGE_CHARS,
+            )
         } catch (e: HostCommandException) {
-            // `reason` 是宿主/pi 自己的原话（例如超大记录的那句），原样带给用户。
             fail(tr("读取会话内容失败：${e.reason}。", "Failed to read session: ${e.reason}."))
             return
         } catch (e: Exception) {
             fail(tr("引擎没能返回这个会话的内容，可以重新打开这个会话再试一次。", "Engine did not return session contents. Reopen the session and try again."))
             return
         }
-        // `seedHistory`, not `transcript.seedFromHistory`: the reducer path mutates
-        // the rows without publishing, and a publication is what carries the new
-        // list (and its `replaced` flag) to this consumer. It **suspends**.
-        val entries = page.entries
-        // This path is a **whole session** in one answer (`get_entries` has no
-        // pagination), so the retained-size accounting is the largest of the three
-        // callers and the one that used to be worst on the frame thread. See
-        // [entryChars] for the measurement; the sum runs on IO for the same reason the
-        // read above does.
-        val chars = withContext(Dispatchers.IO) { retainedChars(entries) }
-        engine.seedHistory(entries)
-        loadedHistoryChars = chars
-        // This path has no byte offsets at all (`get_entries` answers entries, not
-        // ranges), so there is no evicted range to read back: `0 == 0` is "nothing was
-        // evicted", and the cursor below says the walk is over, so nothing ever asks.
-        retainedChunks = listOf(RetainedChunk(entries, 0L, chars))
-        evictedFrom = 0L
-        loadedUntil = 0L
-        evictedEntries = 0
-        // A whole-session replay has nothing above it, so there is nothing for the
-        // scroll path to fetch — the cursor says so rather than staying null, which
-        // the UI would have to read as "unknown".
-        _state.update { s -> s.copy(
-            history = HistoryCursor(startOffset = 0L, reachedStart = true),
-        ) }
-        // The collector would wake on its own, but not until this coroutine
-        // suspends; syncing here makes the rebuilt session visible in the same
-        // frame.
+        engine.seedHistory(page.entries)
+        _state.update { s ->
+            s.copy(
+                history = HistoryCursor(
+                    nextBeforeId = page.nextBeforeId,
+                    reachedStart = !page.hasMore,
+                    totalBranchEntries = page.totalCount,
+                ),
+            )
+        }
         syncTranscript(engine, engine.publication.value)
     }
 
+    /** Kept only for source compatibility while callers clear stale hints on session switch. */
+    internal object SessionHints {
+        var file: File? = null
+    }
+
     /**
-     * Load the window of history that sits **above** what is on screen.
+     * Fetch the previous page of the **active branch** strictly before [HistoryCursor.nextBeforeId]
+     * from `sdk-host` and losslessly prepend it ahead of the current transcript via
+     * [PiEngineSession.prependHistory].
      *
-     * Called when the transcript is scrolled near its top (the screen owns the
-     * gesture; this owns the read). Each call moves [HistoryCursor.startOffset]
-     * backwards by a fixed budget, so one step costs a constant and reaching the
-     * top of a 40 000-turn session costs that constant times the number of windows
-     * the user actually passed — never one unbounded read.
-     *
-     * ## Why a rebuild rather than a prepend
-     *
-     * The reducer's projection is order- and prefix-sensitive: day separators
-     * depend on the preceding timestamp, `turnUsage` is "assistant entries after the
-     * last `user` entry", and a `compaction`/`branch_summary` is resolved against
-     * what came before it. Appending a *newer* segment is safe; prepending an
-     * *older* one is not, because the older entries must be folded in before the
-     * rows they contextualise. [PiEngineSession.seedHistory] already does exactly
-     * that (reset, then fold the list in order), so the expansion hands it the
-     * concatenation: `newlyRead + retained + readBack`. That is O(loaded), which is why
-     * the load is gated on the engine being idle — during a turn the live rows in
-     * the reducer are not reproducible from a file read, and dropping them to add
-     * older history would remove something the user is watching.
-     *
-     * ## What each answer means, and what it may not mean
-     *
-     * The step is reduced to a [BackwardRead] in one place ([backwardRead]) and turned
-     * into a cursor in another ([cursorAfter]), because that pair is the defect this
-     * replaces: 「聊天内容多了，回到聊天顶部，之前的内容都被截掉了，都没了。」 A step that
-     * delivered nothing — because the range above was unreadable, because a line was
-     * too long to keep, or because the read threw — used to fall into the same branch
-     * as "the file has nothing above it" and set `reachedStart = true`. That made
-     * `HistoryCursor.hasEarlier` false, deleted the 「加载更早」 row, and left every
-     * entry above the loaded range unreachable for the rest of the session. Only
-     * [BackwardRead.Window] with the reader's own `reachedStart`, or a range already at
-     * byte 0, may claim the start; a failure is *reported* ([HistoryStop]) instead of
-     * ending the walk.
-     *
-     * ## The budget is a soft, silent knob, not a stop
-     *
-     * `HISTORY_RETAINED_CHARS` bounds the retained **copy** of the loaded entries, and
-     * nothing else: the transcript keeps every row it has, and the reader can keep
-     * walking up for as long as the file has anything above. When the copy would go over
-     * it, the window **farthest from the reader** is dropped
-     * (`evictablePrefix`, never the chunk under the reader's eyes) and its byte range is
-     * read back from the file on the next rebuild — so nothing is lost and no row
-     * moves. The reader is never told about it: the row above the transcript has exactly
-     * three things to say (a count, a read in progress, or why a read could not happen),
-     * and the budget is not one of them.
+     * Safe while the user is chatting or while the assistant is streaming at the tail: never clears
+     * newly sent messages, never cancels streaming deltas, and never pulls in abandoned `/tree`
+     * branches.
      */
     fun expandEarlierHistory() {
         val engine = session ?: return
         val cursor = _state.value.history ?: return
-        if (cursor.reachedStart || cursor.loading) return
-        if (engine.transcript.streaming) return
-        if (_state.value.engine != PiEngineSession.EngineState.Ready) return
+        val beforeId = cursor.nextBeforeId
+        if (cursor.reachedStart || cursor.loading || beforeId.isNullOrEmpty()) return
+        if (_state.value.engine != PiEngineSession.EngineState.Ready &&
+            _state.value.engine != PiEngineSession.EngineState.Busy
+        ) {
+            return
+        }
         _state.update { s -> s.copy(history = cursor.copy(loading = true, stop = null)) }
-        viewModelScope.launch {
-            val file = resolveSessionFile()
-            if (file == null) {
-                _state.update { s -> s.copy(history = s.history?.copy(loading = false)) }
-                return@launch
-            }
-            // One IO hop, and **nothing in it touches `_state`**: the window above, the
-            // evicted range read back, and the measures. The old budget branch wrote the
-            // cursor from inside this hop, which is how it beat the caller's own update
-            // and how a "stop" became invisible to the code path that reported it.
-            val step = withContext(Dispatchers.IO) { backwardStep(file, cursor.startOffset) }
-            val decision = cursorAfter(step.read)
-            if (step.window == null) {
-                // Nothing to fold. The cursor carries the reading: a real failure gets a
-                // reason on screen and keeps `reachedStart` false, so the row stays and
-                // the reader can press it again; `AtFileStart` is the only empty-handed
-                // step that may claim the start, and it does so through `cursorAfter`.
-                _state.update { s -> s.copy(
-                    history = s.history?.copy(
-                        loading = false,
-                        reachedStart = decision.reachedStart,
-                        stop = decision.stop,
-                    ),
-                ) }
-                return@launch
-            }
-            // A rebuild needs the *whole* retained range: the projection is folded from
-            // one list, so `combined` is the window just read, the retained chunks (oldest
-            // first), and the evicted range read back. The read-back's entry count is
-            // checked against what was evicted before we get here ([readEvictedRange]),
-            // because a rebuild with a hole in it would silently drop rows — the same
-            // loss this change exists to remove.
-            val combined = step.window.entries +
-                retainedChunks.asReversed().flatMap { it.entries } +
-                step.readback
-            engine.seedHistory(combined)
-            // The **increment**, not a re-sum over `combined`: the measure serialises
-            // every entry to take its length ([entryChars]), so a re-sum would make each
-            // step cost the whole retained range. Both halves are measured on the IO hop
-            // above, and the count is only the same number because the measure is
-            // additive — which is what the `history-retention` harness pins.
-            loadedHistoryChars += step.windowChars + step.readbackChars
-            retainedChunks = buildList {
-                if (step.readback.isNotEmpty()) {
-                    add(RetainedChunk(step.readback, evictedFrom, step.readbackChars))
+        historyLoadJob?.cancel()
+        historyLoadJob = viewModelScope.launch {
+            val page = try {
+                engine.api.getBranchPage(
+                    beforeId = beforeId,
+                    limit = HISTORY_PAGE_ENTRIES,
+                    maxChars = HISTORY_PAGE_CHARS,
+                )
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: HostCommandException) {
+                _state.update { s ->
+                    s.copy(
+                        history = s.history?.copy(
+                            loading = false,
+                            stop = HistoryStop(tr("读取更早记录失败：${e.reason}", "Failed to load earlier history: ${e.reason}")),
+                        ),
+                    )
                 }
-                addAll(retainedChunks)
-                add(RetainedChunk(step.window.entries, step.window.startOffset, step.windowChars))
+                return@launch
+            } catch (e: Exception) {
+                val detail = e.message?.trim()?.take(100)?.takeIf { it.isNotEmpty() }
+                val msg = if (detail != null) {
+                    tr("读取更早记录失败：$detail", "Failed to load earlier history: $detail")
+                } else {
+                    tr("读取更早记录失败，点此重试", "Failed to load earlier history; tap to retry")
+                }
+                _state.update { s ->
+                    s.copy(history = s.history?.copy(loading = false, stop = HistoryStop(msg)))
+                }
+                return@launch
             }
-            // The read-back is in RAM again, so the evicted range is empty unless the
-            // trim below empties it out; `evictRetainedCopy` owns both fields.
-            evictedFrom = loadedUntil
-            evictedEntries = 0
-            evictRetainedCopy()
-            _state.update { s -> s.copy(
-                history = HistoryCursor(
-                    startOffset = step.window.startOffset,
-                    reachedStart = step.window.reachedStart,
-                ),
-            ) }
+            if (session !== engine || _state.value.history?.nextBeforeId != beforeId) return@launch
+            if (page.entries.isNotEmpty()) {
+                engine.prependHistory(page.entries)
+            }
+            _state.update { s ->
+                if (s.history?.nextBeforeId != beforeId) {
+                    s
+                } else {
+                    s.copy(
+                        history = HistoryCursor(
+                            nextBeforeId = page.nextBeforeId,
+                            reachedStart = !page.hasMore || page.entries.isEmpty(),
+                            loading = false,
+                            stop = null,
+                            totalBranchEntries = page.totalCount,
+                        ),
+                    )
+                }
+            }
             syncTranscript(engine, engine.publication.value)
         }
     }
 
     /**
-     * One backward step's IO hop: the window above, and the evicted copy read back.
-     *
-     * All of it is wrapped, because every one of these failures is a reading the cursor
-     * has to report rather than an exception the scope should swallow: a file pi deleted
-     * under us ([SessionFileReader.readBetween] throws from `RandomAccessFile`), a
-     * read-back whose entry count disagrees with what was evicted, and a read-back with a
-     * withheld line — the last two are refused on purpose, because rebuilding from a list
-     * with a hole would drop rows from the transcript.
+     * Load all remaining older active-branch pages in one smooth batch so tapping "Scroll to top"
+     * reaches the real beginning of the conversation in a single tap instead of stepping page by
+     * page. Bounded by [HISTORY_JUMP_TOP_MAX_CHARS] so gigantic base64-image sessions stay OOM-safe.
      */
-    private fun backwardStep(file: File, startOffset: Long): BackwardStep = runCatching {
-        val window = SessionFileReader.readBefore(
-            file,
-            startOffset,
-            HISTORY_WINDOW_CHARS,
-            HISTORY_WINDOW_ENTRIES,
-        )
-        val read = backwardRead(startOffset, window)
-        // `backwardRead` only answers `Window` for a non-null window, and the check is
-        // spelled out here so the compiler knows it too.
-        if (read !is BackwardRead.Window || window == null) return@runCatching BackwardStep(read)
-        val readback = readEvictedRange(file)
-        BackwardStep(
-            read = read,
-            window = window,
-            readback = readback.entries,
-            windowChars = retainedChars(window.entries),
-            readbackChars = readback.chars,
-        )
-    }.getOrElse { error ->
-        BackwardStep(BackwardRead.ReadFailed(readFailureDetail(file, error)))
-    }
-
-    /**
-     * Which of [BackwardRead]'s readings `readBefore`'s answer is.
-     *
-     * `null` is two different answers and the whole defect was treating them as one:
-     * `startOffset <= 0L` means the loaded range already begins at byte 0, so nothing can
-     * be above it; any other null means there are bytes above that the reader did not
-     * deliver, which is *cannot read*. A window that withheld a line
-     * (`Window.complete == false`, `SessionFileReader.kt:258`) is cannot-read too: there
-     * is an entry above it and it did not arrive.
-     */
-    private fun backwardRead(startOffset: Long, window: SessionFileReader.Window?): BackwardRead = when {
-        window == null && startOffset <= 0L -> BackwardRead.AtFileStart
-        window == null -> BackwardRead.UnreadableRange
-        !window.complete -> BackwardRead.WithheldLine
-        window.entries.isEmpty() -> BackwardRead.UnreadableRange
-        else -> BackwardRead.Window(window.reachedStart)
-    }
-
-    /**
-     * The evicted range `[evictedFrom, loadedUntil)`, read back exactly, or a refusal.
-     *
-     * Exactness is the point: [SessionFileReader.readBetween] reads a byte range whose
-     * low end is a line start, so it cannot pick up a retained entry above it, and the
-     * entry count is compared with what [evictRetainedCopy] dropped. A disagreement means
-     * the bookkeeping is wrong, and the honest response is to refuse the step (the row
-     * says the content cannot be read) rather than to rebuild the transcript from a list
-     * with a hole in it.
-     */
-    private fun readEvictedRange(file: File): ReadBack {
-        if (evictedFrom >= loadedUntil) return ReadBack(emptyList(), 0L)
-        val range = SessionFileReader.readBetween(file, evictedFrom, loadedUntil)
-            ?: throw IOException(tr("被淘汰的那一段读不回来", "Could not read back evicted history"))
-        if (!range.complete) throw IOException(tr("被淘汰的那一段里有一条太长，读不出来", "An evicted entry is too large to read back"))
-        if (range.entries.size != evictedEntries) {
-            throw IOException(tr("被淘汰的那一段读回来对不上（${range.entries.size} ≠ $evictedEntries）", "Evicted entry count mismatch (${range.entries.size} != $evictedEntries)"))
-        }
-        return ReadBack(range.entries, retainedChars(range.entries))
-    }
-
-    /**
-     * Bring the retained copy back inside [HISTORY_RETAINED_CHARS] by dropping whole
-     * windows from the end **farther from the reader**, and remember the byte range so
-     * the next rebuild can read it back.
-     *
-     * The rule itself is [evictablePrefix] — a pure function in `HistoryRetention.kt`,
-     * pinned by the `history-retention` harness including the counterexample that no
-     * chunk the reader is on may ever appear among the victims. This function is only the
-     * bookkeeping around it, and it runs *after* the read, on the caller's coroutine:
-     * never on the scroll gesture's path, and never before the rows it describes have
-     * been published.
-     */
-    private fun evictRetainedCopy() {
-        val dropped = evictablePrefix(retainedChunks, HISTORY_RETAINED_CHARS)
-        if (dropped == 0) {
-            evictedFrom = loadedUntil
-            evictedEntries = 0
+    fun loadAllEarlierHistory() {
+        val engine = session ?: return
+        val cursor = _state.value.history ?: return
+        val initialBeforeId = cursor.nextBeforeId
+        if (cursor.reachedStart || initialBeforeId.isNullOrEmpty()) return
+        if (_state.value.engine != PiEngineSession.EngineState.Ready &&
+            _state.value.engine != PiEngineSession.EngineState.Busy
+        ) {
             return
         }
-        val victims = retainedChunks.take(dropped)
-        retainedChunks = retainedChunks.drop(dropped)
-        loadedHistoryChars -= victims.sumOf { it.chars }
-        // The victims are the newest windows, so their range is contiguous and its low end
-        // is the oldest victim's first line — which is exactly what `readBetween` needs.
-        evictedFrom = victims.last().startOffset
-        evictedEntries = victims.sumOf { it.entries.size }
-    }
+        _state.update { s -> s.copy(history = cursor.copy(loading = true, stop = null)) }
+        historyLoadJob?.cancel()
+        historyLoadJob = viewModelScope.launch {
+            var currentBeforeId: String? = initialBeforeId
+            var totalCharsLoaded = 0L
+            val collectedPagesNewestFirst = ArrayList<List<JsonObject>>()
+            var reachedStart = false
+            var lastTotalCount = cursor.totalBranchEntries
+            var pageCount = 0
 
-    /**
-     * A short, user-facing reason for a thrown read.
-     *
-     * The row prints it, so it says what happened in the reader's terms: the file is gone,
-     * it is no longer a session, or reading it failed. The exception's own message is
-     * appended when there is one — it is the device's wording (a permission failure, an
-     * I/O error) and inventing a translation for it would be a claim this code cannot
-     * check.
-     */
-    private fun readFailureDetail(file: File, error: Throwable): String {
-        val kind = when {
-            !file.isFile -> tr("文件不在了", "File no longer exists")
-            runCatching { SessionFileReader.isSessionFile(file) }.getOrDefault(false) -> tr("文件读取出错", "File read error")
-            else -> tr("它已不是一个会话文件", "No longer a valid session file")
+            while (!currentBeforeId.isNullOrEmpty() && pageCount < 25) {
+                val page = try {
+                    engine.api.getBranchPage(
+                        beforeId = currentBeforeId,
+                        limit = HISTORY_PAGE_ENTRIES,
+                        maxChars = HISTORY_PAGE_CHARS,
+                    )
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: HostCommandException) {
+                    _state.update { s ->
+                        s.copy(
+                            history = s.history?.copy(
+                                loading = false,
+                                stop = HistoryStop(tr("读取更早记录失败：${e.reason}", "Failed to load earlier history: ${e.reason}")),
+                            ),
+                        )
+                    }
+                    return@launch
+                } catch (e: Exception) {
+                    val detail = e.message?.trim()?.take(100)?.takeIf { it.isNotEmpty() }
+                    val msg = if (detail != null) {
+                        tr("读取更早记录失败：$detail", "Failed to load earlier history: $detail")
+                    } else {
+                        tr("读取更早记录失败，点此重试", "Failed to load earlier history; tap to retry")
+                    }
+                    _state.update { s ->
+                        s.copy(history = s.history?.copy(loading = false, stop = HistoryStop(msg)))
+                    }
+                    return@launch
+                }
+                if (session !== engine) return@launch
+                pageCount++
+                lastTotalCount = page.totalCount
+                if (page.entries.isNotEmpty()) {
+                    collectedPagesNewestFirst += page.entries
+                    for (entry in page.entries) {
+                        totalCharsLoaded += entry.toString().length
+                    }
+                }
+                if (!page.hasMore || page.entries.isEmpty() || page.nextBeforeId.isNullOrEmpty()) {
+                    reachedStart = true
+                    currentBeforeId = null
+                    break
+                }
+                currentBeforeId = page.nextBeforeId
+                if (totalCharsLoaded >= HISTORY_JUMP_TOP_MAX_CHARS) {
+                    break
+                }
+            }
+
+            if (session !== engine) return@launch
+            if (collectedPagesNewestFirst.isNotEmpty()) {
+                val chronological = ArrayList<JsonObject>()
+                for (i in collectedPagesNewestFirst.lastIndex downTo 0) {
+                    chronological.addAll(collectedPagesNewestFirst[i])
+                }
+                engine.prependHistory(chronological)
+            }
+            _state.update { s ->
+                s.copy(
+                    history = HistoryCursor(
+                        nextBeforeId = if (reachedStart) null else currentBeforeId,
+                        reachedStart = reachedStart,
+                        loading = false,
+                        stop = null,
+                        totalBranchEntries = lastTotalCount,
+                    ),
+                )
+            }
+            syncTranscript(engine, engine.publication.value)
         }
-        val message = error.message?.trim()?.take(120)?.takeIf { it.isNotEmpty() }
-        return if (message == null) kind else "$kind（$message）"
     }
-
-    /** What one backward step's IO hop produced: the reading, and what to fold. */
-    private class BackwardStep(
-        val read: BackwardRead,
-        val window: SessionFileReader.Window? = null,
-        val readback: List<JsonObject> = emptyList(),
-        val windowChars: Long = 0L,
-        val readbackChars: Long = 0L,
-    )
-
-    /** The evicted range read back, with its measured size. */
-    private class ReadBack(val entries: List<JsonObject>, val chars: Long)
 
     /**
      * Host path of a guest session path, or null.
@@ -4249,7 +4036,7 @@ class PiSessionViewModel(app: Application) : AndroidViewModel(app) {
      */
     fun refreshEntries() {
         call(tr("读取会话条目", "Load session entries"), NoEngine.Quiet) {
-            val file = resolveSessionFile()
+            val file = hostSessionFile(_state.value.meta.sessionFile)
             if (file == null) {
                 refreshEntriesFromHost()
                 return@call
@@ -5295,71 +5082,26 @@ class PiSessionViewModel(app: Application) : AndroidViewModel(app) {
         const val MAX_PENDING_NOTICES = 8
 
         /**
-         * How much of a session file one history window may read, in characters.
+         * Character budget for a single backward page fetched from `sdk-host` `session.entries`
+         * (`branchOnly = true`, backed by `sessionManager.getBranch()`).
          *
-         * 8 MiB. The number is a phone trade, and both directions matter:
-         *
-         *  - **Large enough** that the first window covers what the screen shows, a
-         *    comfortable scroll beyond it, *and* the image case that used to fail
-         *    outright. A session entry carries an inline base64 image at four
-         *    characters per three bytes, so two 2.5 MB photos in one turn are 6.7 MB
-         *    of a single window — the shape that used to be an over-cap record and an
-         *    unopenable conversation. At ~500 characters per text entry the same
-         *    budget is on the order of 16 000 entries. It is deliberately **not**
-         *    raised to `SessionFileReader.DEFAULT_MAX_LINE_CHARS` (64 MiB): one
-         *    oversized entry must not cost every text session its first-paint bound.
-         *  - **Small enough** to stay a background blur rather than a stall. The whole
-         *    open on this window is measured in the `session-replay-cost` harness;
-         *    the phone's share beyond it is one `LazyColumn` measure pass over the
-         *    rows produced.
-         *
-         * The newest entry of a window is admitted even when it alone exceeds the
-         * budget — `SessionFileReader.readTail`/`readBefore` keep the newest line whole
-         * and evict older ones, and the boundary snap goes back to the start of the line
-         * it lands in — so a window is never empty merely because one entry is large,
-         * and a big entry is never *skipped* by the window that follows it either. That
-         * second half is what the harness's `img-1msg-2x5MB` fixture pins: a message
-         * over one window (up to 31.94 MiB of base64 images is legal) arrives in a
-         * window of its own instead of falling between two. The caps bound memory
-         * without turning a big entry into a missing one.
-         *
-         * The entry cap is the second bound: a session of tiny entries (a `/mode` ping
-         * per turn) would otherwise put tens of thousands of rows through the
-         * projection for a window a screen shows three of.
+         * 6 MiB covers normal text conversations in a single fast round-trip (hundreds of messages
+         * or a multi-photo turn), while keeping very large or image-heavy sessions bounded on first
+         * paint. The newest entry on a page is always admitted whole so an oversized multi-image
+         * turn is never skipped or wedged.
          */
-        const val HISTORY_WINDOW_CHARS = 8 * 1024 * 1024
-
-        /** Entries in one history window. See [HISTORY_WINDOW_CHARS]. */
-        const val HISTORY_WINDOW_ENTRIES = 4_000
+        const val HISTORY_PAGE_CHARS = 6 * 1024 * 1024
 
         /**
-         * How much of a session's history this process keeps **as a second copy**, in
-         * measured entry characters: 64 MiB, eight windows' worth.
-         *
-         * 「为什么有 64 兆的上限呢？没有上限不行吗？」 — the session file has no limit; every
-         * entry pi wrote is on disk and nothing here deletes any of it. What this bounds
-         * is how much of it is held **in RAM at once**, because an unbounded transcript is
-         * how the app gets OOM-killed, and that is how the reader really loses the
-         * conversation.
-         *
-         * It is not a stop and it is not a message. It used to be both: past this the
-         * expansion simply ended, and — because the empty-handed branch below conflated
-         * "over budget" with "nothing above" — the cursor claimed the start of the file,
-         * the 「加载更早」 row disappeared, and everything above the loaded range became
-         * unreachable. That is the reported 「回到聊天顶部，之前的内容都被截掉了，都没了」.
-         *
-         * What it does now: the copy is trimmed by dropping the window **farthest from the
-         * reader** (`evictablePrefix`, which never drops the window under the reader's
-         * eyes), the dropped range is read back from the file on the next rebuild, and the
-         * walk up continues for as long as the file has anything above. Nothing on screen
-         * moves, and the reader is not told: where the copy lives is an internal matter.
-         *
-         * It is a target, not a hard ceiling. A single window may be up to
-         * `HISTORY_WINDOW_CHARS` plus one indivisible entry, and the protected chunk is
-         * never dropped, so the retained copy can sit one window over this number — a
-         * correct screen beats a smaller number.
+         * Entry cap for a single backward page fetched from `sdk-host` `session.entries`.
+         * Ordinary conversations (≤ 120 entries) arrive completely in one shot with
+         * `HistoryCursor.reachedStart == true`; huge sessions silently auto-prepend older pages
+         * when scrolling near the top.
          */
-        const val HISTORY_RETAINED_CHARS = 64L * 1024 * 1024
+        const val HISTORY_PAGE_ENTRIES = 240
+
+        /** Safety memory budget for a single 1-tap Jump-to-Top multi-page load (24 MiB). */
+        const val HISTORY_JUMP_TOP_MAX_CHARS = 24 * 1024 * 1024
 
         /**
          * How many recorded failures the diagnostic report carries.

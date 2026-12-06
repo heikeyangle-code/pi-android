@@ -726,8 +726,7 @@ fun PiRoot() {
     val theme by session.theme.collectAsStateWithLifecycle()
     val themeEntries by session.themeEntries.collectAsStateWithLifecycle()
 
-    // 「运行时加速（实验性）」开关当场生效的进度。拨完开关探针要跑 10~60 秒，设置页那一行
-    // 必须在那段时间里说它在跑 —— 这是这个状态唯一的用途（见 `RuntimeSwitchAction`）。
+    // 双系统切换 / Ubuntu 容器引擎原子切换进度状态。
     val runtimeSwitch by session.runtimeSwitch.collectAsStateWithLifecycle()
 
     // Commands that need a destination are requested by the ViewModel through
