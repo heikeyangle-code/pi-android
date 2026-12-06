@@ -1053,7 +1053,7 @@ private fun thinkingLabel(level: String): String = app.pi.ui.chat.thinkingLabelO
 
 private class FormRequest(val form: ProviderForm, val isNew: Boolean)
 
-private class Data(
+private data class Data(
     val providers: List<HostAuth.Provider>,
     val models: List<PiResponses.ModelInfo>,
     val custom: HostAdvanced.ModelsConfig?,

@@ -114,6 +114,9 @@ fun SettingsHome(
         tr("$capUsable/${capStates.size} 组就绪 · 相册素材、硬件视频剪辑与 GPU 渲染", "$capUsable/${capStates.size} active · MediaStore, Media3 video & GPU render")
     }
 
+    val heroModelStatus = remember(store, activeModelLabel, freshness, PiLocale.isZh) {
+        resolveHomeModelStatus(store, activeModelLabel)
+    }
     val listState = androidx.compose.foundation.lazy.rememberLazyListState()
     val played = remember { mutableSetOf<Any>() }
     val scrolled by remember(listState) {
@@ -232,9 +235,6 @@ fun SettingsHome(
             }
 
             // 首页焦点卡：实时呈现当前会话/默认模型与思考等级，直达供应商与模型配置。
-            val heroModelStatus = remember(store, activeModelLabel, freshness, PiLocale.isZh) {
-                resolveHomeModelStatus(store, activeModelLabel)
-            }
             val modelsEntry = onOpenModels?.let {
                 HomeEntry(
                     tr("模型与供应商", "Models & Providers"),
