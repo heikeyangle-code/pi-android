@@ -490,8 +490,6 @@ internal fun ChatBody(
                 val limits = AttachmentBudget.limitsFor(state.meta.model?.inputLimits)
                 val maxPerMessage = state.meta.model?.inputLimits?.images?.maxPerMessage
                 val autoResize = session.settingsStore.readBoolean("images.autoResize") ?: true
-                var workingAttachments = attachments
-                var workingFiles = stagedFiles
 
                 fun stageCopiedFile(copied: WorkspaceCopy.Copied) {
                     val staged = app.pi.ui.StagedFile(
@@ -500,8 +498,7 @@ internal fun ChatBody(
                         sizeBytes = copied.sizeBytes,
                         hostPath = copied.hostPath,
                     )
-                    workingFiles = workingFiles + staged
-                    stagedFiles = workingFiles
+                    stagedFiles = stagedFiles + staged
                 }
 
                 fun reportCopyFailure(failure: WorkspaceCopy) {
@@ -561,7 +558,7 @@ internal fun ChatBody(
                     }
 
                     // 遵守模型声明的单条消息图片上限（`inputLimits.images.maxPerMessage`）：超额不丢弃，自动降级为工作区文件附件。
-                    if (maxPerMessage != null && workingAttachments.size >= maxPerMessage) {
+                    if (maxPerMessage != null && attachments.size >= maxPerMessage) {
                         fallbackInline(
                             uri = uri,
                             displayName = displayName,
@@ -624,11 +621,10 @@ internal fun ChatBody(
                                     },
                                 )
                             } else {
-                                val staged = workingAttachments.map { it.base64.length }
+                                val staged = attachments.map { it.base64.length }
                                 when (val verdict = AttachmentBudget.decide(staged, image.base64.length)) {
                                     AttachmentBudget.Verdict.Fits -> {
-                                        workingAttachments = workingAttachments + image
-                                        attachments = workingAttachments
+                                        attachments = attachments + image
                                     }
                                     is AttachmentBudget.Verdict.MessageFull -> fallbackInline(
                                         uri = uri,

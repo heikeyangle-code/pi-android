@@ -257,4 +257,49 @@ class DualSystemHardeningTest {
             root.deleteRecursively()
         }
     }
+
+    @Test
+    fun `EnvironmentCheck buildCheckScript preserves non-zero tool exit codes in POSIX sh`() {
+        val root = Files.createTempDirectory("pi-env-check-test").toFile()
+        try {
+            val filesDir = File(root, "files").apply { mkdirs() }
+            val nativeLib = File(root, "lib").apply { mkdirs() }
+            val paths = PiPaths(filesDir = filesDir, nativeLibDir = nativeLib)
+            paths.termux.prepareSkeleton()
+
+            // Failing node binary (exits 42 with stderr error text) must NEVER report ok = true
+            val fakeNode = File(paths.termux.bin, "node").apply {
+                writeText("#!/bin/sh\necho 'CANNOT LINK EXECUTABLE: missing lib.so' >&2\nexit 42\n")
+                setExecutable(true)
+            }
+            // Healthy fd binary (exits 0 with version string) must report ok = true
+            val fakeFd = File(paths.termux.bin, "fd").apply {
+                writeText("#!/bin/sh\necho 'fd 10.2.0'\nexit 0\n")
+                setExecutable(true)
+            }
+            assertTrue(fakeNode.canExecute())
+            assertTrue(fakeFd.canExecute())
+
+            val layout = paths.layoutFor(GuestSystem.Termux)
+            val script = EnvironmentCheck.buildCheckScript(layout)
+            val proc = ProcessBuilder("/bin/sh", "-c", script)
+                .redirectErrorStream(true)
+                .start()
+            val stdout = proc.inputStream.bufferedReader().use { it.readText() }
+            assertEquals(0, proc.waitFor())
+
+            val items = EnvironmentCheck.parseOutput(stdout).associateBy { it.name }
+            val nodeItem = items["node"]
+            assertNotNull(nodeItem)
+            assertFalse("broken node binary must report ok = false", nodeItem!!.ok)
+            assertTrue("expected exit 42 in node version detail, got: ${nodeItem.version}", nodeItem.version?.contains("exit 42") == true)
+
+            val fdItem = items["fd"]
+            assertNotNull(fdItem)
+            assertTrue("healthy fd binary must report ok = true", fdItem!!.ok)
+            assertEquals("fd 10.2.0", fdItem.version)
+        } finally {
+            root.deleteRecursively()
+        }
+    }
 }

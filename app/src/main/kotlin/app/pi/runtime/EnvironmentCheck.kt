@@ -16,6 +16,7 @@ import java.util.concurrent.TimeUnit
 object EnvironmentCheck {
 
     private const val TIMEOUT_MS = 12_000L
+    private const val MAX_OUTPUT_BYTES = 256 * 1024
     private const val MARKER_PREFIX = "__PI_ENV_CHECK__\t"
 
     data class ToolItem(
@@ -117,11 +118,34 @@ object EnvironmentCheck {
             )
         }
 
+        val outputRef = java.util.concurrent.atomic.AtomicReference("")
+        val readerThread = Thread({
+            val captured = runCatching {
+                val buf = ByteArray(4096)
+                val out = java.io.ByteArrayOutputStream()
+                val stream = process.inputStream
+                while (true) {
+                    val n = stream.read(buf)
+                    if (n <= 0) break
+                    val remaining = MAX_OUTPUT_BYTES - out.size()
+                    if (remaining > 0) {
+                        out.write(buf, 0, minOf(n, remaining))
+                    }
+                }
+                out.toString(Charsets.UTF_8.name())
+            }.getOrDefault("")
+            outputRef.set(captured)
+        }, "pi-env-check-reader").apply {
+            isDaemon = true
+            start()
+        }
+        runCatching { process.outputStream.close() }
+
         val finished = runCatching { process.waitFor(TIMEOUT_MS, TimeUnit.MILLISECONDS) }.getOrDefault(false)
         if (!finished) {
             process.destroyForcibly()
             runCatching { process.inputStream.close() }
-            runCatching { process.outputStream.close() }
+            runCatching { readerThread.join(500L) }
             return Report(
                 system = system,
                 engineLabel = engineLabel,
@@ -131,8 +155,8 @@ object EnvironmentCheck {
             )
         }
 
-        val output = runCatching { process.inputStream.bufferedReader().use { it.readText() } }.getOrDefault("")
-        runCatching { process.outputStream.close() }
+        runCatching { readerThread.join(2_000L) }
+        val output = outputRef.get()
         val items = parseOutput(output)
         if (items.isEmpty()) {
             val code = runCatching { process.exitValue() }.getOrNull()
@@ -170,8 +194,9 @@ object EnvironmentCheck {
                 resolved="$(command -v "${'$'}name")"
               fi
               if [ -n "${'$'}resolved" ]; then
-                ver="$("${'$'}resolved" "${'$'}flag" 2>&1 | head -n 1 | tr '\t\r\n' '   ')"
+                raw="$("${'$'}resolved" "${'$'}flag" 2>&1)"
                 code=${'$'}?
+                ver="$(printf '%s\n' "${'$'}raw" | head -n 1 | tr '\t\r\n' '   ')"
                 if [ "${'$'}code" -eq 0 ]; then
                   printf '%s%s\t1\t%s\t%s\t%s\n' '$MARKER_PREFIX' "${'$'}name" "${'$'}req" "${'$'}ver" "${'$'}resolved"
                 else

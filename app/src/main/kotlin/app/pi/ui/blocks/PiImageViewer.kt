@@ -1,5 +1,6 @@
 package app.pi.ui.blocks
 
+import android.content.ClipData
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
@@ -312,9 +313,37 @@ private fun PiImageGalleryContent(
         if (sharing) return
         sharing = true
         scope.launch {
-            val error = withContext(Dispatchers.IO) { shareImage(context, target) }
+            val prep = withContext(Dispatchers.IO) { runCatching { prepareShareIntent(context, target) } }
+            val error = prep.fold(
+                onSuccess = { chooser ->
+                    runCatching { context.startActivity(chooser) }
+                        .exceptionOrNull()
+                        ?.let { err ->
+                            tr(
+                                "无法分享图片：${err.message ?: err::class.java.simpleName}",
+                                "Unable to share image: ${err.message ?: err::class.java.simpleName}",
+                            )
+                        }
+                },
+                onFailure = { err ->
+                    tr(
+                        "无法分享图片：${err.message ?: err::class.java.simpleName}",
+                        "Unable to share image: ${err.message ?: err::class.java.simpleName}",
+                    )
+                },
+            )
             sharing = false
             if (error != null) onMessage(error)
+        }
+    }
+
+    val pageKeys = remember(sources) {
+        val seen = HashMap<String, Int>(sources.size)
+        sources.map { src ->
+            val base = src.cacheKey
+            val occurrence = (seen[base] ?: 0) + 1
+            seen[base] = occurrence
+            "$base#$occurrence"
         }
     }
 
@@ -328,6 +357,7 @@ private fun PiImageGalleryContent(
     ) {
         HorizontalPager(
             state = pagerState,
+            key = { page -> pageKeys.getOrNull(page) ?: page },
             pageSpacing = 16.dp,
             beyondViewportPageCount = 1,
             userScrollEnabled = activeScale <= MIN_SCALE + 0.02f && dismissFraction < 0.02f,
@@ -903,6 +933,7 @@ private fun ZoomableImageCanvas(
                                         maxScale = latestMaxScale,
                                     )
                                     zoomIntent = target.scale
+                                    currentOnScaleChanged(target.scale)
                                     val epoch = ++animationEpoch
                                     scope.launch {
                                         animating = true
@@ -1256,10 +1287,10 @@ private fun saveImage(context: Context, image: PiImageViewerSource): String = tr
 }
 
 /**
- * 分享图片到系统分享面板：写入已授权的 `<files>/pi/share-cache/`（或复用已有 FileProvider 路径），
- * 成功返回 null，失败返回可读错误提示。
+ * 在 IO 线程准备好系统分享所需的 FileProvider URI 与 Chooser Intent（含 ClipData 预览与读权限），
+ * 由调用方切回主线程启动 Activity。
  */
-private fun shareImage(context: Context, image: PiImageViewerSource): String? = try {
+private fun prepareShareIntent(context: Context, image: PiImageViewerSource): Intent {
     val authority = "${context.packageName}.fileprovider"
     val shareFile: File = when (image) {
         is PiImageViewerSource.HostFile -> {
@@ -1285,15 +1316,12 @@ private fun shareImage(context: Context, image: PiImageViewerSource): String? = 
     val send = Intent(Intent.ACTION_SEND).apply {
         type = mime
         putExtra(Intent.EXTRA_STREAM, uri)
+        clipData = ClipData.newRawUri("", uri)
         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
     }
-    val chooser = Intent.createChooser(send, tr("分享图片", "Share image")).apply {
+    return Intent.createChooser(send, tr("分享图片", "Share image")).apply {
         addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
     }
-    context.startActivity(chooser)
-    null
-} catch (error: Exception) {
-    tr("无法分享图片：${error.message ?: error::class.java.simpleName}", "Unable to share image: ${error.message ?: error::class.java.simpleName}")
 }
 
 private fun stageShareFile(context: Context, name: String, write: (java.io.OutputStream) -> Unit): File {

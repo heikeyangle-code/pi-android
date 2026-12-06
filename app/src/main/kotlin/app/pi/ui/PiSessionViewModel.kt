@@ -1065,6 +1065,7 @@ class PiSessionViewModel(app: Application) : AndroidViewModel(app) {
         engineStateJob?.cancel(); engineStateJob = null
         enginePublicationJob?.cancel(); enginePublicationJob = null
         engineEventsJob?.cancel(); engineEventsJob = null
+        historyLoadJob?.cancel(); historyLoadJob = null
         cancelAllDialogs()
         clearExtensionChrome()
         api = null
@@ -1084,6 +1085,8 @@ class PiSessionViewModel(app: Application) : AndroidViewModel(app) {
         sessionListGeneration += 1
         sessionListJob?.cancel()
         sessionListJob = null
+        historyLoadJob?.cancel()
+        historyLoadJob = null
         _sessionList.value = SessionListState()
         _trustPrompt.value = null
         toolRenderCache.reset()
@@ -1099,6 +1102,7 @@ class PiSessionViewModel(app: Application) : AndroidViewModel(app) {
                 stats = null,
                 commands = emptyList(),
                 transcript = emptyList(),
+                history = null,
                 revision = 0,
                 streaming = false,
                 busy = null,
@@ -1128,7 +1132,7 @@ class PiSessionViewModel(app: Application) : AndroidViewModel(app) {
         ).also { dualSystemState = it }
     }
 
-    private fun computeFallbackOption(
+    internal fun computeFallbackOption(
         failedSystem: app.pi.runtime.termux.GuestSystem,
     ): app.pi.runtime.DualSystemSwitchState.FallbackOption? {
         val application = getApplication<Application>()
@@ -3101,9 +3105,12 @@ class PiSessionViewModel(app: Application) : AndroidViewModel(app) {
                 } catch (e: kotlinx.coroutines.CancellationException) {
                     throw e
                 } catch (e: HostCommandException) {
+                    if (session !== engine) return@launch
                     _state.update { s ->
-                        s.copy(
-                            history = s.history?.copy(
+                        val h = s.history
+                        if (h == null || h.nextBeforeId != initialBeforeId) s
+                        else s.copy(
+                            history = h.copy(
                                 loading = false,
                                 stop = HistoryStop(tr("读取更早记录失败：${e.reason}", "Failed to load earlier history: ${e.reason}")),
                             ),
@@ -3111,6 +3118,7 @@ class PiSessionViewModel(app: Application) : AndroidViewModel(app) {
                     }
                     return@launch
                 } catch (e: Exception) {
+                    if (session !== engine) return@launch
                     val detail = e.message?.trim()?.take(100)?.takeIf { it.isNotEmpty() }
                     val msg = if (detail != null) {
                         tr("读取更早记录失败：$detail", "Failed to load earlier history: $detail")
@@ -3118,11 +3126,13 @@ class PiSessionViewModel(app: Application) : AndroidViewModel(app) {
                         tr("读取更早记录失败，点此重试", "Failed to load earlier history; tap to retry")
                     }
                     _state.update { s ->
-                        s.copy(history = s.history?.copy(loading = false, stop = HistoryStop(msg)))
+                        val h = s.history
+                        if (h == null || h.nextBeforeId != initialBeforeId) s
+                        else s.copy(history = h.copy(loading = false, stop = HistoryStop(msg)))
                     }
                     return@launch
                 }
-                if (session !== engine) return@launch
+                if (session !== engine || _state.value.history?.nextBeforeId != initialBeforeId) return@launch
                 pageCount++
                 lastTotalCount = page.totalCount
                 if (page.entries.isNotEmpty()) {
@@ -3142,7 +3152,7 @@ class PiSessionViewModel(app: Application) : AndroidViewModel(app) {
                 }
             }
 
-            if (session !== engine) return@launch
+            if (session !== engine || _state.value.history?.nextBeforeId != initialBeforeId) return@launch
             if (collectedPagesNewestFirst.isNotEmpty()) {
                 val chronological = ArrayList<JsonObject>()
                 for (i in collectedPagesNewestFirst.lastIndex downTo 0) {
@@ -3151,7 +3161,8 @@ class PiSessionViewModel(app: Application) : AndroidViewModel(app) {
                 engine.prependHistory(chronological)
             }
             _state.update { s ->
-                s.copy(
+                if (s.history?.nextBeforeId != initialBeforeId) s
+                else s.copy(
                     history = HistoryCursor(
                         nextBeforeId = if (reachedStart) null else currentBeforeId,
                         reachedStart = reachedStart,

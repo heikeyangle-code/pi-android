@@ -2,6 +2,7 @@ package app.pi.ui
 
 import android.app.Application
 import androidx.lifecycle.viewModelScope
+import app.pi.engine.EngineFailureClassify
 import app.pi.engine.PiEngineHost
 import app.pi.engine.PiEngineSession
 import app.pi.i18n.AppLanguage
@@ -351,6 +352,7 @@ internal fun PiSessionViewModel.selectRuntimeEngineImpl(engine: GuestEngine) {
             is PiEngineHost.Boot.Failed -> {
                 val reason = outcome.detail?.lineSequence()?.firstOrNull { it.isNotBlank() }?.take(140)
                     ?: outcome.message
+                var restoredOk = false
                 if (hadRunningEngine) {
                     val rollbackEngine = if (previousEngine != engine) previousEngine else GuestEngine.Proot
                     _runtimeSwitch.value = RuntimeSwitchState(
@@ -370,16 +372,49 @@ internal fun PiSessionViewModel.selectRuntimeEngineImpl(engine: GuestEngine) {
                     } finally {
                         engineTransition = false
                     }
-                    if (restored is PiEngineHost.Boot.Ready) {
-                        attach(restored.session)
+                    if (generation != runtimeSwitchGeneration) return@launch
+                    when (restored) {
+                        is PiEngineHost.Boot.Ready -> {
+                            attach(restored.session)
+                            restoredOk = true
+                        }
+                        is PiEngineHost.Boot.Failed -> {
+                            val fallback = withContext(Dispatchers.IO) { computeFallbackOption(restored.system) }
+                            _state.update { s ->
+                                s.copy(
+                                    boot = Boot.Failed(
+                                        failure = EngineFailureClassify.provisioning(
+                                            system = restored.system,
+                                            message = restored.message,
+                                            detail = restored.detail,
+                                            cause = restored.cause,
+                                        ),
+                                        fallback = fallback,
+                                    ),
+                                )
+                            }
+                            syncEngineService(engineAttached = false, bootInProgress = false)
+                            reportWakeLockNeed()
+                        }
+                        else -> {
+                            syncEngineService(engineAttached = false, bootInProgress = false)
+                            reportWakeLockNeed()
+                        }
                     }
                 }
                 _runtimeSwitch.value = RuntimeSwitchState()
                 notifyUser(
-                    tr(
-                        "切换 $engineLabel 失败（已保持 ${RuntimeChoice.displayName(previousEngine)}）：$reason",
-                        "Failed to switch to $engineLabel (kept ${RuntimeChoice.displayName(previousEngine)}): $reason",
-                    ),
+                    if (restoredOk || !hadRunningEngine) {
+                        tr(
+                            "切换 $engineLabel 失败（已保持 ${RuntimeChoice.displayName(previousEngine)}）：$reason",
+                            "Failed to switch to $engineLabel (kept ${RuntimeChoice.displayName(previousEngine)}): $reason",
+                        )
+                    } else {
+                        tr(
+                            "切换 $engineLabel 失败，且恢复 ${RuntimeChoice.displayName(previousEngine)} 也失败：$reason",
+                            "Failed to switch to $engineLabel and restoring ${RuntimeChoice.displayName(previousEngine)} also failed: $reason",
+                        )
+                    },
                     warning = true,
                 )
             }
