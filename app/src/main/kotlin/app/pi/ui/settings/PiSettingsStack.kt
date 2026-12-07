@@ -382,6 +382,18 @@ fun PiSettingsStack(
         }
     }
 
+    val settingsFocusManager = androidx.compose.ui.platform.LocalFocusManager.current
+    val settingsKeyboard = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
+    var routeInitialized by remember { mutableStateOf(false) }
+    LaunchedEffect(topRoute) {
+        if (routeInitialized) {
+            settingsFocusManager.clearFocus(force = true)
+            settingsKeyboard?.hide()
+        } else {
+            routeInitialized = true
+        }
+    }
+
     Box(Modifier.fillMaxSize()) {
         val renderRoute: @Composable (PiSettingsRoute) -> Unit = { route ->
             when (route) {
@@ -573,6 +585,9 @@ fun PiSettingsStack(
         }
 
         if (piWidthClass().isTwoPane && topRoute !is PiSettingsRoute.Resources) {
+            BackHandler(enabled = settingsBackStack.size > 1) {
+                popRoute()
+            }
             PiTwoPane(
                 showDetail = topRoute != PiSettingsRoute.Home,
                 list = { pane -> Box(pane) { renderRoute(PiSettingsRoute.Home) } },

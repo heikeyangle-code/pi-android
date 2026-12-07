@@ -62,15 +62,20 @@ fun rememberPiBackdropState(): PiBackdropState {
  * Records the decorated content (e.g. page background + scrolling LazyColumn) into [state]
  * while still drawing it normally on screen.
  */
-fun Modifier.piBackdropSource(state: PiBackdropState): Modifier = this
-    .onGloballyPositioned { coords ->
-        state.sourcePositionInRoot = coords.positionInRoot()
-    }
-    .drawWithContent {
-        state.layer.record {
-            this@drawWithContent.drawContent()
-        }
-        drawLayer(state.layer)
+fun Modifier.piBackdropSource(state: PiBackdropState): Modifier =
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+        this
+    } else {
+        this
+            .onGloballyPositioned { coords ->
+                state.sourcePositionInRoot = coords.positionInRoot()
+            }
+            .drawWithContent {
+                state.layer.record {
+                    this@drawWithContent.drawContent()
+                }
+                drawLayer(state.layer)
+            }
     }
 
 /**

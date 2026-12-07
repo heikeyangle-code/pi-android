@@ -963,7 +963,8 @@ private fun SessionSearchField(query: String, loading: Boolean, onChange: (Strin
                 contentDescription = null,
             )
         },
-        trailing = {
+        trailing = if (loading || localInput.isNotEmpty()) {
+            {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1000,6 +1001,9 @@ private fun SessionSearchField(query: String, loading: Boolean, onChange: (Strin
                     }
                 }
             }
+            }
+        } else {
+            null
         },
     )
 }

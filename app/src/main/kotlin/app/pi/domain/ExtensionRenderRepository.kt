@@ -40,6 +40,11 @@ class ExtensionRenderRepository {
         columnsProvider = columns
     }
 
+    fun unbind() {
+        commandsProvider = { null }
+        columnsProvider = { 80 }
+    }
+
     internal val _renderRev = MutableStateFlow(0)
     val renderRev: StateFlow<Int> = _renderRev.asStateFlow()
 

@@ -58,6 +58,7 @@ fun PiTextField(
     enabled: Boolean = true,
     readOnly: Boolean = false,
     singleLine: Boolean = true,
+    maxLines: Int = if (singleLine) 1 else Int.MAX_VALUE,
     minHeight: Dp = 44.dp,
     shape: Shape = FIELD_SHAPE,
     textStyle: TextStyle = PiTheme.text.prose,
@@ -107,13 +108,13 @@ fun PiTextField(
                     borderWidth = borderWidth,
                 )
                 .padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
+            verticalAlignment = if (singleLine) Alignment.CenterVertically else Alignment.Top,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             if (leading != null) leading()
             Box(
                 modifier = Modifier.weight(1f),
-                contentAlignment = Alignment.CenterStart,
+                contentAlignment = if (singleLine) Alignment.CenterStart else Alignment.TopStart,
             ) {
                 if (value.isEmpty() && placeholder.isNotEmpty()) {
                     Text(
@@ -133,6 +134,7 @@ fun PiTextField(
                     enabled = enabled,
                     readOnly = readOnly,
                     singleLine = singleLine,
+                    maxLines = maxLines,
                     textStyle = textStyle.copy(color = MaterialTheme.colorScheme.onSurface),
                     cursorBrush = SolidColor(palette.accent),
                     keyboardOptions = keyboardOptions,

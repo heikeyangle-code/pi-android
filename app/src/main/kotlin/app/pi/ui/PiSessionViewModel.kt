@@ -4769,6 +4769,9 @@ class PiSessionViewModel(app: Application) : AndroidViewModel(app) {
         // file (`PiEngineHost.PROCESS_LOCK`). The service is stopped after the settle,
         // so a backgrounded app does not keep a notification claiming 「PI 正在运行」.
         val myGen = viewModelGeneration
+        if (activeViewModelGeneration.get() == myGen) {
+            extensionRenderRepo.unbind()
+        }
         teardownScope.launch {
             // Only shut down the process-wide engine/service if a newer ViewModel has not already
             // replaced this one during Activity recreation.

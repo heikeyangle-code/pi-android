@@ -1402,6 +1402,7 @@ internal fun ChatBody(
                 }
             },
     ) {
+            var listViewportHeightPx by remember { mutableIntStateOf(0) }
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -1485,7 +1486,6 @@ internal fun ChatBody(
                     }
             }
             val listTopInWindowRef = remember { floatArrayOf(0f) }
-            var listViewportHeightPx by remember { mutableIntStateOf(0) }
             val latestFollowing by rememberUpdatedState(following)
             val latestTopChromePx by rememberUpdatedState(topChromeHeightPx.toFloat())
             val viewportTopCompensator = remember(listState) {

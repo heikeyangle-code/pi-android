@@ -425,6 +425,7 @@ private fun EditorSheetContent(
             onValueChange = onDraftChange,
             placeholder = dialog.placeholder ?: tr("编辑内容", "Edit text"),
             singleLine = false,
+            maxLines = 14,
             minHeight = 148.dp,
             containerColor = PiSheetChromeMetrics.sheetControlBg,
         )

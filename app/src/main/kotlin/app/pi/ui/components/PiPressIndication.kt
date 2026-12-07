@@ -10,6 +10,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.ContentDrawScope
 import androidx.compose.ui.node.DelegatableNode
 import androidx.compose.ui.node.DrawModifierNode
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
 /**
@@ -33,13 +34,15 @@ data class PiPressIndication(
     ) : Modifier.Node(), DrawModifierNode {
 
         private val pressAlpha = Animatable(0f)
+        private var animJob: Job? = null
 
         override fun onAttach() {
             coroutineScope.launch {
                 interactionSource.interactions.collect { interaction ->
                     when (interaction) {
                         is PressInteraction.Press -> {
-                            launch {
+                            animJob?.cancel()
+                            animJob = coroutineScope.launch {
                                 pressAlpha.animateTo(
                                     targetValue = if (isDark) 0.068f else 0.048f,
                                     animationSpec = tween(durationMillis = 60),
@@ -49,7 +52,8 @@ data class PiPressIndication(
                         is PressInteraction.Release,
                         is PressInteraction.Cancel,
                         -> {
-                            launch {
+                            animJob?.cancel()
+                            animJob = coroutineScope.launch {
                                 pressAlpha.animateTo(
                                     targetValue = 0f,
                                     animationSpec = tween(durationMillis = 140),
