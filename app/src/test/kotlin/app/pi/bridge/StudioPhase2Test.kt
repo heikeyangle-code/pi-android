@@ -29,7 +29,7 @@ import kotlin.math.abs
  *  - Pixel `anchor` + `insetPx` NDC math, SMPTE/Reels `safeArea`, CJK kinsoku, auto-shrink,
  *    and traditional vertical CJK layout
  *  - Post-render `analyzeFramePixels` Rec.709 luma & center-black-square artifact detector
- *  - Offline `web_render` HTML escaping & timeline strip bucket timestamps
+ *  - Timeline strip bucket timestamps
  */
 @OptIn(UnstableApi::class)
 class StudioPhase2Test {
@@ -490,12 +490,6 @@ class StudioPhase2Test {
         // Uniform timeline strip timestamps stay strictly within [0, durationMs)
         val times = StudioWorkflowTools.uniformTimestamps(10_000L, 5)
         assertEquals(listOf(1000L, 3000L, 5000L, 7000L, 9000L), times)
-    }
-
-    @Test
-    fun `escapeHtml sanitizes XSS metacharacters and converts newlines to br`() {
-        val escaped = StudioWorkflowTools.escapeHtml("<script>alert(\"A & B\")</script>\nLine 2 'ok'")
-        assertEquals("&lt;script&gt;alert(&quot;A &amp; B&quot;)&lt;/script&gt;<br/>Line 2 &#39;ok&#39;", escaped)
     }
 
     // ---------------- 7. Deep Audit Regression Locks ----

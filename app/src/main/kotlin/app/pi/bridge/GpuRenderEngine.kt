@@ -109,8 +109,8 @@ import kotlin.math.roundToLong
  *     with official `BlendMode` + `opacity`, multi-timestamp `previewTimesMs`, and GPU text `overlays[]`.
  *  2. **Hardware-accelerated `WebView` (`VirtualDisplay` + `Presentation` + `WebViewLocalMediaResponder` +
  *     `WebViewCompat.addWebMessageListener` + `EglSurfaceBlitter` + `PdfDocument`)**:
- *     Runs real GPU WebGL / Three.js / CSS 3D / SVG / Canvas / HTML5 `<video>` scenes and offline
- *     cinema `template`s at exact 1:1 CSS viewport (`dpr = 1.0` or `"device"`), lazy warm WebView
+ *     Runs real GPU WebGL / Three.js / CSS 3D / SVG / Canvas / HTML5 `<video>` scenes
+ *     at exact 1:1 CSS viewport (`dpr = 1.0` or `"device"`), lazy warm WebView
  *     host reuse (`frames[]` & `items[]`/`batch[]`), vector `pdf`, and CFR `video` with `sampleFrames`.
  */
 @OptIn(UnstableApi::class)
@@ -2384,7 +2384,6 @@ object GpuRenderEngine {
 
         val framesArr = spec.optJSONArray("frames")
         val hasMultiFrames = framesArr != null && framesArr.length() > 0
-        val templateName = optStr(spec, "template")
         val rawUrl = optStr(spec, "url")
         val rawHtmlInline = if (spec.has("html") && !spec.isNull("html")) spec.optString("html", "") else ""
         val rawHtmlPath = optStr(spec, "htmlPath")
@@ -2393,7 +2392,6 @@ object GpuRenderEngine {
         val rawFormat = optStr(spec, "format").lowercase()
         val defaultMode = when {
             hasMultiFrames -> "image"
-            templateName.isNotEmpty() -> "image"
             rawFormat == "mp4" -> "video"
             rawFormat == "pdf" -> "pdf"
             rawFormat in setOf("png", "jpg", "jpeg", "webp") -> "image"
@@ -2417,16 +2415,9 @@ object GpuRenderEngine {
         val width = alignEven(spec.optInt("width", if (mode == "extract" || mode == "pdf") 1280 else 1080).coerceIn(64, 3840))
         val height = alignEven(spec.optInt("height", if (mode == "extract" || mode == "pdf") 800 else 1920).coerceIn(64, 3840))
 
-        val effectiveHtmlInline = if (rawHtmlInline.isEmpty() && rawHtmlPath.isEmpty() && rawUrl.isEmpty() && templateName.isNotEmpty()) {
-            val tplParams = spec.optJSONObject("templateParams") ?: spec
-            StudioWorkflowTools.buildTemplateHtml(templateName, tplParams, width, height)
-        } else {
-            rawHtmlInline
-        }
-
         val target = resolveWebRenderTarget(
             rawUrl = rawUrl,
-            rawHtmlInline = effectiveHtmlInline,
+            rawHtmlInline = rawHtmlInline,
             rawHtmlPath = rawHtmlPath,
         )
         val url = target.loadUrl
@@ -2591,7 +2582,6 @@ object GpuRenderEngine {
                                 ?.takeIf { it.isNotBlank() }
                                 ?.let { rawRes.put("previewImagePath", it) }
                         }
-                        if (templateName.isNotEmpty()) rawRes.put("template", templateName)
                         rawRes
                     } finally {
                         if (rawVideoFile != null && rawVideoFile !== outFile) {
@@ -2641,7 +2631,6 @@ object GpuRenderEngine {
         val defaultWaitMs = rootSpec.optLong("waitMs", 120L).coerceIn(0L, 15_000L)
         val defaultUserAgent = optStr(rootSpec, "userAgent").takeIf { it.isNotEmpty() }
         val defaultQuality = rootSpec.optInt("quality", if (defaultFormat in setOf("jpg", "jpeg", "webp")) 92 else 100).coerceIn(1, 100)
-        val rootTemplate = optStr(rootSpec, "template")
 
         data class BatchItem(
             val index: Int,
@@ -2667,19 +2656,12 @@ object GpuRenderEngine {
             val item = itemsArr.optJSONObject(i) ?: continue
             val itemW = alignEven(item.optInt("width", defaultWidth).coerceIn(64, 3840))
             val itemH = alignEven(item.optInt("height", defaultHeight).coerceIn(64, 3840))
-            val itemTemplate = optStr(item, "template").ifEmpty { rootTemplate }
             val rawItemUrl = optStr(item, "url")
             val rawItemHtml = if (item.has("html") && !item.isNull("html")) item.optString("html", "") else ""
             val rawItemHtmlPath = optStr(item, "htmlPath")
-            val effectiveItemHtml = if (rawItemHtml.isEmpty() && rawItemHtmlPath.isEmpty() && rawItemUrl.isEmpty() && itemTemplate.isNotEmpty()) {
-                val tplParams = item.optJSONObject("templateParams") ?: item
-                StudioWorkflowTools.buildTemplateHtml(itemTemplate, tplParams, itemW, itemH)
-            } else {
-                rawItemHtml
-            }
             val target = resolveWebRenderTarget(
                 rawUrl = rawItemUrl,
-                rawHtmlInline = effectiveItemHtml,
+                rawHtmlInline = rawItemHtml,
                 rawHtmlPath = rawItemHtmlPath,
                 fieldPrefix = "items[$i].",
             )

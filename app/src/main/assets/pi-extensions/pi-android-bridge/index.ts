@@ -6,7 +6,7 @@
  *  - `video_compose`    [direct]   Media3 Transformer 1.11.1 studio timeline: project files & `.pi-doc.json` + RFC 7396/6902 patch + `@file.json` refs, dryRun/validate + enriched timeline readback, `atMs` & `attachToClip`, instant `snapshot` + post-render `sampleFrames`/`verifyFrames`, `quality` ladder (`draft` 540p) + `targetSizeMb`, `prepareAssets` normalization cache, `beatSync` beat/bar/onset snapping, 22 dual-lane transitions (`fade_color`, `durationFromMotion`), per-clip `fit`/`ramp`/`fade`/`shaderPreset`, pixel `anchor`+`insetPx`+`safeArea`+multi-span `runs[]`+vertical CJK+API 33+ ICU line-breaking, 2-pass LUFS + `ambienceDuck` + companion `exportAudio` + honest codec/LUFS readback
  *  - `android_shizuku`  [direct]   Full Android shell via official Shizuku UserService (streaming pipes, stdin/env, process-group cleanup, packages/prop queries)
  *  - `web_browser`      [deferred] Persistent hardware WebView sessions (1 CSS px = 1 px viewport, open, eval/Promise, click, type, scroll, extract, screenshot, pdf, network/blockMedia, ProfileStore isolation, cookies, close)
- *  - `web_render`       [deferred] Deterministic HTML/SVG/Canvas/WebGL, offline cinema `template`s (`title`/`chapter`/`lower_third`/`quote`/`credit`), or URL -> MP4 (with optional audio & `sampleFrames`), PNG/JPG/WebP (`dpr=1.0` or `"device"`, `items[]`/`batch[]` & `frames[]`), DOM extract, or vector PDF
+ *  - `web_render`       [deferred] Deterministic HTML/SVG/Canvas/WebGL or URL -> MP4 (with optional audio & `sampleFrames`), PNG/JPG/WebP (`dpr=1.0` or `"device"`, `items[]`/`batch[]` & `frames[]`), DOM extract, or vector PDF
  *  - `shader_render`    [deferred] Built-in cinema `preset`s (`grain`/`light_leak`/`vignette`/`bokeh`/`film_halation`/`bloom`/`chromatic_aberration`/`duotone`), `inputVideo` zero-copy Media3 GL pass (API 28+) or AGSL video pass (API 33+) with Skia `blendMode`+`opacity`, `previewTimesMs` batch preview, multi-pass RenderEffect, GPU Canvas text `overlays[]`, and EGL MediaCodec
  *
  * Follows official Pi 1.7.0 Extension API:
@@ -608,13 +608,12 @@ const WebRenderParams = Type.Object(
 		url: Type.Optional(Type.String()),
 		html: Type.Optional(Type.String()),
 		htmlPath: Type.Optional(Type.String()),
-		template: Type.Optional(StringEnum(["title", "chapter", "lower_third", "quote", "credit"] as const)),
-		templateParams: Type.Optional(Type.Record(Type.String(), Type.Any(), { description: "{title,subtitle?,eyebrow?,theme?,...}" })),
+
 		mode: Type.Optional(StringEnum(["video", "image", "extract", "pdf"] as const)),
 		width: Type.Optional(Type.Number()),
 		height: Type.Optional(Type.Number()),
 		dpr: Type.Optional(Type.Any({ description: "0.5..4.0 or 'device' (def 1.0)" })),
-		items: Type.Optional(Type.Array(Type.Record(Type.String(), Type.Any()), { description: "batch up to 64 cards [{html|template,outputPath,...}]" })),
+		items: Type.Optional(Type.Array(Type.Record(Type.String(), Type.Any()), { description: "batch up to 64 cards [{html|htmlPath|url,outputPath,...}]" })),
 		frames: Type.Optional(Type.Array(Type.Record(Type.String(), Type.Any()), { description: "multi-frame [{timeMs?,evalJs?,outputPath}]" })),
 		sampleFrames: Type.Optional(Type.Array(Type.Number())),
 		fps: Type.Optional(Type.Number()),
@@ -1442,11 +1441,10 @@ export default async function (pi: ExtensionAPI) {
 		pi.registerTool({
 			name: "web_render",
 			label: "WebView Video/Image/PDF Render",
-			description: "Render HTML/SVG/Canvas/WebGL, offline card templates (title/chapter/lower_third/quote/credit), or URLs offscreen via GPU WebView to PNG/JPG/WebP, batch items[], CFR MP4, DOM extract, or PDF.",
-			promptSnippet: "Render HTML/templates/Canvas/WebGL or URLs to PNG/JPG/WebP, batch cards, MP4, DOM extract, or PDF",
+			description: "Render HTML/SVG/Canvas/WebGL or URLs offscreen via GPU WebView to PNG/JPG/WebP, batch items[], CFR MP4, DOM extract, or PDF.",
+			promptSnippet: "Render HTML/CSS/SVG/Canvas/WebGL or URLs to PNG/JPG/WebP, batch cards, MP4, DOM extract, or PDF",
 			promptGuidelines: [
-				"Use web_render with template='title'|'chapter'|'lower_third'|'quote'|'credit' (single or items[]) for offline title cards; default dpr=1.0, and pass sampleFrames + inlineImage=true to verify video renders.",
-				"Use web_render only for HTML/CSS/SVG/Canvas/WebGL rendering (never to edit existing videos; prefer shader_render for GPU presets). For MP4 animation, define window.__renderAt(timeMs) and set requireHardware=true for WebGL.",
+				"Use web_render for custom HTML/CSS/SVG/Canvas/WebGL rendering (never to edit existing videos; prefer shader_render for GPU presets); default dpr=1.0, and pass sampleFrames + inlineImage=true to verify video renders. For MP4 animation, define window.__renderAt(timeMs) and set requireHardware=true for WebGL.",
 			],
 			namespace: MEDIA_NAMESPACE,
 			exposure,
@@ -1496,16 +1494,14 @@ export default async function (pi: ExtensionAPI) {
 						? `frames(${args.frames.length})`
 						: typeof args?.mode === "string"
 							? args.mode
-							: args?.template
-								? `template:${args.template}`
-								: args?.format === "png" || args?.format === "jpg" || args?.format === "jpeg" || args?.format === "webp"
-									? "image"
-									: args?.format === "pdf"
-										? "pdf"
-										: args?.url
-											? "extract"
-											: "video";
-				const src = String(args?.url ?? args?.htmlPath ?? args?.template ?? (batchList ? `${batchList.length} cards` : "(inline html)"));
+							: args?.format === "png" || args?.format === "jpg" || args?.format === "jpeg" || args?.format === "webp"
+								? "image"
+								: args?.format === "pdf"
+									? "pdf"
+									: args?.url
+										? "extract"
+										: "video";
+				const src = String(args?.url ?? args?.htmlPath ?? (batchList ? `${batchList.length} cards` : "(inline html)"));
 				return textComponent([`${theme.bold("web_render")} ${theme.fg("accent", mode)} ${theme.fg("muted", src.slice(0, 60))}`]);
 			},
 			renderResult(result, opts, theme) {
