@@ -86,6 +86,8 @@ import app.pi.ui.PiSeg
 import app.pi.ui.PiSessionViewModel
 import app.pi.ui.PiTopBar
 import app.pi.ui.PiTopBarIcon
+import app.pi.ui.guestHome
+import app.pi.ui.guestProjectsRoot
 import app.pi.ui.chat.RenameSessionDialog
 import app.pi.ui.components.PiCard
 import app.pi.ui.components.PiDepth
@@ -229,12 +231,13 @@ fun SessionsScreen(
     val workspaceLabels by produceState(emptyMap<String, String>(), labelsKey) {
         value = withContext(Dispatchers.IO) { WorkspaceStore.labels(context) }
     }
-    val workspacesRoot = GuestWorkspacePath.PROJECTS_ROOT_GUEST
+    val workspacesRoot = remember(sessionSlice.workspaceGuestPath) { session.guestProjectsRoot() }
+    val activeGuestHome = remember(sessionSlice.workspaceGuestPath) { session.guestHome() }
     val currentCwds = remember(sessionSlice.workspaceGuestPath, sessionSlice.workspaceHostPath) {
         buildList {
-            add(sessionSlice.workspaceGuestPath.trimEnd('/'))
+            add(WorkspaceChoice.canonicalSessionCwd(sessionSlice.workspaceGuestPath))
             sessionSlice.workspaceHostPath?.let { host ->
-                add(host.trimEnd('/'))
+                add(WorkspaceChoice.canonicalSessionCwd(host))
             }
         }.distinct()
     }
@@ -394,7 +397,7 @@ fun SessionsScreen(
                     showStamps = treeShowStamps,
                     jumpCurrentTick = treeJumpCurrentTick,
                     bottomPadding = contentPadding.calculateBottomPadding(),
-                    homeDir = app.pi.packages.AgentLayout.GUEST_HOME,
+                    homeDir = activeGuestHome,
                     initialFilter = remember { session.treeFilterMode() },
                     reselect = treeReselect,
                     onReselected = { treeReselect = null },
@@ -1282,7 +1285,7 @@ private fun buildSessionGroups(
     withEmptyCurrent: Boolean,
 ): List<SessionGroup> {
     val byCwd = LinkedHashMap<String, MutableList<SessionSummary>>()
-    for (row in rows) byCwd.getOrPut(row.cwd.trimEnd('/')) { mutableListOf() }.add(row)
+    for (row in rows) byCwd.getOrPut(WorkspaceChoice.canonicalSessionCwd(row.cwd)) { mutableListOf() }.add(row)
     val groups = byCwd.map { (cwd, list) ->
         SessionGroup(
             cwd = cwd,

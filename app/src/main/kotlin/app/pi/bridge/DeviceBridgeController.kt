@@ -125,7 +125,7 @@ object DeviceBridgeController {
         val router = DeviceBridgeRouter(
             context = appContext,
             port = DeviceBridgeRouter.DEFAULT_PORT,
-            tokenFileLabel = GUEST_TOKEN_FILE,
+            tokenFileLabel = paths.layout().guestBridgeFile,
             auditLog = log,
         )
         val http = DeviceBridgeHttpServer(
@@ -160,11 +160,15 @@ object DeviceBridgeController {
     /** A snapshot for the diagnostics card: no token, only facts. */
     fun diagnostics(context: Context): JSONObject {
         val store = DeviceCapabilityStore.get(context)
+        val activeTokenFile = PiPaths(
+            filesDir = context.filesDir,
+            nativeLibDir = File(context.applicationInfo.nativeLibraryDir),
+        ).layout().guestBridgeFile
         return JSONObject().apply {
             put("running", isRunning())
             put("port", DeviceBridgeRouter.DEFAULT_PORT)
             put("status", lastReport)
-            put("tokenFile", GUEST_TOKEN_FILE)
+            put("tokenFile", activeTokenFile)
             put("tokenPresent", token != null)
             put("auditLogPath", auditLog?.path ?: "")
             put("agslSupported", store.supportsAgsl())

@@ -37,18 +37,14 @@ internal fun PiSessionViewModel.defaultWorkspace(): File = PtyLauncher.workspace
  * guest**, so they must be written in the guest's spelling. This used to be a
  * literal here, which is one more place the engine's cwd could drift.
  */
-internal fun PiSessionViewModel.guestWorkspace(): String = GuestWorkspacePath.hostToGuest(
-    guestRootfs(),
-    defaultWorkspace(),
-)
+internal fun PiSessionViewModel.guestWorkspace(): String =
+    host.paths().hostToGuest(defaultWorkspace())
 
-private fun PiSessionViewModel.guestRootfs(): java.io.File {
-    val application = getApplication<Application>()
-    return PiPaths(
-        filesDir = application.filesDir,
-        nativeLibDir = java.io.File(application.applicationInfo.nativeLibraryDir),
-    ).rootfs
-}
+internal fun PiSessionViewModel.guestHome(): String =
+    host.paths().layout().guestHome
+
+internal fun PiSessionViewModel.guestProjectsRoot(): String =
+    host.paths().guestProjectsRoot()
 
 // ------------------------------------------------------------ workspaces
 

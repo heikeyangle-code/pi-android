@@ -315,8 +315,8 @@ object WorkspaceStore {
             if (direct.isDirectory && !Files.isSymbolicLink(direct.toPath())) return direct
         }
         if (clean.startsWith("/")) {
-            val inRootfs = File(rootfs(context), clean.removePrefix("/"))
-            if (inRootfs.isDirectory && !Files.isSymbolicLink(inRootfs.toPath())) return inRootfs
+            val resolved = pathsOf(context).layout().guestToHost(clean)
+            if (resolved != null && resolved.isDirectory && !Files.isSymbolicLink(resolved.toPath())) return resolved
         }
         return null
     }

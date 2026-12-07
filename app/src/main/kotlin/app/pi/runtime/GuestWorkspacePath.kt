@@ -125,11 +125,16 @@ object GuestWorkspacePath {
      */
     fun shortenForDisplay(guestPath: String): String {
         val clean = guestPath.trim().trimEnd('/').ifEmpty { "/" }
-        return when {
-            clean == "/root" -> "~"
-            clean.startsWith("/root/") -> "~" + clean.removePrefix("/root")
-            else -> clean
+        if (clean == "/root") return "~"
+        if (clean.startsWith("/root/")) return "~" + clean.removePrefix("/root")
+        val tmxHomeMarker = "/files/tmx/home"
+        val idx = clean.indexOf(tmxHomeMarker)
+        if (idx > 0 && (clean.startsWith("/data/data/") || clean.startsWith("/data/user/"))) {
+            val rest = clean.substring(idx + tmxHomeMarker.length)
+            if (rest.isEmpty()) return "~"
+            if (rest.startsWith("/")) return "~$rest"
         }
+        return clean
     }
 
     private fun isPrimarySharedStorage(cleanPath: String): Boolean =

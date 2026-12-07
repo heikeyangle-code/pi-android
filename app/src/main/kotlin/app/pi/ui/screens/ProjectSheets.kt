@@ -1613,8 +1613,15 @@ internal fun WorkspacePropertiesSheet(
     onCopyText: (String) -> Unit,
 ) {
     var props by remember(file.absolutePath) { mutableStateOf<FileProperties?>(null) }
+    val context = LocalContext.current
     LaunchedEffect(file.absolutePath) {
-        props = withContext(Dispatchers.IO) { WorkspaceFiles.inspectProperties(file, guestRootfs) }
+        props = withContext(Dispatchers.IO) {
+            val piPaths = app.pi.runtime.PiPaths(
+                filesDir = context.filesDir,
+                nativeLibDir = File(context.applicationInfo.nativeLibraryDir),
+            )
+            WorkspaceFiles.inspectProperties(file, guestRootfs, hostToGuest = piPaths::hostToGuest)
+        }
     }
     WsSheet(
         title = WorkspaceFiles.middleEllipsis(file.name.ifEmpty { "/" }, MENU_TITLE_MAX_CHARS),

@@ -69,6 +69,19 @@ object WorkspaceChoice {
     }
 
     /**
+     * Canonicalizes a session `cwd` for grouping and equality comparison across Android
+     * `/data/user/0/<pkg>/...` and `/data/data/<pkg>/...` aliases (same physical directory).
+     */
+    fun canonicalSessionCwd(cwd: String): String {
+        val clean = cwd.trim().trimEnd('/')
+        return if (clean.startsWith("/data/user/0/")) {
+            "/data/data/" + clean.removePrefix("/data/user/0/")
+        } else {
+            clean
+        }
+    }
+
+    /**
      * Formats the group heading for a Pi session's recorded guest `cwd`.
      */
     fun sessionGroupLabel(

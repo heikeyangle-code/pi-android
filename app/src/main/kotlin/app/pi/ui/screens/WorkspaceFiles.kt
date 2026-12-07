@@ -811,13 +811,17 @@ internal object WorkspaceFiles {
         return prefix + trimmed.substring(start, end) + suffix
     }
 
-    fun inspectProperties(file: File, guestRootfs: File? = null): FileProperties {
+    fun inspectProperties(
+        file: File,
+        guestRootfs: File? = null,
+        hostToGuest: ((File) -> String)? = null,
+    ): FileProperties {
         val path = file.toPath()
         val isLink = runCatching { Files.isSymbolicLink(path) }.getOrDefault(false)
         val symlinkTarget = if (isLink) runCatching { Files.readSymbolicLink(path).toString() }.getOrNull() else null
         val isDir = !isLink && file.isDirectory
         val kind = if (isDir) WorkspaceEntryKind.Directory else kindOf(file, sniffContent = true)
-        val guestPath = guestRootfs?.let { GuestWorkspacePath.hostToGuest(it, file) }
+        val guestPath = hostToGuest?.invoke(file) ?: guestRootfs?.let { GuestWorkspacePath.hostToGuest(it, file) }
         val perms = buildString(3) {
             append(if (file.canRead()) 'r' else '-')
             append(if (file.canWrite()) 'w' else '-')
