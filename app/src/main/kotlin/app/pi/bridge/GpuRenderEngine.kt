@@ -4542,7 +4542,7 @@ object GpuRenderEngine {
                                     val fallbackPts = (writtenFrames * 1_000_000L) / fps.toLong()
                                     val rawPts = bufferInfo.presentationTimeUs
                                     val safePts = when {
-                                        writtenFrames == 0 -> rawPts.coerceAtLeast(0L)
+                                        writtenFrames == 0L -> rawPts.coerceAtLeast(0L)
                                         rawPts > lastWrittenPtsUs -> rawPts
                                         else -> maxOf(fallbackPts, lastWrittenPtsUs + 1L)
                                     }

@@ -994,8 +994,8 @@ object MediaLibraryEngine {
             ?: "exif_${System.currentTimeMillis()}.jpg"
         val outFile = MediaPathResolver.resolveOutputFile(context, outputPath, "exif_${AppFileExport.sanitizeName(fallbackName)}")
 
+        val srcFile = if (uri.scheme == "file") File(requireNotNull(uri.path)) else null
         try {
-            val srcFile = if (uri.scheme == "file") File(requireNotNull(uri.path)) else null
             if (srcFile == null || srcFile.canonicalFile != outFile.canonicalFile) {
                 openStream(context, uri).use { input ->
                     FileOutputStream(outFile).use { output ->

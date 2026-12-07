@@ -133,8 +133,8 @@ object MediaJobManager {
         internal fun trimOutputIfExpired(nowMs: Long) {
             synchronized(lock) {
                 val doneAt = finishedAtMs
-                if (doneAt != null && result != null && (nowMs - doneAt) > OUTPUT_TTL_MS) {
-                    result = JSONObject().put("evicted", true).put("reason", "ttl_expired")
+                if (doneAt != null && output != null && (nowMs - doneAt) > OUTPUT_TTL_MS) {
+                    output = JSONObject().put("evicted", true).put("reason", "ttl_expired")
                 }
             }
         }

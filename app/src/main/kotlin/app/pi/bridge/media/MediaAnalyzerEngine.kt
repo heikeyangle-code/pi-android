@@ -1521,7 +1521,7 @@ object MediaAnalyzerEngine {
                     cancelDone.countDown()
                 }
                 cancelDone.await(3L, TimeUnit.SECONDS)
-                throw DeviceActionException(DeviceDenial(DeviceDenial.TIMEOUT, "视频全帧扫描超时（180s）。"))
+                throw DeviceActionException(DeviceDenial(DeviceDenial.ERROR, "视频全帧扫描超时（180s）。", retryable = true))
             }
             failure.get()?.let { err ->
                 throw DeviceActionException(DeviceDenial(DeviceDenial.ERROR, "视频全帧扫描失败：${err.message ?: err.javaClass.simpleName}"))
