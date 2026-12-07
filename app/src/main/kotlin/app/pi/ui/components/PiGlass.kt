@@ -83,24 +83,32 @@ fun PiGlassSurfaceBackdrop(
     shape: Shape,
     tintColor: Color,
     modifier: Modifier = Modifier,
-    blurRadius: Dp = 22.dp,
-    glassAlpha: Float = 0.62f,
+    blurRadius: Dp = 13.dp,
+    blurBackdrop: Boolean = false,
+    glassAlpha: Float = 0.64f,
     specularTopAlpha: Float = 0.72f,
     borderColor: Color? = null,
     borderWidth: Dp = 0.65.dp,
 ) {
     var myPosInRoot by remember { mutableStateOf(Offset.Zero) }
-    val supportsBlur = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && state != null
-    val resolvedTintAlpha = if (supportsBlur) glassAlpha else (glassAlpha + 0.28f).coerceAtMost(0.94f)
+    val hasHardwareBlur = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+    val runLocalBlur = blurBackdrop && hasHardwareBlur && state != null
+    val resolvedTintAlpha = if (hasHardwareBlur) glassAlpha else (glassAlpha + 0.26f).coerceAtMost(0.94f)
 
     Box(
         modifier = modifier
-            .onGloballyPositioned { coords ->
-                myPosInRoot = coords.positionInRoot()
-            }
+            .then(
+                if (runLocalBlur) {
+                    Modifier.onGloballyPositioned { coords ->
+                        myPosInRoot = coords.positionInRoot()
+                    }
+                } else {
+                    Modifier
+                },
+            )
             .clip(shape),
     ) {
-        if (supportsBlur && state != null) {
+        if (runLocalBlur && state != null) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -157,7 +165,7 @@ fun PiGlassEdgeScrim(
     tintColor: Color,
     isDark: Boolean,
     modifier: Modifier = Modifier,
-    blurRadius: Dp = 18.dp,
+    blurRadius: Dp = 13.dp,
     featherFraction: Float = 0.42f,
 ) {
     var myPosInRoot by remember { mutableStateOf(Offset.Zero) }

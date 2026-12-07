@@ -1716,16 +1716,17 @@ internal fun ChatBody(
             }
 
             // 底部实时透字磨砂玻璃羽化带：消息滚至输入框后方与小白条底部时柔焦透出，无遮挡死墙。
-            val edgeFeather = 38.dp
+            val edgeFeather = 34.dp
             val bottomScrimHeight = dockHeightDp + edgeFeather
             val bottomFeatherFraction = remember(bottomScrimHeight) {
-                (edgeFeather / bottomScrimHeight).coerceIn(0.18f, 0.55f)
+                (edgeFeather / bottomScrimHeight).coerceIn(0.18f, 0.52f)
             }
             PiGlassEdgeScrim(
                 state = backdropState,
                 isTop = false,
                 tintColor = pageBackground,
                 isDark = PiTheme.isDark,
+                blurRadius = 13.dp,
                 featherFraction = bottomFeatherFraction,
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
@@ -1799,16 +1800,17 @@ internal fun ChatBody(
 
             // 顶部实时透字磨砂玻璃羽化带：与底部镜像呼应，滚到状态栏与胶囊背后的文字柔焦透出。
             val statusTopDp = with(density) { statusTopPx.toDp() }
-            val topFeather = 36.dp
-            val topScrimHeight = (statusTopDp + topFeather).coerceAtMost(topChromeHeightDp + 10.dp)
+            val topFeather = 22.dp
+            val topScrimHeight = (topChromeHeightDp + topFeather).coerceAtLeast(statusTopDp + 44.dp)
             val topFeatherFraction = remember(topScrimHeight) {
-                (topFeather / topScrimHeight).coerceIn(0.28f, 0.65f)
+                ((topFeather + 10.dp) / topScrimHeight).coerceIn(0.22f, 0.50f)
             }
             PiGlassEdgeScrim(
                 state = backdropState,
                 isTop = true,
                 tintColor = pageBackground,
                 isDark = PiTheme.isDark,
+                blurRadius = 13.dp,
                 featherFraction = topFeatherFraction,
                 modifier = Modifier
                     .align(Alignment.TopCenter)
