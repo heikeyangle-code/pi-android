@@ -122,6 +122,10 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonPrimitive
 import app.pi.ui.theme.PiShapes
+import app.pi.ui.components.PiDepth
+import app.pi.ui.components.piSurface
+import app.pi.ui.theme.PiMotion
+import app.pi.ui.theme.PiFontFeatures
 
 private val PLAYABLE_VIDEO_EXTS = setOf("mp4", "m4v", "mov", "webm", "mkv", "3gp")
 private val PLAYABLE_AUDIO_EXTS = setOf("mp3", "m4a", "aac", "ogg", "opus", "wav", "flac")
@@ -276,15 +280,22 @@ internal fun PiInlineMediaCard(
                 val dur = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
                 val bmp = if (!isAudio) {
                     runCatching {
+                        val sampleUs = if (dur > 400L) minOf((dur * 1000L) / 4L, 600_000L) else 0L
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
                             retriever.getScaledFrameAtTime(
+                                sampleUs,
+                                MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
+                                720,
+                                480,
+                            ) ?: retriever.getScaledFrameAtTime(
                                 0L,
                                 MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
                                 720,
                                 480,
                             )
                         } else {
-                            val raw = retriever.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                            val raw = retriever.getFrameAtTime(sampleUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                                ?: retriever.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
                             if (raw != null && (raw.width > 720 || raw.height > 480)) {
                                 val scale = minOf(720f / raw.width.toFloat(), 480f / raw.height.toFloat())
                                 val scaled = Bitmap.createScaledBitmap(
@@ -322,35 +333,40 @@ internal fun PiInlineMediaCard(
     }
 
     val shape = PiShapes.card
+    val isDark = PiTheme.isDark
     val cardInteraction = remember { MutableInteractionSource() }
-    Surface(
+    val shareInteraction = remember { MutableInteractionSource() }
+    Box(
         modifier = modifier
             .fillMaxWidth()
             .padding(top = PiSpacing.small)
-            .piPressScale(cardInteraction, pressedScale = 0.985f)
-            .clip(shape)
-            .border(PiSpacing.hairlineThin, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f), shape)
+            .piPressScale(cardInteraction, pressedScale = PiMotion.pressScaleSubtle)
+            .piSurface(
+                depth = PiDepth.Card,
+                shape = shape,
+                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                borderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = if (isDark) 0.50f else 0.65f),
+                borderWidth = PiSpacing.hairlineThin,
+            )
             .clickable(interactionSource = cardInteraction, indication = null) {
                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 openPlayer = true
             },
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-        tonalElevation = 0.dp,
-        shape = shape,
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(74.dp)
                 .padding(horizontal = 10.dp, vertical = 9.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            val thumbShape = RoundedCornerShape(11.dp)
             Box(
                 modifier = Modifier
-                    .size(width = 90.dp, height = 56.dp)
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(if (isAudio) palette.accent.copy(alpha = 0.12f) else CINEMA_BG),
+                    .size(width = 96.dp, height = 60.dp)
+                    .clip(thumbShape)
+                    .background(if (isAudio) palette.accent.copy(alpha = 0.14f) else CINEMA_BG)
+                    .border(0.5.dp, Color.White.copy(alpha = if (isDark) 0.12f else 0.20f), thumbShape),
                 contentAlignment = Alignment.Center,
             ) {
                 val frame = thumb
@@ -360,6 +376,12 @@ internal fun PiInlineMediaCard(
                         contentDescription = file.name,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize(),
+                    )
+                    // 极轻暗角提升中央播放玻璃按钮辨识度，同时完全不遮挡画面细节（无角标秒数）
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(Color.Black.copy(alpha = 0.18f)),
                     )
                 } else {
                     Icon(
@@ -371,82 +393,95 @@ internal fun PiInlineMediaCard(
                 }
                 Box(
                     modifier = Modifier
-                        .size(28.dp)
+                        .size(32.dp)
                         .clip(CircleShape)
-                        .background(Color.Black.copy(alpha = 0.56f))
-                        .border(0.75.dp, Color.White.copy(alpha = 0.24f), CircleShape),
+                        .background(Color.Black.copy(alpha = 0.44f))
+                        .border(0.85.dp, Color.White.copy(alpha = 0.36f), CircleShape),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
                         imageVector = PiIcons.Play,
                         contentDescription = tr("播放", "Play"),
                         tint = Color.White,
-                        modifier = Modifier.size(17.dp),
-                    )
-                }
-                if (durationMs > 0L) {
-                    Text(
-                        text = formatDurationClock(durationMs),
-                        style = PiTheme.text.monoSmall,
-                        color = Color.White,
-                        modifier = Modifier
-                            .align(Alignment.BottomEnd)
-                            .padding(3.dp)
-                            .clip(RoundedCornerShape(4.dp))
-                            .background(Color.Black.copy(alpha = 0.68f))
-                            .padding(horizontal = 4.dp, vertical = 1.dp),
+                        modifier = Modifier.size(18.dp),
                     )
                 }
             }
 
             Column(
                 modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(3.dp),
+                verticalArrangement = Arrangement.spacedBy(5.dp),
             ) {
                 Text(
                     text = file.name,
-                    style = PiTheme.text.prose.copy(fontWeight = FontWeight.Medium),
+                    style = PiTheme.text.prose.copy(fontWeight = FontWeight.SemiBold),
                     color = MaterialTheme.colorScheme.onSurface,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                val meta = buildString {
-                    append(
-                        when {
-                            isDraft -> tr("实时草稿", "Live Draft")
-                            isAudio -> tr("音频", "Audio")
-                            else -> tr("视频", "Video")
-                        },
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    val kindTag = when {
+                        isDraft -> tr("草稿", "Draft")
+                        isAudio -> tr("音频", "Audio")
+                        else -> tr("视频", "Video")
+                    }
+                    Box(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.surfaceContainerHighest)
+                            .padding(horizontal = 7.dp, vertical = 2.dp),
+                    ) {
+                        Text(
+                            text = kindTag,
+                            style = PiTheme.text.monoSmall.copy(fontWeight = FontWeight.Medium),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                        )
+                    }
+                    val metaDetail = buildString {
+                        append(sizeLabel)
+                        if (durationMs > 0L) append(" · ").append(formatDurationClock(durationMs))
+                    }
+                    Text(
+                        text = metaDetail,
+                        style = PiTheme.text.meta.copy(fontFeatureSettings = PiFontFeatures.TABULAR),
+                        color = palette.muted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
-                    append(" · ").append(sizeLabel)
-                    if (durationMs > 0L) append(" · ").append(formatDurationClock(durationMs))
                 }
-                Text(
-                    text = meta,
-                    style = PiTheme.text.meta,
-                    color = palette.muted,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
             }
 
-            IconButton(
-                onClick = {
-                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    scope.launch {
-                        val ready = withContext(Dispatchers.IO) {
-                            runCatching { resolveShareableMediaFile(context, file) }.getOrDefault(file)
+            Box(
+                modifier = Modifier
+                    .piPressScale(shareInteraction, pressedScale = PiMotion.pressScaleStrong)
+                    .size(36.dp)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.surfaceContainerHighest)
+                    .border(
+                        PiSpacing.hairlineThin,
+                        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
+                        CircleShape,
+                    )
+                    .clickable(interactionSource = shareInteraction, indication = null) {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        scope.launch {
+                            val ready = withContext(Dispatchers.IO) {
+                                runCatching { resolveShareableMediaFile(context, file) }.getOrDefault(file)
+                            }
+                            shareLocalMediaFile(context, ready)
                         }
-                        shareLocalMediaFile(context, ready)
-                    }
-                },
-                modifier = Modifier.size(36.dp),
+                    },
+                contentAlignment = Alignment.Center,
             ) {
                 Icon(
                     imageVector = PiIcons.Share,
                     contentDescription = tr("分享", "Share"),
-                    tint = palette.muted,
-                    modifier = Modifier.size(18.dp),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(16.dp),
                 )
             }
         }
@@ -510,27 +545,37 @@ internal fun PiMediaPlayerDialog(
                     .navigationBarsPadding(),
             ) {
                 Column(modifier = Modifier.fillMaxSize()) {
+                    val glassBg = if (darkCinema) Color.White.copy(alpha = 0.09f) else MaterialTheme.colorScheme.surfaceContainerHigh
+                    val glassBorder = if (darkCinema) Color.White.copy(alpha = 0.15f) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(54.dp)
-                            .padding(horizontal = 8.dp),
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        MediaChromeIconButton(
-                            icon = PiIcons.Close,
-                            contentDescription = tr("关闭", "Close"),
-                            tint = fg,
-                            onClick = onDismiss,
-                        )
+                        Box(
+                            modifier = Modifier
+                                .size(38.dp)
+                                .clip(CircleShape)
+                                .background(glassBg)
+                                .border(0.75.dp, glassBorder, CircleShape),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            MediaChromeIconButton(
+                                icon = PiIcons.Close,
+                                contentDescription = tr("关闭", "Close"),
+                                tint = fg,
+                                onClick = onDismiss,
+                            )
+                        }
                         Column(
                             modifier = Modifier.weight(1f),
                             verticalArrangement = Arrangement.spacedBy(1.dp),
                         ) {
                             Text(
                                 text = file.name,
-                                style = PiTheme.text.prose.copy(fontWeight = FontWeight.Medium),
+                                style = PiTheme.text.prose.copy(fontWeight = FontWeight.SemiBold),
                                 color = fg,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
@@ -549,46 +594,62 @@ internal fun PiMediaPlayerDialog(
                                 overflow = TextOverflow.Ellipsis,
                             )
                         }
-                        if (!isDraft) {
+                        Row(
+                            modifier = Modifier
+                                .height(38.dp)
+                                .clip(CircleShape)
+                                .background(glassBg)
+                                .border(0.75.dp, glassBorder, CircleShape)
+                                .padding(horizontal = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            if (!isDraft) {
+                                MediaChromeIconButton(
+                                    icon = PiIcons.Download,
+                                    contentDescription = tr("保存到相册", "Save to Gallery"),
+                                    tint = fg,
+                                    onClick = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        scope.launch {
+                                            val res = withContext(Dispatchers.IO) {
+                                                runCatching {
+                                                    MediaLibraryEngine.saveToGallery(
+                                                        context = context,
+                                                        sourcePath = file.absolutePath,
+                                                        displayName = file.name,
+                                                        album = "Pi",
+                                                    )
+                                                }
+                                            }
+                                            statusBanner = res.fold(
+                                                onSuccess = { tr("已保存到系统相册", "Saved to Gallery") },
+                                                onFailure = { tr("保存失败：${it.message}", "Save failed: ${it.message}") },
+                                            )
+                                        }
+                                    },
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .width(0.75.dp)
+                                        .height(16.dp)
+                                        .background(glassBorder),
+                                )
+                            }
                             MediaChromeIconButton(
-                                icon = PiIcons.Download,
-                                contentDescription = tr("保存到相册", "Save to Gallery"),
+                                icon = PiIcons.Share,
+                                contentDescription = tr("分享", "Share"),
                                 tint = fg,
                                 onClick = {
                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     scope.launch {
-                                        val res = withContext(Dispatchers.IO) {
-                                            runCatching {
-                                                MediaLibraryEngine.saveToGallery(
-                                                    context = context,
-                                                    sourcePath = file.absolutePath,
-                                                    displayName = file.name,
-                                                    album = "Pi",
-                                                )
-                                            }
+                                        val ready = withContext(Dispatchers.IO) {
+                                            runCatching { resolveShareableMediaFile(context, file) }.getOrDefault(file)
                                         }
-                                        statusBanner = res.fold(
-                                            onSuccess = { tr("已保存到系统相册", "Saved to Gallery") },
-                                            onFailure = { tr("保存失败：${it.message}", "Save failed: ${it.message}") },
-                                        )
+                                        shareLocalMediaFile(context, ready)
                                     }
                                 },
                             )
                         }
-                        MediaChromeIconButton(
-                            icon = PiIcons.Share,
-                            contentDescription = tr("分享", "Share"),
-                            tint = fg,
-                            onClick = {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                scope.launch {
-                                    val ready = withContext(Dispatchers.IO) {
-                                        runCatching { resolveShareableMediaFile(context, file) }.getOrDefault(file)
-                                    }
-                                    shareLocalMediaFile(context, ready)
-                                }
-                            },
-                        )
                     }
                     PiMediaPlayerSurface(
                         file = file,
@@ -1260,7 +1321,8 @@ internal fun PiMediaPlayerSurface(
                 .fillMaxWidth()
                 .border(PiSpacing.hairlineThin, dockBorder, dockShape),
         ) {
-            Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
+            Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp)) {
+                // Row 1: Precision Scrubber + clean tabular timecodes
                 PiSlider(
                     value = sliderValue,
                     onValueChange = { frac ->
@@ -1275,8 +1337,8 @@ internal fun PiMediaPlayerSurface(
                     },
                     activeColor = if (darkStage) Color.White else palette.accent,
                     thumbFillColor = if (darkStage) Color.White else palette.accent,
-                    trackHeight = 3.5.dp,
-                    thumbRadius = 6.dp,
+                    trackHeight = 3.dp,
+                    thumbRadius = 5.5.dp,
                     modifier = Modifier.fillMaxWidth(),
                 )
                 Row(
@@ -1288,81 +1350,30 @@ internal fun PiMediaPlayerSurface(
                 ) {
                     Text(
                         text = formatDurationClock(displayPos),
-                        style = PiTheme.text.monoSmall,
-                        color = mutedFg,
+                        style = PiTheme.text.monoSmall.copy(fontFeatureSettings = PiFontFeatures.TABULAR),
+                        color = primaryFg.copy(alpha = 0.88f),
                     )
-                    // Pro inspection micro-chips: ±1f frame step (video), A-B loop, HUD
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        if (!isAudioOnly) {
-                            MediaSmallChip(
-                                label = "-1f",
-                                active = false,
-                                bg = chipBg,
-                                fg = primaryFg,
-                                activeBg = palette.accent,
-                                activeFg = palette.contrastOn(palette.accent),
-                                onClick = { stepFrame(-1) },
-                            )
-                            MediaSmallChip(
-                                label = "+1f",
-                                active = false,
-                                bg = chipBg,
-                                fg = primaryFg,
-                                activeBg = palette.accent,
-                                activeFg = palette.contrastOn(palette.accent),
-                                onClick = { stepFrame(1) },
-                            )
-                        }
-                        val abLabel = when {
-                            loopAMs != null && loopBMs != null -> "A-B"
-                            loopAMs != null -> "A…"
-                            else -> "A-B"
-                        }
-                        MediaSmallChip(
-                            label = abLabel,
-                            active = loopAMs != null,
-                            bg = chipBg,
-                            fg = primaryFg,
-                            activeBg = palette.accent,
-                            activeFg = palette.contrastOn(palette.accent),
-                            onClick = { cycleAbLoop() },
-                        )
-                        MediaSmallChip(
-                            label = tr("参数", "HUD"),
-                            active = showHud,
-                            bg = chipBg,
-                            fg = primaryFg,
-                            activeBg = palette.accent,
-                            activeFg = palette.contrastOn(palette.accent),
-                            onClick = {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                showHud = !showHud
-                            },
-                        )
-                    }
                     Text(
                         text = formatDurationClock(durationMs),
-                        style = PiTheme.text.monoSmall,
+                        style = PiTheme.text.monoSmall.copy(fontFeatureSettings = PiFontFeatures.TABULAR),
                         color = mutedFg,
                     )
                 }
 
                 Spacer(Modifier.height(10.dp))
 
-                // Symmetrical transport bar: Speed (left) · -10s / Play / +10s (dead-center) · Utility icons (right)
+                // Row 2: Balanced Cinema Transport Row
                 Box(modifier = Modifier.fillMaxWidth()) {
                     val speed = SPEED_STEPS[speedIndex]
                     val speedInteraction = remember { MutableInteractionSource() }
                     Surface(
                         color = chipBg,
-                        shape = RoundedCornerShape(8.dp),
+                        shape = CircleShape,
                         modifier = Modifier
                             .align(Alignment.CenterStart)
                             .piPressScale(speedInteraction, pressedScale = 0.93f)
-                            .clip(RoundedCornerShape(8.dp))
+                            .clip(CircleShape)
+                            .border(0.75.dp, dockBorder, CircleShape)
                             .clickable(interactionSource = speedInteraction, indication = null) {
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 speedIndex = (speedIndex + 1) % SPEED_STEPS.size
@@ -1371,21 +1382,24 @@ internal fun PiMediaPlayerSurface(
                     ) {
                         Text(
                             text = if (speed == 1f) "1×" else "${speed}×",
-                            style = PiTheme.text.monoSmall.copy(fontWeight = FontWeight.Medium),
+                            style = PiTheme.text.monoSmall.copy(
+                                fontWeight = FontWeight.SemiBold,
+                                fontFeatureSettings = PiFontFeatures.TABULAR,
+                            ),
                             color = primaryFg,
-                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
+                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
                         )
                     }
 
                     Row(
                         modifier = Modifier.align(Alignment.Center),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(14.dp),
                     ) {
                         MediaChromeIconButton(
                             icon = PiIcons.Replay10,
                             contentDescription = tr("后退 10 秒", "Rewind 10s"),
-                            tint = primaryFg.copy(alpha = 0.85f),
+                            tint = primaryFg.copy(alpha = 0.88f),
                             onClick = { seekBy(-10_000L) },
                         )
 
@@ -1395,9 +1409,10 @@ internal fun PiMediaPlayerSurface(
                         Surface(
                             color = playBg,
                             shape = CircleShape,
+                            shadowElevation = 6.dp,
                             modifier = Modifier
-                                .piPressScale(playInteraction, pressedScale = 0.91f)
-                                .size(46.dp)
+                                .piPressScale(playInteraction, pressedScale = 0.90f)
+                                .size(50.dp)
                                 .clip(CircleShape)
                                 .clickable(interactionSource = playInteraction, indication = null) {
                                     togglePlayback()
@@ -1495,6 +1510,62 @@ internal fun PiMediaPlayerSurface(
                             )
                         }
                     }
+                }
+
+                Spacer(Modifier.height(12.dp))
+
+                // Row 3: Clean Pro Inspection Rail (±1f frame step · A-B loop · Tech HUD)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (!isAudioOnly) {
+                        MediaSmallChip(
+                            label = "-1f",
+                            active = false,
+                            bg = chipBg,
+                            fg = primaryFg,
+                            activeBg = palette.accent,
+                            activeFg = palette.contrastOn(palette.accent),
+                            onClick = { stepFrame(-1) },
+                        )
+                        MediaSmallChip(
+                            label = "+1f",
+                            active = false,
+                            bg = chipBg,
+                            fg = primaryFg,
+                            activeBg = palette.accent,
+                            activeFg = palette.contrastOn(palette.accent),
+                            onClick = { stepFrame(1) },
+                        )
+                    }
+                    val abLabel = when {
+                        loopAMs != null && loopBMs != null -> "A-B"
+                        loopAMs != null -> "A…"
+                        else -> "A-B"
+                    }
+                    MediaSmallChip(
+                        label = abLabel,
+                        active = loopAMs != null,
+                        bg = chipBg,
+                        fg = primaryFg,
+                        activeBg = palette.accent,
+                        activeFg = palette.contrastOn(palette.accent),
+                        onClick = { cycleAbLoop() },
+                    )
+                    MediaSmallChip(
+                        label = tr("参数", "HUD"),
+                        active = showHud,
+                        bg = chipBg,
+                        fg = primaryFg,
+                        activeBg = palette.accent,
+                        activeFg = palette.contrastOn(palette.accent),
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            showHud = !showHud
+                        },
+                    )
                 }
             }
         }
