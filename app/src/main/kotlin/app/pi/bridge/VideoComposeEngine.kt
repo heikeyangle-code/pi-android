@@ -1218,9 +1218,6 @@ object VideoComposeEngine {
                                                     )
                                                     result.put("sampleFrames", verified.optJSONArray("frames") ?: JSONArray())
                                                     result.put("verifyFrames", verified)
-                                                    if (verified.optInt("centerBlackSquareSuspects", 0) > 0) {
-                                                        finalWarnings.add("verifyFrames 检测到 ${verified.optInt("centerBlackSquareSuspects")} 帧中心区域疑似异常暗斑，请查看 cropPath/stripPath 复核。")
-                                                    }
                                                 }.onFailure { err ->
                                                     finalWarnings.add("取样帧提取失败：${err.message}")
                                                 }
@@ -2102,7 +2099,7 @@ object VideoComposeEngine {
         val outDir = MediaPathResolver.resolveOutputDir(context, outputDirRaw, "snapshots")
         val framesOut = JSONArray()
         val stripTiles = ArrayList<Pair<Long, Bitmap>>()
-        var blackSuspects = 0
+        var nearBlackCount = 0
         fun stripTrimAliases(obj: JSONObject) {
             obj.remove("trimStartMs")
             obj.remove("trimEndMs")
@@ -2301,7 +2298,7 @@ object VideoComposeEngine {
                     frameEntry.put("requestedMs", reqMs)
                     frameEntry.put("timelineMs", tMs)
                     framesOut.put(frameEntry)
-                    if (verified.optInt("centerBlackSquareSuspects", 0) > 0) blackSuspects++
+                    if (verified.optInt("nearBlackCount", 0) > 0) nearBlackCount++
                     if (buildStrip) {
                         val hostP = frameEntry.optString("hostPath")
                         val bmp = BitmapFactory.decodeFile(hostP)
@@ -2355,7 +2352,7 @@ object VideoComposeEngine {
                 if (first.has("requestedMs")) put("requestedMs", first.optLong("requestedMs"))
             }
             if (stripPath != null) put("stripPath", stripPath)
-            if (measureLuma) put("centerBlackSquareSuspects", blackSuspects)
+            if (measureLuma) put("nearBlackCount", nearBlackCount)
             put("timeline", plan.toJson())
         }
     }

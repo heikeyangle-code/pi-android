@@ -447,31 +447,45 @@ class StudioPhase2Test {
     // ---------------- 6. Frame Verification & Offline Templates ----
 
     @Test
-    fun `analyzeFramePixels catches 16x16 center black square artifact and clean bright frames`() {
-        val w = 128
-        val h = 128
-        val brightGray = (0xFF shl 24) or (200 shl 16) or (200 shl 8) or 200
+    fun `analyzeFramePixels computes standard Rec709 luma, RMS contrast, shadow and highlight clipping, and black or white frame flags`() {
+        val w = 64
+        val h = 64
+        val midGray = (0xFF shl 24) or (128 shl 16) or (128 shl 8) or 128
         val pureBlack = 0xFF000000.toInt()
+        val pureWhite = 0xFFFFFFFF.toInt()
 
-        // Clean bright frame
-        val clean = IntArray(w * h) { brightGray }
-        val cleanMetrics = StudioWorkflowTools.analyzeFramePixels(clean, w, h)
-        assertFalse(cleanMetrics.isNearBlack)
-        assertFalse(cleanMetrics.centerBlackSquareSuspect)
-        assertEquals(200.0, cleanMetrics.meanLuma, 1.0)
+        // Uniform mid-gray frame: zero contrast, zero clipping
+        val midMetrics = StudioWorkflowTools.analyzeFramePixels(IntArray(w * h) { midGray }, w, h)
+        assertFalse(midMetrics.isNearBlack)
+        assertFalse(midMetrics.isNearWhite)
+        assertEquals(128.0, midMetrics.meanLuma, 0.5)
+        assertEquals(0.0, midMetrics.lumaStdDev, 0.1)
+        assertEquals(0.0, midMetrics.clippedLowPct, 0.1)
+        assertEquals(0.0, midMetrics.clippedHighPct, 0.1)
 
-        // Frame with 16x16 solid black square injected at exact screen center (64, 64)
-        val buggy = IntArray(w * h) { brightGray }
-        for (py in 55..73) {
-            for (px in 55..73) {
-                buggy[py * w + px] = pureBlack
-            }
-        }
-        val buggyMetrics = StudioWorkflowTools.analyzeFramePixels(buggy, w, h)
-        assertFalse(buggyMetrics.isNearBlack)
-        assertTrue("Center 18x18 black patch surrounded by bright frame must be flagged", buggyMetrics.centerBlackSquareSuspect)
-        assertTrue(buggyMetrics.centerMeanLuma < 5.0)
-        assertTrue(buggyMetrics.surroundMeanLuma > 150.0)
+        // Solid black fade frame
+        val blackMetrics = StudioWorkflowTools.analyzeFramePixels(IntArray(w * h) { pureBlack }, w, h)
+        assertTrue(blackMetrics.isNearBlack)
+        assertFalse(blackMetrics.isNearWhite)
+        assertEquals(100.0, blackMetrics.clippedLowPct, 0.1)
+        assertEquals(0.0, blackMetrics.clippedHighPct, 0.1)
+
+        // Solid white flash frame
+        val whiteMetrics = StudioWorkflowTools.analyzeFramePixels(IntArray(w * h) { pureWhite }, w, h)
+        assertFalse(whiteMetrics.isNearBlack)
+        assertTrue(whiteMetrics.isNearWhite)
+        assertEquals(0.0, whiteMetrics.clippedLowPct, 0.1)
+        assertEquals(100.0, whiteMetrics.clippedHighPct, 0.1)
+
+        // Half-black / half-white high-contrast frame (must NOT be flagged as black or white)
+        val split = IntArray(w * h) { idx -> if (idx / w < h / 2) pureBlack else pureWhite }
+        val splitMetrics = StudioWorkflowTools.analyzeFramePixels(split, w, h)
+        assertFalse(splitMetrics.isNearBlack)
+        assertFalse(splitMetrics.isNearWhite)
+        assertEquals(127.5, splitMetrics.meanLuma, 1.0)
+        assertTrue("High-contrast frame must have large lumaStdDev", splitMetrics.lumaStdDev > 120.0)
+        assertEquals(50.0, splitMetrics.clippedLowPct, 1.5)
+        assertEquals(50.0, splitMetrics.clippedHighPct, 1.5)
 
         // Uniform timeline strip timestamps stay strictly within [0, durationMs)
         val times = StudioWorkflowTools.uniformTimestamps(10_000L, 5)

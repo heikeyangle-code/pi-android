@@ -50,6 +50,7 @@ import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.min
 import kotlin.math.roundToInt
+import kotlin.math.sqrt
 
 /**
  * Studio workflow automation tools built directly on official Media3 1.11.1 APIs:
@@ -658,36 +659,41 @@ object StudioWorkflowTools {
         val meanLuma: Double,
         val minLuma: Int,
         val maxLuma: Int,
+        val lumaStdDev: Double,
+        val clippedLowPct: Double,
+        val clippedHighPct: Double,
         val isNearBlack: Boolean,
-        val centerMeanLuma: Double,
-        val surroundMeanLuma: Double,
-        val centerBlackSquareSuspect: Boolean,
+        val isNearWhite: Boolean,
     ) {
         fun toJson(): JSONObject = JSONObject().apply {
             put("meanLuma", (meanLuma * 10.0).roundToInt() / 10.0)
             put("minLuma", minLuma)
             put("maxLuma", maxLuma)
+            put("lumaStdDev", (lumaStdDev * 10.0).roundToInt() / 10.0)
+            put("clippedLowPct", (clippedLowPct * 10.0).roundToInt() / 10.0)
+            put("clippedHighPct", (clippedHighPct * 10.0).roundToInt() / 10.0)
             put("isNearBlack", isNearBlack)
-            put("centerMeanLuma", (centerMeanLuma * 10.0).roundToInt() / 10.0)
-            put("surroundMeanLuma", (surroundMeanLuma * 10.0).roundToInt() / 10.0)
-            put("centerBlackSquareSuspect", centerBlackSquareSuspect)
+            put("isNearWhite", isNearWhite)
         }
     }
 
     /**
-     * Pure-JVM-testable pixel luma & center-black-square artifact analyzer.
-     * Samples Rec.709 luma across the full frame AND compares the central 18×18 patch against
-     * the surrounding 56×56 ring so regressions like Media3's 16×16 Gap blank square are caught immediately.
+     * Pure-JVM-testable standard ITU-R BT.709 (Rec.709) luma & exposure meter (`signalstats` equivalent):
+     * computes mean/min/max luma, RMS contrast (`lumaStdDev`), shadow/highlight clipping percentages
+     * (`luma <= 8` / `luma >= 247`), and near-black / near-white fade detection.
      */
     fun analyzeFramePixels(pixels: IntArray, width: Int, height: Int): FrameLumaMetrics {
         if (pixels.isEmpty() || width <= 0 || height <= 0) {
-            return FrameLumaMetrics(0.0, 0, 0, true, 0.0, 0.0, false)
+            return FrameLumaMetrics(0.0, 0, 0, 0.0, 100.0, 0.0, isNearBlack = true, isNearWhite = false)
         }
         val step = maxOf(1, min(width, height) / 96)
         var sum = 0.0
+        var sumSq = 0.0
         var cnt = 0L
         var minL = 255
         var maxL = 0
+        var lowClip = 0L
+        var highClip = 0L
         var y = 0
         while (y < height) {
             val rowOff = y * width
@@ -697,54 +703,35 @@ object StudioWorkflowTools {
                 val r = (c ushr 16) and 0xFF
                 val g = (c ushr 8) and 0xFF
                 val b = c and 0xFF
-                val l = (0.2126 * r + 0.7152 * g + 0.0722 * b).roundToInt().coerceIn(0, 255)
+                val l = (0.2126 * r + 0.7152 * g + 0.0722 * b).coerceIn(0.0, 255.0)
+                val li = l.roundToInt().coerceIn(0, 255)
                 sum += l
+                sumSq += l * l
                 cnt++
-                if (l < minL) minL = l
-                if (l > maxL) maxL = l
+                if (li < minL) minL = li
+                if (li > maxL) maxL = li
+                if (li <= 8) lowClip++
+                if (li >= 247) highClip++
                 x += step
             }
             y += step
         }
-        val meanLuma = if (cnt > 0L) sum / cnt.toDouble() else 0.0
-
-        val cx = width / 2
-        val cy = height / 2
-        val innerHalf = min(9, min(width, height) / 8).coerceAtLeast(1)
-        val outerHalf = min(28, min(width, height) / 4).coerceAtLeast(innerHalf + 2)
-        var innerSum = 0.0
-        var innerCnt = 0L
-        var ringSum = 0.0
-        var ringCnt = 0L
-        for (py in (cy - outerHalf).coerceAtLeast(0)..(cy + outerHalf).coerceAtMost(height - 1)) {
-            val rowOff = py * width
-            for (px in (cx - outerHalf).coerceAtLeast(0)..(cx + outerHalf).coerceAtMost(width - 1)) {
-                val c = pixels[rowOff + px]
-                val r = (c ushr 16) and 0xFF
-                val g = (c ushr 8) and 0xFF
-                val b = c and 0xFF
-                val l = 0.2126 * r + 0.7152 * g + 0.0722 * b
-                if (abs(px - cx) <= innerHalf && abs(py - cy) <= innerHalf) {
-                    innerSum += l
-                    innerCnt++
-                } else {
-                    ringSum += l
-                    ringCnt++
-                }
-            }
-        }
-        val centerLuma = if (innerCnt > 0L) innerSum / innerCnt.toDouble() else meanLuma
-        val surroundLuma = if (ringCnt > 0L) ringSum / ringCnt.toDouble() else meanLuma
-        val suspect = centerLuma < 8.0 && surroundLuma > 32.0
+        val invCnt = if (cnt > 0L) 1.0 / cnt.toDouble() else 0.0
+        val meanLuma = sum * invCnt
+        val variance = (sumSq * invCnt - meanLuma * meanLuma).coerceAtLeast(0.0)
+        val stdDev = sqrt(variance)
+        val clippedLowPct = lowClip * 100.0 * invCnt
+        val clippedHighPct = highClip * 100.0 * invCnt
 
         return FrameLumaMetrics(
             meanLuma = meanLuma,
             minLuma = minL,
             maxLuma = maxL,
+            lumaStdDev = stdDev,
+            clippedLowPct = clippedLowPct,
+            clippedHighPct = clippedHighPct,
             isNearBlack = meanLuma < 8.0 && maxL < 24,
-            centerMeanLuma = centerLuma,
-            surroundMeanLuma = surroundLuma,
-            centerBlackSquareSuspect = suspect,
+            isNearWhite = meanLuma > 247.0 && minL > 231,
         )
     }
 
@@ -758,8 +745,8 @@ object StudioWorkflowTools {
 
     /**
      * Post-render built-in frame sampler & verifier (`sampleFrames` / `verifyFrames`) running on the
-     * finished output video using official Media3 `FrameExtractor` (EXACT seek) with optional center/custom
-     * crop, luma/black-square metrics, and stitched verification contact strip.
+     * finished output video using official Media3 `FrameExtractor` (EXACT seek) with optional region
+     * crop (`center` / `bottom` / `top` / `{x,y,w,h}`), Rec.709 exposure/luma metrics, and stitched strip.
      */
     fun extractSampleAndVerifyFrames(
         context: Context,
@@ -782,7 +769,8 @@ object StudioWorkflowTools {
 
         val framesJson = JSONArray()
         val stripTiles = ArrayList<Pair<Long, Bitmap>>()
-        var blackSquareSuspects = 0
+        var nearBlackCount = 0
+        var nearWhiteCount = 0
 
         FrameExtractor.Builder(context.applicationContext, MediaItem.fromUri(uri))
             .setSeekParameters(SeekParameters.EXACT)
@@ -792,7 +780,8 @@ object StudioWorkflowTools {
                     val fullBmp = frame.bitmap
                     try {
                         val metrics = if (measureLuma) analyzeBitmapLuma(fullBmp) else null
-                        if (metrics?.centerBlackSquareSuspect == true) blackSquareSuspects++
+                        if (metrics?.isNearBlack == true) nearBlackCount++
+                        if (metrics?.isNearWhite == true) nearWhiteCount++
 
                         val scaled = scaleBitmapToMaxWidth(fullBmp, clampedMaxW)
                         val frameFile = File(outDir, "sample_${token}_${idx}_${ms}ms.png")
@@ -851,7 +840,10 @@ object StudioWorkflowTools {
             put("count", framesJson.length())
             put("frames", framesJson)
             if (stripPath != null) put("stripPath", stripPath)
-            if (measureLuma) put("centerBlackSquareSuspects", blackSquareSuspects)
+            if (measureLuma) {
+                put("nearBlackCount", nearBlackCount)
+                if (nearWhiteCount > 0) put("nearWhiteCount", nearWhiteCount)
+            }
         }
     }
 
@@ -963,11 +955,30 @@ object StudioWorkflowTools {
 
     private fun resolveCropRect(cropSpec: Any, width: Int, height: Int): Rect? {
         if (width < 4 || height < 4) return null
-        if (cropSpec is String && cropSpec.trim().equals("center", true) || cropSpec == true) {
+        if (cropSpec == true) {
             val side = min(256, min(width, height))
             val l = ((width - side) / 2).coerceIn(0, width - side)
             val t = ((height - side) / 2).coerceIn(0, height - side)
             return Rect(l, t, l + side, t + side)
+        }
+        if (cropSpec is String) {
+            when (cropSpec.trim().lowercase(Locale.US)) {
+                "center" -> {
+                    val side = min(256, min(width, height))
+                    val l = ((width - side) / 2).coerceIn(0, width - side)
+                    val t = ((height - side) / 2).coerceIn(0, height - side)
+                    return Rect(l, t, l + side, t + side)
+                }
+                "bottom", "subtitles", "lower_third" -> {
+                    val h = (height * 0.28).roundToInt().coerceIn(8, height)
+                    return Rect(0, height - h, width, height)
+                }
+                "top", "title" -> {
+                    val h = (height * 0.28).roundToInt().coerceIn(8, height)
+                    return Rect(0, 0, width, h)
+                }
+                else -> return null
+            }
         }
         if (cropSpec is JSONObject) {
             val w = cropSpec.optInt("w", cropSpec.optInt("width", 256)).coerceIn(8, width)

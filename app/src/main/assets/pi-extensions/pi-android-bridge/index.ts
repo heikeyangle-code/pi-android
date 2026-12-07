@@ -406,7 +406,7 @@ const VideoComposeParams = Type.Object(
 		validate: Type.Optional(Type.Boolean({ description: "preflight validate all clips/tracks/overlays/fonts/container in one pass without throwing (returns valid, issues[], clipProbes[], timeline)" })),
 		snapshot: Type.Optional(Type.Any({ description: "instant single-frame PNG preview at ms (number or {timeMs,maxWidth?,outputPath?}) without full encode" })),
 		sampleFrames: Type.Optional(Type.Array(Type.Number(), { description: "post-render timestamps ms to extract PNG preview frames in the same call" })),
-		verifyFrames: Type.Optional(Type.Any({ description: "post-render QA frame verification: true or {timestampsMs?,crop?:'center'|{x,y,w,h},strip?:true,luma?:true,maxWidth?}" })),
+		verifyFrames: Type.Optional(Type.Any({ description: "post-render QA frame verification: true or {timestampsMs?,crop?:'center'|'bottom'|'top'|{x,y,w,h},strip?:true,luma?:true,maxWidth?} (Rec.709 exposure/contrast/clipping metrics)" })),
 		inlineImage: Type.Optional(Type.Boolean({ description: "attach snapshot / sampleFrames / verifyFrames strip PNG directly as ImageContent" })),
 		prepareAssets: Type.Optional(Type.Any({ description: "content-addressed asset normalization cache (rotation bake/CFR/H.264 SDR): true or {targetFps?,maxLongSide?,forceSdr?}" })),
 		beatSync: Type.Optional(Type.Any({ description: "snap clip cuts to audio beats/bars/onsets: true or {source?,cutOn?:'beat'|'bar'|'half_bar'|'onset',beatsPerBar?,offsetMs?,maxShiftMs?,mode?:'trim'|'speed'}" })),
@@ -1110,7 +1110,7 @@ export default async function (pi: ExtensionAPI) {
 		description: "Studio hardware video/audio editor via Media3 Transformer 1.11.1: project JSON / `.pi-doc.json` + RFC 7396/6902 patch + `@file.json` refs, dryRun/validate + enriched timeline readback (`atMs` & `attachToClip`), instant `snapshot` + post-render `sampleFrames`/`verifyFrames`, `quality` ladder (`draft` 540p) + `targetSizeMb`, `prepareAssets` normalization cache, `beatSync` cut snapping, 22 dual-lane transitions (`fade_color`, `durationFromMotion`), per-clip `fit`/`ramp`/`fade`/`shaderPreset`, pixel `anchor`+`insetPx`+`safeArea`+multi-span `runs[]`+vertical CJK+API 33+ ICU line-breaking, 2-pass BS.1770-5 LUFS + `ambienceDuck` + companion `exportAudio`, honest codec/bitrate/LUFS readback, and CompositionPlayer live drafts.",
 		promptSnippet: "Edit, grade, beat-sync, patch projects, snapshot/verify frames, burn rich CJK/karaoke subtitles, master audio, and hardware-encode video/audio",
 		promptGuidelines: [
-			"Use project='film.pi-doc.json' (or project='film.json') + patch={...} for multi-round edits instead of resending huge JSON; iterate fast with output.quality='draft' (540p/24fps), dryRun=true / validate=true, snapshot=ms, and verifyFrames={crop:'center',strip:true,luma:true} + inlineImage=true.",
+			"Use project='film.pi-doc.json' (or project='film.json') + patch={...} for multi-round edits instead of resending huge JSON; iterate fast with output.quality='draft' (540p/24fps), dryRun=true / validate=true, snapshot=ms, and verifyFrames={strip:true,luma:true} + inlineImage=true.",
 			"Use overlay attachToClip + offsetMs for clip-locked captions (auto-updates when clip lengths/transitions change) and anchor + insetPx + safeArea='reels'|'title' instead of hand-calculating NDC.",
 			"Fast paths: prepareAssets=true caches normalized phone footage; transmuxVideo=true for lossless concat/audio-swap; previewOnly=true for instant .pi-comp.json draft.",
 		],
