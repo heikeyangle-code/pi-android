@@ -1,6 +1,5 @@
 package app.pi.ui.screens
 
-import app.pi.ui.components.piFloatingCapsuleShadow
 import android.animation.ValueAnimator
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
@@ -61,6 +60,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.unit.DpOffset
+import androidx.compose.ui.graphics.shadow.Shadow
+import androidx.compose.ui.draw.dropShadow
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEvent
@@ -267,21 +269,21 @@ internal fun Composer(
             )
         }
     }
-    val glowColor = when {
-        isBash -> palette.bashMode
-        (focused || streaming) && hasThinkingTint -> thinkingColor
-        focused -> palette.accent
-        else -> null
-    }
+    val shadowRadius = if (isDark) 12.dp else 7.dp
+    val shadowOffsetY = if (isDark) 2.dp else 1.dp
+    val shadowAlpha = if (isDark) 0.30f else 0.042f
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .piFloatingCapsuleShadow(
+            .dropShadow(
                 shape = inputShape,
-                isDark = isDark,
-                glowColor = glowColor,
-                intensity = if (focused || isBash || streaming) 1.05f else 0.88f,
+                shadow = Shadow(
+                    radius = shadowRadius,
+                    color = Color.Black.copy(alpha = shadowAlpha),
+                    spread = 0.dp,
+                    offset = DpOffset(0.dp, shadowOffsetY),
+                ),
             )
             .clip(inputShape)
             .background(surfaceBrush, inputShape)

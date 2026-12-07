@@ -1714,12 +1714,12 @@ internal fun ChatBody(
                         drawRect(
                             brush = Brush.verticalGradient(
                                 0f to pageBackground.copy(alpha = 0f),
-                                (f * 0.25f) to pageBackground.copy(alpha = 0.07f),
-                                (f * 0.50f) to pageBackground.copy(alpha = 0.21f),
-                                (f * 0.78f) to pageBackground.copy(alpha = 0.44f),
-                                f to pageBackground.copy(alpha = 0.66f),
-                                (f + (1f - f) * 0.45f) to pageBackground.copy(alpha = 0.84f),
-                                1f to pageBackground.copy(alpha = 0.94f),
+                                (f * 0.28f) to pageBackground.copy(alpha = 0.10f),
+                                (f * 0.58f) to pageBackground.copy(alpha = 0.30f),
+                                (f * 0.88f) to pageBackground.copy(alpha = 0.62f),
+                                f to pageBackground.copy(alpha = 0.86f),
+                                (f + (1f - f) * 0.32f) to pageBackground.copy(alpha = 0.98f),
+                                1f to pageBackground,
                             ),
                         )
                     },
@@ -1805,12 +1805,12 @@ internal fun ChatBody(
                         val rem = 1f - s
                         drawRect(
                             brush = Brush.verticalGradient(
-                                0f to pageBackground.copy(alpha = 0.92f),
-                                (s * 0.65f) to pageBackground.copy(alpha = 0.82f),
-                                s to pageBackground.copy(alpha = 0.64f),
-                                (s + rem * 0.28f) to pageBackground.copy(alpha = 0.41f),
+                                0f to pageBackground.copy(alpha = 0.97f),
+                                (s * 0.72f) to pageBackground.copy(alpha = 0.90f),
+                                s to pageBackground.copy(alpha = 0.72f),
+                                (s + rem * 0.28f) to pageBackground.copy(alpha = 0.44f),
                                 (s + rem * 0.55f) to pageBackground.copy(alpha = 0.20f),
-                                (s + rem * 0.78f) to pageBackground.copy(alpha = 0.07f),
+                                (s + rem * 0.78f) to pageBackground.copy(alpha = 0.06f),
                                 1f to pageBackground.copy(alpha = 0f),
                             ),
                         )

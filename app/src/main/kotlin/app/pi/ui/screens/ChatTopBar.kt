@@ -149,7 +149,7 @@ internal fun ChatTopBar(
                             hideIme()
                             onOpenSessions()
                         }
-                        .padding(start = 12.dp, end = 13.dp, top = 4.dp, bottom = 4.dp),
+                        .padding(start = 12.dp, end = 14.dp, top = 5.dp, bottom = 5.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
@@ -157,7 +157,7 @@ internal fun ChatTopBar(
                     PiEngineStatusDot(statusLabel = engineLabel)
                     Column(
                         modifier = Modifier.weight(1f, fill = false),
-                        verticalArrangement = Arrangement.Center,
+                        verticalArrangement = Arrangement.spacedBy(1.5.dp, Alignment.CenterVertically),
                     ) {
                         Text(
                             text = sessionTitle ?: tr("新对话", "New Chat"),
@@ -350,8 +350,8 @@ private fun FloatingTopCapsule(
             depth = PiDepth.Floating,
             shape = RoundedCornerShape(21.dp),
             containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-            elevation = if (scrolled) 18.dp else 11.dp,
-            shadowAlpha = if (isDark) (if (scrolled) 0.52f else 0.36f) else (if (scrolled) 0.125f else 0.075f),
+            elevation = if (isDark) (if (scrolled) 16.dp else 10.dp) else (if (scrolled) 10.dp else 6.dp),
+            shadowAlpha = if (isDark) (if (scrolled) 0.44f else 0.28f) else (if (scrolled) 0.072f else 0.042f),
             rimTopAlpha = if (isDark) (if (scrolled) 0.20f else 0.14f) else (if (scrolled) 0.80f else 0.62f),
             borderWidth = 0.75.dp,
             surfaceAlpha = if (isDark) 0.94f else 0.96f,
