@@ -60,7 +60,6 @@ import app.pi.ui.theme.PiShapes
 import app.pi.ui.theme.PiSpacing
 import app.pi.ui.theme.PiTheme
 import app.pi.ui.theme.PiThinkingLevel
-import androidx.compose.animation.animateContentSize
 
 /** 扩展给折叠思考块定的标题（已去掉颜色码）；null = 用 App 自己的措辞。 */
 val LocalThinkingLabel = staticCompositionLocalOf<String?> { null }
@@ -170,8 +169,7 @@ fun ThinkingBlockBlock(
                     containerColor = cardBg,
                     borderColor = borderColor,
                     borderWidth = if (item.streaming) 0.85.dp else PiSpacing.hairlineThin,
-                )
-                .animateContentSize(animationSpec = PiMotion.gentle()),
+                ),
         ) {
             ToggleContent(expanded = expanded, onToggle = onToggle) {
                 Column(modifier = if (compactPill) Modifier else Modifier.fillMaxWidth()) {

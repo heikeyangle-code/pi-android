@@ -77,7 +77,6 @@ import app.pi.ui.components.piSurface
 import app.pi.ui.theme.PiMotion
 import app.pi.ui.theme.PiSpacing
 import app.pi.ui.theme.PiTheme
-import androidx.compose.animation.animateContentSize
 import app.pi.ui.theme.PiShapes
 
 private val ACTIVITY_CARD_SHAPE = PiShapes.card
@@ -199,8 +198,7 @@ fun ActivityGroupBlock(
                         containerColor = containerBg,
                         borderColor = borderColor,
                         borderWidth = if (summary.isRunning) 0.85.dp else PiSpacing.hairlineThin,
-                    )
-                    .animateContentSize(animationSpec = PiMotion.gentle()),
+                    ),
             ) {
                 // Header zone: wrapped in ToggleContent so expanding/collapsing holds viewport
                 // anchor & tail-follow rock-steady with zero jump.
