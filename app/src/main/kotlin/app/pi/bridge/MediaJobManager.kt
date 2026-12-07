@@ -130,6 +130,15 @@ object MediaJobManager {
             if (changed) notifyObserver()
         }
 
+        internal fun trimOutputIfExpired(nowMs: Long) {
+            synchronized(lock) {
+                val doneAt = finishedAtMs
+                if (doneAt != null && result != null && (nowMs - doneAt) > OUTPUT_TTL_MS) {
+                    result = JSONObject().put("evicted", true).put("reason", "ttl_expired")
+                }
+            }
+        }
+
         fun cancel(): Boolean {
             var changed = false
             val hookToInvoke: (() -> Unit)? = synchronized(lock) {
@@ -169,6 +178,7 @@ object MediaJobManager {
     }
 
     private const val MAX_RETAINED_JOBS = 40
+    private const val OUTPUT_TTL_MS = 10L * 60L * 1000L
     private const val MAX_ACTIVE_JOBS = 12
     private val nextSeq = AtomicLong(0L)
     private val jobs = ConcurrentHashMap<String, JobHandle>()
@@ -260,6 +270,10 @@ object MediaJobManager {
 
     private fun pruneIfNeeded() {
         synchronized(pruneLock) {
+            val now = System.currentTimeMillis()
+            for (job in jobs.values) {
+                job.trimOutputIfExpired(now)
+            }
             if (jobs.size < MAX_RETAINED_JOBS) return
             val finished = jobs.values
                 .filter { it.finishedAtMs != null }

@@ -407,6 +407,7 @@ void main() {
                     glProgram.setFloatsUniform("uGamma", cfg.gamma)
                     glProgram.setFloatsUniform("uGain", cfg.gain)
                     glProgram.setFloatUniform("uAces", if (cfg.acesFilmic) 1f else 0f)
+                    glProgram.setFloatUniform("uUseHdr", if (useHdr) 1f else 0f)
                     glProgram.setFloatsUniform("uVignette", floatArrayOf(cfg.vignetteStrength, cfg.vignetteRadius, cfg.vignetteSoftness))
                     glProgram.setFloatsUniform("uDetailFx", floatArrayOf(cfg.sharpen, cfg.grainStrength, cfg.grainSize, cfg.chromaticAberration))
                     glProgram.setFloatUniform("uHalation", cfg.halation)
@@ -438,6 +439,7 @@ uniform vec3 uLift;
 uniform vec3 uGamma;
 uniform vec3 uGain;
 uniform float uAces;
+uniform float uUseHdr;
 uniform vec3 uVignette;
 uniform vec4 uDetailFx;
 uniform float uHalation;
@@ -509,7 +511,8 @@ void main() {
 
     // 4. Photographic exposure in linear light (2^EV) + White balance (temperature & tint)
     if (abs(uTempTintExp.z) > 0.0005) {
-        col = linearToSrgb(srgbToLinear(col) * pow(2.0, uTempTintExp.z));
+        float evGain = pow(2.0, uTempTintExp.z);
+        col = (uUseHdr > 0.5) ? (col * evGain) : linearToSrgb(srgbToLinear(col) * evGain);
     }
     col.r *= (1.0 + uTempTintExp.x * 0.18 + uTempTintExp.y * 0.08);
     col.g *= (1.0 - uTempTintExp.y * 0.14);
@@ -541,8 +544,8 @@ void main() {
 
     // 8. Optional Narkowicz ACES Filmic tone mapping in physically linear light space
     if (uAces > 0.5) {
-        col = linearToSrgb(acesFilm(srgbToLinear(max(col, 0.0))));
-    } else {
+        col = (uUseHdr > 0.5) ? acesFilm(max(col, 0.0)) : linearToSrgb(acesFilm(srgbToLinear(max(col, 0.0))));
+    } else if (uUseHdr < 0.5) {
         col = clamp(col, 0.0, 1.0);
     }
 
@@ -561,7 +564,7 @@ void main() {
         col = clamp(col + vec3(n) * uDetailFx.y * 0.22, 0.0, 1.0);
     }
 
-    gl_FragColor = vec4(clamp(col, 0.0, 1.0), baseSample.a);
+    gl_FragColor = vec4((uUseHdr > 0.5) ? max(col, 0.0) : clamp(col, 0.0, 1.0), baseSample.a);
 }
 """
         }

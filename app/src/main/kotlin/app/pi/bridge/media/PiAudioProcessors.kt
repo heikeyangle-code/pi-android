@@ -320,6 +320,32 @@ class AudioMetricsAnalyzerProcessor(
         out.flip()
     }
 
+    override fun onPcmFlush() {
+        totalFrames = 0L
+        maxSamplePeak = 0.0
+        maxTruePeak = 0.0
+        totalSumSq = 0.0
+        totalSamples = 0L
+        if (sampleRateHz > 0 && channels > 0) {
+            loudnessMeter = AudioDspMath.Bs1770LoudnessMeter(sampleRateHz, channels)
+            truePeaks = Array(channels) { AudioDspMath.TruePeak4xOversampler() }
+            silenceDetector = AudioDspMath.SilenceVoiceDetector(sampleRateHz)
+            beatDetector = if (computeBeats) AudioDspMath.SpectralFluxBeatDetector(sampleRateHz) else null
+        }
+    }
+
+    override fun onPcmReset() {
+        totalFrames = 0L
+        maxSamplePeak = 0.0
+        maxTruePeak = 0.0
+        totalSumSq = 0.0
+        totalSamples = 0L
+        loudnessMeter = null
+        truePeaks = emptyArray()
+        silenceDetector = null
+        beatDetector = null
+    }
+
     fun buildReport(): AudioAnalysisReport {
         val durMs = if (sampleRateHz > 0) (totalFrames * 1000L) / sampleRateHz.toLong() else 0L
         val loudness = loudnessMeter?.finish()

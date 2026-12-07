@@ -19,6 +19,24 @@ import java.util.Locale
  */
 @OptIn(UnstableApi::class)
 object CompositionProjectStore {
+    private val projectIoLock = Any()
+
+    private fun writeTextAtomic(target: File, text: String) {
+        synchronized(projectIoLock) {
+            target.parentFile?.mkdirs()
+            val tmp = File(target.parentFile, ".${target.name}.${System.nanoTime()}.tmp")
+            try {
+                tmp.writeText(text, Charsets.UTF_8)
+                if (!tmp.renameTo(target)) {
+                    target.writeText(text, Charsets.UTF_8)
+                    runCatching { tmp.delete() }
+                }
+            } catch (err: Throwable) {
+                runCatching { tmp.delete() }
+                throw err
+            }
+        }
+    }
 
     const val PI_DOC_SUFFIX = ".pi-doc.json"
     private const val MAX_RENDER_HISTORY = 50
@@ -236,9 +254,9 @@ object CompositionProjectStore {
             if (!root.has("assets")) root.put("assets", JSONObject())
             if (!root.has("renderHistory")) root.put("renderHistory", JSONArray())
             root.put("composition", cleanComp)
-            file.writeText(root.toString(2), Charsets.UTF_8)
+            writeTextAtomic(file, root.toString(2))
         } else {
-            file.writeText(cleanComp.toString(2), Charsets.UTF_8)
+            writeTextAtomic(file, cleanComp.toString(2))
         }
         return file
     }
@@ -276,7 +294,7 @@ object CompositionProjectStore {
         entry.put("updatedAt", now)
         if (!root.has("composition")) root.put("composition", JSONObject())
         if (!root.has("renderHistory")) root.put("renderHistory", JSONArray())
-        file.writeText(root.toString(2), Charsets.UTF_8)
+        writeTextAtomic(file, root.toString(2))
         return file
     }
 
@@ -314,7 +332,7 @@ object CompositionProjectStore {
         }
         if (!root.has("composition")) root.put("composition", JSONObject())
         if (!root.has("renderHistory")) root.put("renderHistory", JSONArray())
-        file.writeText(root.toString(2), Charsets.UTF_8)
+        writeTextAtomic(file, root.toString(2))
         return file
     }
 
@@ -362,7 +380,7 @@ object CompositionProjectStore {
                 trimmed.put(history.get(i))
             }
             root.put("renderHistory", trimmed)
-            projectFile.writeText(root.toString(2), Charsets.UTF_8)
+            writeTextAtomic(projectFile, root.toString(2))
         }
     }
 

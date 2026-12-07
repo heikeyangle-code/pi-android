@@ -85,6 +85,7 @@ import androidx.media3.exoplayer.audio.SilenceSkippingAudioProcessor
 import androidx.media3.transformer.AudioEncoderSettings
 import androidx.media3.transformer.Composition
 import androidx.media3.transformer.DefaultAssetLoaderFactory
+import androidx.media3.transformer.DefaultAudioMixer
 import androidx.media3.transformer.DefaultEncoderFactory
 import androidx.media3.transformer.EditedMediaItem
 import androidx.media3.transformer.EditedMediaItemSequence
@@ -405,6 +406,11 @@ object VideoComposeEngine {
 
         if (validateOnly) {
             val report = validateFullSpec(appContext, spec, clipsJson, outputSpec)
+            val unknownW = collectUnknownParamWarnings(spec, outputSpec, clipsJson)
+            if (unknownW.isNotEmpty()) {
+                val arr = report.optJSONArray("warnings") ?: JSONArray().also { report.put("warnings", it) }
+                for (w in unknownW) arr.put(w)
+            }
             savedProjectGuestPath?.let { report.put("savedProjectPath", it) }
             return report
         }
@@ -477,11 +483,24 @@ object VideoComposeEngine {
             explicitFps = explicitFps,
             estimatedDurationMs = 30_000L, // refined with exact timeline duration right after buildComposition
         )
+        val preflightWarnings = ArrayList<String>()
+        preflightWarnings.addAll(collectUnknownParamWarnings(spec, outputSpec, clipsJson))
+        var draftScaledFrom: String? = null
         if (!container.isAudioOnly && preQualityPlan.isDraft) {
+            if (preBaseSize.width != preQualityPlan.width || preBaseSize.height != preQualityPlan.height) {
+                draftScaledFrom = "${preBaseSize.width}x${preBaseSize.height}"
+                preflightWarnings.add(
+                    "output.quality='draft' 已将输出分辨率从 ${preBaseSize.width}x${preBaseSize.height} 降采样为 ${preQualityPlan.width}x${preQualityPlan.height} 以加速预览。",
+                )
+            }
             outputSpec.put("width", preQualityPlan.width)
             outputSpec.put("height", preQualityPlan.height)
             if (explicitFps == null) {
                 outputSpec.put("frameRate", preQualityPlan.fps.toDouble())
+            } else if (abs(explicitFps - preQualityPlan.fps) > 0.5f) {
+                preflightWarnings.add(
+                    "output.quality='draft' 默认帧率为 ${preQualityPlan.fps.toInt()}fps，当前因显式传入 output.frameRate=${explicitFps} 已保留为 ${explicitFps}fps。",
+                )
             }
         }
 
@@ -528,8 +547,11 @@ object VideoComposeEngine {
                     put("timeline", built.timelinePlan.toJson())
                     beatSyncReport?.let { put("beatSync", it) }
                     savedProjectGuestPath?.let { put("savedProjectPath", it) }
-                    if (built.warnings.isNotEmpty()) {
-                        put("warnings", JSONArray(built.warnings))
+                    draftScaledFrom?.let { put("draftScaledFrom", it) }
+                    put("targetFps", finalQuality.fps.toDouble())
+                    val allDryWarnings = (preflightWarnings + built.warnings).distinct()
+                    if (allDryWarnings.isNotEmpty()) {
+                        put("warnings", JSONArray(allDryWarnings))
                     }
                 }
             } finally {
@@ -1093,7 +1115,7 @@ object VideoComposeEngine {
                                 } else {
                                     encodedW to encodedH
                                 }
-                                val finalWarnings = ArrayList<String>(built.warnings)
+                                val finalWarnings = ArrayList<String>((preflightWarnings + built.warnings).distinct())
                                 val codecFallback = fallbacks.length() > 0 ||
                                     (requestedVideoMime != null && actualVideoMime != null && !actualVideoMime.equals(requestedVideoMime, ignoreCase = true))
                                 if (requestedVideoMime != null && actualVideoMime != null && !actualVideoMime.equals(requestedVideoMime, ignoreCase = true)) {
@@ -1153,6 +1175,8 @@ object VideoComposeEngine {
                                     preparedAssetsReport?.let { put("preparedAssets", it.toJson()) }
                                     beatSyncReport?.let { put("beatSync", it) }
                                     savedProjectGuestPath?.let { put("savedProjectPath", it) }
+                                    draftScaledFrom?.let { put("draftScaledFrom", it) }
+                                    put("targetFps", finalQualityPlan.fps.toDouble())
                                     if (resumeFile != null) {
                                         put("resumedFrom", MediaPathResolver.toGuestPath(appContext, resumeFile))
                                     }
@@ -1216,8 +1240,10 @@ object VideoComposeEngine {
                                                         maxWidth = sampleFramesCfg.maxWidth,
                                                         outputDirRaw = sampleFramesCfg.outputDir,
                                                     )
-                                                    result.put("sampleFrames", verified.optJSONArray("frames") ?: JSONArray())
-                                                    result.put("verifyFrames", verified)
+                                                    val sampledFramesArr = verified.optJSONArray("frames") ?: JSONArray()
+                                                    result.put("sampleFrames", sampledFramesArr)
+                                                    val verifySummary = JSONObject(verified.toString()).apply { remove("frames") }
+                                                    result.put("verifyFrames", verifySummary)
                                                 }.onFailure { err ->
                                                     finalWarnings.add("取样帧提取失败：${err.message}")
                                                 }
@@ -1338,8 +1364,11 @@ object VideoComposeEngine {
             put("timeline", initialBuilt.timelinePlan.toJson())
             beatSyncReport?.let { put("beatSync", it) }
             savedProjectGuestPath?.let { put("savedProjectPath", it) }
-            if (initialBuilt.warnings.isNotEmpty()) {
-                put("warnings", JSONArray(initialBuilt.warnings))
+            draftScaledFrom?.let { put("draftScaledFrom", it) }
+            put("targetFps", finalQualityPlan.fps.toDouble())
+            val allInitWarnings = (preflightWarnings + initialBuilt.warnings).distinct()
+            if (allInitWarnings.isNotEmpty()) {
+                put("warnings", JSONArray(allInitWarnings))
             }
         }
     }
@@ -1463,6 +1492,16 @@ object VideoComposeEngine {
             transformerBuilder.setEncoderFactory(encBuilder.build())
         }
 
+        transformerBuilder.setAudioMixerFactory(
+            DefaultAudioMixer.Factory(
+                /* outputSilenceWithNoSources= */ false,
+                /* clipFloatOutput= */ false,
+                /* useConstantPowerMixingMatrices= */ true,
+            ),
+        )
+        if (!container.isAudioOnly && !canFastTrim) {
+            transformerBuilder.setEnsureFileStartsOnVideoFrameEnabled(true)
+        }
         if (portraitEncoding && !container.isAudioOnly && !canFastTrim) {
             transformerBuilder.setPortraitEncodingEnabled(true)
         }
@@ -1490,6 +1529,102 @@ object VideoComposeEngine {
         val format: String,
         val outFile: File,
     )
+
+    private val KNOWN_TOP_LEVEL_KEYS = setOf(
+        "project", "saveProject", "patch", "dryRun", "validate", "snapshot", "snapshotMs",
+        "sampleFrames", "verifyFrames", "prepareAssets", "beatSync", "safeArea", "safeAreaGuide",
+        "ambienceDuck", "clips", "clipsFile", "primaryLayout", "videoTracks", "audioTracks",
+        "overlays", "subtitles", "background", "lut", "colorGrade", "shaderPreset",
+        "chromaKey", "lumaKey", "mask", "audio", "output", "inlineImage", "cwd",
+        "metadata", "title", "version", "assets", "renderHistory", "composition",
+    )
+
+    private val KNOWN_OUTPUT_KEYS = setOf(
+        "path", "dryRun", "validate", "quality", "targetSizeMb", "exportAudio", "container",
+        "width", "height", "frameRate", "fps", "resampling", "videoMime", "audioMime",
+        "bitrate", "audioBitrate", "bitrateMode", "iFrameIntervalSec", "maxBFrames",
+        "hdrMode", "transmuxVideo", "transmuxAudio", "mp4EditListTrim", "portraitEncoding",
+        "resumeFromPath", "previewOnly", "saveToGallery", "album", "safeArea", "safeAreaGuide",
+        "snapshot", "snapshotMs", "sampleFrames", "verifyFrames", "format",
+    )
+
+    private val KNOWN_COLOR_GRADE_KEYS = setOf(
+        "exposure", "contrast", "saturation", "temperature", "tint", "highlights", "shadows",
+        "vibrance", "gamma", "fade", "lift", "gain", "vignette", "grain", "sharpen",
+        "brightness", "hue", "warmth",
+    )
+
+    private val KNOWN_CLIP_KEYS = setOf(
+        "source", "id", "name", "label", "startMs", "endMs", "trimStartMs", "trimEndMs",
+        "durationMs", "atMs", "timelineStartMs", "gapMs", "fit", "scaleMode", "crop",
+        "rotate", "rotation", "scale", "scaleX", "scaleY", "flipH", "flipV",
+        "speed", "speedSegments", "maintainPitch", "mute", "removeAudio", "removeVideo",
+        "gain", "volume", "fadeInMs", "fadeOutMs", "fadeCurve", "gainKeyframes",
+        "transition", "transitionOut", "motion", "kenBurns", "ramp", "fade",
+        "lut", "colorGrade", "shaderPreset", "glsl", "chromaKey", "lumaKey", "mask",
+        "blur", "brightness", "contrast", "saturation", "hue", "rgb", "rgbFilter", "alpha",
+        "audio", "eq", "compressor", "limiter", "denoise", "skipSilence", "loop",
+        "frameRate", "fps", "layout", "background",
+    )
+
+    internal fun collectUnknownParamWarnings(
+        spec: JSONObject,
+        outputSpec: JSONObject,
+        clipsJson: JSONArray,
+    ): List<String> {
+        val out = ArrayList<String>()
+        val topHints = mapOf(
+            "preset" to "shaderPreset",
+            "fps" to "output.frameRate",
+            "frameRate" to "output.frameRate",
+            "width" to "output.width",
+            "height" to "output.height",
+            "quality" to "output.quality",
+            "outputPath" to "output.path",
+            "path" to "output.path",
+        )
+        val topIter = spec.keys()
+        while (topIter.hasNext()) {
+            val k = topIter.next()
+            if (k !in KNOWN_TOP_LEVEL_KEYS) {
+                val hint = topHints[k]?.let { "（是否想用 '$it'？）" } ?: ""
+                out.add("未知顶层参数 '$k' 已忽略$hint")
+            }
+        }
+        val outIter = outputSpec.keys()
+        while (outIter.hasNext()) {
+            val k = outIter.next()
+            if (k !in KNOWN_OUTPUT_KEYS) {
+                val hint = if (k == "preset") "（是否想用顶层 'shaderPreset'？）" else ""
+                out.add("未知参数 'output.$k' 已忽略$hint")
+            }
+        }
+        fun checkColorGrade(cg: JSONObject?, prefix: String) {
+            if (cg == null) return
+            val it = cg.keys()
+            while (it.hasNext()) {
+                val k = it.next()
+                if (k !in KNOWN_COLOR_GRADE_KEYS) {
+                    val hint = if (k == "preset" || k == "style" || k == "look") "（预设风格请使用 'shaderPreset' 或 'lut'）" else ""
+                    out.add("未知参数 '$prefix.$k' 已忽略$hint")
+                }
+            }
+        }
+        checkColorGrade(spec.optJSONObject("colorGrade"), "colorGrade")
+        for (i in 0 until clipsJson.length()) {
+            val clip = clipsJson.optJSONObject(i) ?: continue
+            val cIter = clip.keys()
+            while (cIter.hasNext()) {
+                val k = cIter.next()
+                if (k !in KNOWN_CLIP_KEYS) {
+                    val hint = if (k == "preset") "（是否想用 'clips[$i].shaderPreset'？）" else ""
+                    out.add("未知参数 'clips[$i].$k' 已忽略$hint")
+                }
+            }
+            checkColorGrade(clip.optJSONObject("colorGrade"), "clips[$i].colorGrade")
+        }
+        return out.take(16)
+    }
 
     internal data class SampleAndVerifyConfig(
         val timestampsMs: List<Long>,
@@ -2241,6 +2376,18 @@ object VideoComposeEngine {
                         remove("durationMs")
                         put("startMs", (resolvedStart - windowOriginMs).coerceAtLeast(0L))
                         put("endMs", (resolvedEnd - windowOriginMs).coerceAtLeast(200L))
+                        optJSONArray("keyframes")?.let { kfs ->
+                            val shiftedKfs = JSONArray()
+                            for (ki in 0 until kfs.length()) {
+                                val kf = kfs.optJSONObject(ki) ?: continue
+                                val kfCopy = JSONObject(kf.toString())
+                                if (kfCopy.has("timeMs")) {
+                                    kfCopy.put("timeMs", (kfCopy.optLong("timeMs", 0L) - windowOriginMs).coerceAtLeast(0L))
+                                }
+                                shiftedKfs.put(kfCopy)
+                            }
+                            put("keyframes", shiftedKfs)
+                        }
                     }
                     shiftedOvs.put(copy)
                 }
@@ -2295,6 +2442,8 @@ object VideoComposeEngine {
                             frameEntry.put("bytes", dstFile.length())
                         }
                     }
+                    val microActualMs = frameEntry.optLong("actualMs", sampleOffsetMs).coerceAtLeast(0L)
+                    frameEntry.put("actualMs", windowOriginMs + microActualMs)
                     frameEntry.put("requestedMs", reqMs)
                     frameEntry.put("timelineMs", tMs)
                     framesOut.put(frameEntry)
@@ -2365,6 +2514,7 @@ object VideoComposeEngine {
     ) {
         val latch = CountDownLatch(1)
         val failure = AtomicReference<Throwable?>(null)
+        val activeTransformer = AtomicReference<Transformer?>(null)
         transformerHandler.post {
             try {
                 val tb = buildTransformerBuilder(
@@ -2378,20 +2528,32 @@ object VideoComposeEngine {
                 )
                 val t = tb.addListener(
                     object : Transformer.Listener {
-                        override fun onCompleted(c: Composition, r: ExportResult) = latch.countDown()
+                        override fun onCompleted(c: Composition, r: ExportResult) {
+                            activeTransformer.set(null)
+                            latch.countDown()
+                        }
                         override fun onError(c: Composition, r: ExportResult, e: ExportException) {
+                            activeTransformer.set(null)
                             failure.set(e)
                             latch.countDown()
                         }
                     },
                 ).build()
+                activeTransformer.set(t)
                 t.start(built.composition, outFile.absolutePath)
             } catch (err: Throwable) {
+                activeTransformer.set(null)
                 failure.set(err)
                 latch.countDown()
             }
         }
         if (!latch.await(45L, TimeUnit.SECONDS)) {
+            val cancelDone = CountDownLatch(1)
+            transformerHandler.post {
+                activeTransformer.getAndSet(null)?.let { runCatching { it.cancel() } }
+                cancelDone.countDown()
+            }
+            cancelDone.await(3L, TimeUnit.SECONDS)
             throw RuntimeException("snapshot 微窗口渲染超时（45s）")
         }
         failure.get()?.let { throw it }
@@ -2427,6 +2589,7 @@ object VideoComposeEngine {
             val latch = CountDownLatch(1)
             val failure = AtomicReference<Throwable?>(null)
             val resultRef = AtomicReference<ExportResult?>(null)
+            val activeTransformer = AtomicReference<Transformer?>(null)
             val (_, audioMime) = PiMuxerFactory.resolveEffectiveMimes(cfg.container, null, null)
             transformerHandler.post {
                 try {
@@ -2437,22 +2600,34 @@ object VideoComposeEngine {
                     val t = tb.addListener(
                         object : Transformer.Listener {
                             override fun onCompleted(c: Composition, r: ExportResult) {
+                                activeTransformer.set(null)
                                 resultRef.set(r)
                                 latch.countDown()
                             }
                             override fun onError(c: Composition, r: ExportResult, e: ExportException) {
+                                activeTransformer.set(null)
                                 failure.set(e)
                                 latch.countDown()
                             }
                         },
                     ).build()
+                    activeTransformer.set(t)
                     t.start(comp, cfg.outFile.absolutePath)
                 } catch (err: Throwable) {
+                    activeTransformer.set(null)
                     failure.set(err)
                     latch.countDown()
                 }
             }
-            if (!latch.await(120L, TimeUnit.SECONDS)) throw RuntimeException("伴随音频导出超时（120s）")
+            if (!latch.await(120L, TimeUnit.SECONDS)) {
+                val cancelDone = CountDownLatch(1)
+                transformerHandler.post {
+                    activeTransformer.getAndSet(null)?.let { runCatching { it.cancel() } }
+                    cancelDone.countDown()
+                }
+                cancelDone.await(3L, TimeUnit.SECONDS)
+                throw RuntimeException("伴随音频导出超时（120s）")
+            }
             failure.get()?.let { throw it }
             durMs = resultRef.get()?.durationMs?.takeIf { it >= 0L } ?: 0L
         }
@@ -4281,6 +4456,23 @@ object VideoComposeEngine {
                 ),
             )
         } else if ((hasGain && abs(baseGain - 1f) > 1e-4f) || fadeInMs > 0L || fadeOutMs > 0L) {
+            val resolvedTotalDurMs = if (fadeOutMs > 0L) {
+                overrideTotalDurationMs ?: resolveEffectiveDurationMs(context, uri, spec, startMs, endMs, speed)
+            } else {
+                0L
+            }
+            if (fadeInMs > 0L && fadeOutMs > 0L && resolvedTotalDurMs > 0L && (fadeInMs + fadeOutMs) > resolvedTotalDurMs) {
+                gainProcessor = GainProcessor(
+                    KeyframedGainProvider(
+                        baseGain = baseGain,
+                        fadeInUs = fadeInMs * 1000L,
+                        fadeOutUs = fadeOutMs * 1000L,
+                        totalDurationUs = resolvedTotalDurMs * 1000L,
+                        equalPower = equalPower,
+                        keyframes = emptyList(),
+                    ),
+                )
+            } else {
             val builder = DefaultGainProvider.Builder(baseGain)
             if (fadeInMs > 0L) {
                 val baseFadeIn = if (equalPower) {
@@ -4318,6 +4510,7 @@ object VideoComposeEngine {
                 }
             }
             gainProcessor = GainProcessor(builder.build())
+            }
         }
 
         val floatBus = ArrayList<AudioProcessor>().apply {
@@ -4632,7 +4825,11 @@ object VideoComposeEngine {
 
         if (maxClipDurationMs != null && maxClipDurationMs > 0L) {
             val baseStart = startMs.coerceAtLeast(0L)
-            val maxSourceEnd = baseStart + maxClipDurationMs
+            val speedScale = obj.optDouble("speed", 1.0).let { s ->
+                if (!s.isNaN() && !s.isInfinite() && s > 0.0) s.coerceIn(0.05, 16.0) else 1.0
+            }
+            val maxSourceDurMs = (maxClipDurationMs.toDouble() * speedScale).roundToLong().coerceAtLeast(1L)
+            val maxSourceEnd = baseStart + maxSourceDurMs
             endMs = if (endMs > 0L) minOf(endMs, maxSourceEnd) else maxSourceEnd
         }
 
@@ -7524,10 +7721,17 @@ object VideoComposeEngine {
                 }
                 for ((name, values) in intUniforms) {
                     if (glProgram.getUniformLocation(name) >= 0 && !floatUniforms.containsKey(name)) {
-                        if (values.size == 1) {
-                            glProgram.setIntUniform(name, values[0])
+                        val isDeclaredInt = Regex("\\buniform\\s+(?:(?:lowp|mediump|highp)\\s+)?(?:int|ivec[234]|bool|bvec[234])\\s+[^;]*\\b" + Regex.escape(name) + "\\b")
+                            .containsMatchIn(fragmentShader)
+                        if (isDeclaredInt) {
+                            if (values.size == 1) {
+                                glProgram.setIntUniform(name, values[0])
+                            } else {
+                                glProgram.setIntsUniform(name, values)
+                            }
                         } else {
-                            glProgram.setIntsUniform(name, values)
+                            val floatVals = FloatArray(values.size) { idx -> values[idx].toFloat() }
+                            glProgram.setFloatsUniformIfPresent(name, floatVals)
                         }
                     }
                 }

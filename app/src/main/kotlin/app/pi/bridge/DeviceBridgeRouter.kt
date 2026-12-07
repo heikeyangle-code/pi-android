@@ -274,6 +274,8 @@ class DeviceBridgeRouter(
                     showTimestamps = showTimestamps,
                     measureLuma = measureLuma,
                     exact = params.optBoolean("exact", true),
+                    format = optNullableString(params, "format") ?: "jpg",
+                    quality = params.optInt("quality", 88),
                     outputPath = optNullableString(params, "outputPath"),
                 )
             }

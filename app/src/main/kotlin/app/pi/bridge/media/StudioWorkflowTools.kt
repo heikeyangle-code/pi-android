@@ -622,6 +622,7 @@ object StudioWorkflowTools {
             )
             .build()
 
+        val activeTransformer = AtomicReference<Transformer?>(null)
         prepHandler.post {
             try {
                 val tb = Transformer.Builder(context)
@@ -634,22 +635,34 @@ object StudioWorkflowTools {
                 val transformer = tb.addListener(
                     object : Transformer.Listener {
                         override fun onCompleted(c: Composition, r: ExportResult) {
+                            activeTransformer.set(null)
                             latch.countDown()
                         }
                         override fun onError(c: Composition, r: ExportResult, e: ExportException) {
+                            activeTransformer.set(null)
                             failure.set(e)
                             latch.countDown()
                         }
                     },
                 ).build()
+                activeTransformer.set(transformer)
                 transformer.start(comp, outFile.absolutePath)
             } catch (err: Throwable) {
+                activeTransformer.set(null)
                 failure.set(err)
                 latch.countDown()
             }
         }
         val ok = latch.await(PREPARE_TIMEOUT_SEC, TimeUnit.SECONDS)
-        if (!ok) throw RuntimeException("素材预处理超时（${PREPARE_TIMEOUT_SEC}s）")
+        if (!ok) {
+            val cancelDone = CountDownLatch(1)
+            prepHandler.post {
+                activeTransformer.getAndSet(null)?.let { runCatching { it.cancel() } }
+                cancelDone.countDown()
+            }
+            cancelDone.await(3L, TimeUnit.SECONDS)
+            throw RuntimeException("素材预处理超时（${PREPARE_TIMEOUT_SEC}s）")
+        }
         failure.get()?.let { throw it }
     }
 
@@ -862,6 +875,8 @@ object StudioWorkflowTools {
         showTimestamps: Boolean = true,
         measureLuma: Boolean = false,
         exact: Boolean = true,
+        format: String = "jpg",
+        quality: Int = 88,
         outputPath: String? = null,
     ): JSONObject {
         val uri = MediaPathResolver.resolveInputUri(context, source)
@@ -920,12 +935,23 @@ object StudioWorkflowTools {
                 }
 
             val cols = if (columns > 0) columns.coerceIn(1, 12) else min(tiles.size, 6).coerceAtLeast(1)
+            val safeExt = when (format.trim().lowercase(Locale.US)) {
+                "png" -> "png"
+                "webp" -> "webp"
+                else -> "jpg"
+            }
             val outFile = MediaPathResolver.resolveOutputFile(
                 context,
                 outputPath,
-                "strip_${System.currentTimeMillis()}.jpg",
+                "strip_${System.currentTimeMillis()}.$safeExt",
             )
-            val (outW, outH) = renderLabeledStrip(tiles, outFile, columns = cols, showLabels = showTimestamps)
+            val (outW, outH) = renderLabeledStrip(
+                tiles = tiles,
+                outFile = outFile,
+                columns = cols,
+                showLabels = showTimestamps,
+                quality = quality.coerceIn(1, 100),
+            )
             val rows = ceil(tiles.size.toDouble() / cols.toDouble()).toInt()
             return JSONObject().apply {
                 put("source", source)
@@ -1002,6 +1028,7 @@ object StudioWorkflowTools {
         outFile: File,
         columns: Int,
         showLabels: Boolean = true,
+        quality: Int = 88,
     ): Pair<Int, Int> {
         val tileW = tiles.maxOf { it.second.width }.coerceAtLeast(32)
         val tileH = tiles.maxOf { it.second.height }.coerceAtLeast(32)
@@ -1042,8 +1069,18 @@ object StudioWorkflowTools {
                 }
             }
             outFile.parentFile?.mkdirs()
-            val fmt = if (outFile.extension.equals("png", true)) Bitmap.CompressFormat.PNG else Bitmap.CompressFormat.JPEG
-            val q = if (fmt == Bitmap.CompressFormat.PNG) 100 else 88
+            val ext = outFile.extension.lowercase(Locale.US)
+            val fmt = when (ext) {
+                "png" -> Bitmap.CompressFormat.PNG
+                "webp" -> if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+                    Bitmap.CompressFormat.WEBP_LOSSY
+                } else {
+                    @Suppress("DEPRECATION")
+                    Bitmap.CompressFormat.WEBP
+                }
+                else -> Bitmap.CompressFormat.JPEG
+            }
+            val q = if (fmt == Bitmap.CompressFormat.PNG) 100 else quality.coerceIn(1, 100)
             outFile.outputStream().buffered().use { sheet.compress(fmt, q, it) }
             return totalW to totalH
         } finally {

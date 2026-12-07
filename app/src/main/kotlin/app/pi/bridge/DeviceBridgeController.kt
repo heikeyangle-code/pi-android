@@ -149,6 +149,7 @@ object DeviceBridgeController {
     fun stop() {
         server?.stop()
         server = null
+        runCatching { MediaJobManager.cancelAllActive() }
         runCatching { HeadlessBrowserEngine.closeAllSessions() }
         runCatching { GpuRenderEngine.trimMemory(aggressive = true) }
         lastReport = "已停止"
@@ -188,6 +189,7 @@ object DeviceBridgeController {
      * the active bearer token unchanged. Keeps `/reload` and new sessions in sync with UI toggles
      * at 0 HTTP cost without restarting the HTTP bridge.
      */
+    @Synchronized
     fun refreshTokenSnapshot(context: Context) {
         val currentToken = token ?: return
         val appContext = context.applicationContext

@@ -242,6 +242,7 @@ object StudioEffectsEngine {
         cfg: ClipColorRampConfig,
         localMs: Double,
         clipDurationMs: Long,
+        useHdr: Boolean = false,
     ): FloatArray {
         var m = identity4x4()
 
@@ -265,9 +266,9 @@ object StudioEffectsEngine {
             val s = ramp.evaluate(localMs, clipDurationMs).coerceIn(0f, 4f)
             if (abs(s - 1f) > 1e-4f) {
                 val inv = 1f - s
-                val rW = 0.2126f * inv
-                val gW = 0.7152f * inv
-                val bW = 0.0722f * inv
+                val rW = (if (useHdr) 0.2627f else 0.2126f) * inv
+                val gW = (if (useHdr) 0.6780f else 0.7152f) * inv
+                val bW = (if (useHdr) 0.0593f else 0.0722f) * inv
                 val sm = floatArrayOf(
                     rW + s, rW, rW, 0f,
                     gW, gW + s, gW, 0f,
@@ -353,7 +354,7 @@ object StudioEffectsEngine {
 
         override fun getMatrix(presentationTimeUs: Long, useHdr: Boolean): FloatArray {
             val localMs = ((presentationTimeUs - clipTimelineStartUs).coerceAtLeast(0L)) / 1000.0
-            return computeColorRampMatrix(config, localMs, clipDurationMs)
+            return computeColorRampMatrix(config, localMs, clipDurationMs, useHdr = useHdr)
         }
     }
 

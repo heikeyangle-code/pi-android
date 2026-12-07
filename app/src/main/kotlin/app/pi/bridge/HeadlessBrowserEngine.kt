@@ -180,6 +180,7 @@ object HeadlessBrowserEngine {
         @Volatile var lastError: String? = null,
         @Volatile var darkMode: Boolean = false,
         @Volatile var initScriptApplied: Boolean = false,
+        @Volatile var initScriptHandler: androidx.webkit.ScriptHandler? = null,
         @Volatile var destroyed: Boolean = false,
         @Volatile var renderProcessGone: Boolean = false,
     ) {
@@ -539,12 +540,12 @@ object HeadlessBrowserEngine {
                     viewportHeightPx = session.height,
                     scrollToY = { targetYPx ->
                         val targetCssY = Math.round(targetYPx / pxPerCss).toInt()
-                        evalJsSync(session, "window.scrollTo(0, $targetCssY)", 3_000L)
+                        evalJsSync(session, "window.scrollTo({left:0,top:$targetCssY,behavior:'instant'})", 3_000L)
                         waitRafSettle(session)
                     },
                 )
             } finally {
-                runCatching { evalJsSync(session, "window.scrollTo(0, $origScrollCssY)", 2_000L) }
+                runCatching { evalJsSync(session, "window.scrollTo({left:0,top:$origScrollCssY,behavior:'instant'})", 2_000L) }
             }
         }
         session.touch()
@@ -946,7 +947,11 @@ object HeadlessBrowserEngine {
                     session.webView.settings.userAgentString = resolveUserAgent(userAgent, defaultUa) ?: defaultUa
                 }
                 if (initScript != null && WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
-                    if (runCatching { WebViewCompat.addDocumentStartJavaScript(session.webView, initScript, setOf("*")) }.isSuccess) {
+                    runCatching { session.initScriptHandler?.remove() }
+                    session.initScriptHandler = null
+                    val h = runCatching { WebViewCompat.addDocumentStartJavaScript(session.webView, initScript, setOf("*")) }.getOrNull()
+                    if (h != null) {
+                        session.initScriptHandler = h
                         session.initScriptApplied = true
                     }
                 }
@@ -1087,6 +1092,11 @@ object HeadlessBrowserEngine {
                         val pinnedCfg = Configuration(rawDisplayCtx.resources.configuration).apply {
                             this.densityDpi = densityDpi
                             this.fontScale = 1.0f
+                            if (darkMode == true) {
+                                this.uiMode = (this.uiMode and Configuration.UI_MODE_NIGHT_MASK.inv()) or Configuration.UI_MODE_NIGHT_YES
+                            } else if (darkMode == false) {
+                                this.uiMode = (this.uiMode and Configuration.UI_MODE_NIGHT_MASK.inv()) or Configuration.UI_MODE_NIGHT_NO
+                            }
                         }
                         hostContext = rawDisplayCtx.createConfigurationContext(pinnedCfg)
                     }.isSuccess
@@ -1185,7 +1195,9 @@ object HeadlessBrowserEngine {
                                             s.lastError = "WebView 渲染进程无响应，已自动终止以防止死锁。"
                                             s.activeNav.get()?.latch?.countDown()
                                         }
-                                        runCatching { renderer?.terminate() }
+                                        if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_VIEW_RENDERER_TERMINATE)) {
+                                            runCatching { renderer?.terminate() }
+                                        }
                                     }
 
                                     override fun onRenderProcessResponsive(
@@ -1240,6 +1252,7 @@ object HeadlessBrowserEngine {
                                     request = request,
                                     baseDir = sess.localMediaBaseDir,
                                     allowLocalMedia = true,
+                                    requestCwd = MediaPathResolver.currentRequestCwd(),
                                 )?.let { return it }
                             }
                             val reqUrl = request.url.toString()
@@ -1923,8 +1936,12 @@ object HeadlessBrowserEngine {
                 }
                 runCatching { session.webView.evaluateJavascript(wrapped, null) }.onFailure { latch.countDown() }
             }
-            latch.await(timeoutMs, TimeUnit.MILLISECONDS)
-            valueRef.get()
+            val done = latch.await(timeoutMs, TimeUnit.MILLISECONDS)
+            if (!done) {
+                JSONObject().put("error", "JavaScript 执行超时（${timeoutMs}ms）。").toString()
+            } else {
+                valueRef.get()
+            }
         } finally {
             session.msgBridge.remove(token)
         }

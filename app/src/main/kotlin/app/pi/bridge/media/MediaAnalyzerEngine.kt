@@ -1197,7 +1197,6 @@ object MediaAnalyzerEngine {
         runCatching {
             val builder = FrameExtractor.Builder(appContext, MediaItem.fromUri(uri))
                 .setSeekParameters(if (exact) SeekParameters.EXACT else SeekParameters.CLOSEST_SYNC)
-                .setExtractHdrFrames(false)
                 .setEffects(listOf(Presentation.createForWidthAndHeight(evenW, evenH, Presentation.LAYOUT_SCALE_TO_FIT)))
             builder.build().use { extractor ->
                 for ((idx, ts) in timestampsMs.withIndex()) {

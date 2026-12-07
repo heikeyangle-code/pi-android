@@ -129,6 +129,9 @@ class DeviceBridgeHttpServer(
 ) {
     private var serverSocket: ServerSocket? = null
     private val running = AtomicBoolean(false)
+    private val controlPool = Executors.newFixedThreadPool(4) { runnable ->
+        Thread(runnable, "pi-device-bridge-ctrl").apply { isDaemon = true }
+    }
     private val pool = Executors.newFixedThreadPool(8) { runnable ->
         Thread(runnable, "pi-device-bridge").apply { isDaemon = true }
     }
@@ -167,6 +170,7 @@ class DeviceBridgeHttpServer(
         // answer. A `stopped` instance is never started again (`DeviceBridgeController`
         // constructs a fresh server instead), so a shut-down pool cannot be asked to
         // run anything: `acceptLoop`'s `catch (rejected)` would close the client.
+        runCatching { controlPool.shutdownNow() }
         runCatching { pool.shutdownNow() }
     }
 
@@ -180,20 +184,49 @@ class DeviceBridgeHttpServer(
                 break
             }
             try {
-                pool.execute { handle(client) }
+                controlPool.execute { dispatchClient(client) }
             } catch (rejected: Exception) {
                 runCatching { client.close() }
             }
         }
     }
 
-    private fun handle(client: Socket) {
+    private fun isControlPlanePath(path: String): Boolean =
+        path == "/app/health" ||
+            path == "/app/capabilities" ||
+            path == "/app/audit" ||
+            path.startsWith("/app/jobs")
+
+    private fun dispatchClient(client: Socket) {
+        val parsed = try {
+            client.soTimeout = 20_000
+            readRequest(client.getInputStream())
+        } catch (_: Throwable) {
+            runCatching { client.close() }
+            return
+        }
+        if (parsed == null || isControlPlanePath(parsed.path)) {
+            handle(client, preParsed = parsed, hasPreParsed = true)
+        } else {
+            try {
+                pool.execute { handle(client, preParsed = parsed, hasPreParsed = true) }
+            } catch (_: Exception) {
+                runCatching { client.close() }
+            }
+        }
+    }
+
+    private fun handle(
+        client: Socket,
+        preParsed: BridgeHttpRequest? = null,
+        hasPreParsed: Boolean = false,
+    ) {
         val id = requestCounter.incrementAndGet()
         val startedAt = System.currentTimeMillis()
         var request: BridgeHttpRequest? = null
         try {
             client.soTimeout = 20_000
-            val parsed = readRequest(client.getInputStream())
+            val parsed = if (hasPreParsed) preParsed else readRequest(client.getInputStream())
             if (parsed == null) {
                 // A connection that carried no parseable request used to disappear
                 // without a trace: no response, no audit line. That makes "why is the

@@ -299,7 +299,20 @@ object MediaExifUtf8 {
                         val raw = b.copyOfRange(p, end)
                         return if (compFlag == 1) {
                             runCatching {
-                                InflaterInputStream(ByteArrayInputStream(raw)).use { it.readBytes().toString(StandardCharsets.UTF_8) }
+                                InflaterInputStream(ByteArrayInputStream(raw)).use { zis ->
+                                    val maxBytes = 2 * 1024 * 1024
+                                    val out = java.io.ByteArrayOutputStream()
+                                    val buf = ByteArray(8192)
+                                    var total = 0
+                                    while (true) {
+                                        val n = zis.read(buf)
+                                        if (n <= 0) break
+                                        total += n
+                                        if (total > maxBytes) return@runCatching null
+                                        out.write(buf, 0, n)
+                                    }
+                                    out.toString(StandardCharsets.UTF_8.name())
+                                }
                             }.getOrNull()
                         } else {
                             String(raw, StandardCharsets.UTF_8)

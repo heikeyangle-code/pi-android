@@ -399,7 +399,9 @@ object GpuRenderEngine {
         videoPool.execute {
             if (job.isCancelled) return@execute
             val rawVideoFile = if (audioSpec != null) File(outFile.parentFile, ".tmp_shader_m3_${outFile.name}") else outFile
+            videoEncodeSemaphore.acquire()
             try {
+                if (job.isCancelled) return@execute
                 MediaPathResolver.withRequestCwd(context, capturedCwd) {
                     val videoEffects = ArrayList<Effect>()
                     if (explicitW != null || explicitH != null) {
@@ -551,6 +553,7 @@ object GpuRenderEngine {
                 val diag = CompositionProjectStore.classifyThrowable(error)
                 job.fail("视频着色器渲染失败：${diag.message}", diag.toJson())
             } finally {
+                videoEncodeSemaphore.release()
                 if (rawVideoFile !== outFile) runCatching { if (rawVideoFile.exists()) rawVideoFile.delete() }
             }
         }
@@ -1166,10 +1169,31 @@ object GpuRenderEngine {
                 }
                 if (intResult.isFailure) {
                     val floatVals = FloatArray(vals.size) { idx -> vals[idx].toFloat() }
-                    val floatResult = setFloatUniformValues(shader, name, floatVals)
-                    if (floatResult.isFailure) {
-                        val err = intResult.exceptionOrNull() ?: floatResult.exceptionOrNull()
-                        warnings.add("uniform '$name' 绑定失败：${AgslHelper.sanitizeRuntimeError(err?.message, agsl, name)}")
+                    val isColorVec = vals.size == 3 || vals.size == 4
+                    val colorFirst = if (name in decl.colorUniforms && isColorVec) {
+                        runCatching {
+                            val alpha = if (vals.size >= 4) floatVals[3] else 1f
+                            shader.setColorUniform(name, Color.valueOf(floatVals[0], floatVals[1], floatVals[2], alpha))
+                        }
+                    } else {
+                        null
+                    }
+                    if (colorFirst == null || colorFirst.isFailure) {
+                        val floatResult = setFloatUniformValues(shader, name, floatVals)
+                        if (floatResult.isFailure) {
+                            val colorFallback = if (isColorVec && colorFirst == null) {
+                                runCatching {
+                                    val alpha = if (vals.size >= 4) floatVals[3] else 1f
+                                    shader.setColorUniform(name, Color.valueOf(floatVals[0], floatVals[1], floatVals[2], alpha))
+                                }
+                            } else {
+                                null
+                            }
+                            if (colorFallback == null || colorFallback.isFailure) {
+                                val err = intResult.exceptionOrNull() ?: floatResult.exceptionOrNull()
+                                warnings.add("uniform '$name' 绑定失败：${AgslHelper.sanitizeRuntimeError(err?.message, agsl, name)}")
+                            }
+                        }
                     }
                 }
             }
@@ -1722,7 +1746,7 @@ object GpuRenderEngine {
         outFile: File,
         job: MediaJobManager.JobHandle,
     ): JSONObject {
-        val totalFrames = ((durationMs * fps) / 1000L).coerceAtLeast(1L).toInt()
+        val totalFrames = Math.round(durationMs * fps / 1000.0).toInt().coerceAtLeast(1)
         val extractor = FrameExtractor.Builder(context.applicationContext, MediaItem.fromUri(inputVideoUri))
             .setSeekParameters(SeekParameters.EXACT)
             .build()
@@ -1758,6 +1782,7 @@ object GpuRenderEngine {
                 warnings = warnings,
             )
         } catch (err: Throwable) {
+            runCatching { if (!seedFrameBmp.isRecycled) seedFrameBmp.recycle() }
             runCatching { extractor.close() }
             throw err
         }
@@ -1767,6 +1792,7 @@ object GpuRenderEngine {
         var node: RenderNode? = null
         var curW = -1
         var curH = -1
+        var lastDynamicBmp: Bitmap? = null
 
         val detachRenderer = {
             pipeline.dispose()
@@ -1776,6 +1802,11 @@ object GpuRenderEngine {
             node = null
             renderer = null
             extInput = null
+            lastDynamicBmp?.let { prev ->
+                if (prev !== seedFrameBmp && !prev.isRecycled) runCatching { prev.recycle() }
+            }
+            lastDynamicBmp = null
+            if (!seedFrameBmp.isRecycled) runCatching { seedFrameBmp.recycle() }
         }
 
         val encodeResult = try {
@@ -1814,7 +1845,13 @@ object GpuRenderEngine {
                 val timeSec = startTimeSec + presentationTimeUs / 1_000_000f
                 val timeMs = (startTimeSec * 1000f).toLong().coerceAtLeast(0L) + presentationTimeUs / 1000L
                 val srcFrame = extractor.getFrame(timeMs).get(15L, TimeUnit.SECONDS)
-                pipeline.setDynamicInputFrame(srcFrame.bitmap, encWidth, encHeight)
+                val nextBmp = srcFrame.bitmap
+                val prevBmp = lastDynamicBmp
+                pipeline.setDynamicInputFrame(nextBmp, encWidth, encHeight)
+                if (prevBmp != null && prevBmp !== nextBmp && prevBmp !== seedFrameBmp && !prevBmp.isRecycled) {
+                    runCatching { prevBmp.recycle() }
+                }
+                lastDynamicBmp = nextBmp
                 pipeline.updateTimeAndResolution(timeSec, encWidth, encHeight)
                 pipeline.recordToNode(requireNotNull(node), encWidth, encHeight, opaque = true, timeMs = timeMs)
                 val (prevSeq, frameLatch) = activeInput.armWaiter()
@@ -1883,7 +1920,7 @@ object GpuRenderEngine {
         outFile: File,
         job: MediaJobManager.JobHandle,
     ): JSONObject {
-        val totalFrames = ((durationMs * fps) / 1000L).coerceAtLeast(1L).toInt()
+        val totalFrames = Math.round(durationMs * fps / 1000.0).toInt().coerceAtLeast(1)
         val pipeline = compileAgslPipeline(
             baseAgsl = baseAgsl,
             hasShorthandInputImage = hasShorthandInputImage,
@@ -2240,6 +2277,7 @@ object GpuRenderEngine {
         val allowLocalMedia: Boolean,
         val requestCwd: String?,
         val ignoreAboutBlank: AtomicBoolean = AtomicBoolean(false),
+        val startedRealLoad: AtomicBoolean = AtomicBoolean(false),
     ) {
         fun recordError(message: String) {
             synchronized(consoleErrors) {
@@ -2649,9 +2687,10 @@ object GpuRenderEngine {
                 MediaPathResolver.withRequestCwd(context, capturedCwd) {
                     val outputs = JSONArray()
                     val total = resolvedItems.size
-                    for (b in resolvedItems) {
+                    for ((loopIdx, b) in resolvedItems.withIndex()) {
                         if (job.isCancelled) return@withRequestCwd
                         val localHtmlText = b.sourceFile?.readText(Charsets.UTF_8)
+                        val isLastItem = loopIdx == resolvedItems.lastIndex
                         val res = runWebRenderPipeline(
                             context = context,
                             url = b.url,
@@ -2687,6 +2726,7 @@ object GpuRenderEngine {
                             frameSpecs = emptyList(),
                             requestCwd = capturedCwd,
                             job = job,
+                            resetWarmToBlank = isLastItem,
                         )
                         res.put("index", b.index)
                         outputs.put(res)
@@ -2702,7 +2742,8 @@ object GpuRenderEngine {
                     }
                 }
             } catch (error: Throwable) {
-                job.fail("WebView 批量渲染失败：${error.message ?: error.javaClass.simpleName}")
+                val diag = CompositionProjectStore.classifyThrowable(error)
+                job.fail("WebView 批量渲染失败：${diag.message}", diag.toJson())
             }
         }
         return job.toJson()
@@ -2819,7 +2860,11 @@ object GpuRenderEngine {
         return candidate
     }
 
-    private fun returnOrDestroyWebHost(host: OffscreenWebHost?, allowReuse: Boolean) {
+    private fun returnOrDestroyWebHost(
+        host: OffscreenWebHost?,
+        allowReuse: Boolean,
+        resetToBlank: Boolean = true,
+    ) {
         if (host == null) return
         if (!allowReuse || host.isDead || !host.reusable) {
             destroyWebHost(host)
@@ -2835,7 +2880,9 @@ object GpuRenderEngine {
             }
             runCatching {
                 host.webView.stopLoading()
-                host.webView.loadUrl("about:blank")
+                if (resetToBlank) {
+                    host.webView.loadUrl("about:blank")
+                }
                 synchronized(host.readerLock) {
                     host.lastHardwareFrame.getAndSet(null)?.let {
                         runCatching { if (!it.isRecycled) it.recycle() }
@@ -2905,6 +2952,7 @@ object GpuRenderEngine {
         frameSpecs: List<WebFrameCaptureSpec>,
         requestCwd: String?,
         job: MediaJobManager.JobHandle,
+        resetWarmToBlank: Boolean = true,
     ): JSONObject {
         val hostRef = AtomicReference<OffscreenWebHost?>(null)
         val pipelineClosed = AtomicBoolean(false)
@@ -3154,7 +3202,9 @@ object GpuRenderEngine {
                                             callbacksRef.get()?.loadError?.compareAndSet(null, msg)
                                             hostRef.get()?.markDead(msg)
                                             callbacksRef.get()?.loadLatch?.countDown()
-                                            runCatching { renderer?.terminate() }
+                                            if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_VIEW_RENDERER_TERMINATE)) {
+                                                runCatching { renderer?.terminate() }
+                                            }
                                         }
 
                                         override fun onRenderProcessResponsive(
@@ -3197,9 +3247,16 @@ object GpuRenderEngine {
                                 return super.shouldInterceptRequest(view, request)
                             }
 
+                            override fun onPageStarted(view: WebView, startedUrl: String?, favicon: Bitmap?) {
+                                val cb = callbacksRef.get() ?: return
+                                if (startedUrl != null && startedUrl != "about:blank") {
+                                    cb.startedRealLoad.set(true)
+                                }
+                            }
+
                             override fun onPageFinished(view: WebView, finishedUrl: String?) {
                                 val cb = callbacksRef.get() ?: return
-                                if (cb.ignoreAboutBlank.get() && finishedUrl == "about:blank") return
+                                if (cb.ignoreAboutBlank.get() && !cb.startedRealLoad.get() && finishedUrl == "about:blank") return
                                 cb.loadLatch.countDown()
                             }
 
@@ -3531,7 +3588,7 @@ object GpuRenderEngine {
                     viewportHeightPx = height,
                     scrollToY = { targetYPx ->
                         val targetCssY = Math.round(targetYPx / pxPerCss).toInt()
-                        evalJsSync(host, "window.scrollTo(0, $targetCssY)")
+                        evalJsSync(host, "window.scrollTo({left:0,top:$targetCssY,behavior:'instant'})")
                         waitNextAnimationFrame(host, job)
                     },
                 )
@@ -3631,7 +3688,7 @@ object GpuRenderEngine {
             if (job.isCancelled) return JSONObject()
             ensureWebHostAlive(host, loadError)
 
-            val totalFrames = ((durationMs * fps) / 1000L).coerceAtLeast(1L).toInt()
+            val totalFrames = Math.round(durationMs * fps / 1000.0).toInt().coerceAtLeast(1)
             val swFrameBmp = if (host.isHardware) null else Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
             val swCanvas = swFrameBmp?.let { Canvas(it) }
             var webExtInput: EglSurfaceBlitter.ExternalSurfaceInput? = null
@@ -3741,7 +3798,11 @@ object GpuRenderEngine {
         } finally {
             pipelineClosed.set(true)
             runCatching { CookieManager.getInstance().flush() }
-            returnOrDestroyWebHost(hostRef.getAndSet(null), allowReuse = keepHostWarm && !job.isCancelled)
+            returnOrDestroyWebHost(
+                hostRef.getAndSet(null),
+                allowReuse = keepHostWarm && !job.isCancelled,
+                resetToBlank = resetWarmToBlank,
+            )
         }
     }
 
@@ -3766,7 +3827,7 @@ object GpuRenderEngine {
         when {
             sourceFile != null -> {
                 val baseUrl = baseUrlOverride ?: "https://$LOCAL_ASSET_DOMAIN$LOCAL_ASSET_PREFIX"
-                webView.loadDataWithBaseURL(baseUrl, localHtmlText.orEmpty(), "text/html", "UTF-8", null)
+                webView.loadDataWithBaseURL(baseUrl, localHtmlText.orEmpty(), "text/html", "UTF-8", baseUrl)
             }
             htmlInline.isNotEmpty() -> {
                 val baseUrl = baseUrlOverride ?: if (localBaseDir != null) {
@@ -3774,7 +3835,7 @@ object GpuRenderEngine {
                 } else {
                     "https://$LOCAL_ASSET_DOMAIN/"
                 }
-                webView.loadDataWithBaseURL(baseUrl, htmlInline, "text/html", "UTF-8", null)
+                webView.loadDataWithBaseURL(baseUrl, htmlInline, "text/html", "UTF-8", baseUrl)
             }
             url.isNotEmpty() -> {
                 if (headers.isNotEmpty()) webView.loadUrl(url, headers) else webView.loadUrl(url)
@@ -4139,8 +4200,12 @@ object GpuRenderEngine {
                 }
                 runCatching { host.webView.evaluateJavascript(wrapped, null) }.onFailure { latch.countDown() }
             }
-            latch.await(timeoutMs, TimeUnit.MILLISECONDS)
-            valueRef.get()
+            val done = latch.await(timeoutMs, TimeUnit.MILLISECONDS)
+            if (!done) {
+                JSONObject().put("error", "JavaScript 执行超时（${timeoutMs}ms）。").toString()
+            } else {
+                valueRef.get()
+            }
         } finally {
             host.msgBridge.remove(token)
         }
@@ -4301,6 +4366,15 @@ object GpuRenderEngine {
                     setInteger(MediaFormat.KEY_BIT_RATE, bitrate)
                     if (bitrateMode != null && (encoderCaps == null || encoderCaps.isBitrateModeSupported(bitrateMode))) {
                         setInteger(MediaFormat.KEY_BITRATE_MODE, bitrateMode)
+                        if (bitrateMode == MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CQ) {
+                            val qRange = encoderCaps?.qualityRange
+                            val targetQ = if (qRange != null) {
+                                (qRange.lower + ((qRange.upper - qRange.lower) * 0.80).toInt()).coerceIn(qRange.lower, qRange.upper)
+                            } else {
+                                80
+                            }
+                            setInteger(MediaFormat.KEY_QUALITY, targetQ)
+                        }
                     }
                     setInteger(MediaFormat.KEY_FRAME_RATE, fps)
                     setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, iFrameIntervalSec)
@@ -4412,6 +4486,7 @@ object GpuRenderEngine {
         var actualWidth = width
         var actualHeight = height
         val bufferInfo = MediaCodec.BufferInfo()
+        var lastWrittenPtsUs = -1L
 
         try {
             if (outFile.exists()) outFile.delete()
@@ -4464,7 +4539,15 @@ object GpuRenderEngine {
                             val encoded: ByteBuffer? = activeCodec.getOutputBuffer(outIndex)
                             if (encoded != null && (bufferInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0 && bufferInfo.size > 0) {
                                 if (muxerStarted) {
-                                    bufferInfo.presentationTimeUs = (writtenFrames * 1_000_000L) / fps.toLong()
+                                    val fallbackPts = (writtenFrames * 1_000_000L) / fps.toLong()
+                                    val rawPts = bufferInfo.presentationTimeUs
+                                    val safePts = when {
+                                        writtenFrames == 0 -> rawPts.coerceAtLeast(0L)
+                                        rawPts > lastWrittenPtsUs -> rawPts
+                                        else -> maxOf(fallbackPts, lastWrittenPtsUs + 1L)
+                                    }
+                                    bufferInfo.presentationTimeUs = safePts
+                                    lastWrittenPtsUs = safePts
                                     writtenFrames++
                                     encoded.position(bufferInfo.offset)
                                     encoded.limit(bufferInfo.offset + bufferInfo.size)

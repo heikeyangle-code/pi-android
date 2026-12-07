@@ -65,7 +65,7 @@ object MediaLibraryEngine {
     private const val INSPECTOR_TIMEOUT_SEC = 10L
     private const val FRAME_TIMEOUT_SEC = 15L
 
-    private val framePool = Executors.newCachedThreadPool { runnable ->
+    private val framePool = Executors.newFixedThreadPool(6) { runnable ->
         Thread(runnable, "pi-media-frames").apply { isDaemon = true }
     }
 
@@ -94,6 +94,16 @@ object MediaLibraryEngine {
         ExifInterface.TAG_SUBSEC_TIME,
         ExifInterface.TAG_SUBSEC_TIME_ORIGINAL,
         ExifInterface.TAG_SUBSEC_TIME_DIGITIZED,
+        ExifInterface.TAG_CAMERA_OWNER_NAME,
+        ExifInterface.TAG_BODY_SERIAL_NUMBER,
+        ExifInterface.TAG_LENS_MAKE,
+        ExifInterface.TAG_LENS_MODEL,
+        ExifInterface.TAG_LENS_SERIAL_NUMBER,
+        ExifInterface.TAG_MAKER_NOTE,
+        ExifInterface.TAG_IMAGE_UNIQUE_ID,
+        ExifInterface.TAG_OFFSET_TIME,
+        ExifInterface.TAG_OFFSET_TIME_ORIGINAL,
+        ExifInterface.TAG_OFFSET_TIME_DIGITIZED,
     )
 
     fun list(
@@ -647,9 +657,20 @@ object MediaLibraryEngine {
     ): JSONObject {
         val mediaItem = MediaItem.fromUri(uri)
         val trackGroups = MetadataRetriever.Builder(context.applicationContext, mediaItem).build().use { mr ->
-            val tg = mr.retrieveTrackGroups().get(INSPECTOR_TIMEOUT_SEC, TimeUnit.SECONDS)
-            val durUs = runCatching { mr.retrieveDurationUs().get(INSPECTOR_TIMEOUT_SEC, TimeUnit.SECONDS) }
-                .getOrDefault(C.TIME_UNSET)
+            val tgFuture = mr.retrieveTrackGroups()
+            val tg = try {
+                tgFuture.get(INSPECTOR_TIMEOUT_SEC, TimeUnit.SECONDS)
+            } catch (e: Throwable) {
+                tgFuture.cancel(true)
+                throw e
+            }
+            val durFuture = mr.retrieveDurationUs()
+            val durUs = try {
+                durFuture.get(INSPECTOR_TIMEOUT_SEC, TimeUnit.SECONDS)
+            } catch (_: Throwable) {
+                durFuture.cancel(true)
+                C.TIME_UNSET
+            }
             tg to durUs
         }
         val groups = trackGroups.first
@@ -971,8 +992,7 @@ object MediaLibraryEngine {
                         updatedTags.put(key)
                     } else {
                         exif.setAttribute(exifTag, rawValue)
-                        if (key in app.pi.bridge.media.MediaExifUtf8.SUPPORTED_TEXT_KEYS) {
-                            existingXmp.remove(key)
+                        if (key in app.pi.bridge.media.MediaExifUtf8.SUPPORTED_TEXT_KEYS && existingXmp.remove(key) != null) {
                             xmpDirty = true
                         }
                         updatedTags.put(key)
@@ -1000,6 +1020,9 @@ object MediaLibraryEngine {
         } catch (error: DeviceActionException) {
             throw error
         } catch (error: Exception) {
+            if (outFile.exists() && srcFile?.canonicalPath != outFile.canonicalPath) {
+                runCatching { outFile.delete() }
+            }
             throw DeviceActionException(
                 DeviceDenial(DeviceDenial.ERROR, "EXIF 处理失败（仅 JPEG/PNG/WebP/DNG 支持写入 EXIF）：${error.message}"),
             )
@@ -1486,7 +1509,6 @@ object MediaLibraryEngine {
         }
         val builder = FrameExtractor.Builder(context.applicationContext, MediaItem.fromUri(uri))
             .setSeekParameters(if (exact) SeekParameters.EXACT else SeekParameters.CLOSEST_SYNC)
-            .setExtractHdrFrames(false)
         if (effects.isNotEmpty()) {
             builder.setEffects(effects)
         }
