@@ -495,14 +495,25 @@ void main() {
         val speed: Float = 1.0f,
         val size: Float = 1.0f,
         val threshold: Float = 0.65f,
-        val colorA: FloatArray = floatArrayOf(1.0f, 0.58f, 0.24f),
-        val colorB: FloatArray = floatArrayOf(0.95f, 0.22f, 0.42f),
+        val colorA: FloatArray = defaultColorA(preset),
+        val colorB: FloatArray = defaultColorB(preset),
     )
 
     fun defaultBlendMode(preset: ShaderPreset): BlendModeType = when (preset) {
         ShaderPreset.LIGHT_LEAK, ShaderPreset.BOKEH, ShaderPreset.FILM_HALATION, ShaderPreset.BLOOM -> BlendModeType.SCREEN
         ShaderPreset.VIGNETTE -> BlendModeType.MULTIPLY
         else -> BlendModeType.NORMAL
+    }
+
+    fun defaultColorA(preset: ShaderPreset): FloatArray = when (preset) {
+        ShaderPreset.DUOTONE -> floatArrayOf(0.08f, 0.12f, 0.24f)
+        ShaderPreset.VIGNETTE -> floatArrayOf(0f, 0f, 0f)
+        else -> floatArrayOf(1.0f, 0.58f, 0.24f)
+    }
+
+    fun defaultColorB(preset: ShaderPreset): FloatArray = when (preset) {
+        ShaderPreset.DUOTONE -> floatArrayOf(0.98f, 0.84f, 0.56f)
+        else -> floatArrayOf(0.95f, 0.22f, 0.42f)
     }
 
     fun parsePresetName(raw: String, label: String): ShaderPreset =
@@ -572,15 +583,8 @@ void main() {
         val speed = params.optDouble("speed", 1.0).toFloat().coerceIn(0f, 10f)
         val size = params.optDouble("size", params.optDouble("radius", 1.0)).toFloat().coerceIn(0.1f, 5f)
         val threshold = params.optDouble("threshold", 0.65).toFloat().coerceIn(0.05f, 0.98f)
-        val defaultA = when (preset) {
-            ShaderPreset.DUOTONE -> floatArrayOf(0.08f, 0.12f, 0.24f)
-            ShaderPreset.VIGNETTE -> floatArrayOf(0f, 0f, 0f)
-            else -> floatArrayOf(1.0f, 0.58f, 0.24f)
-        }
-        val defaultB = when (preset) {
-            ShaderPreset.DUOTONE -> floatArrayOf(0.98f, 0.84f, 0.56f)
-            else -> floatArrayOf(0.95f, 0.22f, 0.42f)
-        }
+        val defaultA = defaultColorA(preset)
+        val defaultB = defaultColorB(preset)
         val colorAHex = params.optString("colorA").trim()
             .ifEmpty { params.optString("shadowColor").trim() }
             .ifEmpty { params.optString("color").trim() }
@@ -666,11 +670,13 @@ void main() {
         val ca = "${cfg.colorA[0]}, ${cfg.colorA[1]}, ${cfg.colorA[2]}"
         val cb = "${cfg.colorB[0]}, ${cfg.colorB[1]}, ${cfg.colorB[2]}"
         val baseSample = if (hasInputImage) {
+            // GpuRenderEngine binds `uInput` with `fitMode="cover"` localMatrix mapping canvas coords [0..uResolution]
+            // onto the fitted image, so sample using canvas coordinates (`uv * uResolution`), never raw `uInputSize`!
             """
             uniform shader uInput;
             uniform float2 uInputSize;
             float3 sampleBase(float2 uv) {
-                return uInput.eval(uv * uInputSize).rgb;
+                return uInput.eval(clamp(uv, float2(0.0), float2(1.0)) * uResolution).rgb;
             }
             """.trimIndent()
         } else {
@@ -714,7 +720,7 @@ void main() {
             ShaderPreset.VIGNETTE -> """
                 float aspect = uResolution.x / max(uResolution.y, 1.0);
                 float d = length((uv - 0.5) * float2(aspect, 1.0));
-                float v = smoothstep(0.78 * ${cfg.size}, 0.32 * ${cfg.size}, d);
+                float v = 1.0 - smoothstep(0.32 * ${cfg.size}, 0.78 * ${cfg.size}, d);
                 float3 top = mix(float3($ca), float3(1.0), mix(1.0 - clamp(${cfg.intensity}, 0.0, 1.0), 1.0, v));
             """.trimIndent()
             ShaderPreset.BOKEH -> """
@@ -730,21 +736,39 @@ void main() {
                     );
                     float rad = (0.045 + 0.055 * fract(sin(seed * 91.7) * 9182.3)) * ${cfg.size};
                     float dist = length((uv - center) * float2(aspect, 1.0));
-                    float disc = smoothstep(rad, rad * 0.58, dist);
-                    float ring = smoothstep(rad * 0.96, rad * 0.72, dist) * (1.0 - smoothstep(rad * 0.72, rad * 0.48, dist));
+                    float disc = 1.0 - smoothstep(rad * 0.58, rad, dist);
+                    float ring = (1.0 - smoothstep(rad * 0.72, rad * 0.96, dist)) * smoothstep(rad * 0.48, rad * 0.72, dist);
                     float3 orbCol = mix(float3($ca), float3($cb), fract(fi * 0.37));
                     acc += orbCol * (disc * 0.45 + ring * 0.55) * 0.55;
                 }
                 float3 top = clamp(acc * ${cfg.intensity}, 0.0, 1.0);
             """.trimIndent()
-            ShaderPreset.FILM_HALATION, ShaderPreset.BLOOM -> """
-                float luma = dot(base, float3(0.2126, 0.7152, 0.0722));
-                float hi = smoothstep(${cfg.threshold}, 1.0, luma);
-                float3 tint = ${if (cfg.preset == ShaderPreset.FILM_HALATION) "float3(1.0, 0.32, 0.14)" else "float3(1.0, 0.97, 0.92)"};
-                float3 top = base * hi * tint * (${cfg.intensity} * 1.4);
-            """.trimIndent()
+            ShaderPreset.FILM_HALATION, ShaderPreset.BLOOM -> {
+                val radiusMul = if (cfg.preset == ShaderPreset.FILM_HALATION) "5.0" else "6.0"
+                val tintExpr = if (cfg.preset == ShaderPreset.FILM_HALATION) "float3(1.0, 0.30, 0.12)" else "float3(1.0, 0.97, 0.92)"
+                val gainMul = if (cfg.preset == ShaderPreset.FILM_HALATION) "1.8" else "1.6"
+                """
+                float2 px = ($radiusMul * ${cfg.size}) / max(uResolution, float2(1.0));
+                float3 halo = float3(0.0);
+                for (int i = 0; i < 8; i++) {
+                    float ang = float(i) * 0.785398;
+                    float2 off = float2(cos(ang), sin(ang)) * px;
+                    float3 s1 = sampleBase(uv + off);
+                    float3 s2 = sampleBase(uv + off * 2.2);
+                    float l1 = dot(s1, float3(0.2126, 0.7152, 0.0722));
+                    float l2 = dot(s2, float3(0.2126, 0.7152, 0.0722));
+                    halo += s1 * smoothstep(${cfg.threshold}, 1.0, l1) * 0.085;
+                    halo += s2 * smoothstep(${cfg.threshold}, 1.0, l2) * 0.040;
+                }
+                float3 top = clamp(halo * $tintExpr * ${cfg.intensity} * $gainMul, 0.0, 1.0);
+                """.trimIndent()
+            }
             ShaderPreset.CHROMATIC_ABERRATION -> """
-                float3 top = base;
+                float2 caDir = (uv - 0.5) * (${cfg.intensity} * 0.016 * ${cfg.size});
+                float rCh = sampleBase(uv + caDir).r;
+                float gCh = base.g;
+                float bCh = sampleBase(uv - caDir).b;
+                float3 top = float3(rCh, gCh, bCh);
             """.trimIndent()
             ShaderPreset.DUOTONE -> """
                 float luma = dot(base, float3(0.2126, 0.7152, 0.0722));
@@ -855,7 +879,7 @@ void main() {
     } else if (uPreset < 2.5) {
         // 2: vignette
         float d = length((uv - 0.5) * vec2(aspect, 1.0));
-        float v = smoothstep(0.78 * uSize, 0.30 * uSize, d);
+        float v = 1.0 - smoothstep(0.30 * uSize, 0.78 * uSize, d);
         fx = mix(uColorA, vec3(1.0), mix(1.0 - clamp(uIntensity, 0.0, 1.0), 1.0, v));
     } else if (uPreset < 3.5) {
         // 3: bokeh
@@ -869,8 +893,8 @@ void main() {
             );
             float rad = (0.042 + 0.052 * fract(sin(seed * 91.7) * 9182.3)) * uSize;
             float dist = length((uv - center) * vec2(aspect, 1.0));
-            float disc = smoothstep(rad, rad * 0.58, dist);
-            float ring = smoothstep(rad * 0.96, rad * 0.72, dist) * (1.0 - smoothstep(rad * 0.72, rad * 0.48, dist));
+            float disc = 1.0 - smoothstep(rad * 0.58, rad, dist);
+            float ring = (1.0 - smoothstep(rad * 0.72, rad * 0.96, dist)) * smoothstep(rad * 0.48, rad * 0.72, dist);
             vec3 orbCol = mix(uColorA, uColorB, fract(fi * 0.37));
             acc += orbCol * (disc * 0.45 + ring * 0.55) * 0.55;
         }

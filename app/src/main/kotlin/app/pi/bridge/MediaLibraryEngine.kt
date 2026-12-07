@@ -547,6 +547,7 @@ object MediaLibraryEngine {
 
         val items = JSONArray()
         val warnings = ArrayList<String>()
+        val batchAssets = LinkedHashMap<String, JSONObject>()
         var succeeded = 0
         var failed = 0
         var savedProjectGuestPath: String? = null
@@ -562,13 +563,7 @@ object MediaLibraryEngine {
                 items.put(okObj)
                 succeeded++
                 if (!projectPath.isNullOrBlank()) {
-                    val f = CompositionProjectStore.upsertPiDocAsset(
-                        context = appContext,
-                        projectPath = projectPath,
-                        assetKey = src,
-                        assetInfo = okObj,
-                    )
-                    savedProjectGuestPath = MediaPathResolver.toGuestPath(appContext, f)
+                    batchAssets[src] = okObj
                 }
             } else {
                 failed++
@@ -576,6 +571,14 @@ object MediaLibraryEngine {
                 items.put(JSONObject().put("source", src).put("error", reason))
                 warnings.add("[$src] 检查失败：$reason")
             }
+        }
+        if (!projectPath.isNullOrBlank() && batchAssets.isNotEmpty()) {
+            val f = CompositionProjectStore.upsertPiDocAssets(
+                context = appContext,
+                projectPath = projectPath,
+                entries = batchAssets,
+            )
+            savedProjectGuestPath = MediaPathResolver.toGuestPath(appContext, f)
         }
         if (succeeded == 0 && failed > 0) {
             throw DeviceActionException(

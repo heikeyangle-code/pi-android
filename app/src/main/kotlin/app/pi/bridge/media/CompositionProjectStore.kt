@@ -54,17 +54,23 @@ object CompositionProjectStore {
      *  - `@file.json` (or plain `.json` file path string) in top-level array/object fields
      *    (`clips`, `overlays`, `audioTracks`, `videoTracks`, `audio`, `colorGrade`, `output`, `beatSync`)
      *  - inline top-level overrides merged over the loaded project
-     *  - `saveProject` / `dumpProject`: target path to persist the resolved composition JSON
+     *  - `saveProject` / `dumpProject`: target path (or `saveProject: true` to save back to `project`)
      */
     fun resolveSpecWithProject(context: Context, rawSpec: JSONObject): ResolvedProjectSpec {
         val projectPath = optNonBlank(rawSpec, "project")
-        val saveProjectPath = optNonBlank(rawSpec, "saveProject")
+        val rawSaveProject = if (rawSpec.has("saveProject") && !rawSpec.isNull("saveProject")) rawSpec.opt("saveProject") else null
+        var saveProjectPath = when (rawSaveProject) {
+            is Boolean -> if (rawSaveProject) projectPath else null
+            is String -> rawSaveProject.trim().takeIf { it.isNotEmpty() }
+            else -> null
+        }
         val dumpProjectPath = optNonBlank(rawSpec, "dumpProject")
 
         var projectFile: File? = null
         var isPiDoc = false
         var piDocAssets: JSONObject? = null
         var baseSpec = JSONObject()
+        var baseHadClips = false
 
         if (projectPath != null) {
             val resolvedFile = runCatching { MediaPathResolver.resolveExistingFile(context, projectPath) }.getOrNull()
@@ -90,6 +96,7 @@ object CompositionProjectStore {
                 } else {
                     baseSpec = deepCopyObject(parsed)
                 }
+                baseHadClips = (baseSpec.optJSONArray("clips")?.length() ?: 0) > 0
             } else {
                 // Allow creating a brand-new project file when inline clips (or clipsFile) are supplied alongside project path.
                 val hasInlineClips = (rawSpec.has("clips") && !rawSpec.isNull("clips")) ||
@@ -185,6 +192,13 @@ object CompositionProjectStore {
         // Expand any `@file.json` that may have been introduced inside the project or patch.
         merged = expandFileReferences(context, merged)
 
+        // When creating a new project file or initializing an asset-only `.pi-doc.json` manifest
+        // that did not yet contain a composition, auto-persist the resolved composition to `projectPath`
+        // so subsequent `project + patch` calls work seamlessly!
+        if (saveProjectPath == null && projectPath != null && !baseHadClips && (merged.optJSONArray("clips")?.length() ?: 0) > 0) {
+            saveProjectPath = projectPath
+        }
+
         return ResolvedProjectSpec(
             spec = merged,
             projectFile = projectFile,
@@ -260,6 +274,44 @@ object CompositionProjectStore {
             }
         }
         entry.put("updatedAt", now)
+        if (!root.has("composition")) root.put("composition", JSONObject())
+        if (!root.has("renderHistory")) root.put("renderHistory", JSONArray())
+        file.writeText(root.toString(2), Charsets.UTF_8)
+        return file
+    }
+
+    /**
+     * Atomically upserts multiple inspected assets into a `.pi-doc.json` manifest in a single read-write pass.
+     */
+    fun upsertPiDocAssets(
+        context: Context,
+        projectPath: String,
+        entries: Map<String, JSONObject>,
+        section: String? = null,
+    ): File {
+        val file = MediaPathResolver.resolveOutputFile(context, projectPath, "project$PI_DOC_SUFFIX")
+        file.parentFile?.mkdirs()
+        val root = if (file.isFile) {
+            runCatching { JSONObject(file.readText(Charsets.UTF_8)) }.getOrElse { JSONObject() }
+        } else {
+            JSONObject()
+        }
+        val now = System.currentTimeMillis()
+        if (!root.has("version")) root.put("version", 1)
+        if (!root.has("createdAt")) root.put("createdAt", now)
+        root.put("updatedAt", now)
+        val assets = root.optJSONObject("assets") ?: JSONObject().also { root.put("assets", it) }
+        for ((assetKey, assetInfo) in entries) {
+            val entry = assets.optJSONObject(assetKey) ?: JSONObject().also { assets.put(assetKey, it) }
+            if (section != null) {
+                entry.put(section, deepCopyObject(assetInfo))
+            } else {
+                for (k in assetInfo.keys()) {
+                    entry.put(k, assetInfo.get(k))
+                }
+            }
+            entry.put("updatedAt", now)
+        }
         if (!root.has("composition")) root.put("composition", JSONObject())
         if (!root.has("renderHistory")) root.put("renderHistory", JSONArray())
         file.writeText(root.toString(2), Charsets.UTF_8)
@@ -601,9 +653,11 @@ object CompositionProjectStore {
     private fun expandFileReferences(context: Context, spec: JSONObject): JSONObject {
         for (field in INCLUDABLE_TOP_FIELDS) {
             val fileAliasKey = "${field}File"
+            var fromAlias = false
             val rawString: String? = when {
                 spec.has(field) && !spec.isNull(field) && spec.get(field) is String -> spec.get(field) as String
                 spec.has(fileAliasKey) && !spec.isNull(fileAliasKey) && spec.get(fileAliasKey) is String -> {
+                    fromAlias = true
                     val v = spec.get(fileAliasKey) as String
                     spec.remove(fileAliasKey)
                     v
@@ -613,6 +667,9 @@ object CompositionProjectStore {
             if (rawString == null) continue
             val trimmed = rawString.trim()
             if (trimmed.isEmpty()) continue
+            if (!fromAlias && !trimmed.startsWith("@") && !trimmed.lowercase(Locale.US).endsWith(".json")) {
+                continue
+            }
             val refPath = trimmed.removePrefix("@").trim()
             val file = MediaPathResolver.resolveExistingFile(context, refPath)
             val content = file.readText(Charsets.UTF_8).trim()
@@ -656,7 +713,12 @@ object CompositionProjectStore {
         }
         spec.optJSONObject("output")?.let { out ->
             out.remove("dryRun")
+            out.remove("validate")
             out.remove("previewOnly")
+            out.remove("snapshot")
+            out.remove("snapshotMs")
+            out.remove("sampleFrames")
+            out.remove("verifyFrames")
         }
         return spec
     }

@@ -483,4 +483,96 @@ class StudioPhase2Test {
         val escaped = StudioWorkflowTools.escapeHtml("<script>alert(\"A & B\")</script>\nLine 2 'ok'")
         assertEquals("&lt;script&gt;alert(&quot;A &amp; B&quot;)&lt;/script&gt;<br/>Line 2 &#39;ok&#39;", escaped)
     }
+
+    // ---------------- 7. Deep Audit Regression Locks ----
+
+    @Test
+    fun `AGSL presets sample in canvas uResolution space, implement real CA and bloom halo, and use preset-specific default colors`() {
+        // String shorthand defaults must give black vignette & navy/gold duotone (never light_leak orange)
+        val vigCfg = StudioEffectsEngine.ShaderPresetConfig(preset = StudioEffectsEngine.ShaderPreset.VIGNETTE)
+        assertEquals(0f, vigCfg.colorA[0], 1e-4f)
+        assertEquals(0f, vigCfg.colorA[1], 1e-4f)
+        assertEquals(0f, vigCfg.colorA[2], 1e-4f)
+        assertEquals(StudioEffectsEngine.BlendModeType.MULTIPLY, vigCfg.blendMode)
+
+        val duoCfg = StudioEffectsEngine.ShaderPresetConfig(preset = StudioEffectsEngine.ShaderPreset.DUOTONE)
+        assertTrue(duoCfg.colorA[0] < 0.15f && duoCfg.colorB[0] > 0.90f)
+
+        // All 8 AGSL presets with inputImage must sample via uResolution (matching BitmapShader localMatrix), never * uInputSize
+        for (preset in StudioEffectsEngine.ShaderPreset.entries) {
+            val agsl = StudioEffectsEngine.buildStandaloneAgslForPreset(
+                StudioEffectsEngine.ShaderPresetConfig(preset = preset),
+                hasInputImage = true,
+            )
+            assertFalse("AGSL for ${preset.wire} must not multiply uv by uInputSize", agsl.contains("* uInputSize"))
+            assertTrue("AGSL for ${preset.wire} must sample uInput in uResolution space", agsl.contains("* uResolution"))
+        }
+
+        // Chromatic aberration AGSL must perform real radial R/B offset sampling
+        val caAgsl = StudioEffectsEngine.buildStandaloneAgslForPreset(
+            StudioEffectsEngine.ShaderPresetConfig(preset = StudioEffectsEngine.ShaderPreset.CHROMATIC_ABERRATION),
+            hasInputImage = true,
+        )
+        assertTrue("CA AGSL must offset R channel", caAgsl.contains("sampleBase(uv + caDir).r"))
+        assertTrue("CA AGSL must offset B channel", caAgsl.contains("sampleBase(uv - caDir).b"))
+
+        // Bloom & Halation AGSL must perform multi-tap radial halo sampling
+        for (p in listOf(StudioEffectsEngine.ShaderPreset.BLOOM, StudioEffectsEngine.ShaderPreset.FILM_HALATION)) {
+            val haloAgsl = StudioEffectsEngine.buildStandaloneAgslForPreset(
+                StudioEffectsEngine.ShaderPresetConfig(preset = p),
+                hasInputImage = true,
+            )
+            assertTrue("${p.wire} AGSL must compute multi-tap radial halo", haloAgsl.contains("float3 halo = float3(0.0);"))
+        }
+
+        // Vignette & Bokeh AGSL must use monotonically increasing smoothstep edges (never inverted high->low)
+        val vigAgsl = StudioEffectsEngine.buildStandaloneAgslForPreset(vigCfg, hasInputImage = true)
+        assertTrue("Vignette AGSL must use 1.0 - smoothstep(low, high, d)", vigAgsl.contains("1.0 - smoothstep(0.32"))
+        val bokehAgsl = StudioEffectsEngine.buildStandaloneAgslForPreset(
+            StudioEffectsEngine.ShaderPresetConfig(preset = StudioEffectsEngine.ShaderPreset.BOKEH),
+            hasInputImage = true,
+        )
+        assertTrue("Bokeh AGSL must use 1.0 - smoothstep(rad * 0.58, rad, dist)", bokehAgsl.contains("1.0 - smoothstep(rad * 0.58, rad, dist)"))
+    }
+
+    @Test
+    fun `VideoComposeEngine parses ambienceDuck booleans and numbers, exportAudio file paths, and default verifyFrames timestamps`() {
+        assertEquals("pi-prepared-assets", StudioWorkflowTools.PREPARED_CACHE_DIR)
+
+        // ambienceDuck: true / numeric / false
+        val duckDefault = VideoComposeEngine.parseAmbienceDuckRaw(true)
+        assertNotNull(duckDefault)
+        assertEquals(-18.0, duckDefault!!.db, 1e-4)
+        assertEquals(0, duckDefault.onTrackIndex)
+
+        val duckNum = VideoComposeEngine.parseAmbienceDuckRaw(-24)
+        assertNotNull(duckNum)
+        assertEquals(-24.0, duckNum!!.db, 1e-4)
+        assertNull(VideoComposeEngine.parseAmbienceDuckRaw(false))
+
+        // exportAudio: string path vs bare format vs boolean
+        assertEquals("m4a" to "master.m4a", VideoComposeEngine.resolveExportAudioFormatAndPath("master.m4a", null))
+        assertEquals("wav" to "/sdcard/Movies/mix.wav", VideoComposeEngine.resolveExportAudioFormatAndPath("/sdcard/Movies/mix.wav", null))
+        assertEquals("wav" to null, VideoComposeEngine.resolveExportAudioFormatAndPath("wav", null))
+        assertEquals("ogg" to "/sdcard/stem.ogg", VideoComposeEngine.resolveExportAudioFormatAndPath(true, "/sdcard/stem.ogg"))
+        assertEquals("m4a" to null, VideoComposeEngine.resolveExportAudioFormatAndPath(true, null))
+
+        // verifyFrames auto-derived timestamps cover transition midpoints + uniform spread
+        val plan = TransitionTimelinePlanner.plan(
+            listOf(
+                TransitionTimelinePlanner.ClipTimingInput(0, 4000L, 0L, null),
+                TransitionTimelinePlanner.ClipTimingInput(
+                    1,
+                    4000L,
+                    0L,
+                    TransitionTimelinePlanner.TransitionSpec(TransitionTimelinePlanner.TransitionType.CROSSFADE, 1000L),
+                ),
+            ),
+        )
+        // Transition window is [3000ms, 4000ms] -> midpoint 3500ms; total duration 7000ms
+        val autoTimes = VideoComposeEngine.deriveDefaultVerifyTimestamps(plan, plan.totalDurationMs)
+        assertTrue("Auto verify timestamps must include transition midpoint 3500ms: $autoTimes", autoTimes.contains(3500L))
+        assertTrue(autoTimes.size in 5..12)
+        assertEquals(autoTimes.sorted(), autoTimes)
+    }
 }

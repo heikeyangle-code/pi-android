@@ -71,7 +71,7 @@ object RichTextTypography {
             is Boolean -> if (safeAreaRaw) "title" else return null
             is String -> safeAreaRaw.trim().lowercase(Locale.US).ifEmpty { return null }
             is JSONObject -> {
-                if (safeAreaRaw.has("leftPx") || safeAreaRaw.has("topPx")) {
+                if (safeAreaRaw.has("leftPx") || safeAreaRaw.has("rightPx") || safeAreaRaw.has("topPx") || safeAreaRaw.has("bottomPx")) {
                     return SafeAreaMargins(
                         leftPx = safeAreaRaw.optInt("leftPx", (w * 0.05f).roundToInt()).coerceIn(0, w / 3),
                         rightPx = safeAreaRaw.optInt("rightPx", (w * 0.05f).roundToInt()).coerceIn(0, w / 3),

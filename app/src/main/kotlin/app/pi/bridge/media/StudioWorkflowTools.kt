@@ -66,7 +66,7 @@ import kotlin.math.roundToInt
 @OptIn(UnstableApi::class)
 object StudioWorkflowTools {
 
-    private const val PREPARED_CACHE_DIR = "pi-prepared-assets"
+    const val PREPARED_CACHE_DIR = "pi-prepared-assets"
     private const val MAX_PREPARED_CACHE_BYTES = 512L * 1024L * 1024L
     private const val FRAME_TIMEOUT_SEC = 15L
     private const val PREPARE_TIMEOUT_SEC = 300L
@@ -830,7 +830,8 @@ object StudioWorkflowTools {
                         if (scaled !== fullBmp && !scaled.isRecycled) scaled.recycle()
                         framesJson.put(entry)
                     } finally {
-                        if (!fullBmp.isRecycled) fullBmp.recycle()
+                        // Do NOT recycle fullBmp: Media3 FrameExtractorInternal may cache & reuse frame.bitmap
+                        // across consecutive seeks landing on the same decoded frame (lastSeekDedupeFrame).
                     }
                 }
             }
@@ -921,7 +922,7 @@ object StudioWorkflowTools {
                                 },
                             )
                         } finally {
-                            if (tiles.lastOrNull()?.second !== bmp && !bmp.isRecycled) bmp.recycle()
+                            // Do NOT recycle bmp: Media3 FrameExtractorInternal may reuse frame.bitmap on deduped seeks.
                         }
                     }
                 }

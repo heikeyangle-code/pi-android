@@ -153,6 +153,7 @@ object MediaPathResolver {
             add(paths.termux.projectsRoot)
             add(paths.termux.cacheRoot)
             add(File(context.cacheDir, FALLBACK_OUT_SUBDIR))
+            add(File(context.cacheDir, app.pi.bridge.media.StudioWorkflowTools.PREPARED_CACHE_DIR))
             add(File(context.filesDir, FALLBACK_OUT_SUBDIR))
             context.externalCacheDir?.let { add(it) }
             context.getExternalFilesDir(null)?.let { add(it) }

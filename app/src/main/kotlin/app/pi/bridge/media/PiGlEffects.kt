@@ -549,7 +549,8 @@ void main() {
     // 9. Vignette
     if (uVignette.x > 0.0005) {
         float dist = length((uv - 0.5) * vec2(uResolution.x / max(uResolution.y, 1.0), 1.0));
-        float vig = smoothstep(uVignette.y, uVignette.y - max(uVignette.z, 0.05), dist);
+        float innerR = uVignette.y - max(uVignette.z, 0.05);
+        float vig = 1.0 - smoothstep(innerR, uVignette.y, dist);
         col *= mix(1.0 - uVignette.x, 1.0, vig);
     }
 

@@ -255,7 +255,13 @@ class DeviceBridgeRouter(
                 val showTimestamps = when {
                     params.has("showTimestamps") && !params.isNull("showTimestamps") -> params.optBoolean("showTimestamps", true)
                     params.has("showLabels") && !params.isNull("showLabels") -> params.optBoolean("showLabels", true)
+                    params.has("timestamps") && !params.isNull("timestamps") -> params.optBoolean("timestamps", true)
                     else -> true
+                }
+                val measureLuma = when {
+                    params.has("measureLuma") && !params.isNull("measureLuma") -> params.optBoolean("measureLuma", false)
+                    params.has("luma") && !params.isNull("luma") -> params.optBoolean("luma", false)
+                    else -> false
                 }
                 app.pi.bridge.media.StudioWorkflowTools.generateTimelineStrip(
                     context = context,
@@ -266,7 +272,7 @@ class DeviceBridgeRouter(
                     tileWidth = params.optInt("tileWidth", 240),
                     columns = if (params.has("columns") && !params.isNull("columns")) params.optInt("columns", 0) else 0,
                     showTimestamps = showTimestamps,
-                    measureLuma = params.optBoolean("measureLuma", false),
+                    measureLuma = measureLuma,
                     exact = params.optBoolean("exact", true),
                     outputPath = optNullableString(params, "outputPath"),
                 )

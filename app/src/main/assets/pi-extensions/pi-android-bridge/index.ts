@@ -399,11 +399,11 @@ const VideoComposeParams = Type.Object(
 		clips: Type.Optional(Type.Array(ClipSpec, { description: "clip list (optional when project is supplied; also accepts '@clips.json' string reference)" })),
 		project: Type.Optional(Type.String({ description: "load/create project JSON or unified .pi-doc.json manifest (stores assets, composition, renderHistory)" })),
 		patch: Type.Optional(Type.Any({ description: "RFC 7396 Merge Patch object (supports clipsPatch/overlaysPatch/audioTracksPatch/videoTracksPatch) OR RFC 6902 JSON Patch array" })),
-		saveProject: Type.Optional(Type.String({ description: "persist resolved composition JSON to path / .pi-doc.json" })),
+		saveProject: Type.Optional(Type.Any({ description: "persist resolved composition JSON to path / .pi-doc.json (or true to save back to project)" })),
 		dumpProject: Type.Optional(Type.String({ description: "dump resolved composition JSON to path (add dumpOnly=true to skip rendering)" })),
 		dumpOnly: Type.Optional(Type.Boolean({ description: "with dumpProject: write JSON and return without rendering" })),
 		dryRun: Type.Optional(Type.Boolean({ description: "validate all clips/fonts/effects and return exact computed timeline ({index,timelineStartMs,timelineEndMs,srcInMs,srcOutMs,overlapMs}, transitions, dimensions, bitrate) without encoding" })),
-		validate: Type.Optional(Type.Boolean({ description: "alias of dryRun (fast preflight validation)" })),
+		validate: Type.Optional(Type.Boolean({ description: "preflight validate all clips/tracks/overlays/fonts/container in one pass without throwing (returns valid, issues[], clipProbes[], timeline)" })),
 		snapshot: Type.Optional(Type.Any({ description: "instant single-frame PNG preview at ms (number or {timeMs,maxWidth?,outputPath?}) without full encode" })),
 		sampleFrames: Type.Optional(Type.Array(Type.Number(), { description: "post-render timestamps ms to extract PNG preview frames in the same call" })),
 		verifyFrames: Type.Optional(Type.Any({ description: "post-render QA frame verification: true or {timestampsMs?,crop?:'center'|{x,y,w,h},strip?:true,luma?:true,maxWidth?}" })),
@@ -1063,24 +1063,33 @@ export default async function (pi: ExtensionAPI) {
 
 	const collectVideoVerifyImagePaths = (payload: Record<string, unknown>): Array<string | undefined> => {
 		const paths: Array<string | undefined> = [];
-		if (payload.snapshot === true && typeof payload.path === "string") {
-			paths.push(payload.path);
+		const pushFrameEntries = (entries: unknown) => {
+			if (!Array.isArray(entries)) return;
+			for (const fr of entries as Array<Record<string, unknown>>) {
+				if (typeof fr?.cropPath === "string") paths.push(fr.cropPath);
+				if (typeof fr?.path === "string") paths.push(fr.path);
+			}
+		};
+		if (payload.snapshot === true || payload.mode === "snapshot") {
+			if (typeof payload.stripPath === "string") paths.push(payload.stripPath);
+			if (typeof payload.path === "string") paths.push(payload.path);
+			pushFrameEntries(payload.frames);
 		}
 		for (const key of ["verifyFrames", "sampleFrames"] as const) {
-			const block = payload[key] as Record<string, unknown> | undefined;
-			if (!block || typeof block !== "object") continue;
-			if (typeof block.stripPath === "string") paths.push(block.stripPath);
-			if (Array.isArray(block.frames)) {
-				for (const fr of block.frames as Array<Record<string, unknown>>) {
-					if (typeof fr?.cropPath === "string") paths.push(fr.cropPath);
-					if (typeof fr?.path === "string") paths.push(fr.path);
-				}
+			const raw = payload[key];
+			if (!raw || typeof raw !== "object") continue;
+			if (Array.isArray(raw)) {
+				pushFrameEntries(raw);
+				continue;
 			}
+			const block = raw as Record<string, unknown>;
+			if (typeof block.stripPath === "string") paths.push(block.stripPath);
+			pushFrameEntries(block.frames);
 		}
 		if (paths.length === 0 && typeof payload.previewImagePath === "string") {
 			paths.push(payload.previewImagePath);
 		}
-		return paths;
+		return Array.from(new Set(paths.filter((p): p is string => typeof p === "string" && p.length > 0)));
 	};
 
 	const INCLUDABLE_COMPOSE_FIELDS = [
@@ -1188,23 +1197,35 @@ export default async function (pi: ExtensionAPI) {
 				? " [snapshot]"
 				: args?.dumpOnly
 					? " [dump]"
-					: args?.dryRun || args?.validate || args?.output?.dryRun
-						? " [dry-run]"
-						: args?.output?.previewOnly
-							? " [draft]"
-							: args?.output?.quality === "draft" || args?.output?.quality === 1
-								? " [draft 540p]"
-								: "";
+					: args?.validate
+						? " [validate]"
+						: args?.dryRun || args?.output?.dryRun
+							? " [dry-run]"
+							: args?.output?.previewOnly
+								? " [draft]"
+								: args?.output?.quality === "draft" || args?.output?.quality === 1
+									? " [draft 540p]"
+									: "";
 			const out = args?.output?.path ? ` → ${args.output.path}` : "";
 			return textComponent([`${theme.bold("video_compose")} ${theme.fg("accent", `${label}${modeTag}`)}${theme.fg("muted", out)}`]);
 		},
 		renderResult(result, opts, theme) {
 			const d = (result.details ?? {}) as Record<string, unknown>;
 			let summary = theme.fg("muted", typeof d.stage === "string" ? `${d.stage} ${d.progress ?? 0}%` : "done");
-			if (d.snapshot === true && d.path) {
-				summary = theme.fg("success", `Snapshot @${d.requestedMs ?? 0}ms (${d.width ?? "?"}x${d.height ?? "?"}) → ${d.path}`);
-			} else if (d.dumpOnly === true && d.dumpedProject) {
-				summary = theme.fg("success", `Dumped project → ${d.dumpedProject}`);
+			if (d.snapshot === true || d.mode === "snapshot") {
+				const count = typeof d.count === "number" ? d.count : Array.isArray(d.frames) ? d.frames.length : 1;
+				if (count <= 1 && d.path) {
+					summary = theme.fg("success", `Snapshot @${d.requestedMs ?? 0}ms (${d.width ?? "?"}x${d.height ?? "?"}) → ${d.path}`);
+				} else {
+					summary = theme.fg("success", `Snapshot ${count} frame(s)${d.stripPath ? ` → ${d.stripPath}` : ""}`);
+				}
+			} else if (d.dumpOnly === true || d.dumped === true) {
+				summary = theme.fg("success", `Dumped project → ${d.dumpedProject ?? d.path ?? ""}`);
+			} else if (d.validate === true) {
+				const ok = d.valid === true;
+				summary = ok
+					? theme.fg("success", "Validate OK (0 issues)")
+					: theme.fg("warning", `Validate failed: ${d.issueCount ?? 0} issue(s)`);
 			} else if (d.dryRun === true) {
 				const dim = d.width && d.height ? `${d.width}x${d.height} ` : "";
 				const dur = typeof d.durationMs === "number" && d.durationMs > 0 ? `${(d.durationMs / 1000).toFixed(1)}s ` : "";
@@ -1228,9 +1249,12 @@ export default async function (pi: ExtensionAPI) {
 			);
 			if (
 				started.dryRun === true ||
+				started.validate === true ||
 				started.previewOnly === true ||
 				started.snapshot === true ||
+				started.mode === "snapshot" ||
 				started.dumpOnly === true ||
+				started.dumped === true ||
 				typeof started.jobId !== "string"
 			) {
 				let payload = started;

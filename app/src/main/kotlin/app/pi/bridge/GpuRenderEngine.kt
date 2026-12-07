@@ -97,6 +97,7 @@ import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.ceil
 import kotlin.math.roundToInt
+import kotlin.math.roundToLong
 
 /**
  * Offscreen GPU & hardware-accelerated WebView rendering engine:
@@ -332,6 +333,7 @@ object GpuRenderEngine {
         inputVideo: String,
         presetCfg: StudioEffectsEngine.ShaderPresetConfig?,
         glsl: String,
+        extraWarnings: List<String> = emptyList(),
     ): JSONObject {
         val inputUri = MediaPathResolver.resolveInputUri(context, inputVideo)
         val probe = probeVideoBasics(context, inputUri)
@@ -339,6 +341,23 @@ object GpuRenderEngine {
         val explicitH = if (spec.has("height") && !spec.isNull("height")) alignEven(spec.optInt("height", probe.displayHeight).coerceIn(64, 4096)) else null
         val outW = explicitW ?: probe.displayWidth
         val outH = explicitH ?: probe.displayHeight
+        val startOffsetMs = if (spec.has("timeSec") && !spec.isNull("timeSec")) {
+            (spec.optDouble("timeSec", 0.0) * 1000.0).roundToLong().coerceAtLeast(0L)
+        } else {
+            0L
+        }
+        val explicitDurMs = if (spec.has("durationMs") && !spec.isNull("durationMs")) {
+            spec.optLong("durationMs", 0L).takeIf { it > 0L }
+        } else {
+            null
+        }
+        val effectiveDurMs = when {
+            explicitDurMs != null && probe.durationMs > startOffsetMs ->
+                minOf(explicitDurMs, probe.durationMs - startOffsetMs).coerceAtLeast(100L)
+            explicitDurMs != null -> explicitDurMs
+            probe.durationMs > startOffsetMs -> (probe.durationMs - startOffsetMs).coerceAtLeast(100L)
+            else -> probe.durationMs
+        }
         val bitrate = spec.optInt("bitrate", VideoComposeEngine.computeDefaultVideoBitrate(outW, outH, 30f)).coerceIn(500_000, 80_000_000)
         val iFrameIntervalSec = spec.optInt("iFrameIntervalSec", 1).coerceIn(1, 60)
         val videoMime = resolveCodecMime(optStr(spec, "codec"))
@@ -354,7 +373,7 @@ object GpuRenderEngine {
 
         val floatUniforms = LinkedHashMap<String, FloatArray>()
         val intUniforms = LinkedHashMap<String, IntArray>()
-        val parseWarnings = ArrayList<String>()
+        val parseWarnings = ArrayList<String>(extraWarnings)
         for ((k, u) in parseUniforms(spec.optJSONObject("uniforms"), parseWarnings)) {
             when (u) {
                 is AgslUniform.FloatValues -> floatUniforms[k] = u.values
@@ -399,7 +418,15 @@ object GpuRenderEngine {
                         videoEffects.add(VideoComposeEngine.CustomGlslEffect(glsl, floatUniforms, intUniforms))
                     }
 
-                    val item = EditedMediaItem.Builder(MediaItem.fromUri(inputUri))
+                    val mediaItemBuilder = MediaItem.Builder().setUri(inputUri)
+                    if (startOffsetMs > 0L || explicitDurMs != null) {
+                        val clipBuilder = MediaItem.ClippingConfiguration.Builder().setStartPositionMs(startOffsetMs)
+                        if (explicitDurMs != null) {
+                            clipBuilder.setEndPositionMs(startOffsetMs + effectiveDurMs)
+                        }
+                        mediaItemBuilder.setClippingConfiguration(clipBuilder.build())
+                    }
+                    val item = EditedMediaItem.Builder(mediaItemBuilder.build())
                         .setRemoveAudio(muteAudio || audioSpec != null)
                         .setEffects(Effects(emptyList(), videoEffects))
                         .build()
@@ -473,12 +500,13 @@ object GpuRenderEngine {
                             context = context,
                             rawVideoFile = rawVideoFile,
                             audioSpecRaw = audioSpec,
-                            videoDurationMs = probe.durationMs,
+                            videoDurationMs = effectiveDurMs,
                             outFile = outFile,
                             job = job,
                         )
                     }
                     val exportResult = resRef.get()
+                    val resultDurMs = exportResult?.durationMs?.takeIf { it > 0L } ?: effectiveDurMs
                     val result = JSONObject().apply {
                         put("mode", "video")
                         put("backend", "media3_gl_pass")
@@ -492,13 +520,13 @@ object GpuRenderEngine {
                         put("hostPath", outFile.absolutePath)
                         put("width", exportResult?.width?.takeIf { it > 0 } ?: outW)
                         put("height", exportResult?.height?.takeIf { it > 0 } ?: outH)
-                        put("durationMs", exportResult?.durationMs?.takeIf { it > 0L } ?: probe.durationMs)
+                        put("durationMs", resultDurMs)
                         put("hasAudio", !muteAudio && (probe.hasAudio || audioSpec != null))
                         put("bytes", outFile.length())
                         if (parseWarnings.isNotEmpty()) put("warnings", JSONArray(parseWarnings))
                     }
                     if (sampleTimes.isNotEmpty() || inlineImage) {
-                        val times = if (sampleTimes.isNotEmpty()) sampleTimes else listOf((probe.durationMs / 2L).coerceAtLeast(0L))
+                        val times = if (sampleTimes.isNotEmpty()) sampleTimes else listOf((resultDurMs / 2L).coerceAtLeast(0L))
                         val sampled = StudioWorkflowTools.extractSampleAndVerifyFrames(
                             context = context,
                             videoFile = outFile,
@@ -535,10 +563,22 @@ object GpuRenderEngine {
         val rawAgsl = optStr(spec, "agsl")
         val presetCfg = parsePresetFromShaderSpec(spec)
         val rawMode = optStr(spec, "mode").lowercase()
+        val hasOverlays = (spec.optJSONArray("overlays")?.length() ?: 0) > 0 || (spec.optJSONArray("texts")?.length() ?: 0) > 0
+        val hasPasses = (spec.optJSONArray("passes")?.length() ?: 0) > 0
+        val hasBlur = spec.optDouble("blurRadius", 0.0) > 0.0
+        val needsAgslPipeline = hasOverlays || hasPasses || hasBlur
 
         // Fast zero-copy hardware Media3 GL pass for `inputVideo` + `preset` / `glsl` (works on ALL API 28+ devices!)
+        // When overlays/passes/blurRadius are requested with preset (no custom GLSL) on API 33+, fall through to AGSL so nothing is silently dropped.
         if (inputVideo.isNotEmpty() && rawAgsl.isEmpty() && (presetCfg != null || glsl.isNotEmpty()) && rawMode != "image") {
-            return runInputVideoMedia3ShaderJob(context, spec, inputVideo, presetCfg, glsl)
+            if (!needsAgslPipeline || Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU || glsl.isNotEmpty()) {
+                val extraWarnings = if (needsAgslPipeline) {
+                    listOf("inputVideo 的 Media3 GLES 直通模式不支持 overlays/passes/blurRadius；请改用 Android 13+ AGSL 路径或 video_compose 叠加层。")
+                } else {
+                    emptyList()
+                }
+                return runInputVideoMedia3ShaderJob(context, spec, inputVideo, presetCfg, glsl, extraWarnings)
+            }
         }
 
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
