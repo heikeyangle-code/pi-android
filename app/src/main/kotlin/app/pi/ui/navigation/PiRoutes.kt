@@ -34,7 +34,9 @@ sealed interface PiSettingsRoute : NavKey {
     ) : PiSettingsRoute
 
     @Serializable
-    data object Resources : PiSettingsRoute
+    data class Resources(
+        val startOnProject: Boolean = false,
+    ) : PiSettingsRoute
 
     @Serializable
     data object Mcp : PiSettingsRoute

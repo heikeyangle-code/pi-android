@@ -1,7 +1,6 @@
 package app.pi.ui.settings
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.SharedTransitionLayout
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.foundation.layout.Box
@@ -12,7 +11,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -53,6 +51,8 @@ import androidx.navigation3.runtime.rememberSaveableStateHolderNavEntryDecorator
 import androidx.navigation3.ui.LocalNavAnimatedContentScope
 import androidx.navigation3.ui.NavDisplay
 import app.pi.ui.navigation.PiSettingsRoute
+import app.pi.ui.navigation.navigateSingleTop
+import app.pi.ui.navigation.popToRoot
 
 /**
  * The whole settings stack in one composable: level 0 home, level 1 group,
@@ -182,34 +182,28 @@ fun PiSettingsStack(
     onRunCompaction: (() -> Unit)? = null,
 ) {
     val activeStore = store ?: rememberInMemoryPiSettingsStore()
-    // Every level of this stack is `rememberSaveable`, not `remember`: the settings
-    // destination is hosted in a `SaveableStateProvider`, so rotation and process
-    // recreation used to drop the user back on 设置首页 with the search text and the open
-    // group gone — while the whole point of that provider is that this screen survives
-    //. All of these are String?/Boolean, so they save
-    // as they are; editor state that holds a `PiSetting` deliberately does not.
-    var groupId by rememberSaveable { mutableStateOf<String?>(null) }
-    var highlightKey by rememberSaveable { mutableStateOf<String?>(null) }
-    // The device capability screen is the one branch of this stack that is not a
-    // group in pi's settings catalog — the switches grant the *phone's* abilities
-    // to the agent, and pi has no such settings.
-    // 设置首页的「其他」一屏：终端 / 设备能力 / 开源许可。
-    var other by rememberSaveable { mutableStateOf(false) }
-    var deviceCapabilities by rememberSaveable { mutableStateOf(false) }
-    // 「扩展与资源」枢纽（`ui/resources/ResourcesHubScreen`）：扩展 / 技能 / 提示 / 主题 / 上下文 / 包 / MCP / 项目信任都从这里进。
-    // 它跳去 MCP、Pi 文件、引擎、设置组时自己保持 true，所以那些页返回就回到枢纽，不用另记来路。
-    var resources by rememberSaveable { mutableStateOf(false) }
-    var resourcesProject by rememberSaveable { mutableStateOf(false) }
-    // 「模型与供应商」（`ui/models/ModelsScreen`）：统一承载模型选择、订阅/API Key 登录、自定义供应商、推理与缓存设置。
-    var modelFlow by rememberSaveable { mutableStateOf(false) }
-    // The open-source licence notices. Not a pi screen either — see §L: publishing
-    // the licences of what this app redistributes is the distributor's obligation,
-    // so the screen is the app's own.
-    var licenses by rememberSaveable { mutableStateOf(false) }
-    // 「引擎与运行环境」专页（`RuntimeEngineScreen`）：实时状态、容器运行时切换、工具链自检、诊断报告与环境维护。
-    var runtimeScreen by rememberSaveable { mutableStateOf(false) }
-    // 设置首页「MCP 服务器」（`McpServersScreen`）：pi 的 `mcp.json` 编辑器。
-    var mcp by rememberSaveable { mutableStateOf(false) }
+    // Single source of truth for the Settings sub-graph: Navigation 3 persistent back stack.
+    val settingsBackStack = rememberNavBackStack(PiSettingsRoute.Home)
+    val topRoute = settingsBackStack.lastOrNull() as? PiSettingsRoute ?: PiSettingsRoute.Home
+
+    fun pushRoute(route: PiSettingsRoute) {
+        settingsBackStack.navigateSingleTop(route)
+    }
+
+    fun replaceFromHome(route: PiSettingsRoute) {
+        settingsBackStack.popToRoot(PiSettingsRoute.Home)
+        if (route != PiSettingsRoute.Home) {
+            settingsBackStack.navigateSingleTop(route)
+        }
+    }
+
+    fun popRoute() {
+        if (settingsBackStack.size > 1) {
+            settingsBackStack.removeLastOrNull()
+        } else {
+            onBack()
+        }
+    }
     var updateSheetOpen by remember { mutableStateOf(false) }
     var updateOutcome by remember { mutableStateOf(app.pi.update.AppUpdater.peekCached()) }
 
@@ -332,74 +326,35 @@ fun PiSettingsStack(
         writeEpoch++
     }
 
-    var modelsInitialProvider by rememberSaveable { mutableStateOf<String?>(null) }
-    var modelsInitialScoped by rememberSaveable { mutableStateOf(false) }
-
-    fun clearRoutes() {
-        groupId = null
-        highlightKey = null
-        deviceCapabilities = false
-        resources = false
-        resourcesProject = false
-        modelFlow = false
-        modelsInitialProvider = null
-        modelsInitialScoped = false
-        licenses = false
-        runtimeScreen = false
-        mcp = false
-    }
-
     val openSetting: (String) -> Unit = { key ->
         val setting = PiSettingsCatalog.byKey[key]
         when {
             key == "hub:resources" || key == "hub:resources:project" || key == "defaultProjectTrust" -> {
-                clearRoutes()
-                resourcesProject = key.endsWith(":project") || key == "defaultProjectTrust"
-                resources = true
+                replaceFromHome(
+                    PiSettingsRoute.Resources(
+                        startOnProject = key.endsWith(":project") || key == "defaultProjectTrust",
+                    ),
+                )
             }
             key == "hub:models" || key.startsWith("hub:models:") || key == "hub:scoped-models" -> {
-                clearRoutes()
-                modelsInitialScoped = key == "hub:scoped-models"
-                modelsInitialProvider = key.removePrefix("hub:models:").takeIf { key.startsWith("hub:models:") && it.isNotBlank() }
-                modelFlow = true
+                replaceFromHome(
+                    PiSettingsRoute.Models(
+                        initialProvider = key.removePrefix("hub:models:")
+                            .takeIf { key.startsWith("hub:models:") && it.isNotBlank() },
+                        initialScoped = key == "hub:scoped-models",
+                    ),
+                )
             }
-            key == "hub:mcp" -> {
-                clearRoutes()
-                mcp = true
-            }
-            key == "hub:runtime" -> {
-                clearRoutes()
-                runtimeScreen = true
-            }
-            key == "hub:device" -> {
-                clearRoutes()
-                deviceCapabilities = true
-            }
-            key == "hub:licenses" -> {
-                clearRoutes()
-                licenses = true
-            }
-            key == "hub:update" -> {
-                updateSheetOpen = true
-            }
+            key == "hub:mcp" -> replaceFromHome(PiSettingsRoute.Mcp)
+            key == "hub:runtime" -> replaceFromHome(PiSettingsRoute.Runtime)
+            key == "hub:device" -> replaceFromHome(PiSettingsRoute.DeviceCapabilities)
+            key == "hub:licenses" -> replaceFromHome(PiSettingsRoute.Licenses)
+            key == "hub:update" -> updateSheetOpen = true
             key == "hub:terminal" -> onOpenTerminal?.invoke()
-            key == "hub:prompts" -> {
-                clearRoutes()
-                groupId = "prompts"
-            }
-            key == "hub:tools" -> {
-                clearRoutes()
-                groupId = "tools"
-            }
-            setting != null && setting.group == G_MODELS_SCREEN -> {
-                clearRoutes()
-                modelFlow = true
-            }
-            setting != null -> {
-                clearRoutes()
-                groupId = setting.group
-                highlightKey = key
-            }
+            key == "hub:prompts" -> replaceFromHome(PiSettingsRoute.Group("prompts"))
+            key == "hub:tools" -> replaceFromHome(PiSettingsRoute.Group("tools"))
+            setting != null && setting.group == G_MODELS_SCREEN -> replaceFromHome(PiSettingsRoute.Models())
+            setting != null -> replaceFromHome(PiSettingsRoute.Group(setting.group, highlightKey = key))
         }
     }
 
@@ -409,89 +364,44 @@ fun PiSettingsStack(
         onFocusConsumed()
     }
 
-    val openModelFlow: () -> Unit = {
-        modelsInitialProvider = null
-        modelsInitialScoped = false
-        modelFlow = true
-    }
+    val openModelFlow: () -> Unit = { replaceFromHome(PiSettingsRoute.Models()) }
     val hostActions: Map<String, () -> Unit> = emptyMap()
 
-    fun popSettingsLevel() {
-        if (mcp) {
-            mcp = false
-        } else if (licenses) {
-            licenses = false
-        } else if (runtimeScreen) {
-            runtimeScreen = false
-        } else if (modelFlow) {
-            modelFlow = false
-            modelsInitialProvider = null
-            modelsInitialScoped = false
-        } else if (deviceCapabilities) {
-            deviceCapabilities = false
-        } else if (groupId != null || highlightKey != null) {
-            groupId = null
-            highlightKey = null
-        } else if (resources) {
-            resources = false
-        } else {
-            onBack()
+    fun sharedKeyId(route: PiSettingsRoute): String? = when (route) {
+        PiSettingsRoute.Home -> null
+        is PiSettingsRoute.Models -> "models"
+        is PiSettingsRoute.Resources -> "resources"
+        PiSettingsRoute.Mcp -> "mcp"
+        PiSettingsRoute.Runtime -> "runtime"
+        PiSettingsRoute.DeviceCapabilities -> "device"
+        PiSettingsRoute.Licenses -> "licenses"
+        is PiSettingsRoute.Group -> when (route.groupId) {
+            "tools", "prompts", "appearance", "messages", "compaction", "retry" -> route.groupId
+            "resources" -> "resources-options"
+            else -> "group:${route.groupId}"
         }
     }
 
-    val currentGroup = groupId
-    val routeKey: Pair<String, Int> = when {
-        mcp -> "mcp" to (if (resources) 2 else 1)
-        licenses -> "licenses" to 1
-        runtimeScreen -> "runtime" to 1
-        modelFlow -> "models" to 1
-        deviceCapabilities -> "device" to 1
-        currentGroup == "tools" -> "tools" to 1
-        currentGroup == "prompts" -> "prompts" to 1
-        currentGroup == "appearance" -> "appearance" to 1
-        currentGroup == "messages" -> "messages" to 1
-        currentGroup == "compaction" -> "compaction" to 1
-        currentGroup == "retry" -> "retry" to 1
-        currentGroup == "resources" -> "resources-options" to (if (resources) 2 else 1)
-        currentGroup != null -> "group:$currentGroup" to (if (resources) 2 else 1)
-        resources -> "resources" to 1
-        else -> "home" to 0
-    }
-    val settingsFocusManager = androidx.compose.ui.platform.LocalFocusManager.current
-    val settingsKeyboard = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
-    var routeInitialized by remember { mutableStateOf(false) }
-    LaunchedEffect(routeKey) {
-        if (routeInitialized) {
-            settingsFocusManager.clearFocus(force = true)
-            settingsKeyboard?.hide()
-        } else {
-            routeInitialized = true
-        }
-    }
     Box(Modifier.fillMaxSize()) {
-        // 一条路由画出来的那个屏。Compact（手机竖屏）下它仍然只在下面的 `AnimatedContent`
-        // 里按原来的转场出现；宽屏下同一个 lambda 被左右两栏各用一次（左栏永远是首页）。
-        // 「扩展与资源」那一屏自己就有列表/详情两栏（`ResourcesHubScreen`），塞进右栏会再套
-        // 一层固定宽的列表栏把它的详情栏挤没，所以那一屏仍然独占整屏。
-        val routePane: @Composable (String) -> Unit = { route ->
-            when {
-                route == "mcp" -> McpServersScreen(
+        val renderRoute: @Composable (PiSettingsRoute) -> Unit = { route ->
+            when (route) {
+                PiSettingsRoute.Mcp -> McpServersScreen(
                     contentPadding = contentPadding,
-                    onBack = { mcp = false },
+                    onBack = ::popRoute,
                     userFile = File(activeAgentDir, "mcp.json"),
                     projectFile = File(PiProjectConfig.root(workspace), "mcp.json"),
                     access = extensionsAccess,
                     onFilesWritten = onExternalSettingsWrite,
                 )
 
-                route == "licenses" -> LicensesScreen(
+                PiSettingsRoute.Licenses -> LicensesScreen(
                     contentPadding = contentPadding,
-                    onBack = { licenses = false },
+                    onBack = ::popRoute,
                 )
 
-                route == "runtime" -> RuntimeEngineScreen(
+                PiSettingsRoute.Runtime -> RuntimeEngineScreen(
                     contentPadding = contentPadding,
-                    onBack = { runtimeScreen = false },
+                    onBack = ::popRoute,
                     activeSystem = currentSystem,
                     onSelectSystem = onSelectGuestSystem,
                     onUninstallTermux = onUninstallTermux,
@@ -509,13 +419,9 @@ fun PiSettingsStack(
                     onRebuildRuntime = onRebuildRuntime,
                 )
 
-                route == "models" -> app.pi.ui.models.ModelsScreen(
+                is PiSettingsRoute.Models -> app.pi.ui.models.ModelsScreen(
                     contentPadding = contentPadding,
-                    onBack = {
-                        modelFlow = false
-                        modelsInitialProvider = null
-                        modelsInitialScoped = false
-                    },
+                    onBack = ::popRoute,
                     host = modelsHost,
                     store = activeStore,
                     freshness = rowsEpoch,
@@ -523,120 +429,110 @@ fun PiSettingsStack(
                     onExternalSettingsWrite = onExternalSettingsWrite,
                     availableModels = availableModels,
                     onLoadAvailableModels = onLoadAvailableModels,
-                    initialProviderQuery = modelsInitialProvider,
-                    initialOpenScoped = modelsInitialScoped,
+                    initialProviderQuery = route.initialProvider,
+                    initialOpenScoped = route.initialScoped,
                 )
 
-                route == "device" -> DeviceCapabilityScreen(
+                PiSettingsRoute.DeviceCapabilities -> DeviceCapabilityScreen(
                     store = DeviceCapabilityStore.get(LocalContext.current),
-                    onBack = { deviceCapabilities = false },
+                    onBack = ::popRoute,
                     contentPadding = contentPadding,
                 )
 
-                route == "tools" -> ToolsScreen(
-                    store = activeStore,
-                    freshness = rowsEpoch,
+                is PiSettingsRoute.Resources -> app.pi.ui.resources.ResourcesHubScreen(
                     contentPadding = contentPadding,
-                    advanced = advanced,
-                    extensionsAccess = extensionsAccess,
-                    onSettingWritten = handleSettingWritten,
-                    onBack = {
-                        groupId = null
-                        highlightKey = null
-                    },
-                )
-
-                route == "prompts" -> app.pi.ui.resources.SystemPromptHostScreen(
-                    contentPadding = contentPadding,
+                    startOnProject = route.startOnProject,
+                    onBack = ::popRoute,
                     access = extensionsAccess,
-                    store = activeStore,
-                    onSettingWritten = handleSettingWritten,
-                    onBack = {
-                        groupId = null
-                        highlightKey = null
+                    advanced = advanced,
+                    onOpenMcp = { pushRoute(PiSettingsRoute.Mcp) },
+                    onOpenCommandSettings = { pushRoute(PiSettingsRoute.Group("resources")) },
+                    onSettingsSynced = {
+                        onExternalSettingsWrite()
+                        writeEpoch++
                     },
                 )
 
-                route == "appearance" -> AppearanceScreen(
-                    store = activeStore,
-                    agentDir = activeAgentDir,
-                    freshness = rowsEpoch,
-                    contentPadding = contentPadding,
-                    knownThemes = knownThemes,
-                    themeError = themeError,
-                    onSettingWritten = handleSettingWritten,
-                    onBack = {
-                        groupId = null
-                        highlightKey = null
-                    },
-                )
-
-                route == "messages" -> ChatMessagesScreen(
-                    store = activeStore,
-                    freshness = rowsEpoch,
-                    contentPadding = contentPadding,
-                    onSettingWritten = handleSettingWritten,
-                    onBack = {
-                        groupId = null
-                        highlightKey = null
-                    },
-                    highlightKey = highlightKey,
-                )
-
-                route == "compaction" -> CompactionScreen(
-                    store = activeStore,
-                    freshness = rowsEpoch,
-                    contentPadding = contentPadding,
-                    onSettingWritten = handleSettingWritten,
-                    onBack = {
-                        groupId = null
-                        highlightKey = null
-                    },
-                    contextUsage = liveContextUsage,
-                    activeModelLabel = liveModelLabel,
-                    isCompacting = isCompacting,
-                    onRunCompaction = onRunCompaction,
-                    availableModels = availableModels,
-                    onLoadAvailableModels = onLoadAvailableModels,
-                    highlightKey = highlightKey,
-                )
-
-                route == "retry" -> NetworkRetryScreen(
-                    store = activeStore,
-                    freshness = rowsEpoch,
-                    contentPadding = contentPadding,
-                    onSettingWritten = handleSettingWritten,
-                    onBack = {
-                        groupId = null
-                        highlightKey = null
-                    },
-                    highlightKey = highlightKey,
-                )
-                route == "resources-options" -> PackageCommandOptionsScreen(
-                    store = activeStore,
-                    freshness = rowsEpoch,
-                    contentPadding = contentPadding,
-                    onSettingWritten = handleSettingWritten,
-                    onBack = {
-                        groupId = null
-                        highlightKey = null
-                    },
-                    onRestartEngine = { restartPrompt = true },
-                    highlightKey = highlightKey,
-                )
-
-                route.startsWith("group:") -> {
-                    val gid = route.removePrefix("group:")
-                    SettingsGroupScreen(
-                        groupId = gid,
+                is PiSettingsRoute.Group -> when (route.groupId) {
+                    "tools" -> ToolsScreen(
                         store = activeStore,
                         freshness = rowsEpoch,
                         contentPadding = contentPadding,
-                        onBack = {
-                            groupId = null
-                            highlightKey = null
-                        },
-                        highlightKey = highlightKey,
+                        advanced = advanced,
+                        extensionsAccess = extensionsAccess,
+                        onSettingWritten = handleSettingWritten,
+                        onBack = ::popRoute,
+                    )
+
+                    "prompts" -> app.pi.ui.resources.SystemPromptHostScreen(
+                        contentPadding = contentPadding,
+                        access = extensionsAccess,
+                        store = activeStore,
+                        onSettingWritten = handleSettingWritten,
+                        onBack = ::popRoute,
+                    )
+
+                    "appearance" -> AppearanceScreen(
+                        store = activeStore,
+                        agentDir = activeAgentDir,
+                        freshness = rowsEpoch,
+                        contentPadding = contentPadding,
+                        knownThemes = knownThemes,
+                        themeError = themeError,
+                        onSettingWritten = handleSettingWritten,
+                        onBack = ::popRoute,
+                    )
+
+                    "messages" -> ChatMessagesScreen(
+                        store = activeStore,
+                        freshness = rowsEpoch,
+                        contentPadding = contentPadding,
+                        onSettingWritten = handleSettingWritten,
+                        onBack = ::popRoute,
+                        highlightKey = route.highlightKey,
+                    )
+
+                    "compaction" -> CompactionScreen(
+                        store = activeStore,
+                        freshness = rowsEpoch,
+                        contentPadding = contentPadding,
+                        onSettingWritten = handleSettingWritten,
+                        onBack = ::popRoute,
+                        contextUsage = liveContextUsage,
+                        activeModelLabel = liveModelLabel,
+                        isCompacting = isCompacting,
+                        onRunCompaction = onRunCompaction,
+                        availableModels = availableModels,
+                        onLoadAvailableModels = onLoadAvailableModels,
+                        highlightKey = route.highlightKey,
+                    )
+
+                    "retry" -> NetworkRetryScreen(
+                        store = activeStore,
+                        freshness = rowsEpoch,
+                        contentPadding = contentPadding,
+                        onSettingWritten = handleSettingWritten,
+                        onBack = ::popRoute,
+                        highlightKey = route.highlightKey,
+                    )
+
+                    "resources" -> PackageCommandOptionsScreen(
+                        store = activeStore,
+                        freshness = rowsEpoch,
+                        contentPadding = contentPadding,
+                        onSettingWritten = handleSettingWritten,
+                        onBack = ::popRoute,
+                        onRestartEngine = { restartPrompt = true },
+                        highlightKey = route.highlightKey,
+                    )
+
+                    else -> SettingsGroupScreen(
+                        groupId = route.groupId,
+                        store = activeStore,
+                        freshness = rowsEpoch,
+                        contentPadding = contentPadding,
+                        onBack = ::popRoute,
+                        highlightKey = route.highlightKey,
                         knownThemes = knownThemes,
                         themeNotes = themeNotes,
                         themeError = themeError,
@@ -649,58 +545,41 @@ fun PiSettingsStack(
                     )
                 }
 
-                route == "resources" -> app.pi.ui.resources.ResourcesHubScreen(
-                    contentPadding = contentPadding,
-                    startOnProject = resourcesProject,
-                    onBack = { resources = false },
-                    access = extensionsAccess,
-                    advanced = advanced,
-                    onOpenMcp = { mcp = true },
-                    onOpenCommandSettings = {
-                        groupId = "resources"
-                        highlightKey = null
-                    },
-                    onSettingsSynced = {
-                        onExternalSettingsWrite()
-                        writeEpoch++
-                    },
-                )
-
-                else -> SettingsHome(
+                PiSettingsRoute.Home -> SettingsHome(
                     store = activeStore,
                     contentPadding = contentPadding,
                     onBack = onBack,
                     freshness = rowsEpoch,
                     onOpenGroup = { id ->
                         if (id == "resources") {
-                            resources = true
+                            replaceFromHome(PiSettingsRoute.Resources())
                         } else {
-                            groupId = id
-                            highlightKey = null
+                            replaceFromHome(PiSettingsRoute.Group(id))
                         }
                     },
                     onOpenKey = openSetting,
                     onOpenModels = openModelFlow,
                     activeModelLabel = liveModelLabel,
-                    onOpenRuntime = { runtimeScreen = true },
+                    onOpenRuntime = { replaceFromHome(PiSettingsRoute.Runtime) },
                     runtimeSummary = runtimeHomeSummary,
-                    onOpenMcp = { mcp = true },
+                    onOpenMcp = { replaceFromHome(PiSettingsRoute.Mcp) },
                     onOpenUpdate = { updateSheetOpen = true },
                     updateOutcome = updateOutcome,
                     onOpenTerminal = onOpenTerminal,
-                    onOpenDeviceCapabilities = { deviceCapabilities = true },
-                    onOpenLicenses = { licenses = true },
+                    onOpenDeviceCapabilities = { replaceFromHome(PiSettingsRoute.DeviceCapabilities) },
+                    onOpenLicenses = { replaceFromHome(PiSettingsRoute.Licenses) },
                 )
             }
         }
-        if (piWidthClass().isTwoPane && routeKey.first != "resources") {
+
+        if (piWidthClass().isTwoPane && topRoute !is PiSettingsRoute.Resources) {
             PiTwoPane(
-                showDetail = routeKey.first != "home",
-                list = { pane -> Box(pane) { routePane("home") } },
+                showDetail = topRoute != PiSettingsRoute.Home,
+                list = { pane -> Box(pane) { renderRoute(PiSettingsRoute.Home) } },
                 detail = { pane ->
                     Box(pane) {
-                        if (routeKey.first != "home") {
-                            routePane(routeKey.first)
+                        if (topRoute != PiSettingsRoute.Home) {
+                            renderRoute(topRoute)
                         } else {
                             app.pi.ui.theme.PiTwoPaneEmptyDetail(
                                 scene = app.pi.ui.components.PiIllustrationScene.Models,
@@ -715,63 +594,27 @@ fun PiSettingsStack(
                 },
             )
         } else {
-            val targetNavStack: List<PiSettingsRoute> = remember(routeKey, currentGroup, highlightKey, modelsInitialProvider, modelsInitialScoped, resources) {
-                buildList {
-                    add(PiSettingsRoute.Home)
-                    if (resources && routeKey.first != "resources") {
-                        add(PiSettingsRoute.Resources)
-                    }
-                    when (routeKey.first) {
-                        "home" -> Unit
-                        "resources" -> add(PiSettingsRoute.Resources)
-                        "mcp" -> add(PiSettingsRoute.Mcp)
-                        "licenses" -> add(PiSettingsRoute.Licenses)
-                        "runtime" -> add(PiSettingsRoute.Runtime)
-                        "models" -> add(PiSettingsRoute.Models(modelsInitialProvider, modelsInitialScoped))
-                        "device" -> add(PiSettingsRoute.DeviceCapabilities)
-                        "resources-options" -> add(PiSettingsRoute.Group("resources", highlightKey))
-                        else -> add(PiSettingsRoute.Group(currentGroup ?: routeKey.first.removePrefix("group:"), highlightKey))
-                    }
-                }
-            }
-            val settingsNavBackStack = rememberNavBackStack(PiSettingsRoute.Home)
-            LaunchedEffect(targetNavStack) {
-                var prefix = 0
-                while (
-                    prefix < settingsNavBackStack.size &&
-                    prefix < targetNavStack.size &&
-                    settingsNavBackStack[prefix] == targetNavStack[prefix]
-                ) {
-                    prefix++
-                }
-                while (settingsNavBackStack.size > prefix) {
-                    settingsNavBackStack.removeAt(settingsNavBackStack.lastIndex)
-                }
-                for (i in prefix until targetNavStack.size) {
-                    settingsNavBackStack.add(targetNavStack[i])
-                }
-            }
             SharedTransitionLayout {
                 val sharedScope = this
-                val renderEntry: @Composable (String) -> Unit = { id ->
+                val renderEntry: @Composable (PiSettingsRoute) -> Unit = { route ->
+                    val keyId = sharedKeyId(route)
                     CompositionLocalProvider(
                         LocalPiSharedScope provides PiSharedScope(
                             sharedScope,
                             LocalNavAnimatedContentScope.current,
                         ),
-                        LocalPiSharedKey provides if (id == "home") null else PiSharedKeys.settingsRow(id),
+                        LocalPiSharedKey provides keyId?.let { PiSharedKeys.settingsRow(it) },
                     ) {
                         Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
-                            routePane(id)
+                            renderRoute(route)
                         }
                     }
                 }
                 NavDisplay(
-                    backStack = settingsNavBackStack,
+                    backStack = settingsBackStack,
                     onBack = {
-                        if (settingsNavBackStack.size > 1) {
-                            settingsNavBackStack.removeLastOrNull()
-                            popSettingsLevel()
+                        if (settingsBackStack.size > 1) {
+                            settingsBackStack.removeLastOrNull()
                         }
                     },
                     sharedTransitionScope = sharedScope,
@@ -783,21 +626,14 @@ fun PiSettingsStack(
                     popTransitionSpec = { PiNavTransition.horizontal(forward = false) },
                     predictivePopTransitionSpec = { PiNavTransition.predictivePop() },
                     entryProvider = entryProvider {
-                        entry<PiSettingsRoute.Home> { renderEntry("home") }
-                        entry<PiSettingsRoute.Models> { renderEntry("models") }
-                        entry<PiSettingsRoute.Resources> { renderEntry("resources") }
-                        entry<PiSettingsRoute.Mcp> { renderEntry("mcp") }
-                        entry<PiSettingsRoute.Runtime> { renderEntry("runtime") }
-                        entry<PiSettingsRoute.DeviceCapabilities> { renderEntry("device") }
-                        entry<PiSettingsRoute.Licenses> { renderEntry("licenses") }
-                        entry<PiSettingsRoute.Group> { key ->
-                            val id = when (key.groupId) {
-                                "tools", "prompts", "appearance", "messages", "compaction", "retry" -> key.groupId
-                                "resources" -> "resources-options"
-                                else -> "group:${key.groupId}"
-                            }
-                            renderEntry(id)
-                        }
+                        entry<PiSettingsRoute.Home> { renderEntry(it) }
+                        entry<PiSettingsRoute.Models> { renderEntry(it) }
+                        entry<PiSettingsRoute.Resources> { renderEntry(it) }
+                        entry<PiSettingsRoute.Mcp> { renderEntry(it) }
+                        entry<PiSettingsRoute.Runtime> { renderEntry(it) }
+                        entry<PiSettingsRoute.DeviceCapabilities> { renderEntry(it) }
+                        entry<PiSettingsRoute.Licenses> { renderEntry(it) }
+                        entry<PiSettingsRoute.Group> { renderEntry(it) }
                     },
                 )
             }

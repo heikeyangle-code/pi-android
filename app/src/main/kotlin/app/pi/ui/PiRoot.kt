@@ -136,45 +136,6 @@ import app.pi.ui.navigation.navigateSingleTop
 import app.pi.ui.navigation.popToRoot
 
 /**
- * The three top-level destinations.
- *
- * There were four until the v2 refactor (`design/ui-refactor/03-navigation-decision.md`):
- * `会话` was dropped because a session *list* is a selector, not a place — pi
- * itself draws its session tree over the transcript, and the desktop habit is a
- * sheet or a drawer. `终端` was dropped for the opposite reason: the terminal is a
- * fallback entry point the user has declared unusable.
- *
- * **底栏在「会话主页」那一批里拆掉了**（用户裁决）：所有页面都不再有 `bottomBar`，
- * 工作区/设置改成顶栏入口 —— 会话页顶栏两个图标，对话页「⋯」菜单两项。这个枚举
- * 留着，因为目的地仍然只有三个，切目的地走的还是 `destinationName`。
- *
- * The start destination stays [Chat]: cold start is a new conversation.
- */
-enum class PiDestination {
-    Chat,
-
-    /**
-     * The project on screen: what this session is doing in its working directory —
-     * the directory itself, the files it has touched, the resources the directory
-     * carries, and any command still running. It replaced a full-screen terminal,
-     * which the user retired from the bar
-     * (`06-v2-construction-reference.md` §5) and which now has one plain row on the
-     * settings home.
-     */
-    Workbench,
-
-    Settings;
-
-    val label: String
-        get() = when (this) {
-            Chat -> tr("对话", "Chat")
-            Workbench -> tr("项目", "Project")
-            Settings -> tr("设置", "Settings")
-        }
-}
-
-
-/**
  * Which of the two views the session overlay opens on.
  *
  * `NavRequest.SessionTree` (pi's `/tree`, and the branch-summary row's tap) has to
