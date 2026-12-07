@@ -97,6 +97,8 @@ import app.pi.protocol.PiResponses
 import app.pi.ui.chat.thinkingLabelOf
 import app.pi.ui.components.PiContextRing
 import app.pi.ui.components.PiDepth
+import app.pi.ui.components.PiGlassSurfaceBackdrop
+import app.pi.ui.components.LocalPiBackdrop
 import app.pi.ui.components.PiHaptic
 import app.pi.ui.components.PiIcon
 import app.pi.ui.components.PiIconSize
@@ -250,30 +252,12 @@ internal fun Composer(
 
     val isDark = PiTheme.isDark
     val elevatedBase = MaterialTheme.colorScheme.surfaceContainerHigh
-    val surfaceBrush = remember(elevatedBase, palette.pageBg, isDark) {
-        if (isDark) {
-            Brush.verticalGradient(
-                colors = listOf(
-                    lerp(elevatedBase, Color.White, 0.075f),
-                    elevatedBase,
-                    lerp(elevatedBase, Color.Black, 0.06f),
-                ),
-            )
-        } else {
-            Brush.verticalGradient(
-                colors = listOf(
-                    lerp(elevatedBase, Color.White, 0.62f),
-                    elevatedBase,
-                    lerp(elevatedBase, palette.pageBg, 0.05f),
-                ),
-            )
-        }
-    }
+    val backdrop = LocalPiBackdrop.current
     val shadowRadius = if (isDark) 12.dp else 7.dp
     val shadowOffsetY = if (isDark) 2.dp else 1.dp
     val shadowAlpha = if (isDark) 0.30f else 0.042f
 
-    Column(
+    Box(
         modifier = Modifier
             .fillMaxWidth()
             .dropShadow(
@@ -286,42 +270,56 @@ internal fun Composer(
                 ),
             )
             .clip(inputShape)
-            .background(surfaceBrush, inputShape)
-            .animateContentSize(animationSpec = PiMotion.gentle())
-            .drawWithContent {
-                drawContent()
-                val factor = pulseState?.value ?: 1f
-                val strokePx = borderWidth.toPx()
-                val half = strokePx / 2f
-                val radiusPx = (PiSpacing.composerRadius.toPx() - half).coerceAtLeast(0f)
-                if (!isBash) {
-                    val topRimAlpha = if (isDark) 0.18f else 0.86f
-                    drawRoundRect(
-                        brush = Brush.verticalGradient(
-                            0f to Color.White.copy(alpha = topRimAlpha),
-                            0.38f to Color.Transparent,
-                            startY = 0f,
-                            endY = size.height,
-                        ),
-                        topLeft = Offset(0.5f, 0.5f),
-                        size = Size(size.width - 1f, size.height - 1f),
-                        cornerRadius = CornerRadius(
-                            (PiSpacing.composerRadius.toPx() - 0.5f).coerceAtLeast(0f),
-                            (PiSpacing.composerRadius.toPx() - 0.5f).coerceAtLeast(0f),
-                        ),
-                        style = Stroke(width = 0.9.dp.toPx()),
-                    )
-                }
-                val alpha = (borderColor.alpha * idleAlpha * factor).coerceIn(0.15f, 1f)
-                drawRoundRect(
-                    color = borderColor.copy(alpha = alpha),
-                    topLeft = Offset(half, half),
-                    size = Size(size.width - strokePx, size.height - strokePx),
-                    cornerRadius = CornerRadius(radiusPx, radiusPx),
-                    style = Stroke(width = strokePx),
-                )
-            },
+            .animateContentSize(animationSpec = PiMotion.gentle()),
     ) {
+        PiGlassSurfaceBackdrop(
+            state = backdrop,
+            shape = inputShape,
+            tintColor = elevatedBase,
+            blurRadius = 24.dp,
+            glassAlpha = if (isDark) 0.60f else 0.64f,
+            specularTopAlpha = if (isDark) 0.18f else 0.85f,
+            borderColor = null,
+            borderWidth = 0.dp,
+            modifier = Modifier.matchParentSize(),
+        )
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .drawWithContent {
+                    drawContent()
+                    val factor = pulseState?.value ?: 1f
+                    val strokePx = borderWidth.toPx()
+                    val half = strokePx / 2f
+                    val radiusPx = (PiSpacing.composerRadius.toPx() - half).coerceAtLeast(0f)
+                    if (!isBash) {
+                        val topRimAlpha = if (isDark) 0.18f else 0.86f
+                        drawRoundRect(
+                            brush = Brush.verticalGradient(
+                                0f to Color.White.copy(alpha = topRimAlpha),
+                                0.38f to Color.Transparent,
+                                startY = 0f,
+                                endY = size.height,
+                            ),
+                            topLeft = Offset(0.5f, 0.5f),
+                            size = Size(size.width - 1f, size.height - 1f),
+                            cornerRadius = CornerRadius(
+                                (PiSpacing.composerRadius.toPx() - 0.5f).coerceAtLeast(0f),
+                                (PiSpacing.composerRadius.toPx() - 0.5f).coerceAtLeast(0f),
+                            ),
+                            style = Stroke(width = 0.9.dp.toPx()),
+                        )
+                    }
+                    val alpha = (borderColor.alpha * idleAlpha * factor).coerceIn(0.15f, 1f)
+                    drawRoundRect(
+                        color = borderColor.copy(alpha = alpha),
+                        topLeft = Offset(half, half),
+                        size = Size(size.width - strokePx, size.height - strokePx),
+                        cornerRadius = CornerRadius(radiusPx, radiusPx),
+                        style = Stroke(width = strokePx),
+                    )
+                },
+        ) {
         // 1) Bash 模式横幅（仅在 `!` / `!!` 开头时平滑滑出）
         AnimatedVisibility(
             visible = isBash,
@@ -817,6 +815,7 @@ internal fun Composer(
                 }
             }
         }
+    }
     }
 }
 

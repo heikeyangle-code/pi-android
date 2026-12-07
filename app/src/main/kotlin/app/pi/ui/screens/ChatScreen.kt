@@ -20,6 +20,10 @@ import androidx.compose.ui.layout.onSizeChanged
 import app.pi.engine.PiEngineSession
 import app.pi.i18n.tr
 import app.pi.ui.components.PiDepth
+import app.pi.ui.components.rememberPiBackdropState
+import app.pi.ui.components.piBackdropSource
+import app.pi.ui.components.PiGlassEdgeScrim
+import app.pi.ui.components.LocalPiBackdrop
 import app.pi.ui.components.PiHaptic
 import app.pi.ui.components.PiIcons
 import app.pi.ui.components.piInteractiveSurface
@@ -1359,8 +1363,11 @@ internal fun ChatBody(
     val swipeEdgeGuardPx = with(density) { 24.dp.toPx() }
     val swipeTriggerPx = with(density) { 64.dp.toPx() }
 
+    val backdropState = rememberPiBackdropState()
+
     // 全高无界聊天画布：从屏幕最顶端（状态栏下方）一路铺到最底端（手势条区域），
-    // 顶部双悬浮胶囊与底部悬浮工作台上下对称叠在柔和渐隐羽化层之上。
+    // 消息流实时录制进 backdropState，上下双侧边缘与悬浮胶囊/输入框均呈现实时透字磨砂玻璃质感。
+    CompositionLocalProvider(LocalPiBackdrop provides backdropState) {
     Box(
         Modifier
             .fillMaxSize()
@@ -1395,6 +1402,12 @@ internal fun ChatBody(
                 }
             },
     ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(pageBackground)
+                    .piBackdropSource(backdropState),
+            ) {
             if (emptyTranscript) {
                 ChatEmptyWelcome(
                     modifier = Modifier
@@ -1660,6 +1673,8 @@ internal fun ChatBody(
             }
             }
 
+            }
+
             // Subtle top status capsule: shown ONLY while fetching an older active-branch page on
             // giant sessions (> 120 entries / > 6 MiB) or when a fetch failed and can be retried.
             // Floating outside LazyColumn so item indices and key anchoring are never disturbed.
@@ -1700,29 +1715,22 @@ internal fun ChatBody(
                 }
             }
 
-            // 底部 7 阶平滑 Smoothstep 渐隐羽化层：消除 4 段折线断层感，让消息液态淡出在悬浮工作台后方。
+            // 底部实时透字磨砂玻璃羽化带：消息滚至输入框后方与小白条底部时柔焦透出，无遮挡死墙。
             val edgeFeather = 38.dp
-            Box(
+            val bottomScrimHeight = dockHeightDp + edgeFeather
+            val bottomFeatherFraction = remember(bottomScrimHeight) {
+                (edgeFeather / bottomScrimHeight).coerceIn(0.18f, 0.55f)
+            }
+            PiGlassEdgeScrim(
+                state = backdropState,
+                isTop = false,
+                tintColor = pageBackground,
+                isDark = PiTheme.isDark,
+                featherFraction = bottomFeatherFraction,
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
-                    .height(dockHeightDp + edgeFeather)
-                    .drawBehind {
-                        val h = size.height
-                        if (h <= 0f) return@drawBehind
-                        val f = (edgeFeather.toPx() / h).coerceIn(0.12f, 0.52f)
-                        drawRect(
-                            brush = Brush.verticalGradient(
-                                0f to pageBackground.copy(alpha = 0f),
-                                (f * 0.28f) to pageBackground.copy(alpha = 0.10f),
-                                (f * 0.58f) to pageBackground.copy(alpha = 0.30f),
-                                (f * 0.88f) to pageBackground.copy(alpha = 0.62f),
-                                f to pageBackground.copy(alpha = 0.86f),
-                                (f + (1f - f) * 0.32f) to pageBackground.copy(alpha = 0.98f),
-                                1f to pageBackground,
-                            ),
-                        )
-                    },
+                    .height(bottomScrimHeight),
             )
 
             val showDown = !following && (canScrollForward || unseenRows > 0)
@@ -1789,32 +1797,23 @@ internal fun ChatBody(
             }
             }
 
-            // 顶部 7 阶平滑 Smoothstep 渐隐羽化层：与底部羽化严格镜像呼应，无断层带。
+            // 顶部实时透字磨砂玻璃羽化带：与底部镜像呼应，滚到状态栏与胶囊背后的文字柔焦透出。
             val statusTopDp = with(density) { statusTopPx.toDp() }
             val topFeather = 36.dp
             val topScrimHeight = (statusTopDp + topFeather).coerceAtMost(topChromeHeightDp + 10.dp)
-            Box(
+            val topFeatherFraction = remember(topScrimHeight) {
+                (topFeather / topScrimHeight).coerceIn(0.28f, 0.65f)
+            }
+            PiGlassEdgeScrim(
+                state = backdropState,
+                isTop = true,
+                tintColor = pageBackground,
+                isDark = PiTheme.isDark,
+                featherFraction = topFeatherFraction,
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .fillMaxWidth()
-                    .height(topScrimHeight)
-                    .drawBehind {
-                        val h = size.height
-                        if (h <= 0f) return@drawBehind
-                        val s = (statusTopPx.toFloat() / h).coerceIn(0.18f, 0.62f)
-                        val rem = 1f - s
-                        drawRect(
-                            brush = Brush.verticalGradient(
-                                0f to pageBackground.copy(alpha = 0.97f),
-                                (s * 0.72f) to pageBackground.copy(alpha = 0.90f),
-                                s to pageBackground.copy(alpha = 0.72f),
-                                (s + rem * 0.28f) to pageBackground.copy(alpha = 0.44f),
-                                (s + rem * 0.55f) to pageBackground.copy(alpha = 0.20f),
-                                (s + rem * 0.78f) to pageBackground.copy(alpha = 0.06f),
-                                1f to pageBackground.copy(alpha = 0f),
-                            ),
-                        )
-                    },
+                    .height(topScrimHeight),
             )
 
             // 悬浮顶部双胶囊 + 可选查找浮条 + 扩展 header（高度实时回写给列表顶部留白，首条消息永远零遮挡）
@@ -2348,6 +2347,7 @@ internal fun ChatBody(
                     )
                 }
             }
+    }
     }
 
     ChatSheetHost(sheet = sheet, onSheet = { sheet = it }, state = state, session = session)

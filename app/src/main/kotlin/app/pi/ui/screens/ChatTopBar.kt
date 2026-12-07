@@ -56,6 +56,13 @@ import app.pi.ui.PiEngineStatusDot
 import app.pi.ui.chat.ChatAction
 import app.pi.ui.chat.activity.ActivityDisplayMode
 import app.pi.ui.components.PiDepth
+import app.pi.ui.theme.StateTone
+import app.pi.ui.components.PiGlassSurfaceBackdrop
+import app.pi.ui.components.LocalPiSheetDismiss
+import app.pi.ui.components.LocalPiBackdrop
+import androidx.compose.ui.unit.DpOffset
+import androidx.compose.ui.graphics.shadow.Shadow
+import androidx.compose.ui.draw.dropShadow
 import app.pi.ui.components.PiHaptic
 import app.pi.ui.components.PiIcon
 import app.pi.ui.components.PiIconSize
@@ -63,6 +70,7 @@ import app.pi.ui.components.PiIcons
 import app.pi.ui.components.PiSheet
 import app.pi.ui.components.PiType
 import app.pi.ui.components.piClickable
+import app.pi.ui.components.piInteractiveBackground
 import app.pi.ui.components.piPressScale
 import app.pi.ui.components.piInteractiveSurface
 import app.pi.ui.components.piSurface
@@ -154,7 +162,12 @@ internal fun ChatTopBar(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     PiSidebarBarsGlyph(color = palette.dim)
-                    PiEngineStatusDot(statusLabel = engineLabel)
+                    val engineTone = engineStateTone(engineLabel)
+                    val showStatusDot = engineTone == StateTone.Error ||
+                        engineLabel == tr("启动中", "Starting")
+                    if (showStatusDot) {
+                        PiEngineStatusDot(statusLabel = engineLabel)
+                    }
                     Column(
                         modifier = Modifier.weight(1f, fill = false),
                         verticalArrangement = Arrangement.spacedBy(1.5.dp, Alignment.CenterVertically),
@@ -345,18 +358,32 @@ private fun FloatingTopCapsule(
 ) {
     val palette = PiTheme.palette
     val isDark = PiTheme.isDark
+    val backdrop = LocalPiBackdrop.current
+    val capsuleShape = RoundedCornerShape(21.dp)
+    val shadowRadius = if (isDark) (if (scrolled) 14.dp else 9.dp) else (if (scrolled) 9.dp else 5.dp)
+    val shadowAlpha = if (isDark) (if (scrolled) 0.38f else 0.24f) else (if (scrolled) 0.065f else 0.038f)
     Box(
-        modifier = modifier.piSurface(
-            depth = PiDepth.Floating,
-            shape = RoundedCornerShape(21.dp),
-            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-            elevation = if (isDark) (if (scrolled) 16.dp else 10.dp) else (if (scrolled) 10.dp else 6.dp),
-            shadowAlpha = if (isDark) (if (scrolled) 0.44f else 0.28f) else (if (scrolled) 0.072f else 0.042f),
-            rimTopAlpha = if (isDark) (if (scrolled) 0.20f else 0.14f) else (if (scrolled) 0.80f else 0.62f),
-            borderWidth = 0.75.dp,
-            surfaceAlpha = if (isDark) 0.94f else 0.96f,
+        modifier = modifier.dropShadow(
+            shape = capsuleShape,
+            shadow = Shadow(
+                radius = shadowRadius,
+                color = Color.Black.copy(alpha = shadowAlpha),
+                spread = 0.dp,
+                offset = DpOffset(0.dp, 1.5.dp),
+            ),
         ),
     ) {
+        PiGlassSurfaceBackdrop(
+            state = backdrop,
+            shape = capsuleShape,
+            tintColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            blurRadius = 22.dp,
+            glassAlpha = if (isDark) 0.56f else 0.60f,
+            specularTopAlpha = if (isDark) (if (scrolled) 0.22f else 0.15f) else (if (scrolled) 0.82f else 0.66f),
+            borderColor = palette.borderMuted.copy(alpha = if (isDark) 0.52f else 0.45f),
+            borderWidth = 0.65.dp,
+            modifier = Modifier.matchParentSize(),
+        )
         content()
     }
 }
@@ -460,8 +487,8 @@ private fun PiTerminalGlyph(color: Color) {
 
 @Composable
 private fun PiSidebarBarsGlyph(color: Color) {
-    Canvas(modifier = Modifier.size(width = 12.dp, height = 10.dp)) {
-        val stroke = 1.35.dp.toPx()
+    Canvas(modifier = Modifier.size(width = 14.5.dp, height = 11.dp)) {
+        val stroke = 1.5.dp.toPx()
         val inset = stroke * 0.5f
         val topY = inset + 0.5.dp.toPx()
         val midY = size.height * 0.5f
@@ -553,30 +580,52 @@ private fun ChatCommandCenterSheet(
                         }
                     }
                 }
-                Row(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(999.dp))
-                        .background(app.pi.ui.components.PiSheetChromeMetrics.sheetControlBg)
-                        .border(
-                            PiSpacing.hairlineThin,
-                            MaterialTheme.colorScheme.outlineVariant.copy(alpha = if (isDark) 0.55f else 0.72f),
-                            RoundedCornerShape(999.dp),
-                        )
-                        .padding(horizontal = 9.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                ) {
-                    Box(
+                val showSheetStatus = engineStateTone(engineLabel) != StateTone.Success
+                if (showSheetStatus) {
+                    Row(
                         modifier = Modifier
-                            .size(6.dp)
-                            .clip(CircleShape)
-                            .background(statusColor),
-                    )
-                    Text(
-                        text = engineLabel,
-                        style = PiTheme.text.meta,
-                        color = palette.muted,
-                        maxLines = 1,
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(app.pi.ui.components.PiSheetChromeMetrics.sheetControlBg)
+                            .border(
+                                PiSpacing.hairlineThin,
+                                MaterialTheme.colorScheme.outlineVariant.copy(alpha = if (isDark) 0.55f else 0.72f),
+                                RoundedCornerShape(999.dp),
+                            )
+                            .padding(horizontal = 9.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(6.dp)
+                                .clip(CircleShape)
+                                .background(statusColor),
+                        )
+                        Text(
+                            text = engineLabel,
+                            style = PiTheme.text.meta,
+                            color = palette.muted,
+                            maxLines = 1,
+                        )
+                    }
+                }
+                val sheetDismiss = LocalPiSheetDismiss.current
+                Box(
+                    modifier = Modifier
+                        .size(34.dp)
+                        .piInteractiveBackground(
+                            color = app.pi.ui.components.PiSheetChromeMetrics.sheetControlBg,
+                            shape = CircleShape,
+                            pressedScale = PiMotion.pressScaleStrong,
+                            haptic = PiHaptic.Tick,
+                        ) { (sheetDismiss ?: onDismiss)() },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    PiIcon(
+                        icon = PiIcons.Close,
+                        size = PiIconSize.Control,
+                        tint = palette.muted,
+                        contentDescription = tr("关闭", "Close"),
                     )
                 }
             }
