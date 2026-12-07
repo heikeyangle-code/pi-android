@@ -139,7 +139,7 @@ fun ErrorBlock(
         ErrorText.Kind.Truncated -> {
             val tone = palette.warning
             val cardBg = remember(palette, tone) { lerp(palette.cardBg, tone, 0.048f) }
-            val shape = PiShapes.cardInner
+            val shape = PiShapes.card
             BlockColumn(modifier) {
                 Surface(
                     color = Color.Transparent,
@@ -227,7 +227,7 @@ fun ErrorBlock(
 
     val tone = palette.error
     val cardBg = remember(palette, tone) { lerp(palette.cardBg, tone, 0.048f) }
-    val shape = PiShapes.cardInner
+    val shape = PiShapes.card
 
     ToolActionMenu(command = null, output = copyText, fullOutputPath = null) {
         BlockColumn(modifier) {

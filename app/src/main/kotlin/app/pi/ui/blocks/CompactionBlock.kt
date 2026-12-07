@@ -125,7 +125,7 @@ fun CompactionBlock(
                     .fillMaxWidth()
                     .piSurface(
                         depth = PiDepth.Flat,
-                        shape = PiShapes.cardInner,
+                        shape = PiShapes.card,
                         containerColor = bodyBg,
                         borderColor = borderColor,
                         borderWidth = PiSpacing.hairlineThin,

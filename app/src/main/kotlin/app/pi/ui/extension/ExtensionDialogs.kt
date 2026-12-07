@@ -4,6 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -273,37 +274,40 @@ private fun SelectSheetContent(
                 )
             }
         } else {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f, fill = false)
-                    .heightIn(max = SelectListMaxHeight)
-                    .piSurface(
-                        depth = PiDepth.Card,
-                        shape = shape,
-                        containerColor = PiSheetChromeMetrics.sheetCardBg,
-                        borderColor = palette.borderMuted.copy(alpha = 0.55f),
-                    ),
-            ) {
-                if (filtered.isEmpty()) {
+            if (filtered.isEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .piSurface(
+                            depth = PiDepth.Card,
+                            shape = shape,
+                            containerColor = PiSheetChromeMetrics.sheetCardBg,
+                            borderColor = palette.borderMuted.copy(alpha = 0.55f),
+                        )
+                        .padding(PiSpacing.cardPadding),
+                ) {
                     Text(
                         tr("没有匹配「$query」的选项。", "No options matching \"$query\"."),
                         style = PiTheme.text.meta,
                         color = palette.muted,
-                        modifier = Modifier.padding(PiSpacing.cardPadding),
                     )
-                } else {
-                    LazyColumn(Modifier.fillMaxWidth()) {
-                        itemsIndexed(filtered, key = { index, opt -> "$index:$opt" }, contentType = { _, _ -> "select_option" }) { index, option ->
-                            if (index > 0) {
-                                Box(
-                                    Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 14.dp)
-                                        .height(PiSpacing.hairlineThin)
-                                        .background(palette.borderMuted.copy(alpha = 0.40f)),
-                                )
-                            }
+                }
+            } else {
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f, fill = false)
+                        .heightIn(max = SelectListMaxHeight),
+                    verticalArrangement = Arrangement.spacedBy(app.pi.ui.components.PiCardGroupMetrics.itemGap),
+                ) {
+                    itemsIndexed(filtered, key = { index, opt -> "$index:$opt" }, contentType = { _, _ -> "select_option" }) { index, option ->
+                        app.pi.ui.components.PiCardGroupRow(
+                            position = app.pi.ui.components.PiCardGroupPosition.of(index, filtered.size),
+                            containerColor = PiSheetChromeMetrics.sheetCardBg,
+                            borderColor = palette.borderMuted.copy(alpha = 0.55f),
+                            contentPadding = PaddingValues(0.dp),
+                            lightweight = true,
+                        ) {
                             SelectOptionRow(dialog.id, option, onAnswer)
                         }
                     }

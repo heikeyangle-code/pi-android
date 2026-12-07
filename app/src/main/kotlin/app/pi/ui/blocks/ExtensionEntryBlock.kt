@@ -74,7 +74,7 @@ fun ExtensionEntryBlock(
                         .fillMaxWidth()
                         .piSurface(
                             depth = PiDepth.Flat,
-                            shape = PiShapes.cardInner,
+                            shape = PiShapes.card,
                             containerColor = palette.cardBg,
                             borderColor = palette.borderMuted.copy(alpha = 0.52f),
                             borderWidth = PiSpacing.hairlineThin,

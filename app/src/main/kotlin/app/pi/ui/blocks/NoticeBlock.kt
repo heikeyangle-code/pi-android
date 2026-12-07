@@ -141,7 +141,7 @@ fun NoticeBlock(
                     if (framed) {
                         Modifier.piSurface(
                             depth = PiDepth.Flat,
-                            shape = PiShapes.cardInner,
+                            shape = PiShapes.card,
                             containerColor = bg,
                             borderColor = borderColor,
                             borderWidth = PiSpacing.hairlineThin,

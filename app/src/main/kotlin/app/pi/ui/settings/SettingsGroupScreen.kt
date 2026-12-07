@@ -201,24 +201,26 @@ fun SettingsGroupScreen(
                         color = PiTheme.palette.muted,
                     )
                 }
-                PiSettingsCard(
+                app.pi.ui.components.PiCardGroup(
                     modifier = Modifier
                         .piStagger(index = index, key = section.title, played = played)
+                        .padding(horizontal = PiSettingsMetrics.pageHorizontal)
                         .padding(bottom = PiSettingsMetrics.groupGap),
                 ) {
-                    section.settings.forEachIndexed { index, setting ->
-                        if (index > 0) PiSettingsHairline()
-                        SettingSlot(
-                            setting = setting,
-                            store = store,
-                            freshness = freshness,
-                            valueOverrides = valueOverrides,
-                            detailOverrides = detailOverrides,
-                            highlighted = setting.key == highlightKey,
-                            onToggle = toggleRow,
-                            onOpen = openRow,
-                            onExplain = { explaining = it },
-                        )
+                    section.settings.forEach { setting ->
+                        item(key = setting.key, contentPadding = PaddingValues(0.dp)) {
+                            SettingSlot(
+                                setting = setting,
+                                store = store,
+                                freshness = freshness,
+                                valueOverrides = valueOverrides,
+                                detailOverrides = detailOverrides,
+                                highlighted = setting.key == highlightKey,
+                                onToggle = toggleRow,
+                                onOpen = openRow,
+                                onExplain = { explaining = it },
+                            )
+                        }
                     }
                 }
             }

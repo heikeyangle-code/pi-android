@@ -14,6 +14,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -36,6 +37,7 @@ import app.pi.ui.components.piClickable
 import app.pi.ui.components.piSurface
 import app.pi.ui.theme.PiMotion
 import app.pi.ui.theme.PiPalette
+import app.pi.ui.theme.PiShapes
 import app.pi.ui.theme.PiTheme
 
 /**
@@ -60,9 +62,9 @@ fun BashPanel(
         modifier = modifier
             .fillMaxWidth()
             .piSurface(
-                depth = if (run.running) PiDepth.Raised else PiDepth.Card,
-                shape = RoundedCornerShape(13.dp),
-                containerColor = palette.cardBg,
+                depth = if (run.running) PiDepth.Floating else PiDepth.Raised,
+                shape = PiShapes.card,
+                containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
                 borderColor = cardBorder,
                 borderWidth = 0.5.dp,
             ),

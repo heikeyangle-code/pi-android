@@ -157,15 +157,18 @@ fun LicensesScreen(
                                 color = PiTheme.palette.muted,
                             )
                         }
-                        PiSettingsCard {
-                            entries.forEachIndexed { index, notice ->
-                                if (index > 0) PiSettingsHairline()
-                                PiSettingsEntryRow(
-                                    title = notice.title,
-                                    supporting = null,
-                                    onClick = { open = notice },
-                                    monoTitle = true,
-                                )
+                        app.pi.ui.components.PiCardGroup(
+                            modifier = Modifier.padding(horizontal = PiSettingsMetrics.pageHorizontal),
+                        ) {
+                            entries.forEach { notice ->
+                                item(key = notice.file, contentPadding = PaddingValues(0.dp)) {
+                                    PiSettingsEntryRow(
+                                        title = notice.title,
+                                        supporting = null,
+                                        onClick = { open = notice },
+                                        monoTitle = true,
+                                    )
+                                }
                             }
                         }
                     }
