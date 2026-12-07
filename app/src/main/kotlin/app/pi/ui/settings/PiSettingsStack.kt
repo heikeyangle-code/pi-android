@@ -43,11 +43,16 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
-import androidx.activity.compose.PredictiveBackHandler
 import app.pi.ui.theme.PiNavTransition
-import app.pi.ui.theme.piPredictiveBackTransform
-import app.pi.ui.theme.rememberPiPredictiveBackState
-import kotlinx.coroutines.CancellationException
+import androidx.compose.foundation.background
+import androidx.compose.material3.MaterialTheme
+import androidx.lifecycle.viewmodel.navigation3.rememberViewModelStoreNavEntryDecorator
+import androidx.navigation3.runtime.entryProvider
+import androidx.navigation3.runtime.rememberNavBackStack
+import androidx.navigation3.runtime.rememberSaveableStateHolderNavEntryDecorator
+import androidx.navigation3.ui.LocalNavAnimatedContentScope
+import androidx.navigation3.ui.NavDisplay
+import app.pi.ui.navigation.PiSettingsRoute
 
 /**
  * The whole settings stack in one composable: level 0 home, level 1 group,
@@ -411,8 +416,6 @@ fun PiSettingsStack(
     }
     val hostActions: Map<String, () -> Unit> = emptyMap()
 
-    val settingsBack = rememberPiPredictiveBackState()
-    val settingsBackScope = rememberCoroutineScope()
     fun popSettingsLevel() {
         if (mcp) {
             mcp = false
@@ -433,13 +436,6 @@ fun PiSettingsStack(
             resources = false
         } else {
             onBack()
-        }
-    }
-    PredictiveBackHandler(enabled = true) { progress ->
-        try {
-            settingsBack.handle(progress, onCommit = ::popSettingsLevel)
-        } catch (_: CancellationException) {
-            settingsBackScope.launch { settingsBack.animateBackToRest() }
         }
     }
 
@@ -719,35 +715,91 @@ fun PiSettingsStack(
                 },
             )
         } else {
-            LaunchedEffect(routeKey) { settingsBack.resetImmediate() }
-            Box(
-                Modifier
-                    .fillMaxSize()
-                    .piPredictiveBackTransform(settingsBack),
-            ) {
-            SharedTransitionLayout {
-                AnimatedContent(
-                    targetState = routeKey,
-                    transitionSpec = {
-                        val forward = targetState.second >= initialState.second
-                        PiNavTransition.horizontal(forward = forward)
-                    },
-                    label = "settings-stack",
-                ) { (route, _) ->
-                    // Both states of the transition are inside this layout, and each is
-                    // inside its own visibility scope — which is the only arrangement in
-                    // which a shared element can exist. The key is the route being entered,
-                    // so the destination's top bar can pair with the row the user tapped
-                    // without every screen having to know its own route id. The home state
-                    // gets `null`: it has no detail title to travel to.
-                    CompositionLocalProvider(
-                        LocalPiSharedScope provides PiSharedScope(this@SharedTransitionLayout, this@AnimatedContent),
-                        LocalPiSharedKey provides if (route == "home") null else PiSharedKeys.settingsRow(route),
-                    ) {
-                        routePane(route)
+            val targetNavStack: List<PiSettingsRoute> = remember(routeKey, currentGroup, highlightKey, modelsInitialProvider, modelsInitialScoped, resources) {
+                buildList {
+                    add(PiSettingsRoute.Home)
+                    if (resources && routeKey.first != "resources") {
+                        add(PiSettingsRoute.Resources)
+                    }
+                    when (routeKey.first) {
+                        "home" -> Unit
+                        "resources" -> add(PiSettingsRoute.Resources)
+                        "mcp" -> add(PiSettingsRoute.Mcp)
+                        "licenses" -> add(PiSettingsRoute.Licenses)
+                        "runtime" -> add(PiSettingsRoute.Runtime)
+                        "models" -> add(PiSettingsRoute.Models(modelsInitialProvider, modelsInitialScoped))
+                        "device" -> add(PiSettingsRoute.DeviceCapabilities)
+                        "resources-options" -> add(PiSettingsRoute.Group("resources", highlightKey))
+                        else -> add(PiSettingsRoute.Group(currentGroup ?: routeKey.first.removePrefix("group:"), highlightKey))
                     }
                 }
             }
+            val settingsNavBackStack = rememberNavBackStack(PiSettingsRoute.Home)
+            LaunchedEffect(targetNavStack) {
+                var prefix = 0
+                while (
+                    prefix < settingsNavBackStack.size &&
+                    prefix < targetNavStack.size &&
+                    settingsNavBackStack[prefix] == targetNavStack[prefix]
+                ) {
+                    prefix++
+                }
+                while (settingsNavBackStack.size > prefix) {
+                    settingsNavBackStack.removeAt(settingsNavBackStack.lastIndex)
+                }
+                for (i in prefix until targetNavStack.size) {
+                    settingsNavBackStack.add(targetNavStack[i])
+                }
+            }
+            SharedTransitionLayout {
+                val sharedScope = this
+                val renderEntry: @Composable (String) -> Unit = { id ->
+                    CompositionLocalProvider(
+                        LocalPiSharedScope provides PiSharedScope(
+                            sharedScope,
+                            LocalNavAnimatedContentScope.current,
+                        ),
+                        LocalPiSharedKey provides if (id == "home") null else PiSharedKeys.settingsRow(id),
+                    ) {
+                        Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+                            routePane(id)
+                        }
+                    }
+                }
+                NavDisplay(
+                    backStack = settingsNavBackStack,
+                    onBack = {
+                        if (settingsNavBackStack.size > 1) {
+                            settingsNavBackStack.removeLastOrNull()
+                            popSettingsLevel()
+                        }
+                    },
+                    sharedTransitionScope = sharedScope,
+                    entryDecorators = listOf(
+                        rememberSaveableStateHolderNavEntryDecorator(),
+                        rememberViewModelStoreNavEntryDecorator(),
+                    ),
+                    transitionSpec = { PiNavTransition.horizontal(forward = true) },
+                    popTransitionSpec = { PiNavTransition.horizontal(forward = false) },
+                    predictivePopTransitionSpec = { PiNavTransition.predictivePop() },
+                    entryProvider = entryProvider {
+                        entry<PiSettingsRoute.Home> { renderEntry("home") }
+                        entry<PiSettingsRoute.Models> { renderEntry("models") }
+                        entry<PiSettingsRoute.Resources> { renderEntry("resources") }
+                        entry<PiSettingsRoute.Mcp> { renderEntry("mcp") }
+                        entry<PiSettingsRoute.Runtime> { renderEntry("runtime") }
+                        entry<PiSettingsRoute.DeviceCapabilities> { renderEntry("device") }
+                        entry<PiSettingsRoute.Licenses> { renderEntry("licenses") }
+                        entry<PiSettingsRoute.Group> { key ->
+                            val id = when (key.groupId) {
+                                "tools", "prompts", "appearance", "messages", "compaction", "retry" -> key.groupId
+                                "resources" -> "resources-options"
+                                else -> "group:${key.groupId}"
+                            }
+                            renderEntry(id)
+                        }
+                    },
+                )
             }
         }
     }

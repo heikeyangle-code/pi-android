@@ -468,7 +468,11 @@ fun ProjectScreen(
             else -> goHome()
         }
     }
-    PredictiveBackHandler(enabled = true) { progress ->
+    val hasInternalBack = (twoPane && viewer != null && !viewerDirty) ||
+        selectionMode ||
+        filterOpen ||
+        !atProjectRoot
+    PredictiveBackHandler(enabled = hasInternalBack) { progress ->
         try {
             projectBack.handle(progress, onCommit = ::popProjectLevel)
         } catch (_: CancellationException) {

@@ -9,7 +9,6 @@ import androidx.compose.ui.layout.layout
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.activity.compose.PredictiveBackHandler
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.RepeatMode
@@ -66,7 +65,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -126,6 +124,16 @@ import app.pi.ui.theme.stateToneColor
 import app.pi.ui.theme.PiNavTransition
 import app.pi.ui.theme.piPredictiveBackTransform
 import app.pi.ui.theme.rememberPiPredictiveBackState
+import androidx.compose.animation.ExperimentalSharedTransitionApi
+import androidx.compose.animation.SharedTransitionLayout
+import androidx.lifecycle.viewmodel.navigation3.rememberViewModelStoreNavEntryDecorator
+import androidx.navigation3.runtime.entryProvider
+import androidx.navigation3.runtime.rememberNavBackStack
+import androidx.navigation3.runtime.rememberSaveableStateHolderNavEntryDecorator
+import androidx.navigation3.ui.NavDisplay
+import app.pi.ui.navigation.PiRoute
+import app.pi.ui.navigation.navigateSingleTop
+import app.pi.ui.navigation.popToRoot
 
 /**
  * The three top-level destinations.
@@ -567,6 +575,7 @@ private val SEG_ITEM_GAP = 3.dp
 private val SEG_ITEM_HEIGHT = 32.dp
 private val SEG_ITEM_PADDING = 10.dp
 
+@OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
 fun PiRoot() {
     // The destination is saved by **name**, not by ordinal. The ordinal was safe
@@ -575,9 +584,8 @@ fun PiRoot() {
     // the one the user left (`会话` is gone, so an old `0` must not become `对话`
     // silently — it must become the start destination). A name that no longer
     // exists falls back to the start destination on its own.
-    var destinationName by rememberSaveable { mutableStateOf(PiDestination.Chat.name) }
-    val current = PiDestination.entries.firstOrNull { it.name == destinationName }
-        ?: PiDestination.Chat
+    val backStack = rememberNavBackStack(PiRoute.Chat)
+    val current = backStack.lastOrNull() as? PiRoute ?: PiRoute.Chat
 
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
@@ -618,10 +626,10 @@ fun PiRoot() {
     // 两条门都要能跳，所以这两个 lambda 在这里定义、往里传，而不是在各个屏里现写 ——
     // 这些屏的参数按 `===` 比较（strong skipping），而这个组合每收到一次 `UiState`
     // 发布就重组一次（流式期间约 200ms），字面量 lambda 会让整屏跟着重算。
-    val openChat: () -> Unit = remember {
+    val openChat: () -> Unit = remember(backStack) {
         {
             latestDismissIme()
-            destinationName = PiDestination.Chat.name
+            backStack.popToRoot(PiRoute.Chat)
         }
     }
 
@@ -651,7 +659,6 @@ fun PiRoot() {
     // the scroll state, the follow machine, the window, the search term/cursor, the
     // expansion flag and the paused/armed counters; the composer draft, `sheet` and
     // `overflow` stay plain `remember` and still reset on a switch.
-    val saveableStateHolder = rememberSaveableStateHolder()
 
     // A settings key a command asked to open (pi's `/scoped-models` — see
     // `NavRequest.SettingsFocus`). It lives here rather than inside the stack
@@ -686,18 +693,20 @@ fun PiRoot() {
     // 盖在覆盖层下面，用户得先返回一次才看得到（「点设置划两下返回才进去」）。
     // 所以这两个门先关覆盖层，再换目的地 —— `closeOverlay` 对没有覆盖层的调用是
     // 幂等的，对话页顶栏那两枚图标也走同一个 lambda。
-    val openWorkspace: () -> Unit = remember {
+    val openWorkspace: () -> Unit = remember(backStack) {
         {
             latestDismissIme()
             closeOverlay()
-            destinationName = PiDestination.Workbench.name
+            backStack.popToRoot(PiRoute.Chat)
+            backStack.navigateSingleTop(PiRoute.Workbench)
         }
     }
-    val openSettings: () -> Unit = remember {
+    val openSettings: () -> Unit = remember(backStack) {
         {
             latestDismissIme()
             closeOverlay()
-            destinationName = PiDestination.Settings.name
+            backStack.popToRoot(PiRoute.Chat)
+            backStack.navigateSingleTop(PiRoute.Settings)
         }
     }
 
@@ -707,11 +716,11 @@ fun PiRoot() {
     // 必须 `remember`：父级每收到一次 `UiState` 发布就重组（流式期间约 200 ms 一次），
     // 字面量 lambda 每次都换新实例，`SessionsScreen` 的参数按 `===` 比较，整屏（含列表行）
     // 都得跟着重算。
-    val openChatFromOverlay: () -> Unit = remember {
+    val openChatFromOverlay: () -> Unit = remember(backStack) {
         {
             latestDismissIme()
             closeOverlay()
-            destinationName = PiDestination.Chat.name
+            backStack.popToRoot(PiRoute.Chat)
         }
     }
 
@@ -745,7 +754,7 @@ fun PiRoot() {
     LaunchedEffect(pendingShare?.id) {
         if (pendingShare != null) {
             closeOverlay()
-            destinationName = PiDestination.Chat.name
+            backStack.popToRoot(PiRoute.Chat)
         }
     }
     var pendingTerminalCwd by remember { mutableStateOf<String?>(null) }
@@ -779,16 +788,18 @@ fun PiRoot() {
             }
             NavRequest.Chat -> {
                 closeOverlay()
-                destinationName = PiDestination.Chat.name
+                backStack.popToRoot(PiRoute.Chat)
             }
             NavRequest.Settings -> {
                 closeOverlay()
-                destinationName = PiDestination.Settings.name
+                backStack.popToRoot(PiRoute.Chat)
+                backStack.navigateSingleTop(PiRoute.Settings)
             }
             is NavRequest.SettingsFocus -> {
                 closeOverlay()
                 settingsFocus = navRequest.key
-                destinationName = PiDestination.Settings.name
+                backStack.popToRoot(PiRoute.Chat)
+                backStack.navigateSingleTop(PiRoute.Settings)
             }
             // pi's `/tree`: the *same* overlay as the session list, opened on its
             // second view. There is no separate tree overlay — one slot — so
@@ -826,24 +837,32 @@ fun PiRoot() {
     // contentPadding.calculateBottomPadding() 叠加在软键盘上方留出多余空白带。
     // 切屏瞬间若上一页软键盘尚在收起动画中（suppressStaleImePadding），暂缓挂载 Scaffold.imePadding()，
     // 彻底避免目标页（如设置页）先被退场中的输入法顶起、再猛地落回原位。
-    val ownIme = (current == PiDestination.Chat && overlayState == null) ||
+    val ownIme = (current == PiRoute.Chat && overlayState == null) ||
         overlayState?.slot == OverlaySlot.Terminal
     Scaffold(
         modifier = if (ownIme || suppressStaleImePadding) Modifier else Modifier.imePadding(),
     ) { padding ->
         Box(Modifier.fillMaxSize()) {
-            AnimatedContent(
-                targetState = current,
-                transitionSpec = {
-                    val forward = targetState.ordinal > initialState.ordinal
-                    PiNavTransition.horizontal(forward = forward)
-                },
-                label = "root-destination",
-            ) { dest ->
-                // 每个目的地自绘不透明底色，避免水平滑动过渡期间前后两屏互相透底发闪。
-                Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
-                when (dest) {
-                    PiDestination.Chat -> saveableStateHolder.SaveableStateProvider(dest.name) {
+            SharedTransitionLayout {
+                NavDisplay(
+                    backStack = backStack,
+                    onBack = {
+                        if (backStack.size > 1) {
+                            latestDismissIme()
+                            backStack.removeLastOrNull()
+                        }
+                    },
+                    sharedTransitionScope = this,
+                    entryDecorators = listOf(
+                        rememberSaveableStateHolderNavEntryDecorator(),
+                        rememberViewModelStoreNavEntryDecorator(),
+                    ),
+                    transitionSpec = { PiNavTransition.horizontal(forward = true) },
+                    popTransitionSpec = { PiNavTransition.horizontal(forward = false) },
+                    predictivePopTransitionSpec = { PiNavTransition.predictivePop() },
+                    entryProvider = entryProvider {
+                    entry<PiRoute.Chat> {
+                        Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
                         ChatScreen(
                             contentPadding = padding,
                             session = session,
@@ -856,7 +875,9 @@ fun PiRoot() {
                         )
                     }
 
-                    PiDestination.Workbench -> saveableStateHolder.SaveableStateProvider(dest.name) {
+                    }
+                    entry<PiRoute.Workbench> {
+                        Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
                         ProjectScreen(
                             contentPadding = padding,
                             session = session,
@@ -864,7 +885,9 @@ fun PiRoot() {
                         )
                     }
 
-                    PiDestination.Settings -> saveableStateHolder.SaveableStateProvider(dest.name) {
+                    }
+                    entry<PiRoute.Settings> {
+                        Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
                         val liveCompaction by remember(session) {
                             session.state.map { s ->
                                 val modelLabel = s.meta.model?.let { m ->
@@ -914,23 +937,23 @@ fun PiRoot() {
                             liveEngineState = { session.liveEngineState() },
                             activeGuestSystem = { session.activeGuestSystem() },
                             onSelectGuestSystem = { sys ->
-                                destinationName = PiDestination.Chat.name
+                                backStack.popToRoot(PiRoute.Chat)
                                 session.selectGuestSystem(sys)
                             },
                             onUninstallTermux = {
                                 if (session.activeGuestSystem() == app.pi.runtime.termux.GuestSystem.Termux) {
-                                    destinationName = PiDestination.Chat.name
+                                    backStack.popToRoot(PiRoute.Chat)
                                 }
                                 session.uninstallTermux()
                             },
                             onSelectRuntimeEngine = { engine -> session.selectRuntimeEngine(engine) },
                             onStartEngine = { session.boot() },
                             onRepairRuntime = {
-                                destinationName = PiDestination.Chat.name
+                                backStack.popToRoot(PiRoute.Chat)
                                 session.repairRuntime()
                             },
                             onRebuildRuntime = {
-                                destinationName = PiDestination.Chat.name
+                                backStack.popToRoot(PiRoute.Chat)
                                 session.boot(rebuild = true)
                             },
                             onExternalSettingsWrite = { session.invalidateSettingsCache() },
@@ -940,9 +963,10 @@ fun PiRoot() {
                             isCompacting = liveCompaction.third,
                             onRunCompaction = { session.compact() },
                         )
+                        }
                     }
-                }
-                }
+                    },
+                )
             }
 
             // 覆盖层平滑过渡：保留离场帧的 lastOverlay 播放退场动效，同时 closeOverlay() 保持立即终结。

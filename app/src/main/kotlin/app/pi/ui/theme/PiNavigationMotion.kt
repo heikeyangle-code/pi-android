@@ -69,6 +69,24 @@ object PiNavTransition {
                 .apply { targetContentZIndex = 0f }
         }
     }
+
+    /**
+     * Dual-page finger-tracking Predictive Back transition for Navigation 3 `NavDisplay`
+     * (`SeekableTransitionState`): the leaving top screen peels smoothly off with scale-down
+     * while the real underlying previous screen simultaneously glides and scales up from behind.
+     */
+    fun predictivePop(): ContentTransform =
+        (
+            slideInHorizontally(tween(durationMillis = 260, easing = PiMotion.decelerate)) { -(it * 0.14f).toInt() } +
+                scaleIn(tween(durationMillis = 260, easing = PiMotion.decelerate), initialScale = 0.94f) +
+                fadeIn(tween(durationMillis = 220, easing = PiMotion.decelerate))
+            )
+            .togetherWith(
+                slideOutHorizontally(tween(durationMillis = 260, easing = PiMotion.emphasized)) { (it * 0.34f).toInt() } +
+                    scaleOut(tween(durationMillis = 260, easing = PiMotion.emphasized), targetScale = 0.90f) +
+                    fadeOut(tween(durationMillis = 200, easing = PiMotion.accelerate)),
+            )
+            .apply { targetContentZIndex = 0f }
 }
 
 @Stable
