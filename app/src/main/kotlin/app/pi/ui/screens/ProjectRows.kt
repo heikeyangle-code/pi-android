@@ -252,14 +252,7 @@ internal fun WorkspaceEntryRow(
                     }
                 }
             } else if (entry.isDirectory) {
-                {
-                    PiIcon(
-                        PiIcons.ChevronRight,
-                        size = PiIconSize.Control,
-                        tint = palette.dim,
-                        contentDescription = null,
-                    )
-                }
+                null
             } else {
                 {
                     Text(

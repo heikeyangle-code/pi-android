@@ -34,7 +34,6 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -84,6 +83,7 @@ import app.pi.ui.guestHome
 import app.pi.ui.guestProjectsRoot
 import app.pi.ui.chat.RenameSessionDialog
 import app.pi.ui.components.PiCard
+import app.pi.ui.components.PiCardGroup
 import app.pi.ui.components.PiDepth
 import app.pi.ui.components.PiDialog
 import app.pi.ui.components.PiDialogAction
@@ -749,18 +749,18 @@ fun SessionsScreen(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            val isDark = PiTheme.isDark
-            PiCard(
+            val sheetCardBg = PiSheetChromeMetrics.sheetCardBg
+            PiCardGroup(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = PiSettingsMetrics.pageHorizontal)
                     .padding(bottom = 16.dp),
-                depth = PiDepth.Card,
-                shape = SESSION_CARD_SHAPE,
-                containerColor = PiSheetChromeMetrics.sheetCardBg,
-                borderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = if (isDark) 0.45f else 0.70f),
             ) {
-                Column(Modifier.fillMaxWidth()) {
+                item(
+                    key = "session-rename",
+                    containerColor = sheetCardBg,
+                    contentPadding = PaddingValues(0.dp),
+                ) {
                     SessionActionRow(
                         icon = PiIcons.Edit,
                         label = tr("重命名", "Rename"),
@@ -770,12 +770,13 @@ fun SessionsScreen(
                         actions = null
                         renaming = acting
                     }
-                    if (acting.file.isFile || acting.messageCount > 0) {
-                        HorizontalDivider(
-                            modifier = Modifier.padding(start = 58.dp),
-                            thickness = PiSpacing.hairlineThin,
-                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.50f),
-                        )
+                }
+                if (acting.file.isFile || acting.messageCount > 0) {
+                    item(
+                        key = "session-fork",
+                        containerColor = sheetCardBg,
+                        contentPadding = PaddingValues(0.dp),
+                    ) {
                         SessionActionRow(
                             icon = PiIcons.Tree,
                             label = if (isOtherProject) tr("分支到当前项目", "Fork into current project") else tr("分支为新会话", "Fork as new session"),
@@ -791,11 +792,12 @@ fun SessionsScreen(
                             onOpenChat()
                         }
                     }
-                    HorizontalDivider(
-                        modifier = Modifier.padding(start = 58.dp),
-                        thickness = PiSpacing.hairlineThin,
-                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.50f),
-                    )
+                }
+                item(
+                    key = "session-delete",
+                    containerColor = sheetCardBg,
+                    contentPadding = PaddingValues(0.dp),
+                ) {
                     SessionActionRow(
                         icon = PiIcons.Delete,
                         label = tr("删除会话", "Delete session"),
@@ -1081,7 +1083,7 @@ private fun SessionCardItem(
             modifier = Modifier
                 .fillMaxWidth()
                 .piSurface(
-                    depth = if (active) PiDepth.Card else PiDepth.Flat,
+                    depth = if (active) PiDepth.Raised else PiDepth.Card,
                     shape = SESSION_CARD_SHAPE,
                     containerColor = cardBg,
                     borderColor = cardBorder,

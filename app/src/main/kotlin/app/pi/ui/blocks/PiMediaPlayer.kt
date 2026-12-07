@@ -360,51 +360,70 @@ internal fun PiInlineMediaCard(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            val thumbShape = RoundedCornerShape(11.dp)
-            Box(
-                modifier = Modifier
-                    .size(width = 96.dp, height = 60.dp)
-                    .clip(thumbShape)
-                    .background(if (isAudio) palette.accent.copy(alpha = 0.14f) else CINEMA_BG)
-                    .border(0.5.dp, Color.White.copy(alpha = if (isDark) 0.12f else 0.20f), thumbShape),
-                contentAlignment = Alignment.Center,
-            ) {
-                val frame = thumb
-                if (frame != null && !frame.isRecycled) {
-                    Image(
-                        bitmap = frame.asImageBitmap(),
-                        contentDescription = file.name,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize(),
-                    )
-                    // 极轻暗角提升中央播放玻璃按钮辨识度，同时完全不遮挡画面细节（无角标秒数）
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(Color.Black.copy(alpha = 0.18f)),
-                    )
-                } else {
-                    Icon(
-                        imageVector = if (isAudio) PiIcons.Audio else PiIcons.Movie,
-                        contentDescription = null,
-                        tint = if (isAudio || isDraft) palette.accent else Color.White.copy(alpha = 0.65f),
-                        modifier = Modifier.size(22.dp),
-                    )
-                }
+            if (isAudio) {
+                val audioTileShape = RoundedCornerShape(14.dp)
                 Box(
                     modifier = Modifier
-                        .size(32.dp)
-                        .clip(CircleShape)
-                        .background(Color.Black.copy(alpha = 0.44f))
-                        .border(0.85.dp, Color.White.copy(alpha = 0.36f), CircleShape),
+                        .size(56.dp)
+                        .clip(audioTileShape)
+                        .background(palette.accent.copy(alpha = if (isDark) 0.16f else 0.12f))
+                        .border(0.75.dp, palette.accent.copy(alpha = if (isDark) 0.34f else 0.26f), audioTileShape),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
                         imageVector = PiIcons.Play,
                         contentDescription = tr("播放", "Play"),
-                        tint = Color.White,
-                        modifier = Modifier.size(18.dp),
+                        tint = palette.accent,
+                        modifier = Modifier.size(24.dp),
                     )
+                }
+            } else {
+                val thumbShape = RoundedCornerShape(11.dp)
+                Box(
+                    modifier = Modifier
+                        .size(width = 96.dp, height = 60.dp)
+                        .clip(thumbShape)
+                        .background(CINEMA_BG)
+                        .border(0.5.dp, Color.White.copy(alpha = if (isDark) 0.12f else 0.20f), thumbShape),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    val frame = thumb
+                    if (frame != null && !frame.isRecycled) {
+                        Image(
+                            bitmap = frame.asImageBitmap(),
+                            contentDescription = file.name,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                        // 极轻暗角提升中央播放玻璃按钮辨识度，同时完全不遮挡画面细节（无角标秒数）
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(Color.Black.copy(alpha = 0.18f)),
+                        )
+                    } else {
+                        Icon(
+                            imageVector = PiIcons.Movie,
+                            contentDescription = null,
+                            tint = if (isDraft) palette.accent else Color.White.copy(alpha = 0.65f),
+                            modifier = Modifier.size(22.dp),
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .size(32.dp)
+                            .clip(CircleShape)
+                            .background(Color.Black.copy(alpha = 0.44f))
+                            .border(0.85.dp, Color.White.copy(alpha = 0.36f), CircleShape),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = PiIcons.Play,
+                            contentDescription = tr("播放", "Play"),
+                            tint = Color.White,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
                 }
             }
 
