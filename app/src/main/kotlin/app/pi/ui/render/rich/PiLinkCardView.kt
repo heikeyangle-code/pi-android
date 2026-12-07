@@ -76,7 +76,7 @@ fun PiLinkCardView(
     modifier: Modifier = Modifier,
 ) {
     val palette = PiTheme.palette
-    val shape = PiShapes.cardInner
+    val shape = PiShapes.card
     val iconShape = RoundedCornerShape(10.dp)
     val clipboard = rememberPiClipboard()
     var copied by remember { mutableStateOf(false) }

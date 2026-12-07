@@ -12,11 +12,9 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -152,13 +150,13 @@ internal fun PiRichCodeBlock(
     Surface(
         color = Color.Transparent,
         contentColor = contentColorFor(cardSurface),
-        shape = PiShapes.cardInner,
+        shape = PiShapes.card,
         modifier = Modifier
             .fillMaxWidth()
             .padding(top = topPadding)
             .piSurface(
                 depth = PiDepth.Flat,
-                shape = PiShapes.cardInner,
+                shape = PiShapes.card,
                 containerColor = cardSurface,
                 borderColor = palette.borderMuted.copy(alpha = 0.58f),
                 borderWidth = 0.5.dp,
@@ -417,13 +415,13 @@ internal fun PiRichCardFrame(
     Surface(
         color = Color.Transparent,
         contentColor = contentColorFor(palette.cardBg),
-        shape = PiShapes.cardInner,
+        shape = PiShapes.card,
         modifier = Modifier
             .fillMaxWidth()
             .padding(top = topPadding)
             .piSurface(
                 depth = PiDepth.Flat,
-                shape = PiShapes.cardInner,
+                shape = PiShapes.card,
                 containerColor = palette.cardBg,
                 borderColor = palette.borderMuted.copy(alpha = 0.58f),
                 borderWidth = 0.5.dp,

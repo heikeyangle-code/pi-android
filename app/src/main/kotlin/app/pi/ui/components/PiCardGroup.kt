@@ -28,6 +28,7 @@ import androidx.compose.ui.unit.dp
 import app.pi.ui.theme.PiMotion
 import app.pi.ui.theme.PiShapes
 import app.pi.ui.theme.PiSpacing
+import androidx.compose.animation.animateContentSize
 
 /**
  * Expressive segmented rounded card group (20dp outer corners, 5dp inner corners, 2dp gap).
@@ -142,7 +143,9 @@ fun PiCardGroup(
     if (items.isEmpty()) return
 
     Column(
-        modifier = modifier.fillMaxWidth(),
+        modifier = modifier
+            .fillMaxWidth()
+            .animateContentSize(animationSpec = PiMotion.gentle()),
         verticalArrangement = Arrangement.spacedBy(itemGap),
     ) {
         items.forEachIndexed { index, entry ->

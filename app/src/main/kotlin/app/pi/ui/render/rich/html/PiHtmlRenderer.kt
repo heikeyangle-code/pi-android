@@ -3,7 +3,6 @@ package app.pi.ui.render.rich.html
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -11,7 +10,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -22,7 +20,6 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
@@ -63,7 +60,6 @@ import app.pi.ui.components.PiDepth
 import app.pi.ui.components.piSurface
 import app.pi.ui.theme.PiMonoFamily
 import app.pi.ui.theme.PiPalette
-import app.pi.ui.theme.PiProseFamily
 import app.pi.ui.theme.PiShapes
 import app.pi.ui.theme.PiTheme
 
@@ -587,7 +583,7 @@ private val PI_HTML_TABLE_CELL_WIDTH = 132.dp
 @Composable
 private fun HtmlTable(node: PiHtmlNode.Table, style: TextStyle) {
     val palette = PiTheme.palette
-    val shape = PiShapes.cardInner
+    val shape = PiShapes.card
     val scroll = rememberScrollState()
     Column(Modifier.fillMaxWidth()) {
         val caption = node.caption

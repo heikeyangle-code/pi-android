@@ -109,7 +109,7 @@ private val SUMMARY_CODE_CLOSE_REGEX = Regex("""</\s*code\s*>""", RegexOption.IG
 private val SUMMARY_STRIP_TAG_REGEX = Regex("""<[^>]+>""")
 private val SUMMARY_WHITESPACE_REGEX = Regex("""\s+""")
 
-private val DETAILS_CARD_SHAPE = PiShapes.cardInner
+private val DETAILS_CARD_SHAPE = PiShapes.card
 private val DETAILS_CHEVRON_SHAPE = RoundedCornerShape(6.dp)
 
 private val LEADING_DISCLOSURE_GLYPHS = setOf(

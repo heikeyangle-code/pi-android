@@ -1505,8 +1505,8 @@ internal fun PiImageViewerTap(link: String?, content: @Composable () -> Unit) {
 
 private val ALERT_CARD_SHAPE = RoundedCornerShape(topStart = 4.dp, bottomStart = 4.dp, topEnd = 12.dp, bottomEnd = 12.dp)
 private val BLOCKQUOTE_CARD_SHAPE = RoundedCornerShape(topStart = 4.dp, bottomStart = 4.dp, topEnd = 10.dp, bottomEnd = 10.dp)
-private val BLOCK_IMAGE_SHAPE = PiShapes.cardInner
-private val TABLE_CARD_SHAPE = PiShapes.cardInner
+private val BLOCK_IMAGE_SHAPE = PiShapes.card
+private val TABLE_CARD_SHAPE = PiShapes.card
 
 @Composable
 private fun PiTable(

@@ -43,7 +43,6 @@ import app.pi.ui.components.PiIconTile
 import app.pi.ui.components.PiIcons
 import app.pi.ui.components.PiSectionHeader
 import app.pi.ui.components.PiType
-import app.pi.ui.components.piClickable
 import app.pi.ui.components.piInteractiveSurface
 import app.pi.ui.theme.PiMotion
 import app.pi.ui.theme.PiShapes

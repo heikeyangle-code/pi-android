@@ -3,7 +3,6 @@ package app.pi.ui.screens
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
@@ -26,7 +25,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -36,7 +34,6 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -56,7 +53,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
@@ -64,7 +60,6 @@ import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
@@ -74,7 +69,6 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.pi.i18n.PiLocale
 import app.pi.i18n.tr
 import app.pi.protocol.PiResponses
-import app.pi.runtime.GuestWorkspacePath
 import app.pi.runtime.WorkspaceChoice
 import app.pi.runtime.WorkspaceStore
 import app.pi.session.SessionSort
@@ -112,7 +106,6 @@ import app.pi.ui.components.PiSkeletonCard
 import app.pi.ui.components.PiTactile
 import app.pi.ui.components.PiType
 import app.pi.ui.components.piClickable
-import app.pi.ui.components.piInteractiveSurface
 import app.pi.ui.components.piSurface
 import app.pi.ui.components.rememberPiShimmerPhase
 import app.pi.ui.settings.PiSettingsMetrics
@@ -127,6 +120,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
+import app.pi.ui.components.PiChip
+import app.pi.ui.components.PiTextField
 
 private data class SessionsOverlaySlice(
     val sessionFile: String?,
@@ -935,72 +930,42 @@ private fun SessionsEmpty(
 
 @Composable
 private fun SessionSearchField(query: String, loading: Boolean, onChange: (String) -> Unit, error: String?) {
-    val isDark = PiTheme.isDark
     // 本地独立状态：避免后台全文索引回流触发重组时打断中文拼音 IME 组合态。
     var localInput by remember { mutableStateOf(query) }
     LaunchedEffect(query) {
         if (query.isEmpty() && localInput.isNotEmpty()) localInput = ""
     }
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(
-                start = PiSettingsMetrics.pageHorizontal,
-                end = PiSettingsMetrics.pageHorizontal,
-                top = 6.dp,
-                bottom = 8.dp,
-            ),
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(min = 42.dp)
-                .piSurface(
-                    depth = PiDepth.Flat,
-                    shape = RoundedCornerShape(13.dp),
-                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-                    borderColor = when {
-                        error != null -> PiTheme.palette.error.copy(alpha = 0.65f)
-                        localInput.isNotEmpty() -> PiTheme.palette.accent.copy(alpha = 0.40f)
-                        else -> MaterialTheme.colorScheme.outlineVariant.copy(alpha = if (isDark) 0.45f else 0.68f)
-                    },
-                    borderWidth = if (error != null || localInput.isNotEmpty()) 1.dp else PiSpacing.hairlineThin,
-                ),
-            propagateMinConstraints = true,
-        ) {
+    PiTextField(
+        value = localInput,
+        onValueChange = { next ->
+            localInput = next
+            onChange(next)
+        },
+        modifier = Modifier.padding(
+            start = PiSettingsMetrics.pageHorizontal,
+            end = PiSettingsMetrics.pageHorizontal,
+            top = 6.dp,
+            bottom = 8.dp,
+        ),
+        placeholder = tr("搜索会话、内容或目录…", "Search sessions, content, or folder…"),
+        supporting = error,
+        isError = error != null,
+        singleLine = true,
+        minHeight = 42.dp,
+        shape = PiShapes.card,
+        leading = {
+            PiIcon(
+                PiIcons.Search,
+                size = PiIconSize.Control,
+                tint = if (localInput.isNotEmpty()) PiTheme.palette.accent else PiTheme.palette.muted,
+                contentDescription = null,
+            )
+        },
+        trailing = {
             Row(
-                modifier = Modifier.padding(horizontal = 13.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(9.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                PiIcon(
-                    PiIcons.Search,
-                    size = PiIconSize.Control,
-                    tint = if (localInput.isNotEmpty()) PiTheme.palette.accent else PiTheme.palette.muted,
-                    contentDescription = null,
-                )
-                Box(Modifier.weight(1f)) {
-                    if (localInput.isEmpty()) {
-                        Text(
-                            tr("搜索会话、内容或目录…", "Search sessions, content, or folder…"),
-                            style = PiTheme.text.prose,
-                            color = PiTheme.palette.muted,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                    BasicTextField(
-                        value = localInput,
-                        onValueChange = { next ->
-                            localInput = next
-                            onChange(next)
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                        singleLine = true,
-                        textStyle = PiTheme.text.prose.copy(color = MaterialTheme.colorScheme.onSurface),
-                        cursorBrush = SolidColor(PiTheme.palette.accent),
-                    )
-                }
                 if (loading) {
                     Text(
                         tr("索引中…", "Indexing…"),
@@ -1033,18 +998,8 @@ private fun SessionSearchField(query: String, loading: Boolean, onChange: (Strin
                     }
                 }
             }
-        }
-        if (error != null) {
-            Text(
-                error,
-                modifier = Modifier.padding(top = 4.dp, start = 4.dp),
-                style = PiTheme.text.meta,
-                color = PiTheme.palette.error,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-    }
+        },
+    )
 }
 
 /**
@@ -1413,70 +1368,12 @@ private fun SessionFilterPill(
     active: Boolean,
     onClick: () -> Unit,
 ) {
-    val isDark = PiTheme.isDark
-    val accent = PiTheme.palette.accent
-    val shape = RoundedCornerShape(999.dp)
-    val bg by animateColorAsState(
-        targetValue = if (active) {
-            lerp(MaterialTheme.colorScheme.surfaceContainerLow, accent, if (isDark) 0.18f else 0.12f)
-        } else {
-            MaterialTheme.colorScheme.surfaceContainerLow
-        },
-        animationSpec = PiMotion.tweenQuick(),
-        label = "pill-bg",
+    PiChip(
+        label = text,
+        selected = active,
+        onClick = onClick,
+        leadingIcon = icon,
     )
-    val fg by animateColorAsState(
-        targetValue = if (active) accent else MaterialTheme.colorScheme.onSurfaceVariant,
-        animationSpec = PiMotion.tweenQuick(),
-        label = "pill-fg",
-    )
-    val border by animateColorAsState(
-        targetValue = if (active) {
-            accent.copy(alpha = if (isDark) 0.45f else 0.36f)
-        } else {
-            MaterialTheme.colorScheme.outlineVariant.copy(alpha = if (isDark) 0.48f else 0.68f)
-        },
-        animationSpec = PiMotion.tweenQuick(),
-        label = "pill-border",
-    )
-    Box(
-        modifier = Modifier
-            .heightIn(min = 30.dp)
-            .piInteractiveSurface(
-                depth = PiDepth.Flat,
-                shape = shape,
-                containerColor = bg,
-                borderColor = border,
-                borderWidth = if (active) 1.dp else PiSpacing.hairlineThin,
-                role = Role.Button,
-                pressedScale = PiMotion.pressScale,
-                haptic = PiHaptic.Tick,
-                onClick = onClick,
-            ),
-        contentAlignment = Alignment.Center,
-        propagateMinConstraints = true,
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(5.dp),
-        ) {
-            if (icon != null) {
-                PiIcon(
-                    icon = icon,
-                    size = PiIconSize.Inline,
-                    tint = fg,
-                    contentDescription = null,
-                )
-            }
-            Text(
-                text = text,
-                style = PiTheme.text.meta.copy(fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium),
-                color = fg,
-                maxLines = 1,
-            )
-        }
-    }
 }
 
 @Composable

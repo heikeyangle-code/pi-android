@@ -1,7 +1,6 @@
 package app.pi.ui.extension
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -15,7 +14,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -33,9 +31,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
@@ -59,7 +54,6 @@ import app.pi.ui.components.PiDepth
 import app.pi.ui.components.PiHaptic
 import app.pi.ui.components.PiIcon
 import app.pi.ui.components.PiIconSize
-import app.pi.ui.components.PiIconTile
 import app.pi.ui.components.PiIcons
 import app.pi.ui.components.PiSectionHeader
 import app.pi.ui.components.PiSheet
@@ -72,6 +66,9 @@ import app.pi.ui.theme.PiSpacing
 import app.pi.ui.theme.PiTheme
 import kotlinx.coroutines.delay
 import app.pi.ui.components.rememberPiClipboard
+import androidx.compose.foundation.layout.PaddingValues
+import app.pi.ui.components.PiCardGroup
+import app.pi.ui.theme.PiShapes
 
 const val HIDE_KEY_HEADER = "__ext_header__"
 const val HIDE_KEY_FOOTER = "__ext_footer__"
@@ -337,7 +334,7 @@ fun ExtensionWidgetsSheet(
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 if (editorTakeover) {
-                    val noticeShape = RoundedCornerShape(10.dp)
+                    val noticeShape = PiShapes.card
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -394,19 +391,14 @@ fun ExtensionWidgetsSheet(
                             )
                         }
                     }
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    PiCardGroup {
                         statusEntries.forEach { entry ->
-                            val rowShape = RoundedCornerShape(12.dp)
+                            item(
+                                key = "status:${entry.key}",
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 9.dp),
+                            ) {
                             Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .piSurface(
-                                        depth = PiDepth.Card,
-                                        shape = rowShape,
-                                        containerColor = palette.cardBg,
-                                        borderColor = palette.borderMuted.copy(alpha = 0.45f),
-                                    )
-                                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                                modifier = Modifier.fillMaxWidth(),
                                 verticalArrangement = Arrangement.spacedBy(4.dp),
                             ) {
                                 Row(
@@ -458,6 +450,7 @@ fun ExtensionWidgetsSheet(
                                     overflow = TextOverflow.Clip,
                                     richStyle = true,
                                 )
+                            }
                             }
                         }
                     }
@@ -675,7 +668,7 @@ fun ExtensionWorkingStrip(
     }
 
     val palette = PiTheme.palette
-    val pillShape = RoundedCornerShape(12.dp)
+    val pillShape = PiShapes.card
     Row(
         modifier = modifier
             .fillMaxWidth()
@@ -683,7 +676,7 @@ fun ExtensionWorkingStrip(
             .piSurface(
                 depth = PiDepth.Floating,
                 shape = pillShape,
-                containerColor = palette.cardBg,
+                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
                 borderColor = palette.borderMuted.copy(alpha = 0.55f),
             )
             .padding(horizontal = 11.dp, vertical = 6.dp),
@@ -752,7 +745,7 @@ internal fun ExtensionPanelCard(
             ),
         borderColor = if (onInteract != null) palette.borderAccent.copy(alpha = 0.30f) else palette.borderMuted.copy(alpha = 0.45f),
         padding = BlockCardRowPadding,
-        shape = RoundedCornerShape(12.dp),
+        shape = PiShapes.card,
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
             if (caption != null || canExpand || onInteract != null || onToggleHide != null || onHide != null) {
