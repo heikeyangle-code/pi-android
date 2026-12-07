@@ -158,47 +158,12 @@ internal fun ModelsSearchBar(
     placeholder: String,
     modifier: Modifier = Modifier,
 ) {
-    PiEditorField(
+    app.pi.ui.components.PiSearchField(
         value = value,
         onValueChange = onValueChange,
-        modifier = modifier.fillMaxWidth(),
         placeholder = placeholder,
-        height = PiSettingsMetrics.searchFieldHeight,
-        textStyle = PiTheme.text.prose,
-        container = MaterialTheme.colorScheme.surfaceContainerLow,
-        idleBorder = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f),
-        leading = {
-            Icon(
-                PiIcons.Search,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(18.dp),
-            )
-        },
-        trailing = if (value.isNotEmpty()) {
-            {
-                Box(
-                    modifier = Modifier
-                        .size(24.dp)
-                        .clip(CircleShape)
-                        .piClickable(
-                            pressedScale = PiMotion.pressScaleStrong,
-                            haptic = PiHaptic.Tick,
-                            onClick = { onValueChange("") },
-                        ),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        PiIcons.Close,
-                        contentDescription = tr("清空搜索", "Clear search"),
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(16.dp),
-                    )
-                }
-            }
-        } else {
-            null
-        },
+        modifier = modifier,
+        minHeight = PiSettingsMetrics.searchFieldHeight,
     )
 }
 

@@ -287,60 +287,14 @@ internal fun PiSettingsChip(
     /** 忙碌的行（例如正在安装）上置灰并吞掉点击，避免“看着能点却没反应”。 */
     enabled: Boolean = true,
 ) {
-    val palette = PiTheme.palette
-    val chipShape = RoundedCornerShape(8.dp)
-    val bg by animateColorAsState(
-        targetValue = if (active) {
-            palette.accent.copy(alpha = 0.14f)
-        } else {
-            palette.cardBg
-        },
-        animationSpec = PiMotion.tweenQuick(),
-        label = "chipBg",
+    app.pi.ui.components.PiChip(
+        text = text,
+        onClick = onClick,
+        modifier = modifier,
+        selected = active,
+        glyph = glyph,
+        enabled = enabled,
     )
-    val borderColor by animateColorAsState(
-        targetValue = if (active) {
-            palette.accent.copy(alpha = 0.48f)
-        } else {
-            palette.borderMuted.copy(alpha = 0.70f)
-        },
-        animationSpec = PiMotion.tweenQuick(),
-        label = "chipBorder",
-    )
-    val fg = if (active) palette.accent else palette.text.copy(alpha = 0.82f)
-    Row(
-        modifier = modifier
-            .graphicsLayer { alpha = if (enabled) 1f else 0.45f }
-            .height(32.dp)
-            .piInteractiveBackground(
-                color = bg,
-                shape = chipShape,
-                borderWidth = if (active) 1.dp else PiSpacing.hairlineThin,
-                borderColor = borderColor,
-                enabled = enabled,
-                pressedScale = PiMotion.pressScale,
-                haptic = PiHaptic.Tick,
-                onClick = onClick,
-            )
-            .padding(horizontal = 11.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(PiSettingsMetrics.badgeGap, Alignment.CenterHorizontally),
-    ) {
-        if (glyph != null) {
-            Text(
-                glyph,
-                style = PiTheme.text.monoSmall,
-                color = fg,
-            )
-        }
-        Text(
-            text,
-            style = PiTheme.text.meta.copy(fontWeight = if (active) androidx.compose.ui.text.font.FontWeight.SemiBold else androidx.compose.ui.text.font.FontWeight.Normal),
-            color = fg,
-            maxLines = 1,
-            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-        )
-    }
 }
 
 @Composable

@@ -758,7 +758,7 @@ internal fun Composer(
                 val sendBg by animateColorAsState(
                     targetValue = when {
                         isBashReady -> palette.bashMode
-                        hasPayload -> palette.text
+                        hasPayload -> palette.accent
                         else -> lerp(palette.pageBg, palette.cardBg, 0.35f)
                     },
                     animationSpec = PiMotion.quick(),
@@ -766,8 +766,13 @@ internal fun Composer(
                 )
                 val sendFg = when {
                     isBashReady -> palette.contrastOn(palette.bashMode)
-                    hasPayload -> palette.pageBg
+                    hasPayload -> palette.contrastOn(palette.accent)
                     else -> palette.dim
+                }
+                val sendBevelBorder = if (hasPayload) {
+                    lerp(sendBg, Color.Black, 0.22f).copy(alpha = 0.45f)
+                } else {
+                    null
                 }
                 Box(
                     modifier = Modifier
@@ -776,14 +781,14 @@ internal fun Composer(
                             scaleX = sendScale
                             scaleY = sendScale
                         }
-                        // 主操作升为 Raised 材质（有载荷时才浮起）：墨色实心 + 顶部高光 + 柔影，
-                        // 与左侧 30dp 无底辅助键拉开层级；空草稿回落到 Flat，不投影。
+                        // 与「进入工坊」PiPrimaryButton 同款精工材质：主色实心 + 同色发光阴影 + 暗边立体描边 + 顶部高光。
                         .piSurface(
                             depth = if (hasPayload) PiDepth.Raised else PiDepth.Flat,
                             shape = CircleShape,
                             containerColor = sendBg,
-                            shadowColor = if (hasPayload && isBashReady) palette.bashMode else null,
-                            borderWidth = 0.dp,
+                            shadowColor = if (hasPayload) sendBg else null,
+                            borderColor = sendBevelBorder,
+                            borderWidth = if (hasPayload) PiSpacing.hairlineThin else 0.dp,
                         )
                         .clickable(
                             interactionSource = sendInteraction,

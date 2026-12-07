@@ -160,33 +160,36 @@ fun SettingsHome(
                     }
                 } else {
                     item(key = "hits", contentType = "hits") {
-                        PiSettingsCard(modifier = Modifier.piStagger(index = 1, key = "hits", played = played)) {
-                            var rendered = 0
+                        app.pi.ui.components.PiCardGroup(
+                            modifier = Modifier
+                                .piStagger(index = 1, key = "hits", played = played)
+                                .padding(horizontal = PiSettingsMetrics.pageHorizontal),
+                        ) {
                             customHits.forEach { hit ->
-                                if (rendered > 0) PiSettingsHairline()
-                                rendered++
-                                PiSettingsEntryRow(
-                                    title = hit.title,
-                                    supporting = hit.subtitle,
-                                    onClick = { onOpenKey?.invoke(hit.routeKey) },
-                                )
+                                item(key = "custom:${hit.routeKey}", contentPadding = PaddingValues(0.dp)) {
+                                    PiSettingsEntryRow(
+                                        title = hit.title,
+                                        supporting = hit.subtitle,
+                                        onClick = { onOpenKey?.invoke(hit.routeKey) },
+                                    )
+                                }
                             }
                             settingHits.forEach { hit ->
-                                if (rendered > 0) PiSettingsHairline()
-                                rendered++
-                                PiSettingsEntryRow(
-                                    title = hit.title,
-                                    supporting = PiSettingsCatalog.groupTitle(hit.group) + " · " + hit.description,
-                                    onClick = {
-                                        if (onOpenKey != null) {
-                                            onOpenKey(hit.key)
-                                        } else if (hit.group == G_MODELS_SCREEN && onOpenModels != null) {
-                                            onOpenModels()
-                                        } else {
-                                            onOpenGroup(hit.group)
-                                        }
-                                    },
-                                )
+                                item(key = "setting:${hit.key}", contentPadding = PaddingValues(0.dp)) {
+                                    PiSettingsEntryRow(
+                                        title = hit.title,
+                                        supporting = PiSettingsCatalog.groupTitle(hit.group) + " · " + hit.description,
+                                        onClick = {
+                                            if (onOpenKey != null) {
+                                                onOpenKey(hit.key)
+                                            } else if (hit.group == G_MODELS_SCREEN && onOpenModels != null) {
+                                                onOpenModels()
+                                            } else {
+                                                onOpenGroup(hit.group)
+                                            }
+                                        },
+                                    )
+                                }
                             }
                         }
                     }
@@ -210,24 +213,25 @@ fun SettingsHome(
                         verticalArrangement = Arrangement.spacedBy(PiSpacing.gutter),
                     ) {
                         HomeSectionLabel(label)
-                        PiSettingsCard {
-                            var first = true
+                        app.pi.ui.components.PiCardGroup(
+                            modifier = Modifier.padding(horizontal = PiSettingsMetrics.pageHorizontal),
+                        ) {
                             lead.forEach { entry ->
-                                if (!first) PiSettingsHairline()
-                                first = false
-                                PiSettingsEntryRow(
-                                    title = entry.title,
-                                    supporting = entry.supporting,
-                                    onClick = entry.onClick,
-                                    leadingIcon = entry.icon,
-                                    leadingTint = entry.tint,
-                                    titleModifier = settingsSharedTitleModifier(entry.sharedRouteKey),
-                                )
+                                item(key = "lead:${entry.title}", contentPadding = PaddingValues(0.dp)) {
+                                    PiSettingsEntryRow(
+                                        title = entry.title,
+                                        supporting = entry.supporting,
+                                        onClick = entry.onClick,
+                                        leadingIcon = entry.icon,
+                                        leadingTint = entry.tint,
+                                        titleModifier = settingsSharedTitleModifier(entry.sharedRouteKey),
+                                    )
+                                }
                             }
                             groups.forEach { group ->
-                                if (!first) PiSettingsHairline()
-                                first = false
-                                GroupEntry(group, store, freshness, tint) { onOpenGroup(group.id) }
+                                item(key = "group:${group.id}", contentPadding = PaddingValues(0.dp)) {
+                                    GroupEntry(group, store, freshness, tint) { onOpenGroup(group.id) }
+                                }
                             }
                         }
                     }

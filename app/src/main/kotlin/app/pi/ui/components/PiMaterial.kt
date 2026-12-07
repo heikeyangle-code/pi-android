@@ -108,19 +108,19 @@ fun piMaterialSpec(depth: PiDepth): PiMaterialSpec {
     val isDark = PiTheme.isDark
     return if (isDark) {
         when (depth) {
-            PiDepth.Flat -> PiMaterialSpec(0.dp, 0.dp, 0f, 0.dp, 0.dp, 0f, 0f, 0.04f, 0.56f)
-            PiDepth.Card -> PiMaterialSpec(4.dp, 2.dp, 0.22f, 1.dp, 0.5.dp, 0.14f, 0.022f, 0.065f, 0.60f)
-            PiDepth.Raised -> PiMaterialSpec(10.dp, 4.dp, 0.34f, 2.dp, 1.dp, 0.20f, 0.042f, 0.095f, 0.56f)
-            PiDepth.Floating -> PiMaterialSpec(18.dp, 8.dp, 0.46f, 3.dp, 1.5.dp, 0.26f, 0.065f, 0.13f, 0.50f)
-            PiDepth.Overlay -> PiMaterialSpec(28.dp, 12.dp, 0.56f, 4.dp, 2.dp, 0.30f, 0.045f, 0.11f, 0.54f)
+            PiDepth.Flat -> PiMaterialSpec(0.dp, 0.dp, 0f, 0.dp, 0.dp, 0f, 0.016f, 0.075f, 0.58f)
+            PiDepth.Card -> PiMaterialSpec(5.dp, 2.dp, 0.26f, 1.dp, 0.5.dp, 0.16f, 0.028f, 0.090f, 0.62f)
+            PiDepth.Raised -> PiMaterialSpec(12.dp, 4.dp, 0.38f, 2.dp, 1.dp, 0.22f, 0.048f, 0.115f, 0.58f)
+            PiDepth.Floating -> PiMaterialSpec(20.dp, 8.dp, 0.50f, 3.dp, 1.5.dp, 0.28f, 0.070f, 0.145f, 0.52f)
+            PiDepth.Overlay -> PiMaterialSpec(30.dp, 12.dp, 0.58f, 4.dp, 2.dp, 0.32f, 0.050f, 0.125f, 0.54f)
         }
     } else {
         when (depth) {
-            PiDepth.Flat -> PiMaterialSpec(0.dp, 0.dp, 0f, 0.dp, 0.dp, 0f, 0f, 0f, 0.66f)
-            PiDepth.Card -> PiMaterialSpec(6.dp, 2.dp, 0.045f, 1.5.dp, 0.5.dp, 0.032f, 0f, 0.42f, 0.64f)
-            PiDepth.Raised -> PiMaterialSpec(12.dp, 4.dp, 0.072f, 2.dp, 1.dp, 0.048f, 0.05f, 0.54f, 0.58f)
-            PiDepth.Floating -> PiMaterialSpec(20.dp, 8.dp, 0.105f, 3.dp, 1.5.dp, 0.062f, 0.24f, 0.68f, 0.52f)
-            PiDepth.Overlay -> PiMaterialSpec(30.dp, 12.dp, 0.145f, 4.dp, 2.dp, 0.080f, 0.16f, 0.60f, 0.54f)
+            PiDepth.Flat -> PiMaterialSpec(0.dp, 0.dp, 0f, 0.dp, 0.dp, 0f, 0.018f, 0.42f, 0.62f)
+            PiDepth.Card -> PiMaterialSpec(7.dp, 2.dp, 0.055f, 1.5.dp, 0.5.dp, 0.038f, 0.025f, 0.52f, 0.60f)
+            PiDepth.Raised -> PiMaterialSpec(14.dp, 4.dp, 0.085f, 2.dp, 1.dp, 0.054f, 0.060f, 0.62f, 0.56f)
+            PiDepth.Floating -> PiMaterialSpec(22.dp, 8.dp, 0.118f, 3.dp, 1.5.dp, 0.068f, 0.24f, 0.72f, 0.50f)
+            PiDepth.Overlay -> PiMaterialSpec(32.dp, 12.dp, 0.155f, 4.dp, 2.dp, 0.085f, 0.18f, 0.66f, 0.52f)
         }
     }
 }

@@ -1,11 +1,13 @@
-@file:OptIn(ExperimentalTextApi::class)
+@file:OptIn(ExperimentalTextApi::class, ExperimentalMaterial3ExpressiveApi::class)
 
 package app.pi.ui.theme
 
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.LocalTextSelectionColors
 import androidx.compose.foundation.text.selection.TextSelectionColors
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.MotionScheme
 import androidx.compose.material3.Shapes
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
@@ -572,26 +574,25 @@ private fun PiPalette.colorScheme(): androidx.compose.material3.ColorScheme {
         tertiaryContainer = customMessageBg,
         onTertiaryContainer = customMessageText,
 
-        background = pageBg,
+        background = if (isDark) pageBg.elevate(Color.Black, 0.14f) else if (PiContrast.luminance(pageBg) > 0.94) pageBg.elevate(text, 0.024f) else pageBg,
         onBackground = text,
-        surface = pageBg,
+        surface = if (isDark) pageBg.elevate(Color.Black, 0.14f) else if (PiContrast.luminance(pageBg) > 0.94) pageBg.elevate(text, 0.024f) else pageBg,
         onSurface = text,
-        surfaceVariant = cardBg,
+        surfaceVariant = if (isDark) cardBg.elevate(text, 0.034f) else cardBg.elevate(Color.White, 0.56f),
         onSurfaceVariant = muted,
         // Disable M3 tonal tint wash so elevated surfaces stay pure neutral grayscale.
         surfaceTint = Color.Transparent,
 
-        // Neutral surfaceContainer ladder:
-        //  - Dark: step lighter from pageBg -> cardBg -> container -> high -> highest.
-        //  - Light: keep floating sheets/dialogs crisp cardBg/white while recessed tracks/pills
-        //    use cool neutral tint, preventing muddy gray sheets over white cards.
-        surfaceContainerLowest = if (isDark) pageBg else Color.White,
-        surfaceContainerLow = cardBg,
-        surfaceContainer = if (isDark) cardBg.elevate(text, 0.035f) else pageBg.elevate(text, 0.025f),
-        surfaceContainerHigh = if (isDark) cardBg.elevate(text, 0.068f) else cardBg,
-        surfaceContainerHighest = if (isDark) cardBg.elevate(text, 0.11f) else pageBg.elevate(text, 0.055f),
-        surfaceBright = if (isDark) cardBg.elevate(text, 0.14f) else Color.White,
-        surfaceDim = if (isDark) pageBg.elevate(Color.Black, 0.16f) else pageBg.elevate(text, 0.045f),
+        // Studio optical surface ladder (dynamically adapts to all 24+ presets & external JSON themes):
+        //  - Dark: sink canvas deeper while lifting cards half a step so specular catchlights pop.
+        //  - Light: ground ultra-bright canvases gently while keeping cards luminous porcelain.
+        surfaceContainerLowest = if (isDark) pageBg.elevate(Color.Black, 0.20f) else Color.White,
+        surfaceContainerLow = if (isDark) cardBg.elevate(text, 0.034f) else cardBg.elevate(Color.White, 0.56f),
+        surfaceContainer = if (isDark) cardBg.elevate(text, 0.058f) else pageBg.elevate(text, 0.032f),
+        surfaceContainerHigh = if (isDark) cardBg.elevate(text, 0.090f) else cardBg.elevate(Color.White, 0.76f),
+        surfaceContainerHighest = if (isDark) cardBg.elevate(text, 0.132f) else pageBg.elevate(text, 0.062f),
+        surfaceBright = if (isDark) cardBg.elevate(text, 0.16f) else Color.White,
+        surfaceDim = if (isDark) pageBg.elevate(Color.Black, 0.22f) else pageBg.elevate(text, 0.048f),
 
         outline = borderMuted,
         outlineVariant = borderMuted.copy(alpha = if (isDark) 0.65f else 0.72f),
@@ -726,6 +727,7 @@ fun PiTheme(
     ) {
         MaterialTheme(
             colorScheme = colorScheme,
+            motionScheme = MotionScheme.expressive(),
             typography = typography,
             shapes = shapes,
         ) {
