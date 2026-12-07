@@ -112,32 +112,10 @@ object WorkspaceStore {
 
     fun isOwned(name: String): Boolean = WorkspaceChoice.isOwned(name)
 
-    internal fun isLegacyWorkspacePath(context: Context, path: String): Boolean {
-        val paths = pathsOf(context)
-        val rootfsAbs = paths.rootfs.absolutePath
-        val filesAbs = context.filesDir.absolutePath
-        if (WorkspaceChoice.isLegacyWorkspacePath(path, rootfsAbs, filesAbs)) return true
-        val rootfsCanon = runCatching { paths.rootfs.canonicalPath }.getOrDefault(rootfsAbs)
-        val filesCanon = runCatching { context.filesDir.canonicalPath }.getOrDefault(filesAbs)
-        return WorkspaceChoice.isLegacyWorkspacePath(path, rootfsCanon, filesCanon)
-    }
-
     fun resolve(context: Context): WorkspaceChoice.Current {
         val requested = runCatching { store(context).read(SETTING_KEY) }
             .getOrNull()
             ?.let { (it as? JsonPrimitive)?.content }
-            ?.trim()
-            ?.takeIf { it.isNotEmpty() }
-        if (requested != null && isLegacyWorkspacePath(context, requested)) {
-            return WorkspaceChoice.Fallback(
-                name = DEFAULT_NAME,
-                requested = requested,
-                note = tr(
-                    "检测到旧版废弃工作区路径，已自动切换到默认项目。",
-                    "Detected a legacy workspace path; switched automatically to Default Project.",
-                ),
-            )
-        }
         val known = externals(context)
         return WorkspaceChoice.decide(requested, DEFAULT_NAME, externals = known) { name ->
             val dir = if (isOwned(name)) File(root(context), name) else File(name)
@@ -149,7 +127,6 @@ object WorkspaceStore {
     }
 
     fun refresh(context: Context): WorkspaceChoice.Current {
-        pruneLegacyExternalsIfNeeded(context)
         val resolved = resolve(context)
         val paths = pathsOf(context)
         val dir = if (isOwned(resolved.name)) File(paths.projectsRoot, resolved.name) else File(resolved.name)
@@ -192,7 +169,7 @@ object WorkspaceStore {
             ?.let { (it as? JsonPrimitive)?.content }
             ?.trim()
             ?.takeIf { it.isNotEmpty() }
-        val resolved = if (preferred != null && !isOwned(preferred) && !isLegacyWorkspacePath(context, preferred)) {
+        val resolved = if (preferred != null && !isOwned(preferred)) {
             File(preferred).takeIf { it.isDirectory && !Files.isSymbolicLink(it.toPath()) }
         } else {
             null
@@ -222,7 +199,6 @@ object WorkspaceStore {
         val extList = runCatching {
             (settingsStore.read(EXTERNAL_KEY) as? JsonArray)
                 ?.mapNotNull { (it as? JsonPrimitive)?.content?.trim()?.takeIf { p -> p.isNotEmpty() } }
-                ?.filterNot { p -> isLegacyWorkspacePath(context, p) }
                 .orEmpty()
         }.getOrDefault(emptyList())
         return extList.map { path ->
@@ -322,14 +298,6 @@ object WorkspaceStore {
         }
         val rootCanonical = runCatching { root(context).canonicalFile }.getOrDefault(root(context).absoluteFile)
         val dirCanonical = runCatching { dir.canonicalFile }.getOrDefault(dir.absoluteFile)
-        if (isLegacyWorkspacePath(context, dirCanonical.absolutePath)) {
-            return Create.Failed(
-                tr(
-                    "该目录属于旧版废弃工作区路径，无法登记为当前项目，请使用默认项目或其他目录。",
-                    "This folder belongs to a deprecated legacy workspace path and cannot be registered; please use Default Project or another folder.",
-                ),
-            )
-        }
         if (dirCanonical.parentFile == rootCanonical && isOwned(dirCanonical.name)) {
             return Create.Ok(entry(context, dirCanonical.name, dirCanonical, external = false))
         }
@@ -464,14 +432,6 @@ object WorkspaceStore {
         if (clean.isEmpty() || !clean.startsWith("/")) {
             return Create.Failed(tr("只能登记设备上的绝对路径。", "Only absolute device paths can be registered."))
         }
-        if (isLegacyWorkspacePath(context, clean)) {
-            return Create.Failed(
-                tr(
-                    "该目录属于旧版废弃工作区路径，无法登记为当前项目，请使用默认项目或其他目录。",
-                    "This folder belongs to a deprecated legacy workspace path and cannot be registered; please use Default Project or another folder.",
-                ),
-            )
-        }
         val dir = File(clean)
         val current = externals(context)
         if (clean !in current) {
@@ -482,7 +442,7 @@ object WorkspaceStore {
         return Create.Ok(entry(context, clean, dir, external = true, available = dir.isDirectory))
     }
 
-    private fun externalsRaw(context: Context): List<String> {
+    fun externals(context: Context): List<String> {
         val raw = runCatching { store(context).read(EXTERNAL_KEY) }.getOrNull()
         val array = raw as? JsonArray ?: return emptyList()
         val seen = LinkedHashSet<String>()
@@ -492,18 +452,6 @@ object WorkspaceStore {
         }
         return seen.toList()
     }
-
-    private fun pruneLegacyExternalsIfNeeded(context: Context) {
-        val raw = externalsRaw(context)
-        if (raw.isEmpty()) return
-        val cleaned = raw.filterNot { isLegacyWorkspacePath(context, it) }
-        if (cleaned.size != raw.size) {
-            writeExternals(context, cleaned)
-        }
-    }
-
-    fun externals(context: Context): List<String> =
-        externalsRaw(context).filterNot { isLegacyWorkspacePath(context, it) }
 
     fun setCurrent(context: Context, name: String): Boolean {
         val target = existing(context, name) ?: return false

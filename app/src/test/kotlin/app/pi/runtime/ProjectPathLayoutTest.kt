@@ -125,23 +125,4 @@ class ProjectPathLayoutTest {
         )
     }
 
-    @Test
-    fun `WorkspaceChoice isLegacyWorkspacePath detects deprecated workspace-1 residue across mount aliases`() {
-        val rootfs = "/data/user/0/app.pi/files/pi/runtime/rootfs"
-        val files = "/data/user/0/app.pi/files"
-
-        assertTrue(WorkspaceChoice.isLegacyWorkspacePath("/workspace/pi/workspaces/workspace-1", rootfs, files))
-        assertTrue(WorkspaceChoice.isLegacyWorkspacePath("/workspace/pi/workspaces", rootfs, files))
-        assertTrue(WorkspaceChoice.isLegacyWorkspacePath("$rootfs/workspace/pi/workspaces/workspace-1", rootfs, files))
-        assertTrue(WorkspaceChoice.isLegacyWorkspacePath("/data/data/app.pi/files/pi/runtime/rootfs/workspace/pi/workspaces/workspace-1", rootfs, files))
-        assertTrue(WorkspaceChoice.isLegacyWorkspacePath("$files/pi/workspaces/workspace-1", rootfs, files))
-        assertTrue(WorkspaceChoice.isLegacyWorkspacePath("/data/data/app.pi/files/pi/workspaces/workspace-2", rootfs, files))
-
-        // Valid modern & external directories must NEVER be flagged as legacy
-        assertFalse(WorkspaceChoice.isLegacyWorkspacePath("$rootfs/root/projects/default", rootfs, files))
-        assertFalse(WorkspaceChoice.isLegacyWorkspacePath("/root/projects/default", rootfs, files))
-        assertFalse(WorkspaceChoice.isLegacyWorkspacePath("$files/tmx/home/projects/default", rootfs, files))
-        assertFalse(WorkspaceChoice.isLegacyWorkspacePath("/storage/emulated/0/pi/workspaces/my-app", rootfs, files))
-        assertFalse(WorkspaceChoice.isLegacyWorkspacePath("$files/pi/workspaces-custom/proj", rootfs, files))
-    }
 }
