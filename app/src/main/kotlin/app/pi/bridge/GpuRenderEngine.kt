@@ -5,6 +5,7 @@ import android.app.Presentation
 import android.content.Context
 import android.content.res.Configuration
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.BitmapShader
 import android.graphics.BlendMode
 import android.graphics.Canvas
@@ -622,7 +623,12 @@ object GpuRenderEngine {
                 runCatching {
                     val uri = MediaPathResolver.resolveInputUri(context, firstImgPath)
                     val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                    MediaPathResolver.openInputStream(context, uri).use { BitmapFactory.decodeStream(it, null, opts) }
+                    val stream = if (uri.scheme == "file") {
+                        File(requireNotNull(uri.path)).inputStream()
+                    } else {
+                        context.contentResolver.openInputStream(uri)
+                    }
+                    stream?.use { BitmapFactory.decodeStream(it, null, opts) }
                     if (opts.outWidth > 0 && opts.outHeight > 0) opts.outWidth to opts.outHeight else null
                 }.getOrNull()
             } else {

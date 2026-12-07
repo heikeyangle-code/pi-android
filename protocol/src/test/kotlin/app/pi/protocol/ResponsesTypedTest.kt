@@ -335,8 +335,7 @@ class ResponsesTypedTest {
                     {"entry":{"type":"message","id":"def456","parentId":"abc123","timestamp":"t2",
                               "message":{"role":"assistant","content":[{"type":"text","text":"leaf"}]}},
                      "label":"checkpoint","labelTimestamp":"t3"}
-                ]}""".trimIndent().replace("
-", ""),
+                ]}""".trimIndent().replace("\n", ""),
             ),
         )!!
         assertEquals("def456", page.leafId)
@@ -354,7 +353,7 @@ class ResponsesTypedTest {
         val sb = StringBuilder("""{"leafId":"n1999","nodes":[""")
         for (i in 0 until 2000) {
             if (i > 0) sb.append(',')
-            val parent = if (i == 0) "null" else ""n${i - 1}""
+            val parent = if (i == 0) "null" else "\"n${i - 1}\""
             sb.append("""{"entry":{"type":"message","id":"n$i","parentId":$parent,"timestamp":"t$i","message":{"role":"user","content":"m$i"}}}""")
         }
         sb.append("]}")
