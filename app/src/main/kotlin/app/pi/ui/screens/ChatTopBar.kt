@@ -402,7 +402,7 @@ private fun FloatingCapsuleAction(
             )
             .clickable(
                 interactionSource = actionInteraction,
-                indication = LocalIndication.current palette.accent else palette.text),
+                indication = LocalIndication.current,
                 role = Role.Button,
                 onClickLabel = contentDescription,
                 onClick = {
