@@ -6,6 +6,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -29,7 +30,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -146,7 +146,7 @@ internal fun ChatTopBar(
                         .heightIn(min = 42.dp)
                         .clickable(
                             interactionSource = sessionInteraction,
-                            indication = ripple(color = palette.text),
+                            indication = LocalIndication.current,
                             role = Role.Button,
                             onClickLabel = tr("打开会话列表", "Open sessions"),
                         ) {
@@ -402,7 +402,7 @@ private fun FloatingCapsuleAction(
             )
             .clickable(
                 interactionSource = actionInteraction,
-                indication = ripple(bounded = true, color = if (primary) palette.accent else palette.text),
+                indication = LocalIndication.current palette.accent else palette.text),
                 role = Role.Button,
                 onClickLabel = contentDescription,
                 onClick = {

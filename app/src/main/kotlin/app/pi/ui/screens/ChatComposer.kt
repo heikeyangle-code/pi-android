@@ -48,7 +48,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -715,7 +714,7 @@ internal fun Composer(
                         .clip(CircleShape)
                         .clickable(
                             interactionSource = stopInteraction,
-                            indication = ripple(color = stopCoreFg),
+                            indication = LocalIndication.current,
                             role = Role.Button,
                             onClickLabel = tr("停止生成", "Stop generating"),
                             onClick = {
@@ -796,7 +795,7 @@ internal fun Composer(
                         )
                         .clickable(
                             interactionSource = sendInteraction,
-                            indication = ripple(color = sendFg),
+                            indication = LocalIndication.current,
                             enabled = hasPayload,
                             role = Role.Button,
                             onClickLabel = if (isBash) tr("运行命令", "Run command") else tr("发送", "Send"),
@@ -861,7 +860,7 @@ private fun UnifiedModelThinkingCapsule(
                 .widthIn(max = 176.dp)
                 .combinedClickable(
                     interactionSource = remember { MutableInteractionSource() },
-                    indication = ripple(color = palette.text),
+                    indication = LocalIndication.current,
                     onClickLabel = tr("选择模型", "Select model"),
                     onClick = onOpenModel,
                     onLongClickLabel = tr("切换到下一个模型", "Cycle to next model"),
@@ -899,7 +898,7 @@ private fun UnifiedModelThinkingCapsule(
                     .fillMaxHeight()
                     .combinedClickable(
                         interactionSource = remember { MutableInteractionSource() },
-                        indication = ripple(color = palette.text),
+                        indication = LocalIndication.current,
                         onClickLabel = tr(
                             "切换思考等级：${thinkingLabelOf(thinkingLevel)}",
                             "Cycle thinking level: ${thinkingLabelOf(thinkingLevel)}",
@@ -1021,7 +1020,7 @@ private fun ComposerExtensionChip(
             )
             .combinedClickable(
                 interactionSource = chipInteraction,
-                indication = ripple(color = palette.text),
+                indication = LocalIndication.current,
                 onClickLabel = tr("打开扩展中心", "Open extensions"),
                 onClick = onClick,
                 onLongClickLabel = if (onLongClick != null) tr("直接操控扩展面板", "Interact with extension panel") else null,

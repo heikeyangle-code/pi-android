@@ -4,6 +4,8 @@ import androidx.compose.foundation.background
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -693,9 +695,16 @@ internal fun Modifier.toggleContent(
 ): Modifier {
     val anchor = LocalTranscriptRowAnchor.current
     val nestedInRow = LocalInActivitySpine.current
+    val view = LocalView.current
+    val interaction = remember { MutableInteractionSource() }
     return then(
         if (enabled) {
-            Modifier.clickable(onClickLabel = if (expanded) tr("收起", "Collapse") else tr("展开", "Expand")) {
+            Modifier.clickable(
+                interactionSource = interaction,
+                indication = LocalIndication.current,
+                onClickLabel = if (expanded) tr("收起", "Collapse") else tr("展开", "Expand"),
+            ) {
+                PiTactile.tick(view)
                 if (nestedInRow) {
                     anchor?.onBeforeNestedToggle()
                 } else {

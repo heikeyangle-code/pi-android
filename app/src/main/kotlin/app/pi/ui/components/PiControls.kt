@@ -20,6 +20,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.InteractionSource
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -41,7 +42,6 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
@@ -146,7 +146,7 @@ fun PiPrimaryButton(
             )
             .clickable(
                 interactionSource = interactionSource,
-                indication = ripple(color = fg),
+                indication = LocalIndication.current,
                 enabled = enabled,
                 role = Role.Button,
             ) {
@@ -198,7 +198,7 @@ fun PiSecondaryButton(
             )
             .clickable(
                 interactionSource = interactionSource,
-                indication = ripple(color = fg),
+                indication = LocalIndication.current,
                 enabled = enabled,
                 role = Role.Button,
             ) {
@@ -242,7 +242,7 @@ fun PiTextAction(
             .clip(RoundedCornerShape(8.dp))
             .clickable(
                 interactionSource = interactionSource,
-                indication = ripple(color = fg),
+                indication = LocalIndication.current,
                 enabled = enabled,
                 role = Role.Button,
             ) {
@@ -295,7 +295,7 @@ fun PiIconSquareButton(
             )
             .clickable(
                 interactionSource = interactionSource,
-                indication = ripple(color = tint),
+                indication = LocalIndication.current,
                 enabled = enabled,
                 role = Role.Button,
                 onClickLabel = contentDescription,

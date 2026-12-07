@@ -4,7 +4,6 @@ import app.pi.ui.theme.PiMotion
 import app.pi.ui.components.piPressScale
 import app.pi.ui.components.PiTactile
 import androidx.compose.ui.platform.LocalView
-import androidx.compose.material3.ripple
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.animation.togetherWith
 import androidx.compose.animation.scaleOut
@@ -13,6 +12,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.foundation.background
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Box
@@ -534,7 +534,7 @@ internal fun PiCopyIcon(palette: PiPalette, copied: Boolean, onCopy: () -> Unit)
             .clip(RoundedCornerShape(8.dp))
             .clickable(
                 interactionSource = interaction,
-                indication = ripple(bounded = true, color = palette.accent),
+                indication = LocalIndication.current,
                 role = Role.Button,
                 onClickLabel = tr("复制源码", "Copy source"),
             ) {

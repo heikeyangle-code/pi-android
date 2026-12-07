@@ -13,17 +13,17 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.BlurredEdgeTreatment
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.BlendMode
-import androidx.compose.ui.graphics.BlurEffect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Shape
-import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
@@ -40,7 +40,7 @@ import androidx.compose.ui.unit.dp
  *
  * The scrolling chat canvas records itself into [layer], and floating chrome (top/bottom
  * edge scrims, [FloatingTopCapsule], and [Composer]) samples and blurs only the region
- * directly underneath it via Android 12+ [BlurEffect], with graceful translucent fallback
+ * directly underneath it via Android 12+ RenderEffect blur, with graceful translucent fallback
  * on API 26–30.
  */
 @Stable
@@ -112,10 +112,10 @@ fun PiGlassSurfaceBackdrop(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .graphicsLayer {
-                        val px = blurRadius.toPx().coerceAtLeast(1f)
-                        renderEffect = BlurEffect(px, px, TileMode.Clamp)
-                    }
+                    .blur(
+                        radius = blurRadius,
+                        edgeTreatment = BlurredEdgeTreatment.Rectangle,
+                    )
                     .drawBehind {
                         val offset = myPosInRoot - state.sourcePositionInRoot
                         clipRect {
@@ -217,10 +217,10 @@ fun PiGlassEdgeScrim(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .graphicsLayer {
-                        val px = blurRadius.toPx().coerceAtLeast(1f)
-                        renderEffect = BlurEffect(px, px, TileMode.Clamp)
-                    }
+                    .blur(
+                        radius = blurRadius,
+                        edgeTreatment = BlurredEdgeTreatment.Rectangle,
+                    )
                     .drawBehind {
                         val offset = myPosInRoot - state.sourcePositionInRoot
                         clipRect {

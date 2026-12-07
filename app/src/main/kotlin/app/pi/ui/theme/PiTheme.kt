@@ -3,6 +3,8 @@
 package app.pi.ui.theme
 
 import androidx.compose.foundation.shape.RoundedCornerShape
+import app.pi.ui.components.PiPressIndication
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.text.selection.LocalTextSelectionColors
 import androidx.compose.foundation.text.selection.TextSelectionColors
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
@@ -725,16 +727,22 @@ fun PiTheme(
         LocalPiTypographyProfile provides typographyProfile,
         LocalTextSelectionColors provides palette.textSelectionColors,
     ) {
+        val isDarkTheme = PiContrast.luminance(palette.pageBg) < 0.5
+        val pressIndication = androidx.compose.runtime.remember(isDarkTheme) {
+            PiPressIndication(isDark = isDarkTheme)
+        }
         MaterialTheme(
             colorScheme = colorScheme,
             motionScheme = MotionScheme.expressive(),
             typography = typography,
             shapes = shapes,
         ) {
-            androidx.compose.material3.ProvideTextStyle(
-                value = typography.bodyLarge,
-                content = content,
-            )
+            CompositionLocalProvider(LocalIndication provides pressIndication) {
+                androidx.compose.material3.ProvideTextStyle(
+                    value = typography.bodyLarge,
+                    content = content,
+                )
+            }
         }
     }
 }
