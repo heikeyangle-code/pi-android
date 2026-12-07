@@ -688,7 +688,7 @@ private fun PiSessionViewModel.forkAt(entryId: String, row: ForkRow?) {
         val result = withInternalSessionTransition {
             val res = api.fork(target)
             if (!res.cancelled) {
-                afterSessionReplaced(brandNew = true)
+                afterSessionReplaced()
             }
             res
         }
@@ -794,7 +794,7 @@ internal fun PiSessionViewModel.cloneSessionImpl() {
                 pushNotice(tr("扩展取消了复制", "An extension cancelled cloning"), Notice.Tone.Warning)
                 return@withInternalSessionTransition
             }
-            afterSessionReplaced(brandNew = true)
+            afterSessionReplaced()
             requestNav(NavRequest.Chat)
             pushNotice(tr("已复制为新会话", "Cloned into a new session"), Notice.Tone.Info)
         }
@@ -1212,8 +1212,8 @@ internal fun PiSessionViewModel.copyLastAssistantTextImpl(onText: (String) -> Un
  *    (`modes/rpc-mode.ts:254-271`), so clearing it would wedge the engine.
  *  - `exported`, which is already handled just below.
  *
- * @param brandNew the session was created **in this engine, in place**: the
- *   `new_session` / fork / clone paths, which rebind without emitting an event. They are
+ * @param brandNew the session was created **empty, in place** (`new_session` /
+ *   workspace switch), which starts with 0 messages and skips `getBranchPage()`. They are
  *   also exactly the paths where [meta] may still name the session the user just left,
  *   *and* where the new session has **no file at all** (pi writes one on its first
  *   `message_end`). Reordering below cannot make a non-existent file trustworthy, so on
