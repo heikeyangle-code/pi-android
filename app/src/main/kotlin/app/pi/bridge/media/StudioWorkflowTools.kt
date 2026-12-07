@@ -1199,6 +1199,4 @@ object StudioWorkflowTools {
         }
     }
 
-    // ----------------------------------------- Offline WebRender Templates ----
-
 }
