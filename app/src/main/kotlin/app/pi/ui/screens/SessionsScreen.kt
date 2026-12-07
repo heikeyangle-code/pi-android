@@ -1369,7 +1369,7 @@ private fun SessionFilterPill(
     onClick: () -> Unit,
 ) {
     PiChip(
-        label = text,
+        text = text,
         selected = active,
         onClick = onClick,
         leadingIcon = icon,

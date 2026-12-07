@@ -3,7 +3,7 @@ package app.pi.domain
 import android.app.Application
 import android.content.res.Configuration
 import app.pi.settings.PiSettingsFileStore
-import app.pi.settings.PiSettingsStore
+import app.pi.ui.settings.PiSettingsStore
 import app.pi.ui.ExtensionArgsStore
 import app.pi.ui.ExtensionArgsStoreDecorator
 import app.pi.ui.theme.PiResolvedTheme

@@ -56,6 +56,17 @@ class SessionLibraryRepository(
         cache = null
     }
 
+    fun reset() {
+        primed = false
+        loadedOnce = false
+        generation += 1
+        loadJob?.cancel()
+        loadJob = null
+        queryJob?.cancel()
+        queryJob = null
+        _sessionList.value = PiSessionViewModel.SessionListState()
+    }
+
     fun primeCache(
         scope: CoroutineScope,
         commandsProvider: () -> HostCommands?,

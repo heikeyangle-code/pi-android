@@ -562,12 +562,7 @@ internal fun WsCardSlice(
     @Suppress("UNUSED_PARAMETER") hairlineStart: Dp = PiSettingsMetrics.rowPaddingHorizontal,
     content: @Composable () -> Unit,
 ) {
-    val position = when {
-        index == 0 && index == lastIndex -> PiCardGroupPosition.Only
-        index == 0 -> PiCardGroupPosition.First
-        index == lastIndex -> PiCardGroupPosition.Last
-        else -> PiCardGroupPosition.Middle
-    }
+    val position = PiCardGroupPosition.of(index, lastIndex + 1)
     PiCardGroupRow(
         position = position,
         modifier = modifier

@@ -946,14 +946,9 @@ class PiSessionViewModel(app: Application) : AndroidViewModel(app) {
     internal suspend fun resetStateForSystemChange(application: Application) {
         app.pi.runtime.WorkspaceStore.invalidateCache()
         rebuildWorkspaceScopedCaches()
-        sessionListPrimed = false
-        sessionListLoadedOnce = false
-        sessionListGeneration += 1
-        sessionListJob?.cancel()
-        sessionListJob = null
+        sessionLibraryRepo.reset()
         historyLoadJob?.cancel()
         historyLoadJob = null
-        _sessionList.value = SessionListState()
         _trustPrompt.value = null
         toolRenderCache.reset()
         messageRenderCache.reset()
@@ -1904,7 +1899,7 @@ class PiSessionViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             engine.state.first { it == PiEngineSession.EngineState.Ready || it == PiEngineSession.EngineState.Busy }
             if (session === engine) {
-                if (_overlay.value?.slot == OverlaySlot.SessionList) refreshSessions()
+                if (overlay.value?.slot == OverlaySlot.SessionList) refreshSessions()
             }
         }
         // A fresh engine is exactly the moment the settings documents may have
@@ -2218,7 +2213,7 @@ class PiSessionViewModel(app: Application) : AndroidViewModel(app) {
             refreshTheme()
             // 主对话已就绪：稍作错峰再问信任状态与预热会话列表，避免与后台 bindExtensions 争抢单线程 Node；
             // 若用户提前点开会话列表，ensureSessionList 会立即拉取（且冷启动已有磁盘缓存瞬时展示）。
-            if (_overlay.value?.slot == OverlaySlot.SessionList && !sessionListLoadedOnce && !_sessionList.value.loading) {
+            if (overlay.value?.slot == OverlaySlot.SessionList && !sessionListLoadedOnce && !_sessionList.value.loading) {
                 refreshSessions()
             }
             viewModelScope.launch {
