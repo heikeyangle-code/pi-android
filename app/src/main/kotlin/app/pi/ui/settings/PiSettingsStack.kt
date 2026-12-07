@@ -3,13 +3,6 @@ package app.pi.ui.settings
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.SharedTransitionLayout
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideOutHorizontally
-import androidx.compose.animation.togetherWith
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
@@ -50,6 +43,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import androidx.activity.compose.PredictiveBackHandler
+import app.pi.ui.theme.PiNavTransition
+import app.pi.ui.theme.piPredictiveBackTransform
+import app.pi.ui.theme.rememberPiPredictiveBackState
+import kotlinx.coroutines.CancellationException
 
 /**
  * The whole settings stack in one composable: level 0 home, level 1 group,
@@ -413,7 +411,9 @@ fun PiSettingsStack(
     }
     val hostActions: Map<String, () -> Unit> = emptyMap()
 
-    BackHandler(enabled = true) {
+    val settingsBack = rememberPiPredictiveBackState()
+    val settingsBackScope = rememberCoroutineScope()
+    fun popSettingsLevel() {
         if (mcp) {
             mcp = false
         } else if (licenses) {
@@ -433,6 +433,13 @@ fun PiSettingsStack(
             resources = false
         } else {
             onBack()
+        }
+    }
+    PredictiveBackHandler(enabled = true) { progress ->
+        try {
+            settingsBack.handle(progress, onCommit = ::popSettingsLevel)
+        } catch (_: CancellationException) {
+            settingsBackScope.launch { settingsBack.animateBackToRest() }
         }
     }
 
@@ -712,19 +719,18 @@ fun PiSettingsStack(
                 },
             )
         } else {
+            LaunchedEffect(routeKey) { settingsBack.resetImmediate() }
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .piPredictiveBackTransform(settingsBack),
+            ) {
             SharedTransitionLayout {
                 AnimatedContent(
                     targetState = routeKey,
                     transitionSpec = {
                         val forward = targetState.second >= initialState.second
-                        val ease = FastOutSlowInEasing
-                        if (forward) {
-                            (slideInHorizontally(tween(200, easing = ease)) { it / 5 } + fadeIn(tween(170)))
-                                .togetherWith(slideOutHorizontally(tween(170, easing = ease)) { -it / 12 } + fadeOut(tween(130)))
-                        } else {
-                            (slideInHorizontally(tween(200, easing = ease)) { -it / 12 } + fadeIn(tween(170)))
-                                .togetherWith(slideOutHorizontally(tween(170, easing = ease)) { it / 5 } + fadeOut(tween(130)))
-                        }
+                        PiNavTransition.horizontal(forward = forward)
                     },
                     label = "settings-stack",
                 ) { (route, _) ->
@@ -741,6 +747,7 @@ fun PiSettingsStack(
                         routePane(route)
                     }
                 }
+            }
             }
         }
     }

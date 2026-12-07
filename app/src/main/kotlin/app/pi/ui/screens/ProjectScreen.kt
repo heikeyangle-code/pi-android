@@ -1,7 +1,6 @@
 package app.pi.ui.screens
 
 import app.pi.ui.theme.PiTwoPaneEmptyDetail
-import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
@@ -73,6 +72,10 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import app.pi.ui.components.PiSkeletonListRow
 import app.pi.ui.components.rememberPiShimmerPhase
+import androidx.activity.compose.PredictiveBackHandler
+import app.pi.ui.theme.piPredictiveBackTransform
+import app.pi.ui.theme.rememberPiPredictiveBackState
+import kotlinx.coroutines.CancellationException
 
 /**
  * Workspace & project files screen (`ProjectScreen`).
@@ -445,7 +448,11 @@ fun ProjectScreen(
 
     // Predictable gesture Back: open file (wide only, handled by embedded WorkspaceViewer when dirty)
     // -> multi-select -> search -> step up folder -> home -> exit to Chat.
-    BackHandler(enabled = true) {
+    val projectBack = rememberPiPredictiveBackState()
+    LaunchedEffect(atProjectRoot, crumbs.size, filterOpen, selectionMode, viewer) {
+        projectBack.resetImmediate()
+    }
+    fun popProjectLevel() {
         when {
             twoPane && viewer != null && !viewerDirty -> viewer = null
             selectionMode -> {
@@ -459,6 +466,13 @@ fun ProjectScreen(
             atProjectRoot -> onBack()
             crumbs.isNotEmpty() -> navigateTo(browsingHostFs, crumbs.dropLast(1))
             else -> goHome()
+        }
+    }
+    PredictiveBackHandler(enabled = true) { progress ->
+        try {
+            projectBack.handle(progress, onCommit = ::popProjectLevel)
+        } catch (_: CancellationException) {
+            scope.launch { projectBack.animateBackToRest() }
         }
     }
 
@@ -1313,7 +1327,7 @@ fun ProjectScreen(
         }
     }
 
-    Box(Modifier.fillMaxSize()) {
+    Box(Modifier.fillMaxSize().piPredictiveBackTransform(projectBack)) {
         if (twoPane) {
             PiTwoPane(
                 showDetail = viewer != null,

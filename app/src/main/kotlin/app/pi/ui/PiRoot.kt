@@ -17,8 +17,6 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -26,7 +24,6 @@ import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -48,15 +45,11 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import app.pi.ui.components.PiDepth
-import app.pi.ui.components.PiHaptic
 import app.pi.ui.components.PiIcon
 import app.pi.ui.components.PiIconSize
 import app.pi.ui.components.PiIcons
 import app.pi.ui.components.PiType
-import app.pi.ui.components.piClickable
 import app.pi.ui.components.piPressScale
-import app.pi.ui.components.piSurface
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -69,7 +62,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.computedStateOf
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -131,6 +123,9 @@ import app.pi.ui.theme.piSharedBounds
 import app.pi.ui.theme.StateTone
 import app.pi.ui.theme.engineStateTone
 import app.pi.ui.theme.stateToneColor
+import app.pi.ui.theme.PiNavTransition
+import app.pi.ui.theme.piPredictiveBackTransform
+import app.pi.ui.theme.rememberPiPredictiveBackState
 
 /**
  * The three top-level destinations.
@@ -841,18 +836,7 @@ fun PiRoot() {
                 targetState = current,
                 transitionSpec = {
                     val forward = targetState.ordinal > initialState.ordinal
-                    // One motion vocabulary for the whole app: a destination change is a
-                    // *large* travel, so it takes the standard spring — stiff enough to
-                    // feel immediate, damped enough not to overshoot a whole screen.
-                    val slideSpec = PiMotion.standard<IntOffset>()
-                    val fadeSpec = PiMotion.quick<Float>()
-                    if (forward) {
-                        (slideInHorizontally(slideSpec) { it / 6 } + fadeIn(fadeSpec))
-                            .togetherWith(slideOutHorizontally(slideSpec) { -it / 12 } + fadeOut(fadeSpec))
-                    } else {
-                        (slideInHorizontally(slideSpec) { -it / 12 } + fadeIn(fadeSpec))
-                            .togetherWith(slideOutHorizontally(slideSpec) { it / 5 } + fadeOut(fadeSpec))
-                    }
+                    PiNavTransition.horizontal(forward = forward)
                 },
                 label = "root-destination",
             ) { dest ->
@@ -966,11 +950,11 @@ fun PiRoot() {
             if (overlayState != null) lastOverlay = overlayState
             val renderOverlay = overlayState ?: lastOverlay
             val isSessionDrawer = renderOverlay?.slot == OverlaySlot.SessionList
-            val overlayBackProgress = remember { Animatable(0f) }
+            val overlayBack = rememberPiPredictiveBackState()
             val overlayScope = rememberCoroutineScope()
             LaunchedEffect(overlayState) {
-                if (overlayState != null && overlayBackProgress.value != 0f) {
-                    overlayBackProgress.snapTo(0f)
+                if (overlayState != null) {
+                    overlayBack.resetImmediate()
                 }
             }
             val ovSlideSpec = PiMotion.standard<IntOffset>()
@@ -978,37 +962,36 @@ fun PiRoot() {
             AnimatedVisibility(
                 visible = overlayState != null,
                 enter = if (isSessionDrawer) {
-                    slideInHorizontally(ovSlideSpec) { -it / 4 } + fadeIn(ovFadeSpec)
+                    slideInHorizontally(ovSlideSpec) { -(it * 0.22f).toInt() } + fadeIn(ovFadeSpec)
                 } else {
-                    slideInVertically(ovSlideSpec) { it / 6 } + fadeIn(ovFadeSpec)
+                    slideInVertically(ovSlideSpec) { (it * 0.14f).toInt() } + fadeIn(ovFadeSpec)
                 },
                 exit = if (isSessionDrawer) {
-                    slideOutHorizontally(ovSlideSpec) { -it / 4 } + fadeOut(ovFadeSpec)
+                    slideOutHorizontally(ovSlideSpec) { -(it * 0.24f).toInt() } + fadeOut(ovFadeSpec)
                 } else {
-                    slideOutVertically(ovSlideSpec) { it / 6 } + fadeOut(ovFadeSpec)
+                    slideOutVertically(ovSlideSpec) { (it * 0.18f).toInt() } + fadeOut(ovFadeSpec)
                 },
                 label = "root-overlay",
             ) {
                 val active = renderOverlay ?: return@AnimatedVisibility
-                Surface(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .graphicsLayer {
-                            val p = overlayBackProgress.value
-                            if (p > 0f) {
-                                if (isSessionDrawer) {
-                                    translationX = -size.width * 0.22f * p
-                                } else {
-                                    translationY = size.height * 0.14f * p
-                                }
-                                val scale = 1f - 0.04f * p
-                                scaleX = scale
-                                scaleY = scale
-                                alpha = (1f - 0.22f * p).coerceIn(0f, 1f)
-                            }
-                        },
-                    color = MaterialTheme.colorScheme.background,
-                ) {
+                Box(Modifier.fillMaxSize()) {
+                    val scrimAlpha = (1f - overlayBack.progress) * 0.24f
+                    if (overlayBack.progress > 0.001f) {
+                        Box(
+                            Modifier
+                                .fillMaxSize()
+                                .background(Color.Black.copy(alpha = scrimAlpha.coerceIn(0f, 0.24f))),
+                        )
+                    }
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .piPredictiveBackTransform(
+                                state = overlayBack,
+                                vertical = !isSessionDrawer,
+                            ),
+                        color = MaterialTheme.colorScheme.background,
+                    ) {
                     when (active.slot) {
                         OverlaySlot.SessionList -> {
                             val onCloseSessionList: () -> Unit = remember { closeOverlay }
@@ -1030,6 +1013,7 @@ fun PiRoot() {
                             onBack = closeOverlay,
                             initialGuestCwd = pendingTerminalCwd,
                         )
+                    }
                     }
                 }
             }
@@ -1061,20 +1045,9 @@ fun PiRoot() {
             // 会因组合顺序在后（`OnBackPressedDispatcher` LIFO）优先接管返回键。
             PredictiveBackHandler(enabled = overlayState != null) { progress ->
                 try {
-                    progress.collect { backEvent ->
-                        overlayBackProgress.snapTo(backEvent.progress)
-                    }
-                    closeOverlay()
+                    overlayBack.handle(progress, onCommit = closeOverlay)
                 } catch (_: CancellationException) {
-                    overlayScope.launch {
-                        overlayBackProgress.animateTo(
-                            targetValue = 0f,
-                            animationSpec = spring(
-                                dampingRatio = Spring.DampingRatioNoBouncy,
-                                stiffness = Spring.StiffnessMedium,
-                            ),
-                        )
-                    }
+                    overlayScope.launch { overlayBack.animateBackToRest() }
                 }
             }
 
