@@ -80,8 +80,9 @@ class DeviceBridgeRouter(
                         }
                     }
                 }
+                val compact = params.optBoolean("compact", false)
                 if (sourcesList.isNotEmpty()) {
-                    MediaLibraryEngine.inspectBatch(context, sourcesList, projectPath = project)
+                    MediaLibraryEngine.inspectBatch(context, sourcesList, projectPath = project, compact = compact)
                 } else {
                     MediaLibraryEngine.inspect(context, resolveMediaSourceParam(params), projectPath = project)
                 }
@@ -370,6 +371,9 @@ class DeviceBridgeRouter(
                     computeBeats = params.optBoolean("computeBeats", true),
                     speechDetectionMode = speechDetectionMode,
                 )
+                val includeTimeline = params.optBoolean("timeline", false) ||
+                    params.optBoolean("includeTimeline", false) ||
+                    params.optBoolean("audioScan", false)
                 val out = report.toJson(
                     summary = summary,
                     maxBeats = maxBeats,
@@ -377,6 +381,7 @@ class DeviceBridgeRouter(
                     includeBeats = includeBeats,
                     includeOnsets = includeOnsets,
                     includeWaveform = includeWaveform,
+                    includeTimeline = includeTimeline,
                 ).put("source", source)
                 if (project != null) {
                     val fullPayload = report.toJson(summary = false)
@@ -390,6 +395,49 @@ class DeviceBridgeRouter(
                     out.put("projectSaved", MediaPathResolver.toGuestPath(context, savedFile))
                 }
                 out
+            }
+            "/app/media/scan" -> withCapability(DeviceCapability.MediaLibrary) {
+                val rawStep = params.opt("stepMs")
+                val stepMs = when {
+                    rawStep is String && rawStep.equals("everyFrame", ignoreCase = true) -> 0L
+                    rawStep is Number -> rawStep.toLong().coerceAtLeast(0L)
+                    else -> 33L
+                }
+                val detArr = params.optJSONArray("detectors")
+                val detectors = if (detArr != null) {
+                    val s = LinkedHashSet<String>()
+                    for (i in 0 until detArr.length()) {
+                        val v = detArr.optString(i, "").trim().lowercase()
+                        if (v.isNotEmpty()) s.add(v)
+                    }
+                    s
+                } else {
+                    setOf("black", "freeze", "scene")
+                }
+                val maxW = if (params.has("maxWidth") && !params.isNull("maxWidth")) {
+                    params.optInt("maxWidth", 480)
+                } else {
+                    480
+                }
+                app.pi.bridge.media.MediaAnalyzerEngine.scanVideo(
+                    context = context,
+                    source = resolveMediaSourceParam(params),
+                    stepMs = stepMs,
+                    regionSpec = params.opt("region"),
+                    maxWidth = maxW,
+                    detectors = detectors,
+                    zThreshold = params.optDouble("zThreshold", 3.5),
+                    startMs = if (params.has("startMs") && !params.isNull("startMs")) params.optLong("startMs", -1L) else -1L,
+                    endMs = if (params.has("endMs") && !params.isNull("endMs")) params.optLong("endMs", -1L) else -1L,
+                    darkThreshold = params.optInt("darkThreshold", 16),
+                    brightThreshold = params.optInt("brightThreshold", 240),
+                    blackLumaThreshold = params.optDouble("blackLumaThreshold", 12.0),
+                    minBlackMs = params.optLong("minBlackMs", 250L),
+                    freezeDiffThreshold = params.optDouble("freezeDiffThreshold", 0.8),
+                    minFreezeMs = params.optLong("minFreezeMs", 400L),
+                    sceneDiffThreshold = params.optDouble("sceneDiffThreshold", 18.0),
+                    minShotMs = params.optLong("minShotMs", 500L),
+                )
             }
             "/app/media/contact_sheet" -> withCapability(DeviceCapability.MediaLibrary) {
                 val sourcesArr = params.optJSONArray("sources")
@@ -651,6 +699,7 @@ class DeviceBridgeRouter(
             "/app/media/analyze_audio",
             "/app/media/contact_sheet",
             "/app/media/scene_cuts",
+            "/app/media/scan",
             "/app/media/import",
             "/app/media/save",
             "/app/video/compose",

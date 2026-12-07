@@ -522,8 +522,9 @@ object MediaLibraryEngine {
         context: Context,
         sources: List<String>,
         projectPath: String? = null,
+        compact: Boolean = false,
     ): JSONObject {
-        val cleaned = sources.map { it.trim() }.filter { it.isNotEmpty() }.take(200)
+        val cleaned = sources.map { it.trim() }.filter { it.isNotEmpty() }.take(500)
         if (cleaned.isEmpty()) {
             throw DeviceActionException(
                 DeviceDenial(DeviceDenial.BAD_REQUEST, "inspect(sources) 至少需要 1 个有效路径或 URI。", stage = "validation"),
@@ -570,7 +571,7 @@ object MediaLibraryEngine {
                 null to (err.message ?: err::class.java.simpleName)
             }
             if (okObj != null) {
-                items.put(okObj)
+                items.put(if (compact) toCompactProbeRow(okObj) else okObj)
                 succeeded++
                 if (!projectPath.isNullOrBlank()) {
                     batchAssets[src] = okObj
@@ -684,6 +685,11 @@ object MediaLibraryEngine {
         var videoFps: Double? = null
         var isHdr = false
         var primaryColorInfo: JSONObject? = null
+        var videoSar = 1.0f
+        var videoBitDepth = 8
+        var primaryVideoCodec: String? = null
+        var primaryAudioChannels: Int? = null
+        var primaryAudioSampleRate: Int? = null
         var totalBitrate = 0L
         var containerMime: String? = null
         val tracks = JSONArray()
@@ -716,12 +722,19 @@ object MediaLibraryEngine {
                     if (height == null && fmt.height > 0) height = fmt.height
                     if (rotation == 0 && fmt.rotationDegrees != 0) rotation = fmt.rotationDegrees
                     if (videoFps == null && fmt.frameRate > 0f) videoFps = fmt.frameRate.toDouble()
+                    if (primaryVideoCodec == null && lowerMime.isNotEmpty()) primaryVideoCodec = codecNameFromMime(lowerMime)
+                    if (fmt.pixelWidthHeightRatio > 0f && fmt.pixelWidthHeightRatio != 1.0f) videoSar = fmt.pixelWidthHeightRatio
+                    fmt.colorInfo?.let { ci ->
+                        if (ci.lumaBitdepth > 0) videoBitDepth = ci.lumaBitdepth
+                    }
                     if (ColorInfo.isTransferHdr(fmt.colorInfo)) isHdr = true
                     if (primaryColorInfo == null && fmt.colorInfo != null) {
                         primaryColorInfo = colorInfoToJson(fmt.colorInfo!!)
                     }
                 } else if (trackType == "audio") {
                     hasAudio = true
+                    if (primaryAudioChannels == null && fmt.channelCount > 0) primaryAudioChannels = fmt.channelCount
+                    if (primaryAudioSampleRate == null && fmt.sampleRate > 0) primaryAudioSampleRate = fmt.sampleRate
                 }
                 if (fmt.bitrate > 0) totalBitrate += fmt.bitrate.toLong()
 
@@ -774,8 +787,19 @@ object MediaLibraryEngine {
         }
 
         val sizeBytes = resolveSize(context, uri)
+        val cfrFlag = if (hasVideo) probeIsCfrFast(context.applicationContext, uri) else null
         return JSONObject().apply {
             put("source", source)
+            if (hasVideo) {
+                primaryVideoCodec?.let { put("vcodec", it) }
+                put("bitDepth", videoBitDepth)
+                put("sar", if (kotlin.math.abs(videoSar - 1.0f) < 0.005f) "1:1" else String.format(java.util.Locale.US, "%.4f", videoSar))
+                if (cfrFlag != null) put("cfr", cfrFlag)
+            }
+            if (hasAudio) {
+                primaryAudioChannels?.let { put("achannels", it) }
+                primaryAudioSampleRate?.let { put("asr", it) }
+            }
             put("uri", uri.toString())
             put("inspector", "media3")
             put("kind", if (hasVideo) "video" else "audio")
@@ -826,6 +850,67 @@ object MediaLibraryEngine {
         C.COLOR_RANGE_LIMITED -> "limited"
         C.COLOR_RANGE_FULL -> "full"
         else -> "unspecified"
+    }
+
+    private fun toCompactProbeRow(full: JSONObject): JSONObject = JSONObject().apply {
+        put("source", full.optString("source"))
+        put("kind", full.optString("kind"))
+        if (full.has("durationMs")) put("dur", full.optLong("durationMs"))
+        if (full.has("width")) put("w", full.optInt("width"))
+        if (full.has("height")) put("h", full.optInt("height"))
+        if (full.has("rotation")) put("rotation", full.optInt("rotation"))
+        if (full.has("frameRate")) put("fps", full.optDouble("frameRate"))
+        if (full.has("cfr")) put("cfr", full.optBoolean("cfr"))
+        if (full.has("vcodec")) put("vcodec", full.optString("vcodec"))
+        if (full.has("bitDepth")) put("bitDepth", full.optInt("bitDepth"))
+        if (full.has("isHdr")) put("hdr", full.optBoolean("isHdr"))
+        if (full.has("sar")) put("sar", full.optString("sar"))
+        put("hasAudio", full.optBoolean("hasAudio", false))
+        if (full.has("achannels")) put("achannels", full.optInt("achannels"))
+        if (full.has("asr")) put("asr", full.optInt("asr"))
+    }
+
+    private fun probeIsCfrFast(appContext: Context, uri: Uri): Boolean? {
+        val extractor = MediaExtractorCompat(appContext)
+        return try {
+            extractor.setDataSource(uri, 0L)
+            var videoIdx = -1
+            for (i in 0 until extractor.trackCount) {
+                val mime = extractor.getTrackFormat(i).getString(MediaFormat.KEY_MIME).orEmpty()
+                if (mime.startsWith("video/")) {
+                    videoIdx = i
+                    break
+                }
+            }
+            if (videoIdx < 0) return null
+            extractor.selectTrack(videoIdx)
+            val times = ArrayList<Long>(36)
+            while (times.size < 36) {
+                val t = extractor.sampleTime
+                if (t < 0L) break
+                times.add(t)
+                if (!extractor.advance()) break
+            }
+            if (times.size < 6) return true
+            times.sort()
+            val deltas = ArrayList<Long>(times.size - 1)
+            for (i in 1 until times.size) {
+                val d = times[i] - times[i - 1]
+                if (d > 0L) deltas.add(d)
+            }
+            if (deltas.size < 4) return true
+            deltas.sort()
+            val median = deltas[deltas.size / 2].toDouble().coerceAtLeast(1.0)
+            var irregular = 0
+            for (d in deltas) {
+                if (kotlin.math.abs(d.toDouble() - median) / median > 0.12) irregular++
+            }
+            irregular <= (deltas.size / 10)
+        } catch (_: Throwable) {
+            null
+        } finally {
+            runCatching { extractor.release() }
+        }
     }
 
     private fun inspectWithPlatform(

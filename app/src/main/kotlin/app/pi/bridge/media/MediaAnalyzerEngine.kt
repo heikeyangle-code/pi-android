@@ -18,8 +18,14 @@ import android.os.HandlerThread
 import androidx.annotation.OptIn
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
+import androidx.media3.common.GlTextureInfo
+import androidx.media3.common.util.GlRect
+import androidx.media3.common.util.Size as Media3Size
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.effect.ByteBufferGlEffect
 import androidx.media3.effect.Presentation
+import com.google.common.util.concurrent.Futures
+import com.google.common.util.concurrent.ListenableFuture
 import androidx.media3.exoplayer.SeekParameters
 import androidx.media3.inspector.frame.FrameExtractor
 import androidx.media3.transformer.Composition
@@ -1268,6 +1274,399 @@ object MediaAnalyzerEngine {
             VideoTrackProbe(hasVideo = false, durationMs = 0L, width = 0, height = 0)
         } finally {
             runCatching { mmr.release() }
+        }
+    }
+
+
+    /**
+     * Full-frame hardware-accelerated video scan via official Media3 1.11.1
+     * `ExperimentalAnalyzerModeFactory.buildAnalyzer()` + `ByteBufferGlEffect`.
+     *
+     * Runs a single zero-encode, zero-disk-I/O GPU decode pass with hardware `GlRect` region
+     * cropping and scaling, returning a compact 2D numeric time-series (`samples`), sliding-window
+     * Z-score `anomalies`, and optional `black` / `freeze` / `scene` interval detectors.
+     */
+    fun scanVideo(
+        context: Context,
+        source: String,
+        stepMs: Long = 33L,
+        regionSpec: Any? = null,
+        maxWidth: Int = 480,
+        detectors: Set<String> = setOf("black", "freeze", "scene"),
+        zThreshold: Double = 3.5,
+        startMs: Long = -1L,
+        endMs: Long = -1L,
+        darkThreshold: Int = 16,
+        brightThreshold: Int = 240,
+        blackLumaThreshold: Double = 12.0,
+        minBlackMs: Long = 250L,
+        freezeDiffThreshold: Double = 0.8,
+        minFreezeMs: Long = 400L,
+        sceneDiffThreshold: Double = 18.0,
+        minShotMs: Long = 500L,
+    ): JSONObject {
+        val appContext = context.applicationContext
+        val uri = MediaPathResolver.resolveInputUri(appContext, source)
+        val safeStepUs = if (stepMs <= 0L) 0L else stepMs.coerceAtLeast(1L) * 1000L
+        val safeMaxW = if (maxWidth <= 0) 0 else maxWidth.coerceIn(64, 2160)
+        val safeDark = darkThreshold.coerceIn(0, 128)
+        val safeBright = brightThreshold.coerceIn(128, 255)
+        val safeZ = zThreshold.coerceIn(1.5, 10.0)
+
+        // Parse optional normalized region {x, y, w, h} in [0..1]
+        var regX = 0.0
+        var regY = 0.0
+        var regW = 1.0
+        var regH = 1.0
+        if (regionSpec is JSONObject) {
+            regX = regionSpec.optDouble("x", 0.0).coerceIn(0.0, 0.99)
+            regY = regionSpec.optDouble("y", 0.0).coerceIn(0.0, 0.99)
+            regW = regionSpec.optDouble("w", regionSpec.optDouble("width", 1.0 - regX)).coerceIn(0.01, 1.0 - regX)
+            regH = regionSpec.optDouble("h", regionSpec.optDouble("height", 1.0 - regY)).coerceIn(0.01, 1.0 - regY)
+        }
+
+        val samples = ArrayList<DoubleArray>(1024)
+        var configuredInputW = 0
+        var configuredInputH = 0
+        var configuredScanW = 0
+        var configuredScanH = 0
+        var totalDecodedFrames = 0
+
+        val processor = object : ByteBufferGlEffect.Processor<Unit> {
+            private var cropRect = GlRect(1, 1)
+            private var lastSampledUs = Long.MIN_VALUE
+            private var prevThumb: FloatArray? = null
+
+            override fun configure(inputWidth: Int, inputHeight: Int): Media3Size {
+                configuredInputW = inputWidth
+                configuredInputH = inputHeight
+                val pxLeft = (regX * inputWidth).roundToInt().coerceIn(0, (inputWidth - 2).coerceAtLeast(0))
+                val pxTop = (regY * inputHeight).roundToInt().coerceIn(0, (inputHeight - 2).coerceAtLeast(0))
+                val pxRight = ((regX + regW) * inputWidth).roundToInt().coerceIn(pxLeft + 1, inputWidth)
+                val pxBottom = ((regY + regH) * inputHeight).roundToInt().coerceIn(pxTop + 1, inputHeight)
+                // OpenGL GlRect uses bottom-to-top Y axis!
+                val glBottom = (inputHeight - pxBottom).coerceIn(0, inputHeight - 1)
+                val glTop = (inputHeight - pxTop).coerceIn(glBottom + 1, inputHeight)
+                cropRect = GlRect(pxLeft, glBottom, pxRight, glTop)
+
+                val cropW = (pxRight - pxLeft).coerceAtLeast(2)
+                val cropH = (pxBottom - pxTop).coerceAtLeast(2)
+                val (outW, outH) = if (safeMaxW > 0 && cropW > safeMaxW) {
+                    val scale = safeMaxW.toDouble() / cropW.toDouble()
+                    val tw = roundToEven(safeMaxW)
+                    val th = roundToEven((cropH * scale).roundToInt().coerceAtLeast(2))
+                    tw to th
+                } else {
+                    cropW to cropH
+                }
+                configuredScanW = outW
+                configuredScanH = outH
+                return Media3Size(outW, outH)
+            }
+
+            override fun getScaledRegion(presentationTimeUs: Long): GlRect = cropRect
+
+            override fun processImage(image: ByteBufferGlEffect.Image, presentationTimeUs: Long): ListenableFuture<Unit> {
+                totalDecodedFrames++
+                if (safeStepUs > 0L && lastSampledUs != Long.MIN_VALUE && (presentationTimeUs - lastSampledUs) < (safeStepUs - 2_000L)) {
+                    return Futures.immediateFuture(Unit)
+                }
+                lastSampledUs = presentationTimeUs
+
+                val w = image.width
+                val h = image.height
+                val buf = image.pixelBuffer
+                val totalPx = w * h
+                if (totalPx <= 0 || buf.capacity() < totalPx * 4) {
+                    return Futures.immediateFuture(Unit)
+                }
+
+                // Sample every pixel for small regions/scaled frames; stride only on huge native 4K frames
+                val stride = if (totalPx <= 300_000) 1 else maxOf(1, kotlin.math.sqrt(totalPx / 250_000.0).toInt())
+                var sum = 0.0
+                var sumSq = 0.0
+                var minY = 255.0
+                var maxY = 0.0
+                var darkCount = 0
+                var brightCount = 0
+                var sampledCount = 0
+
+                val thumbGrid = 16
+                val curThumb = FloatArray(thumbGrid * thumbGrid)
+                val thumbCounts = IntArray(thumbGrid * thumbGrid)
+
+                var y = 0
+                while (y < h) {
+                    val ty = ((y * thumbGrid) / h).coerceIn(0, thumbGrid - 1)
+                    val rowOff = y * w * 4
+                    var x = 0
+                    while (x < w) {
+                        val off = rowOff + x * 4
+                        val r = buf.get(off).toInt() and 0xFF
+                        val g = buf.get(off + 1).toInt() and 0xFF
+                        val b = buf.get(off + 2).toInt() and 0xFF
+                        val luma = 0.2126 * r + 0.7152 * g + 0.0722 * b
+                        sum += luma
+                        sumSq += luma * luma
+                        if (luma < minY) minY = luma
+                        if (luma > maxY) maxY = luma
+                        if (luma <= safeDark) darkCount++
+                        if (luma >= safeBright) brightCount++
+                        sampledCount++
+
+                        val tx = ((x * thumbGrid) / w).coerceIn(0, thumbGrid - 1)
+                        val ti = ty * thumbGrid + tx
+                        curThumb[ti] += luma.toFloat()
+                        thumbCounts[ti]++
+                        x += stride
+                    }
+                    y += stride
+                }
+
+                if (sampledCount <= 0) return Futures.immediateFuture(Unit)
+                for (i in curThumb.indices) {
+                    if (thumbCounts[i] > 0) curThumb[i] /= thumbCounts[i].toFloat()
+                }
+
+                val diff = prevThumb?.let { prev ->
+                    var dSum = 0.0
+                    var validCells = 0
+                    for (i in curThumb.indices) {
+                        if (thumbCounts[i] > 0) {
+                            dSum += kotlin.math.abs(curThumb[i] - prev[i]).toDouble()
+                            validCells++
+                        }
+                    }
+                    if (validCells > 0) dSum / validCells.toDouble() else 0.0
+                } ?: Double.NaN
+                prevThumb = curThumb
+
+                val mean = sum / sampledCount.toDouble()
+                val variance = (sumSq / sampledCount.toDouble() - mean * mean).coerceAtLeast(0.0)
+                val stddev = kotlin.math.sqrt(variance)
+                val darkPct = (darkCount * 100.0) / sampledCount.toDouble()
+                val brightPct = (brightCount * 100.0) / sampledCount.toDouble()
+                val tMs = (presentationTimeUs / 1000L).toDouble() + (if (startMs > 0L) startMs.toDouble() else 0.0)
+                if (samples.size < 20_000) {
+                    samples.add(doubleArrayOf(tMs, mean, minY, maxY, stddev, darkPct, brightPct, diff))
+                }
+                return Futures.immediateFuture(Unit)
+            }
+
+            override fun finishProcessingAndBlend(outputFrame: GlTextureInfo, presentationTimeUs: Long, result: Unit) = Unit
+
+            override fun release() {
+                prevThumb = null
+            }
+        }
+
+        val itemBuilder = MediaItem.Builder().setUri(uri)
+        if (startMs >= 0L || endMs > 0L) {
+            val clipCfg = MediaItem.ClippingConfiguration.Builder().apply {
+                if (startMs >= 0L) setStartPositionMs(startMs)
+                if (endMs > 0L) setEndPositionMs(endMs)
+            }.build()
+            itemBuilder.setClippingConfiguration(clipCfg)
+        }
+        val edited = EditedMediaItem.Builder(itemBuilder.build())
+            .setRemoveAudio(true)
+            .setEffects(Effects(emptyList(), listOf(ByteBufferGlEffect(processor))))
+            .build()
+        val comp = Composition.Builder(listOf(EditedMediaItemSequence.Builder(edited).build()))
+            .setHdrMode(Composition.HDR_MODE_TONE_MAP_HDR_TO_SDR_USING_OPEN_GL)
+            .build()
+
+        val latch = CountDownLatch(1)
+        val failure = AtomicReference<Throwable?>(null)
+        val activeTransformer = AtomicReference<Transformer?>(null)
+        val dummyOut = File(appContext.cacheDir, "pi_scan_${System.nanoTime()}.mp4")
+        val startedNs = System.nanoTime()
+
+        analyzerHandler.post {
+            try {
+                val base = Transformer.Builder(appContext)
+                    .setLooper(analyzerThread.looper)
+                    .build()
+                val analyzer = ExperimentalAnalyzerModeFactory.buildAnalyzer(appContext, base)
+                    .buildUpon()
+                    .addListener(
+                        object : Transformer.Listener {
+                            override fun onCompleted(c: Composition, r: ExportResult) {
+                                activeTransformer.set(null)
+                                latch.countDown()
+                            }
+                            override fun onError(c: Composition, r: ExportResult, e: ExportException) {
+                                activeTransformer.set(null)
+                                failure.set(e)
+                                latch.countDown()
+                            }
+                        },
+                    )
+                    .build()
+                activeTransformer.set(analyzer)
+                analyzer.start(comp, dummyOut.absolutePath)
+            } catch (err: Throwable) {
+                activeTransformer.set(null)
+                failure.set(err)
+                latch.countDown()
+            }
+        }
+
+        try {
+            val ok = latch.await(180L, TimeUnit.SECONDS)
+            if (!ok) {
+                val cancelDone = CountDownLatch(1)
+                analyzerHandler.post {
+                    activeTransformer.getAndSet(null)?.let { runCatching { it.cancel() } }
+                    cancelDone.countDown()
+                }
+                cancelDone.await(3L, TimeUnit.SECONDS)
+                throw DeviceActionException(DeviceDenial(DeviceDenial.TIMEOUT, "视频全帧扫描超时（180s）。"))
+            }
+            failure.get()?.let { err ->
+                throw DeviceActionException(DeviceDenial(DeviceDenial.ERROR, "视频全帧扫描失败：${err.message ?: err.javaClass.simpleName}"))
+            }
+        } finally {
+            runCatching { if (dummyOut.exists()) dummyOut.delete() }
+        }
+
+        val elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedNs)
+
+        // Sliding-window Z-score anomaly detection across mean(1), darkPct(5), brightPct(6), diff(7)
+        val anomalies = ArrayList<JSONObject>()
+        val metricCols = listOf(1 to "mean", 5 to "darkPct", 6 to "brightPct", 7 to "diff")
+        val halfWin = 10
+        if (samples.size >= 5) {
+            for (i in samples.indices) {
+                val lo = (i - halfWin).coerceAtLeast(0)
+                val hi = (i + halfWin).coerceAtMost(samples.lastIndex)
+                for ((colIdx, metricName) in metricCols) {
+                    val v = samples[i][colIdx]
+                    if (v.isNaN()) continue
+                    var wSum = 0.0
+                    var wSq = 0.0
+                    var wCnt = 0
+                    for (j in lo..hi) {
+                        if (j == i) continue
+                        val x = samples[j][colIdx]
+                        if (!x.isNaN()) {
+                            wSum += x
+                            wSq += x * x
+                            wCnt++
+                        }
+                    }
+                    if (wCnt < 4) continue
+                    val wMean = wSum / wCnt.toDouble()
+                    val wStd = kotlin.math.sqrt((wSq / wCnt.toDouble() - wMean * wMean).coerceAtLeast(0.0))
+                    val effectiveStd = maxOf(wStd, if (metricName == "darkPct" || metricName == "brightPct") 0.15 else 1.0)
+                    val z = (v - wMean) / effectiveStd
+                    val absZ = kotlin.math.abs(z)
+                    if (absZ >= safeZ && kotlin.math.abs(v - wMean) >= (if (metricName == "darkPct" || metricName == "brightPct") 0.5 else 4.0)) {
+                        anomalies.add(
+                            JSONObject()
+                                .put("tMs", samples[i][0].toLong())
+                                .put("metric", metricName)
+                                .put("value", (v * 100.0).roundToInt() / 100.0)
+                                .put("baseline", (wMean * 100.0).roundToInt() / 100.0)
+                                .put("zScore", (z * 100.0).roundToInt() / 100.0),
+                        )
+                    }
+                }
+            }
+        }
+        val topAnomalies = anomalies
+            .sortedByDescending { kotlin.math.abs(it.optDouble("zScore", 0.0)) }
+            .take(64)
+            .sortedBy { it.optLong("tMs", 0L) }
+
+        // Interval detectors: black / freeze / scene (0 extra decode cost!)
+        val events = JSONArray()
+        if ("black" in detectors && samples.isNotEmpty()) {
+            var runStart = -1L
+            var minSeen = 255.0
+            for (i in samples.indices) {
+                val t = samples[i][0].toLong()
+                val m = samples[i][1]
+                if (m <= blackLumaThreshold) {
+                    if (runStart < 0L) { runStart = t; minSeen = m } else if (m < minSeen) minSeen = m
+                } else if (runStart >= 0L) {
+                    val endT = samples[i - 1][0].toLong()
+                    if (endT - runStart >= minBlackMs) {
+                        events.put(JSONObject().put("type", "black").put("startMs", runStart).put("endMs", endT).put("durationMs", endT - runStart).put("score", (minSeen * 100.0).roundToInt() / 100.0))
+                    }
+                    runStart = -1L
+                }
+            }
+            if (runStart >= 0L) {
+                val endT = samples.last()[0].toLong()
+                if (endT - runStart >= minBlackMs) {
+                    events.put(JSONObject().put("type", "black").put("startMs", runStart).put("endMs", endT).put("durationMs", endT - runStart).put("score", (minSeen * 100.0).roundToInt() / 100.0))
+                }
+            }
+        }
+        if ("freeze" in detectors && samples.size >= 2) {
+            var runStart = -1L
+            var sumDiff = 0.0
+            var cnt = 0
+            for (i in 1 until samples.size) {
+                val t = samples[i][0].toLong()
+                val d = samples[i][7]
+                if (!d.isNaN() && d <= freezeDiffThreshold) {
+                    if (runStart < 0L) { runStart = samples[i - 1][0].toLong(); sumDiff = d; cnt = 1 } else { sumDiff += d; cnt++ }
+                } else if (runStart >= 0L) {
+                    val endT = samples[i - 1][0].toLong()
+                    if (endT - runStart >= minFreezeMs) {
+                        events.put(JSONObject().put("type", "freeze").put("startMs", runStart).put("endMs", endT).put("durationMs", endT - runStart).put("score", ((sumDiff / cnt.coerceAtLeast(1)) * 100.0).roundToInt() / 100.0))
+                    }
+                    runStart = -1L
+                }
+            }
+            if (runStart >= 0L) {
+                val endT = samples.last()[0].toLong()
+                if (endT - runStart >= minFreezeMs) {
+                    events.put(JSONObject().put("type", "freeze").put("startMs", runStart).put("endMs", endT).put("durationMs", endT - runStart).put("score", ((sumDiff / cnt.coerceAtLeast(1)) * 100.0).roundToInt() / 100.0))
+                }
+            }
+        }
+        if ("scene" in detectors && samples.size >= 2) {
+            var lastCutMs = -minShotMs
+            for (i in 1 until samples.size) {
+                val t = samples[i][0].toLong()
+                val d = samples[i][7]
+                if (!d.isNaN() && d >= sceneDiffThreshold && (t - lastCutMs) >= minShotMs) {
+                    events.put(JSONObject().put("type", "scene").put("tMs", t).put("score", (d * 100.0).roundToInt() / 100.0))
+                    lastCutMs = t
+                }
+            }
+        }
+
+        val samplesJson = JSONArray()
+        for (row in samples) {
+            val r = JSONArray()
+            r.put(row[0].toLong())
+            r.put((row[1] * 10.0).roundToInt() / 10.0)
+            r.put(row[2].roundToInt())
+            r.put(row[3].roundToInt())
+            r.put((row[4] * 10.0).roundToInt() / 10.0)
+            r.put((row[5] * 100.0).roundToInt() / 100.0)
+            r.put((row[6] * 100.0).roundToInt() / 100.0)
+            if (row[7].isNaN()) r.put(JSONObject.NULL) else r.put((row[7] * 100.0).roundToInt() / 100.0)
+            samplesJson.put(r)
+        }
+
+        return JSONObject().apply {
+            put("source", source)
+            put("inputWidth", configuredInputW)
+            put("inputHeight", configuredInputH)
+            put("scanWidth", configuredScanW)
+            put("scanHeight", configuredScanH)
+            put("decodedFrames", totalDecodedFrames)
+            put("sampleCount", samples.size)
+            put("elapsedMs", elapsedMs)
+            put("columns", JSONArray(listOf("tMs", "mean", "min", "max", "stddev", "darkPct", "brightPct", "diff")))
+            put("samples", samplesJson)
+            put("anomalies", JSONArray(topAnomalies))
+            put("events", events)
         }
     }
 

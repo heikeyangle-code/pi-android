@@ -164,6 +164,8 @@ data class AudioAnalysisReport(
     val activeRanges: List<AudioDspMath.TimeIntervalMs> = speechRanges,
     val speechRatio: Double = 0.0,
     val isLikelyMusic: Boolean = false,
+    val timelineCurve: List<DoubleArray> = emptyList(),
+    val audioAnomalies: List<JSONObject> = emptyList(),
 ) {
     fun toJson(
         summary: Boolean = false,
@@ -172,6 +174,7 @@ data class AudioAnalysisReport(
         includeBeats: Boolean = !summary,
         includeOnsets: Boolean = !summary,
         includeWaveform: Boolean = !summary,
+        includeTimeline: Boolean = false,
     ): JSONObject = JSONObject().apply {
         put("sampleRate", sampleRate)
         put("channelCount", channelCount)
@@ -237,6 +240,23 @@ data class AudioAnalysisReport(
         if (includeWaveform) {
             put("waveform", JSONArray().apply { waveformPeaks.forEach { put(it.toDouble()) } })
         }
+        if (includeTimeline && timelineCurve.isNotEmpty()) {
+            put("curveColumns", JSONArray(listOf("tMs", "shortTermLufs", "peakDbfs", "clippingPct", "dcOffset")))
+            val curveArr = JSONArray()
+            for (row in timelineCurve) {
+                val r = JSONArray()
+                r.put(row[0].toLong())
+                r.put(round2(row[1]))
+                r.put(round2(row[2]))
+                r.put(round2(row[3]))
+                r.put((row[4] * 10000.0).roundToInt() / 10000.0)
+                curveArr.put(r)
+            }
+            put("curve", curveArr)
+            val anomArr = JSONArray()
+            for (a in audioAnomalies) anomArr.put(a)
+            put("anomalies", anomArr)
+        }
     }
 
     private fun round2(v: Double): Double =
@@ -268,6 +288,14 @@ class AudioMetricsAnalyzerProcessor(
     private var maxTruePeak = 0.0
     private var totalSumSq = 0.0
     private var totalSamples = 0L
+    private var hopSizeFrames = 4800
+    private var curHopFrames = 0
+    private var curHopPeak = 0.0
+    private var curHopClipped = 0
+    private var curHopSamples = 0
+    private var curHopSumSq = 0.0
+    private var curHopDcSum = 0.0
+    private val hopTimelineRows = ArrayList<DoubleArray>(256)
 
     override fun onPcmConfigured(sampleRate: Int, channelCount: Int) {
         loudnessMeter = AudioDspMath.ItuBs1770LoudnessMeter(sampleRate, channelCount)
@@ -282,6 +310,14 @@ class AudioMetricsAnalyzerProcessor(
         )
         beatDetector = if (computeBeats) AudioDspMath.SpectralFluxBeatDetector(sampleRate) else null
         frameScratch = DoubleArray(channelCount)
+        hopSizeFrames = (sampleRate / 10).coerceAtLeast(1)
+        curHopFrames = 0
+        curHopPeak = 0.0
+        curHopClipped = 0
+        curHopSamples = 0
+        curHopSumSq = 0.0
+        curHopDcSum = 0.0
+        hopTimelineRows.clear()
     }
 
     override fun queueInput(inputBuffer: ByteBuffer) {
@@ -306,8 +342,14 @@ class AudioMetricsAnalyzerProcessor(
                 if (a > maxSamplePeak) maxSamplePeak = a
                 val tp = truePeaks[ch].processSamplePeak(s)
                 if (tp > maxTruePeak) maxTruePeak = tp
-                totalSumSq += s * s
+                val sq = s * s
+                totalSumSq += sq
                 totalSamples++
+                curHopSumSq += sq
+                curHopDcSum += s
+                if (a > curHopPeak) curHopPeak = a
+                if (a >= 0.999) curHopClipped++
+                curHopSamples++
                 monoSum += s
             }
             val mono = monoSum / channels.toDouble()
@@ -315,9 +357,32 @@ class AudioMetricsAnalyzerProcessor(
             sDet?.pushMonoSample(mono)
             bDet?.pushMonoSample(mono)
             totalFrames++
+            curHopFrames++
+            if (curHopFrames >= hopSizeFrames) {
+                flushTimelineHop()
+            }
         }
         processedFrames += frames
         out.flip()
+    }
+
+    private fun flushTimelineHop() {
+        if (curHopFrames <= 0 || curHopSamples <= 0) return
+        val tMs = if (sampleRateHz > 0) ((totalFrames - curHopFrames).coerceAtLeast(0L) * 1000.0) / sampleRateHz.toDouble() else 0.0
+        val meanSq = curHopSumSq / curHopSamples.toDouble()
+        val rmsDb = if (meanSq > 1e-12) 10.0 * kotlin.math.log10(meanSq) else AudioDspMath.MIN_DB
+        val peakDb = if (curHopPeak > 1e-12) 20.0 * kotlin.math.log10(curHopPeak) else AudioDspMath.MIN_DB
+        val clipPct = (curHopClipped * 100.0) / curHopSamples.toDouble()
+        val dcOffset = curHopDcSum / curHopSamples.toDouble()
+        if (hopTimelineRows.size < 36_000) {
+            hopTimelineRows.add(doubleArrayOf(tMs, rmsDb, peakDb, clipPct, dcOffset, meanSq))
+        }
+        curHopFrames = 0
+        curHopPeak = 0.0
+        curHopClipped = 0
+        curHopSamples = 0
+        curHopSumSq = 0.0
+        curHopDcSum = 0.0
     }
 
     override fun onPcmFlush() {
@@ -326,10 +391,24 @@ class AudioMetricsAnalyzerProcessor(
         maxTruePeak = 0.0
         totalSumSq = 0.0
         totalSamples = 0L
+        curHopFrames = 0
+        curHopPeak = 0.0
+        curHopClipped = 0
+        curHopSamples = 0
+        curHopSumSq = 0.0
+        curHopDcSum = 0.0
+        hopTimelineRows.clear()
         if (sampleRateHz > 0 && channels > 0) {
-            loudnessMeter = AudioDspMath.Bs1770LoudnessMeter(sampleRateHz, channels)
-            truePeaks = Array(channels) { AudioDspMath.TruePeak4xOversampler() }
-            silenceDetector = AudioDspMath.SilenceVoiceDetector(sampleRateHz)
+            loudnessMeter = AudioDspMath.ItuBs1770LoudnessMeter(sampleRateHz, channels)
+            truePeaks = Array(channels) { AudioDspMath.TruePeakOversampler4x() }
+            silenceDetector = AudioDspMath.SilenceSpeechDetector(
+                sampleRate = sampleRateHz,
+                thresholdDb = silenceThresholdDb,
+                minSilenceMs = minSilenceMs,
+                paddingMs = paddingMs,
+                waveformBuckets = waveformBuckets,
+                speechDetectionMode = speechDetectionMode,
+            )
             beatDetector = if (computeBeats) AudioDspMath.SpectralFluxBeatDetector(sampleRateHz) else null
         }
     }
@@ -340,6 +419,13 @@ class AudioMetricsAnalyzerProcessor(
         maxTruePeak = 0.0
         totalSumSq = 0.0
         totalSamples = 0L
+        curHopFrames = 0
+        curHopPeak = 0.0
+        curHopClipped = 0
+        curHopSamples = 0
+        curHopSumSq = 0.0
+        curHopDcSum = 0.0
+        hopTimelineRows.clear()
         loudnessMeter = null
         truePeaks = emptyArray()
         silenceDetector = null
@@ -347,6 +433,7 @@ class AudioMetricsAnalyzerProcessor(
     }
 
     fun buildReport(): AudioAnalysisReport {
+        if (curHopFrames >= hopSizeFrames / 2) flushTimelineHop()
         val durMs = if (sampleRateHz > 0) (totalFrames * 1000L) / sampleRateHz.toLong() else 0L
         val loudness = loudnessMeter?.finish()
             ?: AudioDspMath.LoudnessResult(AudioDspMath.MIN_DB, AudioDspMath.MIN_DB, AudioDspMath.MIN_DB, 0.0)
@@ -389,7 +476,60 @@ class AudioMetricsAnalyzerProcessor(
             activeRanges = vad.activeRanges,
             speechRatio = finalSpeechRatio,
             isLikelyMusic = finalLikelyMusic,
+            timelineCurve = buildAudioTimelineCurve(),
+            audioAnomalies = detectAudioAnomalies(),
         )
+    }
+
+    private fun buildAudioTimelineCurve(): List<DoubleArray> {
+        if (hopTimelineRows.isEmpty()) return emptyList()
+        val winSize = minOf(30, hopTimelineRows.size)
+        val out = ArrayList<DoubleArray>(hopTimelineRows.size)
+        var runningPower = 0.0
+        for (i in hopTimelineRows.indices) {
+            runningPower += hopTimelineRows[i][5]
+            if (i >= winSize) runningPower -= hopTimelineRows[i - winSize][5]
+            val count = minOf(i + 1, winSize)
+            val avgPow = (runningPower / count.toDouble()).coerceAtLeast(0.0)
+            val shortTermLufs = if (avgPow > 1e-12) (-0.691 + 10.0 * kotlin.math.log10(avgPow)).coerceAtLeast(AudioDspMath.MIN_DB) else AudioDspMath.MIN_DB
+            val row = hopTimelineRows[i]
+            out.add(doubleArrayOf(row[0], shortTermLufs, row[2], row[3], row[4]))
+        }
+        return out
+    }
+
+    private fun detectAudioAnomalies(): List<JSONObject> {
+        val curve = buildAudioTimelineCurve()
+        if (curve.isEmpty()) return emptyList()
+        val anomalies = ArrayList<JSONObject>()
+        for (i in curve.indices) {
+            val row = curve[i]
+            val tMs = row[0].toLong()
+            val lufs = row[1]
+            val peakDb = row[2]
+            val clipPct = row[3]
+            val dc = row[4]
+            if (clipPct >= 0.1 || peakDb >= -0.05) {
+                if (anomalies.isEmpty() || anomalies.last().optString("type") != "clipping" || (tMs - anomalies.last().optLong("tMs", 0L)) >= 500L) {
+                    anomalies.add(JSONObject().put("tMs", tMs).put("type", "clipping").put("value", (clipPct * 100.0).roundToInt() / 100.0).put("peakDbfs", (peakDb * 100.0).roundToInt() / 100.0))
+                }
+            }
+            if (abs(dc) >= 0.01) {
+                if (anomalies.isEmpty() || anomalies.last().optString("type") != "dc_offset" || (tMs - anomalies.last().optLong("tMs", 0L)) >= 1000L) {
+                    anomalies.add(JSONObject().put("tMs", tMs).put("type", "dc_offset").put("value", (dc * 10000.0).roundToInt() / 10000.0))
+                }
+            }
+            if (i >= 10 && i % 5 == 0) {
+                val baseLufs = curve[i - 10][1]
+                if (baseLufs > -55.0 && lufs > -55.0 && abs(lufs - baseLufs) >= 6.0) {
+                    if (anomalies.isEmpty() || anomalies.last().optString("type") != "loudness_jump" || (tMs - anomalies.last().optLong("tMs", 0L)) >= 1000L) {
+                        anomalies.add(JSONObject().put("tMs", tMs).put("type", "loudness_jump").put("deltaDb", ((lufs - baseLufs) * 100.0).roundToInt() / 100.0).put("value", (lufs * 100.0).roundToInt() / 100.0))
+                    }
+                }
+            }
+            if (anomalies.size >= 64) break
+        }
+        return anomalies
     }
 }
 

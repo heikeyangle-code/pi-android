@@ -1239,6 +1239,9 @@ object VideoComposeEngine {
                                                         measureLuma = sampleFramesCfg.measureLuma,
                                                         maxWidth = sampleFramesCfg.maxWidth,
                                                         outputDirRaw = sampleFramesCfg.outputDir,
+                                                        regionSpec = sampleFramesCfg.regionSpec,
+                                                        compareMode = sampleFramesCfg.compareMode,
+                                                        nativeRes = sampleFramesCfg.nativeRes,
                                                     )
                                                     val sampledFramesArr = verified.optJSONArray("frames") ?: JSONArray()
                                                     result.put("sampleFrames", sampledFramesArr)
@@ -1531,40 +1534,47 @@ object VideoComposeEngine {
     )
 
     private val KNOWN_TOP_LEVEL_KEYS = setOf(
-        "project", "saveProject", "patch", "dryRun", "validate", "snapshot", "snapshotMs",
-        "sampleFrames", "verifyFrames", "prepareAssets", "beatSync", "safeArea", "safeAreaGuide",
-        "ambienceDuck", "clips", "clipsFile", "primaryLayout", "videoTracks", "audioTracks",
-        "overlays", "subtitles", "background", "lut", "colorGrade", "shaderPreset",
-        "chromaKey", "lumaKey", "mask", "audio", "output", "inlineImage", "cwd",
-        "metadata", "title", "version", "assets", "renderHistory", "composition",
+        "project", "saveProject", "dumpProject", "dumpOnly", "patch", "patchFile",
+        "dryRun", "validate", "snapshot", "snapshotMs", "sampleFrames", "verifyFrames",
+        "prepareAssets", "beatSync", "safeArea", "safeAreaGuide", "ambienceDuck", "ambienceDuckTo",
+        "ambienceGain", "clips", "clipsFile", "primaryLayout", "primaryLayoutFile",
+        "videoTracks", "videoTracksFile", "audioTracks", "audioTracksFile",
+        "overlays", "overlaysFile", "subtitles", "background", "blurBackground", "blurBackgroundFile",
+        "lut", "colorGrade", "colorGradeFile", "shaderPreset", "glsl", "glslFile",
+        "chromaKey", "lumaKey", "mask", "audio", "audioFile", "output", "outputFile",
+        "inlineImage", "cwd", "metadata", "title", "version", "assets", "renderHistory", "composition",
     )
 
     private val KNOWN_OUTPUT_KEYS = setOf(
-        "path", "dryRun", "validate", "quality", "targetSizeMb", "exportAudio", "container",
-        "width", "height", "frameRate", "fps", "resampling", "videoMime", "audioMime",
-        "bitrate", "audioBitrate", "bitrateMode", "iFrameIntervalSec", "maxBFrames",
-        "hdrMode", "transmuxVideo", "transmuxAudio", "mp4EditListTrim", "portraitEncoding",
-        "resumeFromPath", "previewOnly", "saveToGallery", "album", "safeArea", "safeAreaGuide",
-        "snapshot", "snapshotMs", "sampleFrames", "verifyFrames", "format",
+        "path", "dryRun", "validate", "quality", "targetSizeMb", "exportAudio", "exportAudioPath",
+        "container", "width", "height", "layout", "frameRate", "fps", "cfr", "resampling",
+        "videoMime", "audioMime", "bitrate", "audioBitrate", "bitrateMode", "iFrameIntervalSec",
+        "maxBFrames", "codecDbLite", "hdrMode", "retainUltraHdr", "transmuxVideo", "transmuxAudio",
+        "mp4EditListTrim", "portraitEncoding", "resumeFromPath", "previewOnly", "saveToGallery",
+        "album", "safeArea", "safeAreaGuide", "snapshot", "snapshotMs", "sampleFrames",
+        "verifyFrames", "format",
     )
 
     private val KNOWN_COLOR_GRADE_KEYS = setOf(
         "exposure", "contrast", "saturation", "temperature", "tint", "highlights", "shadows",
-        "vibrance", "gamma", "fade", "lift", "gain", "vignette", "grain", "sharpen",
-        "brightness", "hue", "warmth",
+        "vibrance", "gamma", "fade", "lift", "gain", "acesFilmic", "vignette", "grain",
+        "sharpen", "chromaticAberration", "halation", "brightness", "hue", "warmth",
     )
 
     private val KNOWN_CLIP_KEYS = setOf(
-        "source", "id", "name", "label", "startMs", "endMs", "trimStartMs", "trimEndMs",
-        "durationMs", "atMs", "timelineStartMs", "gapMs", "fit", "scaleMode", "crop",
-        "rotate", "rotation", "scale", "scaleX", "scaleY", "flipH", "flipV",
-        "speed", "speedSegments", "maintainPitch", "mute", "removeAudio", "removeVideo",
-        "gain", "volume", "fadeInMs", "fadeOutMs", "fadeCurve", "gainKeyframes",
-        "transition", "transitionOut", "motion", "kenBurns", "ramp", "fade",
-        "lut", "colorGrade", "shaderPreset", "glsl", "chromaKey", "lumaKey", "mask",
-        "blur", "brightness", "contrast", "saturation", "hue", "rgb", "rgbFilter", "alpha",
-        "audio", "eq", "compressor", "limiter", "denoise", "skipSilence", "loop",
-        "frameRate", "fps", "layout", "background",
+        "source", "id", "name", "label", "isImage", "freezeAtMs", "startMs", "endMs",
+        "trimStartMs", "trimEndMs", "durationMs", "atMs", "timelineStartMs", "gapMs",
+        "fit", "scaleMode", "crop", "rotate", "rotation", "scale", "scaleX", "scaleY",
+        "flipH", "flipV", "speed", "speedSegments", "maintainPitch", "flattenForSlowMotion",
+        "mute", "removeAudio", "removeVideo", "gain", "volume", "ambienceGain",
+        "fadeInMs", "fadeOutMs", "fadeCurve", "gainKeyframes", "transition", "transitionOut",
+        "motion", "kenBurns", "ramp", "fade", "lut", "colorGrade", "shaderPreset", "glsl",
+        "chromaKey", "lumaKey", "mask", "blur", "blurBackground", "brightness", "contrast",
+        "saturation", "lightness", "hue", "rgb", "rgbFilter", "grayscale", "invert", "alpha",
+        "audio", "soundscape", "audioSaturation", "eq", "compressor", "limiter", "denoise",
+        "reverb", "noiseGate", "deesser", "multibandCompressor", "delay", "stereoWidth",
+        "midGainDb", "sideGainDb", "pitch", "sampleRate", "channels", "channelBalance", "pan",
+        "skipSilence", "loop", "frameRate", "fps", "layout", "background",
     )
 
     internal fun collectUnknownParamWarnings(
@@ -1633,6 +1643,9 @@ object VideoComposeEngine {
         val measureLuma: Boolean,
         val maxWidth: Int,
         val outputDir: String?,
+        val regionSpec: Any? = null,
+        val compareMode: String? = null,
+        val nativeRes: Boolean = false,
     )
 
     private fun resolveAmbienceGain(spec: JSONObject): Float {
@@ -1788,6 +1801,9 @@ object VideoComposeEngine {
             measureLuma = measureLuma,
             maxWidth = verifyObj?.optInt("maxWidth", 720) ?: 720,
             outputDir = verifyObj?.optString("outputDir")?.takeIf { it.isNotBlank() },
+            regionSpec = verifyObj?.opt("region"),
+            compareMode = verifyObj?.optString("compare")?.takeIf { it.isNotBlank() },
+            nativeRes = verifyObj?.optBoolean("nativeRes", false) == true,
         )
     }
 
@@ -3489,7 +3505,11 @@ object VideoComposeEngine {
             )?.let { compositionVideoEffects.add(it) }
 
             val outputFps = outputSpec.optDouble("frameRate", 0.0).toFloat()
-            if (!outputFps.isNaN() && outputFps > 0f) {
+            val forceCfr = outputSpec.optBoolean("cfr", false)
+            if (forceCfr) {
+                val cfrFps = if (!outputFps.isNaN() && outputFps > 0f) outputFps.coerceIn(1f, 120f) else 30f
+                compositionVideoEffects.add(CfrFrameRateEffect(cfrFps))
+            } else if (!outputFps.isNaN() && outputFps > 0f) {
                 compositionVideoEffects.add(SafeFrameDropEffect(outputFps.coerceIn(1f, 120f)))
             }
             spec.optString("lut").trim().takeIf { it.isNotEmpty() }?.let { lutPath ->
@@ -4070,7 +4090,11 @@ object VideoComposeEngine {
         // Explicit per-clip `fit: "fill" | "blur_pad" | "letterbox" | "fit_width"` OR aspect-aware
         // blurred background fill OR per-clip canvas normalization BEFORE DefaultVideoCompositor.
         if (!removeVideo) {
-            val explicitFit = clip.optString("fit").trim().lowercase(Locale.US)
+            val rawFitObj = clip.optJSONObject("fit")
+            val explicitFit = (rawFitObj?.optString("mode") ?: clip.optString("fit")).trim().lowercase(Locale.US)
+            val focusArr = rawFitObj?.optJSONArray("focus")
+            val focusX = focusArr?.optDouble(0, 0.5)?.takeIf { !it.isNaN() && !it.isInfinite() }?.coerceIn(0.0, 1.0)
+            val focusY = focusArr?.optDouble(1, 0.5)?.takeIf { !it.isNaN() && !it.isInfinite() }?.coerceIn(0.0, 1.0)
             val canvasTarget = blurFillTargetOutSize ?: forceNormalizeToSize ?: aspectFitToCanvasSize
             when {
                 explicitFit == "blur_pad" && canvasTarget != null -> {
@@ -4084,13 +4108,41 @@ object VideoComposeEngine {
                     )
                 }
                 explicitFit == "fill" && canvasTarget != null -> {
-                    videoEffects.add(
-                        Presentation.createForWidthAndHeight(
-                            canvasTarget.width,
-                            canvasTarget.height,
-                            Presentation.LAYOUT_SCALE_TO_FIT_WITH_CROP,
-                        ),
-                    )
+                    val focalCrop = if (focusX != null && focusY != null) {
+                        val probe = probeClipVideoInfo(context, uri, isImage)
+                        if (probe.width > 0 && probe.height > 0) {
+                            computeFocalFillCrop(
+                                srcW = probe.width,
+                                srcH = probe.height,
+                                dstW = canvasTarget.width,
+                                dstH = canvasTarget.height,
+                                focusX = focusX,
+                                focusY = focusY,
+                            )
+                        } else {
+                            null
+                        }
+                    } else {
+                        null
+                    }
+                    if (focalCrop != null) {
+                        videoEffects.add(focalCrop)
+                        videoEffects.add(
+                            Presentation.createForWidthAndHeight(
+                                canvasTarget.width,
+                                canvasTarget.height,
+                                Presentation.LAYOUT_SCALE_TO_FIT,
+                            ),
+                        )
+                    } else {
+                        videoEffects.add(
+                            Presentation.createForWidthAndHeight(
+                                canvasTarget.width,
+                                canvasTarget.height,
+                                Presentation.LAYOUT_SCALE_TO_FIT_WITH_CROP,
+                            ),
+                        )
+                    }
                 }
                 explicitFit == "letterbox" && canvasTarget != null -> {
                     videoEffects.add(
@@ -7612,6 +7664,196 @@ object VideoComposeEngine {
      * `DefaultFrameDroppingShaderProgram.reset()` releases `previousTexture` between clips without
      * nulling the reference, triggering `GL_INVALID_FRAMEBUFFER_OPERATION (0x506)` on clip 2.
      */
+
+    /**
+     * Computes an aspect-preserving NDC [Crop] centered around normalized focal point `(focusX, focusY)`
+     * where `focusX` is left->right `[0..1]` and `focusY` is top->bottom `[0..1]`.
+     */
+    internal fun computeFocalFillCrop(
+        srcW: Int,
+        srcH: Int,
+        dstW: Int,
+        dstH: Int,
+        focusX: Double,
+        focusY: Double,
+    ): Crop? {
+        if (srcW <= 0 || srcH <= 0 || dstW <= 0 || dstH <= 0) return null
+        val srcAspect = srcW.toDouble() / srcH.toDouble()
+        val dstAspect = dstW.toDouble() / dstH.toDouble()
+        if (abs(srcAspect - dstAspect) < 0.005) return null
+        return if (srcAspect > dstAspect) {
+            // Source is wider: crop horizontally around focusX
+            val keepW = (dstAspect / srcAspect).coerceIn(0.05, 1.0)
+            val halfW = keepW / 2.0
+            val cx = focusX.coerceIn(halfW, 1.0 - halfW)
+            val leftNdc = ((cx - halfW) * 2.0 - 1.0).toFloat().coerceIn(-1f, 0.99f)
+            val rightNdc = ((cx + halfW) * 2.0 - 1.0).toFloat().coerceIn(leftNdc + 0.01f, 1f)
+            Crop(leftNdc, rightNdc, -1f, 1f)
+        } else {
+            // Source is taller: crop vertically around focusY (convert top-down focusY to NDC bottom-up)
+            val keepH = (srcAspect / dstAspect).coerceIn(0.05, 1.0)
+            val halfH = keepH / 2.0
+            val cyTopDown = focusY.coerceIn(halfH, 1.0 - halfH)
+            val topNdc = (1.0 - (cyTopDown - halfH) * 2.0).toFloat().coerceIn(-0.99f, 1f)
+            val bottomNdc = (1.0 - (cyTopDown + halfH) * 2.0).toFloat().coerceIn(-1f, topNdc - 0.01f)
+            Crop(-1f, 1f, bottomNdc, topNdc)
+        }
+    }
+
+    /**
+     * True Constant Frame Rate (CFR) Media3 [GlEffect]: drops excess frames AND duplicates frames
+     * onto an exact `1_000_000 / targetFrameRate` microsecond grid so slow-motion (`speedSegments` 0.5x)
+     * and VFR camera clips export as strict CFR for Premiere / DaVinci Resolve.
+     */
+    class CfrFrameRateEffect(
+        private val targetFrameRate: Float,
+    ) : GlEffect {
+        override fun toGlShaderProgram(context: Context, useHdr: Boolean): GlShaderProgram =
+            CfrFrameRateShaderProgram(useHdr, targetFrameRate)
+
+        override fun isNoOp(inputWidth: Int, inputHeight: Int): Boolean = false
+    }
+
+    private class CfrFrameRateShaderProgram(
+        private val useHdr: Boolean,
+        targetFrameRate: Float,
+    ) : GlShaderProgram {
+        private val intervalUs: Long = (1_000_000.0 / targetFrameRate.coerceIn(1f, 120f).toDouble()).roundToLong().coerceAtLeast(1L)
+        private val toleranceUs: Long = (intervalUs * 0.15).toLong()
+        private var inputListener: GlShaderProgram.InputListener = object : GlShaderProgram.InputListener {}
+        private var outputListener: GlShaderProgram.OutputListener = object : GlShaderProgram.OutputListener {}
+        private var errorListener: GlShaderProgram.ErrorListener = GlShaderProgram.ErrorListener { }
+        private var errorExecutor: java.util.concurrent.Executor = java.util.concurrent.Executor { it.run() }
+        private val freeTextures = ArrayDeque<GlTextureInfo>()
+        private val inUseTextures = HashSet<GlTextureInfo>()
+        private val glProgram: GlProgram
+        private var nextOutPtsUs: Long = C.TIME_UNSET
+        private var width = 0
+        private var height = 0
+
+        init {
+            try {
+                glProgram = GlProgram(
+                    CustomGlslShaderProgram.VERTEX_SHADER_100,
+                    CustomGlslShaderProgram.FRAGMENT_PASSTHROUGH_100,
+                ).apply {
+                    setBufferAttribute("aFramePosition", GlUtil.getNormalizedCoordinateBounds(), 4)
+                }
+            } catch (error: GlUtil.GlException) {
+                throw VideoFrameProcessingException("CFR 着色器初始化失败：${error.message}", error)
+            }
+        }
+
+        private fun ensureTextures(glObjectsProvider: GlObjectsProvider, w: Int, h: Int) {
+            if (width == w && height == h && (freeTextures.isNotEmpty() || inUseTextures.isNotEmpty())) return
+            deleteAllTextures()
+            width = w
+            height = h
+            repeat(2) {
+                val texId = GlUtil.createTexture(w, h, useHdr)
+                freeTextures.addLast(glObjectsProvider.createBuffersForTexture(texId, w, h))
+            }
+        }
+
+        private fun deleteAllTextures() {
+            for (t in freeTextures) runCatching { t.release() }
+            for (t in inUseTextures) runCatching { t.release() }
+            freeTextures.clear()
+            inUseTextures.clear()
+        }
+
+        override fun setInputListener(inputListener: GlShaderProgram.InputListener) {
+            this.inputListener = inputListener
+            inputListener.onReadyToAcceptInputFrame()
+        }
+
+        override fun setOutputListener(outputListener: GlShaderProgram.OutputListener) {
+            this.outputListener = outputListener
+        }
+
+        override fun setErrorListener(
+            executor: java.util.concurrent.Executor,
+            errorListener: GlShaderProgram.ErrorListener,
+        ) {
+            this.errorExecutor = executor
+            this.errorListener = errorListener
+        }
+
+        override fun queueInputFrame(
+            glObjectsProvider: GlObjectsProvider,
+            inputTexture: GlTextureInfo,
+            presentationTimeUs: Long,
+        ) {
+            try {
+                ensureTextures(glObjectsProvider, inputTexture.width, inputTexture.height)
+                if (nextOutPtsUs == C.TIME_UNSET || presentationTimeUs < nextOutPtsUs - intervalUs * 8L) {
+                    nextOutPtsUs = presentationTimeUs.coerceAtLeast(0L)
+                }
+                if (presentationTimeUs + toleranceUs < nextOutPtsUs) {
+                    inputListener.onInputFrameProcessed(inputTexture)
+                    inputListener.onReadyToAcceptInputFrame()
+                    return
+                }
+                var emitted = 0
+                val maxDupPerFrame = 16
+                while (emitted < maxDupPerFrame && (emitted == 0 || nextOutPtsUs <= presentationTimeUs + toleranceUs)) {
+                    val outTex = freeTextures.removeFirstOrNull() ?: break
+                    inUseTextures.add(outTex)
+                    val emitPts = nextOutPtsUs
+                    nextOutPtsUs += intervalUs
+                    GlUtil.focusFramebufferUsingCurrentContext(outTex.fboId, outTex.width, outTex.height)
+                    GlUtil.clearFocusedBuffers()
+                    glProgram.use()
+                    glProgram.setSamplerTexIdUniform("uTexSampler", inputTexture.texId, 0)
+                    glProgram.bindAttributesAndUniforms()
+                    GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+                    GlUtil.checkGlError()
+                    outputListener.onOutputFrameAvailable(outTex, emitPts)
+                    emitted++
+                }
+                inputListener.onInputFrameProcessed(inputTexture)
+                if (emitted == 0) {
+                    inputListener.onReadyToAcceptInputFrame()
+                }
+            } catch (e: Exception) {
+                errorExecutor.execute {
+                    errorListener.onError(VideoFrameProcessingException.from(e))
+                }
+            }
+        }
+
+        override fun releaseOutputFrame(outputTexture: GlTextureInfo) {
+            if (inUseTextures.remove(outputTexture)) {
+                freeTextures.addLast(outputTexture)
+                inputListener.onReadyToAcceptInputFrame()
+            }
+        }
+
+        override fun signalEndOfCurrentInputStream() {
+            nextOutPtsUs = C.TIME_UNSET
+            outputListener.onCurrentOutputStreamEnded()
+        }
+
+        override fun flush() {
+            nextOutPtsUs = C.TIME_UNSET
+            for (t in inUseTextures) freeTextures.addLast(t)
+            inUseTextures.clear()
+            inputListener.onFlush()
+            repeat(freeTextures.size.coerceAtLeast(1)) {
+                inputListener.onReadyToAcceptInputFrame()
+            }
+        }
+
+        override fun release() {
+            deleteAllTextures()
+            try {
+                glProgram.delete()
+            } catch (e: GlUtil.GlException) {
+                throw VideoFrameProcessingException(e)
+            }
+        }
+    }
+
     class SafeFrameDropEffect(
         private val targetFrameRate: Float,
     ) : GlEffect {

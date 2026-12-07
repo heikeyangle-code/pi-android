@@ -748,6 +748,105 @@ object StudioWorkflowTools {
         )
     }
 
+    internal fun measureNativeRegionVsSurround(
+        fullBmp: Bitmap,
+        regionSpec: Any,
+        compareMode: String?,
+    ): JSONObject? {
+        val rect = resolveCropRect(regionSpec, fullBmp.width, fullBmp.height) ?: return null
+        val w = fullBmp.width
+        val h = fullBmp.height
+        val rw = rect.width().coerceAtLeast(1)
+        val rh = rect.height().coerceAtLeast(1)
+
+        val regPixels = IntArray(rw * rh)
+        fullBmp.getPixels(regPixels, 0, rw, rect.left, rect.top, rw, rh)
+        var regSum = 0.0
+        var regDark = 0
+        var regBright = 0
+        var regMin = 255.0
+        var regMax = 0.0
+        for (px in regPixels) {
+            val r = (px ushr 16) and 0xFF
+            val g = (px ushr 8) and 0xFF
+            val b = px and 0xFF
+            val y = 0.2126 * r + 0.7152 * g + 0.0722 * b
+            regSum += y
+            if (y < regMin) regMin = y
+            if (y > regMax) regMax = y
+            if (y <= 16.0) regDark++
+            if (y >= 240.0) regBright++
+        }
+        val regCount = regPixels.size.coerceAtLeast(1)
+        val regMean = regSum / regCount.toDouble()
+        val regDarkPct = (regDark * 100.0) / regCount.toDouble()
+        val regBrightPct = (regBright * 100.0) / regCount.toDouble()
+
+        val out = JSONObject().apply {
+            put("rect", JSONArray(listOf(rect.left, rect.top, rw, rh)))
+            put("nativeWidth", w)
+            put("nativeHeight", h)
+            put("regionLuma", (regMean * 10.0).roundToInt() / 10.0)
+            put("regionMin", regMin.roundToInt())
+            put("regionMax", regMax.roundToInt())
+            put("regionDarkPct", (regDarkPct * 100.0).roundToInt() / 100.0)
+            put("regionBrightPct", (regBrightPct * 100.0).roundToInt() / 100.0)
+        }
+
+        val wantSurround = compareMode.isNullOrBlank() || compareMode.equals("surround", ignoreCase = true)
+        if (wantSurround) {
+            val padX = rw.coerceIn(16, (w / 4).coerceAtLeast(16))
+            val padY = rh.coerceIn(16, (h / 4).coerceAtLeast(16))
+            val oLeft = (rect.left - padX).coerceAtLeast(0)
+            val oTop = (rect.top - padY).coerceAtLeast(0)
+            val oRight = (rect.right + padX).coerceAtMost(w)
+            val oBottom = (rect.bottom + padY).coerceAtMost(h)
+            val ow = (oRight - oLeft).coerceAtLeast(1)
+            val oh = (oBottom - oTop).coerceAtLeast(1)
+            val outerPixels = IntArray(ow * oh)
+            fullBmp.getPixels(outerPixels, 0, ow, oLeft, oTop, ow, oh)
+            var surSum = 0.0
+            var surCount = 0
+            val step = if (ow * oh <= 262_144) 1 else 2
+            var py = 0
+            while (py < oh) {
+                val absY = oTop + py
+                val inY = absY in rect.top until rect.bottom
+                var pxIdx = 0
+                while (pxIdx < ow) {
+                    val absX = oLeft + pxIdx
+                    if (!(inY && absX in rect.left until rect.right)) {
+                        val px = outerPixels[py * ow + pxIdx]
+                        val r = (px ushr 16) and 0xFF
+                        val g = (px ushr 8) and 0xFF
+                        val b = px and 0xFF
+                        surSum += 0.2126 * r + 0.7152 * g + 0.0722 * b
+                        surCount++
+                    }
+                    pxIdx += step
+                }
+                py += step
+            }
+            if (surCount > 0) {
+                val surMean = surSum / surCount.toDouble()
+                val delta = regMean - surMean
+                val flag = when {
+                    delta <= -35.0 && regMean < 55.0 -> "local_dark_blob"
+                    delta >= 45.0 && regMean > 205.0 -> "local_bright_blob"
+                    else -> "normal"
+                }
+                out.put("surroundLuma", (surMean * 10.0).roundToInt() / 10.0)
+                out.put("delta", (delta * 10.0).roundToInt() / 10.0)
+                out.put("flag", flag)
+            } else {
+                out.put("flag", "normal")
+            }
+        } else {
+            out.put("flag", "normal")
+        }
+        return out
+    }
+
     private fun analyzeBitmapLuma(bmp: Bitmap): FrameLumaMetrics {
         val w = bmp.width
         val h = bmp.height
@@ -770,6 +869,9 @@ object StudioWorkflowTools {
         measureLuma: Boolean = false,
         maxWidth: Int = 720,
         outputDirRaw: String? = null,
+        regionSpec: Any? = null,
+        compareMode: String? = null,
+        nativeRes: Boolean = false,
     ): JSONObject {
         val outDir = MediaPathResolver.resolveOutputDir(context, outputDirRaw, "verify-frames")
         val uri = Uri.fromFile(videoFile)
@@ -796,7 +898,7 @@ object StudioWorkflowTools {
                         if (metrics?.isNearBlack == true) nearBlackCount++
                         if (metrics?.isNearWhite == true) nearWhiteCount++
 
-                        val scaled = scaleBitmapToMaxWidth(fullBmp, clampedMaxW)
+                        val scaled = if (nativeRes) fullBmp else scaleBitmapToMaxWidth(fullBmp, clampedMaxW)
                         val frameFile = File(outDir, "sample_${token}_${idx}_${ms}ms.png")
                         frameFile.outputStream().buffered().use { scaled.compress(Bitmap.CompressFormat.PNG, 100, it) }
 
@@ -809,6 +911,17 @@ object StudioWorkflowTools {
                             put("hostPath", frameFile.absolutePath)
                             put("bytes", frameFile.length())
                             if (metrics != null) put("luma", metrics.toJson())
+                            if (regionSpec != null && regionSpec !== JSONObject.NULL && regionSpec != false) {
+                                measureNativeRegionVsSurround(fullBmp, regionSpec, compareMode)?.let { reg ->
+                                    put("regionMetrics", reg)
+                                    put("regionLuma", reg.optDouble("regionLuma"))
+                                    if (reg.has("surroundLuma")) {
+                                        put("surroundLuma", reg.optDouble("surroundLuma"))
+                                        put("delta", reg.optDouble("delta"))
+                                    }
+                                    put("flag", reg.optString("flag", "normal"))
+                                }
+                            }
                         }
 
                         if (cropSpec != null && cropSpec !== JSONObject.NULL && cropSpec != false) {
