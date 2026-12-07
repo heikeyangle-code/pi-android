@@ -219,18 +219,18 @@ internal fun PiSessionViewModel.resolveCwdMissingContinueImpl() {
     _cwdMissing.value = null
     when (val action = prompt.action) {
         is CwdMissingAction.Switch -> {
-            val generation = ++sessionOpenGeneration
             call(tr("继续会话", "Resume session")) { api ->
-                SessionHints.file = action.summary.file
-                val result = api.switchSession(action.guestPath, cwd = guestWorkspace())
-                if (result.cancelled) {
-                    SessionHints.file = null
-                    pushNotice(tr("扩展取消了切换会话", "An extension cancelled switching sessions"), Notice.Tone.Warning)
-                    return@call
+                withInternalSessionTransition {
+                    SessionHints.file = action.summary.file
+                    val result = api.switchSession(action.guestPath, cwd = guestWorkspace())
+                    if (result.cancelled) {
+                        SessionHints.file = null
+                        pushNotice(tr("扩展取消了切换会话", "An extension cancelled switching sessions"), Notice.Tone.Warning)
+                        return@withInternalSessionTransition
+                    }
+                    afterSessionReplaced()
+                    requestNav(NavRequest.Chat)
                 }
-                afterSessionReplaced()
-                requestNav(NavRequest.Chat)
-                viewModelScope.launch { adoptSessionWorkspace(action.summary, generation) }
             }
         }
         is CwdMissingAction.Import -> {
@@ -242,13 +242,15 @@ internal fun PiSessionViewModel.resolveCwdMissingContinueImpl() {
             viewModelScope.launch {
                 val token = claimBusy(tr("导入会话", "Importing session"))
                 try {
-                    val result = api.importSessionFile(action.guestPath, cwd = guestWorkspace())
-                    if (result.cancelled) {
-                        pushNotice(tr("扩展取消了导入会话", "An extension cancelled importing the session"), Notice.Tone.Warning)
-                    } else {
-                        afterSessionReplaced()
-                        requestNav(NavRequest.Chat)
-                        pushNotice(tr("已导入会话：${action.displayName}", "Imported session: ${action.displayName}"), Notice.Tone.Info)
+                    withInternalSessionTransition {
+                        val result = api.importSessionFile(action.guestPath, cwd = guestWorkspace())
+                        if (result.cancelled) {
+                            pushNotice(tr("扩展取消了导入会话", "An extension cancelled importing the session"), Notice.Tone.Warning)
+                        } else {
+                            afterSessionReplaced()
+                            requestNav(NavRequest.Chat)
+                            pushNotice(tr("已导入会话：${action.displayName}", "Imported session: ${action.displayName}"), Notice.Tone.Info)
+                        }
                     }
                 } catch (error: CancellationException) {
                     throw error
@@ -277,14 +279,16 @@ internal fun PiSessionViewModel.resolveCwdMissingForkImpl() {
             viewModelScope.launch {
                 val token = claimBusy(tr("分支会话", "Branching session"))
                 try {
-                    val result = api.forkFrom(action.guestPath, guestWorkspace())
-                    if (result.cancelled) {
-                        pushNotice(tr("扩展取消了分支会话", "An extension cancelled branching the session"), Notice.Tone.Warning)
-                    } else {
-                        SessionHints.file = hostSessionFile(result.sessionFile)
-                        afterSessionReplaced()
-                        requestNav(NavRequest.Chat)
-                        pushNotice(tr("已从导入文件分支到当前工作区", "Branched from imported file into current workspace"), Notice.Tone.Info)
+                    withInternalSessionTransition {
+                        val result = api.forkFrom(action.guestPath, guestWorkspace())
+                        if (result.cancelled) {
+                            pushNotice(tr("扩展取消了分支会话", "An extension cancelled branching the session"), Notice.Tone.Warning)
+                        } else {
+                            SessionHints.file = hostSessionFile(result.sessionFile)
+                            afterSessionReplaced()
+                            requestNav(NavRequest.Chat)
+                            pushNotice(tr("已从导入文件分支到当前工作区", "Branched from imported file into current workspace"), Notice.Tone.Info)
+                        }
                     }
                 } catch (error: CancellationException) {
                     throw error
@@ -681,12 +685,17 @@ private fun PiSessionViewModel.forkAt(entryId: String, row: ForkRow?) {
                 return@call
             }
         }
-        val result = api.fork(target)
+        val result = withInternalSessionTransition {
+            val res = api.fork(target)
+            if (!res.cancelled) {
+                afterSessionReplaced(brandNew = true)
+            }
+            res
+        }
         if (result.cancelled) {
             pushNotice(tr("扩展取消了分叉", "An extension cancelled forking"), Notice.Tone.Warning)
             return@call
         }
-        afterSessionReplaced(brandNew = true)
         result.text?.takeIf { it.isNotBlank() }?.let(::fillComposer)
         // pi 的 TUI 在分叉成功后会打一行 `Forked to new session`
         // （`modes/interactive/interactive-mode.ts:5457`），而本屏的 `cloneSession`
@@ -779,14 +788,16 @@ private fun PiSessionViewModel.fillComposer(text: String) {
 /** `clone` — duplicate the active branch at the current position. */
 internal fun PiSessionViewModel.cloneSessionImpl() {
     call(tr("复制会话", "Clone session")) { api ->
-        val result = api.cloneSession()
-        if (result.cancelled) {
-            pushNotice(tr("扩展取消了复制", "An extension cancelled cloning"), Notice.Tone.Warning)
-            return@call
+        withInternalSessionTransition {
+            val result = api.cloneSession()
+            if (result.cancelled) {
+                pushNotice(tr("扩展取消了复制", "An extension cancelled cloning"), Notice.Tone.Warning)
+                return@withInternalSessionTransition
+            }
+            afterSessionReplaced(brandNew = true)
+            requestNav(NavRequest.Chat)
+            pushNotice(tr("已复制为新会话", "Cloned into a new session"), Notice.Tone.Info)
         }
-        afterSessionReplaced(brandNew = true)
-        requestNav(NavRequest.Chat)
-        pushNotice(tr("已复制为新会话", "Cloned into a new session"), Notice.Tone.Info)
     }
 }
 
@@ -819,11 +830,9 @@ internal fun PiSessionViewModel.navigateToImpl(
     }
     if (entryId.isBlank()) return
     call(NAVIGATE_BUSY_LABEL, errorText = ::navigateFailureText) { api ->
+        // Pi 1.8.0 起支持选中「作为当前叶子的用户/扩展消息」撤回到父节点并放回输入框，
+        // 因此不再在调用 SDK 前凭 `before == entryId` 提前短路，统一交由官方 `navigateTree()` 判定。
         val before = api.getTree().leafId
-        if (before == entryId) {
-            pushNotice(tr("已经在这个位置", "Already at this point"), Notice.Tone.Info)
-            return@call
-        }
         if (engine.transcript.streaming) {
             val restored = runCatching { engine.stopAndDrainQueue() }.getOrDefault(emptyList())
             if (restored.isNotEmpty()) {

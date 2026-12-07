@@ -170,16 +170,23 @@ internal suspend fun PiSessionViewModel.switchWorkspaceImpl(name: String, allowI
         }
         engineTransition = true
         try {
-            val created = liveApi.newSession(cwd = target.guestPath)
+            val (created, stored) = withInternalSessionTransition {
+                val res = liveApi.newSession(cwd = target.guestPath)
+                if (!res.cancelled) {
+                    val saved = WorkspaceStore.setCurrent(app, name)
+                    DeviceWorkspace.refresh(app)
+                    afterWorkspaceChanged(name, null)
+                    afterSessionReplaced(brandNew = true)
+                    res to saved
+                } else {
+                    res to true
+                }
+            }
             if (created.cancelled) {
                 val detail = tr("扩展取消了这次切换，仍在「${WorkspaceChoice.displayName(previous, null)}」。", "An extension cancelled the project switch; staying in \"${WorkspaceChoice.displayName(previous, null)}\".")
                 pushNotice(detail, Notice.Tone.Warning)
                 return WorkspaceSwitch.Refused(detail)
             }
-            val stored = WorkspaceStore.setCurrent(app, name)
-            DeviceWorkspace.refresh(app)
-            afterWorkspaceChanged(name, null)
-            afterSessionReplaced(brandNew = true)
             requestNav(NavRequest.Chat)
             if (wasBusyLive) {
                 pushNotice(tr("切换项目中断了正在运行的回合：上一轮未完成的模型调用与工具已停止。", "Switching project interrupted the active turn; unfinished model and tool calls were stopped."), Notice.Tone.Warning)

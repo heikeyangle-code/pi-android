@@ -899,7 +899,7 @@ private fun EntrySheet(
                             ) {
                                 var hasRow = false
                                 fun dividerIfNeeded() = hasRow
-                                if (!item.isLeaf) {
+                                if (!item.isLeaf || item.rewinds) {
                                     val title = if (item.rewinds) {
                                         tr("回到此消息并改写重发", "Rewind & edit message")
                                     } else {

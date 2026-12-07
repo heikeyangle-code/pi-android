@@ -632,7 +632,8 @@ export class Controller {
         (event.type === "entry_appended" &&
           (event.entry?.type === "model_change" ||
             event.entry?.type === "thinking_level_change" ||
-            event.entry?.type === "session_info"))
+            event.entry?.type === "session_info" ||
+            event.entry?.type === "usage"))
       ) {
         this.pushState(event.type);
       }

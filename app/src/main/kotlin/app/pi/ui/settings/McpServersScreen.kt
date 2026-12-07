@@ -1019,6 +1019,7 @@ private fun hostServerToConfig(server: HostExtensions.McpServer): PiMcpConfig.Se
         map["timeout"] = if (it == kotlin.math.floor(it)) JsonPrimitive(it.toLong()) else JsonPrimitive(it)
     }
     if (!server.enabled) map["enabled"] = JsonPrimitive(false)
+    server.protocol?.let { map["protocol"] = JsonPrimitive(it) }
     if (server.exposure != "codemode") map["exposure"] = JsonPrimitive(server.exposure)
     server.toolExposure?.let { map["toolExposure"] = it }
     return PiMcpConfig.Server(server.name, JsonObject(map))

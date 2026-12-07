@@ -728,6 +728,56 @@ internal fun McpEditSheet(
                             placeholder = "60",
                             supporting = tr("留空默认 60 秒", "Blank uses default 60s"),
                         )
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(
+                                text = tr("MCP 协议版本", "MCP Protocol"),
+                                style = PiTheme.text.meta.copy(fontWeight = FontWeight.Medium),
+                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.86f),
+                            )
+                            val protocolOptions = listOf(
+                                "" to tr("自动协商", "Auto"),
+                                "2026-07-28" to tr("无状态 2026-07-28", "Stateless 2026-07-28"),
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                protocolOptions.forEach { (value, title) ->
+                                    val selected = (draft.protocol == value) || (value.isEmpty() && draft.protocol != "2026-07-28")
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .piInteractiveSurface(
+                                                depth = PiDepth.Flat,
+                                                shape = RoundedCornerShape(10.dp),
+                                                containerColor = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerLowest,
+                                                borderColor = if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.55f) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f),
+                                                pressedScale = PiMotion.pressScale,
+                                                haptic = PiHaptic.Tick,
+                                                onClick = { draft = draft.copy(protocol = value) },
+                                            )
+                                            .padding(horizontal = 10.dp, vertical = 9.dp),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Text(
+                                            text = title,
+                                            style = PiTheme.text.meta.copy(fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium),
+                                            color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+                            }
+                            Text(
+                                text = tr(
+                                    "自动：先发 initialize 握手，被拒时自动切到无状态 2026-07-28；若服务端同时支持两版可手动锁定 2026-07-28。",
+                                    "Auto sends initialize first and falls back to stateless 2026-07-28 if rejected; lock 2026-07-28 for dual-revision servers.",
+                                ),
+                                style = PiTheme.text.meta,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
                         if (!draft.http) {
                             McpLabeledField(
                                 label = tr("工作目录", "Working Directory"),
@@ -902,7 +952,7 @@ private fun stripAuthorizationHeader(raw: String): String =
         .trim()
 
 private fun PiMcpConfig.Draft.hasNonOauthAdvanced(): Boolean =
-    description.isNotBlank() || timeoutSeconds.isNotBlank() || cwd.isNotBlank() || toolExposure.isNotBlank()
+    description.isNotBlank() || timeoutSeconds.isNotBlank() || protocol.isNotBlank() || cwd.isNotBlank() || toolExposure.isNotBlank()
 
 private fun PiMcpConfig.Draft.hasOauth(): Boolean =
     oauthClientRegistration.isNotBlank() || listOf(

@@ -1989,6 +1989,10 @@ class PiSessionViewModel(app: Application) : AndroidViewModel(app) {
                 if (ev.name == "sessions.progress") {
                     sessionLibrary.parseProgress(ev.data)?.let(::onSessionLoadProgress)
                 }
+                if (ev.name == "auth.changed" || ev.name == "models.changed") {
+                    refreshModels()
+                    refreshState()
+                }
                 if (ev.name == "catalog.changed") {
                     // 宿主重载了（扩展 runner 重建、技能 / 模板 / 主题重读）：命令表、工具表、资源与渲染器都可能变了。
                     // 任何入口触发的重载都走到这里，面板不再只在 attach / agent_settled 才更新。

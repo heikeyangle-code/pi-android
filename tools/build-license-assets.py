@@ -351,10 +351,9 @@ PI_ENGINE_NO_LICENCE_TEXT = [
       )),
     ("data-uri-to-buffer", "4.0.1", "MIT"),
     ("proxy-agent-negotiate", "1.1.0", "MIT"),
-    ("standardwebhooks", "1.3.0", "MIT"),
-    ("@aws-sdk/credential-provider-http", "3.972.88", "Apache-2.0"),
-    ("@aws-sdk/credential-provider-login", "3.972.94", "Apache-2.0"),
-    ("@aws-sdk/nested-clients", "3.998.5", "Apache-2.0"),
+    ("@aws-sdk/credential-provider-http", "3.972.90", "Apache-2.0"),
+    ("@aws-sdk/credential-provider-login", "3.972.95", "Apache-2.0"),
+    ("@aws-sdk/nested-clients", "3.998.6", "Apache-2.0"),
 ]
 
 # Where the notice for each of those packages can actually be found, and what was
@@ -382,16 +381,6 @@ PI_ENGINE_NOTICES = [
         "同一载荷里 19 个 @aws-sdk 包有 16 个带该文件，与上游逐字节相同",
         "https://raw.githubusercontent.com/aws/aws-sdk-js-v3/main/LICENSE",
         "edea91454b811f127fbdea3d86f378f6719bd372ed440abf82b232f6fca06c3d",
-    ),
-    (
-        "standardwebhooks",
-        "1.3.0",
-        "MIT",
-        "版权声明取不到：包内 package.json 声明的是 MIT（npm 元数据同此），而它**不带**任何许可文件；"
-        "上游仓库根部的 LICENSE 是 Apache-2.0 模板（c71d239d…，与本仓库 `licenses/apache-2.0.txt` 同源），"
-        "那是规范仓库的许可、不是这个包的 MIT 声明，因此这里没有可指向的 MIT 原文",
-        "",
-        "",
     ),
     (
         "proxy-agent-negotiate",

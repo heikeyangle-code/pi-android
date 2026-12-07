@@ -305,8 +305,24 @@ const UBUNTU_PORTS = "https://ports.ubuntu.com/ubuntu-ports";
  *  3. **契约与许可证核查**：`core/slash-commands.js`、`theme/{dark,light}.json`、`utils/image-resize-core.js`、
  *     `core/project-trust.js`、`core/session-manager.d.ts` 零破坏；`contract.mjs` 补登记 `core/auth-storage.js`；
  *     v1.7.0 根 `LICENSE` 版权行更新为 `Copyright (c) 2026 Earendil Inc.`（仍为 MIT，sha256 `4780a6e9…`），许可证资产同步刷新。
+ *
+ * ## 1.7.0 → 1.8.0 升级审计结论（2026-12-07）
+ *  1. **快捷键契约同步（#12727）**：`pi-tui` 默认快捷键更新 `tui.editor.deleteCharBackward` 与 `tui.editor.deleteCharForward`
+ *     以支持 `shift+backspace` / `shift+delete`；`sdk-host/ui/context.mjs` `DEFAULT_KEYBINDINGS_CONFIG` 已同步并通过 `contract.mjs`。
+ *  2. **MCP 2026-07-28 无状态协议（#10416）**：`pi-mcp` 新增服务器级 `"protocol": "auto" | "2026-07-28"` 字段与 `mcp.json` schema；
+ *     `commands/mcp.mjs`、`HostExtensions.kt`、`PiMcpConfig.kt`、`McpServersScreen.kt`、`McpSheets.kt` 已全链路贯通读写与表单选择。
+ *  3. **`pi.appendUsage()` 与会话树叶子撤回（#12654 / #12576）**：
+ *     - `controller.mjs` 将 `entry_appended (type="usage")` 纳入实时 `state` 推送，扩展记账用量实时反映到会话统计；
+ *     - `commands/session.mjs` `compactTreeEntry()` 保留 `usage` 条目字段；
+ *     - `PiSessionSessionOps.kt` 与 `SessionTreeView.kt` 解除当前叶子用户/扩展消息的提前短路，对齐 1.8.0 撤回到父节点并回填输入框语义。
+ *  4. **会话目录与安全依赖**：`AgentSessionRuntime.switchSession()` 改为透传 `getCustomSessionDir()`，`SessionManager.open(path, sessionDir)`
+ *     在 `controller.mjs` 已显式传入 `sessionDir` 零破坏；`cross-spawn` 7.1.2 / `minimatch` 11.0.9 安全更新、OpenRouter `/images`、
+ *     unloaded llama.cpp 模型列表与各供应商重试修复均由 1.8.0 原生继承。
+ *  5. **契约与许可证核查**：`settings-manager`、`theme/{dark,light}.json`、`slash-commands.js`、`cli/args.js` 逐字节未变；
+ *     v1.8.0 根 `LICENSE` 与 v1.7.0 逐字节相同（sha256 `4780a6e9…`）；`standardwebhooks` 已自带 `LICENSE` 文件并从无许可表移除，
+ *     3 个 `@aws-sdk/*` 版本同步至 `3.972.90 / 3.972.95 / 3.998.6`。
  */
-const PI_VERSION = "1.7.0";
+const PI_VERSION = "1.8.0";
 
 /**
  * proroot — the optional second container runtime, and the only artifact here whose

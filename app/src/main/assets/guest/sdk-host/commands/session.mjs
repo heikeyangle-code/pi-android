@@ -225,7 +225,14 @@ function compactTreeEntry(entry) {
         replacement: entry.replacement == null ? null : {},
       };
     case "usage":
-      return base;
+      return {
+        ...base,
+        ...(entry.kind !== undefined ? { kind: entry.kind } : {}),
+        ...(entry.provider !== undefined ? { provider: entry.provider } : {}),
+        ...(entry.model !== undefined ? { model: entry.model } : {}),
+        ...(entry.usage !== undefined ? { usage: entry.usage } : {}),
+        ...(entry.note !== undefined ? { note: truncateStr(String(entry.note), 512) } : {}),
+      };
     default:
       return base;
   }

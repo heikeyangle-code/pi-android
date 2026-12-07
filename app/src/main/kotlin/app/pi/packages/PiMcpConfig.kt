@@ -206,6 +206,8 @@ object PiMcpConfig {
         val bearer: String = "",
         val description: String = "",
         val timeoutSeconds: String = "",
+        /** MCP 协议模式：`""`/`"auto"`（自动协商，默认）或 `"2026-07-28"`（无状态修订，Pi 1.8.0+）。 */
+        val protocol: String = "",
         val exposure: String = "codemode",
         /** 单个工具的暴露方式，每行 `工具名或带 * 的模式=暴露方式`；精确名优先，模式按先后。 */
         val toolExposure: String = "",
@@ -268,6 +270,7 @@ object PiMcpConfig {
                     if (number == Math.floor(number)) number.toLong().toString() else number.toString()
                 } ?: primitive.contentOrNull
             }.orEmpty(),
+            protocol = config.text("protocol").takeIf { it == "2026-07-28" }.orEmpty(),
             exposure = server.exposure,
             toolExposure = config.lines("toolExposure") { k, v -> "$k=$v" },
             oauthClientId = oauth.text("clientId"),
@@ -453,6 +456,7 @@ object PiMcpConfig {
                 if (number == Math.floor(number)) JsonPrimitive(number.toLong()) else JsonPrimitive(number)
             },
         )
+        put("protocol", draft.protocol.trim().takeIf { it == "2026-07-28" }?.let { JsonPrimitive(it) })
         put("exposure", draft.exposure.takeIf { it in EXPOSURES && it != "codemode" }?.let { JsonPrimitive(it) })
         put("toolExposure", obj(parseToolExposure(draft.toolExposure).map))
         return JsonObject(out)

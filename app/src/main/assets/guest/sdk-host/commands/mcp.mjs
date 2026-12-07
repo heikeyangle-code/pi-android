@@ -36,6 +36,7 @@ function serverToWire(e, oauthSignedIn = false) {
     cwd: e.config.cwd ?? null,
     headers: e.config.headers ?? null,
     timeout: e.config.timeout ?? null,
+    protocol: e.config.protocol ?? null,
     toolExposure: e.config.toolExposure ?? null,
     oauth: e.config.oauth ?? null,
     auth: e.config.auth ?? null,
