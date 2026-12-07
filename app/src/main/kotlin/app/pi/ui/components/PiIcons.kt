@@ -61,6 +61,7 @@ import com.composables.icons.lucide.FolderOpen
 import com.composables.icons.lucide.FolderPlus
 import com.composables.icons.lucide.Gauge
 import com.composables.icons.lucide.GitFork
+import com.composables.icons.lucide.Globe
 import com.composables.icons.lucide.Hand
 import com.composables.icons.lucide.History
 import com.composables.icons.lucide.Hourglass
@@ -72,7 +73,6 @@ import com.composables.icons.lucide.Info
 import com.composables.icons.lucide.Key
 import com.composables.icons.lucide.Keyboard
 import com.composables.icons.lucide.KeyboardOff
-import com.composables.icons.lucide.Languages
 import com.composables.icons.lucide.Layers
 import com.composables.icons.lucide.Lightbulb
 import com.composables.icons.lucide.Link
@@ -305,7 +305,7 @@ object PiIcons {
     val WrapText: ImageVector get() = Lucide.WrapText
     val Keyboard: ImageVector get() = Lucide.Keyboard
     val KeyboardHide: ImageVector get() = Lucide.KeyboardOff
-    val Language: ImageVector get() = Lucide.Languages
+    val Language: ImageVector get() = Lucide.Globe
     val Palette: ImageVector get() = Lucide.Palette
     val DarkMode: ImageVector get() = Lucide.Moon
     val LightMode: ImageVector get() = Lucide.Sun
