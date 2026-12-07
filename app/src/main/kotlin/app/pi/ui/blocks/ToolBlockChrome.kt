@@ -375,19 +375,13 @@ internal fun ToolHeader(
             .semantics { contentDescription = "${toolStateLabel(state)} $title" },
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        // 状态圆点对四种状态**都**画（语义色是唯一的状态通道，不靠加粗）：
-        // 运行中呼吸、结束/失败/被拒各自落进 success / error / 中性色，
-        // 卡片左侧因此永远有一个可读的焦点，而不是只有运行中才突然出现一颗。
-        Box(
-            modifier = Modifier
-                .size(6.dp)
-                .graphicsLayer { alpha = if (state == ToolState.Running) runningPulse?.value ?: 0.8f else 1f }
-                .clip(CircleShape)
-                .background(accent),
-        )
-        Spacer(Modifier.width(TOOL_HEADER_GAP))
         Text(
             text = title,
+            modifier = if (state == ToolState.Running) {
+                Modifier.graphicsLayer { alpha = runningPulse?.value ?: 0.85f }
+            } else {
+                Modifier
+            },
             style = PiTheme.text.monoSmall.copy(fontWeight = FontWeight.Bold),
             color = titleColor,
             maxLines = 1,

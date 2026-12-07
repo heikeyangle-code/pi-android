@@ -159,26 +159,28 @@ fun ThinkingBlockBlock(
         lerp(palette.borderMuted, pen, 0.16f).copy(alpha = 0.34f)
     }
 
+    val compactPill = !expanded && livePeek.isEmpty()
     BlockColumn(modifier) {
         Column(
-            modifier = Modifier
-                .fillMaxWidth()
+            modifier = (if (compactPill) Modifier else Modifier.fillMaxWidth())
                 .piSurface(
                     depth = PiDepth.Flat,
-                    shape = PiShapes.cardInner,
+                    shape = if (compactPill) RoundedCornerShape(10.dp) else PiShapes.cardInner,
                     containerColor = cardBg,
                     borderColor = borderColor,
                     borderWidth = PiSpacing.hairlineThin,
                 ),
         ) {
             ToggleContent(expanded = expanded, onToggle = onToggle) {
-                Column(modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = if (compactPill) Modifier else Modifier.fillMaxWidth()) {
                     Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 9.dp),
+                        modifier = (if (compactPill) Modifier else Modifier.fillMaxWidth())
+                            .padding(
+                                horizontal = if (compactPill) 10.dp else 12.dp,
+                                vertical = if (compactPill) 6.dp else 9.dp,
+                            ),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(7.dp),
                     ) {
                         ThinkingBeacon(
                             streaming = item.streaming,
@@ -194,20 +196,10 @@ fun ThinkingBlockBlock(
                             color = if (item.streaming) palette.text else palette.text.copy(alpha = 0.86f),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false),
                         )
                         if (levelLabel != null) {
                             ThinkingLevelPill(label = levelLabel, pen = pen)
                         }
-                        Spacer(Modifier.weight(1f))
-                        Icon(
-                            imageVector = PiIcons.ChevronRight,
-                            contentDescription = if (expanded) tr("收起思考", "Collapse thinking") else tr("展开思考", "Expand thinking"),
-                            modifier = Modifier
-                                .size(14.dp)
-                                .graphicsLayer { rotationZ = turn },
-                            tint = if (item.streaming) pen.copy(alpha = 0.85f) else palette.muted,
-                        )
                     }
 
                     if (livePeek.isNotEmpty()) {
@@ -219,7 +211,7 @@ fun ThinkingBlockBlock(
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(start = 38.dp, end = 12.dp, bottom = 9.dp),
+                                .padding(start = 37.dp, end = 12.dp, bottom = 9.dp),
                         )
                     }
 
