@@ -578,10 +578,15 @@ object PiResponses {
 
     fun tree(element: JsonElement?): TreePage? {
         val obj = dataObject(element) ?: return null
-        val nodes = (obj["tree"] as? JsonArray)
-            ?.mapNotNull { it as? JsonObject }
-            ?.map(::parseSessionTreeNode)
-            ?: emptyList()
+        val flatNodes = obj["nodes"] as? JsonArray
+        val nodes = if (flatNodes != null) {
+            parseFlatSessionTree(flatNodes)
+        } else {
+            (obj["tree"] as? JsonArray)
+                ?.mapNotNull { it as? JsonObject }
+                ?.map(::parseSessionTreeNode)
+                ?: emptyList()
+        }
         return TreePage(tree = nodes, leafId = obj.str("leafId"))
     }
 

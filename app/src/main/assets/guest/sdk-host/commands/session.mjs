@@ -48,6 +48,212 @@ function promptMessage(args) {
   return value;
 }
 
+
+function truncateStr(value, maxChars) {
+  if (typeof value !== "string") return "";
+  return value.length > maxChars ? value.slice(0, maxChars) : value;
+}
+
+function compactTreeContent(content, maxTextChars) {
+  if (typeof content === "string") return truncateStr(content, maxTextChars);
+  if (!Array.isArray(content)) return [];
+  const out = [];
+  let remaining = maxTextChars;
+  for (const block of content) {
+    if (!block || typeof block !== "object") continue;
+    if (block.type === "text" && typeof block.text === "string" && remaining > 0) {
+      const text = block.text.length > remaining ? block.text.slice(0, remaining) : block.text;
+      out.push({ type: "text", text });
+      remaining -= text.length;
+    }
+  }
+  return out;
+}
+
+function compactToolArgs(name, args) {
+  if (!args || typeof args !== "object" || Array.isArray(args)) return undefined;
+  if (name === "read" || name === "write" || name === "edit") {
+    const out = {};
+    if (args.path !== undefined) out.path = truncateStr(String(args.path), 256);
+    if (args.file_path !== undefined) out.file_path = truncateStr(String(args.file_path), 256);
+    if (args.offset !== undefined) out.offset = args.offset;
+    if (args.limit !== undefined) out.limit = args.limit;
+    return out;
+  }
+  if (name === "bash") {
+    return args.command !== undefined ? { command: truncateStr(String(args.command), 256) } : {};
+  }
+  if (name === "grep" || name === "find" || name === "ls") {
+    const out = {};
+    if (args.pattern !== undefined) out.pattern = truncateStr(String(args.pattern), 256);
+    if (args.path !== undefined) out.path = truncateStr(String(args.path), 256);
+    return out;
+  }
+  try {
+    const raw = JSON.stringify(args);
+    if (raw.length <= 256) return args;
+  } catch {
+    // fall through to compact shallow preview
+  }
+  const out = {};
+  let count = 0;
+  for (const [k, v] of Object.entries(args)) {
+    if (count >= 4) break;
+    if (typeof v === "string") out[k] = truncateStr(v, 80);
+    else if (typeof v === "number" || typeof v === "boolean" || v === null) out[k] = v;
+    else out[k] = Array.isArray(v) ? `[${v.length}]` : "{...}";
+    count++;
+  }
+  return out;
+}
+
+function compactAssistantContent(content) {
+  if (typeof content === "string") return [{ type: "text", text: truncateStr(content, 32768) }];
+  if (!Array.isArray(content)) return [];
+  const out = [];
+  let remaining = 32768;
+  for (const block of content) {
+    if (!block || typeof block !== "object") continue;
+    if (block.type === "text" && typeof block.text === "string" && remaining > 0) {
+      const text = block.text.length > remaining ? block.text.slice(0, remaining) : block.text;
+      out.push({ type: "text", text });
+      remaining -= text.length;
+    } else if (block.type === "toolCall") {
+      const tc = { type: "toolCall" };
+      if (block.id !== undefined) tc.id = block.id;
+      if (block.name !== undefined) tc.name = block.name;
+      const compactArgs = compactToolArgs(block.name, block.arguments);
+      if (compactArgs !== undefined) tc.arguments = compactArgs;
+      out.push(tc);
+    }
+  }
+  return out;
+}
+
+function compactTreeEntry(entry) {
+  if (!entry || typeof entry !== "object") return entry;
+  const base = {
+    type: entry.type,
+    id: entry.id,
+    parentId: entry.parentId ?? null,
+    timestamp: entry.timestamp,
+  };
+  switch (entry.type) {
+    case "message": {
+      const m = entry.message;
+      if (!m || typeof m !== "object") return base;
+      if (m.role === "user") {
+        return { ...base, message: { role: "user", timestamp: m.timestamp, content: compactTreeContent(m.content, 32768) } };
+      }
+      if (m.role === "assistant") {
+        const msg = {
+          role: "assistant",
+          timestamp: m.timestamp,
+          content: compactAssistantContent(m.content),
+        };
+        if (m.stopReason !== undefined) msg.stopReason = m.stopReason;
+        if (m.errorMessage) msg.errorMessage = truncateStr(String(m.errorMessage), 1024);
+        return { ...base, message: msg };
+      }
+      if (m.role === "toolResult") {
+        return {
+          ...base,
+          message: {
+            role: "toolResult",
+            timestamp: m.timestamp,
+            toolCallId: m.toolCallId,
+            toolName: m.toolName,
+            content: compactTreeContent(m.content, 2048),
+          },
+        };
+      }
+      if (m.role === "bashExecution") {
+        return {
+          ...base,
+          message: {
+            role: "bashExecution",
+            timestamp: m.timestamp,
+            command: truncateStr(m.command ?? "", 4096),
+          },
+        };
+      }
+      return {
+        ...base,
+        message: {
+          role: m.role,
+          timestamp: m.timestamp,
+          ...(m.content !== undefined ? { content: compactTreeContent(m.content, 4096) } : {}),
+        },
+      };
+    }
+    case "custom_message":
+      return {
+        ...base,
+        customType: entry.customType,
+        display: entry.display === true,
+        content: compactTreeContent(entry.content, 8192),
+      };
+    case "compaction":
+      return {
+        ...base,
+        summary: truncateStr(entry.summary ?? "", 16384),
+        firstKeptEntryId: entry.firstKeptEntryId,
+        tokensBefore: entry.tokensBefore,
+        fromHook: entry.fromHook ?? entry.fromExtension,
+      };
+    case "branch_summary":
+      return {
+        ...base,
+        fromId: entry.fromId,
+        summary: truncateStr(entry.summary ?? "", 16384),
+        fromHook: entry.fromHook ?? entry.fromExtension,
+      };
+    case "custom":
+      return { ...base, customType: entry.customType };
+    case "model_change":
+      return { ...base, provider: entry.provider, modelId: entry.modelId };
+    case "thinking_level_change":
+      return { ...base, thinkingLevel: entry.thinkingLevel };
+    case "label":
+      return { ...base, targetId: entry.targetId, label: entry.label };
+    case "session_info":
+      return { ...base, name: entry.name };
+    case "context_edit":
+      return {
+        ...base,
+        targetId: entry.targetId,
+        replacement: entry.replacement == null ? null : {},
+      };
+    case "usage":
+      return base;
+    default:
+      return base;
+  }
+}
+
+/**
+ * 将 `sm.getTree()` 迭代展平为 O(1) 嵌套深度的节点数组并裁剪大载荷（图片 base64、长工具输出、thinking、custom.data），
+ * 避免深会话 JSON 嵌套爆栈与超大单帧触发传输层 64MB 丢帧或超时。
+ */
+function flattenTreeNodes(roots) {
+  const nodes = [];
+  const stack = [];
+  for (let i = roots.length - 1; i >= 0; i--) stack.push(roots[i]);
+  while (stack.length > 0) {
+    const node = stack.pop();
+    if (!node || typeof node !== "object") continue;
+    const item = { entry: compactTreeEntry(node.entry) };
+    if (node.label !== undefined) item.label = node.label;
+    if (node.labelTimestamp !== undefined) item.labelTimestamp = node.labelTimestamp;
+    nodes.push(item);
+    const children = node.children;
+    if (Array.isArray(children)) {
+      for (let i = children.length - 1; i >= 0; i--) stack.push(children[i]);
+    }
+  }
+  return nodes;
+}
+
 export function register(reg, { controller }) {
   // `controller.open` 已经内置 `state: initialState`，避免再算第二次 snapshotOf。
   reg.add("session.open", async (args) => await controller.open(args));
@@ -256,9 +462,14 @@ export function register(reg, { controller }) {
 
     return { entries, leafId };
   });
-  reg.add("session.tree", () => {
+  reg.add("session.tree", (args) => {
     const sm = controller.requireSession().sessionManager;
-    return { tree: sm.getTree(), leafId: sm.getLeafId() };
+    const roots = sm.getTree();
+    const leafId = sm.getLeafId();
+    if (args?.flat === true) {
+      return { nodes: flattenTreeNodes(roots), leafId };
+    }
+    return { tree: roots, leafId };
   });
   reg.add("session.stats", () => controller.requireSession().getSessionStats());
   reg.add("session.lastText", () => ({ text: controller.requireSession().getLastAssistantText() ?? null }));

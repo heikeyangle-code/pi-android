@@ -125,6 +125,8 @@ fun SessionTreeView(
     modifier: Modifier = Modifier,
     homeDir: String? = null,
     onScrolledChange: ((Boolean) -> Unit)? = null,
+    error: String? = null,
+    onRetry: (() -> Unit)? = null,
 ) {
     var filterName by rememberSaveable { mutableStateOf(initialFilter.name) }
     val filter = TreeFilter.entries.firstOrNull { it.name == filterName } ?: initialFilter
@@ -253,6 +255,25 @@ fun SessionTreeView(
         }
 
         when {
+            roots.isEmpty() && error != null -> {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+                    PiEmptyState(
+                        illustration = PiIllustrationScene.Sessions,
+                        title = tr("会话树加载失败", "Failed to load session tree"),
+                        body = error,
+                        modifier = Modifier.padding(top = 72.dp),
+                        action = onRetry?.let { retry ->
+                            {
+                                TreeFilterPill(
+                                    text = tr("重试", "Retry"),
+                                    active = true,
+                                    onClick = retry,
+                                )
+                            }
+                        },
+                    )
+                }
+            }
             roots.isEmpty() && loading -> {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
                     PiEmptyState(

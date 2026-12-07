@@ -1224,6 +1224,7 @@ internal suspend fun PiSessionViewModel.afterSessionReplaced(brandNew: Boolean =
     // 清除上一条会话的会话树缓存并自增重建序号，避免切换/新建会话后打开会话树瞬间看到旧会话分支。
     _state.update { s -> s.copy(
         tree = null,
+        treeError = null,
         transcriptResetSeq = s.transcriptResetSeq + 1L,
     ) }
     val cachedState = engine.commands.stateStore.state.value

@@ -324,6 +324,52 @@ class ResponsesTypedTest {
         assertEquals("leaf", (child.entry as SessionEntry.Message).message.text)
     }
 
+    @Test
+    fun `get_tree reconstructs flat nodes payload without deep JSON nesting`() {
+        val page = PiResponses.tree(
+            response(
+                "get_tree",
+                """{"leafId":"def456","nodes":[
+                    {"entry":{"type":"message","id":"abc123","parentId":null,"timestamp":"t1",
+                              "message":{"role":"user","content":"root"}}},
+                    {"entry":{"type":"message","id":"def456","parentId":"abc123","timestamp":"t2",
+                              "message":{"role":"assistant","content":[{"type":"text","text":"leaf"}]}},
+                     "label":"checkpoint","labelTimestamp":"t3"}
+                ]}""".trimIndent().replace("
+", ""),
+            ),
+        )!!
+        assertEquals("def456", page.leafId)
+        val root = page.tree.single()
+        assertEquals("abc123", root.entry.id)
+        val child = root.children.single()
+        assertEquals("def456", child.entry.id)
+        assertEquals("checkpoint", child.label)
+        assertEquals("t3", child.labelTimestamp)
+        assertEquals("leaf", (child.entry as SessionEntry.Message).message.text)
+    }
+
+    @Test
+    fun `parseFlatSessionTree handles deep 2000-node chain without StackOverflowError`() {
+        val sb = StringBuilder("""{"leafId":"n1999","nodes":[""")
+        for (i in 0 until 2000) {
+            if (i > 0) sb.append(',')
+            val parent = if (i == 0) "null" else ""n${i - 1}""
+            sb.append("""{"entry":{"type":"message","id":"n$i","parentId":$parent,"timestamp":"t$i","message":{"role":"user","content":"m$i"}}}""")
+        }
+        sb.append("]}")
+        val page = PiResponses.tree(response("get_tree", sb.toString()))!!
+        assertEquals("n1999", page.leafId)
+        var cur = page.tree.single()
+        var count = 1
+        while (cur.children.isNotEmpty()) {
+            cur = cur.children.single()
+            count++
+        }
+        assertEquals(2000, count)
+        assertEquals("n1999", cur.entry.id)
+    }
+
     // ----------------------------------------------------------- fork / clone etc
 
     @Test

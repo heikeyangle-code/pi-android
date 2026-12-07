@@ -131,6 +131,7 @@ private data class SessionsOverlaySlice(
     val workspaceGuestPath: String,
     val workspaceHostPath: String?,
     val tree: PiResponses.TreePage?,
+    val treeError: String?,
     val busy: String?,
     val streaming: Boolean,
 )
@@ -140,6 +141,7 @@ private fun PiSessionViewModel.UiState.toSessionsOverlaySlice(): SessionsOverlay
     workspaceGuestPath = workspace.guestPath,
     workspaceHostPath = workspace.hostPath,
     tree = tree,
+    treeError = treeError,
     busy = busy,
     streaming = streaming,
 )
@@ -383,7 +385,9 @@ fun SessionsScreen(
                 SessionTreeView(
                     roots = sessionSlice.tree?.tree.orEmpty(),
                     leafId = sessionSlice.tree?.leafId,
-                    loading = sessionSlice.tree == null,
+                    loading = sessionSlice.tree == null && sessionSlice.treeError == null,
+                    error = sessionSlice.treeError,
+                    onRetry = { session.refreshTree() },
                     busy = sessionSlice.busy?.takeIf { it == NAVIGATE_BUSY_LABEL },
                     streaming = sessionSlice.streaming,
                     searchOpen = treeSearchOpen,

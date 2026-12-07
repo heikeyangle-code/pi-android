@@ -87,7 +87,17 @@ class HostEngineApi(private val commands: HostCommands) {
         )
     }
 
-    suspend fun getTree(): PiResponses.TreePage = required("session.tree", PiResponses.tree(read("session.tree")))
+    suspend fun getTree(): PiResponses.TreePage {
+        val raw = read(
+            "session.tree",
+            obj { put("flat", JsonPrimitive(true)) },
+            timeoutMs = HostCommands.LONG_TIMEOUT_MS,
+        )
+        val parsed = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+            PiResponses.tree(raw)
+        }
+        return required("session.tree", parsed)
+    }
 
     suspend fun getForkMessages(): List<PiResponses.ForkMessage> = PiResponses.forkMessages(read("session.forkMessages"))
 

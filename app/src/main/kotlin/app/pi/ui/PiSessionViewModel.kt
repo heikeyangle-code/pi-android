@@ -322,6 +322,8 @@ class PiSessionViewModel(app: Application) : AndroidViewModel(app) {
         val stats: PiResponses.SessionStats? = null,
         /** `get_tree` — branches, for the session tree overlay. */
         val tree: PiResponses.TreePage? = null,
+        /** Last error from `refreshTree()`, shown with a retry button instead of an infinite spinner. */
+        val treeError: String? = null,
         /** 分支跳转或会话替换后自增，让对话页清空旧锚点并重新触底到新分支末尾。 */
         val transcriptResetSeq: Long = 0L,
         /** `get_entries` — the append-only entry log, for the same overlay. */
@@ -1068,6 +1070,8 @@ class PiSessionViewModel(app: Application) : AndroidViewModel(app) {
         historyLoadJob?.cancel(); historyLoadJob = null
         cancelAllDialogs()
         clearExtensionChrome()
+        treeRefreshInFlight = false
+        treeRefreshQueued = false
         api = null
         session = null
     }
@@ -1100,6 +1104,8 @@ class PiSessionViewModel(app: Application) : AndroidViewModel(app) {
                 models = emptyList(),
                 meta = EngineMeta(),
                 stats = null,
+                tree = null,
+                treeError = null,
                 commands = emptyList(),
                 transcript = emptyList(),
                 history = null,
@@ -3986,12 +3992,16 @@ class PiSessionViewModel(app: Application) : AndroidViewModel(app) {
         if (api == null) {
             // 引擎没跑：照旧走 call() 自己的「引擎未就绪」提示；block 不会执行，
             // 所以这条路不落守卫（否则 flag 永远清不掉）。
+            _state.update { s ->
+                if (s.tree == null) s.copy(treeError = tr("引擎未就绪：pi 现在不在运行。", "Engine not ready: pi is not running.")) else s
+            }
             call(tr("读取会话树", "Load session tree")) { live ->
                 val tree = live.getTree()
-                _state.update { s -> s.copy(tree = tree) }
+                _state.update { s -> s.copy(tree = tree, treeError = null) }
             }
             return
         }
+        _state.update { s -> if (s.treeError != null) s.copy(treeError = null) else s }
         treeRefreshInFlight = true
         // `call` 的 block 在 `Main.immediate` 上是**同步跑起来**的（调用点在主线程），
         // 所以它返回时 `started` 已经如实回答了「block 到底进没进」。进了，标志属于这次
@@ -4002,7 +4012,14 @@ class PiSessionViewModel(app: Application) : AndroidViewModel(app) {
                 started = true
                 try {
                     val tree = live.getTree()
-                    _state.update { s -> s.copy(tree = tree) }
+                    _state.update { s -> s.copy(tree = tree, treeError = null) }
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (error: Throwable) {
+                    val detail = error.message?.takeIf { it.isNotBlank() }
+                        ?: tr("读取会话树失败", "Failed to load session tree")
+                    _state.update { s -> s.copy(treeError = detail) }
+                    throw error
                 } finally {
                     treeRefreshInFlight = false
                     if (treeRefreshQueued) {

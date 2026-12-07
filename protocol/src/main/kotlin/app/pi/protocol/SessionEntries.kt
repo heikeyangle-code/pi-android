@@ -275,24 +275,133 @@ fun parseSessionEntry(raw: JsonObject): SessionEntry {
 }
 
 /**
- * Parse one tree node, recursing into `children`.
- *
- * Depth is bounded by pi's own tree, which is a sequence of entries; a
- * self-referential payload cannot occur because pi builds the tree from a
- * validated parent chain. A child entry that is not an object is skipped rather
- * than aborting the whole tree.
+ * Parse one nested tree node iteratively using an explicit stack (no recursion),
+ * so deep linear sessions with thousands of entries never throw [StackOverflowError].
+ * A child entry that is not an object is skipped rather than aborting the whole tree.
  */
 fun parseSessionTreeNode(raw: JsonObject): SessionTreeNode {
-    val entry = raw.obj("entry")?.let { parseSessionEntry(it) }
-        ?: SessionEntry.Unknown("", EntryMeta(null, null, null), raw)
-    val children = (raw["children"] as? kotlinx.serialization.json.JsonArray)
-        ?.mapNotNull { it as? JsonObject }
-        ?.map { parseSessionTreeNode(it) }
-        ?: emptyList()
-    return SessionTreeNode(
-        entry = entry,
-        children = children,
-        label = raw.str("label"),
-        labelTimestamp = raw.str("labelTimestamp"),
+    class Frame(
+        val raw: JsonObject,
+        val entry: SessionEntry,
+        val label: String?,
+        val labelTimestamp: String?,
+        val rawChildren: List<JsonObject>,
+        val builtChildren: ArrayList<SessionTreeNode> = ArrayList(rawChildren.size),
+        var nextIndex: Int = 0,
     )
+
+    fun makeFrame(obj: JsonObject): Frame {
+        val entry = obj.obj("entry")?.let { parseSessionEntry(it) }
+            ?: SessionEntry.Unknown("", EntryMeta(null, null, null), obj)
+        val rawChildren = (obj["children"] as? kotlinx.serialization.json.JsonArray)
+            ?.mapNotNull { it as? JsonObject }
+            ?: emptyList()
+        return Frame(
+            raw = obj,
+            entry = entry,
+            label = obj.str("label"),
+            labelTimestamp = obj.str("labelTimestamp"),
+            rawChildren = rawChildren,
+        )
+    }
+
+    val stack = ArrayDeque<Frame>()
+    stack.addLast(makeFrame(raw))
+    while (true) {
+        val top = stack.last()
+        if (top.nextIndex < top.rawChildren.size) {
+            val childRaw = top.rawChildren[top.nextIndex++]
+            stack.addLast(makeFrame(childRaw))
+        } else {
+            stack.removeLast()
+            val built = SessionTreeNode(
+                entry = top.entry,
+                children = top.builtChildren,
+                label = top.label,
+                labelTimestamp = top.labelTimestamp,
+            )
+            if (stack.isEmpty()) return built
+            stack.last().builtChildren.add(built)
+        }
+    }
+}
+
+/**
+ * Reconstruct a session tree from the flat `nodes` wire payload (`session.tree` with `flat: true`).
+ *
+ * Uses explicit iterative stacks so arbitrarily deep conversations build in O(N) time and O(1)
+ * call-stack depth, preserving the sibling order emitted by Pi SDK's `SessionManager.getTree()`.
+ */
+fun parseFlatSessionTree(nodes: kotlinx.serialization.json.JsonArray): List<SessionTreeNode> {
+    class MutableNode(
+        val entry: SessionEntry,
+        val label: String?,
+        val labelTimestamp: String?,
+        val children: ArrayList<MutableNode> = ArrayList(),
+    )
+
+    val all = ArrayList<MutableNode>(nodes.size)
+    val byId = HashMap<String, MutableNode>(nodes.size * 2)
+    for (el in nodes) {
+        val obj = el as? JsonObject ?: continue
+        val entry = obj.obj("entry")?.let { parseSessionEntry(it) }
+            ?: SessionEntry.Unknown("", EntryMeta(null, null, null), obj)
+        val m = MutableNode(
+            entry = entry,
+            label = obj.str("label"),
+            labelTimestamp = obj.str("labelTimestamp"),
+        )
+        all.add(m)
+        val id = entry.id
+        if (!id.isNullOrEmpty() && !byId.containsKey(id)) {
+            byId[id] = m
+        }
+    }
+
+    val roots = ArrayList<MutableNode>()
+    for (m in all) {
+        val id = m.entry.id
+        val pid = m.entry.parentId
+        if (pid == null || pid == id) {
+            roots.add(m)
+        } else {
+            val parent = byId[pid]
+            if (parent != null) parent.children.add(m) else roots.add(m)
+        }
+    }
+
+    // Build immutable SessionTreeNode bottom-up iteratively (cycle-safe via identity set).
+    class BuildFrame(
+        val node: MutableNode,
+        val builtChildren: ArrayList<SessionTreeNode> = ArrayList(node.children.size),
+        var nextIndex: Int = 0,
+    )
+
+    val visited = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<MutableNode, Boolean>())
+    val outRoots = ArrayList<SessionTreeNode>(roots.size)
+    for (root in roots) {
+        if (!visited.add(root)) continue
+        val stack = ArrayDeque<BuildFrame>()
+        stack.addLast(BuildFrame(root))
+        while (stack.isNotEmpty()) {
+            val top = stack.last()
+            if (top.nextIndex < top.node.children.size) {
+                val child = top.node.children[top.nextIndex++]
+                if (visited.add(child)) {
+                    stack.addLast(BuildFrame(child))
+                }
+            } else {
+                stack.removeLast()
+                val built = SessionTreeNode(
+                    entry = top.node.entry,
+                    children = top.builtChildren,
+                    label = top.node.label,
+                    labelTimestamp = top.node.labelTimestamp,
+                )
+                if (stack.isEmpty()) outRoots.add(built)
+                else stack.last().builtChildren.add(built)
+            }
+        }
+    }
+    return outRoots
 }
