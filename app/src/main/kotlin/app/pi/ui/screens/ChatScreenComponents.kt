@@ -289,22 +289,38 @@ internal fun ScrollArrowButton(
         label = "scrollBtnAlpha",
     )
     val shape = RoundedCornerShape(999.dp)
-    val containerBg = if (hasUnread) palette.accent else palette.cardBg.copy(alpha = 0.96f)
-    val borderColor = if (hasUnread) palette.accent else palette.borderMuted.copy(alpha = 0.65f)
-    val fg = if (hasUnread) palette.contrastOn(palette.accent) else palette.text.copy(alpha = 0.86f)
+    val containerBg = if (hasUnread) {
+        palette.accent.copy(alpha = smoothAlpha)
+    } else {
+        palette.cardBg.copy(alpha = (0.94f * smoothAlpha).coerceIn(0f, 1f))
+    }
+    val borderColor = if (hasUnread) {
+        palette.accent.copy(alpha = smoothAlpha)
+    } else {
+        palette.borderMuted.copy(alpha = (0.58f * smoothAlpha).coerceIn(0f, 1f))
+    }
+    val fg = if (hasUnread) {
+        palette.contrastOn(palette.accent).copy(alpha = smoothAlpha)
+    } else {
+        palette.text.copy(alpha = (0.86f * smoothAlpha).coerceIn(0f, 1f))
+    }
+    // 绝不对带阴影的圆形按钮外层施加 graphicsLayer.alpha < 1f，
+    // 否则离屏硬件层会按矩形边界把圆形投影硬切成「四方形罩子」。
     Row(
         modifier = Modifier
             .graphicsLayer {
                 scaleX = scale
                 scaleY = scale
-                alpha = smoothAlpha
             }
             .piSurface(
-                depth = PiDepth.Floating,
+                depth = PiDepth.Raised,
                 shape = shape,
                 containerColor = containerBg,
                 borderColor = borderColor,
                 borderWidth = PiSpacing.hairlineThin,
+                shadowColor = Color.Black,
+                shadowAlpha = if (dimmed && !hasUnread && !pressed) 0f else (if (hasUnread) 0.08f else 0.05f) * smoothAlpha,
+                rimTopAlpha = 0.25f * smoothAlpha,
             )
             .clickable(
                 interactionSource = interaction,
@@ -317,7 +333,7 @@ internal fun ScrollArrowButton(
             )
             .padding(
                 horizontal = if (hasUnread) 11.dp else 8.dp,
-                vertical = 7.dp,
+                vertical = 8.dp,
             ),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp),

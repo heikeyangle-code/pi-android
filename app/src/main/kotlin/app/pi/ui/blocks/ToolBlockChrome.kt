@@ -351,7 +351,6 @@ internal fun ToolHeader(
 ) {
     val palette = PiTheme.palette
     val subjectText = remember(subject, palette) { subject.toAnnotatedString(palette) }
-    val accent = toolAccentColor(state, palette)
     val titleColor = if (state == ToolState.Failed) palette.error else palette.toolTitle
     // State 留到 graphicsLayer 里读，避免运行中每帧重组整条工具卡标题。
     val runningPulse: androidx.compose.runtime.State<Float>? = if (state == ToolState.Running && android.animation.ValueAnimator.areAnimatorsEnabled()) {
