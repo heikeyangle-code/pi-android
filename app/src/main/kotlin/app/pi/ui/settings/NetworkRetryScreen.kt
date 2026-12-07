@@ -35,6 +35,7 @@ import app.pi.ui.theme.PiMotion
 import app.pi.ui.theme.PiSpacing
 import app.pi.ui.theme.PiTheme
 import kotlinx.serialization.json.JsonPrimitive
+import app.pi.ui.components.PiCardGroup
 
 private val ADVANCED_NETWORK_KEYS = setOf(
     "websocketConnectTimeoutMs",
@@ -200,48 +201,54 @@ internal fun NetworkRetryScreen(
             item(key = "connection", contentType = "settings_section") {
                 Column(verticalArrangement = Arrangement.spacedBy(PiSettingsMetrics.groupHeaderGap)) {
                     PiSettingsSectionHeader(tr("连接与代理", "Connection & Proxy"))
-                    PiSettingsCard {
-                        PiInlineSegmentRow(
-                            title = transportSetting?.title ?: tr("传输方式", "Transport"),
-                            description = tr(
-                                "支持多种传输方式的厂商（如 OpenAI / Codex）优先使用的连接协议。",
-                                "Preferred protocol for providers supporting multiple transports (e.g. SSE / WebSocket).",
-                            ),
-                            options = transportChoices,
-                            selected = transport,
-                            onSelect = { writeString("transport", it) },
-                            highlighted = highlightKey == "transport",
-                        )
-                        PiSettingsHairline()
-                        PiInlinePresetRow(
-                            title = httpIdleSetting?.title ?: tr("HTTP 空闲超时", "HTTP Idle Timeout"),
-                            description = tr(
-                                "等待响应头或流式数据块的最大空闲间隔；本地推理模型停顿较久时可设为「不超时」。",
-                                "Max idle gap waiting for HTTP headers or stream chunks. Disable for slow local models.",
-                            ),
-                            valueText = formatSettingNumber(KEY_HTTP_IDLE_TIMEOUT_MS, httpIdleMs, "ms"),
-                            presets = httpIdleChoices,
-                            selected = httpIdleMs,
-                            onSelect = { writeInt(KEY_HTTP_IDLE_TIMEOUT_MS, it) },
-                            onCustomClick = httpIdleSetting?.let { s -> { editing = s } },
-                            highlighted = highlightKey == KEY_HTTP_IDLE_TIMEOUT_MS,
-                        )
-                        if (proxySetting != null) {
-                            PiSettingsHairline()
-                            PiSettingsEntryRow(
-                                title = proxySetting.title,
-                                supporting = if (proxyText.isBlank()) {
-                                    tr("直连（未设置）· 可配置 http:// 或 socks 代理，即时生效", "Direct (not set) · Configure HTTP/HTTPS proxy URL, applies live")
-                                } else {
-                                    proxyText
-                                },
-                                onClick = { editing = proxySetting },
-                                trailingBadge = if (proxyText.isNotBlank()) {
-                                    { PiSettingsBadge(label = tr("已启用", "Active"), tone = palette.accent) }
-                                } else {
-                                    null
-                                },
+                    PiCardGroup(
+                        modifier = Modifier.padding(horizontal = PiSettingsMetrics.pageHorizontal),
+                    ) {
+                        item(key = "transport", contentPadding = PaddingValues(0.dp)) {
+                            PiInlineSegmentRow(
+                                title = transportSetting?.title ?: tr("传输方式", "Transport"),
+                                description = tr(
+                                    "支持多种传输方式的厂商（如 OpenAI / Codex）优先使用的连接协议。",
+                                    "Preferred protocol for providers supporting multiple transports (e.g. SSE / WebSocket).",
+                                ),
+                                options = transportChoices,
+                                selected = transport,
+                                onSelect = { writeString("transport", it) },
+                                highlighted = highlightKey == "transport",
                             )
+                        }
+                        item(key = KEY_HTTP_IDLE_TIMEOUT_MS, contentPadding = PaddingValues(0.dp)) {
+                            PiInlinePresetRow(
+                                title = httpIdleSetting?.title ?: tr("HTTP 空闲超时", "HTTP Idle Timeout"),
+                                description = tr(
+                                    "等待响应头或流式数据块的最大空闲间隔；本地推理模型停顿较久时可设为「不超时」。",
+                                    "Max idle gap waiting for HTTP headers or stream chunks. Disable for slow local models.",
+                                ),
+                                valueText = formatSettingNumber(KEY_HTTP_IDLE_TIMEOUT_MS, httpIdleMs, "ms"),
+                                presets = httpIdleChoices,
+                                selected = httpIdleMs,
+                                onSelect = { writeInt(KEY_HTTP_IDLE_TIMEOUT_MS, it) },
+                                onCustomClick = httpIdleSetting?.let { s -> { editing = s } },
+                                highlighted = highlightKey == KEY_HTTP_IDLE_TIMEOUT_MS,
+                            )
+                        }
+                        if (proxySetting != null) {
+                            item(key = "proxy", contentPadding = PaddingValues(0.dp)) {
+                                PiSettingsEntryRow(
+                                    title = proxySetting.title,
+                                    supporting = if (proxyText.isBlank()) {
+                                        tr("直连（未设置）· 可配置 http:// 或 socks 代理，即时生效", "Direct (not set) · Configure HTTP/HTTPS proxy URL, applies live")
+                                    } else {
+                                        proxyText
+                                    },
+                                    onClick = { editing = proxySetting },
+                                    trailingBadge = if (proxyText.isNotBlank()) {
+                                        { PiSettingsBadge(label = tr("已启用", "Active"), tone = palette.accent) }
+                                    } else {
+                                        null
+                                    },
+                                )
+                            }
                         }
                     }
                 }
@@ -251,21 +258,24 @@ internal fun NetworkRetryScreen(
             item(key = "retry", contentType = "settings_section") {
                 Column(verticalArrangement = Arrangement.spacedBy(PiSettingsMetrics.groupHeaderGap)) {
                     PiSettingsSectionHeader(tr("自动重试", "Auto-Retry"))
-                    PiSettingsCard {
+                    PiCardGroup(
+                        modifier = Modifier.padding(horizontal = PiSettingsMetrics.pageHorizontal),
+                    ) {
                         if (retryEnabledSetting != null) {
-                            PiSettingRow(
-                                setting = retryEnabledSetting,
-                                valueText = retryEnabledSetting.display(retryEnabledSetting.current(store)),
-                                checked = retryEnabled,
-                                highlighted = highlightKey == "retry.enabled",
-                                onToggle = { writeBool(retryEnabledSetting.key, it) },
-                                onOpen = {},
-                                onExplainEffect = {},
-                            )
+                            item(key = "retry.enabled", contentPadding = PaddingValues(0.dp)) {
+                                PiSettingRow(
+                                    setting = retryEnabledSetting,
+                                    valueText = retryEnabledSetting.display(retryEnabledSetting.current(store)),
+                                    checked = retryEnabled,
+                                    highlighted = highlightKey == "retry.enabled",
+                                    onToggle = { writeBool(retryEnabledSetting.key, it) },
+                                    onOpen = {},
+                                    onExplainEffect = {},
+                                )
+                            }
                         }
-                        AnimatedVisibility(visible = retryEnabled) {
-                            Column {
-                                PiSettingsHairline()
+                        if (retryEnabled) {
+                            item(key = "retry.maxRetries", contentPadding = PaddingValues(0.dp)) {
                                 PiInlinePresetRow(
                                     title = retryMaxSetting?.title ?: tr("最大重试次数", "Max Retries"),
                                     description = tr(
@@ -279,7 +289,8 @@ internal fun NetworkRetryScreen(
                                     onCustomClick = retryMaxSetting?.let { s -> { editing = s } },
                                     highlighted = highlightKey == "retry.maxRetries",
                                 )
-                                PiSettingsHairline()
+                            }
+                            item(key = "retry.baseDelayMs", contentPadding = PaddingValues(0.dp)) {
                                 PiInlinePresetRow(
                                     title = retryBaseSetting?.title ?: tr("退避起始延迟", "Base Retry Delay"),
                                     description = tr(
@@ -293,7 +304,8 @@ internal fun NetworkRetryScreen(
                                     onCustomClick = retryBaseSetting?.let { s -> { editing = s } },
                                     highlighted = highlightKey == "retry.baseDelayMs",
                                 )
-                                PiSettingsHairline()
+                            }
+                            item(key = "retry.maxAgentDelayMs", contentPadding = PaddingValues(0.dp)) {
                                 PiInlinePresetRow(
                                     title = retryMaxDelaySetting?.title ?: tr("单次等待上限", "Max Agent Retry Delay"),
                                     description = tr(
@@ -317,54 +329,56 @@ internal fun NetworkRetryScreen(
             item(key = "advanced-network", contentType = "settings_section") {
                 Column(verticalArrangement = Arrangement.spacedBy(PiSettingsMetrics.groupHeaderGap)) {
                     PiSettingsSectionHeader(tr("高级参数", "Advanced"))
-                    PiSettingsCard {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .piClickable(
-                                    pressedScale = PiMotion.pressScaleSubtle,
-                                    haptic = PiHaptic.Click,
-                                    onClick = { advancedExpanded = !advancedExpanded },
-                                )
-                                .padding(
-                                    horizontal = PiSettingsMetrics.rowPaddingHorizontal,
-                                    vertical = 12.dp,
-                                ),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Text(
-                                    text = tr("WebSocket 与 Provider 底层重试", "WebSocket & Provider Retry"),
-                                    style = PiType.rowTitle,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                )
-                                Text(
-                                    text = tr(
-                                        "默认参数已由 Pi SDK 调优；非排查网络故障通常无需修改。",
-                                        "Pre-tuned by Pi SDK; usually only needed when debugging provider timeouts.",
+                    PiCardGroup(
+                        modifier = Modifier.padding(horizontal = PiSettingsMetrics.pageHorizontal),
+                    ) {
+                        item(key = "advanced-toggle", contentPadding = PaddingValues(0.dp)) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .piClickable(
+                                        pressedScale = PiMotion.pressScaleSubtle,
+                                        haptic = PiHaptic.Click,
+                                        onClick = { advancedExpanded = !advancedExpanded },
+                                    )
+                                    .padding(
+                                        horizontal = PiSettingsMetrics.rowPaddingHorizontal,
+                                        vertical = 12.dp,
                                     ),
-                                    style = PiTheme.text.meta,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text(
+                                        text = tr("WebSocket 与 Provider 底层重试", "WebSocket & Provider Retry"),
+                                        style = PiType.rowTitle,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                    )
+                                    Text(
+                                        text = tr(
+                                            "默认参数已由 Pi SDK 调优；非排查网络故障通常无需修改。",
+                                            "Pre-tuned by Pi SDK; usually only needed when debugging provider timeouts.",
+                                        ),
+                                        style = PiTheme.text.meta,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                if (customizedAdvancedCount > 0) {
+                                    PiSettingsBadge(
+                                        label = tr("已改 $customizedAdvancedCount 项", "$customizedAdvancedCount custom"),
+                                        tone = palette.accent,
+                                    )
+                                }
+                                Icon(
+                                    imageVector = if (advancedExpanded) PiIcons.ExpandLess else PiIcons.ExpandMore,
+                                    contentDescription = null,
+                                    tint = palette.muted,
+                                    modifier = Modifier.size(20.dp),
                                 )
                             }
-                            if (customizedAdvancedCount > 0) {
-                                PiSettingsBadge(
-                                    label = tr("已改 $customizedAdvancedCount 项", "$customizedAdvancedCount custom"),
-                                    tone = palette.accent,
-                                )
-                            }
-                            Icon(
-                                imageVector = if (advancedExpanded) PiIcons.ExpandLess else PiIcons.ExpandMore,
-                                contentDescription = null,
-                                tint = palette.muted,
-                                modifier = Modifier.size(20.dp),
-                            )
                         }
-
-                        AnimatedVisibility(visible = advancedExpanded) {
-                            Column {
-                                PiSettingsHairline()
+                        if (advancedExpanded) {
+                            item(key = KEY_WEBSOCKET_CONNECT_TIMEOUT_MS, contentPadding = PaddingValues(0.dp)) {
                                 PiInlinePresetRow(
                                     title = wsTimeoutSetting?.title ?: tr("WebSocket 连接超时", "WebSocket Connect Timeout"),
                                     description = tr(
@@ -378,8 +392,9 @@ internal fun NetworkRetryScreen(
                                     onCustomClick = wsTimeoutSetting?.let { s -> { editing = s } },
                                     highlighted = highlightKey == KEY_WEBSOCKET_CONNECT_TIMEOUT_MS,
                                 )
-                                if (providerTimeoutSetting != null) {
-                                    PiSettingsHairline()
+                            }
+                            if (providerTimeoutSetting != null) {
+                                item(key = providerTimeoutSetting.key, contentPadding = PaddingValues(0.dp)) {
                                     PiSettingRow(
                                         setting = providerTimeoutSetting,
                                         valueText = providerTimeoutMs?.let { formatDurationMs(it) } ?: tr("跟随空闲超时", "Follow idle"),
@@ -390,8 +405,9 @@ internal fun NetworkRetryScreen(
                                         onExplainEffect = {},
                                     )
                                 }
-                                if (providerRetriesSetting != null) {
-                                    PiSettingsHairline()
+                            }
+                            if (providerRetriesSetting != null) {
+                                item(key = providerRetriesSetting.key, contentPadding = PaddingValues(0.dp)) {
                                     PiSettingRow(
                                         setting = providerRetriesSetting,
                                         valueText = providerRetriesSetting.display(providerRetriesSetting.current(store)),
@@ -402,8 +418,9 @@ internal fun NetworkRetryScreen(
                                         onExplainEffect = {},
                                     )
                                 }
-                                if (providerMaxDelaySetting != null) {
-                                    PiSettingsHairline()
+                            }
+                            if (providerMaxDelaySetting != null) {
+                                item(key = providerMaxDelaySetting.key, contentPadding = PaddingValues(0.dp)) {
                                     PiSettingRow(
                                         setting = providerMaxDelaySetting,
                                         valueText = providerMaxDelaySetting.display(providerMaxDelaySetting.current(store)),

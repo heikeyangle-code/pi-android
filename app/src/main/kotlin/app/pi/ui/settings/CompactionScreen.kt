@@ -46,6 +46,7 @@ import app.pi.ui.theme.PiTheme
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlin.math.roundToInt
+import app.pi.ui.components.PiCardGroup
 
 /**
  * 现代「压缩与上下文窗口」专页（100% 对齐 Pi 1.6.0 `AgentSession` 压缩与分支摘要）：
@@ -173,21 +174,24 @@ internal fun CompactionScreen(
             item(key = "auto-compaction", contentType = "settings_section") {
                 Column(verticalArrangement = Arrangement.spacedBy(PiSettingsMetrics.groupHeaderGap)) {
                     PiSettingsSectionHeader(tr("自动压缩", "Auto-Compaction"))
-                    PiSettingsCard {
+                    PiCardGroup(
+                        modifier = Modifier.padding(horizontal = PiSettingsMetrics.pageHorizontal),
+                    ) {
                         if (enabledSetting != null) {
-                            PiSettingRow(
-                                setting = enabledSetting,
-                                valueText = enabledSetting.display(enabledSetting.current(store)),
-                                checked = autoCompact,
-                                highlighted = highlightKey == "compaction.enabled",
-                                onToggle = { writeBool(enabledSetting.key, it) },
-                                onOpen = {},
-                                onExplainEffect = {},
-                            )
+                            item(key = "compaction.enabled", contentPadding = PaddingValues(0.dp)) {
+                                PiSettingRow(
+                                    setting = enabledSetting,
+                                    valueText = enabledSetting.display(enabledSetting.current(store)),
+                                    checked = autoCompact,
+                                    highlighted = highlightKey == "compaction.enabled",
+                                    onToggle = { writeBool(enabledSetting.key, it) },
+                                    onOpen = {},
+                                    onExplainEffect = {},
+                                )
+                            }
                         }
-                        AnimatedVisibility(visible = autoCompact) {
-                            Column {
-                                PiSettingsHairline()
+                        if (autoCompact) {
+                            item(key = "compaction.reserveTokens", contentPadding = PaddingValues(0.dp)) {
                                 PiInlinePresetRow(
                                     title = reserveSetting?.title ?: tr("压缩触发余量", "Compaction Reserve Tokens"),
                                     description = tr(
@@ -201,7 +205,8 @@ internal fun CompactionScreen(
                                     onCustomClick = reserveSetting?.let { s -> { editing = s } },
                                     highlighted = highlightKey == "compaction.reserveTokens",
                                 )
-                                PiSettingsHairline()
+                            }
+                            item(key = "compaction.keepRecentTokens", contentPadding = PaddingValues(0.dp)) {
                                 PiInlinePresetRow(
                                     title = keepSetting?.title ?: tr("保留最近 token", "Keep Recent Tokens"),
                                     description = tr(
@@ -218,27 +223,28 @@ internal fun CompactionScreen(
                             }
                         }
                         if (overridesSetting != null) {
-                            PiSettingsHairline()
-                            val overrideSupporting = if (overrideModels.isEmpty()) {
-                                tr(
-                                    "按厂商/模型覆盖触发余量与保留长度，适合混合大小窗口模型。",
-                                    "Override reserve/keep tokens per provider/modelId for mixed context windows.",
-                                )
-                            } else {
-                                val preview = overrideModels.take(2).joinToString(" · ") +
-                                    if (overrideModels.size > 2) " +${overrideModels.size - 2}" else ""
-                                tr("已覆盖 ${overrideModels.size} 个模型：$preview", "${overrideModels.size} overrides: $preview")
-                            }
-                            PiSettingsEntryRow(
-                                title = overridesSetting.title,
-                                supporting = overrideSupporting,
-                                onClick = { editing = overridesSetting },
-                                trailingBadge = if (overrideModels.isNotEmpty()) {
-                                    { PiSettingsBadge(label = "${overrideModels.size}", tone = palette.accent) }
+                            item(key = "compaction.overrides", contentPadding = PaddingValues(0.dp)) {
+                                val overrideSupporting = if (overrideModels.isEmpty()) {
+                                    tr(
+                                        "按厂商/模型覆盖触发余量与保留长度，适合混合大小窗口模型。",
+                                        "Override reserve/keep tokens per provider/modelId for mixed context windows.",
+                                    )
                                 } else {
-                                    null
-                                },
-                            )
+                                    val preview = overrideModels.take(2).joinToString(" · ") +
+                                        if (overrideModels.size > 2) " +${overrideModels.size - 2}" else ""
+                                    tr("已覆盖 ${overrideModels.size} 个模型：$preview", "${overrideModels.size} overrides: $preview")
+                                }
+                                PiSettingsEntryRow(
+                                    title = overridesSetting.title,
+                                    supporting = overrideSupporting,
+                                    onClick = { editing = overridesSetting },
+                                    trailingBadge = if (overrideModels.isNotEmpty()) {
+                                        { PiSettingsBadge(label = "${overrideModels.size}", tone = palette.accent) }
+                                    } else {
+                                        null
+                                    },
+                                )
+                            }
                         }
                     }
                 }
@@ -248,32 +254,37 @@ internal fun CompactionScreen(
             item(key = "branch-summary", contentType = "settings_section") {
                 Column(verticalArrangement = Arrangement.spacedBy(PiSettingsMetrics.groupHeaderGap)) {
                     PiSettingsSectionHeader(tr("分支摘要", "Branch Summary"))
-                    PiSettingsCard {
+                    PiCardGroup(
+                        modifier = Modifier.padding(horizontal = PiSettingsMetrics.pageHorizontal),
+                    ) {
                         if (branchSkipSetting != null) {
-                            PiSettingRow(
-                                setting = branchSkipSetting,
-                                valueText = branchSkipSetting.display(branchSkipSetting.current(store)),
-                                checked = branchSkipPrompt,
-                                highlighted = highlightKey == "branchSummary.skipPrompt",
-                                onToggle = { writeBool(branchSkipSetting.key, it) },
-                                onOpen = {},
-                                onExplainEffect = {},
+                            item(key = "branchSummary.skipPrompt", contentPadding = PaddingValues(0.dp)) {
+                                PiSettingRow(
+                                    setting = branchSkipSetting,
+                                    valueText = branchSkipSetting.display(branchSkipSetting.current(store)),
+                                    checked = branchSkipPrompt,
+                                    highlighted = highlightKey == "branchSummary.skipPrompt",
+                                    onToggle = { writeBool(branchSkipSetting.key, it) },
+                                    onOpen = {},
+                                    onExplainEffect = {},
+                                )
+                            }
+                        }
+                        item(key = "branchSummary.reserveTokens", contentPadding = PaddingValues(0.dp)) {
+                            PiInlinePresetRow(
+                                title = branchReserveSetting?.title ?: tr("分支摘要预留 token", "Branch Summary Reserve Tokens"),
+                                description = tr(
+                                    "在 /tree 切换分支生成摘要时，为摘要提示词与模型回复预留的上下文余量。",
+                                    "Context headroom reserved for the branch summary prompt and model response when navigating /tree.",
+                                ),
+                                valueText = formatTokenCount(branchReserveTokens),
+                                presets = branchReservePresets,
+                                selected = branchReserveTokens,
+                                onSelect = { writeInt("branchSummary.reserveTokens", it) },
+                                onCustomClick = branchReserveSetting?.let { s -> { editing = s } },
+                                highlighted = highlightKey == "branchSummary.reserveTokens",
                             )
                         }
-                        PiSettingsHairline()
-                        PiInlinePresetRow(
-                            title = branchReserveSetting?.title ?: tr("分支摘要预留 token", "Branch Summary Reserve Tokens"),
-                            description = tr(
-                                "在 /tree 切换分支生成摘要时，为摘要提示词与模型回复预留的上下文余量。",
-                                "Context headroom reserved for the branch summary prompt and model response when navigating /tree.",
-                            ),
-                            valueText = formatTokenCount(branchReserveTokens),
-                            presets = branchReservePresets,
-                            selected = branchReserveTokens,
-                            onSelect = { writeInt("branchSummary.reserveTokens", it) },
-                            onCustomClick = branchReserveSetting?.let { s -> { editing = s } },
-                            highlighted = highlightKey == "branchSummary.reserveTokens",
-                        )
                     }
                 }
             }

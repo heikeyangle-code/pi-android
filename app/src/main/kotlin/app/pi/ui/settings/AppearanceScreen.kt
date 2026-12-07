@@ -93,6 +93,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonPrimitive
 import androidx.compose.ui.graphics.graphicsLayer
+import app.pi.ui.components.PiCardGroup
 
 /**
  * 现代 Material 3 外观设置专页：
@@ -521,8 +522,11 @@ fun AppearanceScreen(
             item(key = "typography", contentType = "settings_section") {
                 Column(verticalArrangement = Arrangement.spacedBy(PiSettingsMetrics.groupHeaderGap)) {
                     AppearanceSectionHeader(tr("字体与排版", "Typography & Reading"))
-                    PiSettingsCard {
+                    PiCardGroup(
+                        modifier = Modifier.padding(horizontal = PiSettingsMetrics.pageHorizontal),
+                    ) {
                         // 1. Unified Whole-App Font selector (2x2 real CJK+Latin multi-weight specimen grid)
+                        item(key = "typo:proseFont", contentPadding = PaddingValues(0.dp)) {
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -594,9 +598,9 @@ fun AppearanceScreen(
                             }
                         }
 
-                        PiSettingsHairline()
-
+                        }
                         // 2. Code & Terminal Font selector (pure machine text: code, diffs, paths, terminal, TUI)
+                        item(key = "typo:codeFont", contentPadding = PaddingValues(0.dp)) {
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -646,38 +650,37 @@ fun AppearanceScreen(
                             }
                         }
 
-                        PiSettingsHairline()
-
-                        AppearanceSwitchRow(
-                            title = tr("代码连字", "Code Ligatures"),
-                            subtitle = tr("代码块启用 =>  !=  -> 连字，路径与 Diff 保持字面符号", "Render =>  !=  -> ligatures in code blocks; paths & diffs stay literal"),
-                            checked = codeLigatures,
-                            onCheckedChange = { writeBool("app.appearance.codeLigatures", it) },
-                        )
-
-                        PiSettingsHairline()
-
-                        InlineSegmentRow(
-                            title = tr("字号", "Font Size"),
-                            subtitle = tr("正文 ${activeProfile.textSizeSp}sp · 代码 ${codeSizeLabel}sp", "Prose ${activeProfile.textSizeSp}sp · Code ${codeSizeLabel}sp"),
-                            options = PiTypographyProfile.TEXT_SIZE_STOPS.map { sp -> sp.toString() to sp.toString() },
-                            selected = textSizeSp.toString(),
-                            onSelect = { writeStr("app.appearance.fontSize", it) },
-                        )
-
-                        PiSettingsHairline()
-
-                        InlineSegmentRow(
-                            title = tr("阅读密度", "Reading Density"),
-                            subtitle = tr("行高 $lhRatioText · 段距 ${activeProfile.markdownBlock.value.toInt()}dp", "$lhRatioText · ${activeProfile.markdownBlock.value.toInt()}dp gap"),
-                            options = listOf(
-                                PiTypographyProfile.COMPACT to tr("紧凑", "Compact"),
-                                PiTypographyProfile.COMFORTABLE to tr("舒适", "Comfortable"),
-                                PiTypographyProfile.RELAXED to tr("舒展", "Relaxed"),
-                            ),
-                            selected = density,
-                            onSelect = { writeStr("app.appearance.typography", it) },
-                        )
+                        }
+                        item(key = "typo:codeLigatures", contentPadding = PaddingValues(0.dp)) {
+                            AppearanceSwitchRow(
+                                title = tr("代码连字", "Code Ligatures"),
+                                subtitle = tr("代码块启用 =>  !=  -> 连字，路径与 Diff 保持字面符号", "Render =>  !=  -> ligatures in code blocks; paths & diffs stay literal"),
+                                checked = codeLigatures,
+                                onCheckedChange = { writeBool("app.appearance.codeLigatures", it) },
+                            )
+                        }
+                        item(key = "typo:fontSize", contentPadding = PaddingValues(0.dp)) {
+                            InlineSegmentRow(
+                                title = tr("字号", "Font Size"),
+                                subtitle = tr("正文 ${activeProfile.textSizeSp}sp · 代码 ${codeSizeLabel}sp", "Prose ${activeProfile.textSizeSp}sp · Code ${codeSizeLabel}sp"),
+                                options = PiTypographyProfile.TEXT_SIZE_STOPS.map { sp -> sp.toString() to sp.toString() },
+                                selected = textSizeSp.toString(),
+                                onSelect = { writeStr("app.appearance.fontSize", it) },
+                            )
+                        }
+                        item(key = "typo:density", contentPadding = PaddingValues(0.dp)) {
+                            InlineSegmentRow(
+                                title = tr("阅读密度", "Reading Density"),
+                                subtitle = tr("行高 $lhRatioText · 段距 ${activeProfile.markdownBlock.value.toInt()}dp", "$lhRatioText · ${activeProfile.markdownBlock.value.toInt()}dp gap"),
+                                options = listOf(
+                                    PiTypographyProfile.COMPACT to tr("紧凑", "Compact"),
+                                    PiTypographyProfile.COMFORTABLE to tr("舒适", "Comfortable"),
+                                    PiTypographyProfile.RELAXED to tr("舒展", "Relaxed"),
+                                ),
+                                selected = density,
+                                onSelect = { writeStr("app.appearance.typography", it) },
+                            )
+                        }
                     }
                 }
             }
@@ -686,7 +689,10 @@ fun AppearanceScreen(
             item(key = "display", contentType = "settings_section") {
                 Column(verticalArrangement = Arrangement.spacedBy(PiSettingsMetrics.groupHeaderGap)) {
                     AppearanceSectionHeader(tr("对话显示与渲染", "Chat Display & Rendering"))
-                    PiSettingsCard {
+                    PiCardGroup(
+                        modifier = Modifier.padding(horizontal = PiSettingsMetrics.pageHorizontal),
+                    ) {
+                        item(key = "disp:thinking", contentPadding = PaddingValues(0.dp)) {
                         InlineSegmentRow(
                             title = tr("思考过程", "Thinking Display"),
                             subtitle = when (thinkingDisplay) {
@@ -721,7 +727,8 @@ fun AppearanceScreen(
                                 }
                             },
                         )
-                        PiSettingsHairline()
+                        }
+                        item(key = "disp:tools", contentPadding = PaddingValues(0.dp)) {
                         InlineSegmentRow(
                             title = tr("工具与过程展示", "Tool & Process Display"),
                             subtitle = if (toolDisplayMode == app.pi.ui.chat.activity.ActivityDisplayMode.COMPACT) {
@@ -738,24 +745,27 @@ fun AppearanceScreen(
                                 writeStr(app.pi.ui.chat.activity.ActivityDisplayMode.SETTING_KEY, mode)
                             },
                         )
-                        PiSettingsHairline()
-                        AppearanceSwitchRow(
-                            title = tr("显示时间戳", "Show Timestamps"),
-                            subtitle = tr("消息旁显示时间，跨天插入日期分隔", "Show message times and day dividers"),
-                            checked = showTimestamps,
-                            onCheckedChange = { writeBool("app.appearance.showTimestamps", it) },
-                        )
-                        PiSettingsHairline()
-                        InlineSegmentRow(
-                            title = tr("Mermaid 图表渲染", "Mermaid Diagrams"),
-                            options = listOf(
-                                "streaming" to tr("实时", "Streaming"),
-                                "final" to tr("完成后", "Final"),
-                                "off" to tr("关闭", "Off"),
-                            ),
-                            selected = mermaidMode,
-                            onSelect = { writeStr("markdown.mermaid", it) },
-                        )
+                        }
+                        item(key = "disp:timestamps", contentPadding = PaddingValues(0.dp)) {
+                            AppearanceSwitchRow(
+                                title = tr("显示时间戳", "Show Timestamps"),
+                                subtitle = tr("消息旁显示时间，跨天插入日期分隔", "Show message times and day dividers"),
+                                checked = showTimestamps,
+                                onCheckedChange = { writeBool("app.appearance.showTimestamps", it) },
+                            )
+                        }
+                        item(key = "disp:mermaid", contentPadding = PaddingValues(0.dp)) {
+                            InlineSegmentRow(
+                                title = tr("Mermaid 图表渲染", "Mermaid Diagrams"),
+                                options = listOf(
+                                    "streaming" to tr("实时", "Streaming"),
+                                    "final" to tr("完成后", "Final"),
+                                    "off" to tr("关闭", "Off"),
+                                ),
+                                selected = mermaidMode,
+                                onSelect = { writeStr("markdown.mermaid", it) },
+                            )
+                        }
                     }
                 }
             }

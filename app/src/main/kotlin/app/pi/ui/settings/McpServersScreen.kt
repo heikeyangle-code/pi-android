@@ -73,6 +73,7 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import app.pi.ui.components.PiCardGroup
 
 /**
  * 设置 → 「MCP 服务器」：pi 的 `mcp.json` 可视化管理器（100% 对齐 Pi 1.6.1 SDK）。
@@ -660,20 +661,23 @@ internal fun McpServersScreen(
                             }
                         }
                     } else {
-                        PiSettingsCard {
-                            definitions.forEachIndexed { index, server ->
-                                if (index > 0) PiSettingsHairline()
-                                McpServerRow(
-                                    server = server,
-                                    state = status?.of(server.name),
-                                    oauthSignedIn = oauthSignedInByName[server.name] == true,
-                                    onLogin = { startLogin(server.name) },
-                                    onOpen = {
-                                        editSaveError = null
-                                        editing = Editing(server.name, PiMcpConfig.toDraft(server))
-                                    },
-                                    onToggle = { on -> updateServerEnabled(server.name, on) },
-                                )
+                        PiCardGroup(
+                            modifier = Modifier.padding(horizontal = PiSettingsMetrics.pageHorizontal),
+                        ) {
+                            definitions.forEach { server ->
+                                item(key = server.name, contentPadding = PaddingValues(0.dp)) {
+                                    McpServerRow(
+                                        server = server,
+                                        state = status?.of(server.name),
+                                        oauthSignedIn = oauthSignedInByName[server.name] == true,
+                                        onLogin = { startLogin(server.name) },
+                                        onOpen = {
+                                            editSaveError = null
+                                            editing = Editing(server.name, PiMcpConfig.toDraft(server))
+                                        },
+                                        onToggle = { on -> updateServerEnabled(server.name, on) },
+                                    )
+                                }
                             }
                         }
                     }
@@ -765,25 +769,28 @@ internal fun McpServersScreen(
                     item(key = "inherited", contentType = "settings_section") {
                         Column(verticalArrangement = Arrangement.spacedBy(PiSettingsMetrics.groupHeaderGap)) {
                             PiSettingsSectionHeader(tr("全局服务器在本项目里（可单独覆盖启停与暴露）", "Global Servers in This Project (Override Enabled & Exposure)"))
-                            PiSettingsCard {
-                                inheritedRows.forEachIndexed { index, row ->
-                                    if (index > 0) PiSettingsHairline()
-                                    InheritedServerRow(
-                                        row = row,
-                                        onToggle = { on ->
-                                            updateServerEnabled(
-                                                row.name,
-                                                on,
-                                                isInheritedOverride = true,
-                                                globalEnabled = row.globalEnabled,
-                                            )
-                                        },
-                                        onCycleExposure = {
-                                            val curIdx = PiMcpConfig.EXPOSURES.indexOf(row.effectiveExposure).coerceAtLeast(0)
-                                            val next = PiMcpConfig.EXPOSURES[(curIdx + 1) % PiMcpConfig.EXPOSURES.size]
-                                            updateInheritedExposure(row.name, next, row.globalExposure)
-                                        },
-                                    )
+                            PiCardGroup(
+                                modifier = Modifier.padding(horizontal = PiSettingsMetrics.pageHorizontal),
+                            ) {
+                                inheritedRows.forEach { row ->
+                                    item(key = "inherited:${row.name}", contentPadding = PaddingValues(0.dp)) {
+                                        InheritedServerRow(
+                                            row = row,
+                                            onToggle = { on ->
+                                                updateServerEnabled(
+                                                    row.name,
+                                                    on,
+                                                    isInheritedOverride = true,
+                                                    globalEnabled = row.globalEnabled,
+                                                )
+                                            },
+                                            onCycleExposure = {
+                                                val curIdx = PiMcpConfig.EXPOSURES.indexOf(row.effectiveExposure).coerceAtLeast(0)
+                                                val next = PiMcpConfig.EXPOSURES[(curIdx + 1) % PiMcpConfig.EXPOSURES.size]
+                                                updateInheritedExposure(row.name, next, row.globalExposure)
+                                            },
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -799,13 +806,16 @@ internal fun McpServersScreen(
                                 PiSettingsBadge(label = tr("只读", "Read-only"), tone = PiTheme.palette.muted)
                             },
                         )
-                        PiSettingsCard {
-                            extensionServers.forEachIndexed { index, srv ->
-                                if (index > 0) PiSettingsHairline()
-                                ExtensionMcpServerRow(
-                                    server = srv,
-                                    state = status?.of(srv.name),
-                                )
+                        PiCardGroup(
+                            modifier = Modifier.padding(horizontal = PiSettingsMetrics.pageHorizontal),
+                        ) {
+                            extensionServers.forEach { srv ->
+                                item(key = "ext:${srv.name}", contentPadding = PaddingValues(0.dp)) {
+                                    ExtensionMcpServerRow(
+                                        server = srv,
+                                        state = status?.of(srv.name),
+                                    )
+                                }
                             }
                         }
                     }

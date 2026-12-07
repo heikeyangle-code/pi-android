@@ -44,6 +44,7 @@ import app.pi.ui.theme.PiSpacing
 import app.pi.ui.theme.PiTheme
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonPrimitive
+import app.pi.ui.components.PiCardGroup
 
 private const val NPM_PRESET_DEFAULT = "default"
 private const val NPM_PRESET_MIRROR = "npmmirror"
@@ -214,29 +215,34 @@ internal fun PackageCommandOptionsScreen(
             item(key = "skills-and-startup", contentType = "settings_section") {
                 Column(verticalArrangement = Arrangement.spacedBy(PiSettingsMetrics.groupHeaderGap)) {
                     PiSettingsSectionHeader(tr("技能与扩展启动", "Skills & Extension Startup"))
-                    PiSettingsCard {
+                    PiCardGroup(
+                        modifier = Modifier.padding(horizontal = PiSettingsMetrics.pageHorizontal),
+                    ) {
                         if (skillCommandsSetting != null) {
-                            PiSettingRow(
-                                setting = skillCommandsSetting,
-                                valueText = "",
-                                checked = skillCommandsEnabled,
-                                highlighted = highlightKey == "enableSkillCommands",
-                                onToggle = { writeBool("enableSkillCommands", it) },
-                                onOpen = {},
-                                onExplainEffect = {},
-                            )
+                            item(key = "enableSkillCommands", contentPadding = PaddingValues(0.dp)) {
+                                PiSettingRow(
+                                    setting = skillCommandsSetting,
+                                    valueText = "",
+                                    checked = skillCommandsEnabled,
+                                    highlighted = highlightKey == "enableSkillCommands",
+                                    onToggle = { writeBool("enableSkillCommands", it) },
+                                    onOpen = {},
+                                    onExplainEffect = {},
+                                )
+                            }
                         }
                         if (extArgsSetting != null) {
-                            if (skillCommandsSetting != null) PiSettingsHairline()
-                            PiSettingRow(
-                                setting = extArgsSetting,
-                                valueText = extArgsText.ifBlank { tr("未设置", "Not set") },
-                                checked = false,
-                                highlighted = highlightKey == "app.extensions.args",
-                                onToggle = {},
-                                onOpen = { editing = extArgsSetting },
-                                onExplainEffect = { explaining = extArgsSetting },
-                            )
+                            item(key = "app.extensions.args", contentPadding = PaddingValues(0.dp)) {
+                                PiSettingRow(
+                                    setting = extArgsSetting,
+                                    valueText = extArgsText.ifBlank { tr("未设置", "Not set") },
+                                    checked = false,
+                                    highlighted = highlightKey == "app.extensions.args",
+                                    onToggle = {},
+                                    onOpen = { editing = extArgsSetting },
+                                    onExplainEffect = { explaining = extArgsSetting },
+                                )
+                            }
                         }
                     }
                     AnimatedVisibility(visible = argsDirty && onRestartEngine != null) {

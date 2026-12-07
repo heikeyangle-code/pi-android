@@ -291,84 +291,87 @@ fun SettingsHome(
                     verticalArrangement = Arrangement.spacedBy(PiSpacing.gutter),
                 ) {
                     HomeSectionLabel(tr("系统与工具", "System & Tools"))
-                    PiSettingsCard {
-                        var hasPrev = false
+                    app.pi.ui.components.PiCardGroup(
+                        modifier = Modifier.padding(horizontal = PiSettingsMetrics.pageHorizontal),
+                    ) {
                         if (onOpenRuntime != null) {
-                            hasPrev = true
-                            PiSettingsEntryRow(
-                                title = tr("引擎与运行环境", "Engine & Runtime"),
-                                supporting = runtimeSummary ?: tr(
-                                    "Ubuntu 24.04 / Termux 双系统、容器引擎、环境自检与诊断报告",
-                                    "Ubuntu 24.04 / Termux dual-system, container engines, self-check & diagnostics",
-                                ),
-                                onClick = onOpenRuntime,
-                                leadingIcon = PiIcons.Memory,
-                                leadingTint = palette.accent,
-                                titleModifier = settingsSharedTitleModifier("runtime"),
-                            )
+                            item(key = "sys:runtime", contentPadding = PaddingValues(0.dp)) {
+                                PiSettingsEntryRow(
+                                    title = tr("引擎与运行环境", "Engine & Runtime"),
+                                    supporting = runtimeSummary ?: tr(
+                                        "Ubuntu 24.04 / Termux 双系统、容器引擎、环境自检与诊断报告",
+                                        "Ubuntu 24.04 / Termux dual-system, container engines, self-check & diagnostics",
+                                    ),
+                                    onClick = onOpenRuntime,
+                                    leadingIcon = PiIcons.Memory,
+                                    leadingTint = palette.accent,
+                                    titleModifier = settingsSharedTitleModifier("runtime"),
+                                )
+                            }
                         }
                         if (onOpenDeviceCapabilities != null) {
-                            if (hasPrev) PiSettingsHairline()
-                            hasPrev = true
-                            PiSettingsEntryRow(
-                                title = tr("设备能力", "Device Capabilities"),
-                                supporting = capSupporting,
-                                onClick = onOpenDeviceCapabilities,
-                                leadingIcon = PiIcons.Phone,
-                                leadingTint = palette.success,
-                                titleModifier = settingsSharedTitleModifier("device"),
-                                trailingBadge = if (capUsable > 0) {
-                                    { PiSettingsBadge(label = "$capUsable/${capStates.size}", tone = palette.success) }
-                                } else {
-                                    null
-                                },
-                            )
+                            item(key = "sys:device", contentPadding = PaddingValues(0.dp)) {
+                                PiSettingsEntryRow(
+                                    title = tr("设备能力", "Device Capabilities"),
+                                    supporting = capSupporting,
+                                    onClick = onOpenDeviceCapabilities,
+                                    leadingIcon = PiIcons.Phone,
+                                    leadingTint = palette.success,
+                                    titleModifier = settingsSharedTitleModifier("device"),
+                                    trailingBadge = if (capUsable > 0) {
+                                        { PiSettingsBadge(label = "$capUsable/${capStates.size}", tone = palette.success) }
+                                    } else {
+                                        null
+                                    },
+                                )
+                            }
                         }
                         if (onOpenTerminal != null) {
-                            if (hasPrev) PiSettingsHairline()
-                            hasPrev = true
-                            PiSettingsEntryRow(
-                                title = tr("内置终端", "Built-in Terminal"),
-                                supporting = tr("打开内置原生多标签 Linux 终端（后台常驻）", "Open built-in native multi-tab Linux terminal"),
-                                onClick = onOpenTerminal,
-                                leadingIcon = PiIcons.Terminal,
-                                leadingTint = palette.accent,
-                            )
+                            item(key = "sys:terminal", contentPadding = PaddingValues(0.dp)) {
+                                PiSettingsEntryRow(
+                                    title = tr("内置终端", "Built-in Terminal"),
+                                    supporting = tr("打开内置原生多标签 Linux 终端（后台常驻）", "Open built-in native multi-tab Linux terminal"),
+                                    onClick = onOpenTerminal,
+                                    leadingIcon = PiIcons.Terminal,
+                                    leadingTint = palette.accent,
+                                )
+                            }
                         }
                         if (onOpenUpdate != null) {
-                            if (hasPrev) PiSettingsHairline()
-                            hasPrev = true
-                            PiSettingsEntryRow(
-                                title = tr("应用更新", "App Update"),
-                                supporting = if (hasNew && !newVer.isNullOrBlank()) {
-                                    if (updateOutcome?.matchedAsset != null) {
-                                        tr("发现新版本 v$newVer（当前 v$currentVer）· 点击下载安装", "New version v$newVer available (current v$currentVer) · Tap to update")
+                            item(key = "sys:update", contentPadding = PaddingValues(0.dp)) {
+                                PiSettingsEntryRow(
+                                    title = tr("应用更新", "App Update"),
+                                    supporting = if (hasNew && !newVer.isNullOrBlank()) {
+                                        if (updateOutcome?.matchedAsset != null) {
+                                            tr("发现新版本 v$newVer（当前 v$currentVer）· 点击下载安装", "New version v$newVer available (current v$currentVer) · Tap to update")
+                                        } else {
+                                            tr("发现新版本 v$newVer（当前 v$currentVer）· 点击查看发布说明", "New version v$newVer available (current v$currentVer) · Tap to view release")
+                                        }
                                     } else {
-                                        tr("发现新版本 v$newVer（当前 v$currentVer）· 点击查看发布说明", "New version v$newVer available (current v$currentVer) · Tap to view release")
-                                    }
-                                } else {
-                                    tr("当前版本 v$currentVer · 检查并原地覆盖安装新版", "Current v$currentVer · Check & install updates in-app")
-                                },
-                                onClick = onOpenUpdate,
-                                leadingIcon = PiIcons.SystemUpdate,
-                                leadingTint = if (hasNew) palette.success else palette.borderAccent,
-                                trailingBadge = if (hasNew && !newVer.isNullOrBlank()) {
-                                    { PiSettingsBadge(label = "v$newVer", tone = palette.success) }
-                                } else {
-                                    null
-                                },
-                            )
+                                        tr("当前版本 v$currentVer · 检查并原地覆盖安装新版", "Current v$currentVer · Check & install updates in-app")
+                                    },
+                                    onClick = onOpenUpdate,
+                                    leadingIcon = PiIcons.SystemUpdate,
+                                    leadingTint = if (hasNew) palette.success else palette.borderAccent,
+                                    trailingBadge = if (hasNew && !newVer.isNullOrBlank()) {
+                                        { PiSettingsBadge(label = "v$newVer", tone = palette.success) }
+                                    } else {
+                                        null
+                                    },
+                                )
+                            }
                         }
                         if (onOpenLicenses != null) {
-                            if (hasPrev) PiSettingsHairline()
-                            PiSettingsEntryRow(
-                                title = tr("开源许可", "Open Source Licenses"),
-                                supporting = tr("查看第三方依赖与开源协议声明", "View third-party dependencies and license notices"),
-                                onClick = onOpenLicenses,
-                                leadingIcon = PiIcons.Info,
-                                leadingTint = palette.muted,
-                                titleModifier = settingsSharedTitleModifier("licenses"),
-                            )
+                            item(key = "sys:licenses", contentPadding = PaddingValues(0.dp)) {
+                                PiSettingsEntryRow(
+                                    title = tr("开源许可", "Open Source Licenses"),
+                                    supporting = tr("查看第三方依赖与开源协议声明", "View third-party dependencies and license notices"),
+                                    onClick = onOpenLicenses,
+                                    leadingIcon = PiIcons.Info,
+                                    leadingTint = palette.muted,
+                                    titleModifier = settingsSharedTitleModifier("licenses"),
+                                )
+                            }
                         }
                     }
                 }

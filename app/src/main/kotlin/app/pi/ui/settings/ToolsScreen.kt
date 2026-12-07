@@ -43,6 +43,7 @@ import app.pi.ui.theme.PiTheme
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonPrimitive
+import app.pi.ui.components.PiCardGroup
 
 private val BUILTIN_CORE_TOOLS = setOf("read", "bash", "edit", "write", "grep", "find", "ls", "powershell")
 private val BUILTIN_EXT_TOOLS = setOf("codemode", "tool_search", "mcp")
@@ -381,53 +382,56 @@ internal fun ToolsScreen(
                                 )
                             },
                         )
-                        PiSettingsCard {
-                            var first = true
+                        PiCardGroup(
+                            modifier = Modifier.padding(horizontal = PiSettingsMetrics.pageHorizontal),
+                        ) {
                             codemodeModeSetting?.let { setting ->
-                                first = false
-                                PiInlineSegmentRow(
-                                    title = setting.title,
-                                    description = setting.description,
-                                    options = listOf(
-                                        "on" to tr("on（保留直调）", "on (direct + script)"),
-                                        "only" to tr("only（仅脚本）", "only (script only)"),
-                                    ),
-                                    selected = codemodeMode,
-                                    effective = setting.effective,
-                                    onExplainEffect = { explainingSetting = setting },
-                                    onSelect = { next ->
-                                        if (next != codemodeMode) {
-                                            store.write(setting.key, JsonPrimitive(next))
-                                            onSettingWritten(setting.key)
-                                            pendingReload = true
-                                        }
-                                    },
-                                )
+                                item(key = setting.key, contentPadding = PaddingValues(0.dp)) {
+                                    PiInlineSegmentRow(
+                                        title = setting.title,
+                                        description = setting.description,
+                                        options = listOf(
+                                            "on" to tr("on（保留直调）", "on (direct + script)"),
+                                            "only" to tr("only（仅脚本）", "only (script only)"),
+                                        ),
+                                        selected = codemodeMode,
+                                        effective = setting.effective,
+                                        onExplainEffect = { explainingSetting = setting },
+                                        onSelect = { next ->
+                                            if (next != codemodeMode) {
+                                                store.write(setting.key, JsonPrimitive(next))
+                                                onSettingWritten(setting.key)
+                                                pendingReload = true
+                                            }
+                                        },
+                                    )
+                                }
                             }
                             codemodeBudgetSetting?.let { setting ->
-                                if (!first) PiSettingsHairline()
-                                PiInlinePresetRow(
-                                    title = setting.title,
-                                    description = setting.description,
-                                    valueText = formatTokenCount(codemodeBudget),
-                                    presets = listOf(
-                                        1_500 to "1.5K",
-                                        3_000 to "3K",
-                                        6_000 to "6K",
-                                        12_000 to "12K",
-                                    ),
-                                    selected = codemodeBudget,
-                                    effective = setting.effective,
-                                    onExplainEffect = { explainingSetting = setting },
-                                    onSelect = { next ->
-                                        if (next != codemodeBudget) {
-                                            store.write(setting.key, JsonPrimitive(next))
-                                            onSettingWritten(setting.key)
-                                            pendingReload = true
-                                        }
-                                    },
-                                    onCustomClick = { editingSetting = setting },
-                                )
+                                item(key = setting.key, contentPadding = PaddingValues(0.dp)) {
+                                    PiInlinePresetRow(
+                                        title = setting.title,
+                                        description = setting.description,
+                                        valueText = formatTokenCount(codemodeBudget),
+                                        presets = listOf(
+                                            1_500 to "1.5K",
+                                            3_000 to "3K",
+                                            6_000 to "6K",
+                                            12_000 to "12K",
+                                        ),
+                                        selected = codemodeBudget,
+                                        effective = setting.effective,
+                                        onExplainEffect = { explainingSetting = setting },
+                                        onSelect = { next ->
+                                            if (next != codemodeBudget) {
+                                                store.write(setting.key, JsonPrimitive(next))
+                                                onSettingWritten(setting.key)
+                                                pendingReload = true
+                                            }
+                                        },
+                                        onCustomClick = { editingSetting = setting },
+                                    )
+                                }
                             }
                         }
                     }
@@ -438,44 +442,47 @@ internal fun ToolsScreen(
             item(key = "shell-display", contentType = "settings_section") {
                 Column(verticalArrangement = Arrangement.spacedBy(PiSettingsMetrics.groupHeaderGap)) {
                     PiSettingsSectionHeader(tr("Shell 与显示", "Shell & Display"))
-                    PiSettingsCard {
-                        var first = true
+                    PiCardGroup(
+                        modifier = Modifier.padding(horizontal = PiSettingsMetrics.pageHorizontal),
+                    ) {
                         shellPathSetting?.let { setting ->
-                            first = false
-                            PiSettingRow(
-                                setting = setting,
-                                valueText = shellPathDisplay,
-                                checked = false,
-                                onToggle = {},
-                                onOpen = { editingSetting = setting },
-                                onExplainEffect = { explainingSetting = setting },
-                            )
+                            item(key = setting.key, contentPadding = PaddingValues(0.dp)) {
+                                PiSettingRow(
+                                    setting = setting,
+                                    valueText = shellPathDisplay,
+                                    checked = false,
+                                    onToggle = {},
+                                    onOpen = { editingSetting = setting },
+                                    onExplainEffect = { explainingSetting = setting },
+                                )
+                            }
                         }
                         shellPrefixSetting?.let { setting ->
-                            if (!first) PiSettingsHairline()
-                            first = false
-                            PiSettingRow(
-                                setting = setting,
-                                valueText = shellPrefixDisplay,
-                                checked = false,
-                                onToggle = {},
-                                onOpen = { editingSetting = setting },
-                                onExplainEffect = { explainingSetting = setting },
-                            )
+                            item(key = setting.key, contentPadding = PaddingValues(0.dp)) {
+                                PiSettingRow(
+                                    setting = setting,
+                                    valueText = shellPrefixDisplay,
+                                    checked = false,
+                                    onToggle = {},
+                                    onOpen = { editingSetting = setting },
+                                    onExplainEffect = { explainingSetting = setting },
+                                )
+                            }
                         }
                         expandDefaultSetting?.let { setting ->
-                            if (!first) PiSettingsHairline()
-                            PiSettingRow(
-                                setting = setting,
-                                valueText = expandDefaultDisplay,
-                                checked = expandDefaultChecked,
-                                onToggle = { next ->
-                                    store.write(setting.key, JsonPrimitive(next))
-                                    onSettingWritten(setting.key)
-                                },
-                                onOpen = {},
-                                onExplainEffect = {},
-                            )
+                            item(key = setting.key, contentPadding = PaddingValues(0.dp)) {
+                                PiSettingRow(
+                                    setting = setting,
+                                    valueText = expandDefaultDisplay,
+                                    checked = expandDefaultChecked,
+                                    onToggle = { next ->
+                                        store.write(setting.key, JsonPrimitive(next))
+                                        onSettingWritten(setting.key)
+                                    },
+                                    onOpen = {},
+                                    onExplainEffect = {},
+                                )
+                            }
                         }
                     }
                 }
@@ -521,10 +528,11 @@ private fun ToolGroupCard(
     val palette = PiTheme.palette
     Column(verticalArrangement = Arrangement.spacedBy(PiSettingsMetrics.groupHeaderGap)) {
         PiSettingsSectionHeader(title)
-        PiSettingsCard {
-            Column {
-                tools.forEachIndexed { index, tool ->
-                    if (index > 0) PiSettingsHairline()
+        PiCardGroup(
+            modifier = Modifier.padding(horizontal = PiSettingsMetrics.pageHorizontal),
+        ) {
+            tools.forEach { tool ->
+                item(key = tool.name, contentPadding = PaddingValues(0.dp)) {
                     val dotTone = when {
                         !tool.active -> palette.dim.copy(alpha = 0.4f)
                         tool.callable -> palette.success

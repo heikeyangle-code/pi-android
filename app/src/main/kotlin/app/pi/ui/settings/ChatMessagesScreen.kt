@@ -22,6 +22,8 @@ import app.pi.ui.PiTopBar
 import app.pi.ui.theme.PiSpacing
 import app.pi.ui.theme.PiTheme
 import kotlinx.serialization.json.JsonPrimitive
+import androidx.compose.foundation.layout.padding
+import app.pi.ui.components.PiCardGroup
 
 /**
  * 现代「对话与消息」专页（100% 对齐 Pi 1.6.0 `AgentSession` / `SettingsManager`）：
@@ -115,30 +117,35 @@ internal fun ChatMessagesScreen(
             item(key = "queue", contentType = "settings_section") {
                 Column(verticalArrangement = Arrangement.spacedBy(PiSettingsMetrics.groupHeaderGap)) {
                     PiSettingsSectionHeader(tr("消息队列", "Message Queue"))
-                    PiSettingsCard {
-                        PiInlineSegmentRow(
-                            title = steeringSetting?.title ?: tr("引导模式", "Steering Mode"),
-                            description = tr(
-                                "回复流式输出途中继续发消息时，逐条插入还是合并一起送达。",
-                                "When sending messages mid-stream, deliver one at a time or all together.",
-                            ),
-                            options = deliveryChoices,
-                            selected = steeringMode,
-                            onSelect = { writeString("steeringMode", it) },
-                            highlighted = highlightKey == "steeringMode",
-                        )
-                        PiSettingsHairline()
-                        PiInlineSegmentRow(
-                            title = followUpSetting?.title ?: tr("后续模式", "Follow-up Mode"),
-                            description = tr(
-                                "排队等待本轮结束的后续消息，按逐条还是合并方式送达。",
-                                "For messages queued until the turn ends, deliver one at a time or all at once.",
-                            ),
-                            options = deliveryChoices,
-                            selected = followUpMode,
-                            onSelect = { writeString("followUpMode", it) },
-                            highlighted = highlightKey == "followUpMode",
-                        )
+                    PiCardGroup(
+                        modifier = Modifier.padding(horizontal = PiSettingsMetrics.pageHorizontal),
+                    ) {
+                        item(key = "steeringMode", contentPadding = PaddingValues(0.dp)) {
+                            PiInlineSegmentRow(
+                                title = steeringSetting?.title ?: tr("引导模式", "Steering Mode"),
+                                description = tr(
+                                    "回复流式输出途中继续发消息时，逐条插入还是合并一起送达。",
+                                    "When sending messages mid-stream, deliver one at a time or all together.",
+                                ),
+                                options = deliveryChoices,
+                                selected = steeringMode,
+                                onSelect = { writeString("steeringMode", it) },
+                                highlighted = highlightKey == "steeringMode",
+                            )
+                        }
+                        item(key = "followUpMode", contentPadding = PaddingValues(0.dp)) {
+                            PiInlineSegmentRow(
+                                title = followUpSetting?.title ?: tr("后续模式", "Follow-up Mode"),
+                                description = tr(
+                                    "排队等待本轮结束的后续消息，按逐条还是合并方式送达。",
+                                    "For messages queued until the turn ends, deliver one at a time or all at once.",
+                                ),
+                                options = deliveryChoices,
+                                selected = followUpMode,
+                                onSelect = { writeString("followUpMode", it) },
+                                highlighted = highlightKey == "followUpMode",
+                            )
+                        }
                     }
                 }
             }
@@ -147,31 +154,36 @@ internal fun ChatMessagesScreen(
             item(key = "session-tree", contentType = "settings_section") {
                 Column(verticalArrangement = Arrangement.spacedBy(PiSettingsMetrics.groupHeaderGap)) {
                     PiSettingsSectionHeader(tr("会话与分支树", "Sessions & Tree"))
-                    PiSettingsCard {
-                        val treeValueLabel = treeFilterChoices.firstOrNull { it.first == treeFilterMode }?.second ?: treeFilterMode
-                        PiInlinePresetRow(
-                            title = treeFilterSetting?.title ?: tr("会话树默认过滤", "Default Tree Filter"),
-                            description = tr(
-                                "打开 /tree 时默认显示的节点范围，在树界面内仍可随时切换。",
-                                "Initial node filter when opening /tree; can be switched anytime inside the tree.",
-                            ),
-                            valueText = treeValueLabel,
-                            presets = treeFilterChoices,
-                            selected = treeFilterMode,
-                            onSelect = { writeString("treeFilterMode", it) },
-                            highlighted = highlightKey == "treeFilterMode",
-                        )
-                        if (resumeLastSetting != null) {
-                            PiSettingsHairline()
-                            PiSettingRow(
-                                setting = resumeLastSetting,
-                                valueText = resumeLastSetting.display(resumeLastSetting.current(store)),
-                                checked = resumeLast,
-                                highlighted = highlightKey == "app.sessions.resumeLast",
-                                onToggle = { writeBool(resumeLastSetting.key, it) },
-                                onOpen = {},
-                                onExplainEffect = { explaining = resumeLastSetting },
+                    PiCardGroup(
+                        modifier = Modifier.padding(horizontal = PiSettingsMetrics.pageHorizontal),
+                    ) {
+                        item(key = "treeFilterMode", contentPadding = PaddingValues(0.dp)) {
+                            val treeValueLabel = treeFilterChoices.firstOrNull { it.first == treeFilterMode }?.second ?: treeFilterMode
+                            PiInlinePresetRow(
+                                title = treeFilterSetting?.title ?: tr("会话树默认过滤", "Default Tree Filter"),
+                                description = tr(
+                                    "打开 /tree 时默认显示的节点范围，在树界面内仍可随时切换。",
+                                    "Initial node filter when opening /tree; can be switched anytime inside the tree.",
+                                ),
+                                valueText = treeValueLabel,
+                                presets = treeFilterChoices,
+                                selected = treeFilterMode,
+                                onSelect = { writeString("treeFilterMode", it) },
+                                highlighted = highlightKey == "treeFilterMode",
                             )
+                        }
+                        if (resumeLastSetting != null) {
+                            item(key = "resumeLast", contentPadding = PaddingValues(0.dp)) {
+                                PiSettingRow(
+                                    setting = resumeLastSetting,
+                                    valueText = resumeLastSetting.display(resumeLastSetting.current(store)),
+                                    checked = resumeLast,
+                                    highlighted = highlightKey == "app.sessions.resumeLast",
+                                    onToggle = { writeBool(resumeLastSetting.key, it) },
+                                    onOpen = {},
+                                    onExplainEffect = { explaining = resumeLastSetting },
+                                )
+                            }
                         }
                     }
                 }
@@ -181,30 +193,35 @@ internal fun ChatMessagesScreen(
             item(key = "images", contentType = "settings_section") {
                 Column(verticalArrangement = Arrangement.spacedBy(PiSettingsMetrics.groupHeaderGap)) {
                     PiSettingsSectionHeader(tr("图片处理", "Images"))
-                    PiSettingsCard {
+                    PiCardGroup(
+                        modifier = Modifier.padding(horizontal = PiSettingsMetrics.pageHorizontal),
+                    ) {
                         if (autoResizeSetting != null) {
-                            PiSettingRow(
-                                setting = autoResizeSetting,
-                                valueText = autoResizeSetting.display(autoResizeSetting.current(store)),
-                                checked = autoResize,
-                                highlighted = highlightKey == "images.autoResize",
-                                enabled = !blockImages,
-                                onToggle = { writeBool(autoResizeSetting.key, it) },
-                                onOpen = {},
-                                onExplainEffect = { explaining = autoResizeSetting },
-                            )
+                            item(key = "images.autoResize", contentPadding = PaddingValues(0.dp)) {
+                                PiSettingRow(
+                                    setting = autoResizeSetting,
+                                    valueText = autoResizeSetting.display(autoResizeSetting.current(store)),
+                                    checked = autoResize,
+                                    highlighted = highlightKey == "images.autoResize",
+                                    enabled = !blockImages,
+                                    onToggle = { writeBool(autoResizeSetting.key, it) },
+                                    onOpen = {},
+                                    onExplainEffect = { explaining = autoResizeSetting },
+                                )
+                            }
                         }
                         if (blockImagesSetting != null) {
-                            PiSettingsHairline()
-                            PiSettingRow(
-                                setting = blockImagesSetting,
-                                valueText = blockImagesSetting.display(blockImagesSetting.current(store)),
-                                checked = blockImages,
-                                highlighted = highlightKey == "images.blockImages",
-                                onToggle = { writeBool(blockImagesSetting.key, it) },
-                                onOpen = {},
-                                onExplainEffect = { explaining = blockImagesSetting },
-                            )
+                            item(key = "images.blockImages", contentPadding = PaddingValues(0.dp)) {
+                                PiSettingRow(
+                                    setting = blockImagesSetting,
+                                    valueText = blockImagesSetting.display(blockImagesSetting.current(store)),
+                                    checked = blockImages,
+                                    highlighted = highlightKey == "images.blockImages",
+                                    onToggle = { writeBool(blockImagesSetting.key, it) },
+                                    onOpen = {},
+                                    onExplainEffect = { explaining = blockImagesSetting },
+                                )
+                            }
                         }
                     }
                     AnimatedVisibility(visible = blockImages) {

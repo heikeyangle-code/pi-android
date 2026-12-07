@@ -24,6 +24,7 @@ import app.pi.ui.theme.PiTheme
 import app.pi.ui.theme.PiThemeEntry
 import app.pi.ui.theme.piStagger
 import kotlinx.serialization.json.JsonPrimitive
+import androidx.compose.ui.unit.dp
 
 /**
  * Settings level 1: one group, rendered straight from the registry.
