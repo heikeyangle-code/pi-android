@@ -1,24 +1,7 @@
 package app.pi.ui.settings
 
-import app.pi.ui.components.piTrackRecess
-import app.pi.ui.components.piThumbShadow
-import app.pi.ui.components.piSurfaceSpecularRim
-import app.pi.ui.components.PiTactile
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.platform.LocalView
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.foundation.layout.fillMaxHeight
-import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.clickable
-import androidx.compose.animation.core.Animatable
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -35,7 +18,6 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
@@ -49,9 +31,7 @@ import app.pi.ui.components.PiSegmentedControl
 import app.pi.ui.components.PiHaptic
 import app.pi.ui.components.PiSectionHeader
 import app.pi.ui.components.PiType
-import app.pi.ui.components.piClickable
 import app.pi.ui.components.piInteractiveSurface
-import app.pi.ui.components.piSurface
 import app.pi.ui.theme.PiFontFeatures
 import app.pi.ui.theme.PiMotion
 import app.pi.ui.theme.PiShapes
@@ -95,12 +75,7 @@ internal fun PiInlineSegmentRow(
     enabled: Boolean = true,
     highlighted: Boolean = false,
 ) {
-    val isDark = PiTheme.isDark
     val accent = PiTheme.palette.accent
-    val trackBg = if (isDark) MaterialTheme.colorScheme.surfaceContainerLow else MaterialTheme.colorScheme.surfaceContainer
-    val activeBg = if (isDark) MaterialTheme.colorScheme.surfaceContainerHighest else Color.White
-    val trackBorder = MaterialTheme.colorScheme.outlineVariant.copy(alpha = if (isDark) 0.55f else 0.72f)
-    val activeBorder = MaterialTheme.colorScheme.outlineVariant.copy(alpha = if (isDark) 0.75f else 0.90f)
     Column(
         modifier = modifier
             .fillMaxWidth()

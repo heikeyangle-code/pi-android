@@ -132,6 +132,7 @@ import androidx.navigation3.runtime.rememberNavBackStack
 import androidx.navigation3.runtime.rememberSaveableStateHolderNavEntryDecorator
 import androidx.navigation3.ui.NavDisplay
 import app.pi.ui.navigation.PiRoute
+import app.pi.ui.navigation.SettingsRouteViewModel
 import app.pi.ui.navigation.navigateSingleTop
 import app.pi.ui.navigation.popToRoot
 
@@ -688,11 +689,6 @@ fun PiRoot() {
     // The theme picker lists what pi would load, not only what the `themes`
     // setting names, and the active theme's caveats are shown with it. Both come
     // from the ViewModel, which is the one place that reads pi's theme files.
-    val theme by session.theme.collectAsStateWithLifecycle()
-    val themeEntries by session.themeEntries.collectAsStateWithLifecycle()
-
-    // 双系统切换 / Ubuntu 容器引擎原子切换进度状态。
-    val runtimeSwitch by session.runtimeSwitch.collectAsStateWithLifecycle()
 
     // Commands that need a destination are requested by the ViewModel through
     // state, because they finish inside a coroutine after an RPC answer — by then
@@ -848,6 +844,10 @@ fun PiRoot() {
 
                     }
                     entry<PiRoute.Settings> {
+                        val settingsVm: SettingsRouteViewModel = viewModel()
+                        val scopedTheme by settingsVm.theme.collectAsStateWithLifecycle()
+                        val scopedThemeEntries by settingsVm.themeEntries.collectAsStateWithLifecycle()
+                        val scopedRuntimeSwitch by settingsVm.runtimeSwitch.collectAsStateWithLifecycle()
                         Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
                         val liveCompaction by remember(session) {
                             session.state.map { s ->
@@ -864,9 +864,9 @@ fun PiRoot() {
                             onBack = openChat,
                             extensionsAccess = session::extensionsAccess,
                             store = remember(session) { session.settingsStoreForSettingsUi() },
-                            knownThemes = themeEntries,
-                            themeNotes = theme.notes,
-                            themeError = theme.error,
+                            knownThemes = scopedThemeEntries,
+                            themeNotes = scopedTheme.notes,
+                            themeError = scopedTheme.error,
                             onSettingWritten = { key -> session.onSettingWritten(key) },
                             onRunAction = { setting ->
                                 when (setting.key) {
@@ -893,7 +893,7 @@ fun PiRoot() {
                             modelsHost = { session.modelsHost() },
                             focusKey = settingsFocus,
                             onFocusConsumed = { settingsFocus = null },
-                            runtimeSwitch = runtimeSwitch,
+                            runtimeSwitch = scopedRuntimeSwitch,
                             activeRuntimeEngine = { session.activeRuntimeEngine() },
                             liveEngineState = { session.liveEngineState() },
                             activeGuestSystem = { session.activeGuestSystem() },

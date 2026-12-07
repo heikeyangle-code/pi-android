@@ -407,6 +407,8 @@ class PiSessionViewModel(app: Application) : AndroidViewModel(app) {
     internal val extensionRenderRepo = container.extensionRender
     internal val autocompleteRepo = container.autocomplete
     internal val navOverlayRepo = container.navigationOverlay
+    internal val engineRuntimeRepo = container.engineRuntime
+    internal val extensionUiRepo = container.extensionUi
     internal val host: PiEngineHost = container.engineHost
     internal var session: PiEngineSession? = null
 
@@ -899,11 +901,17 @@ class PiSessionViewModel(app: Application) : AndroidViewModel(app) {
 
     // ------------------------------------------------- 双系统与容器引擎切换
 
-    internal val _runtimeSwitch = MutableStateFlow(RuntimeSwitchState())
-    val runtimeSwitch: StateFlow<RuntimeSwitchState> = _runtimeSwitch.asStateFlow()
+    internal val _runtimeSwitch: MutableStateFlow<RuntimeSwitchState>
+        get() = engineRuntimeRepo._runtimeSwitch
+    val runtimeSwitch: StateFlow<RuntimeSwitchState>
+        get() = engineRuntimeRepo.runtimeSwitch
 
-    internal var runtimeSwitchGeneration = 0
-    internal var runtimeSwitchJob: Job? = null
+    internal var runtimeSwitchGeneration: Int
+        get() = engineRuntimeRepo.runtimeSwitchGeneration
+        set(value) { engineRuntimeRepo.runtimeSwitchGeneration = value }
+    internal var runtimeSwitchJob: Job?
+        get() = engineRuntimeRepo.runtimeSwitchJob
+        set(value) { engineRuntimeRepo.runtimeSwitchJob = value }
 
     val activeGuestSystemFlow: StateFlow<app.pi.runtime.termux.GuestSystem>
         get() = app.pi.runtime.RuntimePreferences.get(getApplication()).selectedSystemFlow
@@ -1123,7 +1131,7 @@ class PiSessionViewModel(app: Application) : AndroidViewModel(app) {
      * Outstanding blocking requests. The queue — not [UiState] — is the authority
      * on what is still answerable; see [ExtensionDialogQueue] for the policy.
      */
-    internal val dialogs = ExtensionDialogQueue()
+    internal val dialogs get() = extensionUiRepo.dialogs
 
     /** The countdown coroutine for the dialog named by [armedDialogId]. */
     internal var dialogTimeoutJob: Job? = null
@@ -3454,10 +3462,10 @@ class PiSessionViewModel(app: Application) : AndroidViewModel(app) {
         )
     }
 
-    internal val _trustPrompt = MutableStateFlow<app.pi.packages.PiProjectTrust.State?>(null)
-
-    /** 要问用户「信任这个项目吗」时非空（项目里有 `.pi` 资源、没人表态、默认策略是 ask）。 */
-    val trustPrompt: StateFlow<app.pi.packages.PiProjectTrust.State?> = _trustPrompt.asStateFlow()
+    internal val _trustPrompt: MutableStateFlow<app.pi.packages.PiProjectTrust.State?>
+        get() = extensionUiRepo._trustPrompt
+    val trustPrompt: StateFlow<app.pi.packages.PiProjectTrust.State?>
+        get() = extensionUiRepo.trustPrompt
 
     internal fun refreshTrustPrompt() {
         val c = session?.commands ?: return

@@ -2,6 +2,8 @@ package app.pi.di
 
 import android.app.Application
 import app.pi.domain.AutocompleteRepository
+import app.pi.domain.EngineRuntimeRepository
+import app.pi.domain.ExtensionUiRepository
 import app.pi.domain.ExtensionRenderRepository
 import app.pi.domain.NavigationOverlayRepository
 import app.pi.domain.SessionLibraryRepository
@@ -19,6 +21,10 @@ import app.pi.engine.PiEngineHost
 class PiAppContainer(val app: Application) {
 
     val engineHost: PiEngineHost by lazy { PiEngineHost(app) }
+
+    val engineRuntime: EngineRuntimeRepository by lazy { EngineRuntimeRepository(engineHost) }
+
+    val extensionUi: ExtensionUiRepository by lazy { ExtensionUiRepository() }
 
     val navigationOverlay: NavigationOverlayRepository by lazy { NavigationOverlayRepository() }
 
