@@ -2,6 +2,7 @@ package app.pi.ui.screens
 
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -383,6 +384,7 @@ internal fun WsRow(
     lead: (@Composable () -> Unit)? = null,
     leadSize: Dp = PiSpacing.glyphBox,
     leadBackground: Color? = null,
+    leadBorderColor: Color? = null,
     mono: Boolean = false,
     strong: Boolean = false,
     titleColor: Color? = null,
@@ -424,11 +426,20 @@ internal fun WsRow(
         horizontalArrangement = Arrangement.spacedBy(PiSettingsMetrics.rowGap),
     ) {
         if (lead != null) {
+            val leadShape = RoundedCornerShape(if (leadSize >= 36.dp) 11.dp else WsShape.small)
+            val resolvedBg = leadBackground ?: MaterialTheme.colorScheme.surfaceContainerHigh
             Box(
                 modifier = Modifier
                     .size(leadSize)
-                    .clip(RoundedCornerShape(WsShape.small))
-                    .background(leadBackground ?: MaterialTheme.colorScheme.surfaceContainerHigh),
+                    .clip(leadShape)
+                    .background(resolvedBg)
+                    .then(
+                        if (leadBorderColor != null && resolvedBg != Color.Transparent) {
+                            Modifier.border(0.5.dp, leadBorderColor, leadShape)
+                        } else {
+                            Modifier
+                        },
+                    ),
                 contentAlignment = Alignment.Center,
             ) {
                 lead()
@@ -455,10 +466,15 @@ internal fun WsRow(
                 badge?.invoke()
             }
             if (meta != null) {
+                val metaStyle = if (metaMono) {
+                    PiTheme.text.monoSmall
+                } else {
+                    PiTheme.text.meta.copy(fontFeatureSettings = "tnum")
+                }
                 Text(
                     meta,
                     modifier = Modifier.padding(top = PiSettingsMetrics.supportingGap),
-                    style = if (metaMono) PiTheme.text.monoSmall else PiTheme.text.meta,
+                    style = metaStyle,
                     color = PiTheme.palette.muted,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
@@ -501,7 +517,7 @@ internal fun WsMoreButton(onClick: () -> Unit) {
         PiIcon(
             icon = PiIcons.MoreHorizontal,
             size = PiIconSize.Control,
-            tint = PiTheme.palette.muted,
+            tint = PiTheme.palette.muted.copy(alpha = 0.75f),
             contentDescription = tr("更多操作", "More actions"),
         )
     }

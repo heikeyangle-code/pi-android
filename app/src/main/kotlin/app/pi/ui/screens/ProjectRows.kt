@@ -199,7 +199,9 @@ internal fun WorkspaceEntryRow(
                     EntryGlyph(entry.kind, entry.name)
                 }
             },
-            leadBackground = if (selectionMode) Color.Transparent else null,
+            leadSize = 38.dp,
+            leadBackground = if (selectionMode) Color.Transparent else entryIconContainer(entry.kind, entry.name),
+            leadBorderColor = if (selectionMode) null else entryIconBorder(entry.kind, entry.name),
             badge = if (sessionChanged != null && !selectionMode) {
                 {
                     WsBadge(text = tr("已改", "Edited"), tone = StateTone.Accent, dot = true)
@@ -218,50 +220,47 @@ internal fun WorkspaceEntryRow(
                         ),
                     )
                 } else {
+                    append(WorkspaceFiles.formatSize(entry.sizeBytes))
+                    append(" · ")
                     append(relativeTime(entry.modifiedAt))
                 }
             },
-            value = if (selectionMode) {
-                if (!entry.isDirectory) {
-                    {
-                        Text(
-                            WorkspaceFiles.formatSize(entry.sizeBytes),
-                            style = PiTheme.text.monoSmall,
-                            color = palette.dim,
-                            maxLines = 1,
-                        )
-                    }
-                } else {
-                    null
-                }
-            } else if (diff != null && (diff.added > 0 || diff.removed > 0)) {
+            value = if (!selectionMode && diff != null && (diff.added > 0 || diff.removed > 0)) {
                 {
-                    Row(horizontalArrangement = Arrangement.spacedBy(PiSettingsMetrics.badgeGap)) {
-                        Text(
-                            "+${diff.added}",
-                            style = PiTheme.text.monoSmall,
-                            color = palette.toolDiffAdded,
-                        )
+                    val pillShape = RoundedCornerShape(999.dp)
+                    Row(
+                        modifier = Modifier
+                            .clip(pillShape)
+                            .background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.85f))
+                            .border(
+                                width = 0.5.dp,
+                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
+                                shape = pillShape,
+                            )
+                            .padding(horizontal = 8.dp, vertical = 3.dp),
+                        horizontalArrangement = Arrangement.spacedBy(PiSettingsMetrics.badgeGap),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (diff.added > 0) {
+                            Text(
+                                "+${diff.added}",
+                                style = PiTheme.text.monoSmall.copy(fontWeight = FontWeight.Medium),
+                                color = palette.toolDiffAdded,
+                                maxLines = 1,
+                            )
+                        }
                         if (diff.removed > 0) {
                             Text(
                                 "−${diff.removed}",
-                                style = PiTheme.text.monoSmall,
+                                style = PiTheme.text.monoSmall.copy(fontWeight = FontWeight.Medium),
                                 color = palette.toolDiffRemoved,
+                                maxLines = 1,
                             )
                         }
                     }
                 }
-            } else if (entry.isDirectory) {
-                null
             } else {
-                {
-                    Text(
-                        WorkspaceFiles.formatSize(entry.sizeBytes),
-                        style = PiTheme.text.monoSmall,
-                        color = palette.dim,
-                        maxLines = 1,
-                    )
-                }
+                null
             },
             trail = if (selectionMode) null else { { WsMoreButton(onClick = onMenu) } },
             onClick = {
@@ -309,11 +308,13 @@ internal fun ContentSearchHitRow(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(PiSettingsMetrics.rowGap),
         ) {
+            val hitTileShape = RoundedCornerShape(10.dp)
             Box(
                 modifier = Modifier
                     .size(PiSpacing.glyphBox)
-                    .clip(RoundedCornerShape(WsShape.small))
-                    .background(MaterialTheme.colorScheme.surfaceContainerHigh),
+                    .clip(hitTileShape)
+                    .background(entryIconContainer(hit.entry.kind, hit.entry.name))
+                    .border(0.5.dp, entryIconBorder(hit.entry.kind, hit.entry.name), hitTileShape),
                 contentAlignment = Alignment.Center,
             ) {
                 EntryGlyph(hit.entry.kind, hit.entry.name)
@@ -1196,15 +1197,44 @@ private fun entryIconTint(kind: WorkspaceEntryKind, name: String): Color {
     return when {
         kind == WorkspaceEntryKind.Directory -> palette.accent
         kind == WorkspaceEntryKind.Pdf -> palette.error
-        kind == WorkspaceEntryKind.Image ||
-            kind == WorkspaceEntryKind.Media ||
-            kind == WorkspaceEntryKind.Html ||
-            kind == WorkspaceEntryKind.Svg -> palette.warning
+        kind == WorkspaceEntryKind.Image || kind == WorkspaceEntryKind.Svg -> palette.success
+        kind == WorkspaceEntryKind.Media && ext in AUDIO_ICON_EXTS -> palette.syntaxKeyword
+        kind == WorkspaceEntryKind.Media || kind == WorkspaceEntryKind.Html -> palette.warning
         kind == WorkspaceEntryKind.Archive || ext in ARCHIVE_EXTS -> palette.muted
         kind == WorkspaceEntryKind.Binary -> palette.dim
-        ext in CODE_EXTS -> palette.syntaxKeyword
+        ext in CODE_EXTS -> palette.syntaxFunction
         ext in CONFIG_EXTS -> palette.syntaxString
         else -> piIconTint()
+    }
+}
+
+@Composable
+private fun entryIconContainer(kind: WorkspaceEntryKind, name: String): Color {
+    val isDark = PiTheme.isDark
+    val ext = name.substringAfterLast('.', "").lowercase(Locale.US)
+    val isNeutral = kind == WorkspaceEntryKind.Archive ||
+        ext in ARCHIVE_EXTS ||
+        kind == WorkspaceEntryKind.Binary ||
+        (kind == WorkspaceEntryKind.Text && ext !in CODE_EXTS && ext !in CONFIG_EXTS)
+    return if (isNeutral) {
+        MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = if (isDark) 0.70f else 0.72f)
+    } else {
+        entryIconTint(kind, name).copy(alpha = if (isDark) 0.17f else 0.11f)
+    }
+}
+
+@Composable
+private fun entryIconBorder(kind: WorkspaceEntryKind, name: String): Color {
+    val isDark = PiTheme.isDark
+    val ext = name.substringAfterLast('.', "").lowercase(Locale.US)
+    val isNeutral = kind == WorkspaceEntryKind.Archive ||
+        ext in ARCHIVE_EXTS ||
+        kind == WorkspaceEntryKind.Binary ||
+        (kind == WorkspaceEntryKind.Text && ext !in CODE_EXTS && ext !in CONFIG_EXTS)
+    return if (isNeutral) {
+        MaterialTheme.colorScheme.outlineVariant.copy(alpha = if (isDark) 0.35f else 0.45f)
+    } else {
+        entryIconTint(kind, name).copy(alpha = if (isDark) 0.24f else 0.16f)
     }
 }
 
