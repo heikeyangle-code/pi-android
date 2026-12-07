@@ -165,7 +165,7 @@ fun ThinkingBlockBlock(
             modifier = (if (compactPill) Modifier else Modifier.fillMaxWidth())
                 .piSurface(
                     depth = PiDepth.Flat,
-                    shape = if (compactPill) RoundedCornerShape(10.dp) else PiShapes.cardInner,
+                    shape = if (compactPill) RoundedCornerShape(10.dp) else PiShapes.card,
                     containerColor = cardBg,
                     borderColor = borderColor,
                     borderWidth = PiSpacing.hairlineThin,

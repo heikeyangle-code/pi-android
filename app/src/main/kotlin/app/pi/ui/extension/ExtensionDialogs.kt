@@ -526,15 +526,15 @@ private fun InputBody(
     onAnswer: (String, ExtensionAnswer) -> Unit,
 ) {
     Spacer(Modifier.height(DialogControlGap))
-    ExtField(
+    PiTextField(
         value = value,
         onValueChange = onValueChange,
         placeholder = dialog.placeholder ?: tr("输入内容", "Enter text"),
         singleLine = true,
-        height = FieldHeight,
-        paddingHorizontal = 12.dp,
-        paddingVertical = 0.dp,
-        onSubmit = { onAnswer(dialog.id, ExtensionAnswer.Value(value)) },
+        minHeight = FieldHeight,
+        containerColor = PiSheetChromeMetrics.sheetControlBg,
+        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+        keyboardActions = KeyboardActions(onDone = { onAnswer(dialog.id, ExtensionAnswer.Value(value)) }),
     )
 }
 

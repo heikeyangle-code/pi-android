@@ -309,7 +309,7 @@ internal fun BlockActionMenu(
  * [app.pi.ui.blocks.TOOL_CARD_SHAPE] because it is an *inner* surface, the way
  * [PiShapes.cardInner] is inner everywhere else.
  */
-internal val BlockCardShape = PiShapes.cardInner
+internal val BlockCardShape = PiShapes.card
 
 /**
  * A tonal container card: v2's 10dp radius, no elevation, palette colour.

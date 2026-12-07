@@ -7,6 +7,7 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
@@ -52,6 +53,9 @@ import androidx.compose.ui.unit.dp
 import app.pi.i18n.tr
 import app.pi.ui.components.LocalPiSheetDismiss
 import app.pi.ui.components.PiCard
+import app.pi.ui.components.PiCardGroupMetrics
+import app.pi.ui.components.PiCardGroupPosition
+import app.pi.ui.components.PiCardGroupRow
 import app.pi.ui.components.PiDepth
 import app.pi.ui.components.PiHaptic
 import app.pi.ui.components.PiIcon
@@ -557,67 +561,25 @@ internal fun WsCardSlice(
     index: Int,
     lastIndex: Int,
     modifier: Modifier = Modifier,
-    hairlineStart: Dp = PiSettingsMetrics.rowPaddingHorizontal,
+    @Suppress("UNUSED_PARAMETER") hairlineStart: Dp = PiSettingsMetrics.rowPaddingHorizontal,
     content: @Composable () -> Unit,
 ) {
-    val radius = WsShape.medium
-    val isFirst = index == 0
-    val isLast = index == lastIndex
-    val strokeColor = PiTheme.palette.borderMuted.copy(alpha = 0.45f)
-    val shape = RoundedCornerShape(
-        topStart = if (isFirst) radius else 0.dp,
-        topEnd = if (isFirst) radius else 0.dp,
-        bottomStart = if (isLast) radius else 0.dp,
-        bottomEnd = if (isLast) radius else 0.dp,
-    )
-    if (isFirst && isLast) {
-        Box(
-            modifier = modifier
-                .fillMaxWidth()
-                .padding(horizontal = PiSettingsMetrics.pageHorizontal)
-                .piSurface(
-                    depth = PiDepth.Flat,
-                    shape = shape,
-                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-                    borderWidth = 0.dp,
-                )
-                .border(PiSpacing.hairlineThin, strokeColor, shape),
-            propagateMinConstraints = true,
-        ) {
-            Column { content() }
-        }
-        return
+    val position = when {
+        index == 0 && index == lastIndex -> PiCardGroupPosition.Only
+        index == 0 -> PiCardGroupPosition.First
+        index == lastIndex -> PiCardGroupPosition.Last
+        else -> PiCardGroupPosition.Middle
     }
-    Box(
+    PiCardGroupRow(
+        position = position,
         modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = PiSettingsMetrics.pageHorizontal)
-            .piSurface(
-                depth = PiDepth.Flat,
-                shape = shape,
-                containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-                borderWidth = 0.dp,
-            )
-            .drawWithContent {
-                drawContent()
-                val sw = PiSpacing.hairlineThin.toPx()
-                val half = sw / 2f
-                // Side borders
-                drawLine(strokeColor, Offset(half, 0f), Offset(half, size.height), sw)
-                drawLine(strokeColor, Offset(size.width - half, 0f), Offset(size.width - half, size.height), sw)
-                if (isFirst) {
-                    drawLine(strokeColor, Offset(0f, half), Offset(size.width, half), sw)
-                }
-                if (isLast) {
-                    drawLine(strokeColor, Offset(0f, size.height - half), Offset(size.width, size.height - half), sw)
-                }
-            },
-        propagateMinConstraints = true,
+            .padding(top = if (index > 0) PiCardGroupMetrics.itemGap else 0.dp),
+        lightweight = true,
+        contentPadding = PaddingValues(0.dp),
     ) {
-        Column {
-            if (index > 0) WsHairline(startInset = hairlineStart)
-            content()
-        }
+        content()
     }
 }
 

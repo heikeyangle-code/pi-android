@@ -655,7 +655,7 @@ internal fun ToolCard(
     }
 }
 
-internal val TOOL_CARD_SHAPE = PiShapes.cardInner
+internal val TOOL_CARD_SHAPE = PiShapes.card
 
 /**
  * The long-press actions of §4.8, shared by every tool card: the command, the output, and

@@ -52,7 +52,7 @@ fun SlashPalette(
             .piSurface(
                 depth = PiDepth.Floating,
                 shape = PiShapes.card,
-                containerColor = PiTheme.palette.cardBg,
+                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
                 borderColor = PiTheme.palette.borderMuted.copy(alpha = 0.60f),
             ),
     ) {
