@@ -872,11 +872,23 @@ object AudioDspMath {
         val silenceRanges: List<TimeIntervalMs>,
         val speechRanges: List<TimeIntervalMs>,
         val waveformPeaks: List<Float>,
+        val activeRanges: List<TimeIntervalMs> = speechRanges,
+        val speechRatio: Double = 0.0,
+        val activeDurationRatio: Double = 0.0,
+        val avgVoiceBandRatio: Double = 0.0,
+        val avgDipFraction: Double = 0.0,
+        val isLikelyMusic: Boolean = false,
     )
 
     /**
-     * Dual-threshold hysteresis RMS detector (20ms frames) for clean silence/speech segmentation
-     * and fixed-bucket peak waveform extraction.
+     * Dual-threshold hysteresis RMS + 3-band voice-spectral & syllabic modulation detector (20ms
+     * frames) for clean silence/speech segmentation and fixed-bucket peak waveform extraction.
+     *
+     * Distinguishes human speech (dominant 300–3400 Hz formant energy + syllabic/phrase envelope
+     * dips) from continuous instrumental music / BGM / broadband noise so `autoDuck` does not
+     * falsely treat an entire background music track as voice.
+     *
+     * Set [speechDetectionMode] = `"energy"` to restore pure RMS non-silence behavior when desired.
      */
     class SilenceSpeechDetector(
         val sampleRate: Int,
@@ -884,84 +896,195 @@ object AudioDspMath {
         val minSilenceMs: Long = 350L,
         val paddingMs: Long = 60L,
         val waveformBuckets: Int = 96,
+        val speechDetectionMode: String = "auto",
     ) {
         private val frameSamples = (sampleRate / 50).coerceAtLeast(1) // 20ms analysis window
+        private val fs = sampleRate.coerceAtLeast(8_000).toDouble()
+        private val lowFilter = BiquadState(designRbjBiquad(BiquadType.LOWPASS, fs, 250.0, 0.0, 0.7071))
+        private val voiceHp = BiquadState(designRbjBiquad(BiquadType.HIGHPASS, fs, 300.0, 0.0, 0.7071))
+        private val voiceLp = BiquadState(designRbjBiquad(BiquadType.LOWPASS, fs, min(3400.0, fs * 0.42), 0.0, 0.7071))
+        private val highFilter = BiquadState(designRbjBiquad(BiquadType.HIGHPASS, fs, min(3800.0, fs * 0.44), 0.0, 0.7071))
+
         private var sumSq = 0.0
+        private var lowSq = 0.0
+        private var voiceSq = 0.0
+        private var highSq = 0.0
         private var peak = 0.0
         private var count = 0
         private val frameRmsDb = ArrayList<Double>(256)
         private val framePeaks = ArrayList<Float>(256)
+        private val frameVoiceRatio = ArrayList<Double>(256)
 
         fun pushMonoSample(sample: Double) {
             val a = abs(sample)
             if (a > peak) peak = a
             sumSq += sample * sample
+            val lo = lowFilter.process(sample)
+            val vo = voiceLp.process(voiceHp.process(sample))
+            val hi = highFilter.process(sample)
+            lowSq += lo * lo
+            voiceSq += vo * vo
+            highSq += hi * hi
             count++
             if (count >= frameSamples) {
-                val rms = sqrt(sumSq / count.toDouble())
-                frameRmsDb.add(linearToDb(rms))
-                framePeaks.add(peak.toFloat().coerceIn(0f, 1f))
-                sumSq = 0.0
-                peak = 0.0
-                count = 0
+                flushFrame()
             }
         }
 
+        private fun flushFrame() {
+            if (count <= 0) return
+            val rms = sqrt(sumSq / count.toDouble())
+            frameRmsDb.add(linearToDb(rms))
+            framePeaks.add(peak.toFloat().coerceIn(0f, 1f))
+            val bandTotal = lowSq + voiceSq + highSq
+            val vRatio = if (bandTotal > 1e-12) (voiceSq / bandTotal).coerceIn(0.0, 1.0) else 0.0
+            frameVoiceRatio.add(vRatio)
+            sumSq = 0.0
+            lowSq = 0.0
+            voiceSq = 0.0
+            highSq = 0.0
+            peak = 0.0
+            count = 0
+        }
+
         fun finish(totalDurationMs: Long): SilenceSpeechResult {
-            if (count > 0) {
-                val rms = sqrt(sumSq / count.toDouble())
-                frameRmsDb.add(linearToDb(rms))
-                framePeaks.add(peak.toFloat().coerceIn(0f, 1f))
-                sumSq = 0.0; peak = 0.0; count = 0
-            }
+            flushFrame()
             val n = frameRmsDb.size
             val durMs = if (totalDurationMs > 0L) totalDurationMs else n * 20L
             if (n == 0) return SilenceSpeechResult(emptyList(), emptyList(), emptyList())
 
-            // Hysteresis: enter speech at thresholdDb + 3 dB, drop to silence at thresholdDb
+            // Hysteresis: enter active at thresholdDb + 3 dB, drop to silence at thresholdDb
             val enterSpeechDb = thresholdDb + 3.0
-            val isSpeech = BooleanArray(n)
-            var speaking = false
+            val isActive = BooleanArray(n)
+            var active = false
+            var anyActive = false
             for (i in 0 until n) {
                 val db = frameRmsDb[i]
-                speaking = if (speaking) db >= thresholdDb else db >= enterSpeechDb
-                isSpeech[i] = speaking
+                active = if (active) db >= thresholdDb else db >= enterSpeechDb
+                isActive[i] = active
+                if (active) anyActive = true
             }
 
             // Collect raw silence segments >= minSilenceMs
             val rawSilence = ArrayList<TimeIntervalMs>()
-            var idx = 0
-            while (idx < n) {
-                if (!isSpeech[idx]) {
-                    val startIdx = idx
-                    while (idx < n && !isSpeech[idx]) idx++
-                    val sMs = (startIdx * 20L).coerceAtMost(durMs)
-                    val eMs = (idx * 20L).coerceAtMost(durMs)
-                    if (eMs - sMs >= minSilenceMs) {
-                        // Only pad boundaries that actually adjoin speech; never create phantom speech at 0ms or durMs.
-                        val paddedStart = if (startIdx == 0) sMs else (sMs + paddingMs).coerceAtMost(eMs)
-                        val paddedEnd = if (idx >= n) eMs else (eMs - paddingMs).coerceAtLeast(paddedStart)
-                        if (paddedEnd > paddedStart) {
-                            rawSilence.add(TimeIntervalMs(paddedStart, paddedEnd))
+            if (!anyActive) {
+                if (durMs > 0L) rawSilence.add(TimeIntervalMs(0L, durMs))
+            } else {
+                var idx = 0
+                while (idx < n) {
+                    if (!isActive[idx]) {
+                        val startIdx = idx
+                        while (idx < n && !isActive[idx]) idx++
+                        val sMs = (startIdx * 20L).coerceAtMost(durMs)
+                        val eMs = (idx * 20L).coerceAtMost(durMs)
+                        if (eMs - sMs >= minSilenceMs) {
+                            // Only pad boundaries that actually adjoin activity; never create phantom speech at 0ms or durMs.
+                            val paddedStart = if (startIdx == 0) sMs else (sMs + paddingMs).coerceAtMost(eMs)
+                            val paddedEnd = if (idx >= n) eMs else (eMs - paddingMs).coerceAtLeast(paddedStart)
+                            if (paddedEnd > paddedStart) {
+                                rawSilence.add(TimeIntervalMs(paddedStart, paddedEnd))
+                            }
                         }
+                    } else {
+                        idx++
                     }
-                } else {
-                    idx++
                 }
             }
 
-            // Complement of silence = speech intervals
-            val speech = ArrayList<TimeIntervalMs>()
-            var cursor = 0L
-            for (sil in rawSilence) {
-                if (sil.startMs > cursor) {
-                    speech.add(TimeIntervalMs(cursor, sil.startMs))
+            // Complement of silence = non-silent active intervals
+            val activeRanges = ArrayList<TimeIntervalMs>()
+            if (anyActive) {
+                var cursor = 0L
+                for (sil in rawSilence) {
+                    if (sil.startMs > cursor) {
+                        activeRanges.add(TimeIntervalMs(cursor, sil.startMs))
+                    }
+                    cursor = max(cursor, sil.endMs)
                 }
-                cursor = max(cursor, sil.endMs)
+                if (cursor < durMs) {
+                    activeRanges.add(TimeIntervalMs(cursor, durMs))
+                }
             }
-            if (cursor < durMs) {
-                speech.add(TimeIntervalMs(cursor, durMs))
+
+            val totalActiveMs = activeRanges.sumOf { it.durationMs }
+            val activeDurationRatio = if (durMs > 0L) (totalActiveMs.toDouble() / durMs.toDouble()).coerceIn(0.0, 1.0) else 0.0
+
+            // Compute voice-band & syllabic modulation metrics over active frames
+            var activeFrameCount = 0
+            var voiceRatioSum = 0.0
+            var dipFrameCount = 0
+            for (i in 0 until n) {
+                if (!isActive[i]) continue
+                activeFrameCount++
+                voiceRatioSum += frameVoiceRatio[i]
+                // Local 1.5s (+/- 37 frames) peak dB for syllabic dip detection
+                val lo = max(0, i - 37)
+                val hi = min(n - 1, i + 37)
+                var localPeakDb = MIN_DB
+                for (k in lo..hi) {
+                    if (frameRmsDb[k] > localPeakDb) localPeakDb = frameRmsDb[k]
+                }
+                if (localPeakDb - frameRmsDb[i] >= 8.0) {
+                    dipFrameCount++
+                }
             }
+            val avgVoiceBandRatio = if (activeFrameCount > 0) voiceRatioSum / activeFrameCount.toDouble() else 0.0
+            val avgDipFraction = if (activeFrameCount > 0) dipFrameCount.toDouble() / activeFrameCount.toDouble() else 0.0
+
+            val energyOnly = speechDetectionMode.trim().lowercase() == "energy"
+            val speech = ArrayList<TimeIntervalMs>()
+            var musicSegments = 0
+            if (energyOnly) {
+                speech.addAll(activeRanges)
+            } else {
+                for (seg in activeRanges) {
+                    val sIdx = (seg.startMs / 20L).toInt().coerceIn(0, n - 1)
+                    val eIdx = ((seg.endMs + 19L) / 20L).toInt().coerceIn(sIdx + 1, n)
+                    val len = eIdx - sIdx
+                    var segVoiceSum = 0.0
+                    var segDbSum = 0.0
+                    var segDips = 0
+                    for (i in sIdx until eIdx) {
+                        segVoiceSum += frameVoiceRatio[i]
+                        segDbSum += frameRmsDb[i]
+                        val lo = max(sIdx, i - 37)
+                        val hi = min(eIdx - 1, i + 37)
+                        var localPeak = MIN_DB
+                        for (k in lo..hi) {
+                            if (frameRmsDb[k] > localPeak) localPeak = frameRmsDb[k]
+                        }
+                        if (localPeak - frameRmsDb[i] >= 8.0) segDips++
+                    }
+                    val segVoiceRatio = segVoiceSum / len.toDouble()
+                    val segMeanDb = segDbSum / len.toDouble()
+                    var segVar = 0.0
+                    for (i in sIdx until eIdx) {
+                        val d = frameRmsDb[i] - segMeanDb
+                        segVar += d * d
+                    }
+                    val segStdDb = sqrt(segVar / len.toDouble())
+                    val segDipFrac = segDips.toDouble() / len.toDouble()
+
+                    // Reject segments dominated by non-voice spectrum (heavy bass/treble music or broadband noise)
+                    val poorVoiceSpectrum = segVoiceRatio < 0.50
+                    // Reject long continuous unmodulated spans (typical sustained BGM / ambient drone)
+                    val sustainedNonSpeech = seg.durationMs >= 6_000L && (
+                        (segDipFrac < 0.08 && segStdDb < 4.8) ||
+                            (activeDurationRatio > 0.88 && durMs >= 8_000L && segVoiceRatio < 0.78 && segDipFrac < 0.14)
+                        )
+                    if (poorVoiceSpectrum || sustainedNonSpeech) {
+                        musicSegments++
+                    } else {
+                        speech.add(seg)
+                    }
+                }
+            }
+
+            val totalSpeechMs = speech.sumOf { it.durationMs }
+            val speechRatio = if (durMs > 0L) (totalSpeechMs.toDouble() / durMs.toDouble()).coerceIn(0.0, 1.0) else 0.0
+            val isLikelyMusic = anyActive && speech.isEmpty() && (
+                musicSegments > 0 || (activeDurationRatio > 0.85 && durMs >= 6_000L)
+                )
 
             // Downsample peaks into requested waveform buckets
             val buckets = waveformBuckets.coerceIn(16, 512)
@@ -984,6 +1107,12 @@ object AudioDspMath {
                 silenceRanges = rawSilence,
                 speechRanges = speech,
                 waveformPeaks = waveform,
+                activeRanges = activeRanges,
+                speechRatio = (speechRatio * 1000.0).roundToInt() / 1000.0,
+                activeDurationRatio = (activeDurationRatio * 1000.0).roundToInt() / 1000.0,
+                avgVoiceBandRatio = (avgVoiceBandRatio * 1000.0).roundToInt() / 1000.0,
+                avgDipFraction = (avgDipFraction * 1000.0).roundToInt() / 1000.0,
+                isLikelyMusic = isLikelyMusic,
             )
         }
     }

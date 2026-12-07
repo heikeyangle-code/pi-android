@@ -2,6 +2,7 @@ package app.pi.ui
 
 import android.app.Application
 import androidx.lifecycle.viewModelScope
+import app.pi.bridge.DeviceWorkspace
 import app.pi.engine.EngineFailureClassify
 import app.pi.engine.PiEngineHost
 import app.pi.engine.PiEngineSession
@@ -180,6 +181,7 @@ internal suspend fun PiSessionViewModel.switchWorkspaceImpl(name: String, allowI
                 return WorkspaceSwitch.Refused(detail)
             }
             val stored = WorkspaceStore.setCurrent(app, name)
+            DeviceWorkspace.refresh(app)
             afterWorkspaceChanged(name, null)
             afterSessionReplaced(brandNew = true)
             requestNav(NavRequest.Chat)
@@ -234,6 +236,7 @@ internal suspend fun PiSessionViewModel.switchWorkspaceImpl(name: String, allowI
             // which reads the store, so the stored choice has to name the new
             // workspace by the time those run.
             val stored = WorkspaceStore.setCurrent(app, name)
+            DeviceWorkspace.refresh(app)
             afterWorkspaceChanged(name, result.session)
             // 切换成功**不弹通知**（用户要求：这一步应该是安静的）。只有一种情况还说话：
             // 这一下真的打断了一个正在跑的回合，而那是用户刚在确认框里点过的事 ——

@@ -187,12 +187,82 @@ object PiMuxerFactory {
             }
     }
 
+    /**
+     * Normalizes a track [Format] before passing it to Media3 `WebmMuxer.addTrack(format)`:
+     *  1. `WebmElements.getCommonTrackEntry()` asserts `Preconditions.checkNotNull(format.language)`
+     *     — MediaCodec transcoded tracks have `language == null`, which otherwise throws an NPE on
+     *     the very first sample write. Default missing/blank language to ISO-639-2 `"und"`.
+     *  2. `WebmElements.createAudioTrackEntryElement()` reads `initializationData[0]` for Opus
+     *     tracks; synthesize a standard 19-byte RFC 7845 `OpusHead` packet if missing.
+     *  3. `WebmElements.createColorElement()` writes `colorRange` / `colorSpace` / `colorTransfer`
+     *     directly as unsigned EBML integers; fill valid SDR defaults whenever any field is unset
+     *     (`Format.NO_VALUE == -1`).
+     */
+    internal fun sanitizeWebmTrackFormat(format: Format): Format {
+        val builder = format.buildUpon()
+        var changed = false
+
+        if (format.language.isNullOrBlank()) {
+            builder.setLanguage("und")
+            changed = true
+        }
+
+        if (format.sampleMimeType == MimeTypes.AUDIO_OPUS && format.initializationData.isEmpty()) {
+            val channels = (if (format.channelCount > 0) format.channelCount else 2).coerceIn(1, 255)
+            val sampleRate = if (format.sampleRate > 0) format.sampleRate else 48_000
+            val opusHead = ByteArray(19)
+            // RFC 7845 §5.1 Identification Header ("OpusHead")
+            opusHead[0] = 'O'.code.toByte()
+            opusHead[1] = 'p'.code.toByte()
+            opusHead[2] = 'u'.code.toByte()
+            opusHead[3] = 's'.code.toByte()
+            opusHead[4] = 'H'.code.toByte()
+            opusHead[5] = 'e'.code.toByte()
+            opusHead[6] = 'a'.code.toByte()
+            opusHead[7] = 'd'.code.toByte()
+            opusHead[8] = 1 // version
+            opusHead[9] = channels.toByte()
+            // pre-skip = 312 samples (little-endian uint16)
+            opusHead[10] = (312 and 0xFF).toByte()
+            opusHead[11] = ((312 ushr 8) and 0xFF).toByte()
+            // input sample rate (little-endian uint32)
+            opusHead[12] = (sampleRate and 0xFF).toByte()
+            opusHead[13] = ((sampleRate ushr 8) and 0xFF).toByte()
+            opusHead[14] = ((sampleRate ushr 16) and 0xFF).toByte()
+            opusHead[15] = ((sampleRate ushr 24) and 0xFF).toByte()
+            // output gain = 0 (bytes 16..17), channel mapping family = 0 (byte 18)
+            builder.setInitializationData(listOf(opusHead))
+            changed = true
+        }
+
+        val ci = format.colorInfo
+        if (ci != null) {
+            val badSpace = ci.colorSpace == Format.NO_VALUE
+            val badRange = ci.colorRange == Format.NO_VALUE
+            val badTransfer = ci.colorTransfer == Format.NO_VALUE
+            if (badSpace || badRange || badTransfer) {
+                val safeColor = androidx.media3.common.ColorInfo.Builder()
+                    .setColorSpace(if (badSpace) C.COLOR_SPACE_BT709 else ci.colorSpace)
+                    .setColorRange(if (badRange) C.COLOR_RANGE_LIMITED else ci.colorRange)
+                    .setColorTransfer(if (badTransfer) C.COLOR_TRANSFER_SDR else ci.colorTransfer)
+                    .setHdrStaticInfo(ci.hdrStaticInfo)
+                    .setLumaBitdepth(ci.lumaBitdepth)
+                    .setChromaBitdepth(ci.chromaBitdepth)
+                    .build()
+                builder.setColorInfo(safeColor)
+                changed = true
+            }
+        }
+
+        return if (changed) builder.build() else format
+    }
+
     private class WebmMuxerFactory : Muxer.Factory {
         override fun create(path: String): Muxer {
             val fos = FileOutputStream(path)
             return try {
                 val delegate = WebmMuxer.Builder(FileOutputStreamSeekableMuxerOutput(fos)).build()
-                MetadataSafeMuxer(delegate, fos)
+                MetadataSafeMuxer(delegate, fos, formatSanitizer = ::sanitizeWebmTrackFormat)
             } catch (err: Throwable) {
                 runCatching { fos.close() }
                 throw err
@@ -209,10 +279,12 @@ object PiMuxerFactory {
     private class MetadataSafeMuxer(
         private val delegate: Muxer,
         private val underlyingStream: java.io.Closeable,
+        private val formatSanitizer: ((Format) -> Format)? = null,
     ) : Muxer {
         private var closed = false
 
-        override fun addTrack(format: Format): Int = delegate.addTrack(format)
+        override fun addTrack(format: Format): Int =
+            delegate.addTrack(formatSanitizer?.invoke(format) ?: format)
         override fun writeSampleData(trackId: Int, data: ByteBuffer, bufferInfo: BufferInfo) =
             delegate.writeSampleData(trackId, data, bufferInfo)
         override fun addMetadataEntry(metadataEntry: Metadata.Entry) {

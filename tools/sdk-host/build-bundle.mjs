@@ -5,8 +5,8 @@
  *
  * Why a single-file bundle:
  *  1. Eliminates 26 separate sdk-host `.mjs` module opens/stats under proot/proroot/tawcroot.
- *  2. Pre-compiles the 3 APK-shipped TypeScript extensions (pi-android-bridge,
- *     pi-android-bridge) into a native V8 ESM factory passed to
+ *  2. Pre-compiles the single APK-shipped TypeScript extension (`pi-android-bridge`)
+ *     into a native V8 ESM factory passed to
  *     official Pi SDK `DefaultResourceLoader({ extensionFactories })`, completely avoiding
  *     `require("jiti")` + ~1.7 MB `babel.cjs` TypeScript transpilation on every cold boot
  *     while preserving 100% official Pi SDK semantics and full V8 NODE_COMPILE_CACHE coverage.

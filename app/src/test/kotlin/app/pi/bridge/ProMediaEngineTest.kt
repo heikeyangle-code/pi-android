@@ -641,15 +641,16 @@ class ProMediaEngineTest {
         assertEquals(450L, plan.slots[1].audioFadeOutMs)
         assertEquals(450L, plan.slots[2].audioFadeInMs)
 
-        // Crossfade Z-order invariant: Lane 0 (bottom) stays alpha=1.0, Lane 1 (top) fades 0 -> 1
+        // Crossfade Z-order invariant (verified against Media3 DefaultCompositorGlProgram.drawFrame
+        // `size-1 downTo 0`): Lane 0 (TOP) fades 1 -> 0 while Lane 1 (bottom) stays solid 1.0 underneath.
         val midCrossfadeUs = 2700_000L
-        assertEquals(1.0f, TransitionTimelinePlanner.evaluateLaneTransform(0, midCrossfadeUs, plan.windows).alpha, 1e-4f)
-        assertEquals(0.5f, TransitionTimelinePlanner.evaluateLaneTransform(1, midCrossfadeUs, plan.windows).alpha, 1e-4f)
+        assertEquals(0.5f, TransitionTimelinePlanner.evaluateLaneTransform(0, midCrossfadeUs, plan.windows, plan.slots).alpha, 1e-4f)
+        assertEquals(1.0f, TransitionTimelinePlanner.evaluateLaneTransform(1, midCrossfadeUs, plan.windows, plan.slots).alpha, 1e-4f)
 
-        // Wipe (Lane 1 -> Lane 0): shader must attach to OUTGOING Lane 1 (clip 1) with isOutgoing = true!
-        assertEquals(1, plan.slots[1].shaderAttachments.size)
-        assertTrue(plan.slots[1].shaderAttachments[0].isOutgoing)
-        assertEquals(0, plan.slots[2].shaderAttachments.size)
+        // Wipe (Lane 1 -> Lane 0): shader attaches to TOP Lane 0 (incoming clip 2) with isOutgoing = false!
+        assertEquals(0, plan.slots[1].shaderAttachments.size)
+        assertEquals(1, plan.slots[2].shaderAttachments.size)
+        assertFalse(plan.slots[2].shaderAttachments[0].isOutgoing)
     }
 
     // --------------- 8. PiMuxerFactory Multi-Container & Codec Constraints ----

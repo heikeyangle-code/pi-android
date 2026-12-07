@@ -222,20 +222,31 @@ internal class EglSurfaceBlitter(
         GLES20.glGenTextures(1, textures, 0)
         val oesTexId = textures[0]
         check(oesTexId != 0) { "glGenTextures for OES surface failed" }
-        GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, oesTexId)
-        GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
-        GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
-        GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
-        GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
+        var st: SurfaceTexture? = null
+        var surface: Surface? = null
+        var thread: HandlerThread? = null
+        return try {
+            GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, oesTexId)
+            GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
+            GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
+            GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
+            GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
 
-        val st = SurfaceTexture(oesTexId).apply {
-            setDefaultBufferSize(inputWidth, inputHeight)
+            st = SurfaceTexture(oesTexId).apply {
+                setDefaultBufferSize(inputWidth, inputHeight)
+            }
+            surface = Surface(st)
+            thread = HandlerThread("pi-egl-oes-${System.nanoTime()}").apply { start() }
+            val input = ExternalSurfaceInput(oesTexId, st, surface, thread)
+            externalInputs.add(input)
+            input
+        } catch (err: Throwable) {
+            runCatching { surface?.release() }
+            runCatching { st?.release() }
+            runCatching { thread?.quitSafely() }
+            runCatching { GLES20.glDeleteTextures(1, intArrayOf(oesTexId), 0) }
+            throw err
         }
-        val surface = Surface(st)
-        val thread = HandlerThread("pi-egl-oes-${System.nanoTime()}").apply { start() }
-        val input = ExternalSurfaceInput(oesTexId, st, surface, thread)
-        externalInputs.add(input)
-        return input
     }
 
     /**

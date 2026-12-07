@@ -43,10 +43,7 @@ object DeviceWorkspace {
         }
         aliases = set.filter { it.isNotEmpty() }.toList()
         hostPath = canonical
-        engineGuestPath = GuestWorkspacePath.hostToGuest(
-            canonicalize(paths.rootfs.absolutePath),
-            canonical,
-        )
+        engineGuestPath = paths.hostToGuest(File(canonical))
     }
 
     fun shellPath(): String? = hostPath

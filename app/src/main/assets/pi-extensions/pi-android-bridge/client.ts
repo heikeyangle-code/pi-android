@@ -121,6 +121,57 @@ const IMAGE_MIME_MAP: Record<string, string> = {
 	".gif": "image/gif",
 };
 
+export interface InlineImageLoadResult {
+	image: InlineImageContent | null;
+	skipReason?: string;
+}
+
+/**
+ * Loads a rendered/captured image from guest path into an official Pi `ImageContent` block
+ * when under `maxBytes` (default 2 MiB), returning an explicit `skipReason` when skipped.
+ */
+export async function loadInlineImageWithReason(
+	filePath: string | undefined,
+	maxBytes = 2 * 1024 * 1024,
+): Promise<InlineImageLoadResult> {
+	if (!filePath || typeof filePath !== "string") {
+		return { image: null, skipReason: "missing image output path" };
+	}
+	const ext = extname(filePath).toLowerCase();
+	const mimeType = IMAGE_MIME_MAP[ext];
+	if (!mimeType) {
+		return { image: null, skipReason: `unsupported inline image format '${ext || "(none)"}' (${filePath})` };
+	}
+	try {
+		const info = await stat(filePath);
+		if (!info.isFile()) {
+			return { image: null, skipReason: `not a regular file (${filePath})` };
+		}
+		if (info.size <= 0) {
+			return { image: null, skipReason: `empty image file (${filePath})` };
+		}
+		if (info.size > maxBytes) {
+			const mb = (info.size / (1024 * 1024)).toFixed(2);
+			const limitMb = (maxBytes / (1024 * 1024)).toFixed(1);
+			return {
+				image: null,
+				skipReason: `image too large to inline (${mb} MiB > ${limitMb} MiB limit): ${filePath}; use format="jpg" or smaller width/quality to inline`,
+			};
+		}
+		const buf = await readFile(filePath);
+		return {
+			image: {
+				type: "image",
+				data: buf.toString("base64"),
+				mimeType,
+			},
+		};
+	} catch (err) {
+		const msg = err instanceof Error ? err.message : String(err);
+		return { image: null, skipReason: `failed to read inline image (${filePath}): ${msg}` };
+	}
+}
+
 /**
  * Loads a rendered/captured image from guest path into an official Pi `ImageContent` block
  * when under `maxBytes` (default 2 MiB) so multimodal models can inspect renders in one turn.
@@ -129,21 +180,8 @@ export async function loadInlineImageContent(
 	filePath: string | undefined,
 	maxBytes = 2 * 1024 * 1024,
 ): Promise<InlineImageContent | null> {
-	if (!filePath || typeof filePath !== "string") return null;
-	const mimeType = IMAGE_MIME_MAP[extname(filePath).toLowerCase()];
-	if (!mimeType) return null;
-	try {
-		const info = await stat(filePath);
-		if (!info.isFile() || info.size <= 0 || info.size > maxBytes) return null;
-		const buf = await readFile(filePath);
-		return {
-			type: "image",
-			data: buf.toString("base64"),
-			mimeType,
-		};
-	} catch {
-		return null;
-	}
+	const res = await loadInlineImageWithReason(filePath, maxBytes);
+	return res.image;
 }
 
 function abortableSleep(ms: number, signal?: AbortSignal): Promise<void> {
@@ -268,7 +306,7 @@ export async function waitForJob(
 		hardCapMs?: number;
 	} = {},
 ): Promise<JobStatus> {
-	const pollMs = options.pollMs ?? 300;
+	const fixedPollMs = options.pollMs;
 	const stallTimeoutMs = options.maxWaitMs ?? 10 * 60 * 1000;
 	const hardCapMs = options.hardCapMs ?? Math.max(2 * 60 * 60 * 1000, stallTimeoutMs * 2);
 	const startNow = Date.now();
@@ -318,7 +356,9 @@ export async function waitForJob(
 		if (status.status === "cancelled") {
 			throw new BridgeError("CANCELLED", `Job ${jobId} was cancelled.`);
 		}
-		await abortableSleep(pollMs, options.signal);
+		const elapsed = Date.now() - startNow;
+		const nextPollMs = fixedPollMs ?? (elapsed < 600 ? 60 : elapsed < 3_000 ? 120 : 250);
+		await abortableSleep(nextPollMs, options.signal);
 	}
 	await cancelRemote();
 	const stalled = Date.now() < hardDeadline;

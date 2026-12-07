@@ -4,6 +4,7 @@ import android.app.Application
 import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.lifecycle.viewModelScope
+import app.pi.bridge.DeviceWorkspace
 import app.pi.engine.PiEngineHost
 import app.pi.engine.PiEngineSession
 import app.pi.host.HostCommandException
@@ -351,6 +352,7 @@ private suspend fun PiSessionViewModel.adoptSessionWorkspace(summary: SessionSum
         withContext(Dispatchers.IO) { WorkspaceStore.setCurrent(app, before) }
         return
     }
+    withContext(Dispatchers.IO) { DeviceWorkspace.refresh(app) }
     rebuildWorkspaceScopedCaches()
     publishWorkspaceState(name, note = null, bumped = true)
     refreshPrefs()

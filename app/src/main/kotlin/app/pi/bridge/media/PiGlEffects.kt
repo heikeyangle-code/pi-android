@@ -55,7 +55,7 @@ void main() {
     private abstract class QuadGlShaderProgram(
         useHighPrecisionColorComponents: Boolean,
         fragmentShader: String,
-    ) : BaseGlShaderProgram(useHighPrecisionColorComponents, 1) {
+    ) : BaseGlShaderProgram(useHighPrecisionColorComponents, 2) {
 
         protected val glProgram: GlProgram
         protected var curWidth = 1
@@ -107,6 +107,43 @@ void main() {
         }
     }
 
+    // ------------------------------------------------- Premultiplied Alpha ----
+
+    /**
+     * Multiplies both RGB and alpha by [alpha] (`0..1`). Needed when rendering a single-layer clip
+     * directly to MediaCodec's opaque YUV surface (where straight-alpha `AlphaScale` discards alpha
+     * and leaves RGB unchanged).
+     */
+    class PremultiplyAlphaGlEffect(val alpha: Float) : GlEffect {
+        override fun isNoOp(inputWidth: Int, inputHeight: Int): Boolean = alpha >= 0.9999f
+
+        override fun toGlShaderProgram(context: Context, useHdr: Boolean): GlShaderProgram =
+            object : QuadGlShaderProgram(useHdr, FRAGMENT) {
+                override fun bindUniforms(presentationTimeUs: Long) {
+                    glProgram.setFloatUniform("uAlpha", alpha.coerceIn(0f, 1f))
+                }
+            }
+
+        companion object {
+            internal const val FRAGMENT = """#version 100
+#ifdef GL_FRAGMENT_PRECISION_HIGH
+precision highp float;
+#else
+precision mediump float;
+#endif
+uniform sampler2D uTexSampler;
+uniform float uAlpha;
+varying vec2 vTexSamplingCoord;
+
+void main() {
+    vec4 tex = texture2D(uTexSampler, vTexSamplingCoord);
+    float a = clamp(uAlpha, 0.0, 1.0);
+    gl_FragColor = vec4(tex.rgb * a, tex.a * a);
+}
+"""
+        }
+    }
+
     // -------------------------------------------------------- Chroma Key ----
 
     data class ChromaKeyConfig(
@@ -118,7 +155,10 @@ void main() {
         val spill: Float = 0.55f,
     )
 
-    class ChromaKeyGlEffect(private val cfg: ChromaKeyConfig) : GlEffect {
+    class ChromaKeyGlEffect(
+        private val cfg: ChromaKeyConfig,
+        val premultiplyRgb: Boolean = false,
+    ) : GlEffect {
         override fun toGlShaderProgram(context: Context, useHdr: Boolean): GlShaderProgram =
             object : QuadGlShaderProgram(useHdr, FRAGMENT) {
                 override fun bindUniforms(presentationTimeUs: Long) {
@@ -126,6 +166,7 @@ void main() {
                     glProgram.setFloatUniform("uSimilarity", cfg.similarity)
                     glProgram.setFloatUniform("uSmoothness", cfg.smoothness)
                     glProgram.setFloatUniform("uSpill", cfg.spill)
+                    glProgram.setFloatUniform("uPremultiply", if (premultiplyRgb) 1f else 0f)
                 }
             }
 
@@ -142,6 +183,7 @@ uniform vec3 uKeyColor;
 uniform float uSimilarity;
 uniform float uSmoothness;
 uniform float uSpill;
+uniform float uPremultiply;
 varying vec2 vTexSamplingCoord;
 
 vec2 rgbToCbCr(vec3 c) {
@@ -161,7 +203,8 @@ void main() {
     float spillVal = 1.0 - smoothstep(uSimilarity, uSimilarity + max(uSmoothness, 0.01) * 2.5, dist);
     float luma = dot(tex.rgb, vec3(0.2126, 0.7152, 0.0722));
     vec3 despilled = mix(tex.rgb, vec3(luma), spillVal * uSpill);
-    gl_FragColor = vec4(despilled, tex.a * baseAlpha);
+    vec3 outRgb = mix(despilled, despilled * baseAlpha, uPremultiply);
+    gl_FragColor = vec4(outRgb, tex.a * baseAlpha);
 }
 """
         }
@@ -175,13 +218,17 @@ void main() {
         val invert: Boolean = false,
     )
 
-    class LumaKeyGlEffect(private val cfg: LumaKeyConfig) : GlEffect {
+    class LumaKeyGlEffect(
+        private val cfg: LumaKeyConfig,
+        val premultiplyRgb: Boolean = false,
+    ) : GlEffect {
         override fun toGlShaderProgram(context: Context, useHdr: Boolean): GlShaderProgram =
             object : QuadGlShaderProgram(useHdr, FRAGMENT) {
                 override fun bindUniforms(presentationTimeUs: Long) {
                     glProgram.setFloatUniform("uThreshold", cfg.threshold)
                     glProgram.setFloatUniform("uSmoothness", cfg.smoothness)
                     glProgram.setFloatUniform("uInvert", if (cfg.invert) 1f else 0f)
+                    glProgram.setFloatUniform("uPremultiply", if (premultiplyRgb) 1f else 0f)
                 }
             }
 
@@ -196,6 +243,7 @@ uniform sampler2D uTexSampler;
 uniform float uThreshold;
 uniform float uSmoothness;
 uniform float uInvert;
+uniform float uPremultiply;
 varying vec2 vTexSamplingCoord;
 
 void main() {
@@ -205,7 +253,8 @@ void main() {
     if (uInvert > 0.5) alpha = 1.0 - alpha;
     // Unpremultiply dark halo only for black-screen keying (uInvert < 0.5); white-screen keying preserves foreground RGB
     vec3 rgb = (uInvert < 0.5 && alpha > 0.02) ? clamp(tex.rgb / max(alpha, 0.25), 0.0, 1.0) : tex.rgb;
-    gl_FragColor = vec4(rgb, tex.a * alpha);
+    vec3 outRgb = mix(rgb, rgb * alpha, uPremultiply);
+    gl_FragColor = vec4(outRgb, tex.a * alpha);
 }
 """
         }
@@ -230,7 +279,10 @@ void main() {
         val invert: Boolean = false,
     )
 
-    class ShapeMaskGlEffect(private val cfg: ShapeMaskConfig) : GlEffect {
+    class ShapeMaskGlEffect(
+        private val cfg: ShapeMaskConfig,
+        val premultiplyRgb: Boolean = false,
+    ) : GlEffect {
         override fun toGlShaderProgram(context: Context, useHdr: Boolean): GlShaderProgram =
             object : QuadGlShaderProgram(useHdr, FRAGMENT) {
                 override fun bindUniforms(presentationTimeUs: Long) {
@@ -240,6 +292,7 @@ void main() {
                     glProgram.setFloatUniform("uInset", cfg.inset)
                     glProgram.setFloatUniform("uAngleRad", (cfg.angleDeg * Math.PI / 180.0).toFloat())
                     glProgram.setFloatUniform("uInvert", if (cfg.invert) 1f else 0f)
+                    glProgram.setFloatUniform("uPremultiply", if (premultiplyRgb) 1f else 0f)
                 }
             }
 
@@ -259,6 +312,7 @@ uniform float uFeather;
 uniform float uInset;
 uniform float uAngleRad;
 uniform float uInvert;
+uniform float uPremultiply;
 varying vec2 vTexSamplingCoord;
 
 float sdRoundBox(vec2 p, vec2 b, float r) {
@@ -302,7 +356,9 @@ void main() {
     }
 
     if (uInvert > 0.5) mask = 1.0 - mask;
-    gl_FragColor = vec4(tex.rgb, tex.a * clamp(mask, 0.0, 1.0));
+    float m = clamp(mask, 0.0, 1.0);
+    vec3 outRgb = mix(tex.rgb, tex.rgb * m, uPremultiply);
+    gl_FragColor = vec4(outRgb, tex.a * m);
 }
 """
         }
@@ -526,9 +582,10 @@ void main() {
     }
 
     /**
-     * Clip-boundary GPU transition shader (scoped by official Media3 `TimestampWrapper` or active
-     * window `[startUs..endUs]`). Outputs smooth alpha/dissolve/blur/dip-to-color progress [0..1]
-     * driven by [AudioDspMath.evaluateEasing].
+     * Clip-boundary GPU transition shader gated directly on timeline-global `[startUs..endUs]`
+     * without `TimestampWrapper` (avoiding Media3 `TimestampWrapperShaderProgram.releaseOutputFrame`
+     * texture-pool starvation on dual-lane pipelines). Outside `[startUs..endUs]`, frames pass
+     * through untouched (`uActive = 0.0`).
      */
     class TransitionMaskGlEffect(
         private val kind: TransitionShaderKind,
@@ -548,11 +605,15 @@ void main() {
             }
             return object : QuadGlShaderProgram(useHdr, frag) {
                 override fun bindUniforms(presentationTimeUs: Long) {
+                    val active = presentationTimeUs in startUs..endUs
                     val span = (endUs - startUs).coerceAtLeast(1L).toDouble()
                     val raw = ((presentationTimeUs - startUs).toDouble() / span).coerceIn(0.0, 1.0)
                     val eased = AudioDspMath.evaluateEasing(raw, easing).toFloat().coerceIn(0f, 1f)
+                    if (glProgram.getUniformLocation("uActive") >= 0) {
+                        glProgram.setFloatUniform("uActive", if (active) 1f else 0f)
+                    }
                     if (glProgram.getUniformLocation("uProgress") >= 0) {
-                        glProgram.setFloatUniform("uProgress", eased)
+                        glProgram.setFloatUniform("uProgress", if (active) eased else if (isOutgoing) 0f else 1f)
                     }
                     if (glProgram.getUniformLocation("uKind") >= 0) {
                         glProgram.setFloatUniform("uKind", kind.id.toFloat())
@@ -576,6 +637,7 @@ precision mediump float;
 #endif
 uniform sampler2D uTexSampler;
 uniform vec2 uResolution;
+uniform float uActive;
 uniform float uProgress;
 uniform float uKind;
 uniform float uFeather;
@@ -585,6 +647,10 @@ varying vec2 vTexSamplingCoord;
 void main() {
     vec2 uv = vTexSamplingCoord;
     vec4 tex = texture2D(uTexSampler, uv);
+    if (uActive < 0.5) {
+        gl_FragColor = tex;
+        return;
+    }
     float p = clamp(uProgress, 0.0, 1.0);
     float f = max(uFeather, 0.005);
 
@@ -631,7 +697,7 @@ void main() {
         if (uOutgoing > 0.5) a = 1.0 - a;
         gl_FragColor = vec4(tex.rgb, tex.a * a);
     } else if (uKind < 6.5) {
-        // blur_dissolve (9-tap directional blur peaking at p=0.5; compositor blends top lane cleanly without dark dip)
+        // blur_dissolve (9-tap directional blur peaking at p=0.5; compositor blends top Lane 0 cleanly)
         float blurAmt = sin(p * 3.14159265) * 14.0;
         vec2 px = (blurAmt / max(uResolution, vec2(1.0)));
         vec3 acc = tex.rgb * 0.28;
@@ -645,28 +711,24 @@ void main() {
         acc += texture2D(uTexSampler, clamp(uv + vec2(-px.x, -px.y), 0.0, 1.0)).rgb * 0.06;
         gl_FragColor = vec4(acc, tex.a);
     } else if (uKind < 7.5) {
-        // fade_black (Z-order-invariant dip through black: outgoing [0..0.5), incoming [0.5..1])
+        // fade_black: outgoing dips to black in [0..0.5], incoming rises from black in [0.5..1].
         vec3 target = vec3(0.0);
         if (uOutgoing > 0.5) {
-            float alpha = p < 0.5 ? 1.0 : 0.0;
             float k = clamp(p * 2.0, 0.0, 1.0);
-            gl_FragColor = vec4(mix(tex.rgb, target, k), tex.a * alpha);
+            gl_FragColor = vec4(mix(tex.rgb, target, k), tex.a);
         } else {
-            float alpha = p < 0.5 ? 0.0 : 1.0;
             float k = clamp((p - 0.5) * 2.0, 0.0, 1.0);
-            gl_FragColor = vec4(mix(target, tex.rgb, k), tex.a * alpha);
+            gl_FragColor = vec4(mix(target, tex.rgb, k), tex.a);
         }
     } else {
-        // fade_white (Z-order-invariant dip through white: outgoing [0..0.5), incoming [0.5..1])
+        // fade_white: outgoing dips to white in [0..0.5], incoming rises from white in [0.5..1].
         vec3 target = vec3(1.0);
         if (uOutgoing > 0.5) {
-            float alpha = p < 0.5 ? 1.0 : 0.0;
             float k = clamp(p * 2.0, 0.0, 1.0);
-            gl_FragColor = vec4(mix(tex.rgb, target, k), tex.a * alpha);
+            gl_FragColor = vec4(mix(tex.rgb, target, k), tex.a);
         } else {
-            float alpha = p < 0.5 ? 0.0 : 1.0;
             float k = clamp((p - 0.5) * 2.0, 0.0, 1.0);
-            gl_FragColor = vec4(mix(target, tex.rgb, k), tex.a * alpha);
+            gl_FragColor = vec4(mix(target, tex.rgb, k), tex.a);
         }
     }
 }
@@ -674,11 +736,231 @@ void main() {
         }
     }
 
+    // -------------------------------------- Aspect-Aware Blur Fill Background ----
+
+    data class BlurBackgroundConfig(
+        val sigma: Float = 18f,
+        val dim: Float = 0.86f,
+        /** Optional explicit PiP scale (< 1.0). Default 1.0 = true full-fit aspect fill with ZERO PiP seam on matched clips! */
+        val scaleSharpX: Float = 1.0f,
+        val scaleSharpY: Float = 1.0f,
+    )
+
+    fun parseBlurBackground(raw: Any?, label: String): BlurBackgroundConfig? {
+        if (raw == null || raw === JSONObject.NULL) return null
+        if (raw is Boolean) return if (raw) BlurBackgroundConfig() else null
+        val obj = raw as? JSONObject
+            ?: throw DeviceActionException(
+                DeviceDenial(DeviceDenial.BAD_REQUEST, "$label 必须是布尔值或配置对象。"),
+            )
+        val sigma = obj.optDouble("sigma", 18.0).toFloat().coerceIn(1f, 50f)
+        val dim = obj.optDouble("dim", 0.86).toFloat().coerceIn(0.15f, 1.0f)
+        val defaultScale = if (obj.has("scaleSharp") && !obj.isNull("scaleSharp")) {
+            obj.optDouble("scaleSharp", 1.0).toFloat().coerceIn(0.2f, 1.0f)
+        } else {
+            1.0f
+        }
+        val scaleX = if (obj.has("scaleSharpX") && !obj.isNull("scaleSharpX")) {
+            obj.optDouble("scaleSharpX", defaultScale.toDouble()).toFloat().coerceIn(0.2f, 1.0f)
+        } else {
+            defaultScale
+        }
+        val scaleY = if (obj.has("scaleSharpY") && !obj.isNull("scaleSharpY")) {
+            obj.optDouble("scaleSharpY", defaultScale.toDouble()).toFloat().coerceIn(0.2f, 1.0f)
+        } else {
+            defaultScale
+        }
+        return BlurBackgroundConfig(
+            sigma = sigma,
+            dim = dim,
+            scaleSharpX = scaleX,
+            scaleSharpY = scaleY,
+        )
+    }
+
+    /**
+     * Aspect-aware blurred letterbox/pillarbox fill effect:
+     *  - When the input clip's aspect ratio already matches `[targetWidth x targetHeight]` within 2%
+     *    (and `scaleSharp == 1.0`), renders 100% sharp edge-to-edge with ZERO shrunk PiP or blur seam.
+     *  - When aspect ratios differ (e.g., 16:9 landscape clip on 9:16 portrait canvas), fills the full
+     *    target canvas with a smooth multi-ring Gaussian-blurred aspect-cover copy and composites the
+     *    sharp aspect-fit foreground cleanly centered over the bars.
+     */
+    class AspectBlurFillGlEffect(
+        private val targetWidth: Int,
+        private val targetHeight: Int,
+        private val cfg: BlurBackgroundConfig,
+    ) : GlEffect {
+
+        override fun isNoOp(inputWidth: Int, inputHeight: Int): Boolean {
+            if (targetWidth <= 0 || targetHeight <= 0 || inputWidth <= 0 || inputHeight <= 0) return false
+            val inAspect = inputWidth.toFloat() / inputHeight.toFloat()
+            val outAspect = targetWidth.toFloat() / targetHeight.toFloat()
+            val aspectMatched = abs(inAspect - outAspect) / outAspect <= 0.02f
+            val noExplicitShrink = cfg.scaleSharpX >= 0.999f && cfg.scaleSharpY >= 0.999f
+            return aspectMatched && noExplicitShrink && inputWidth == targetWidth && inputHeight == targetHeight
+        }
+
+        override fun toGlShaderProgram(context: Context, useHdr: Boolean): GlShaderProgram =
+            object : BaseGlShaderProgram(useHdr, 2) {
+                private val glProgram: GlProgram
+                private var inW = 1
+                private var inH = 1
+                private var outW = targetWidth.coerceAtLeast(2)
+                private var outH = targetHeight.coerceAtLeast(2)
+
+                init {
+                    try {
+                        glProgram = GlProgram(VERTEX_SHADER_ES100, FRAGMENT)
+                        glProgram.setBufferAttribute(
+                            "aFramePosition",
+                            GlUtil.getNormalizedCoordinateBounds(),
+                            GlUtil.HOMOGENEOUS_COORDINATE_VECTOR_SIZE,
+                        )
+                    } catch (err: Exception) {
+                        throw VideoFrameProcessingException("AspectBlurFill 着色器编译失败：${err.message}", err)
+                    }
+                }
+
+                override fun configure(inputWidth: Int, inputHeight: Int): Size {
+                    inW = inputWidth.coerceAtLeast(1)
+                    inH = inputHeight.coerceAtLeast(1)
+                    outW = if (targetWidth > 0) targetWidth else inW
+                    outH = if (targetHeight > 0) targetHeight else inH
+                    return Size(outW, outH)
+                }
+
+                override fun drawFrame(inputTexId: Int, presentationTimeUs: Long) {
+                    try {
+                        val inAspect = inW.toFloat() / inH.toFloat()
+                        val outAspect = outW.toFloat() / outH.toFloat()
+                        val aspectMatched = abs(inAspect - outAspect) / outAspect <= 0.02f
+                        val noExplicitShrink = cfg.scaleSharpX >= 0.999f && cfg.scaleSharpY >= 0.999f
+
+                        // Foreground rect in normalized output coordinates [0..1]
+                        val fgW: Float
+                        val fgH: Float
+                        if (inAspect > outAspect) {
+                            // Landscape in portrait: fit full width, letterbox top/bottom
+                            fgW = cfg.scaleSharpX
+                            fgH = (outAspect / inAspect) * cfg.scaleSharpY
+                        } else {
+                            // Portrait in landscape (or matched): fit full height, pillarbox left/right
+                            fgW = (inAspect / outAspect) * cfg.scaleSharpX
+                            fgH = cfg.scaleSharpY
+                        }
+                        // Background cover UV scale (zooms input to cover full output canvas)
+                        val bgScaleX: Float
+                        val bgScaleY: Float
+                        if (inAspect > outAspect) {
+                            bgScaleX = outAspect / inAspect
+                            bgScaleY = 1.0f
+                        } else {
+                            bgScaleX = 1.0f
+                            bgScaleY = inAspect / outAspect
+                        }
+
+                        glProgram.use()
+                        glProgram.setSamplerTexIdUniform("uTexSampler", inputTexId, 0)
+                        glProgram.setFloatsUniform("uInSize", floatArrayOf(inW.toFloat(), inH.toFloat()))
+                        glProgram.setFloatsUniform("uFgHalf", floatArrayOf(fgW * 0.5f, fgH * 0.5f))
+                        glProgram.setFloatsUniform("uBgScale", floatArrayOf(bgScaleX, bgScaleY))
+                        glProgram.setFloatUniform("uBlurRadius", cfg.sigma.coerceIn(1f, 50f))
+                        glProgram.setFloatUniform("uDim", cfg.dim.coerceIn(0.2f, 1.0f))
+                        glProgram.setFloatUniform("uDirectCopy", if (aspectMatched && noExplicitShrink) 1f else 0f)
+                        glProgram.bindAttributesAndUniforms()
+                        GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+                        GlUtil.checkGlError()
+                    } catch (err: Exception) {
+                        throw VideoFrameProcessingException("AspectBlurFill 渲染失败：${err.message}", err)
+                    }
+                }
+
+                override fun release() {
+                    super.release()
+                    runCatching { glProgram.delete() }
+                }
+            }
+
+        companion object {
+            // 2-ring 25-tap Gaussian disk blur for smooth, band-free blurred letterbox/pillarbox bars
+            internal const val FRAGMENT = """#version 100
+#ifdef GL_FRAGMENT_PRECISION_HIGH
+precision highp float;
+#else
+precision mediump float;
+#endif
+uniform sampler2D uTexSampler;
+uniform vec2 uInSize;
+uniform vec2 uFgHalf;
+uniform vec2 uBgScale;
+uniform float uBlurRadius;
+uniform float uDim;
+uniform float uDirectCopy;
+varying vec2 vTexSamplingCoord;
+
+vec3 sampleBlurred(vec2 baseUv, vec2 stepPx) {
+    vec3 acc = texture2D(uTexSampler, clamp(baseUv, 0.002, 0.998)).rgb * 0.14;
+    // Inner ring (8 taps)
+    float r1 = 0.45;
+    float d1 = r1 * 0.7071;
+    acc += texture2D(uTexSampler, clamp(baseUv + vec2( r1, 0.0) * stepPx, 0.002, 0.998)).rgb * 0.065;
+    acc += texture2D(uTexSampler, clamp(baseUv + vec2(-r1, 0.0) * stepPx, 0.002, 0.998)).rgb * 0.065;
+    acc += texture2D(uTexSampler, clamp(baseUv + vec2(0.0,  r1) * stepPx, 0.002, 0.998)).rgb * 0.065;
+    acc += texture2D(uTexSampler, clamp(baseUv + vec2(0.0, -r1) * stepPx, 0.002, 0.998)).rgb * 0.065;
+    acc += texture2D(uTexSampler, clamp(baseUv + vec2( d1,  d1) * stepPx, 0.002, 0.998)).rgb * 0.055;
+    acc += texture2D(uTexSampler, clamp(baseUv + vec2(-d1,  d1) * stepPx, 0.002, 0.998)).rgb * 0.055;
+    acc += texture2D(uTexSampler, clamp(baseUv + vec2( d1, -d1) * stepPx, 0.002, 0.998)).rgb * 0.055;
+    acc += texture2D(uTexSampler, clamp(baseUv + vec2(-d1, -d1) * stepPx, 0.002, 0.998)).rgb * 0.055;
+    // Outer ring (12 taps)
+    float r2 = 1.0;
+    float c30 = 0.866;
+    float s30 = 0.5;
+    acc += texture2D(uTexSampler, clamp(baseUv + vec2( r2, 0.0) * stepPx, 0.002, 0.998)).rgb * 0.032;
+    acc += texture2D(uTexSampler, clamp(baseUv + vec2(-r2, 0.0) * stepPx, 0.002, 0.998)).rgb * 0.032;
+    acc += texture2D(uTexSampler, clamp(baseUv + vec2(0.0,  r2) * stepPx, 0.002, 0.998)).rgb * 0.032;
+    acc += texture2D(uTexSampler, clamp(baseUv + vec2(0.0, -r2) * stepPx, 0.002, 0.998)).rgb * 0.032;
+    acc += texture2D(uTexSampler, clamp(baseUv + vec2( c30,  s30) * stepPx, 0.002, 0.998)).rgb * 0.0315;
+    acc += texture2D(uTexSampler, clamp(baseUv + vec2(-c30,  s30) * stepPx, 0.002, 0.998)).rgb * 0.0315;
+    acc += texture2D(uTexSampler, clamp(baseUv + vec2( c30, -s30) * stepPx, 0.002, 0.998)).rgb * 0.0315;
+    acc += texture2D(uTexSampler, clamp(baseUv + vec2(-c30, -s30) * stepPx, 0.002, 0.998)).rgb * 0.0315;
+    acc += texture2D(uTexSampler, clamp(baseUv + vec2( s30,  c30) * stepPx, 0.002, 0.998)).rgb * 0.0315;
+    acc += texture2D(uTexSampler, clamp(baseUv + vec2(-s30,  c30) * stepPx, 0.002, 0.998)).rgb * 0.0315;
+    acc += texture2D(uTexSampler, clamp(baseUv + vec2( s30, -c30) * stepPx, 0.002, 0.998)).rgb * 0.0315;
+    acc += texture2D(uTexSampler, clamp(baseUv + vec2(-s30, -c30) * stepPx, 0.002, 0.998)).rgb * 0.0315;
+    return acc;
+}
+
+void main() {
+    vec2 uv = vTexSamplingCoord;
+    if (uDirectCopy > 0.5) {
+        gl_FragColor = texture2D(uTexSampler, uv);
+        return;
+    }
+    vec2 rel = uv - 0.5;
+    if (abs(rel.x) <= uFgHalf.x && abs(rel.y) <= uFgHalf.y) {
+        vec2 fgUv = (rel / max(uFgHalf * 2.0, vec2(0.001))) + 0.5;
+        gl_FragColor = texture2D(uTexSampler, clamp(fgUv, 0.0, 1.0));
+        return;
+    }
+    vec2 bgUv = rel * uBgScale + 0.5;
+    vec2 stepPx = vec2(uBlurRadius * 1.4) / max(uInSize, vec2(1.0));
+    vec3 blur = sampleBlurred(bgUv, stepPx) * uDim;
+    gl_FragColor = vec4(blur, 1.0);
+}
+"""
+        }
+    }
+
     // --------------------------------------------------------- JSON Parsers ----
 
-    fun parseChromaKey(raw: Any?, label: String): ChromaKeyGlEffect? {
+    fun parseChromaKey(
+        raw: Any?,
+        label: String,
+        premultiplyRgb: Boolean = false,
+    ): ChromaKeyGlEffect? {
         if (raw == null || raw === JSONObject.NULL) return null
-        if (raw is Boolean) return if (raw) ChromaKeyGlEffect(ChromaKeyConfig()) else null
+        if (raw is Boolean) return if (raw) ChromaKeyGlEffect(ChromaKeyConfig(), premultiplyRgb = premultiplyRgb) else null
         val obj = raw as? JSONObject
             ?: throw DeviceActionException(DeviceDenial(DeviceDenial.BAD_REQUEST, "$label 必须是布尔值或对象 {color, similarity, smoothness, spill}。"))
         val colorHex = obj.optString("color", "#00FF00").trim()
@@ -686,12 +968,19 @@ void main() {
         val sim = obj.optDouble("similarity", 0.34).toFloat().coerceIn(0.01f, 0.95f)
         val smooth = obj.optDouble("smoothness", 0.12).toFloat().coerceIn(0.005f, 0.8f)
         val spill = obj.optDouble("spill", 0.55).toFloat().coerceIn(0f, 1f)
-        return ChromaKeyGlEffect(ChromaKeyConfig(parsed[0], parsed[1], parsed[2], sim, smooth, spill))
+        return ChromaKeyGlEffect(
+            ChromaKeyConfig(parsed[0], parsed[1], parsed[2], sim, smooth, spill),
+            premultiplyRgb = premultiplyRgb,
+        )
     }
 
-    fun parseLumaKey(raw: Any?, label: String): LumaKeyGlEffect? {
+    fun parseLumaKey(
+        raw: Any?,
+        label: String,
+        premultiplyRgb: Boolean = false,
+    ): LumaKeyGlEffect? {
         if (raw == null || raw === JSONObject.NULL) return null
-        if (raw is Boolean) return if (raw) LumaKeyGlEffect(LumaKeyConfig()) else null
+        if (raw is Boolean) return if (raw) LumaKeyGlEffect(LumaKeyConfig(), premultiplyRgb = premultiplyRgb) else null
         val obj = raw as? JSONObject
             ?: throw DeviceActionException(DeviceDenial(DeviceDenial.BAD_REQUEST, "$label 必须是布尔值或对象 {threshold, smoothness, invert}。"))
         return LumaKeyGlEffect(
@@ -700,10 +989,15 @@ void main() {
                 smoothness = obj.optDouble("smoothness", 0.16).toFloat().coerceIn(0.005f, 0.95f),
                 invert = obj.optBoolean("invert", false),
             ),
+            premultiplyRgb = premultiplyRgb,
         )
     }
 
-    fun parseShapeMask(obj: JSONObject?, label: String): ShapeMaskGlEffect? {
+    fun parseShapeMask(
+        obj: JSONObject?,
+        label: String,
+        premultiplyRgb: Boolean = false,
+    ): ShapeMaskGlEffect? {
         if (obj == null) return null
         val shapeRaw = obj.optString("shape", "rounded_rect").trim().lowercase(Locale.US)
         val shape = when (shapeRaw) {
@@ -728,6 +1022,7 @@ void main() {
                 angleDeg = obj.optDouble("angleDeg", 0.0).toFloat(),
                 invert = obj.optBoolean("invert", false),
             ),
+            premultiplyRgb = premultiplyRgb,
         )
     }
 
@@ -773,15 +1068,20 @@ void main() {
     private fun parseRgbTriplet(raw: Any?, defaultVal: Float, minVal: Float, maxVal: Float): FloatArray {
         if (raw == null || raw === JSONObject.NULL) return floatArrayOf(defaultVal, defaultVal, defaultVal)
         if (raw is Number) {
-            val v = raw.toFloat().coerceIn(minVal, maxVal)
+            val v = raw.toFloat().let { if (it.isNaN()) defaultVal else it.coerceIn(minVal, maxVal) }
             return floatArrayOf(v, v, v)
         }
+        if (raw is org.json.JSONArray && raw.length() >= 3) {
+            fun elem(i: Int) = raw.optDouble(i, defaultVal.toDouble()).toFloat().let {
+                if (it.isNaN()) defaultVal else it.coerceIn(minVal, maxVal)
+            }
+            return floatArrayOf(elem(0), elem(1), elem(2))
+        }
         if (raw is JSONObject) {
-            return floatArrayOf(
-                raw.optDouble("r", defaultVal.toDouble()).toFloat().coerceIn(minVal, maxVal),
-                raw.optDouble("g", defaultVal.toDouble()).toFloat().coerceIn(minVal, maxVal),
-                raw.optDouble("b", defaultVal.toDouble()).toFloat().coerceIn(minVal, maxVal),
-            )
+            fun prop(k: String) = raw.optDouble(k, defaultVal.toDouble()).toFloat().let {
+                if (it.isNaN()) defaultVal else it.coerceIn(minVal, maxVal)
+            }
+            return floatArrayOf(prop("r"), prop("g"), prop("b"))
         }
         return floatArrayOf(defaultVal, defaultVal, defaultVal)
     }

@@ -18,6 +18,8 @@ internal class GuestPathRoots(
     val homeHost: String? = null,
     /** Ubuntu-specific `<rootfs>/root/.pi/agent` so `/root/.pi/agent/...` never cross-reads Termux. */
     val ubuntuAgentDir: String = agentDir,
+    /** Optional Termux tmp directory (`<files>/tmx/usr/tmp`) for `/tmp/...` in Termux sessions. */
+    val termuxTmp: String? = null,
 )
 
 /**
@@ -61,8 +63,23 @@ internal object GuestPathMapping {
                     add("${roots.storage}/${spelling.removePrefix("/storage/self/primary/")}")
                     add(spelling)
                 }
-                (spelling.startsWith("/data/data/") || spelling.startsWith("/data/user/")) &&
-                    "/files/tmx/" in spelling -> {
+                spelling.startsWith("/data/data/") || spelling.startsWith("/data/user/") -> {
+                    // Android host app-data paths (Ubuntu rootfs, Termux prefix/home, cache, etc.):
+                    // keep as direct host paths so allowedRoots/blockedSensitivePaths decide policy cleanly.
+                    add(spelling)
+                }
+                spelling.startsWith("/system/fonts/") ||
+                    spelling.startsWith("/product/fonts/") ||
+                    spelling.startsWith("/system_ext/fonts/") -> {
+                    add(spelling)
+                }
+                spelling == "/tmp" || spelling.startsWith("/tmp/") -> {
+                    val rel = spelling.removePrefix("/tmp").trimStart('/')
+                    val tmxTmp = roots.termuxTmp?.trimEnd('/')
+                    if (!tmxTmp.isNullOrEmpty()) {
+                        add(if (rel.isEmpty()) tmxTmp else "$tmxTmp/$rel")
+                    }
+                    add("${roots.rootfs}/${spelling.trimStart('/')}")
                     add(spelling)
                 }
                 spelling.startsWith("/") -> {
@@ -70,7 +87,7 @@ internal object GuestPathMapping {
                     add(spelling)
                 }
                 else -> {
-                    roots.workspaceHost?.let { add("$it/$spelling") }
+                    roots.workspaceHost?.let { add("${it.trimEnd('/')}/$spelling") }
                     add(spelling)
                 }
             }

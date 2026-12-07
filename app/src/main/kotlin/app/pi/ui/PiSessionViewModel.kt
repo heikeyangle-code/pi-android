@@ -1114,7 +1114,9 @@ class PiSessionViewModel(app: Application) : AndroidViewModel(app) {
         }
         runCatching { app.pi.bridge.DeviceBridgeController.refreshTokenSnapshot(application) }
         val nextWorkspace = withContext(Dispatchers.IO) {
-            app.pi.runtime.WorkspaceStore.refresh(application).name
+            val ws = app.pi.runtime.WorkspaceStore.refresh(application).name
+            app.pi.bridge.DeviceWorkspace.refresh(application)
+            ws
         }
         publishWorkspaceState(nextWorkspace, note = null, bumped = true)
     }

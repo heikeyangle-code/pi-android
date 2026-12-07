@@ -6,22 +6,40 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.effect.StaticOverlaySettings
 import app.pi.bridge.DeviceActionException
 import app.pi.bridge.DeviceDenial
+import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Locale
 import kotlin.math.min
 
 /**
- * Pure JVM-testable declarative clip-to-clip transition scheduler for official Media3
+ * Pure JVM-testable declarative clip-to-clip transition scheduler for official Media3 1.11.1
  * dual-sequence timelines (`EditedMediaItemSequence` Lane 0 & Lane 1 + `VideoCompositorSettings`).
  *
- * How it stays 100% official & zero-drift:
- *  - Consecutive clips connected by a transition alternate between Lane 0 (`inputId = 0`, bottom)
- *    and Lane 1 (`inputId = 1`, top) with exact `addGap` offsets.
- *  - Overlap is clamped to `<= min(prevDurMs, nextDurMs) * 0.45` so consecutive transitions on the
- *    same clip never collide (`0.45 + 0.45 = 0.90 < 1.0`).
- *  - Handles Media3's fixed Z-order (`Lane 1` always draws on top of `Lane 0`) cleanly in BOTH
- *    directions (`0 -> 1` and `1 -> 0`).
- *  - Pairs every visual transition with synchronized equal-power audio crossfade durations.
+ * Official Media3 1.11.1 invariants (verified directly against `DefaultCompositorGlProgram`,
+ * `DefaultVideoCompositor`, `SequenceAssetLoader`, `OverlayMatrixProvider`, and
+ * `ExternalTextureManager` / `BitmapTextureManager` bytecode):
+ *  1. **Z-order**: `DefaultCompositorGlProgram.drawFrame` iterates `i = frames.size - 1 downTo 0`,
+ *     so **Lane 0 (`inputId = 0`, primary) ALWAYS draws ON TOP of Lane 1 (`inputId = 1`, secondary)**.
+ *     All single-layer alpha fades, wipe/iris/GLSL masks, and slide overlays MUST animate Lane 0
+ *     (the top layer) while Lane 1 stays solid underneath.
+ *  2. **Master clock & trailing gaps**: `DefaultVideoCompositor` terminates video composition the
+ *     instant `primaryInputIndex = 0` ends and discards remaining secondary frames. Both Lane 0
+ *     and Lane 1 MUST be padded with trailing gaps to [TimelinePlan.totalDurationMs] so the last
+ *     clip on Lane 1 is never truncated.
+ *  3. **Gap black-square suppression**: `SequenceAssetLoader.getBlankImageBitmap()` emits a
+ *     `16×16` solid opaque black (`0xFF000000`) bitmap for every `addGap(...)`. Whenever a lane is
+ *     outside all of its active clip slots (in a gap), its compositor `OverlaySettings` MUST return
+ *     `alphaScale = 0f` so the `16×16` blank frame never appears at screen center `(W/2, H/2)`.
+ *  4. **Legal anchor bounds**: `StaticOverlaySettings.Builder.setBackgroundFrameAnchor` and
+ *     `setOverlayFrameAnchor` BOTH enforce `[-1.0f, +1.0f]` (`Preconditions.checkArgument`). Full
+ *     off-screen translations `tx, ty in [-2.0f, +2.0f]` for `push_*` / `slide_*` are split across
+ *     `backgroundFrameAnchor = (+tx/2)` and `overlayFrameAnchor = (-tx/2)`, whose net translation
+ *     in `OverlayMatrixProvider` (`T(bg) * T(-ov) = T(bg - ov)`) equals exact `tx` without ever
+ *     violating `[-1, 1]`.
+ *  5. **Global timeline PTS**: Per-clip `GlEffect`s receive sequence-cumulative timeline
+ *     `presentationTimeUs` (`offsetToAddUs` already added by `ExternalTextureManager` /
+ *     `BitmapTextureManager`), so `TransitionMaskGlEffect` receives global `[windowStartUs, windowEndUs]`
+ *     and passes frames through outside the window without `TimestampWrapper`.
  */
 @OptIn(UnstableApi::class)
 object TransitionTimelinePlanner {
@@ -42,6 +60,8 @@ object TransitionTimelinePlanner {
         PUSH_DOWN("push_down"),
         SLIDE_LEFT("slide_left"),
         SLIDE_RIGHT("slide_right"),
+        SLIDE_UP("slide_up"),
+        SLIDE_DOWN("slide_down"),
         ZOOM_IN("zoom_in"),
         ZOOM_OUT("zoom_out"),
         BLUR_DISSOLVE("blur_dissolve"),
@@ -77,8 +97,10 @@ object TransitionTimelinePlanner {
 
     data class ClipShaderTransitionAttachment(
         val kind: PiGlEffects.TransitionShaderKind,
-        val localStartUs: Long,
-        val localEndUs: Long,
+        /** Timeline-global start timestamp in microseconds (matches Media3 `GlEffect` PTS). */
+        val windowStartUs: Long,
+        /** Timeline-global end timestamp in microseconds (matches Media3 `GlEffect` PTS). */
+        val windowEndUs: Long,
         val easing: String,
         val feather: Float,
         val isOutgoing: Boolean,
@@ -94,14 +116,60 @@ object TransitionTimelinePlanner {
         val audioFadeInMs: Long,
         val audioFadeOutMs: Long,
         val shaderAttachments: List<ClipShaderTransitionAttachment>,
-    )
+    ) {
+        val durationMs: Long get() = (timelineEndMs - timelineStartMs).coerceAtLeast(0L)
+    }
 
     data class TimelinePlan(
         val usesDualLane: Boolean,
         val totalDurationMs: Long,
         val slots: List<PlannedClipSlot>,
         val windows: List<ScheduledTransitionWindow>,
-    )
+        val lane0TrailingGapMs: Long = 0L,
+        val lane1TrailingGapMs: Long = 0L,
+    ) {
+        fun toJson(): JSONObject = JSONObject().apply {
+            put("totalDurationMs", totalDurationMs)
+            put("usesDualLane", usesDualLane)
+            put(
+                "clips",
+                JSONArray().apply {
+                    for (s in slots) {
+                        put(
+                            JSONObject().apply {
+                                put("index", s.clipIndex)
+                                put("lane", s.lane)
+                                put("startMs", s.timelineStartMs)
+                                put("endMs", s.timelineEndMs)
+                                put("durationMs", s.durationMs)
+                                if (s.audioFadeInMs > 0L) put("audioFadeInMs", s.audioFadeInMs)
+                                if (s.audioFadeOutMs > 0L) put("audioFadeOutMs", s.audioFadeOutMs)
+                            },
+                        )
+                    }
+                },
+            )
+            put(
+                "transitions",
+                JSONArray().apply {
+                    for (w in windows) {
+                        put(
+                            JSONObject().apply {
+                                put("boundaryIndex", w.boundaryIndex)
+                                put("fromClip", w.boundaryIndex - 1)
+                                put("toClip", w.boundaryIndex)
+                                put("type", w.spec.type.wire)
+                                put("startMs", w.startMs)
+                                put("endMs", w.endMs)
+                                put("durationMs", w.durationMs)
+                                put("easing", w.spec.easing)
+                            },
+                        )
+                    }
+                },
+            )
+        }
+    }
 
     fun parseTransition(raw: Any?, label: String): TransitionSpec? {
         if (raw == null || raw === JSONObject.NULL) return null
@@ -123,9 +191,9 @@ object TransitionTimelinePlanner {
         if (!AudioDspMath.isValidEasingSpec(easing)) {
             throw DeviceActionException(DeviceDenial(DeviceDenial.BAD_REQUEST, "$label.easing 不支持：'$easing'。"))
         }
-        val feather = obj.optDouble("feather", 0.08).toFloat().coerceIn(0.005f, 0.5f)
+        val feather = obj.optDouble("feather", 0.08).toFloat().let { if (it.isNaN()) 0.08f else it.coerceIn(0.005f, 0.5f) }
         val audioCrossfade = obj.optBoolean("audioCrossfade", true)
-        val fragment = obj.optString("fragment").trim().takeIf { it.isNotEmpty() }
+        val fragment = if (obj.isNull("fragment")) null else obj.optString("fragment").trim().takeIf { it.isNotEmpty() }
         if (type == TransitionType.GLSL && fragment == null) {
             throw DeviceActionException(DeviceDenial(DeviceDenial.BAD_REQUEST, "$label.type='glsl' 时必须提供 fragment 着色器源码。"))
         }
@@ -149,6 +217,8 @@ object TransitionTimelinePlanner {
             "push_down" -> TransitionType.PUSH_DOWN
             "slide_left", "slide" -> TransitionType.SLIDE_LEFT
             "slide_right" -> TransitionType.SLIDE_RIGHT
+            "slide_up" -> TransitionType.SLIDE_UP
+            "slide_down" -> TransitionType.SLIDE_DOWN
             "zoom_in", "zoom" -> TransitionType.ZOOM_IN
             "zoom_out" -> TransitionType.ZOOM_OUT
             "blur_dissolve", "blur" -> TransitionType.BLUR_DISSOLVE
@@ -156,7 +226,7 @@ object TransitionTimelinePlanner {
             else -> throw DeviceActionException(
                 DeviceDenial(
                     DeviceDenial.BAD_REQUEST,
-                    "$label 不支持转场类型：'$raw'（支持 crossfade / fade_black / fade_white / wipe_left|right|up|down / iris_in|out / push_left|right|up|down / slide_left|right / zoom_in|out / blur_dissolve / glsl）。",
+                    "$label 不支持转场类型：'$raw'（支持 crossfade / fade_black / fade_white / wipe_left|right|up|down / iris_in|out / push_left|right|up|down / slide_left|right|up|down / zoom_in|out / blur_dissolve / glsl）。",
                 ),
             )
         }
@@ -188,7 +258,7 @@ object TransitionTimelinePlanner {
         val attachments = Array(clips.size) { ArrayList<ClipShaderTransitionAttachment>() }
         val windows = ArrayList<ScheduledTransitionWindow>()
 
-        // Clip 0 starts on Lane 0
+        // Clip 0 starts on Lane 0 (top lane in Media3 DefaultCompositorGlProgram)
         lanes[0] = 0
         starts[0] = clips[0].gapMs.coerceAtLeast(0L)
         ends[0] = starts[0] + clips[0].durationMs.coerceAtLeast(100L)
@@ -218,6 +288,8 @@ object TransitionTimelinePlanner {
                 if (actualOverlap > 0L) {
                     val winStart = tStart
                     val winEnd = ends[i - 1]
+                    val winStartUs = winStart * 1000L
+                    val winEndUs = winEnd * 1000L
                     val win = ScheduledTransitionWindow(
                         boundaryIndex = i,
                         outgoingLane = lanes[i - 1],
@@ -233,22 +305,17 @@ object TransitionTimelinePlanner {
                         audioIn[i] = maxOf(audioIn[i], actualOverlap)
                     }
 
-                    // Attach GPU shader masks onto whichever clip sits on the TOP lane (Lane 1),
-                    // or onto both clips for symmetric dip-to-black / dip-to-white / blur_dissolve.
+                    // Attach GPU shader masks using TIMELINE-GLOBAL timestamps (Media3 shifts
+                    // per-clip GlEffect PTS by offsetToAddUs before calling drawFrame!).
                     val shaderKind = shaderKindFor(trans.type)
                     if (shaderKind != null) {
-                        val outLocalStartUs = ((winStart - starts[i - 1]).coerceAtLeast(0L)) * 1000L
-                        val outLocalEndUs = ((winEnd - starts[i - 1]).coerceAtLeast(1L)) * 1000L
-                        val inLocalStartUs = 0L
-                        val inLocalEndUs = actualOverlap * 1000L
-
                         when (trans.type) {
                             TransitionType.FADE_BLACK, TransitionType.FADE_WHITE, TransitionType.BLUR_DISSOLVE -> {
                                 attachments[i - 1].add(
                                     ClipShaderTransitionAttachment(
                                         kind = shaderKind,
-                                        localStartUs = outLocalStartUs,
-                                        localEndUs = outLocalEndUs,
+                                        windowStartUs = winStartUs,
+                                        windowEndUs = winEndUs,
                                         easing = trans.easing,
                                         feather = trans.feather,
                                         isOutgoing = true,
@@ -258,8 +325,8 @@ object TransitionTimelinePlanner {
                                 attachments[i].add(
                                     ClipShaderTransitionAttachment(
                                         kind = shaderKind,
-                                        localStartUs = inLocalStartUs,
-                                        localEndUs = inLocalEndUs,
+                                        windowStartUs = winStartUs,
+                                        windowEndUs = winEndUs,
                                         easing = trans.easing,
                                         feather = trans.feather,
                                         isOutgoing = false,
@@ -268,14 +335,16 @@ object TransitionTimelinePlanner {
                                 )
                             }
                             else -> {
-                                // Wipe / Iris / Custom GLSL: must run on Lane 1 (the top layer in DefaultVideoCompositor)
-                                if (targetLane == 1) {
-                                    // Incoming clip is on top (Lane 1): reveal 0 -> 1
+                                // Wipe / Iris / Custom GLSL: MUST run on Lane 0 (the TOP layer in
+                                // Media3 DefaultCompositorGlProgram.drawFrame!) so its alpha reveals
+                                // Lane 1 underneath.
+                                if (targetLane == 0) {
+                                    // Incoming clip is on TOP (Lane 0): reveal 0 -> 1 over Lane 1
                                     attachments[i].add(
                                         ClipShaderTransitionAttachment(
                                             kind = shaderKind,
-                                            localStartUs = inLocalStartUs,
-                                            localEndUs = inLocalEndUs,
+                                            windowStartUs = winStartUs,
+                                            windowEndUs = winEndUs,
                                             easing = trans.easing,
                                             feather = trans.feather,
                                             isOutgoing = false,
@@ -283,12 +352,12 @@ object TransitionTimelinePlanner {
                                         ),
                                     )
                                 } else {
-                                    // Outgoing clip is on top (Lane 1): wipe away 1 -> 0 to reveal Lane 0 underneath
+                                    // Outgoing clip is on TOP (Lane 0): wipe away 1 -> 0 revealing Lane 1
                                     attachments[i - 1].add(
                                         ClipShaderTransitionAttachment(
                                             kind = shaderKind,
-                                            localStartUs = outLocalStartUs,
-                                            localEndUs = outLocalEndUs,
+                                            windowStartUs = winStartUs,
+                                            windowEndUs = winEndUs,
                                             easing = trans.easing,
                                             feather = trans.feather,
                                             isOutgoing = true,
@@ -329,6 +398,8 @@ object TransitionTimelinePlanner {
             totalDurationMs = totalDur,
             slots = slots,
             windows = windows,
+            lane0TrailingGapMs = (totalDur - laneCursor[0]).coerceAtLeast(0L),
+            lane1TrailingGapMs = (totalDur - laneCursor[1]).coerceAtLeast(0L),
         )
     }
 
@@ -346,7 +417,12 @@ object TransitionTimelinePlanner {
         else -> null
     }
 
-    /** Pure JVM-testable overlay transform result for a single lane at timestamp [presentationTimeUs]. */
+    /**
+     * Pure JVM-testable overlay transform result for a single lane at timestamp [presentationTimeUs].
+     * [x] and [y] are net NDC translations in `[-2f, +2f]` (split legally across
+     * `backgroundFrameAnchor` and `overlayFrameAnchor` in `[-1f, +1f]` when building
+     * [StaticOverlaySettings]).
+     */
     data class LaneTransform(
         val x: Float = 0f,
         val y: Float = 0f,
@@ -354,15 +430,33 @@ object TransitionTimelinePlanner {
         val alpha: Float = 1f,
     )
 
+    /** True when [presentationTimeUs] falls inside an active clip (not a Gap) on [lane]. */
+    private fun hasActiveClipAt(
+        lane: Int,
+        presentationTimeUs: Long,
+        slots: List<PlannedClipSlot>,
+    ): Boolean {
+        if (slots.isEmpty()) return true
+        for (slot in slots) {
+            if (slot.lane != lane) continue
+            val sUs = slot.timelineStartMs * 1000L
+            val eUs = slot.timelineEndMs * 1000L
+            if (presentationTimeUs in sUs..eUs) return true
+        }
+        return false
+    }
+
     fun evaluateLaneTransform(
         lane: Int,
         presentationTimeUs: Long,
         windows: List<ScheduledTransitionWindow>,
+        slots: List<PlannedClipSlot> = emptyList(),
     ): LaneTransform {
-        val tMs = presentationTimeUs / 1000L
         for (w in windows) {
-            if (tMs < w.startMs || tMs > w.endMs) continue
-            val raw = ((presentationTimeUs - w.startMs * 1000L).toDouble() / (w.durationMs * 1000L).toDouble())
+            val wStartUs = w.startMs * 1000L
+            val wEndUs = w.endMs * 1000L
+            if (presentationTimeUs < wStartUs || presentationTimeUs > wEndUs) continue
+            val raw = ((presentationTimeUs - wStartUs).toDouble() / (w.durationMs * 1000L).toDouble())
                 .coerceIn(0.0, 1.0)
             val p = AudioDspMath.evaluateEasing(raw, w.spec.easing).toFloat()
             val pClamped = p.coerceIn(0f, 1f)
@@ -370,98 +464,148 @@ object TransitionTimelinePlanner {
             val isIncoming = lane == w.incomingLane
             if (!isOutgoing && !isIncoming) continue
 
+            // Remember Media3 Z-order: Lane 0 (inputId = 0) draws ON TOP of Lane 1 (inputId = 1)!
             return when (w.spec.type) {
                 TransitionType.CROSSFADE,
                 TransitionType.BLUR_DISSOLVE -> {
-                    // Always animate the TOP lane (Lane 1) so bottom (Lane 0) stays solid without double-dip transparency!
-                    if (lane == 1) {
+                    if (lane == 0) {
                         LaneTransform(alpha = if (isIncoming) pClamped else 1f - pClamped)
                     } else {
                         LaneTransform(alpha = 1f)
                     }
                 }
+                TransitionType.FADE_BLACK,
+                TransitionType.FADE_WHITE -> {
+                    // Outgoing dips to black/white in [0..0.5), incoming rises from black/white in [0.5..1].
+                    // Switch TOP lane (Lane 0) cleanly at midpoint p=0.5 so it never occludes Lane 1.
+                    if (lane == 0) {
+                        val visible = if (isOutgoing) raw < 0.5 else raw >= 0.5
+                        LaneTransform(alpha = if (visible) 1f else 0f)
+                    } else {
+                        LaneTransform(alpha = 1f)
+                    }
+                }
                 TransitionType.PUSH_LEFT -> {
-                    if (isOutgoing) LaneTransform(x = -2f * p) else LaneTransform(x = 2f * (1f - p))
+                    val tx = if (isOutgoing) -2f * pClamped else 2f * (1f - pClamped)
+                    LaneTransform(x = tx)
                 }
                 TransitionType.PUSH_RIGHT -> {
-                    if (isOutgoing) LaneTransform(x = 2f * p) else LaneTransform(x = -2f * (1f - p))
+                    val tx = if (isOutgoing) 2f * pClamped else -2f * (1f - pClamped)
+                    LaneTransform(x = tx)
                 }
                 TransitionType.PUSH_UP -> {
-                    if (isOutgoing) LaneTransform(y = 2f * p) else LaneTransform(y = -2f * (1f - p))
+                    val ty = if (isOutgoing) 2f * pClamped else -2f * (1f - pClamped)
+                    LaneTransform(y = ty)
                 }
                 TransitionType.PUSH_DOWN -> {
-                    if (isOutgoing) LaneTransform(y = -2f * p) else LaneTransform(y = 2f * (1f - p))
+                    val ty = if (isOutgoing) -2f * pClamped else 2f * (1f - pClamped)
+                    LaneTransform(y = ty)
                 }
                 TransitionType.SLIDE_LEFT -> {
-                    if (w.incomingLane == 1) {
-                        if (isIncoming) LaneTransform(x = 2f * (1f - p)) else LaneTransform()
+                    if (w.incomingLane == 0) {
+                        if (isIncoming) LaneTransform(x = 2f * (1f - pClamped)) else LaneTransform()
                     } else {
-                        if (isOutgoing) LaneTransform(x = -2f * p) else LaneTransform()
+                        if (isOutgoing) LaneTransform(x = -2f * pClamped) else LaneTransform()
                     }
                 }
                 TransitionType.SLIDE_RIGHT -> {
-                    if (w.incomingLane == 1) {
-                        if (isIncoming) LaneTransform(x = -2f * (1f - p)) else LaneTransform()
+                    if (w.incomingLane == 0) {
+                        if (isIncoming) LaneTransform(x = -2f * (1f - pClamped)) else LaneTransform()
                     } else {
-                        if (isOutgoing) LaneTransform(x = 2f * p) else LaneTransform()
+                        if (isOutgoing) LaneTransform(x = 2f * pClamped) else LaneTransform()
+                    }
+                }
+                TransitionType.SLIDE_UP -> {
+                    if (w.incomingLane == 0) {
+                        if (isIncoming) LaneTransform(y = -2f * (1f - pClamped)) else LaneTransform()
+                    } else {
+                        if (isOutgoing) LaneTransform(y = 2f * pClamped) else LaneTransform()
+                    }
+                }
+                TransitionType.SLIDE_DOWN -> {
+                    if (w.incomingLane == 0) {
+                        if (isIncoming) LaneTransform(y = 2f * (1f - pClamped)) else LaneTransform()
+                    } else {
+                        if (isOutgoing) LaneTransform(y = -2f * pClamped) else LaneTransform()
                     }
                 }
                 TransitionType.ZOOM_IN -> {
-                    if (lane == 1) {
+                    if (lane == 0) {
                         if (isIncoming) {
-                            LaneTransform(scale = 0.82f + 0.18f * p, alpha = pClamped)
+                            LaneTransform(scale = 0.82f + 0.18f * pClamped, alpha = pClamped)
                         } else {
-                            LaneTransform(scale = 1f + 0.35f * p, alpha = 1f - pClamped)
+                            LaneTransform(scale = 1f + 0.35f * pClamped, alpha = 1f - pClamped)
                         }
                     } else {
-                        if (isIncoming) LaneTransform(scale = 0.85f + 0.15f * p) else LaneTransform(scale = 1f + 0.28f * p)
+                        if (isIncoming) LaneTransform(scale = 0.85f + 0.15f * pClamped) else LaneTransform(scale = 1f + 0.28f * pClamped)
                     }
                 }
                 TransitionType.ZOOM_OUT -> {
-                    if (lane == 1) {
+                    if (lane == 0) {
                         if (isIncoming) {
-                            LaneTransform(scale = 1.25f - 0.25f * p, alpha = pClamped)
+                            LaneTransform(scale = 1.25f - 0.25f * pClamped, alpha = pClamped)
                         } else {
-                            LaneTransform(scale = 1f - 0.22f * p, alpha = 1f - pClamped)
+                            LaneTransform(scale = 1f - 0.22f * pClamped, alpha = 1f - pClamped)
                         }
                     } else {
-                        if (isIncoming) LaneTransform(scale = 1.22f - 0.22f * p) else LaneTransform(scale = 1f - 0.20f * p)
+                        if (isIncoming) LaneTransform(scale = 1.22f - 0.22f * pClamped) else LaneTransform(scale = 1f - 0.20f * pClamped)
                     }
                 }
-                // Shader-driven transitions (wipe / iris / blur_dissolve / fade_black / fade_white / glsl)
-                // output alpha directly in TransitionMaskGlEffect; keep compositor OverlaySettings neutral.
+                // Shader-driven transitions (wipe_* / iris_* / glsl) output alpha directly in
+                // TransitionMaskGlEffect on Lane 0 (top); keep compositor OverlaySettings neutral.
                 else -> LaneTransform()
             }
+        }
+        // Outside transition windows: hide any lane currently in a Media3 Gap (`16×16` opaque black
+        // blank bitmap from SequenceAssetLoader) so it NEVER renders a black square at screen center!
+        if (!hasActiveClipAt(lane, presentationTimeUs, slots)) {
+            return LaneTransform(alpha = 0f)
         }
         return LaneTransform()
     }
 
     /**
-     * Wraps an optional base [OverlaySettings] evaluator for [lane] (`0` or `1`) with transition motion/alpha.
+     * Splits a net translation [tx] (in `[-2f, +2f]`) across legal Media3 `backgroundFrameAnchor`
+     * and `overlayFrameAnchor` pairs (both strictly clamped to `[-1f, +1f]`), preserving exact
+     * `bg - ov = (baseBg - baseOv) + tx` in `OverlayMatrixProvider`.
+     */
+    internal fun splitAnchors(baseBg: Float, baseOv: Float, delta: Float): Pair<Float, Float> {
+        val bg = (baseBg + delta * 0.5f).coerceIn(-1f, 1f)
+        val residual = delta - (bg - baseBg)
+        val ov = (baseOv - residual).coerceIn(-1f, 1f)
+        return bg to ov
+    }
+
+    /**
+     * Wraps an optional base [OverlaySettings] evaluator for [lane] (`0` or `1`) with transition
+     * motion/alpha and automatic Gap suppression (`alpha = 0f`).
      */
     fun buildLaneOverlayEvaluator(
         lane: Int,
         windows: List<ScheduledTransitionWindow>,
         baseEvaluator: ((Long) -> OverlaySettings)? = null,
+        slots: List<PlannedClipSlot> = emptyList(),
     ): (Long) -> OverlaySettings {
         val defaultSettings = StaticOverlaySettings.Builder().build()
+        val hiddenSettings = StaticOverlaySettings.Builder().setAlphaScale(0f).build()
         return { ptsUs ->
             val base = baseEvaluator?.invoke(ptsUs) ?: defaultSettings
-            val tr = evaluateLaneTransform(lane, ptsUs, windows)
-            if (tr.x == 0f && tr.y == 0f && tr.scale == 1f && tr.alpha == 1f) {
-                base
-            } else {
-                StaticOverlaySettings.Builder()
-                    .setBackgroundFrameAnchor(
-                        base.backgroundFrameAnchor.first + tr.x,
-                        base.backgroundFrameAnchor.second + tr.y,
-                    )
-                    .setOverlayFrameAnchor(base.overlayFrameAnchor.first, base.overlayFrameAnchor.second)
-                    .setScale(base.scale.first * tr.scale, base.scale.second * tr.scale)
-                    .setAlphaScale((base.alphaScale * tr.alpha).coerceIn(0f, 1f))
-                    .setRotationDegrees(base.rotationDegrees)
-                    .setHdrLuminanceMultiplier(base.hdrLuminanceMultiplier)
-                    .build()
+            val tr = evaluateLaneTransform(lane, ptsUs, windows, slots)
+            when {
+                tr.alpha <= 0f -> hiddenSettings
+                tr.x == 0f && tr.y == 0f && tr.scale == 1f && tr.alpha == 1f -> base
+                else -> {
+                    val (bgX, ovX) = splitAnchors(base.backgroundFrameAnchor.first, base.overlayFrameAnchor.first, tr.x)
+                    val (bgY, ovY) = splitAnchors(base.backgroundFrameAnchor.second, base.overlayFrameAnchor.second, tr.y)
+                    StaticOverlaySettings.Builder()
+                        .setBackgroundFrameAnchor(bgX, bgY)
+                        .setOverlayFrameAnchor(ovX, ovY)
+                        .setScale(base.scale.first * tr.scale, base.scale.second * tr.scale)
+                        .setAlphaScale((base.alphaScale * tr.alpha).coerceIn(0f, 1f))
+                        .setRotationDegrees(base.rotationDegrees)
+                        .setHdrLuminanceMultiplier(base.hdrLuminanceMultiplier)
+                        .build()
+                }
             }
         }
     }

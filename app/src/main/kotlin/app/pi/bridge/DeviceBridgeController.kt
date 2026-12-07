@@ -150,6 +150,7 @@ object DeviceBridgeController {
         server?.stop()
         server = null
         runCatching { HeadlessBrowserEngine.closeAllSessions() }
+        runCatching { GpuRenderEngine.trimMemory(aggressive = true) }
         lastReport = "已停止"
     }
 

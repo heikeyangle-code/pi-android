@@ -103,6 +103,7 @@ object MediaAnalyzerEngine {
         paddingMs: Long = 60L,
         waveformBuckets: Int = 96,
         computeBeats: Boolean = true,
+        speechDetectionMode: String = "auto",
         cancelSignal: AtomicBoolean? = null,
         onCancelAction: (((() -> Unit)?) -> Unit)? = null,
     ): AudioAnalysisReport {
@@ -130,6 +131,7 @@ object MediaAnalyzerEngine {
             paddingMs = paddingMs,
             waveformBuckets = waveformBuckets,
             computeBeats = computeBeats,
+            speechDetectionMode = speechDetectionMode,
             cancelSignal = cancelSignal,
             onCancelAction = onCancelAction,
         )
@@ -149,6 +151,7 @@ object MediaAnalyzerEngine {
         paddingMs: Long = 60L,
         waveformBuckets: Int = 96,
         computeBeats: Boolean = true,
+        speechDetectionMode: String = "auto",
         cancelSignal: AtomicBoolean? = null,
         onCancelAction: (((() -> Unit)?) -> Unit)? = null,
     ): AudioAnalysisReport {
@@ -159,6 +162,7 @@ object MediaAnalyzerEngine {
             paddingMs = paddingMs,
             waveformBuckets = waveformBuckets,
             computeBeats = computeBeats,
+            speechDetectionMode = speechDetectionMode,
         )
         val allProcessors = ArrayList<androidx.media3.common.audio.AudioProcessor>(extraAudioProcessors.size + 1).apply {
             addAll(extraAudioProcessors)
@@ -407,11 +411,28 @@ object MediaAnalyzerEngine {
         canvas.drawColor(Color.rgb(16, 17, 20))
 
         val tilePaint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG)
-        val badgeBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(185, 10, 11, 14) }
+        // Compact micro-badge so timestamps never obscure subjects during preview;
+        // set showTimestamps=false for completely clean delivery sheets.
+        val badgeBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(150, 10, 11, 14) }
         val badgeTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.WHITE
-            textSize = (safeTileH * 0.11f).coerceIn(14f, 26f)
+            color = Color.argb(235, 255, 255, 255)
+            textSize = (safeTileH * 0.068f).coerceIn(10f, 14f)
             typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+        }
+
+        val warnings = ArrayList<String>()
+        val clampedTimes = targetTimes.map { rawMs ->
+            when {
+                rawMs < 0L -> {
+                    warnings.add("timestampsMs 包含负数 ${rawMs}ms，已钳制为 0ms。")
+                    0L
+                }
+                durationMs > 0L && rawMs > durationMs -> {
+                    warnings.add("请求时间戳 ${rawMs}ms 超出视频时长 ${durationMs}ms，已钳制到视频末尾。")
+                    (durationMs - 1L).coerceAtLeast(0L)
+                }
+                else -> rawMs
+            }
         }
 
         val tilesJson = JSONArray()
@@ -419,7 +440,7 @@ object MediaAnalyzerEngine {
             val decodedCount = forEachDecodedFrame(
                 appContext = appContext,
                 uri = uri,
-                timestampsMs = targetTimes,
+                timestampsMs = clampedTimes,
                 dstW = safeTileW,
                 dstH = safeTileH,
                 exact = exact,
@@ -436,12 +457,12 @@ object MediaAnalyzerEngine {
                     val tw = badgeTextPaint.measureText(labelText)
                     val fm = badgeTextPaint.fontMetrics
                     val th = fm.descent - fm.ascent
-                    val padH = 7f
-                    val padV = 4f
-                    val bx = left + 7f
-                    val by = top + safeTileH - th - padV * 2f - 7f
+                    val padH = 4f
+                    val padV = 2f
+                    val bx = left + 4f
+                    val by = top + safeTileH - th - padV * 2f - 4f
                     val pill = RectF(bx, by, bx + tw + padH * 2f, by + th + padV * 2f)
-                    canvas.drawRoundRect(pill, 6f, 6f, badgeBgPaint)
+                    canvas.drawRoundRect(pill, 4f, 4f, badgeBgPaint)
                     canvas.drawText(labelText, bx + padH, by + padV - fm.ascent, badgeTextPaint)
                 }
 
@@ -456,6 +477,9 @@ object MediaAnalyzerEngine {
             }
             if (decodedCount <= 0) {
                 throw DeviceActionException(DeviceDenial(DeviceDenial.ERROR, "未能从该视频中解码出任何有效画面帧。"))
+            }
+            if (decodedCount < clampedTimes.size) {
+                warnings.add("请求生成 ${clampedTimes.size} 格，成功解码 $decodedCount 格。")
             }
 
             BufferedOutputStream(FileOutputStream(outFile), COPY_BUFFER_BYTES).use { stream ->
@@ -478,8 +502,11 @@ object MediaAnalyzerEngine {
             put("columns", safeCols)
             put("rows", actualRows)
             put("frameCount", tilesJson.length())
+            put("requestedFrameCount", clampedTimes.size)
+            put("showTimestamps", showTimestamps)
             put("durationMs", durationMs)
             put("tiles", tilesJson)
+            if (warnings.isNotEmpty()) put("warnings", JSONArray(warnings.distinct()))
         }
     }
 
@@ -541,10 +568,10 @@ object MediaAnalyzerEngine {
         val tileBgPaint = Paint().apply { color = Color.rgb(24, 26, 32) }
         val errorBgPaint = Paint().apply { color = Color.rgb(43, 20, 24) }
         val tilePaint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG)
-        val badgeBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(200, 10, 11, 14) }
+        val badgeBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(155, 10, 11, 14) }
         val badgeTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.WHITE
-            textSize = (safeTileSize * 0.105f).coerceIn(13f, 24f)
+            color = Color.argb(235, 255, 255, 255)
+            textSize = (safeTileSize * 0.068f).coerceIn(10f, 15f)
             typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
         }
 
@@ -986,6 +1013,10 @@ object MediaAnalyzerEngine {
         minShotDurationMs: Long = 800L,
         maxSamples: Int = 180,
         generateSheet: Boolean = false,
+        showTimestamps: Boolean = true,
+        exact: Boolean? = null,
+        columns: Int = 0,
+        tileWidth: Int = 320,
         format: String = "jpg",
         quality: Int = 86,
         outputPath: String? = null,
@@ -1026,22 +1057,52 @@ object MediaAnalyzerEngine {
         val lumas = ArrayList<Double>(sampleTimes.size)
         var pixelScratch = IntArray(dstW * dstH)
 
-        val decodedCount = forEachDecodedFrame(
-            appContext = appContext,
-            uri = uri,
-            timestampsMs = sampleTimes,
-            dstW = dstW,
-            dstH = dstH,
-            exact = false,
-        ) { _, actualMs, bmp ->
-            val need = bmp.width * bmp.height
-            if (pixelScratch.size != need) pixelScratch = IntArray(need)
-            bmp.getPixels(pixelScratch, 0, bmp.width, 0, 0, bmp.width, bmp.height)
-            val (hist, luma) = AudioDspMath.computeHsvHistogram(pixelScratch)
-            timestamps.add(actualMs)
-            histograms.add(hist)
-            lumas.add(luma)
+        fun runSamplingPass(timesToSample: List<Long>, useExact: Boolean): Int {
+            timestamps.clear()
+            histograms.clear()
+            lumas.clear()
+            return forEachDecodedFrame(
+                appContext = appContext,
+                uri = uri,
+                timestampsMs = timesToSample,
+                dstW = dstW,
+                dstH = dstH,
+                exact = useExact,
+            ) { _, actualMs, bmp ->
+                val need = bmp.width * bmp.height
+                if (pixelScratch.size != need) pixelScratch = IntArray(need)
+                bmp.getPixels(pixelScratch, 0, bmp.width, 0, 0, bmp.width, bmp.height)
+                val (hist, luma) = AudioDspMath.computeHsvHistogram(pixelScratch)
+                timestamps.add(actualMs)
+                histograms.add(hist)
+                lumas.add(luma)
+            }
         }
+
+        val initialExact = exact ?: false
+        var usedExact = initialExact
+        var decodedCount = runSamplingPass(sampleTimes, initialExact)
+
+        // If fast keyframe-only sampling collapsed onto very few unique keyframes (sparse GOP),
+        // automatically retry with exact frame decoding (capped at 96 samples) so cuts aren't missed.
+        if (exact == null && !initialExact && sampleTimes.size >= 8) {
+            val uniquePtsCount = timestamps.distinct().size
+            val minDesiredUnique = min(8, max(4, sampleTimes.size / 4))
+            if (uniquePtsCount < minDesiredUnique) {
+                val exactSamples = if (sampleTimes.size <= 96) {
+                    sampleTimes
+                } else {
+                    val stride = sampleTimes.size.toDouble() / 96.0
+                    List(96) { i -> sampleTimes[(i * stride).toInt().coerceIn(0, sampleTimes.lastIndex)] }
+                }
+                val retryDecoded = runSamplingPass(exactSamples, useExact = true)
+                if (retryDecoded > 0) {
+                    decodedCount = retryDecoded
+                    usedExact = true
+                }
+            }
+        }
+
         if (decodedCount <= 0) {
             throw DeviceActionException(DeviceDenial(DeviceDenial.ERROR, "未能从该视频解码出有效画面帧，无法检测分镜切点。"))
         }
@@ -1073,7 +1134,10 @@ object MediaAnalyzerEngine {
             put("source", source)
             put("durationMs", durationMs)
             put("sampledFrames", timestamps.size)
+            put("uniqueSampledFrames", timestamps.distinct().size)
+            put("requestedSamples", sampleTimes.size)
             put("sampleIntervalMs", stepMs)
+            put("exact", usedExact)
             put("threshold", threshold)
             put("cutCount", cutsMs.length())
             put("cutsMs", cutsMs)
@@ -1082,17 +1146,17 @@ object MediaAnalyzerEngine {
 
         if (generateSheet && shots.isNotEmpty()) {
             val midpoints = shots.take(25).map { s -> (s.startMs + s.endMs) / 2L }
-            val cols = min(4, midpoints.size).coerceAtLeast(1)
+            val cols = if (columns > 0) columns.coerceIn(1, 8) else min(4, midpoints.size).coerceAtLeast(1)
             val rows = ceil(midpoints.size.toDouble() / cols.toDouble()).toInt().coerceAtLeast(1)
             val sheetJson = generateContactSheet(
                 context = appContext,
                 source = source,
                 columns = cols,
                 rows = rows,
-                tileWidth = 320,
+                tileWidth = tileWidth,
                 timestampsMs = midpoints,
-                showTimestamps = true,
-                exact = false,
+                showTimestamps = showTimestamps,
+                exact = usedExact,
                 format = format,
                 quality = quality,
                 outputPath = outputPath,
@@ -1108,9 +1172,13 @@ object MediaAnalyzerEngine {
     // --------------------------------------------------- Internal Helpers ----
 
     /**
-     * Streams frames one by one through official Media3 [FrameExtractor] (with automatic platform
-     * [MediaMetadataRetriever] fallback if Media3 hits an unsupported codec on frame 0), invoking
-     * [onFrame] and IMMEDIATELY recycling each [Bitmap] in `finally` to hold peak memory to O(1) frame.
+     * Streams frames one by one through official Media3 [FrameExtractor] with per-frame fault
+     * isolation and automatic platform [MediaMetadataRetriever] gap-fill for any failed timestamps.
+     *
+     * IMPORTANT: Never calls `Bitmap.recycle()` on Bitmaps returned by Media3 `FrameExtractor` —
+     * Media3's `FrameExtractorInternal` caches `lastSeekDedupeFrame` across consecutive seeks that
+     * snap to the same keyframe, so recycling a returned Bitmap corrupts subsequent seeks with
+     * `IllegalStateException: trying to use a recycled bitmap`.
      */
     private fun forEachDecodedFrame(
         appContext: Context,
@@ -1124,49 +1192,61 @@ object MediaAnalyzerEngine {
         val evenW = roundToEven(dstW)
         val evenH = roundToEven(dstH)
         var emitted = 0
-        val media3Ok = runCatching {
+        val succeededIndices = HashSet<Int>(timestampsMs.size)
+
+        runCatching {
             val builder = FrameExtractor.Builder(appContext, MediaItem.fromUri(uri))
                 .setSeekParameters(if (exact) SeekParameters.EXACT else SeekParameters.CLOSEST_SYNC)
                 .setExtractHdrFrames(false)
                 .setEffects(listOf(Presentation.createForWidthAndHeight(evenW, evenH, Presentation.LAYOUT_SCALE_TO_FIT)))
             builder.build().use { extractor ->
-                for (ts in timestampsMs) {
-                    val frame = extractor.getFrame(ts.coerceAtLeast(0L)).get(FRAME_TIMEOUT_SEC, TimeUnit.SECONDS)
-                    val bmp = frame.bitmap
+                for ((idx, ts) in timestampsMs.withIndex()) {
+                    val future = extractor.getFrame(ts.coerceAtLeast(0L))
                     try {
-                        onFrame(emitted, frame.presentationTimeMs.coerceAtLeast(0L), bmp)
-                        emitted++
-                    } finally {
-                        runCatching { if (!bmp.isRecycled) bmp.recycle() }
+                        val frame = future.get(FRAME_TIMEOUT_SEC, TimeUnit.SECONDS)
+                        val bmp = frame.bitmap
+                        if (!bmp.isRecycled) {
+                            onFrame(idx, frame.presentationTimeMs.coerceAtLeast(0L), bmp)
+                            succeededIndices.add(idx)
+                            emitted++
+                        }
+                    } catch (_: Throwable) {
+                        runCatching { future.cancel(true) }
                     }
                 }
             }
-            true
-        }.getOrDefault(false)
+        }
 
-        if (media3Ok && emitted > 0) return emitted
-        if (emitted > 0) return emitted
+        val missingIndices = ArrayList<Int>()
+        for (i in timestampsMs.indices) {
+            if (i !in succeededIndices) missingIndices.add(i)
+        }
+        if (missingIndices.isEmpty()) return emitted
 
-        // Clean platform MediaMetadataRetriever fallback if Media3 FrameExtractor hits an exotic codec
         val mmr = MediaMetadataRetriever()
         try {
             mmr.setDataSource(appContext, uri)
             val opt = if (exact) MediaMetadataRetriever.OPTION_CLOSEST else MediaMetadataRetriever.OPTION_CLOSEST_SYNC
-            for (ts in timestampsMs) {
-                val bmp = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
-                    mmr.getScaledFrameAtTime(ts * 1000L, opt, evenW, evenH)
-                } else {
-                    mmr.getFrameAtTime(ts * 1000L, opt)
-                }
+            for (idx in missingIndices) {
+                val ts = timestampsMs[idx].coerceAtLeast(0L)
+                val bmp = runCatching {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+                        mmr.getScaledFrameAtTime(ts * 1000L, opt, evenW, evenH)
+                    } else {
+                        mmr.getFrameAtTime(ts * 1000L, opt)
+                    }
+                }.getOrNull()
                 if (bmp != null) {
                     try {
-                        onFrame(emitted, ts.coerceAtLeast(0L), bmp)
+                        onFrame(idx, ts, bmp)
                         emitted++
                     } finally {
                         runCatching { if (!bmp.isRecycled) bmp.recycle() }
                     }
                 }
             }
+        } catch (_: Throwable) {
+            // Preserve any frames decoded prior to fallback error.
         } finally {
             runCatching { mmr.release() }
         }

@@ -3,11 +3,13 @@ package app.pi.bridge
 import android.annotation.SuppressLint
 import android.app.Presentation
 import android.content.Context
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.Rect
+import android.graphics.drawable.ColorDrawable
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
 import android.media.Image
@@ -19,6 +21,7 @@ import android.os.HandlerThread
 import android.os.Looper
 import android.view.View
 import android.view.ViewGroup
+import android.view.WindowManager
 import android.webkit.ConsoleMessage
 import android.webkit.CookieManager
 import android.webkit.RenderProcessGoneDetail
@@ -795,6 +798,18 @@ object HeadlessBrowserEngine {
         if (htmlPath.isNotEmpty()) {
             return buildLocalFileTarget(context, htmlPath, suffix = "")
         }
+        if (inlineHtml.isNotEmpty()) {
+            val workspaceDir = DeviceWorkspace.shellPath()?.let { File(it) }?.takeIf { it.isDirectory }
+            val explicitHttpBase = rawUrl.takeIf {
+                it.startsWith("http://", ignoreCase = true) || it.startsWith("https://", ignoreCase = true)
+            }
+            val baseUrl = explicitHttpBase ?: if (workspaceDir != null) {
+                "https://$LOCAL_ASSET_DOMAIN$LOCAL_ASSET_PREFIX"
+            } else {
+                "https://$LOCAL_ASSET_DOMAIN/"
+            }
+            return OpenTarget.InlineHtml(inlineHtml, baseUrl, localBaseDir = workspaceDir)
+        }
         if (rawUrl.isNotEmpty()) {
             val lower = rawUrl.lowercase()
             if (lower.startsWith("http://") || lower.startsWith("https://") || lower.startsWith("data:") || lower == "about:blank") {
@@ -816,18 +831,9 @@ object HeadlessBrowserEngine {
             throw DeviceActionException(
                 DeviceDenial(
                     DeviceDenial.BAD_REQUEST,
-                    "不支持的 URL 协议：$rawUrl（支持 http://、https://、data:、file:// 或本地文件路径）。",
+                    "不支持的 URL 协议：$rawUrl（支持 http://、https://、data:、about:blank、file:// 或本地文件路径）。",
                 ),
             )
-        }
-        if (inlineHtml.isNotEmpty()) {
-            val workspaceDir = DeviceWorkspace.shellPath()?.let { File(it) }?.takeIf { it.isDirectory }
-            val baseUrl = if (workspaceDir != null) {
-                "https://$LOCAL_ASSET_DOMAIN$LOCAL_ASSET_PREFIX"
-            } else {
-                "https://$LOCAL_ASSET_DOMAIN/"
-            }
-            return OpenTarget.InlineHtml(inlineHtml, baseUrl, localBaseDir = workspaceDir)
         }
         return null
     }
@@ -976,6 +982,9 @@ object HeadlessBrowserEngine {
                             synchronized(session.readerLock) {
                                 runCatching { oldReader?.setOnImageAvailableListener(null, null) }
                                 runCatching { oldReader?.close() }
+                                session.lastHardwareFrame.getAndSet(null)?.let {
+                                    runCatching { if (!it.isRecycled) it.recycle() }
+                                }
                             }
                         }
                     } else {
@@ -1033,7 +1042,7 @@ object HeadlessBrowserEngine {
             var createdProfileName: String? = null
             var createdProfile: Profile? = null
             var initScriptAppliedFlag = false
-            val densityDpi = appContext.resources.displayMetrics.densityDpi
+            val densityDpi = AgslHelper.computeWebRenderDensityDpi(1.0)
             val msgBridge = MsgBridge(UUID.randomUUID().toString().replace("-", ""))
             val supportsWebMsg = WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)
             val activeActivity = PiActivityTracker.currentActivity()
@@ -1069,12 +1078,17 @@ object HeadlessBrowserEngine {
                             "pi-browser-$id",
                             width,
                             height,
-                            appContext.resources.displayMetrics.densityDpi,
+                            densityDpi,
                             imgReader.surface,
                             DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY,
                         )
                         val vd = tmpDisplay ?: error("createVirtualDisplay returned null")
-                        hostContext = activeActivity.createDisplayContext(vd.display)
+                        val rawDisplayCtx = activeActivity.createDisplayContext(vd.display)
+                        val pinnedCfg = Configuration(rawDisplayCtx.resources.configuration).apply {
+                            this.densityDpi = densityDpi
+                            this.fontScale = 1.0f
+                        }
+                        hostContext = rawDisplayCtx.createConfigurationContext(pinnedCfg)
                     }.isSuccess
                     if (hwOk && tmpDisplay != null && tmpReader != null) {
                         vDisplay = tmpDisplay
@@ -1128,6 +1142,9 @@ object HeadlessBrowserEngine {
                         target.setLayerType(View.LAYER_TYPE_SOFTWARE, null)
                     }
                     target.setBackgroundColor(Color.WHITE)
+                    target.isVerticalScrollBarEnabled = false
+                    target.isHorizontalScrollBarEnabled = false
+                    target.overScrollMode = View.OVER_SCROLL_NEVER
                     target.settings.apply {
                         javaScriptEnabled = true
                         domStorageEnabled = true
@@ -1135,7 +1152,7 @@ object HeadlessBrowserEngine {
                         // for offscreen WebViews so tiles rasterize instead of flashing black.
                         offscreenPreRaster = true
                         // Local files & media are served strictly via WebViewLocalMediaResponder
-                        // on https://appassets.androidplatform.net/ (with sensitive-path filtering),
+                        // on https://pi-local.androidplatform.net/ (with sensitive-path filtering),
                         // so raw file:// / content:// WebView access stays locked down.
                         allowFileAccess = false
                         allowContentAccess = false
@@ -1145,8 +1162,12 @@ object HeadlessBrowserEngine {
                         allowUniversalAccessFromFileURLs = false
                         mediaPlaybackRequiresUserGesture = false
                         cacheMode = WebSettings.LOAD_DEFAULT
-                        useWideViewPort = true
-                        loadWithOverviewMode = true
+                        useWideViewPort = false
+                        loadWithOverviewMode = false
+                        layoutAlgorithm = WebSettings.LayoutAlgorithm.NORMAL
+                        textZoom = 100
+                        setSupportZoom(false)
+                        builtInZoomControls = false
                         val resolvedUa = resolveUserAgent(userAgent, userAgentString)
                         if (resolvedUa != null) userAgentString = resolvedUa
                     }
@@ -1333,6 +1354,11 @@ object HeadlessBrowserEngine {
                 var useHardware = false
                 if (vDisplay != null && activeActivity != null) {
                     val pres = object : Presentation(activeActivity, vDisplay!!.display) {}
+                    pres.window?.apply {
+                        setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+                        setFormat(PixelFormat.TRANSLUCENT)
+                        clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+                    }
                     pres.setContentView(webView)
                     val shown = runCatching { pres.show() }.isSuccess
                     if (shown) {

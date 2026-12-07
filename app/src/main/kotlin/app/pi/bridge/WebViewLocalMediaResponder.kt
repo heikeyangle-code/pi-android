@@ -105,6 +105,11 @@ internal object WebViewLocalMediaResponder {
         "woff" to "font/woff",
         "ttf" to "font/ttf",
         "otf" to "font/otf",
+        "ttc" to "font/collection",
+        "glb" to "model/gltf-binary",
+        "gltf" to "model/gltf+json",
+        "hdr" to "application/octet-stream",
+        "exr" to "application/octet-stream",
         "pdf" to "application/pdf",
     )
 
@@ -197,6 +202,7 @@ internal object WebViewLocalMediaResponder {
         request: WebResourceRequest,
         baseDir: File?,
         allowLocalMedia: Boolean,
+        requestCwd: String? = null,
     ): WebResourceResponse? {
         if (!allowLocalMedia) return null
         val uri = request.url ?: return null
@@ -225,25 +231,27 @@ internal object WebViewLocalMediaResponder {
         val decodedPath = uri.path.orEmpty()
         val querySource = extractQuerySource(uri)
 
-        return when (val route = classifyLocalPath(decodedPath, querySource)) {
-            LocalRoute.Favicon -> {
-                val fav = baseDir?.let { resolveWithinBaseDir(context, it, "favicon.ico") as? BaseLookup.Found }?.file
-                if (fav != null) buildFileResponse(fav, rangeHeader, isHead)
-                else emptyStatusResponse(204, "No Content")
-            }
-
-            is LocalRoute.RelativeAsset -> {
-                if (baseDir == null) return emptyStatusResponse(404, "Not Found")
-                when (val lookup = resolveWithinBaseDir(context, baseDir, route.relativePath)) {
-                    is BaseLookup.Found -> buildFileResponse(lookup.file, rangeHeader, isHead)
-                    BaseLookup.Blocked -> emptyStatusResponse(403, "Forbidden")
-                    BaseLookup.NotFound -> emptyStatusResponse(404, "Not Found")
+        return MediaPathResolver.withRequestCwd(context, requestCwd) {
+            when (val route = classifyLocalPath(decodedPath, querySource)) {
+                LocalRoute.Favicon -> {
+                    val fav = baseDir?.let { resolveWithinBaseDir(context, it, "favicon.ico") as? BaseLookup.Found }?.file
+                    if (fav != null) buildFileResponse(fav, rangeHeader, isHead)
+                    else emptyStatusResponse(204, "No Content")
                 }
+
+                is LocalRoute.RelativeAsset -> {
+                    if (baseDir == null) return@withRequestCwd emptyStatusResponse(404, "Not Found")
+                    when (val lookup = resolveWithinBaseDir(context, baseDir, route.relativePath)) {
+                        is BaseLookup.Found -> buildFileResponse(lookup.file, rangeHeader, isHead)
+                        BaseLookup.Blocked -> emptyStatusResponse(403, "Forbidden")
+                        BaseLookup.NotFound -> emptyStatusResponse(404, "Not Found")
+                    }
+                }
+
+                is LocalRoute.MediaSource -> serveMediaSource(context, route.rawSource, rangeHeader, isHead)
+
+                null -> emptyStatusResponse(404, "Not Found")
             }
-
-            is LocalRoute.MediaSource -> serveMediaSource(context, route.rawSource, rangeHeader, isHead)
-
-            null -> emptyStatusResponse(404, "Not Found")
         }
     }
 
@@ -415,8 +423,11 @@ internal object WebViewLocalMediaResponder {
                     WebResourceResponse(mime, encoding, 200, "OK", headers, ByteArrayInputStream(ByteArray(0)))
                 } else {
                     val stream = runCatching { BoundedPfdInputStream(pfd, 0L, statSize) }.getOrElse {
-                        runCatching { pfd.close() }
-                        return emptyStatusResponse(500, "Internal Server Error")
+                        // Non-seekable pipe FD from content provider: fall back to sequential stream.
+                        runCatching { PfdInputStream(pfd) }.getOrElse {
+                            runCatching { pfd.close() }
+                            return emptyStatusResponse(500, "Internal Server Error")
+                        }
                     }
                     WebResourceResponse(mime, encoding, 200, "OK", headers, stream)
                 }

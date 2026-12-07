@@ -10,6 +10,8 @@ import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.RectF
 import android.graphics.Typeface
+import android.graphics.fonts.Font
+import android.graphics.fonts.FontFamily
 import androidx.exifinterface.media.ExifInterface
 import android.media.MediaCodecInfo
 import android.media.MediaMetadataRetriever
@@ -62,7 +64,6 @@ import androidx.media3.effect.Contrast
 import androidx.media3.effect.Crop
 import androidx.media3.effect.PassthroughShaderProgram
 import androidx.media3.effect.GaussianBlur
-import androidx.media3.effect.GaussianBlurWithFrameOverlaid
 import androidx.media3.effect.GlEffect
 import androidx.media3.effect.GlShaderProgram
 import androidx.media3.effect.HslAdjustment
@@ -78,7 +79,6 @@ import androidx.media3.effect.RgbFilter
 import androidx.media3.effect.ScaleAndRotateTransformation
 import androidx.media3.effect.SingleColorLut
 import androidx.media3.effect.StaticOverlaySettings
-import androidx.media3.effect.TextOverlay
 import androidx.media3.effect.TextureOverlay
 import androidx.media3.effect.TimestampWrapper
 import androidx.media3.exoplayer.audio.SilenceSkippingAudioProcessor
@@ -200,10 +200,13 @@ object VideoComposeEngine {
         val primarySpeechRanges: List<AudioDspMath.TimeIntervalMs> = emptyList(),
         val measuredInputLufs: Double? = null,
         val appliedLufsGainDb: Double? = null,
+        val timelinePlan: TransitionTimelinePlanner.TimelinePlan = TransitionTimelinePlanner.TimelinePlan(false, 0L, emptyList(), emptyList()),
+        val warnings: List<String> = emptyList(),
+        val hdrMode: Int = Composition.HDR_MODE_KEEP_HDR,
     )
 
-    private data class GainKeyframe(val timeMs: Long, val gain: Float)
-    private data class SpeedSegment(val startUs: Long, val endUs: Long, val speed: Float)
+    internal data class GainKeyframe(val timeMs: Long, val gain: Float)
+    internal data class SpeedSegment(val startUs: Long, val endUs: Long, val speed: Float)
     private data class OverlayKeyframe(
         val timeUs: Long,
         val x: Float,
@@ -214,6 +217,101 @@ object VideoComposeEngine {
         val rotation: Float,
         val easing: String = "linear",
     )
+
+    /**
+     * Resolves whether `Transformer.Builder.setPortraitEncodingEnabled(true)` should be enabled.
+     * Defaults to `true` whenever the target output is portrait (`width < height`) unless the
+     * caller explicitly sets `output.portraitEncoding = false`.
+     */
+    internal fun resolvePortraitEncoding(
+        outputSpec: JSONObject,
+        outputWidth: Int,
+        outputHeight: Int,
+        isAudioOnly: Boolean,
+    ): Boolean {
+        if (isAudioOnly) return false
+        if (outputSpec.has("portraitEncoding") && !outputSpec.isNull("portraitEncoding")) {
+            return outputSpec.optBoolean("portraitEncoding", false)
+        }
+        return outputWidth > 0 && outputHeight > 0 && outputWidth < outputHeight
+    }
+
+    /**
+     * Computes a crisp hardware-encoder-friendly default video bitrate when `output.bitrate` is omitted
+     * (e.g., ~10.6 Mbps for 1080×1920@30fps, ~4.7 Mbps for 720p30, capped to 2..35 Mbps).
+     */
+    internal fun computeDefaultVideoBitrate(width: Int, height: Int, fps: Float): Int {
+        val safeW = width.coerceAtLeast(160).toLong()
+        val safeH = height.coerceAtLeast(160).toLong()
+        val safeFps = fps.takeIf { !it.isNaN() && it > 0f }?.coerceIn(10f, 120f) ?: 30f
+        return (safeW * safeH * safeFps.toDouble() * 0.17).toLong().coerceIn(2_000_000L, 35_000_000L).toInt()
+    }
+
+    private fun hdrModeName(mode: Int): String = when (mode) {
+        Composition.HDR_MODE_TONE_MAP_HDR_TO_SDR_USING_OPEN_GL -> "tone_map_opengl"
+        Composition.HDR_MODE_TONE_MAP_HDR_TO_SDR_USING_MEDIACODEC -> "tone_map_mediacodec"
+        Composition.HDR_MODE_EXPERIMENTAL_FORCE_INTERPRET_HDR_AS_SDR -> "force_sdr"
+        else -> "keep_hdr"
+    }
+
+    internal fun formatDiagnosticError(prefix: String, err: Throwable): String = buildString {
+        if (prefix.isNotEmpty()) append(prefix).append(": ")
+        if (err is ExportException) {
+            append(err.errorCodeName)
+            err.message?.takeIf { it.isNotBlank() }?.let { append(": ").append(it) }
+        } else {
+            append(err.javaClass.simpleName)
+            err.message?.takeIf { it.isNotBlank() }?.let { append(": ").append(it) }
+        }
+        var cause: Throwable? = err.cause
+        var depth = 0
+        while (cause != null && depth < 5) {
+            val msg = cause.message?.takeIf { it.isNotBlank() }
+            append(" <- ").append(cause.javaClass.simpleName)
+            if (msg != null) append("(").append(msg).append(")")
+            cause = cause.cause
+            depth++
+        }
+        val root = generateSequence(err) { it.cause }.last()
+        val frame = root.stackTrace.firstOrNull { el ->
+            el.className.startsWith("app.pi.") || el.className.startsWith("androidx.media3.")
+        } ?: err.stackTrace.firstOrNull { el ->
+            el.className.startsWith("app.pi.") || el.className.startsWith("androidx.media3.")
+        }
+        if (frame != null) {
+            val simpleCls = frame.className.substringAfterLast('.')
+            append(" @ ").append(simpleCls).append('.').append(frame.methodName)
+            if (frame.lineNumber > 0) append(':').append(frame.lineNumber)
+        }
+    }
+
+    private fun probeOutputRotationAndMime(context: Context, file: File): Pair<Int, String?> {
+        var rotation = 0
+        val mmr = MediaMetadataRetriever()
+        try {
+            mmr.setDataSource(file.absolutePath)
+            rotation = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
+        } catch (_: Throwable) {
+        } finally {
+            runCatching { mmr.release() }
+        }
+        var videoMime: String? = null
+        val extractor = android.media.MediaExtractor()
+        try {
+            extractor.setDataSource(file.absolutePath)
+            for (i in 0 until extractor.trackCount) {
+                val mime = extractor.getTrackFormat(i).getString(android.media.MediaFormat.KEY_MIME) ?: continue
+                if (mime.startsWith("video/")) {
+                    videoMime = mime
+                    break
+                }
+            }
+        } catch (_: Throwable) {
+        } finally {
+            runCatching { extractor.release() }
+        }
+        return rotation to videoMime
+    }
 
     /**
      * Builds an official Media3 [Composition] directly from a saved `.pi-comp.json` draft so
@@ -262,7 +360,68 @@ object VideoComposeEngine {
         }
 
         val outputSpec = spec.optJSONObject("output") ?: JSONObject()
+        val dryRun = spec.optBoolean("dryRun", false) || outputSpec.optBoolean("dryRun", false)
         val previewOnly = outputSpec.optBoolean("previewOnly", false)
+
+        val container = PiMuxerFactory.resolveContainer(
+            rawContainer = outputSpec.optString("container").takeIf { it.isNotBlank() },
+            outputPath = outputSpec.optString("path").takeIf { it.isNotBlank() },
+        )
+        val requestedVideoMime = normalizeVideoMime(outputSpec.optString("videoMime"))
+        val requestedAudioMime = normalizeAudioMime(outputSpec.optString("audioMime"))
+        val (effectiveVideoMime, effectiveAudioMime) = PiMuxerFactory.resolveEffectiveMimes(
+            container = container,
+            requestedVideoMime = requestedVideoMime,
+            requestedAudioMime = requestedAudioMime,
+        )
+        normalizeBitrateMode(outputSpec.optString("bitrateMode"))
+
+        if (dryRun) {
+            val dryBitmaps = ArrayList<Bitmap>()
+            val dryTempFiles = ArrayList<File>()
+            return try {
+                val built = buildComposition(
+                    context = appContext,
+                    spec = spec,
+                    clipsJson = clipsJson,
+                    outputSpec = outputSpec,
+                    overlayBitmaps = dryBitmaps,
+                    tempFiles = dryTempFiles,
+                    forceRemoveVideo = container.isAudioOnly,
+                    effectiveVideoMime = effectiveVideoMime,
+                )
+                val portraitEncoding = resolvePortraitEncoding(outputSpec, built.outputWidth, built.outputHeight, container.isAudioOnly)
+                val explicitBitrate = outputSpec.optInt("bitrate", 0)
+                val effectiveBitrate = if (container.isAudioOnly) {
+                    0
+                } else if (explicitBitrate > 0) {
+                    explicitBitrate.coerceIn(200_000, 100_000_000)
+                } else {
+                    computeDefaultVideoBitrate(built.outputWidth, built.outputHeight, outputSpec.optDouble("frameRate", 30.0).toFloat())
+                }
+                JSONObject().apply {
+                    put("dryRun", true)
+                    put("status", "validated")
+                    put("container", container.id)
+                    put("durationMs", built.estimatedDurationMs)
+                    put("width", built.outputWidth)
+                    put("height", built.outputHeight)
+                    put("portraitEncoding", portraitEncoding)
+                    put("hdrMode", hdrModeName(built.hdrMode))
+                    effectiveVideoMime?.let { put("effectiveVideoMime", it) }
+                    effectiveAudioMime?.let { put("effectiveAudioMime", it) }
+                    if (effectiveBitrate > 0) put("targetVideoBitrate", effectiveBitrate)
+                    put("timeline", built.timelinePlan.toJson())
+                    if (built.warnings.isNotEmpty()) {
+                        put("warnings", JSONArray(built.warnings))
+                    }
+                }
+            } finally {
+                recycleBitmaps(dryBitmaps)
+                deleteTempFiles(dryTempFiles)
+            }
+        }
+
         if (previewOnly) {
             val previewBitmaps = ArrayList<Bitmap>()
             val previewTempFiles = ArrayList<File>()
@@ -274,6 +433,7 @@ object VideoComposeEngine {
                     outputSpec = outputSpec,
                     overlayBitmaps = previewBitmaps,
                     tempFiles = previewTempFiles,
+                    effectiveVideoMime = effectiveVideoMime,
                 )
                 val defaultDraftName = "compose_draft_${System.currentTimeMillis()}${CompositionDraftStore.DRAFT_SUFFIX}"
                 val rawOut = outputSpec.optString("path").trim().takeIf { it.isNotEmpty() }?.let { p ->
@@ -290,24 +450,16 @@ object VideoComposeEngine {
                     put("durationMs", built.estimatedDurationMs)
                     put("width", built.outputWidth)
                     put("height", built.outputHeight)
+                    put("timeline", built.timelinePlan.toJson())
+                    if (built.warnings.isNotEmpty()) {
+                        put("warnings", JSONArray(built.warnings))
+                    }
                 }
             } finally {
                 recycleBitmaps(previewBitmaps)
                 deleteTempFiles(previewTempFiles)
             }
         }
-
-        val container = PiMuxerFactory.resolveContainer(
-            rawContainer = outputSpec.optString("container").takeIf { it.isNotBlank() },
-            outputPath = outputSpec.optString("path").takeIf { it.isNotBlank() },
-        )
-        val requestedVideoMime = normalizeVideoMime(outputSpec.optString("videoMime"))
-        val requestedAudioMime = normalizeAudioMime(outputSpec.optString("audioMime"))
-        val (effectiveVideoMime, effectiveAudioMime) = PiMuxerFactory.resolveEffectiveMimes(
-            container = container,
-            requestedVideoMime = requestedVideoMime,
-            requestedAudioMime = requestedAudioMime,
-        )
 
         val resumeFromRaw = outputSpec.optString("resumeFromPath").trim().takeIf { it.isNotEmpty() }
         val resumeFile = resumeFromRaw?.let { raw ->
@@ -316,16 +468,34 @@ object VideoComposeEngine {
                     DeviceDenial(DeviceDenial.BAD_REQUEST, "output.resumeFromPath 仅支持 mp4 容器（当前为 ${container.id}）。"),
                 )
             }
+            val anySpeedEffect = (0 until clipsJson.length()).any { idx ->
+                val c = clipsJson.optJSONObject(idx) ?: return@any false
+                val segs = c.optJSONArray("speedSegments")
+                val spd = c.optDouble("speed", 1.0)
+                (segs != null && segs.length() > 0) || (!spd.isNaN() && !spd.isInfinite() && spd > 0.0 && spd != 1.0)
+            }
+            if (anySpeedEffect) {
+                throw DeviceActionException(
+                    DeviceDenial(
+                        DeviceDenial.BAD_REQUEST,
+                        "output.resumeFromPath 暂不支持与 clips[].speed 或 speedSegments 变速特效同时使用（Media3 Transformer 限制）。",
+                    ),
+                )
+            }
             MediaPathResolver.resolveExistingFile(appContext, raw)
         }
 
         val needsAutoDuck = hasAnyAutoDuckRequest(spec)
         val masterAudioObj = spec.optJSONObject("audio")
-        val targetNormalizeLufs = masterAudioObj?.takeIf { it.has("normalizeLufs") }
+        val targetNormalizeLufs = masterAudioObj?.takeIf { it.has("normalizeLufs") && !it.isNull("normalizeLufs") }
             ?.optDouble("normalizeLufs", Double.NaN)
             ?.takeIf { !it.isNaN() && !it.isInfinite() }
             ?.coerceIn(-36.0, -5.0)
-        val targetTruePeakDb = masterAudioObj?.optDouble("truePeakLimitDb", -1.0)?.coerceIn(-6.0, -0.1) ?: -1.0
+        val explicitTruePeakDb = masterAudioObj?.takeIf { it.has("truePeakLimitDb") && !it.isNull("truePeakLimitDb") }
+            ?.optDouble("truePeakLimitDb", Double.NaN)
+            ?.takeIf { !it.isNaN() && !it.isInfinite() }
+            ?.coerceIn(-6.0, -0.1)
+        val targetTruePeakDb = explicitTruePeakDb ?: -1.0
 
         val job = MediaJobManager.create("video_compose")
         val overlayBitmaps = ArrayList<Bitmap>()
@@ -352,16 +522,18 @@ object VideoComposeEngine {
                 overlayBitmaps = overlayBitmaps,
                 tempFiles = tempFiles,
                 forceRemoveVideo = container.isAudioOnly,
+                lufsTruePeakDb = if (targetNormalizeLufs == null) explicitTruePeakDb else null,
+                effectiveVideoMime = effectiveVideoMime,
             )
-            // Validate encoder/muxer parameters upfront so bad input fails fast synchronously.
-            normalizeBitrateMode(outputSpec.optString("bitrateMode"))
             val mp4EditListTrim = outputSpec.optBoolean("mp4EditListTrim", false)
             if (mp4EditListTrim) {
                 val bitrate = outputSpec.optInt("bitrate", 0)
                 val iFrameIntervalSec = outputSpec.optDouble("iFrameIntervalSec", -1.0).toFloat()
                 val maxBFrames = outputSpec.optInt("maxBFrames", -1)
                 val audioBitrate = outputSpec.optInt("audioBitrate", 0)
-                val portraitEncoding = outputSpec.optBoolean("portraitEncoding", false)
+                val explicitPortraitEncoding = outputSpec.has("portraitEncoding") &&
+                    !outputSpec.isNull("portraitEncoding") &&
+                    outputSpec.optBoolean("portraitEncoding", false)
                 val hasCustomVideoEncoder = bitrate > 0 || outputSpec.has("bitrateMode") || iFrameIntervalSec > 0f || maxBFrames >= 0
                 val hasCustomAudioEncoder = audioBitrate > 0
                 val canFastTrim = initialBuilt.canTrimOptimize &&
@@ -370,7 +542,7 @@ object VideoComposeEngine {
                     effectiveAudioMime == null &&
                     !hasCustomVideoEncoder &&
                     !hasCustomAudioEncoder &&
-                    !portraitEncoding &&
+                    !explicitPortraitEncoding &&
                     !needsAutoDuck &&
                     targetNormalizeLufs == null
                 if (!canFastTrim) {
@@ -385,7 +557,7 @@ object VideoComposeEngine {
         } catch (error: Throwable) {
             recycleBitmaps(overlayBitmaps)
             deleteTempFiles(tempFiles)
-            job.fail(error.message ?: "视频合成参数校验失败")
+            job.fail(formatDiagnosticError("视频合成参数校验失败", error))
             throw error
         }
 
@@ -437,6 +609,7 @@ object VideoComposeEngine {
 
         job.updateProgress(0, "queued")
 
+        val capturedRequestCwd = MediaPathResolver.currentRequestCwd()
         ioExecutor.execute {
             while (!job.isCancelled) {
                 val acquired = try {
@@ -466,103 +639,108 @@ object VideoComposeEngine {
             if (needsAutoDuck || targetNormalizeLufs != null) {
                 job.updateProgress(1, "analyzing_audio")
                 try {
-                    if (needsAutoDuck) {
-                        val primaryAudioSeq = buildPrimaryAudioOnlySequenceForAnalysis(appContext, clipsJson)
-                        if (primaryAudioSeq != null) {
-                            val duckCfg = findFirstAutoDuckConfig(spec)
-                            val speechReport = MediaAnalyzerEngine.analyzeAudioSequences(
-                                context = appContext,
-                                sequences = listOf(primaryAudioSeq),
-                                extraAudioProcessors = emptyList(),
-                                silenceThresholdDb = duckCfg.optDouble("thresholdDb", -36.0),
-                                minSilenceMs = duckCfg.optLong("minSilenceMs", 300L),
-                                paddingMs = duckCfg.optLong("paddingMs", 80L),
-                                computeBeats = false,
-                                cancelSignal = cancelSignal,
-                                onCancelAction = { fn ->
-                                    activeAnalyzerCancel.set(
-                                        if (fn == null) null else ({
+                    MediaPathResolver.withRequestCwd(appContext, capturedRequestCwd) {
+                        if (needsAutoDuck) {
+                            val primaryAudioSeq = buildPrimaryAudioOnlySequenceForAnalysis(appContext, clipsJson)
+                            if (primaryAudioSeq != null) {
+                                val duckCfg = findFirstAutoDuckConfig(spec)
+                                val speechReport = MediaAnalyzerEngine.analyzeAudioSequences(
+                                    context = appContext,
+                                    sequences = listOf(primaryAudioSeq),
+                                    extraAudioProcessors = emptyList(),
+                                    silenceThresholdDb = duckCfg.optDouble("thresholdDb", -36.0),
+                                    minSilenceMs = duckCfg.optLong("minSilenceMs", 300L),
+                                    paddingMs = duckCfg.optLong("paddingMs", 80L),
+                                    computeBeats = false,
+                                    cancelSignal = cancelSignal,
+                                    onCancelAction = { fn ->
+                                        activeAnalyzerCancel.set(
+                                            if (fn == null) null else ({
+                                                cancelSignal.set(true)
+                                                fn()
+                                            }),
+                                        )
+                                        if (job.isCancelled) {
                                             cancelSignal.set(true)
-                                            fn()
-                                        }),
-                                    )
-                                    if (job.isCancelled) {
-                                        cancelSignal.set(true)
-                                        fn?.invoke()
-                                    }
-                                },
-                            )
-                            speechRanges = speechReport.speechRanges
+                                            fn?.invoke()
+                                        }
+                                    },
+                                )
+                                speechRanges = speechReport.speechRanges
+                            }
                         }
-                    }
 
-                    if (targetNormalizeLufs != null && !job.isCancelled) {
-                        val prePassBitmaps = ArrayList<Bitmap>()
-                        val prePassTemps = ArrayList<File>()
-                        try {
-                            val preBuilt = buildComposition(
+                        if (targetNormalizeLufs != null && !job.isCancelled) {
+                            val prePassBitmaps = ArrayList<Bitmap>()
+                            val prePassTemps = ArrayList<File>()
+                            try {
+                                val preBuilt = buildComposition(
+                                    context = appContext,
+                                    spec = spec,
+                                    clipsJson = clipsJson,
+                                    outputSpec = outputSpec,
+                                    overlayBitmaps = prePassBitmaps,
+                                    tempFiles = prePassTemps,
+                                    forceRemoveVideo = true,
+                                    detectedPrimarySpeech = speechRanges,
+                                    effectiveVideoMime = effectiveVideoMime,
+                                )
+                                val report = MediaAnalyzerEngine.analyzeAudioSequences(
+                                    context = appContext,
+                                    sequences = preBuilt.sequences,
+                                    extraAudioProcessors = preBuilt.compositionAudioProcessors,
+                                    computeBeats = false,
+                                    cancelSignal = cancelSignal,
+                                    onCancelAction = { fn ->
+                                        activeAnalyzerCancel.set(
+                                            if (fn == null) null else ({
+                                                cancelSignal.set(true)
+                                                fn()
+                                            }),
+                                        )
+                                        if (job.isCancelled) {
+                                            cancelSignal.set(true)
+                                            fn?.invoke()
+                                        }
+                                    },
+                                )
+                                if (report.integratedLufs > AudioDspMath.MIN_DB + 1.0) {
+                                    measuredLufs = report.integratedLufs
+                                    appliedLufsGainDb = (targetNormalizeLufs - report.integratedLufs).coerceIn(-24.0, 24.0)
+                                }
+                            } finally {
+                                recycleBitmaps(prePassBitmaps)
+                                deleteTempFiles(prePassTemps)
+                            }
+                        }
+
+                        if (!job.isCancelled) {
+                            // Rebuild final composition cleanly with detected speech ranges & exact LUFS gain
+                            recycleBitmaps(overlayBitmaps)
+                            deleteTempFiles(tempFiles)
+                            activeBuilt = buildComposition(
                                 context = appContext,
                                 spec = spec,
                                 clipsJson = clipsJson,
                                 outputSpec = outputSpec,
-                                overlayBitmaps = prePassBitmaps,
-                                tempFiles = prePassTemps,
-                                forceRemoveVideo = true,
+                                overlayBitmaps = overlayBitmaps,
+                                tempFiles = tempFiles,
+                                forceRemoveVideo = container.isAudioOnly,
                                 detectedPrimarySpeech = speechRanges,
+                                lufsGainDb = appliedLufsGainDb,
+                                lufsTruePeakDb = if (targetNormalizeLufs != null) targetTruePeakDb else explicitTruePeakDb,
+                                effectiveVideoMime = effectiveVideoMime,
                             )
-                            val report = MediaAnalyzerEngine.analyzeAudioSequences(
-                                context = appContext,
-                                sequences = preBuilt.sequences,
-                                extraAudioProcessors = preBuilt.compositionAudioProcessors,
-                                computeBeats = false,
-                                cancelSignal = cancelSignal,
-                                onCancelAction = { fn ->
-                                    activeAnalyzerCancel.set(
-                                        if (fn == null) null else ({
-                                            cancelSignal.set(true)
-                                            fn()
-                                        }),
-                                    )
-                                    if (job.isCancelled) {
-                                        cancelSignal.set(true)
-                                        fn?.invoke()
-                                    }
-                                },
-                            )
-                            if (report.integratedLufs > AudioDspMath.MIN_DB + 1.0) {
-                                measuredLufs = report.integratedLufs
-                                appliedLufsGainDb = (targetNormalizeLufs - report.integratedLufs).coerceIn(-24.0, 24.0)
-                            }
-                        } finally {
-                            recycleBitmaps(prePassBitmaps)
-                            deleteTempFiles(prePassTemps)
                         }
                     }
-
                     if (job.isCancelled) {
                         cleanupResources(deleteOutput = true, safeToRecycleBitmaps = true)
                         return@execute
                     }
-
-                    // Rebuild final composition cleanly with detected speech ranges & exact LUFS gain
-                    recycleBitmaps(overlayBitmaps)
-                    deleteTempFiles(tempFiles)
-                    activeBuilt = buildComposition(
-                        context = appContext,
-                        spec = spec,
-                        clipsJson = clipsJson,
-                        outputSpec = outputSpec,
-                        overlayBitmaps = overlayBitmaps,
-                        tempFiles = tempFiles,
-                        forceRemoveVideo = container.isAudioOnly,
-                        detectedPrimarySpeech = speechRanges,
-                        lufsGainDb = appliedLufsGainDb,
-                        lufsTruePeakDb = if (targetNormalizeLufs != null) targetTruePeakDb else null,
-                    )
                 } catch (err: Throwable) {
                     cleanupResources(deleteOutput = true, safeToRecycleBitmaps = true)
                     if (!job.isCancelled) {
-                        job.fail("音频预分析失败：${err.message ?: err::class.java.simpleName}")
+                        job.fail(formatDiagnosticError("音频预分析失败", err))
                     }
                     return@execute
                 }
@@ -592,13 +770,28 @@ object VideoComposeEngine {
                         put("bytes", outFile.length())
                         put("durationMs", wavDurMs)
                         put("audioEncoder", "pcm_s16le")
+                        put("timeline", activeBuilt.timelinePlan.toJson())
+                        if (activeBuilt.warnings.isNotEmpty()) put("warnings", JSONArray(activeBuilt.warnings))
                         measuredLufs?.let { put("measuredInputLufs", (it * 100.0).roundToInt() / 100.0) }
                         appliedLufsGainDb?.let { put("appliedLufsGainDb", (it * 100.0).roundToInt() / 100.0) }
+                    }
+                    if (saveToGallery) {
+                        runCatching {
+                            val saved = MediaLibraryEngine.saveToGallery(
+                                context = appContext,
+                                sourcePath = outFile.absolutePath,
+                                displayName = outFile.name,
+                                album = album,
+                            )
+                            result.put("gallery", saved)
+                        }.onFailure { err ->
+                            result.put("galleryError", err.message ?: "save failed")
+                        }
                     }
                     job.complete(result)
                 } catch (err: Throwable) {
                     cleanupResources(deleteOutput = true, safeToRecycleBitmaps = true)
-                    if (!job.isCancelled) job.fail(err.message ?: "WAV 导出失败")
+                    if (!job.isCancelled) job.fail(formatDiagnosticError("WAV 导出失败", err))
                 }
                 return@execute
             }
@@ -625,7 +818,7 @@ object VideoComposeEngine {
                     )
                 } catch (err: Throwable) {
                     cleanupResources(deleteOutput = true, safeToRecycleBitmaps = true)
-                    job.fail("Transformer 配置失败：${err.message ?: err::class.java.simpleName}")
+                    job.fail(formatDiagnosticError("Transformer 配置失败", err))
                     return@post
                 }
 
@@ -647,15 +840,39 @@ object VideoComposeEngine {
                                         exportResult.approximateDurationMs
                                     else -> 0L
                                 }
+                                val (rotationDegrees, actualVideoMime) = if (!container.isAudioOnly) {
+                                    probeOutputRotationAndMime(appContext, outFile)
+                                } else {
+                                    0 to null
+                                }
+                                val encodedW = exportResult.width
+                                val encodedH = exportResult.height
+                                val (displayW, displayH) = if (rotationDegrees == 90 || rotationDegrees == 270) {
+                                    encodedH to encodedW
+                                } else {
+                                    encodedW to encodedH
+                                }
+                                val finalWarnings = ArrayList<String>(built.warnings)
+                                if (requestedVideoMime != null && actualVideoMime != null && !actualVideoMime.equals(requestedVideoMime, ignoreCase = true)) {
+                                    finalWarnings.add(
+                                        "请求的视频编码为 $requestedVideoMime，实际编码回退为 $actualVideoMime（详见 fallbacks）。",
+                                    )
+                                }
                                 val result = JSONObject().apply {
                                     put("path", MediaPathResolver.toGuestPath(appContext, outFile))
                                     put("hostPath", outFile.absolutePath)
                                     put("container", container.id)
                                     put("bytes", outFile.length())
                                     put("durationMs", safeDurationMs)
-                                    put("width", exportResult.width)
-                                    put("height", exportResult.height)
+                                    put("width", displayW)
+                                    put("height", displayH)
+                                    if (rotationDegrees != 0) {
+                                        put("rotationDegrees", rotationDegrees)
+                                        put("encodedWidth", encodedW)
+                                        put("encodedHeight", encodedH)
+                                    }
                                     put("videoFrameCount", exportResult.videoFrameCount)
+                                    actualVideoMime?.let { put("videoMime", it) }
                                     if (exportResult.averageVideoBitrate > 0) {
                                         put("averageVideoBitrate", exportResult.averageVideoBitrate)
                                     }
@@ -665,6 +882,7 @@ object VideoComposeEngine {
                                     put("videoConversionProcess", conversionProcessName(exportResult.videoConversionProcess))
                                     put("audioConversionProcess", conversionProcessName(exportResult.audioConversionProcess))
                                     put("isHdrOutput", ColorInfo.isTransferHdr(exportResult.colorInfo))
+                                    put("hdrMode", hdrModeName(built.hdrMode))
                                     exportResult.videoEncoderName?.let { put("videoEncoder", it) }
                                     exportResult.audioEncoderName?.let { put("audioEncoder", it) }
                                     measuredLufs?.let { put("measuredInputLufs", (it * 100.0).roundToInt() / 100.0) }
@@ -678,8 +896,12 @@ object VideoComposeEngine {
                                     if (fallbacks.length() > 0) {
                                         put("fallbacks", fallbacks)
                                     }
+                                    put("timeline", built.timelinePlan.toJson())
+                                    if (finalWarnings.isNotEmpty()) {
+                                        put("warnings", JSONArray(finalWarnings))
+                                    }
                                 }
-                                if (saveToGallery && !container.isAudioOnly) {
+                                if (saveToGallery) {
                                     job.updateProgress(99, "saving_to_gallery")
                                     ioExecutor.execute {
                                         if (job.isCancelled) return@execute
@@ -708,20 +930,7 @@ object VideoComposeEngine {
                             ) {
                                 activeTransformer.set(null)
                                 cleanupResources(deleteOutput = true, safeToRecycleBitmaps = true)
-                                val detail = buildString {
-                                    append(exportException.errorCodeName)
-                                    exportException.message?.let { append(": ").append(it) }
-                                    var cause: Throwable? = exportException.cause
-                                    var depth = 0
-                                    while (cause != null && depth < 4) {
-                                        val msg = cause.message?.takeIf { it.isNotBlank() }
-                                        append(" <- ").append(cause.javaClass.simpleName)
-                                        if (msg != null) append("(").append(msg).append(")")
-                                        cause = cause.cause
-                                        depth++
-                                    }
-                                }
-                                job.fail(detail)
+                                job.fail(formatDiagnosticError("", exportException))
                             }
 
                             override fun onFallbackApplied(
@@ -784,12 +993,22 @@ object VideoComposeEngine {
                 } catch (error: Exception) {
                     activeTransformer.set(null)
                     cleanupResources(deleteOutput = true, safeToRecycleBitmaps = true)
-                    job.fail("Transformer 启动失败：${error.message}")
+                    job.fail(formatDiagnosticError("Transformer 启动失败", error))
                 }
             }
         }
 
-        return job.toJson()
+        return job.toJson().apply {
+            put("estimatedDurationMs", initialBuilt.estimatedDurationMs)
+            put("width", initialBuilt.outputWidth)
+            put("height", initialBuilt.outputHeight)
+            put("portraitEncoding", resolvePortraitEncoding(outputSpec, initialBuilt.outputWidth, initialBuilt.outputHeight, container.isAudioOnly))
+            put("hdrMode", hdrModeName(initialBuilt.hdrMode))
+            put("timeline", initialBuilt.timelinePlan.toJson())
+            if (initialBuilt.warnings.isNotEmpty()) {
+                put("warnings", JSONArray(initialBuilt.warnings))
+            }
+        }
     }
 
     private fun buildTransformerBuilder(
@@ -801,9 +1020,11 @@ object VideoComposeEngine {
         effectiveAudioMime: String?,
         hasTwoPassAudio: Boolean,
     ): Transformer.Builder {
+        val muxerTimeoutMs = outputSpec.optLong("muxerTimeoutMs", 30_000L).coerceIn(10_000L, 120_000L)
         val transformerBuilder = Transformer.Builder(appContext)
             .setLooper(transformerThread.looper)
             .setMuxerFactory(PiMuxerFactory.createTransformerMuxerFactory(container))
+            .setMaxDelayBetweenMuxerSamplesMs(muxerTimeoutMs)
 
         built.imageDecodeMaxDim?.let { maxDim ->
             val bitmapOptions = BitmapFactory.Options().apply {
@@ -827,26 +1048,66 @@ object VideoComposeEngine {
             transformerBuilder.setAudioMimeType(effectiveAudioMime)
         }
 
-        val bitrate = outputSpec.optInt("bitrate", 0)
-        val bitrateMode = normalizeBitrateMode(outputSpec.optString("bitrateMode"))
-        val iFrameIntervalSec = outputSpec.optDouble("iFrameIntervalSec", -1.0).toFloat()
-        val maxBFrames = outputSpec.optInt("maxBFrames", -1)
-        val audioBitrate = outputSpec.optInt("audioBitrate", 0)
-        val useCodecDbLite = outputSpec.optBoolean("codecDbLite", true)
+        val portraitEncoding = resolvePortraitEncoding(
+            outputSpec = outputSpec,
+            outputWidth = built.outputWidth,
+            outputHeight = built.outputHeight,
+            isAudioOnly = container.isAudioOnly,
+        )
 
-        val hasCustomVideoEncoder = !container.isAudioOnly &&
-            (bitrate > 0 || bitrateMode != null || iFrameIntervalSec > 0f || maxBFrames >= 0)
+        val explicitBitrate = outputSpec.optInt("bitrate", 0)
+        val bitrateMode = normalizeBitrateMode(outputSpec.optString("bitrateMode"))
+        val rawIFrame = outputSpec.optDouble("iFrameIntervalSec", -1.0).toFloat()
+        val explicitIFrameSec = if (rawIFrame.isNaN()) -1f else rawIFrame
+        val explicitMaxBFrames = outputSpec.optInt("maxBFrames", -1)
+        val audioBitrate = outputSpec.optInt("audioBitrate", 0)
+        // Default `codecDbLite = false` matching official Media3: avoids hardware-incompatible
+        // B-frame / temporal-layer overrides when combined with CBR or custom bitrates.
+        val useCodecDbLite = outputSpec.optBoolean("codecDbLite", false)
+        val transmuxVideo = !container.isAudioOnly && outputSpec.optBoolean("transmuxVideo", false)
+
+        val explicitPortraitEncoding = outputSpec.has("portraitEncoding") &&
+            !outputSpec.isNull("portraitEncoding") &&
+            outputSpec.optBoolean("portraitEncoding", false)
+        val userRequestedVideoEncoder = !container.isAudioOnly &&
+            (explicitBitrate > 0 || bitrateMode != null || explicitIFrameSec > 0f || explicitMaxBFrames >= 0)
         val hasCustomAudioEncoder = audioBitrate > 0
+        val canFastTrim = built.canTrimOptimize &&
+            container == PiMuxerFactory.OutputContainer.MP4 &&
+            effectiveVideoMime == null &&
+            effectiveAudioMime == null &&
+            !userRequestedVideoEncoder &&
+            !hasCustomAudioEncoder &&
+            !explicitPortraitEncoding &&
+            !hasTwoPassAudio
+
+        val applyDefaultVideoEncoder = !container.isAudioOnly && !transmuxVideo && !canFastTrim
+        val hasCustomVideoEncoder = userRequestedVideoEncoder || applyDefaultVideoEncoder
         if (hasCustomVideoEncoder || hasCustomAudioEncoder || useCodecDbLite) {
             val encBuilder = DefaultEncoderFactory.Builder(appContext)
                 .setEnableFallback(true)
                 .setEnableCodecDbLite(useCodecDbLite)
             if (hasCustomVideoEncoder) {
                 val vBuilder = VideoEncoderSettings.Builder()
-                if (bitrate > 0) vBuilder.setBitrate(bitrate.coerceIn(200_000, 100_000_000))
-                if (bitrateMode != null) vBuilder.setBitrateMode(bitrateMode)
-                if (iFrameIntervalSec > 0f) vBuilder.setiFrameIntervalSeconds(iFrameIntervalSec.coerceIn(0.25f, 30f))
-                if (maxBFrames >= 0) vBuilder.setMaxBFrames(maxBFrames.coerceIn(0, 8))
+                val targetBitrate = if (explicitBitrate > 0) {
+                    explicitBitrate.coerceIn(200_000, 100_000_000)
+                } else {
+                    computeDefaultVideoBitrate(
+                        width = built.outputWidth,
+                        height = built.outputHeight,
+                        fps = outputSpec.optDouble("frameRate", 30.0).toFloat(),
+                    )
+                }
+                vBuilder.setBitrate(targetBitrate)
+                if (bitrateMode != null) {
+                    vBuilder.setBitrateMode(bitrateMode)
+                }
+                val targetIFrame = if (explicitIFrameSec > 0f) explicitIFrameSec.coerceIn(0.25f, 30f) else 2.0f
+                vBuilder.setiFrameIntervalSeconds(targetIFrame)
+                when {
+                    explicitMaxBFrames >= 0 -> vBuilder.setMaxBFrames(explicitMaxBFrames.coerceIn(0, 8))
+                    bitrateMode == MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR -> vBuilder.setMaxBFrames(0)
+                }
                 encBuilder.setRequestedVideoEncoderSettings(vBuilder.build())
             }
             if (hasCustomAudioEncoder) {
@@ -858,19 +1119,10 @@ object VideoComposeEngine {
             transformerBuilder.setEncoderFactory(encBuilder.build())
         }
 
-        val portraitEncoding = outputSpec.optBoolean("portraitEncoding", false)
-        if (portraitEncoding && !container.isAudioOnly) {
+        if (portraitEncoding && !container.isAudioOnly && !canFastTrim) {
             transformerBuilder.setPortraitEncodingEnabled(true)
         }
         val mp4EditListTrim = outputSpec.optBoolean("mp4EditListTrim", false)
-        val canFastTrim = built.canTrimOptimize &&
-            container == PiMuxerFactory.OutputContainer.MP4 &&
-            effectiveVideoMime == null &&
-            effectiveAudioMime == null &&
-            !hasCustomVideoEncoder &&
-            !hasCustomAudioEncoder &&
-            !portraitEncoding &&
-            !hasTwoPassAudio
         if (mp4EditListTrim && canFastTrim) {
             transformerBuilder.experimentalSetMp4EditListTrimEnabled(true)
         } else if (canFastTrim) {
@@ -973,10 +1225,13 @@ object VideoComposeEngine {
         detectedPrimarySpeech: List<AudioDspMath.TimeIntervalMs> = emptyList(),
         lufsGainDb: Double? = null,
         lufsTruePeakDb: Double? = null,
+        effectiveVideoMime: String? = null,
     ): CompositionBuildResult {
+        val warnings = ArrayList<String>()
         val explicitOutW = outputSpec.optInt("width", 0)
         val explicitOutH = outputSpec.optInt("height", 0)
         val coverOutputLayout = isCoverOutputLayout(outputSpec)
+        val outputLayoutInt = parsePresentationLayout(outputSpec)
         val extraVideoTracks = if (forceRemoveVideo) null else spec.optJSONArray("videoTracks")
         val hasValidExtraVideoTrack = extraVideoTracks != null && (0 until extraVideoTracks.length()).any { idx ->
             val t = extraVideoTracks.optJSONObject(idx) ?: return@any false
@@ -993,27 +1248,60 @@ object VideoComposeEngine {
             if (gapMs < 0L) {
                 throw DeviceActionException(DeviceDenial(DeviceDenial.BAD_REQUEST, "clips[$i].gapMs 不能为负数。"))
             }
+            if (i == 0 && !forceRemoveVideo) {
+                val ignoredFirst = TransitionTimelinePlanner.parseTransition(clip.opt("transition"), "clips[0].transition")
+                if (ignoredFirst != null) {
+                    warnings.add("clips[0].transition（${ignoredFirst.type.wire}）已忽略：首片段没有前序片段。")
+                }
+            }
+            if (i == clipsJson.length() - 1 && !forceRemoveVideo) {
+                val ignoredLast = TransitionTimelinePlanner.parseTransition(clip.opt("transitionOut"), "clips[$i].transitionOut")
+                if (ignoredLast != null) {
+                    warnings.add("clips[$i].transitionOut（${ignoredLast.type.wire}）已忽略：末片段没有后续片段。")
+                }
+            }
             val transSpec = if (i > 0 && !forceRemoveVideo) {
                 val prevClip = clipsJson.optJSONObject(i - 1)
-                TransitionTimelinePlanner.parseTransition(clip.opt("transition"), "clips[$i].transition")
-                    ?: TransitionTimelinePlanner.parseTransition(prevClip?.opt("transitionOut"), "clips[${i - 1}].transitionOut")
+                val incomingT = TransitionTimelinePlanner.parseTransition(clip.opt("transition"), "clips[$i].transition")
+                val outgoingT = TransitionTimelinePlanner.parseTransition(prevClip?.opt("transitionOut"), "clips[${i - 1}].transitionOut")
+                if (incomingT != null && outgoingT != null) {
+                    warnings.add(
+                        "clips[${i - 1}].transitionOut（${outgoingT.type.wire}）与 clips[$i].transition（${incomingT.type.wire}）同时设置，已优先使用 clips[$i].transition。",
+                    )
+                }
+                val chosen = incomingT ?: outgoingT
+                if (chosen != null && gapMs > 0L) {
+                    warnings.add("clips[$i] 同时设置了 gapMs=${gapMs}ms 与转场 ${chosen.type.wire}，因存在间隙已忽略该转场。")
+                    null
+                } else {
+                    chosen
+                }
             } else {
                 null
             }
             val source = clip.optString("source").trim()
             val uri = MediaPathResolver.resolveInputUri(context, source)
             val isImage = isImageSource(context, uri, source, clip) || clip.has("freezeAtMs")
-            val speed = clip.optDouble("speed", 1.0).toFloat().takeIf { !it.isNaN() && it > 0f } ?: 1f
+            val speedSegs = parseSpeedSegments(clip.optJSONArray("speedSegments"), "clips[$i]")
+            val rawSpeed = clip.optDouble("speed", 1.0).toFloat()
+            val speed = if (speedSegs.isEmpty() && !rawSpeed.isNaN() && !rawSpeed.isInfinite() && rawSpeed > 0f) {
+                rawSpeed.coerceIn(0.1f, 16f)
+            } else {
+                1f
+            }
             val estDurMs = if (isImage) {
                 clip.optLong("durationMs", DEFAULT_IMAGE_DURATION_MS).coerceAtLeast(100L)
             } else {
-                val sMs = if (clip.has("startMs")) clip.optLong("startMs", -1L) else -1L
-                val eMs = when {
-                    clip.has("endMs") -> clip.optLong("endMs", -1L)
-                    clip.has("durationMs") -> (if (sMs >= 0L) sMs else 0L) + clip.optLong("durationMs", 0L)
-                    else -> -1L
+                val sMs = readOptionalMs(clip, "clipStartMs", "sourceStartMs", "startMs")
+                val eMs = readOptionalMs(clip, "clipEndMs", "sourceEndMs", "endMs").let { explicitEnd ->
+                    when {
+                        explicitEnd > 0L -> explicitEnd
+                        clip.has("durationMs") && !clip.isNull("durationMs") ->
+                            (if (sMs >= 0L) sMs else 0L) + clip.optLong("durationMs", 0L)
+                        else -> -1L
+                    }
                 }
-                resolveEffectiveDurationMs(context, uri, clip, sMs, eMs, speed).coerceAtLeast(100L)
+                resolveEffectiveDurationMs(context, uri, clip, sMs, eMs, speed, speedSegs).coerceAtLeast(100L)
             }
             clipTimingInputs.add(TransitionTimelinePlanner.ClipTimingInput(i, estDurMs, gapMs, transSpec))
         }
@@ -1021,26 +1309,49 @@ object VideoComposeEngine {
 
         val hasMultiTrackVideoCompositor =
             !forceRemoveVideo && (spec.optJSONObject("primaryLayout") != null || hasValidExtraVideoTrack || timelinePlan.usesDualLane)
+        val firstRawSource = clipsJson.optJSONObject(0)?.optString("source")?.trim().orEmpty()
+        val firstRawUri = firstRawSource.takeIf { it.isNotEmpty() }?.let {
+            runCatching { MediaPathResolver.resolveInputUri(context, it) }.getOrNull()
+        }
         val explicitTargetOutSize: Size? = if (forceRemoveVideo) {
             null
         } else {
             when {
                 explicitOutW > 0 && explicitOutH > 0 -> Size(roundToEven(explicitOutW), roundToEven(explicitOutH))
-                explicitOutW > 0 || explicitOutH > 0 -> {
-                    val firstSource = clipsJson.optJSONObject(0)?.optString("source")?.trim().orEmpty()
-                    val firstUri = firstSource.takeIf { it.isNotEmpty() }?.let {
-                        runCatching { MediaPathResolver.resolveInputUri(context, it) }.getOrNull()
-                    }
-                    firstUri?.let {
-                        resolveTargetOutputSize(
-                            context = context,
-                            outputSpec = outputSpec,
-                            firstClipUri = it,
-                            fallbackToSourceSize = false,
-                        )
-                    }
+                explicitOutW > 0 || explicitOutH > 0 -> firstRawUri?.let {
+                    resolveTargetOutputSize(
+                        context = context,
+                        outputSpec = outputSpec,
+                        firstClipUri = it,
+                        fallbackToSourceSize = false,
+                    )
                 }
                 else -> null
+            }
+        }
+        val globalBlurBg = if (forceRemoveVideo) {
+            null
+        } else {
+            PiGlEffects.parseBlurBackground(spec.opt("blurBackground"), "blurBackground")
+        }
+        val anyClipBlurBg = !forceRemoveVideo && (0 until clipsJson.length()).any { idx ->
+            val raw = clipsJson.optJSONObject(idx)?.opt("blurBackground")
+            raw != null && raw !== JSONObject.NULL && raw != false
+        }
+        val clipCanvasTargetSize: Size? = if (forceRemoveVideo) {
+            null
+        } else {
+            explicitTargetOutSize ?: if (hasMultiTrackVideoCompositor || globalBlurBg != null || anyClipBlurBg) {
+                firstRawUri?.let {
+                    resolveTargetOutputSize(
+                        context = context,
+                        outputSpec = outputSpec,
+                        firstClipUri = it,
+                        fallbackToSourceSize = true,
+                    )
+                }
+            } else {
+                null
             }
         }
         val clipPreBlurTargetSize = if (!hasMultiTrackVideoCompositor) explicitTargetOutSize else null
@@ -1064,17 +1375,20 @@ object VideoComposeEngine {
                     continue
                 }
             }
+            // Media3 per-clip GlEffects receive TIMELINE-GLOBAL presentationTimeUs (offsetToAddUs
+            // already applied by ExternalTextureManager / BitmapTextureManager), and
+            // TransitionMaskGlEffect self-gates cleanly outside [windowStartUs, windowEndUs]
+            // without TimestampWrapper (avoiding TexturePool leaks / MUXING_TIMEOUT).
             val transitionVideoEffects = slot.shaderAttachments.map { att ->
-                val glEffect = PiGlEffects.TransitionMaskGlEffect(
+                PiGlEffects.TransitionMaskGlEffect(
                     kind = att.kind,
-                    startUs = att.localStartUs,
-                    endUs = att.localEndUs,
+                    startUs = att.windowStartUs,
+                    endUs = att.windowEndUs,
                     easing = att.easing,
                     feather = att.feather,
                     isOutgoing = att.isOutgoing,
                     customFragment = att.customFragment,
                 )
-                TimestampWrapper(glEffect, att.localStartUs, att.localEndUs)
             }
             val builtClip = buildClip(
                 context = context,
@@ -1084,8 +1398,14 @@ object VideoComposeEngine {
                 trackedBitmaps = overlayBitmaps,
                 trackedTempFiles = tempFiles,
                 preBlurTargetOutSize = clipPreBlurTargetSize,
+                blurFillTargetOutSize = clipCanvasTargetSize,
+                globalBlurBg = globalBlurBg,
+                forceNormalizeToSize = if (hasMultiTrackVideoCompositor) clipCanvasTargetSize else null,
+                outputLayout = outputLayoutInt,
                 coverOutputLayout = coverOutputLayout,
                 forceRemoveVideo = forceRemoveVideo,
+                clipTimelineStartUs = slot.timelineStartMs * 1000L,
+                premultiplyAlphaToRgb = !hasMultiTrackVideoCompositor,
                 extraVideoEffects = transitionVideoEffects,
                 extraAudioFadeInMs = slot.audioFadeInMs,
                 extraAudioFadeOutMs = slot.audioFadeOutMs,
@@ -1096,12 +1416,243 @@ object VideoComposeEngine {
             primaryClips.add(effectiveLeadingGapMs to builtClip)
         }
         val estimatedPrimaryDurationMs = timelinePlan.totalDurationMs
+        val gapFps = outputSpec.optInt("frameRate", DEFAULT_IMAGE_FRAME_RATE).coerceIn(1, 120)
 
         val allRemoveVideo = forceRemoveVideo || primaryClips.all { it.second.removeVideo }
         val allRemoveAudio = primaryClips.all { it.second.removeAudio || it.second.isImage }
-        val sequences = ArrayList<EditedMediaItemSequence>()
+        val usesDualLaneVideo = timelinePlan.usesDualLane && !allRemoveVideo
 
-        if (timelinePlan.usesDualLane && !allRemoveVideo) {
+        val allVideoClips = ArrayList<ClipBuildResult>()
+        for ((_, clipRes) in primaryClips) {
+            if (!clipRes.removeVideo) allVideoClips.add(clipRes)
+        }
+
+        // Media3 `DefaultCompositorGlProgram.drawFrame` iterates `size - 1 downTo 0`, so LOWER
+        // `inputId` (`Composition.sequences` index) renders ON TOP, and `sequences[0]` drives the
+        // master clock (must span the full timeline and must never be looping).
+        // Therefore we place ALL video sequences FIRST in top-to-bottom Z-order:
+        //   1. `videoTracks[K-1 .. 0]` (PiP / overlays on top, capped/unrolled/padded to timeline)
+        //   2. `primary` (Lane 0 then Lane 1 if dual-lane transitions, else single primary sequence)
+        //   3. optional transparent backdrop (only when standalone `primaryLayout` needs >= 2 video inputs)
+        //   4. `audioTracks` LAST (zero interference with video compositor inputIds).
+        val sequences = ArrayList<EditedMediaItemSequence>()
+        val trackOverlayMap = LinkedHashMap<Int, (Long) -> OverlaySettings>()
+        val hiddenOverlaySettings = StaticOverlaySettings.Builder().setAlphaScale(0f).build()
+
+        data class BuiltVideoTrack(
+            val sequence: EditedMediaItemSequence,
+            val evaluator: (Long) -> OverlaySettings,
+            val endMs: Long,
+        )
+        val builtVideoTracks = ArrayList<BuiltVideoTrack>()
+        if (extraVideoTracks != null && !allRemoveVideo) {
+            for (i in 0 until extraVideoTracks.length()) {
+                val track = extraVideoTracks.optJSONObject(i) ?: continue
+                val trackClips = track.optJSONArray("clips")
+                val isShorthand = (trackClips == null || trackClips.length() == 0) && track.optString("source").isNotBlank()
+                if ((trackClips == null || trackClips.length() == 0) && !isShorthand) continue
+
+                val trackGapMs = readOptionalMs(track, "timelineStartMs", "insertAtMs", "gapMs").let {
+                    if (it == -1L) 0L else it
+                }
+                if (trackGapMs < 0L) {
+                    throw DeviceActionException(DeviceDenial(DeviceDenial.BAD_REQUEST, "videoTracks[$i].gapMs 不能为负数。"))
+                }
+                val isLooping = track.optBoolean("loop", false)
+                val extendVideo = track.optBoolean("extendVideo", false)
+                val targetTimelineMs = estimatedPrimaryDurationMs.coerceAtLeast(0L)
+                if (!extendVideo && targetTimelineMs > 0L && trackGapMs >= targetTimelineMs) {
+                    warnings.add("videoTracks[$i] 起点（${trackGapMs}ms）超出主轨总时长（${targetTimelineMs}ms），已自动跳过。")
+                    continue
+                }
+
+                val seqItems = ArrayList<EditedMediaItem>()
+                val activeRangesUs = ArrayList<Pair<Long, Long>>()
+                var hasInternalGaps = false
+                var trackHasAudio = false
+                var cursorMs = 0L
+
+                if (trackGapMs > 0L) {
+                    seqItems.add(
+                        buildTransparentVideoGapItem(
+                            context = context,
+                            durationMs = trackGapMs,
+                            trackedTempFiles = tempFiles,
+                            targetSize = clipCanvasTargetSize,
+                            gapFps = gapFps,
+                        ),
+                    )
+                    cursorMs = trackGapMs
+                }
+
+                val maxPasses = if (isLooping && targetTimelineMs > 0L) 128 else 1
+                var pass = 0
+                while (pass < maxPasses) {
+                    val passStartCursorMs = cursorMs
+                    if (!isShorthand && trackClips != null) {
+                        for (j in 0 until trackClips.length()) {
+                            val c = trackClips.optJSONObject(j) ?: continue
+                            val g = c.optLong("gapMs", 0L)
+                            if (g < 0L) {
+                                throw DeviceActionException(
+                                    DeviceDenial(DeviceDenial.BAD_REQUEST, "videoTracks[$i].clips[$j].gapMs 不能为负数。"),
+                                )
+                            }
+                            if (!extendVideo && targetTimelineMs > 0L && cursorMs >= targetTimelineMs) break
+                            if (g > 0L) {
+                                val cappedGap = if (!extendVideo && targetTimelineMs > 0L) {
+                                    minOf(g, (targetTimelineMs - cursorMs).coerceAtLeast(0L))
+                                } else {
+                                    g
+                                }
+                                if (cappedGap > 0L) {
+                                    hasInternalGaps = true
+                                    seqItems.add(
+                                        buildTransparentVideoGapItem(
+                                            context = context,
+                                            durationMs = cappedGap,
+                                            trackedTempFiles = tempFiles,
+                                            targetSize = clipCanvasTargetSize,
+                                            gapFps = gapFps,
+                                        ),
+                                    )
+                                    cursorMs += cappedGap
+                                }
+                            }
+                            val remainingMs = if ((!extendVideo || isLooping) && targetTimelineMs > 0L) {
+                                (targetTimelineMs - cursorMs).coerceAtLeast(0L)
+                            } else {
+                                null
+                            }
+                            if (remainingMs != null && remainingMs <= 0L) break
+                            val builtTrackClip = buildClip(
+                                context = context,
+                                clip = c,
+                                applyTransform = true,
+                                label = "videoTracks[$i].clips[$j]",
+                                trackedBitmaps = overlayBitmaps,
+                                trackedTempFiles = tempFiles,
+                                aspectFitToCanvasSize = clipCanvasTargetSize,
+                                clipTimelineStartUs = cursorMs * 1000L,
+                                premultiplyAlphaToRgb = false,
+                                maxDurationMs = remainingMs,
+                            )
+                            val durMs = builtTrackClip.estimatedDurationMs.coerceAtLeast(33L)
+                            val startUs = cursorMs * 1000L
+                            cursorMs += durMs
+                            activeRangesUs.add(startUs to (cursorMs * 1000L))
+                            seqItems.add(builtTrackClip.item)
+                            if (!builtTrackClip.removeAudio && !builtTrackClip.isImage) trackHasAudio = true
+                            if (pass == 0 && !builtTrackClip.removeVideo) allVideoClips.add(builtTrackClip)
+                        }
+                    } else {
+                        val remainingMs = if ((!extendVideo || isLooping) && targetTimelineMs > 0L) {
+                            (targetTimelineMs - cursorMs).coerceAtLeast(0L)
+                        } else {
+                            null
+                        }
+                        if (remainingMs == null || remainingMs > 0L) {
+                            val builtTrackClip = buildClip(
+                                context = context,
+                                clip = track,
+                                applyTransform = false,
+                                isVideoTrackShorthand = true,
+                                label = "videoTracks[$i]",
+                                trackedBitmaps = overlayBitmaps,
+                                trackedTempFiles = tempFiles,
+                                aspectFitToCanvasSize = clipCanvasTargetSize,
+                                clipTimelineStartUs = cursorMs * 1000L,
+                                premultiplyAlphaToRgb = false,
+                                maxDurationMs = remainingMs,
+                            )
+                            val durMs = builtTrackClip.estimatedDurationMs.coerceAtLeast(33L)
+                            val startUs = cursorMs * 1000L
+                            cursorMs += durMs
+                            activeRangesUs.add(startUs to (cursorMs * 1000L))
+                            seqItems.add(builtTrackClip.item)
+                            if (!builtTrackClip.removeAudio && !builtTrackClip.isImage) trackHasAudio = true
+                            if (pass == 0 && !builtTrackClip.removeVideo) allVideoClips.add(builtTrackClip)
+                        }
+                    }
+                    pass++
+                    if (!isLooping || targetTimelineMs <= 0L || cursorMs >= targetTimelineMs || cursorMs <= passStartCursorMs) {
+                        break
+                    }
+                }
+
+                if (activeRangesUs.isEmpty()) continue
+
+                val trailingGapMs = if (targetTimelineMs > 0L && cursorMs < targetTimelineMs) {
+                    targetTimelineMs - cursorMs
+                } else {
+                    0L
+                }
+                if (trailingGapMs > 0L) {
+                    seqItems.add(
+                        buildTransparentVideoGapItem(
+                            context = context,
+                            durationMs = trailingGapMs,
+                            trackedTempFiles = tempFiles,
+                            targetSize = clipCanvasTargetSize,
+                            gapFps = gapFps,
+                        ),
+                    )
+                    cursorMs += trailingGapMs
+                }
+
+                val trackTypes = if (trackHasAudio) {
+                    setOf(C.TRACK_TYPE_VIDEO, C.TRACK_TYPE_AUDIO)
+                } else {
+                    setOf(C.TRACK_TYPE_VIDEO)
+                }
+                val trackSeqBuilder = EditedMediaItemSequence.Builder(trackTypes)
+                for (item in seqItems) {
+                    trackSeqBuilder.addItem(item)
+                }
+
+                val baseTrackEval = buildTrackOverlayEvaluator(track, defaultScale = 0.5, label = "videoTracks[$i]")
+                val needsGapGating = trackGapMs > 0L || hasInternalGaps || trailingGapMs > 0L
+                val gatedTrackEval: (Long) -> OverlaySettings = if (!needsGapGating) {
+                    baseTrackEval
+                } else {
+                    val rangesSnapshot = activeRangesUs.toList()
+                    val lastExtendsToEnd = trailingGapMs == 0L
+                    { timeUs ->
+                        var active = false
+                        for (idx in rangesSnapshot.indices) {
+                            val (sUs, eUs) = rangesSnapshot[idx]
+                            val effectiveEnd = if (lastExtendsToEnd && idx == rangesSnapshot.lastIndex) Long.MAX_VALUE else eUs
+                            if (timeUs in sUs..effectiveEnd) {
+                                active = true
+                                break
+                            }
+                        }
+                        if (active) baseTrackEval(timeUs) else hiddenOverlaySettings
+                    }
+                }
+                builtVideoTracks.add(BuiltVideoTrack(trackSeqBuilder.build(), gatedTrackEval, cursorMs))
+            }
+        }
+
+        // 1. Add videoTracks in REVERSE order so later videoTracks draw on top of earlier ones,
+        //    and ALL videoTracks draw on top of primary!
+        for (bt in builtVideoTracks.asReversed()) {
+            val inputId = sequences.size
+            sequences.add(bt.sequence)
+            trackOverlayMap[inputId] = bt.evaluator
+        }
+
+        // Optional primaryLayout allows static or keyframed split-screen positioning of primary lane(s).
+        val basePrimaryEval = if (!allRemoveVideo) {
+            spec.optJSONObject("primaryLayout")?.let { primaryLayout ->
+                buildTrackOverlayEvaluator(primaryLayout, defaultScale = 1.0, label = "primaryLayout")
+            }
+        } else {
+            null
+        }
+
+        // 2. Add primary sequence(s) below videoTracks.
+        if (usesDualLaneVideo) {
             val lane0Slots = timelinePlan.slots.filter { it.lane == 0 }
             val lane1Slots = timelinePlan.slots.filter { it.lane == 1 }
             val lane0Types = if (lane0Slots.all { primaryClips[it.clipIndex].second.removeAudio || primaryClips[it.clipIndex].second.isImage }) {
@@ -1114,18 +1665,49 @@ object VideoComposeEngine {
             } else {
                 setOf(C.TRACK_TYPE_VIDEO, C.TRACK_TYPE_AUDIO)
             }
+            fun appendTransparentGap(builder: EditedMediaItemSequence.Builder, gapMs: Long) {
+                if (gapMs <= 0L) return
+                builder.addItem(
+                    buildTransparentVideoGapItem(
+                        context = context,
+                        durationMs = gapMs,
+                        trackedTempFiles = tempFiles,
+                        targetSize = clipCanvasTargetSize,
+                        gapFps = gapFps,
+                    ),
+                )
+            }
             val seq0 = EditedMediaItemSequence.Builder(lane0Types)
             for (slot in lane0Slots) {
-                if (slot.leadingGapMs > 0L) seq0.addGap(slot.leadingGapMs * 1000L)
+                appendTransparentGap(seq0, slot.leadingGapMs)
                 seq0.addItem(primaryClips[slot.clipIndex].second.item)
             }
+            // Pad Lane 0 to totalDurationMs so Media3's master clock NEVER terminates early
+            // and discards the trailing clip on Lane 1!
+            appendTransparentGap(seq0, timelinePlan.lane0TrailingGapMs)
             val seq1 = EditedMediaItemSequence.Builder(lane1Types)
             for (slot in lane1Slots) {
-                if (slot.leadingGapMs > 0L) seq1.addGap(slot.leadingGapMs * 1000L)
+                appendTransparentGap(seq1, slot.leadingGapMs)
                 seq1.addItem(primaryClips[slot.clipIndex].second.item)
             }
+            appendTransparentGap(seq1, timelinePlan.lane1TrailingGapMs)
+
+            val lane0InputId = sequences.size
             sequences.add(seq0.build())
+            val lane1InputId = sequences.size
             sequences.add(seq1.build())
+            trackOverlayMap[lane0InputId] = TransitionTimelinePlanner.buildLaneOverlayEvaluator(
+                lane = 0,
+                windows = timelinePlan.windows,
+                slots = timelinePlan.slots,
+                baseEvaluator = basePrimaryEval,
+            )
+            trackOverlayMap[lane1InputId] = TransitionTimelinePlanner.buildLaneOverlayEvaluator(
+                lane = 1,
+                windows = timelinePlan.windows,
+                slots = timelinePlan.slots,
+                baseEvaluator = basePrimaryEval,
+            )
         } else {
             val primaryTrackTypes = when {
                 allRemoveVideo -> setOf(C.TRACK_TYPE_AUDIO)
@@ -1135,13 +1717,52 @@ object VideoComposeEngine {
             if (primaryClips.isNotEmpty()) {
                 val primarySeqBuilder = EditedMediaItemSequence.Builder(primaryTrackTypes)
                 for ((gapMs, builtClip) in primaryClips) {
-                    if (gapMs > 0L) primarySeqBuilder.addGap(gapMs * 1000L)
+                    if (gapMs > 0L) {
+                        if (!allRemoveVideo) {
+                            primarySeqBuilder.addItem(
+                                buildTransparentVideoGapItem(
+                                    context = context,
+                                    durationMs = gapMs,
+                                    trackedTempFiles = tempFiles,
+                                    targetSize = clipCanvasTargetSize,
+                                    gapFps = gapFps,
+                                ),
+                            )
+                        } else {
+                            primarySeqBuilder.addGap(gapMs * 1000L)
+                        }
+                    }
                     primarySeqBuilder.addItem(builtClip.item)
                 }
+                val primaryInputId = sequences.size
                 sequences.add(primarySeqBuilder.build())
+                if (basePrimaryEval != null) {
+                    trackOverlayMap[primaryInputId] = basePrimaryEval
+                    // 3. Standalone primaryLayout without extra videoTracks/transitions needs a
+                    //    2nd video sequence so Media3 uses MultipleInputVideoGraph instead of
+                    //    SingleInputVideoGraph (which rejects non-DEFAULT VideoCompositorSettings).
+                    if (builtVideoTracks.isEmpty() && !allRemoveVideo) {
+                        val backdropDurationMs = estimatedPrimaryDurationMs.coerceAtLeast(100L)
+                        val backdropSeq = EditedMediaItemSequence.Builder(setOf(C.TRACK_TYPE_VIDEO))
+                            .addItem(
+                                buildTransparentVideoGapItem(
+                                    context = context,
+                                    durationMs = backdropDurationMs,
+                                    trackedTempFiles = tempFiles,
+                                    targetSize = clipCanvasTargetSize,
+                                    gapFps = gapFps,
+                                ),
+                            )
+                            .build()
+                        val backdropInputId = sequences.size
+                        sequences.add(backdropSeq)
+                        trackOverlayMap[backdropInputId] = { hiddenOverlaySettings }
+                    }
+                }
             }
         }
 
+        // 4. Append audioTracks LAST so video compositor inputIds stay cleanly aligned.
         var hasExtraAudioTracks = false
         var hasAudioTrackEffects = false
         val audioTracks = spec.optJSONArray("audioTracks")
@@ -1151,11 +1772,55 @@ object VideoComposeEngine {
                 val source = track.optString("source").trim()
                 if (source.isEmpty()) continue
                 val uri = MediaPathResolver.resolveInputUri(context, source)
-                val itemBuilder = MediaItem.Builder().setUri(uri)
-                val (startMs, endMs) = validateAndApplyClipping(itemBuilder, track, "audioTracks[$i]")
-                val gapMs = track.optLong("gapMs", 0L)
+                val gapMs = readOptionalMs(track, "timelineStartMs", "insertAtMs", "gapMs").let { if (it < -1L) it else if (it == -1L) 0L else it }
                 if (gapMs < 0L) {
-                    throw DeviceActionException(DeviceDenial(DeviceDenial.BAD_REQUEST, "audioTracks[$i].gapMs 不能为负数。"))
+                    throw DeviceActionException(DeviceDenial(DeviceDenial.BAD_REQUEST, "audioTracks[$i].gapMs/timelineStartMs 不能为负数。"))
+                }
+                val isLooping = track.optBoolean("loop", false)
+                val extendVideo = track.optBoolean("extendVideo", false)
+                val trimToVideo = if (track.has("trimToVideo") && !track.isNull("trimToVideo")) {
+                    track.optBoolean("trimToVideo", true)
+                } else {
+                    !extendVideo
+                }
+                val timelineEndMs = readOptionalMs(track, "timelineEndMs")
+                if (timelineEndMs >= 0L && timelineEndMs <= gapMs) {
+                    throw DeviceActionException(
+                        DeviceDenial(DeviceDenial.BAD_REQUEST, "audioTracks[$i].timelineEndMs($timelineEndMs) 必须大于起点($gapMs)。"),
+                    )
+                }
+
+                // Compute optional max playable duration so BGM tracks do not silently extend the video timeline.
+                var maxPlayableMs: Long? = null
+                if (timelineEndMs > 0L) {
+                    maxPlayableMs = (timelineEndMs - gapMs).coerceAtLeast(0L)
+                }
+                if (trimToVideo && !allRemoveVideo && estimatedPrimaryDurationMs > 0L) {
+                    val videoRemaining = (estimatedPrimaryDurationMs - gapMs).coerceAtLeast(0L)
+                    maxPlayableMs = if (maxPlayableMs != null) minOf(maxPlayableMs, videoRemaining) else videoRemaining
+                }
+                if (!isLooping && maxPlayableMs != null && maxPlayableMs <= 0L) {
+                    warnings.add("audioTracks[$i] 起点（${gapMs}ms）超出视频总时长（${estimatedPrimaryDurationMs}ms），已自动跳过。")
+                    continue
+                }
+
+                val itemBuilder = MediaItem.Builder().setUri(uri)
+                val (startMs, rawEndMs) = validateAndApplyClipping(
+                    itemBuilder = itemBuilder,
+                    obj = track,
+                    label = "audioTracks[$i]",
+                    rejectForImage = false,
+                    allowDurationAsEnd = true,
+                    maxClipDurationMs = if (!isLooping) maxPlayableMs else null,
+                )
+                val effectiveAudioDurMs = run {
+                    val clipDur = resolveEffectiveDurationMs(context, uri, track, startMs, rawEndMs, 1f)
+                    when {
+                        isLooping && maxPlayableMs != null -> maxPlayableMs
+                        clipDur > 0L && maxPlayableMs != null -> minOf(clipDur, maxPlayableMs)
+                        clipDur > 0L -> clipDur
+                        else -> maxPlayableMs ?: -1L
+                    }
                 }
 
                 // Parse optional autoDuck (broadband GainProcessor keyframes or pro Dynamic EQ mid-carve)
@@ -1204,9 +1869,10 @@ object VideoComposeEngine {
                     uri = uri,
                     spec = track,
                     startMs = startMs,
-                    endMs = endMs,
+                    endMs = rawEndMs,
                     speed = 1f,
                     label = "audioTracks[$i]",
+                    overrideTotalDurationMs = effectiveAudioDurMs.takeIf { it > 0L },
                     extraGainKeyframes = autoDuckGainKfs,
                     extraMasteringProcessors = listOfNotNull(dynamicEqDuckProcessor),
                 )
@@ -1219,106 +1885,11 @@ object VideoComposeEngine {
                 val seqBuilder = EditedMediaItemSequence.Builder(setOf(C.TRACK_TYPE_AUDIO))
                 if (gapMs > 0L) seqBuilder.addGap(gapMs * 1000L)
                 seqBuilder.addItem(edited)
-                if (track.optBoolean("loop", false)) {
+                if (isLooping) {
                     seqBuilder.setIsLooping(true)
                 }
                 sequences.add(seqBuilder.build())
                 hasExtraAudioTracks = true
-            }
-        }
-
-        // Video compositor inputId counts video sequences only.
-        val trackOverlayMap = LinkedHashMap<Int, (Long) -> OverlaySettings>()
-        val usesDualLaneVideo = timelinePlan.usesDualLane && !allRemoveVideo
-        var videoInputIndex = when {
-            allRemoveVideo -> 0
-            usesDualLaneVideo -> 2
-            else -> 1
-        }
-
-        // Optional primaryLayout allows static or keyframed split-screen positioning of primary lane(s).
-        val basePrimaryEval = if (!allRemoveVideo) {
-            spec.optJSONObject("primaryLayout")?.let { primaryLayout ->
-                buildTrackOverlayEvaluator(primaryLayout, defaultScale = 1.0, label = "primaryLayout")
-            }
-        } else {
-            null
-        }
-        if (usesDualLaneVideo) {
-            trackOverlayMap[0] = TransitionTimelinePlanner.buildLaneOverlayEvaluator(0, timelinePlan.windows, basePrimaryEval)
-            trackOverlayMap[1] = TransitionTimelinePlanner.buildLaneOverlayEvaluator(1, timelinePlan.windows, basePrimaryEval)
-        } else if (basePrimaryEval != null) {
-            trackOverlayMap[0] = basePrimaryEval
-        }
-
-        val allVideoClips = ArrayList<ClipBuildResult>()
-        for ((_, clipRes) in primaryClips) {
-            if (!clipRes.removeVideo) allVideoClips.add(clipRes)
-        }
-
-        if (extraVideoTracks != null) {
-            for (i in 0 until extraVideoTracks.length()) {
-                val track = extraVideoTracks.optJSONObject(i) ?: continue
-                val trackClips = track.optJSONArray("clips")
-                val builtTrackClips = ArrayList<Pair<Long, ClipBuildResult>>()
-                if (trackClips != null && trackClips.length() > 0) {
-                    for (j in 0 until trackClips.length()) {
-                        val c = trackClips.optJSONObject(j) ?: continue
-                        val g = c.optLong("gapMs", 0L)
-                        if (g < 0L) {
-                            throw DeviceActionException(
-                                DeviceDenial(DeviceDenial.BAD_REQUEST, "videoTracks[$i].clips[$j].gapMs 不能为负数。"),
-                            )
-                        }
-                        builtTrackClips.add(
-                            g to buildClip(
-                                context = context,
-                                clip = c,
-                                applyTransform = true,
-                                label = "videoTracks[$i].clips[$j]",
-                                trackedBitmaps = overlayBitmaps,
-                                trackedTempFiles = tempFiles,
-                            ),
-                        )
-                    }
-                } else if (track.optString("source").isNotBlank()) {
-                    builtTrackClips.add(
-                        0L to buildClip(
-                            context = context,
-                            clip = track,
-                            applyTransform = false,
-                            label = "videoTracks[$i]",
-                            trackedBitmaps = overlayBitmaps,
-                            trackedTempFiles = tempFiles,
-                        ),
-                    )
-                } else {
-                    continue
-                }
-                if (builtTrackClips.isEmpty()) continue
-
-                val trackAllNoAudio = builtTrackClips.all { it.second.removeAudio || it.second.isImage }
-                val trackTypes = if (trackAllNoAudio) {
-                    setOf(C.TRACK_TYPE_VIDEO)
-                } else {
-                    setOf(C.TRACK_TYPE_VIDEO, C.TRACK_TYPE_AUDIO)
-                }
-                val trackSeqBuilder = EditedMediaItemSequence.Builder(trackTypes)
-                val trackGapMs = track.optLong("gapMs", 0L)
-                if (trackGapMs < 0L) {
-                    throw DeviceActionException(DeviceDenial(DeviceDenial.BAD_REQUEST, "videoTracks[$i].gapMs 不能为负数。"))
-                }
-                if (trackGapMs > 0L) trackSeqBuilder.addGap(trackGapMs * 1000L)
-                for ((g, builtClip) in builtTrackClips) {
-                    if (g > 0L) trackSeqBuilder.addGap(g * 1000L)
-                    trackSeqBuilder.addItem(builtClip.item)
-                    if (!builtClip.removeVideo) allVideoClips.add(builtClip)
-                }
-                if (track.optBoolean("loop", false)) trackSeqBuilder.setIsLooping(true)
-
-                val inputId = videoInputIndex++
-                sequences.add(trackSeqBuilder.build())
-                trackOverlayMap[inputId] = buildTrackOverlayEvaluator(track, defaultScale = 0.5, label = "videoTracks[$i]")
             }
         }
 
@@ -1345,31 +1916,12 @@ object VideoComposeEngine {
             )
         }
 
+        val overlaysJson = if (allRemoveVideo) null else spec.optJSONArray("overlays")
+        val hasAnySdrOverlay = overlaysJson != null && overlaysJson.length() > 0
+
         if (!allRemoveVideo) {
             val resampling = outputSpec.optString("resampling").trim().lowercase()
-            val compositionBlurBg = parseBlurBackground(spec.opt("blurBackground"), "blurBackground")
-            var lanczosApplied = false
-            if (compositionBlurBg != null) {
-                if (trackOverlayMap.isEmpty() && targetOutSize != null) {
-                    if (resampling == "lanczos" && !coverOutputLayout) {
-                        compositionVideoEffects.add(LanczosResample.scaleToFit(targetOutSize.width, targetOutSize.height))
-                        lanczosApplied = true
-                    } else {
-                        val (srcW, srcH) = probeMediaDimensions(context, firstClipUri)
-                        computePreBlurShortSide(
-                            inputWidth = srcW,
-                            inputHeight = srcH,
-                            targetOutWidth = targetOutSize.width,
-                            targetOutHeight = targetOutSize.height,
-                            coverOutput = coverOutputLayout,
-                        )?.let { preShort ->
-                            compositionVideoEffects.add(Presentation.createForShortSide(preShort))
-                        }
-                    }
-                }
-                compositionVideoEffects.add(compositionBlurBg)
-            }
-            if (resampling == "lanczos" && targetOutSize != null && !lanczosApplied) {
+            if (resampling == "lanczos" && targetOutSize != null && !hasMultiTrackVideoCompositor && globalBlurBg == null) {
                 compositionVideoEffects.add(LanczosResample.scaleToFit(targetOutSize.width, targetOutSize.height))
             }
             buildPresentation(
@@ -1380,7 +1932,7 @@ object VideoComposeEngine {
             )?.let { compositionVideoEffects.add(it) }
 
             val outputFps = outputSpec.optDouble("frameRate", 0.0).toFloat()
-            if (outputFps > 0f) {
+            if (!outputFps.isNaN() && outputFps > 0f) {
                 compositionVideoEffects.add(SafeFrameDropEffect(outputFps.coerceIn(1f, 120f)))
             }
             spec.optString("lut").trim().takeIf { it.isNotEmpty() }?.let { lutPath ->
@@ -1389,26 +1941,26 @@ object VideoComposeEngine {
             PiGlEffects.parseCinemaColorGrade(spec.optJSONObject("colorGrade"), "colorGrade")?.let {
                 compositionVideoEffects.add(it)
             }
-            PiGlEffects.parseChromaKey(spec.opt("chromaKey"), "chromaKey")?.let {
+            PiGlEffects.parseChromaKey(spec.opt("chromaKey"), "chromaKey", premultiplyRgb = true)?.let {
                 compositionVideoEffects.add(it)
             }
-            PiGlEffects.parseLumaKey(spec.opt("lumaKey"), "lumaKey")?.let {
+            PiGlEffects.parseLumaKey(spec.opt("lumaKey"), "lumaKey", premultiplyRgb = true)?.let {
                 compositionVideoEffects.add(it)
             }
-            PiGlEffects.parseShapeMask(spec.optJSONObject("mask"), "mask")?.let {
+            PiGlEffects.parseShapeMask(spec.optJSONObject("mask"), "mask", premultiplyRgb = true)?.let {
                 compositionVideoEffects.add(it)
             }
             compositionVideoEffects.addAll(
                 buildOverlayEffects(
                     context = context,
-                    overlaysJson = spec.optJSONArray("overlays"),
+                    overlaysJson = overlaysJson,
                     trackedBitmaps = overlayBitmaps,
                     totalDurationMs = estimatedPrimaryDurationMs,
                     targetOutSize = targetOutSize,
                 ),
             )
             spec.optJSONObject("glsl")?.let { glsl ->
-                compositionVideoEffects.add(wrapWithOptionalTimestamp(parseGlslEffect(glsl), glsl, "glsl"))
+                compositionVideoEffects.add(parseGlslEffect(glsl, "glsl", baseTimelineUs = 0L))
             }
         }
 
@@ -1427,8 +1979,8 @@ object VideoComposeEngine {
                 ),
             )
         }
-        // Apply 2-pass LUFS makeup gain in 64-bit Double inside LookaheadTruePeakLimiterProcessor
-        // so positive gain NEVER hits Media3 GainProcessor's unclamped 16-bit integer wrap-around!
+        // Apply 2-pass LUFS makeup gain (or standalone truePeakLimitDb) in 64-bit Double inside
+        // LookaheadTruePeakLimiterProcessor so positive gain NEVER hits 16-bit integer wrap-around!
         if (lufsTruePeakDb != null) {
             val effectivePreGainDb = lufsGainDb?.takeIf { abs(it) > 0.05 } ?: 0.0
             compositionAudioProcessors.add(
@@ -1494,7 +2046,7 @@ object VideoComposeEngine {
             compBuilder.setVideoCompositorSettings(
                 object : VideoCompositorSettings {
                     override fun getOutputSize(inputSizes: List<Size>): Size =
-                        targetOutSize ?: inputSizes.firstOrNull() ?: Size(1080, 1920)
+                        targetOutSize ?: inputSizes.maxByOrNull { it.width * it.height } ?: Size(1080, 1920)
                     override fun getOverlaySettings(inputId: Int, presentationTimeUs: Long): OverlaySettings =
                         trackOverlayMap[inputId]?.invoke(presentationTimeUs) ?: defaultSettings
                 },
@@ -1519,10 +2071,24 @@ object VideoComposeEngine {
         } else {
             false
         }
+        val requestedSdrCodec = effectiveVideoMime == MimeTypes.VIDEO_H264 || effectiveVideoMime == MimeTypes.VIDEO_VP8
+        val autoToneMapToSdr = !transmuxVideo && !allRemoveVideo && (
+            hasMixedHdrAndSdr ||
+                requestedSdrCodec ||
+                hasMultiTrackVideoCompositor ||
+                hasAnySdrOverlay
+            )
         val hdrMode = resolveHdrMode(
             raw = rawHdrMode,
-            autoToneMapMixedHdr = hasMixedHdrAndSdr,
+            autoToneMapToSdr = autoToneMapToSdr,
         )
+        if (rawHdrMode.lowercase(Locale.US) in setOf("keep", "keep_hdr", "hdr") &&
+            (requestedSdrCodec || hasMultiTrackVideoCompositor || hasAnySdrOverlay)
+        ) {
+            warnings.add(
+                "已显式指定 hdrMode=keep_hdr：若输入包含 HDR 素材，H.264 会自动回退为 HEVC，且多轨转场/Canvas 字幕在 HDR 模式下可能不兼容；建议改为 tone_map_opengl 或留空自动处理。",
+            )
+        }
         compBuilder.setHdrMode(hdrMode)
         val retainUltraHdr = outputSpec.optBoolean("retainUltraHdr", false)
         if (retainUltraHdr) {
@@ -1551,7 +2117,7 @@ object VideoComposeEngine {
             .filter { it.isImage }
             .maxOfOrNull { it.maxSourceZoom }
             ?: 1f
-        val imageDecodeMaxDim = if (!hasMultiTrackVideoCompositor && anyVideoImage && !retainUltraHdr && explicitTargetOutSize != null) {
+        val imageDecodeMaxDim = if (!hasValidExtraVideoTrack && anyVideoImage && !retainUltraHdr && explicitTargetOutSize != null) {
             computeImageDecodeMaxDimension(
                 targetOutWidth = explicitTargetOutSize.width,
                 targetOutHeight = explicitTargetOutSize.height,
@@ -1579,6 +2145,9 @@ object VideoComposeEngine {
             isAudioOnly = allRemoveVideo,
             primarySpeechRanges = detectedPrimarySpeech,
             appliedLufsGainDb = lufsGainDb,
+            timelinePlan = timelinePlan,
+            warnings = warnings,
+            hdrMode = hdrMode,
         )
     }
 
@@ -1590,8 +2159,17 @@ object VideoComposeEngine {
         trackedBitmaps: MutableList<Bitmap>,
         trackedTempFiles: MutableList<File> = ArrayList(),
         preBlurTargetOutSize: Size? = null,
+        blurFillTargetOutSize: Size? = null,
+        globalBlurBg: PiGlEffects.BlurBackgroundConfig? = null,
+        forceNormalizeToSize: Size? = null,
+        aspectFitToCanvasSize: Size? = null,
+        outputLayout: Int = Presentation.LAYOUT_SCALE_TO_FIT,
         coverOutputLayout: Boolean = false,
         forceRemoveVideo: Boolean = false,
+        clipTimelineStartUs: Long = 0L,
+        isVideoTrackShorthand: Boolean = false,
+        premultiplyAlphaToRgb: Boolean = true,
+        maxDurationMs: Long? = null,
         extraVideoEffects: List<Effect> = emptyList(),
         extraAudioFadeInMs: Long = 0L,
         extraAudioFadeOutMs: Long = 0L,
@@ -1599,7 +2177,7 @@ object VideoComposeEngine {
     ): ClipBuildResult {
         val source = clip.optString("source").trim()
         val rawUri = MediaPathResolver.resolveInputUri(context, source)
-        val hasFreezeAt = clip.has("freezeAtMs")
+        val hasFreezeAt = clip.has("freezeAtMs") && !clip.isNull("freezeAtMs")
         val uri: Uri
         val isImage: Boolean
         if (hasFreezeAt && !forceRemoveVideo) {
@@ -1625,14 +2203,22 @@ object VideoComposeEngine {
             itemBuilder = itemBuilder,
             obj = clip,
             label = label,
-            rejectForImage = isImage,
+            rejectForImage = isImage && !isVideoTrackShorthand,
             allowDurationAsEnd = !isImage,
+            maxClipDurationMs = if (!isImage) maxDurationMs else null,
+            onlyExplicitSourceKeys = isVideoTrackShorthand,
         )
         val hasClipping = startMs >= 0L || endMs > 0L
 
+        val resolvedImageDurationMs = if (isImage) {
+            val rawImgDur = clip.optLong("durationMs", -1L).takeIf { it > 0L } ?: DEFAULT_IMAGE_DURATION_MS
+            val clamped = if (maxDurationMs != null && maxDurationMs > 0L) minOf(rawImgDur, maxDurationMs) else rawImgDur
+            clamped.coerceAtLeast(33L)
+        } else {
+            -1L
+        }
         if (isImage) {
-            val imgDurationMs = clip.optLong("durationMs", -1L).takeIf { it > 0L } ?: DEFAULT_IMAGE_DURATION_MS
-            itemBuilder.setImageDurationMs(imgDurationMs)
+            itemBuilder.setImageDurationMs(resolvedImageDurationMs)
         }
 
         val videoEffects = ArrayList<Effect>()
@@ -1669,9 +2255,10 @@ object VideoComposeEngine {
         }
 
         if (applyTransform) {
-            val rotation = clip.optDouble("rotation", 0.0).toFloat()
+            val rawRot = clip.optDouble("rotation", 0.0).toFloat()
+            val rotation = if (rawRot.isNaN() || rawRot.isInfinite()) 0f else rawRot
             val scale = clip.optDouble("scale", 1.0).toFloat()
-            if (scale.isNaN() || scale == 0f) {
+            if (scale.isNaN() || scale.isInfinite() || scale == 0f) {
                 throw DeviceActionException(
                     DeviceDenial(DeviceDenial.BAD_REQUEST, "$label.scale 不能为 0 或 NaN（推荐 0.05..4，负值可镜像翻转）。"),
                 )
@@ -1679,48 +2266,77 @@ object VideoComposeEngine {
             if (rotation != 0f || scale != 1f) {
                 appliedRotation = rotation
                 appliedScale = kotlin.math.abs(scale)
-                videoEffects.add(
-                    ScaleAndRotateTransformation.Builder()
-                        .setRotationDegrees(rotation)
-                        .setScale(scale, scale)
-                        .build(),
-                )
+                val isQuarterTurnOnly = abs(scale - 1f) < 1e-4f &&
+                    abs(rotation % 90f) < 1e-3f &&
+                    abs(rotation % 180f) > 1e-3f
+                if (isQuarterTurnOnly) {
+                    // Exact ±90°/±270° orientation flip: swap output WxH via ScaleAndRotateTransformation.
+                    videoEffects.add(
+                        ScaleAndRotateTransformation.Builder()
+                            .setRotationDegrees(rotation)
+                            .build(),
+                    )
+                } else {
+                    // Canvas-preserving scale + aspect-compensated rotation: never undone by downstream Presentation!
+                    videoEffects.add(ClipTransformMatrixTransformation(scale, scale, rotation))
+                }
+            }
+            if (clip.has("alpha") && !clip.isNull("alpha")) {
+                val rawAlpha = clip.optDouble("alpha", 1.0).toFloat()
+                if (!rawAlpha.isNaN() && !rawAlpha.isInfinite()) {
+                    val alpha = rawAlpha.coerceIn(0f, 1f)
+                    if (alpha < 1f) {
+                        videoEffects.add(
+                            if (premultiplyAlphaToRgb) {
+                                PiGlEffects.PremultiplyAlphaGlEffect(alpha)
+                            } else {
+                                AlphaScale(alpha)
+                            },
+                        )
+                    }
+                }
             }
         }
 
-        if (clip.has("alpha")) {
-            val alpha = clip.optDouble("alpha", 1.0).toFloat().coerceIn(0f, 1f)
-            if (alpha < 1f) videoEffects.add(AlphaScale(alpha))
+        if (clip.has("contrast") && !clip.isNull("contrast")) {
+            val rawContrast = clip.optDouble("contrast", 0.0).toFloat()
+            if (!rawContrast.isNaN() && !rawContrast.isInfinite()) {
+                val contrast = rawContrast.coerceIn(-1f, 1f)
+                if (contrast != 0f) videoEffects.add(Contrast(contrast))
+            }
         }
 
-        if (clip.has("contrast")) {
-            val contrast = clip.optDouble("contrast", 0.0).toFloat().coerceIn(-1f, 1f)
-            if (contrast != 0f) videoEffects.add(Contrast(contrast))
+        if (clip.has("brightness") && !clip.isNull("brightness")) {
+            val rawBrightness = clip.optDouble("brightness", 0.0).toFloat()
+            if (!rawBrightness.isNaN() && !rawBrightness.isInfinite()) {
+                val brightness = rawBrightness.coerceIn(-1f, 1f)
+                if (brightness != 0f) videoEffects.add(Brightness(brightness))
+            }
         }
 
-        if (clip.has("brightness")) {
-            val brightness = clip.optDouble("brightness", 0.0).toFloat().coerceIn(-1f, 1f)
-            if (brightness != 0f) videoEffects.add(Brightness(brightness))
-        }
-
-        val clipBlurSigma = if (clip.has("blur")) {
+        val clipBlurSigma = if (clip.has("blur") && !clip.isNull("blur")) {
             val sigma = clip.optDouble("blur", 0.0).toFloat()
-            if (sigma < 0f) {
-                throw DeviceActionException(DeviceDenial(DeviceDenial.BAD_REQUEST, "$label.blur sigma 不能为负数。"))
+            if (sigma.isNaN() || sigma.isInfinite() || sigma < 0f) {
+                throw DeviceActionException(DeviceDenial(DeviceDenial.BAD_REQUEST, "$label.blur sigma 不能为负数或 NaN。"))
             }
             sigma
         } else {
             0f
         }
-        val clipBlurBg = parseBlurBackground(clip.opt("blurBackground"), "$label.blurBackground")
+        val effectiveBlurBg = if (clip.has("blurBackground")) {
+            PiGlEffects.parseBlurBackground(clip.opt("blurBackground"), "$label.blurBackground")
+        } else {
+            globalBlurBg
+        }
 
-        val motionMaxScale = clip.optJSONObject("motion")?.let { m ->
+        val motionObj = clip.optJSONObject("motion") ?: clip.optJSONObject("kenBurns")
+        val motionMaxScale = motionObj?.let { m ->
             val fromS = m.optDouble("fromScale", 1.0).toFloat().takeIf { !it.isNaN() && it > 0f } ?: 1f
             val toS = m.optDouble("toScale", fromS.toDouble()).toFloat().takeIf { !it.isNaN() && it > 0f } ?: fromS
             maxOf(fromS, toS, 1f).coerceIn(1f, 4f)
         } ?: 1f
 
-        if ((clipBlurSigma > 0f || clipBlurBg != null) && preBlurTargetOutSize != null) {
+        if (clipBlurSigma > 0f && preBlurTargetOutSize != null) {
             val (srcW, srcH) = probeMediaDimensions(context, uri)
             if (srcW > 0 && srcH > 0) {
                 var effW = (srcW * cropWFrac * appliedScale).roundToInt().coerceAtLeast(1)
@@ -1734,15 +2350,13 @@ object VideoComposeEngine {
                     effW = rotW
                     effH = rotH
                 }
-                // Keep sharp foreground crisp under post-blur Ken Burns zoom when blurBackground is active.
-                val postBlurZoom = if (clipBlurBg != null) motionMaxScale else 1f
                 computePreBlurShortSide(
                     inputWidth = effW,
                     inputHeight = effH,
                     targetOutWidth = preBlurTargetOutSize.width,
                     targetOutHeight = preBlurTargetOutSize.height,
                     coverOutput = coverOutputLayout,
-                    postBlurZoom = postBlurZoom,
+                    postBlurZoom = 1f,
                 )?.let { preShort ->
                     videoEffects.add(Presentation.createForShortSide(preShort))
                 }
@@ -1752,14 +2366,13 @@ object VideoComposeEngine {
         if (clipBlurSigma > 0f) {
             videoEffects.add(GaussianBlur(clipBlurSigma.coerceAtMost(50f)))
         }
-        clipBlurBg?.let { videoEffects.add(it) }
 
         clip.optJSONObject("rgb")?.let { rgb ->
             val r = (if (rgb.has("r")) rgb.optDouble("r", 1.0) else rgb.optDouble("red", 1.0)).toFloat()
             val g = (if (rgb.has("g")) rgb.optDouble("g", 1.0) else rgb.optDouble("green", 1.0)).toFloat()
             val b = (if (rgb.has("b")) rgb.optDouble("b", 1.0) else rgb.optDouble("blue", 1.0)).toFloat()
-            if (r < 0f || g < 0f || b < 0f) {
-                throw DeviceActionException(DeviceDenial(DeviceDenial.BAD_REQUEST, "$label.rgb 增益值不能为负数。"))
+            if (r.isNaN() || g.isNaN() || b.isNaN() || r < 0f || g < 0f || b < 0f) {
+                throw DeviceActionException(DeviceDenial(DeviceDenial.BAD_REQUEST, "$label.rgb 增益值不能为负数或 NaN。"))
             }
             if (r != 1f || g != 1f || b != 1f) {
                 videoEffects.add(
@@ -1772,13 +2385,22 @@ object VideoComposeEngine {
             }
         }
 
-        if (clip.has("hue") || clip.has("saturation") || clip.has("lightness")) {
-            val hsl = HslAdjustment.Builder()
-                .adjustHue(clip.optDouble("hue", 0.0).toFloat())
-                .adjustSaturation(clip.optDouble("saturation", 0.0).toFloat().coerceIn(-100f, 100f))
-                .adjustLightness(clip.optDouble("lightness", 0.0).toFloat().coerceIn(-100f, 100f))
-                .build()
-            videoEffects.add(hsl)
+        // Video HSL: only treat `saturation` as HSL when it is a Number (Boolean/Object means audio mastering saturation!).
+        val hasNumericSaturation = clip.has("saturation") && clip.opt("saturation") is Number
+        val hasHue = clip.has("hue") && clip.opt("hue") is Number
+        val hasLightness = clip.has("lightness") && clip.opt("lightness") is Number
+        if (hasHue || hasNumericSaturation || hasLightness) {
+            val hueVal = if (hasHue) clip.optDouble("hue", 0.0).toFloat().let { if (it.isNaN() || it.isInfinite()) 0f else it } else 0f
+            val satVal = if (hasNumericSaturation) normalizeHslPercent(clip.optDouble("saturation", 0.0).toFloat()) else 0f
+            val lightVal = if (hasLightness) normalizeHslPercent(clip.optDouble("lightness", 0.0).toFloat()) else 0f
+            if (hueVal != 0f || satVal != 0f || lightVal != 0f) {
+                val hsl = HslAdjustment.Builder()
+                    .adjustHue(hueVal)
+                    .adjustSaturation(satVal)
+                    .adjustLightness(lightVal)
+                    .build()
+                videoEffects.add(hsl)
+            }
         }
 
         if (clip.optBoolean("grayscale", false)) {
@@ -1795,36 +2417,99 @@ object VideoComposeEngine {
         PiGlEffects.parseCinemaColorGrade(clip.optJSONObject("colorGrade"), "$label.colorGrade")?.let {
             videoEffects.add(it)
         }
-        PiGlEffects.parseChromaKey(clip.opt("chromaKey"), "$label.chromaKey")?.let {
+        PiGlEffects.parseChromaKey(clip.opt("chromaKey"), "$label.chromaKey", premultiplyRgb = premultiplyAlphaToRgb)?.let {
             videoEffects.add(it)
         }
-        PiGlEffects.parseLumaKey(clip.opt("lumaKey"), "$label.lumaKey")?.let {
+        PiGlEffects.parseLumaKey(clip.opt("lumaKey"), "$label.lumaKey", premultiplyRgb = premultiplyAlphaToRgb)?.let {
             videoEffects.add(it)
         }
-        PiGlEffects.parseShapeMask(clip.optJSONObject("mask"), "$label.mask")?.let {
+        PiGlEffects.parseShapeMask(clip.optJSONObject("mask"), "$label.mask", premultiplyRgb = premultiplyAlphaToRgb)?.let {
             videoEffects.add(it)
         }
 
         clip.optJSONObject("glsl")?.let { glsl ->
-            videoEffects.add(wrapWithOptionalTimestamp(parseGlslEffect(glsl), glsl, "$label.glsl"))
+            videoEffects.add(parseGlslEffect(glsl, "$label.glsl", baseTimelineUs = clipTimelineStartUs))
         }
 
         // Speed: either piecewise speedSegments[] or constant speed
-        val speedSegments = parseSpeedSegments(clip.optJSONArray("speedSegments"), label)
-        val constantSpeed = clip.optDouble("speed", 1.0).toFloat()
-        val hasConstantSpeed = speedSegments.isEmpty() && constantSpeed > 0f && constantSpeed != 1f
-        val hasSpeedChange = speedSegments.isNotEmpty() || hasConstantSpeed
+        val rawSpeedSegments = parseSpeedSegments(clip.optJSONArray("speedSegments"), label)
+        val rawSpeed = clip.optDouble("speed", 1.0).toFloat()
+        if (clip.has("speed") && !clip.isNull("speed") && (rawSpeed.isNaN() || rawSpeed.isInfinite() || rawSpeed <= 0f)) {
+            throw DeviceActionException(DeviceDenial(DeviceDenial.BAD_REQUEST, "$label.speed 必须大于 0（推荐 0.1..16.0）。"))
+        }
+        val constantSpeed = if (rawSpeed.isNaN() || rawSpeed.isInfinite()) 1f else rawSpeed
+        val hasConstantSpeed = rawSpeedSegments.isEmpty() && constantSpeed > 0f && constantSpeed != 1f
         val effectiveSpeed = if (hasConstantSpeed) constantSpeed.coerceIn(0.1f, 16f) else 1f
 
-        val estDurMs = if (isImage) {
-            clip.optLong("durationMs", DEFAULT_IMAGE_DURATION_MS).coerceAtLeast(100L)
+        val rawClipDurMs = if (isImage) {
+            resolvedImageDurationMs
         } else {
-            resolveEffectiveDurationMs(context, uri, clip, startMs, endMs, effectiveSpeed).coerceAtLeast(0L)
+            when {
+                endMs > 0L -> (endMs - startMs.coerceAtLeast(0L)).coerceAtLeast(0L)
+                clip.optLong("durationMs", -1L) > 0L -> clip.optLong("durationMs", -1L)
+                else -> {
+                    val probed = probeMediaDurationMs(context, uri)
+                    if (probed > 0L) (probed - startMs.coerceAtLeast(0L)).coerceAtLeast(0L) else -1L
+                }
+            }
+        }
+        val normalizedSpeedSegments = if (!isImage && rawSpeedSegments.isNotEmpty()) {
+            normalizeSpeedSegmentsForClip(
+                segments = rawSpeedSegments,
+                clipStartMs = startMs.coerceAtLeast(0L),
+                clipRawDurationMs = rawClipDurMs,
+            )
+        } else {
+            rawSpeedSegments
+        }
+        val hasSpeedChange = normalizedSpeedSegments.isNotEmpty() || hasConstantSpeed
+
+        val estDurMs = if (isImage) {
+            resolvedImageDurationMs
+        } else {
+            resolveEffectiveDurationMs(context, uri, clip, startMs, endMs, effectiveSpeed, normalizedSpeedSegments).coerceAtLeast(0L)
         }
 
-        clip.optJSONObject("motion")?.let { motionObj ->
-            val motionSpec = parseClipMotionSpec(motionObj, defaultDurationMs = estDurMs, label = "$label.motion")
-            videoEffects.add(MotionMatrixTransformation(motionSpec))
+        motionObj?.let { mObj ->
+            val motionSpec = parseClipMotionSpec(mObj, defaultDurationMs = estDurMs, label = "$label.motion")
+            videoEffects.add(MotionMatrixTransformation(motionSpec, timelineStartUs = clipTimelineStartUs))
+        }
+
+        // Aspect-aware blurred background fill OR per-clip canvas normalization BEFORE DefaultVideoCompositor
+        // so every clip enters dual-lane transitions / multi-track PiP at deterministic dimensions.
+        if (!removeVideo) {
+            if (effectiveBlurBg != null && blurFillTargetOutSize != null) {
+                videoEffects.add(
+                    PiGlEffects.AspectBlurFillGlEffect(
+                        targetWidth = blurFillTargetOutSize.width,
+                        targetHeight = blurFillTargetOutSize.height,
+                        cfg = effectiveBlurBg,
+                    ),
+                )
+            } else if (forceNormalizeToSize != null) {
+                videoEffects.add(
+                    Presentation.createForWidthAndHeight(
+                        forceNormalizeToSize.width,
+                        forceNormalizeToSize.height,
+                        outputLayout,
+                    ),
+                )
+            } else if (aspectFitToCanvasSize != null) {
+                val (srcW, srcH) = probeMediaDimensions(context, uri)
+                val fitSize = computeAspectFitSize(
+                    srcW = (srcW * cropWFrac).roundToInt().coerceAtLeast(1),
+                    srcH = (srcH * cropHFrac).roundToInt().coerceAtLeast(1),
+                    targetW = aspectFitToCanvasSize.width,
+                    targetH = aspectFitToCanvasSize.height,
+                )
+                videoEffects.add(
+                    Presentation.createForWidthAndHeight(
+                        fitSize.width,
+                        fitSize.height,
+                        Presentation.LAYOUT_SCALE_TO_FIT,
+                    ),
+                )
+            }
         }
 
         val audioProcessors = if (removeAudio) {
@@ -1842,11 +2527,12 @@ object VideoComposeEngine {
                 extraFadeInMs = extraAudioFadeInMs,
                 extraFadeOutMs = extraAudioFadeOutMs,
                 forceEqualPowerFade = forceEqualPowerFade,
+                useExplicitAudioFadeKeysOnly = isVideoTrackShorthand,
             )
         }
 
         val clipVideoFps = clip.optDouble("frameRate", 0.0).toFloat()
-        if (!isImage && clipVideoFps > 0f) {
+        if (!isImage && !clipVideoFps.isNaN() && clipVideoFps > 0f) {
             videoEffects.add(SafeFrameDropEffect(clipVideoFps.coerceIn(1f, 120f)))
         }
         if (extraVideoEffects.isNotEmpty()) {
@@ -1861,8 +2547,8 @@ object VideoComposeEngine {
 
         if (hasSpeedChange) {
             val maintainPitch = clip.optBoolean("maintainPitch", true)
-            val provider: SpeedProvider = if (speedSegments.isNotEmpty()) {
-                PiecewiseSpeedProvider(speedSegments)
+            val provider: SpeedProvider = if (normalizedSpeedSegments.isNotEmpty()) {
+                PiecewiseSpeedProvider(normalizedSpeedSegments)
             } else {
                 object : SpeedProvider {
                     override fun getSpeed(timeUs: Long): Float = effectiveSpeed
@@ -1930,6 +2616,72 @@ object VideoComposeEngine {
     }
 
     /**
+     * Replaces Media3's `EditedMediaItemSequence.Builder.addGap()` on multi-track / dual-lane
+     * video sequences. Media3's `SequenceAssetLoader.getBlankImageBitmap()` emits a 16x16 **opaque
+     * black** (`0xFF000000`) bitmap; in `DefaultVideoCompositor`, `OverlayMatrixProvider` renders
+     * that 16x16 bitmap at its native aspect ratio centered at `(W/2, H/2)` whenever a lane
+     * boundary overlaps by even 1 frame (VFR / frame-rate rounding), causing a 14-22px solid black
+     * square in the exact center of the frame.
+     *
+     * A cached 16x16 fully transparent ARGB_8888 PNG normalized to [targetSize] and paired with
+     * `AlphaScale(0f)` makes any boundary overlap 100% invisible AND prevents `TexturePool`
+     * resize thrashing between 16x16 and full canvas resolution.
+     */
+    private fun buildTransparentVideoGapItem(
+        context: Context,
+        durationMs: Long,
+        @Suppress("UNUSED_PARAMETER") trackedTempFiles: MutableList<File>? = null,
+        targetSize: Size? = null,
+        gapFps: Int = DEFAULT_IMAGE_FRAME_RATE,
+    ): EditedMediaItem {
+        val gapFile = ensureTransparentGapPng(context)
+        val mediaItem = MediaItem.Builder()
+            .setUri(Uri.fromFile(gapFile))
+            .setImageDurationMs(durationMs.coerceAtLeast(1L))
+            .build()
+        val gapEffects = ArrayList<Effect>(2)
+        if (targetSize != null && targetSize.width > 0 && targetSize.height > 0) {
+            gapEffects.add(
+                Presentation.createForWidthAndHeight(
+                    targetSize.width,
+                    targetSize.height,
+                    Presentation.LAYOUT_SCALE_TO_FIT,
+                ),
+            )
+        }
+        gapEffects.add(AlphaScale(0f))
+        return EditedMediaItem.Builder(mediaItem)
+            .setRemoveAudio(true)
+            .setFrameRate(gapFps.coerceIn(1, 120))
+            .setEffects(Effects(emptyList(), gapEffects))
+            .build()
+    }
+
+    private fun ensureTransparentGapPng(context: Context): File {
+        val target = File(context.cacheDir, "pi-transparent-gap-16.png")
+        if (target.isFile && target.length() > 32L) return target
+        synchronized(this) {
+            if (target.isFile && target.length() > 32L) return target
+            val bmp = Bitmap.createBitmap(16, 16, Bitmap.Config.ARGB_8888)
+            val tmp = File(context.cacheDir, "pi-transparent-gap-16-${System.nanoTime()}.tmp")
+            try {
+                bmp.eraseColor(Color.TRANSPARENT)
+                tmp.outputStream().use { out ->
+                    bmp.compress(Bitmap.CompressFormat.PNG, 100, out)
+                }
+                if (!tmp.renameTo(target)) {
+                    tmp.copyTo(target, overwrite = true)
+                    tmp.delete()
+                }
+            } finally {
+                bmp.recycle()
+                if (tmp.exists() && tmp != target) tmp.delete()
+            }
+            return target
+        }
+    }
+
+    /**
      * Builds official Media3 audio processors:
      *  - `SilenceSkippingAudioProcessor`, `SonicAudioProcessor`, `ChannelMixingAudioProcessor`
      *  - 32-bit float internal bus (`Pcm16ToFloatAudioProcessor` -> mastering chain -> `GainProcessor`
@@ -1950,6 +2702,7 @@ object VideoComposeEngine {
         forceEqualPowerFade: Boolean = false,
         extraGainKeyframes: List<GainKeyframe> = emptyList(),
         extraMasteringProcessors: List<AudioProcessor> = emptyList(),
+        useExplicitAudioFadeKeysOnly: Boolean = false,
     ): ArrayList<AudioProcessor> {
         val processors = ArrayList<AudioProcessor>()
 
@@ -2007,10 +2760,23 @@ object VideoComposeEngine {
         // Split mastering chain so final brickwall True-Peak limiter ALWAYS runs AFTER GainProcessor!
         val (preGainMastering, postGainLimiters) = AudioMasteringChainBuilder.buildSplitFromSpec(spec, label)
 
-        val hasGain = spec.has("gain")
-        val baseGain = if (hasGain) spec.optDouble("gain", 1.0).toFloat().coerceIn(0f, 4f) else 1f
-        val fadeInMs = maxOf(spec.optLong("fadeInMs", 0L).coerceAtLeast(0L), extraFadeInMs)
-        val fadeOutMs = maxOf(spec.optLong("fadeOutMs", 0L).coerceAtLeast(0L), extraFadeOutMs)
+        val hasGain = spec.has("gain") && !spec.isNull("gain")
+        val rawBaseGain = if (hasGain) spec.optDouble("gain", 1.0).toFloat() else 1f
+        val baseGain = if (rawBaseGain.isNaN() || rawBaseGain.isInfinite()) 1f else rawBaseGain.coerceIn(0f, 4f)
+        val specFadeInMs = if (useExplicitAudioFadeKeysOnly) {
+            spec.optLong("audioFadeInMs", 0L).coerceAtLeast(0L)
+        } else {
+            val explicit = spec.optLong("audioFadeInMs", 0L).coerceAtLeast(0L)
+            if (explicit > 0L) explicit else spec.optLong("fadeInMs", 0L).coerceAtLeast(0L)
+        }
+        val specFadeOutMs = if (useExplicitAudioFadeKeysOnly) {
+            spec.optLong("audioFadeOutMs", 0L).coerceAtLeast(0L)
+        } else {
+            val explicit = spec.optLong("audioFadeOutMs", 0L).coerceAtLeast(0L)
+            if (explicit > 0L) explicit else spec.optLong("fadeOutMs", 0L).coerceAtLeast(0L)
+        }
+        val fadeInMs = maxOf(specFadeInMs, extraFadeInMs)
+        val fadeOutMs = maxOf(specFadeOutMs, extraFadeOutMs)
         val equalPower = forceEqualPowerFade ||
             spec.optString("fadeCurve").trim().lowercase() in setOf("equal_power", "log", "smooth")
         val explicitKeyframes = parseGainKeyframes(spec.optJSONArray("gainKeyframes"), label)
@@ -2110,7 +2876,7 @@ object VideoComposeEngine {
             if (t < 0L) {
                 throw DeviceActionException(DeviceDenial(DeviceDenial.BAD_REQUEST, "$label.gainKeyframes[$i].timeMs 不能小于 0。"))
             }
-            val g = obj.optDouble("gain", 1.0).toFloat().coerceIn(0f, 4f)
+            val g = obj.optDouble("gain", 1.0).toFloat().let { if (it.isNaN() || it.isInfinite()) 1f else it.coerceIn(0f, 4f) }
             list.add(GainKeyframe(t, g))
         }
         return list.sortedBy { it.timeMs }
@@ -2122,10 +2888,10 @@ object VideoComposeEngine {
         for (i in 0 until arr.length()) {
             val obj = arr.optJSONObject(i)
                 ?: throw DeviceActionException(DeviceDenial(DeviceDenial.BAD_REQUEST, "$label.speedSegments[$i] 必须是对象。"))
-            val startMs = obj.optLong("startMs", -1L)
-            val endMs = obj.optLong("endMs", -1L)
+            val startMs = readOptionalMs(obj, "startMs", "fromMs")
+            val endMs = readOptionalMs(obj, "endMs", "toMs")
             val spd = obj.optDouble("speed", 1.0).toFloat()
-            if (startMs < 0L || endMs <= startMs || spd <= 0f) {
+            if (startMs < 0L || endMs <= startMs || spd.isNaN() || spd.isInfinite() || spd <= 0f) {
                 throw DeviceActionException(
                     DeviceDenial(
                         DeviceDenial.BAD_REQUEST,
@@ -2138,18 +2904,66 @@ object VideoComposeEngine {
         return list.sortedBy { it.startUs }
     }
 
-    private fun wrapWithOptionalTimestamp(effect: GlEffect, obj: JSONObject, label: String): Effect {
-        val hasStart = obj.has("startMs")
-        val hasEnd = obj.has("endMs")
-        if (!hasStart && !hasEnd) return effect
-        val startMs = if (hasStart) obj.optLong("startMs", 0L) else 0L
-        val endMs = if (hasEnd) obj.optLong("endMs", -1L) else Long.MAX_VALUE / 2000L
-        if (startMs < 0L || endMs <= startMs) {
-            throw DeviceActionException(
-                DeviceDenial(DeviceDenial.BAD_REQUEST, "$label 时间窗无效：需满足 0 <= startMs < endMs。"),
-            )
+    /**
+     * Media3's `SpeedChangingMediaSource` subtracts `clipStartUs` before querying [SpeedProvider],
+     * so [PiecewiseSpeedProvider] operates in clip-relative `[0, clipRawDurationMs]` coordinates.
+     * When a clip is trimmed (`clipStartMs > 0`) and callers supply source-relative `speedSegments`
+     * (all overlapping `[clipStartMs, clipStartMs + clipRawDurationMs]` with zero overlap in
+     * `[0, clipRawDurationMs]`), automatically shift them into clip-relative space.
+     */
+    internal fun normalizeSpeedSegmentsForClip(
+        segments: List<SpeedSegment>,
+        clipStartMs: Long,
+        clipRawDurationMs: Long,
+    ): List<SpeedSegment> {
+        if (segments.isEmpty()) return emptyList()
+        val safeStartMs = clipStartMs.coerceAtLeast(0L)
+        if (safeStartMs <= 0L || clipRawDurationMs <= 0L) return segments
+        val clipDurUs = clipRawDurationMs * 1000L
+        val clipStartUs = safeStartMs * 1000L
+        val clipEndUs = clipStartUs + clipDurUs
+        val overlapsClipRelative = segments.any { it.startUs < clipDurUs && it.endUs > 0L }
+        val overlapsSourceRelative = segments.any { it.startUs < clipEndUs && it.endUs > clipStartUs }
+        if (overlapsClipRelative || !overlapsSourceRelative) return segments
+        return segments.mapNotNull { seg ->
+            val shiftedStart = (seg.startUs - clipStartUs).coerceIn(0L, clipDurUs)
+            val shiftedEnd = (seg.endUs - clipStartUs).coerceIn(0L, clipDurUs)
+            if (shiftedEnd > shiftedStart) SpeedSegment(shiftedStart, shiftedEnd, seg.speed) else null
         }
-        return TimestampWrapper(effect, startMs * 1000L, endMs * 1000L)
+    }
+
+    /**
+     * Normalizes HSL `saturation` / `lightness` values for Media3's `HslAdjustment` (`-100..100`).
+     * Supports both fractional `-1.0..1.0` (consistent with `brightness`/`contrast`) and direct
+     * percentage `-100..100` (e.g. `0.35 -> 35.0`, `-0.5 -> -50.0`, `35 -> 35.0`).
+     */
+    internal fun normalizeHslPercent(raw: Float): Float {
+        if (raw.isNaN() || raw.isInfinite() || raw == 0f) return 0f
+        return if (abs(raw) <= 1.0f) {
+            (raw * 100f).coerceIn(-100f, 100f)
+        } else {
+            raw.coerceIn(-100f, 100f)
+        }
+    }
+
+    /**
+     * Computes the largest even-dimension `(w, h)` preserving `(srcW, srcH)` aspect ratio inside
+     * `(targetW, targetH)`, so multi-track `videoTracks` clips enter `DefaultVideoCompositor` at
+     * canvas-proportional size (making `scale: 0.5` consistently 50% of the canvas with no bars).
+     */
+    internal fun computeAspectFitSize(srcW: Int, srcH: Int, targetW: Int, targetH: Int): Size {
+        val safeTargetW = roundToEven(targetW)
+        val safeTargetH = roundToEven(targetH)
+        if (srcW <= 0 || srcH <= 0) return Size(safeTargetW, safeTargetH)
+        val srcAspect = srcW.toDouble() / srcH.toDouble()
+        val dstAspect = safeTargetW.toDouble() / safeTargetH.toDouble()
+        return if (srcAspect >= dstAspect) {
+            val h = roundToEven((safeTargetW.toDouble() / srcAspect).roundToInt()).coerceAtMost(safeTargetH)
+            Size(safeTargetW, h)
+        } else {
+            val w = roundToEven((safeTargetH.toDouble() * srcAspect).roundToInt()).coerceAtMost(safeTargetW)
+            Size(w, safeTargetH)
+        }
     }
 
     /**
@@ -2282,19 +3096,36 @@ object VideoComposeEngine {
         return cube
     }
 
+    private fun readOptionalMs(obj: JSONObject, vararg keys: String): Long {
+        for (k in keys) {
+            if (obj.has(k) && !obj.isNull(k)) {
+                return obj.optLong(k, -1L)
+            }
+        }
+        return -1L
+    }
+
     private fun validateAndApplyClipping(
         itemBuilder: MediaItem.Builder,
         obj: JSONObject,
         label: String,
         rejectForImage: Boolean = false,
         allowDurationAsEnd: Boolean = false,
+        maxClipDurationMs: Long? = null,
+        onlyExplicitSourceKeys: Boolean = false,
     ): Pair<Long, Long> {
-        val hasStart = obj.has("startMs")
-        val hasEnd = obj.has("endMs")
-        val startMs = if (hasStart) obj.optLong("startMs", -1L) else -1L
-        val rawEndMs = if (hasEnd) obj.optLong("endMs", -1L) else -1L
-        val durationMs = if (allowDurationAsEnd && !hasEnd) obj.optLong("durationMs", -1L) else -1L
-        val endMs = when {
+        val startKeys = if (onlyExplicitSourceKeys) arrayOf("clipStartMs", "sourceStartMs") else arrayOf("clipStartMs", "sourceStartMs", "startMs")
+        val endKeys = if (onlyExplicitSourceKeys) arrayOf("clipEndMs", "sourceEndMs") else arrayOf("clipEndMs", "sourceEndMs", "endMs")
+        val hasStart = startKeys.any { obj.has(it) && !obj.isNull(it) }
+        val hasEnd = endKeys.any { obj.has(it) && !obj.isNull(it) }
+        val startMs = if (hasStart) readOptionalMs(obj, *startKeys) else -1L
+        val rawEndMs = if (hasEnd) readOptionalMs(obj, *endKeys) else -1L
+        val durationMs = if (allowDurationAsEnd && !hasEnd && obj.has("durationMs") && !obj.isNull("durationMs")) {
+            obj.optLong("durationMs", -1L)
+        } else {
+            -1L
+        }
+        var endMs = when {
             hasEnd -> rawEndMs
             durationMs > 0L -> startMs.coerceAtLeast(0L) + durationMs
             else -> -1L
@@ -2318,6 +3149,12 @@ object VideoComposeEngine {
             throw DeviceActionException(
                 DeviceDenial(DeviceDenial.BAD_REQUEST, "$label 的裁剪区间无效：endMs($endMs) 必须大于 startMs($startMs)。"),
             )
+        }
+
+        if (maxClipDurationMs != null && maxClipDurationMs > 0L) {
+            val baseStart = startMs.coerceAtLeast(0L)
+            val maxSourceEnd = baseStart + maxClipDurationMs
+            endMs = if (endMs > 0L) minOf(endMs, maxSourceEnd) else maxSourceEnd
         }
 
         if (startMs >= 0L || endMs > 0L) {
@@ -2368,6 +3205,13 @@ object VideoComposeEngine {
         }
     }
 
+    private fun parsePresentationLayout(outputSpec: JSONObject): Int =
+        when (outputSpec.optString("layout").trim().lowercase()) {
+            "crop", "scale_to_fit_with_crop" -> Presentation.LAYOUT_SCALE_TO_FIT_WITH_CROP
+            "stretch", "stretch_to_fit" -> Presentation.LAYOUT_STRETCH_TO_FIT
+            else -> Presentation.LAYOUT_SCALE_TO_FIT
+        }
+
     private fun buildPresentation(
         context: Context,
         outputSpec: JSONObject,
@@ -2377,11 +3221,7 @@ object VideoComposeEngine {
         val width = outputSpec.optInt("width", 0)
         val height = outputSpec.optInt("height", 0)
         if (width <= 0 && height <= 0 && !enforceUniformCanvas) return null
-        val layout = when (outputSpec.optString("layout").trim().lowercase()) {
-            "crop", "scale_to_fit_with_crop" -> Presentation.LAYOUT_SCALE_TO_FIT_WITH_CROP
-            "stretch", "stretch_to_fit" -> Presentation.LAYOUT_STRETCH_TO_FIT
-            else -> Presentation.LAYOUT_SCALE_TO_FIT
-        }
+        val layout = parsePresentationLayout(outputSpec)
         return when {
             width > 0 && height > 0 ->
                 Presentation.createForWidthAndHeight(roundToEven(width), roundToEven(height), layout)
@@ -2447,8 +3287,8 @@ object VideoComposeEngine {
 
     /**
      * Computes an aspect-preserving short-side target for official [Presentation.createForShortSide]
-     * inserted right before [GaussianBlur] / [GaussianBlurWithFrameOverlaid], so separable blur runs
-     * near output resolution instead of raw 12MP/4K input resolution.
+     * inserted right before [GaussianBlur], so separable blur runs near output resolution instead of
+     * raw 12MP/4K input resolution.
      *
      * Returns `null` when the input is already at or below the required resolution (never upscales).
      */
@@ -2481,8 +3321,8 @@ object VideoComposeEngine {
     /**
      * Computes the maximum image decode dimension passed to official
      * [DataSourceBitmapLoader.Builder.setMaximumOutputDimension] when composing static photos into
-     * an explicitly sized single-track output, preventing Media3's 4096px default from decoding full
-     * 12MP–50MP photos for 720p/1080p renders while preserving >=1.25x oversampling headroom.
+     * an explicitly sized output, preventing Media3's 4096px default from decoding full 12MP–50MP
+     * photos for 720p/1080p renders while preserving >=1.25x oversampling headroom.
      *
      * Returns `null` when Media3's default 4096px decode cap is already appropriate.
      */
@@ -2549,6 +3389,7 @@ object VideoComposeEngine {
         startMs: Long,
         endMs: Long,
         speed: Float,
+        speedSegments: List<SpeedSegment> = emptyList(),
     ): Long {
         val explicitDuration = obj.optLong("durationMs", -1L)
         val rawMs = when {
@@ -2560,7 +3401,33 @@ object VideoComposeEngine {
             }
         }
         if (rawMs <= 0L) return -1L
+        if (speedSegments.isNotEmpty()) {
+            val normalizedSegs = normalizeSpeedSegmentsForClip(
+                segments = speedSegments,
+                clipStartMs = startMs.coerceAtLeast(0L),
+                clipRawDurationMs = rawMs,
+            )
+            return computeSpeedSegmentedDurationMs(rawMs, normalizedSegs)
+        }
         return if (speed > 0f && speed != 1f) (rawMs / speed).toLong().coerceAtLeast(1L) else rawMs
+    }
+
+    internal fun computeSpeedSegmentedDurationMs(rawMs: Long, normalizedSegments: List<SpeedSegment>): Long {
+        if (rawMs <= 0L) return -1L
+        if (normalizedSegments.isEmpty()) return rawMs
+        val totalUs = rawMs * 1000L
+        var cursorUs = 0L
+        var outUs = 0.0
+        for (seg in normalizedSegments) {
+            val s = seg.startUs.coerceIn(cursorUs, totalUs)
+            val e = seg.endUs.coerceIn(s, totalUs)
+            if (s > cursorUs) outUs += (s - cursorUs).toDouble()
+            if (e > s) outUs += (e - s).toDouble() / seg.speed.toDouble()
+            cursorUs = e
+            if (cursorUs >= totalUs) break
+        }
+        if (totalUs > cursorUs) outUs += (totalUs - cursorUs).toDouble()
+        return (outUs / 1000.0).toLong().coerceAtLeast(1L)
     }
 
     private fun probeMediaDurationMs(context: Context, uri: Uri): Long {
@@ -2590,27 +3457,40 @@ object VideoComposeEngine {
         return false
     }
 
-    private fun resolveHdrMode(raw: String?, autoToneMapMixedHdr: Boolean = false): Int = when (raw?.trim()?.lowercase()) {
-        "mediacodec", "tone_map_mediacodec" -> when {
-            Build.VERSION.SDK_INT >= Build.VERSION_CODES.S ->
-                Composition.HDR_MODE_TONE_MAP_HDR_TO_SDR_USING_MEDIACODEC
-            Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q ->
-                Composition.HDR_MODE_TONE_MAP_HDR_TO_SDR_USING_OPEN_GL
-            else -> Composition.HDR_MODE_KEEP_HDR
-        }
-        "tone_map_sdr", "sdr", "opengl", "tone_map_opengl" ->
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+    internal fun resolveHdrMode(
+        raw: String?,
+        autoToneMapToSdr: Boolean = false,
+        sdkInt: Int = Build.VERSION.SDK_INT,
+    ): Int {
+        val clean = raw?.trim()?.lowercase(Locale.US).orEmpty()
+        return when (clean) {
+            "", "auto" -> if (autoToneMapToSdr && sdkInt >= Build.VERSION_CODES.Q) {
                 Composition.HDR_MODE_TONE_MAP_HDR_TO_SDR_USING_OPEN_GL
             } else {
                 Composition.HDR_MODE_KEEP_HDR
             }
-        "force_sdr", "interpret_as_sdr", "experimental_force_sdr" ->
-            Composition.HDR_MODE_EXPERIMENTAL_FORCE_INTERPRET_HDR_AS_SDR
-        "keep_hdr", "hdr" -> Composition.HDR_MODE_KEEP_HDR
-        else -> if (autoToneMapMixedHdr && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            Composition.HDR_MODE_TONE_MAP_HDR_TO_SDR_USING_OPEN_GL
-        } else {
-            Composition.HDR_MODE_KEEP_HDR
+            "mediacodec", "tone_map_mediacodec" -> when {
+                sdkInt >= Build.VERSION_CODES.S ->
+                    Composition.HDR_MODE_TONE_MAP_HDR_TO_SDR_USING_MEDIACODEC
+                sdkInt >= Build.VERSION_CODES.Q ->
+                    Composition.HDR_MODE_TONE_MAP_HDR_TO_SDR_USING_OPEN_GL
+                else -> Composition.HDR_MODE_KEEP_HDR
+            }
+            "tone_map_sdr", "sdr", "opengl", "tone_map_opengl" ->
+                if (sdkInt >= Build.VERSION_CODES.Q) {
+                    Composition.HDR_MODE_TONE_MAP_HDR_TO_SDR_USING_OPEN_GL
+                } else {
+                    Composition.HDR_MODE_KEEP_HDR
+                }
+            "force_sdr", "interpret_as_sdr", "experimental_force_sdr" ->
+                Composition.HDR_MODE_EXPERIMENTAL_FORCE_INTERPRET_HDR_AS_SDR
+            "keep", "keep_hdr", "hdr" -> Composition.HDR_MODE_KEEP_HDR
+            else -> throw DeviceActionException(
+                DeviceDenial(
+                    DeviceDenial.BAD_REQUEST,
+                    "output.hdrMode 不支持：'$raw'（支持 auto / keep / keep_hdr / tone_map_sdr / tone_map_opengl / tone_map_mediacodec / force_sdr）。",
+                ),
+            )
         }
     }
 
@@ -2801,42 +3681,107 @@ object VideoComposeEngine {
         }
     }
 
-    private fun parseBlurBackground(raw: Any?, label: String): GaussianBlurWithFrameOverlaid? {
-        if (raw == null || raw === JSONObject.NULL) return null
-        if (raw is Boolean) {
-            return if (raw) GaussianBlurWithFrameOverlaid(16f, 2f, 0.85f, 0.85f) else null
-        }
-        val obj = raw as? JSONObject
-            ?: throw DeviceActionException(
-                DeviceDenial(DeviceDenial.BAD_REQUEST, "$label 必须是布尔值或配置对象 {sigma, numStandardDeviations, scaleSharpX, scaleSharpY}。"),
-            )
-        val sigma = obj.optDouble("sigma", 16.0).toFloat()
-        if (sigma.isNaN() || sigma <= 0f) {
-            throw DeviceActionException(DeviceDenial(DeviceDenial.BAD_REQUEST, "$label.sigma 必须大于 0。"))
-        }
-        val numStd = obj.optDouble("numStandardDeviations", 2.0).toFloat().coerceIn(0.5f, 5f)
-        val scaleSharpX = obj.optDouble("scaleSharpX", 0.85).toFloat()
-        val scaleSharpY = obj.optDouble("scaleSharpY", 0.85).toFloat()
-        if (scaleSharpX.isNaN() || scaleSharpY.isNaN() ||
-            scaleSharpX <= 0.05f || scaleSharpX > 1f ||
-            scaleSharpY <= 0.05f || scaleSharpY > 1f
-        ) {
-            throw DeviceActionException(
-                DeviceDenial(DeviceDenial.BAD_REQUEST, "$label.scaleSharpX/scaleSharpY 必须在 (0.05, 1.0] 范围内。"),
-            )
-        }
-        return GaussianBlurWithFrameOverlaid(sigma.coerceAtMost(50f), numStd, scaleSharpX, scaleSharpY)
-    }
-
-    private fun loadOptionalTypeface(context: Context, spec: JSONObject, label: String): Typeface? {
-        val rawPath = spec.optString("fontPath").trim()
+    /**
+     * Loads a custom `.ttf`/`.otf`/`.ttc` typeface with explicit `.ttc` face index, variable-font
+     * variation settings, and strict validation — unlike bare `Typeface.createFromFile()` which
+     * silently returns `Typeface.DEFAULT` on parse failures on API 28+.
+     */
+    internal fun loadOptionalTypeface(context: Context, spec: JSONObject, label: String): Typeface? {
+        val rawPath = if (spec.isNull("fontPath")) "" else spec.optString("fontPath").trim()
         if (rawPath.isEmpty()) return null
-        val file = MediaPathResolver.resolveExistingFile(context, rawPath)
-        return runCatching { Typeface.createFromFile(file) }.getOrElse { err ->
+        val file = try {
+            MediaPathResolver.resolveExistingFile(context, rawPath)
+        } catch (err: DeviceActionException) {
+            // Also resolve bare system font names like "NotoSerifCJK-Regular.ttc" or "MiSansVF.ttf".
+            val isBareFontName = err.denial.code == DeviceDenial.NOT_FOUND &&
+                !rawPath.contains('/') &&
+                !rawPath.contains('\\') &&
+                rawPath != "." &&
+                rawPath != ".."
+            if (!isBareFontName) throw err
+            val foundSystem = listOf("/system/fonts", "/product/fonts", "/system_ext/fonts")
+                .map { File(it, rawPath) }
+                .firstOrNull { it.isFile && it.canRead() && it.length() > 0L }
+            foundSystem ?: throw err
+        }
+        if (!file.canRead() || file.length() <= 0L) {
             throw DeviceActionException(
-                DeviceDenial(DeviceDenial.BAD_REQUEST, "$label.fontPath 字体文件加载失败：${err.message ?: rawPath}"),
+                DeviceDenial(DeviceDenial.BAD_REQUEST, "$label.fontPath 字体文件为空或不可读：$rawPath"),
             )
         }
+        val isTtc = file.extension.equals("ttc", ignoreCase = true) || file.extension.equals("otc", ignoreCase = true)
+        val hasExplicitTtcIndex = spec.has("fontTtcIndex") && !spec.isNull("fontTtcIndex")
+        val explicitTtcIndex = if (hasExplicitTtcIndex) spec.optInt("fontTtcIndex", 0).coerceAtLeast(0) else -1
+        val variationSettings = if (spec.isNull("fontVariationSettings")) {
+            ""
+        } else {
+            spec.optString("fontVariationSettings").trim()
+        }
+        val fontWeight = if (spec.has("fontWeight") && !spec.isNull("fontWeight")) {
+            spec.optInt("fontWeight", -1).takeIf { it in 100..1000 }
+        } else {
+            null
+        }
+
+        val loaded: Typeface? = runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                fun buildModern(ttcIndex: Int?): Typeface? = runCatching {
+                    val fb = Font.Builder(file)
+                    if (ttcIndex != null && ttcIndex >= 0) fb.setTtcIndex(ttcIndex)
+                    if (variationSettings.isNotEmpty()) fb.setFontVariationSettings(variationSettings)
+                    if (fontWeight != null) fb.setWeight(fontWeight)
+                    val font = fb.build()
+                    val family = FontFamily.Builder(font).build()
+                    // Primary custom font renders all glyphs it defines; missing Emoji/symbols fall back cleanly.
+                    Typeface.CustomFallbackBuilder(family)
+                        .setSystemFallback("sans-serif")
+                        .build()
+                }.getOrNull()
+
+                if (hasExplicitTtcIndex) {
+                    buildModern(explicitTtcIndex)
+                } else if (isTtc && file.name.contains("Noto", ignoreCase = true) && file.name.contains("CJK", ignoreCase = true)) {
+                    // Android system Noto*CJK*.ttc typically stores SC (Simplified Chinese) at index 2.
+                    buildModern(2) ?: buildModern(0)
+                } else {
+                    buildModern(if (isTtc) 0 else null)
+                }
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                fun buildLegacy(ttcIndex: Int?): Typeface? {
+                    val builder = Typeface.Builder(file)
+                    if (ttcIndex != null && ttcIndex >= 0) builder.setTtcIndex(ttcIndex)
+                    if (variationSettings.isNotEmpty()) builder.setFontVariationSettings(variationSettings)
+                    if (fontWeight != null) builder.setWeight(fontWeight)
+                    // Per official Android docs: passing null makes build() return null on failure
+                    // instead of silently substituting Typeface.DEFAULT!
+                    builder.setFallback(null)
+                    return builder.build()
+                }
+                if (hasExplicitTtcIndex) {
+                    buildLegacy(explicitTtcIndex)
+                } else if (isTtc && file.name.contains("Noto", ignoreCase = true) && file.name.contains("CJK", ignoreCase = true)) {
+                    buildLegacy(2) ?: buildLegacy(0)
+                } else {
+                    buildLegacy(if (isTtc) 0 else null)
+                }
+            } else {
+                Typeface.createFromFile(file)
+            }
+        }.getOrElse { err ->
+            throw DeviceActionException(
+                DeviceDenial(DeviceDenial.BAD_REQUEST, "$label.fontPath 字体文件加载失败（$rawPath）：${err.message ?: err.javaClass.simpleName}"),
+            )
+        }
+
+        if (loaded == null || loaded === Typeface.DEFAULT) {
+            throw DeviceActionException(
+                DeviceDenial(
+                    DeviceDenial.BAD_REQUEST,
+                    "$label.fontPath 字体文件无法被 Android 解析（可能是损坏文件、WOFF/WOFF2 格式或无效 fontTtcIndex）：$rawPath",
+                ),
+            )
+        }
+        return loaded
     }
 
     internal data class ClipMotionKeyframe(
@@ -3128,57 +4073,81 @@ object VideoComposeEngine {
                 "text" -> {
                     val text = spec.optString("text")
                     if (text.isEmpty()) continue
-                    val span = SpannableString(text)
-                    val fg = parseColorOrDefault(spec.optString("color"), Color.WHITE)
-                    span.setSpan(ForegroundColorSpan(fg), 0, text.length, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
-                    val sizePx = readFontSizePx(spec, defaultPx = 48, minPx = 12, maxPx = 240)
-                    span.setSpan(AbsoluteSizeSpan(sizePx), 0, text.length, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
-                    val bgRaw = spec.optString("background").trim()
-                    if (bgRaw.isNotEmpty()) {
-                        val bg = parseColorOrDefault(bgRaw, Color.argb(160, 0, 0, 0))
-                        span.setSpan(BackgroundColorSpan(bg), 0, text.length, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
-                    }
                     val customTypeface = loadOptionalTypeface(context, spec, "overlays[$i]")
-                    if (customTypeface != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                        span.setSpan(TypefaceSpan(customTypeface), 0, text.length, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
-                    }
-                    if (!isDynamicSettings) {
-                        list.add(TextOverlay.createStaticTextOverlay(span, visibleSettings))
+                    val bgColor = parseOptionalBackgroundColor(spec, defaultBg = null)
+                    val explicitStrokeWidth = if (spec.has("strokeWidth") && !spec.isNull("strokeWidth")) {
+                        spec.optDouble("strokeWidth", 0.0).toFloat().coerceIn(0f, 24f)
                     } else {
-                        list.add(
-                            object : TextOverlay() {
-                                override fun getText(presentationTimeUs: Long): SpannableString = span
-                                override fun getOverlaySettings(presentationTimeUs: Long): OverlaySettings =
-                                    evaluateDynamicOverlaySettings(
-                                        presentationTimeUs, visibleSettings, hiddenSettings,
-                                        startUs, endUs, fadeInUs, fadeOutUs, keyframes,
-                                    )
-                            },
-                        )
+                        null
                     }
+                    val explicitStrokeColor = spec.optString("strokeColor").trim().takeIf { it.isNotEmpty() }
+                        ?.let { parseColorOrDefault(it, Color.BLACK) }
+                    val resolvedStrokeColor = explicitStrokeColor
+                        ?: if (explicitStrokeWidth != null && explicitStrokeWidth > 0f) Color.BLACK else null
+                    val resolvedStrokeWidth = explicitStrokeWidth ?: if (resolvedStrokeColor != null) 4f else 0f
+                    val hasExplicitMaxWidth = spec.has("maxWidthPx") && !spec.isNull("maxWidthPx")
+                    list.add(
+                        StyledTextCanvasOverlay(
+                            text = text,
+                            sizePx = readFontSizePx(spec, defaultPx = 48, minPx = 12, maxPx = 240).toFloat(),
+                            fgColor = parseColorOrDefault(spec.optString("color"), Color.WHITE),
+                            strokeColor = resolvedStrokeColor,
+                            strokeWidth = resolvedStrokeWidth,
+                            bgColor = bgColor,
+                            cornerRadius = spec.optDouble("cornerRadius", 14.0).toFloat().coerceIn(0f, 80f),
+                            paddingPx = spec.optInt("paddingPx", if (bgColor != null) 16 else 0).coerceIn(0, 80),
+                            maxWidthPx = spec.optInt("maxWidthPx", autoMaxWidthPx).coerceIn(80, 3600),
+                            bold = spec.optBoolean("bold", false),
+                            italic = spec.optBoolean("italic", false),
+                            shadow = spec.optBoolean("shadow", false),
+                            align = spec.optString("align", "center"),
+                            preserveBoxWidth = hasExplicitMaxWidth || text.contains('\n'),
+                            customTypeface = customTypeface,
+                            visibleSettings = visibleSettings,
+                            hiddenSettings = hiddenSettings,
+                            startUs = startUs,
+                            endUs = endUs,
+                            fadeInUs = fadeInUs,
+                            fadeOutUs = fadeOutUs,
+                            keyframes = keyframes,
+                        ),
+                    )
                 }
 
                 "styled_text" -> {
                     val text = spec.optString("text")
                     if (text.isEmpty()) continue
+                    val customTypeface = loadOptionalTypeface(context, spec, "overlays[$i]")
+                    val defaultBold = customTypeface == null
+                    val bgColor = parseOptionalBackgroundColor(spec, defaultBg = null)
+                    val explicitStrokeWidth = if (spec.has("strokeWidth") && !spec.isNull("strokeWidth")) {
+                        spec.optDouble("strokeWidth", 4.0).toFloat().coerceIn(0f, 24f)
+                    } else {
+                        null
+                    }
+                    val explicitStrokeColor = spec.optString("strokeColor").trim().takeIf { it.isNotEmpty() }
+                        ?.let { parseColorOrDefault(it, Color.BLACK) }
+                    val resolvedStrokeColor = explicitStrokeColor
+                        ?: if (explicitStrokeWidth != null && explicitStrokeWidth > 0f) Color.BLACK else null
+                    val resolvedStrokeWidth = explicitStrokeWidth ?: if (resolvedStrokeColor != null) 4f else 0f
+                    val hasExplicitMaxWidth = spec.has("maxWidthPx") && !spec.isNull("maxWidthPx")
                     list.add(
                         StyledTextCanvasOverlay(
                             text = text,
                             sizePx = readFontSizePx(spec, defaultPx = 52, minPx = 14, maxPx = 240).toFloat(),
                             fgColor = parseColorOrDefault(spec.optString("color"), Color.WHITE),
-                            strokeColor = spec.optString("strokeColor").trim().takeIf { it.isNotEmpty() }
-                                ?.let { parseColorOrDefault(it, Color.BLACK) },
-                            strokeWidth = spec.optDouble("strokeWidth", 4.0).toFloat().coerceIn(0f, 24f),
-                            bgColor = spec.optString("background").trim().takeIf { it.isNotEmpty() }
-                                ?.let { parseColorOrDefault(it, Color.argb(176, 0, 0, 0)) },
+                            strokeColor = resolvedStrokeColor,
+                            strokeWidth = resolvedStrokeWidth,
+                            bgColor = bgColor,
                             cornerRadius = spec.optDouble("cornerRadius", 16.0).toFloat().coerceIn(0f, 80f),
                             paddingPx = spec.optInt("paddingPx", 20).coerceIn(0, 80),
-                            maxWidthPx = spec.optInt("maxWidthPx", autoMaxWidthPx).coerceIn(120, 3600),
-                            bold = spec.optBoolean("bold", true),
+                            maxWidthPx = spec.optInt("maxWidthPx", autoMaxWidthPx).coerceIn(80, 3600),
+                            bold = if (spec.has("bold")) spec.optBoolean("bold", defaultBold) else defaultBold,
                             italic = spec.optBoolean("italic", false),
                             shadow = spec.optBoolean("shadow", true),
                             align = spec.optString("align", "center"),
-                            customTypeface = loadOptionalTypeface(context, spec, "overlays[$i]"),
+                            preserveBoxWidth = hasExplicitMaxWidth || text.contains('\n'),
+                            customTypeface = customTypeface,
                             visibleSettings = visibleSettings,
                             hiddenSettings = hiddenSettings,
                             startUs = startUs,
@@ -3267,6 +4236,9 @@ object VideoComposeEngine {
                     } ?: Color.TRANSPARENT
                     val animation = spec.optString("animation", if (karaoke || hasAnyWords) "pop" else "none")
                         .trim().lowercase(Locale.US)
+                    val customTypeface = loadOptionalTypeface(context, spec, "overlays[$i]")
+                    val defaultBold = customTypeface == null
+                    val bgColor = parseOptionalBackgroundColor(spec, defaultBg = Color.argb(155, 0, 0, 0)) ?: Color.TRANSPARENT
                     list.add(
                         SubtitleCanvasOverlay(
                             cues = cues,
@@ -3274,12 +4246,15 @@ object VideoComposeEngine {
                             fgColor = parseColorOrDefault(spec.optString("color"), Color.WHITE),
                             strokeColor = parseColorOrDefault(spec.optString("strokeColor"), Color.argb(210, 0, 0, 0)),
                             strokeWidth = spec.optDouble("strokeWidth", 5.0).toFloat().coerceIn(0f, 24f),
-                            bgColor = parseColorOrDefault(spec.optString("background"), Color.argb(155, 0, 0, 0)),
-                            cornerRadius = spec.optDouble("cornerRadius", 12.0).toFloat().coerceIn(0f, 48f),
-                            paddingPx = spec.optInt("paddingPx", 14).coerceIn(4, 60),
-                            maxWidthPx = spec.optInt("maxWidthPx", autoMaxWidthPx).coerceIn(160, 3600),
-                            bold = spec.optBoolean("bold", true),
-                            customTypeface = loadOptionalTypeface(context, spec, "overlays[$i]"),
+                            bgColor = bgColor,
+                            cornerRadius = spec.optDouble("cornerRadius", 12.0).toFloat().coerceIn(0f, 80f),
+                            paddingPx = spec.optInt("paddingPx", 14).coerceIn(0, 80),
+                            maxWidthPx = spec.optInt("maxWidthPx", autoMaxWidthPx).coerceIn(80, 3600),
+                            bold = if (spec.has("bold")) spec.optBoolean("bold", defaultBold) else defaultBold,
+                            italic = spec.optBoolean("italic", false),
+                            shadow = spec.optBoolean("shadow", false),
+                            align = spec.optString("align", "center"),
+                            customTypeface = customTypeface,
                             karaokeEnabled = karaoke || hasAnyWords,
                             highlightColor = highlightColor,
                             highlightBgColor = highlightBgColor,
@@ -3687,11 +4662,14 @@ object VideoComposeEngine {
         fgColor: Int,
         strokeColor: Int,
         private val strokeWidth: Float,
-        bgColor: Int,
+        private val bgColor: Int,
         private val cornerRadius: Float,
         private val paddingPx: Int,
         maxWidthPx: Int,
         bold: Boolean,
+        italic: Boolean = false,
+        shadow: Boolean = false,
+        align: String = "center",
         customTypeface: Typeface? = null,
         private val karaokeEnabled: Boolean = false,
         private val highlightColor: Int = Color.rgb(255, 224, 71),
@@ -3708,26 +4686,48 @@ object VideoComposeEngine {
         private val textPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
             textSize = sizePx
             color = fgColor
+            // NEVER call Typeface.create(customTypeface, Typeface.BOLD) — Android Skia often falls
+            // back to system sans-serif for single-file custom fonts! Also apply synthetic textSkewX
+            // for italic so CJK fonts (NotoSansCJK, no italic file) visibly slant.
             if (customTypeface != null) {
-                typeface = if (bold) Typeface.create(customTypeface, Typeface.BOLD) else customTypeface
-            } else {
+                typeface = customTypeface
                 isFakeBoldText = bold
+            } else {
+                typeface = if (bold) Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD) else Typeface.SANS_SERIF
+                if (bold) isFakeBoldText = true
             }
+            if (italic) textSkewX = -0.22f
+            if (shadow) setShadowLayer(6f, 0f, 3f, Color.argb(190, 0, 0, 0))
         }
         private val strokePaint = if (strokeWidth > 0f) {
             TextPaint(textPaint).apply {
                 style = Paint.Style.STROKE
-                this.strokeWidth = this@SubtitleCanvasOverlay.strokeWidth
+                // Stroke is centered on glyph outline and half-covered by fill -> double width for true exterior border.
+                this.strokeWidth = this@SubtitleCanvasOverlay.strokeWidth * 2f
                 strokeJoin = Paint.Join.ROUND
+                strokeCap = Paint.Cap.ROUND
                 color = strokeColor
+                clearShadowLayer()
             }
         } else {
             null
         }
-        private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = bgColor }
-        private val contentMaxW = maxWidthPx.coerceIn(160, 3600)
-        private val extraStroke = strokeWidth.roundToInt() * 2 + 8
-        private val canvasW = (contentMaxW + paddingPx * 2 + extraStroke).coerceIn(160, 3840)
+        private val bgPaint = if (Color.alpha(bgColor) > 0) {
+            Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.FILL
+                color = bgColor
+            }
+        } else {
+            null
+        }
+        private val alignment = when (align.trim().lowercase(Locale.US)) {
+            "left", "start" -> Layout.Alignment.ALIGN_NORMAL
+            "right", "end" -> Layout.Alignment.ALIGN_OPPOSITE
+            else -> Layout.Alignment.ALIGN_CENTER
+        }
+        private val contentMaxW = maxWidthPx.coerceIn(80, 3600)
+        private val extraStroke = (strokeWidth * 2f).roundToInt() + 10
+        private val canvasW = (contentMaxW + paddingPx * 2 + extraStroke).coerceIn(80, 3840)
         private val fm = textPaint.fontMetrics
         private val lineHeight = ((fm.descent - fm.ascent) * 1.25f).roundToInt().coerceAtLeast(24)
         private val animPadPx = if (animation == "pop" || animation == "slide_up") 24 else 0
@@ -3742,10 +4742,11 @@ object VideoComposeEngine {
         init {
             var maxLayoutHeight = lineHeight
             for (cue in cues) {
+                if (cue.text.isBlank()) continue
                 val measured = cue.text.lines().maxOfOrNull { textPaint.measureText(it) } ?: 64f
-                val w = measured.roundToInt().coerceIn(32, contentMaxW)
+                val w = kotlin.math.ceil(measured).toInt().coerceIn(32, contentMaxW)
                 val layout = StaticLayout.Builder.obtain(cue.text, 0, cue.text.length, textPaint, w)
-                    .setAlignment(Layout.Alignment.ALIGN_CENTER)
+                    .setAlignment(alignment)
                     .setIncludePad(true)
                     .build()
                 if (layout.height > maxLayoutHeight) {
@@ -3792,13 +4793,13 @@ object VideoComposeEngine {
             val idx = findCueIndex(presentationTimeUs)
             if (idx < 0) return
             val cue = cues[idx]
+            if (cue.text.isBlank()) return
             val activeWordIdx = findActiveWordIndex(cue, presentationTimeUs)
 
             if (idx != lastCueIndex || activeWordIdx != lastActiveWordIndex || cachedTextLayout == null) {
                 val text = cue.text
                 val measured = text.lines().maxOfOrNull { textPaint.measureText(it) } ?: 64f
-                val w = measured.roundToInt().coerceIn(32, contentMaxW)
-                cachedTextWidth = w.toFloat()
+                val initialW = kotlin.math.ceil(measured).toInt().coerceIn(32, contentMaxW)
 
                 val styled: CharSequence = if (karaokeEnabled && activeWordIdx in cue.words.indices) {
                     val sp = SpannableString(text)
@@ -3824,14 +4825,27 @@ object VideoComposeEngine {
                     text
                 }
 
-                cachedTextLayout = StaticLayout.Builder.obtain(styled, 0, styled.length, textPaint, w)
-                    .setAlignment(Layout.Alignment.ALIGN_CENTER)
+                var layout = StaticLayout.Builder.obtain(styled, 0, styled.length, textPaint, initialW)
+                    .setAlignment(alignment)
                     .setIncludePad(true)
                     .build()
+                var maxLineW = 0f
+                for (line in 0 until layout.lineCount) {
+                    maxLineW = maxOf(maxLineW, layout.getLineWidth(line))
+                }
+                val tightW = kotlin.math.ceil(maxLineW).toInt().coerceIn(32, initialW)
+                if (tightW < initialW - 4) {
+                    layout = StaticLayout.Builder.obtain(styled, 0, styled.length, textPaint, tightW)
+                        .setAlignment(alignment)
+                        .setIncludePad(true)
+                        .build()
+                }
+                cachedTextLayout = layout
+                cachedTextWidth = maxOf(maxLineW, layout.width.toFloat()).coerceAtMost(contentMaxW.toFloat())
                 if (idx != lastCueIndex || cachedStrokeLayout == null) {
                     cachedStrokeLayout = strokePaint?.let { sp ->
-                        StaticLayout.Builder.obtain(text, 0, text.length, sp, w)
-                            .setAlignment(Layout.Alignment.ALIGN_CENTER)
+                        StaticLayout.Builder.obtain(text, 0, text.length, sp, layout.width)
+                            .setAlignment(alignment)
                             .setIncludePad(true)
                             .build()
                     }
@@ -3840,11 +4854,15 @@ object VideoComposeEngine {
                 lastActiveWordIndex = activeWordIdx
             }
             val layout = cachedTextLayout ?: return
-            val inset = strokeWidth + 4f
+            val inset = strokeWidth + 5f
             val boxW = (cachedTextWidth + paddingPx * 2f + inset * 2f).coerceAtMost(canvasW.toFloat())
             val maxBoxH = (canvasH - animPadPx).coerceAtLeast(32).toFloat()
             val boxH = (layout.height + paddingPx * 2f + inset * 2f).coerceAtMost(maxBoxH)
-            val left = (canvasW - boxW) / 2f
+            val left = when (alignment) {
+                Layout.Alignment.ALIGN_NORMAL -> 0f
+                Layout.Alignment.ALIGN_OPPOSITE -> (canvasW - boxW).coerceAtLeast(0f)
+                else -> (canvasW - boxW) / 2f
+            }
             val top = (canvasH - boxH - animPadPx * 0.5f).coerceAtLeast(0f)
             val boxRect = RectF(left, top, left + boxW, top + boxH)
 
@@ -3864,13 +4882,14 @@ object VideoComposeEngine {
             }
             val savedAlpha = if (animation == "fade" && animFrac < 1.0) {
                 val a = (animFrac * 255.0).roundToInt().coerceIn(0, 255)
-                val layer = canvas.saveLayerAlpha(boxRect, a)
-                layer
+                canvas.saveLayerAlpha(boxRect, a)
             } else {
                 -1
             }
 
-            canvas.drawRoundRect(boxRect, cornerRadius, cornerRadius, bgPaint)
+            if (bgPaint != null) {
+                canvas.drawRoundRect(boxRect, cornerRadius, cornerRadius, bgPaint)
+            }
             canvas.save()
             canvas.clipRect(boxRect)
             canvas.translate(left + paddingPx + inset, top + paddingPx + inset)
@@ -3889,10 +4908,29 @@ object VideoComposeEngine {
             )
     }
 
-    private fun parseGlslEffect(glsl: JSONObject): CustomGlslEffect {
+    private fun parseGlslEffect(
+        glsl: JSONObject,
+        label: String = "glsl",
+        baseTimelineUs: Long = 0L,
+    ): CustomGlslEffect {
         val fragment = glsl.optString("fragment").trim()
         if (fragment.isEmpty()) {
-            throw DeviceActionException(DeviceDenial(DeviceDenial.BAD_REQUEST, "glsl.fragment 不能为空。"))
+            throw DeviceActionException(DeviceDenial(DeviceDenial.BAD_REQUEST, "$label.fragment 不能为空。"))
+        }
+        val hasStart = glsl.has("startMs") && !glsl.isNull("startMs")
+        val hasEnd = glsl.has("endMs") && !glsl.isNull("endMs")
+        var activeStartUs = -1L
+        var activeEndUs = -1L
+        if (hasStart || hasEnd) {
+            val startMs = if (hasStart) glsl.optLong("startMs", 0L) else 0L
+            val endMs = if (hasEnd) glsl.optLong("endMs", -1L) else Long.MAX_VALUE / 4000L
+            if (startMs < 0L || endMs <= startMs) {
+                throw DeviceActionException(
+                    DeviceDenial(DeviceDenial.BAD_REQUEST, "$label 时间窗无效：需满足 0 <= startMs < endMs。"),
+                )
+            }
+            activeStartUs = baseTimelineUs + startMs * 1000L
+            activeEndUs = if (hasEnd) baseTimelineUs + endMs * 1000L else -1L
         }
         val floatUniforms = LinkedHashMap<String, FloatArray>()
         val intUniforms = LinkedHashMap<String, IntArray>()
@@ -3901,8 +4939,12 @@ object VideoComposeEngine {
             while (keys.hasNext()) {
                 val key = keys.next()
                 val raw = obj.opt(key)
+                val escapedKey = Regex.escape(key)
                 val declaredIntOrBool = Regex(
-                    """\buniform\s+(?:(?:highp|mediump|lowp)\s+)?(?:int|bool|ivec[234]|bvec[234])\s+${Regex.escape(key)}\b""",
+                    """\buniform\s+(?:(?:highp|mediump|lowp)\s+)?(?:int|bool|ivec[234]|bvec[234])\s+$escapedKey\b""",
+                ).containsMatchIn(fragment)
+                val declaredVec3 = Regex(
+                    """\buniform\s+(?:(?:highp|mediump|lowp)\s+)?vec3\s+$escapedKey\b""",
                 ).containsMatchIn(fragment)
                 when (raw) {
                     is Boolean -> intUniforms[key] = intArrayOf(if (raw) 1 else 0)
@@ -3920,6 +4962,17 @@ object VideoComposeEngine {
                             floatUniforms[key] = FloatArray(raw.length()) { idx -> raw.optDouble(idx, 0.0).toFloat() }
                         }
                     }
+                    is String -> {
+                        val trimmed = raw.trim()
+                        if (trimmed.startsWith("#") || trimmed.startsWith("rgb", ignoreCase = true)) {
+                            val argb = parseColorOrDefault(trimmed, Color.WHITE)
+                            val r = ((argb ushr 16) and 0xFF) / 255f
+                            val g = ((argb ushr 8) and 0xFF) / 255f
+                            val b = (argb and 0xFF) / 255f
+                            val a = ((argb ushr 24) and 0xFF) / 255f
+                            floatUniforms[key] = if (declaredVec3) floatArrayOf(r, g, b) else floatArrayOf(r, g, b, a)
+                        }
+                    }
                 }
             }
         }
@@ -3927,29 +4980,150 @@ object VideoComposeEngine {
             fragmentShader = fragment,
             floatUniforms = floatUniforms,
             intUniforms = intUniforms,
+            activeStartUs = activeStartUs,
+            activeEndUs = activeEndUs,
         )
     }
 
-    private fun parseColorOrDefault(raw: String?, fallback: Int): Int {
+    private fun packArgb(a: Int, r: Int, g: Int, b: Int): Int =
+        ((a.coerceIn(0, 255) and 0xFF) shl 24) or
+            ((r.coerceIn(0, 255) and 0xFF) shl 16) or
+            ((g.coerceIn(0, 255) and 0xFF) shl 8) or
+            (b.coerceIn(0, 255) and 0xFF)
+
+    /**
+     * Parses CSS & Android color strings cleanly across Android runtime AND pure JVM unit tests:
+     *  - `"none"` / `"transparent"` / `"clear"` -> `0x00000000`
+     *  - `rgb(r, g, b)` and `rgba(r, g, b, a)` (`a` in `0.0..1.0` or `0..255` when `> 1`)
+     *  - `#RGB`, `#RGBA`, `#RRGGBB`, `#AARRGGBB` (plus automatic rescue of CSS `#000000XX` semi-transparent black)
+     *  - named Android colors (`white`, `black`, `red`, ...)
+     */
+    internal fun parseColorOrDefault(raw: String?, fallback: Int): Int {
         val trimmed = raw?.trim().orEmpty()
         if (trimmed.isEmpty()) return fallback
-        return runCatching { Color.parseColor(trimmed) }.getOrDefault(fallback)
+        val lower = trimmed.lowercase(Locale.US)
+        if (lower == "none" || lower == "transparent" || lower == "clear") {
+            return 0
+        }
+        if (lower.startsWith("rgba(") && lower.endsWith(")")) {
+            val parts = lower.substring(5, lower.length - 1).split(',')
+            if (parts.size == 4) {
+                val r = parts[0].trim().toDoubleOrNull()?.roundToInt() ?: return fallback
+                val g = parts[1].trim().toDoubleOrNull()?.roundToInt() ?: return fallback
+                val b = parts[2].trim().toDoubleOrNull()?.roundToInt() ?: return fallback
+                val rawA = parts[3].trim().toDoubleOrNull() ?: return fallback
+                val a = if (rawA <= 1.0) (rawA * 255.0).roundToInt() else rawA.roundToInt()
+                return packArgb(a, r, g, b)
+            }
+        }
+        if (lower.startsWith("rgb(") && lower.endsWith(")")) {
+            val parts = lower.substring(4, lower.length - 1).split(',')
+            if (parts.size == 3) {
+                val r = parts[0].trim().toDoubleOrNull()?.roundToInt() ?: return fallback
+                val g = parts[1].trim().toDoubleOrNull()?.roundToInt() ?: return fallback
+                val b = parts[2].trim().toDoubleOrNull()?.roundToInt() ?: return fallback
+                return packArgb(255, r, g, b)
+            }
+        }
+        if (trimmed.startsWith("#")) {
+            val hex = trimmed.substring(1)
+            when (hex.length) {
+                3 -> {
+                    val r = hex[0].digitToIntOrNull(16) ?: return fallback
+                    val g = hex[1].digitToIntOrNull(16) ?: return fallback
+                    val b = hex[2].digitToIntOrNull(16) ?: return fallback
+                    return packArgb(255, r * 17, g * 17, b * 17)
+                }
+                4 -> {
+                    val r = hex[0].digitToIntOrNull(16) ?: return fallback
+                    val g = hex[1].digitToIntOrNull(16) ?: return fallback
+                    val b = hex[2].digitToIntOrNull(16) ?: return fallback
+                    val a = hex[3].digitToIntOrNull(16) ?: return fallback
+                    return packArgb(a * 17, r * 17, g * 17, b * 17)
+                }
+                6 -> {
+                    val rgb = hex.toLongOrNull(16) ?: return fallback
+                    return (0xFF000000L or (rgb and 0xFFFFFFL)).toInt()
+                }
+                8 -> {
+                    val v = hex.toLongOrNull(16) ?: return fallback
+                    // Rescue unmistakable CSS `#000000XX` (black + alpha) instead of invisible 0% blue!
+                    if (hex.startsWith("000000") && !hex.endsWith("00")) {
+                        val a = (v and 0xFFL).toInt()
+                        return packArgb(a, 0, 0, 0)
+                    }
+                    return v.toInt()
+                }
+            }
+        }
+        return when (lower) {
+            "white" -> 0xFFFFFFFF.toInt()
+            "black" -> 0xFF000000.toInt()
+            "red" -> 0xFFFF0000.toInt()
+            "green" -> 0xFF00FF00.toInt()
+            "blue" -> 0xFF0000FF.toInt()
+            "yellow" -> 0xFFFFFF00.toInt()
+            "cyan" -> 0xFF00FFFF.toInt()
+            "magenta" -> 0xFFFF00FF.toInt()
+            "gray", "grey" -> 0xFF888888.toInt()
+            else -> runCatching { Color.parseColor(trimmed) }.getOrDefault(fallback)
+        }
     }
 
-    private fun normalizeVideoMime(raw: String?): String? = when (raw?.trim()?.lowercase()) {
-        "h264", "avc", "video/avc" -> MimeTypes.VIDEO_H264
-        "h265", "hevc", "video/hevc" -> MimeTypes.VIDEO_H265
-        "av1", "video/av01" -> MimeTypes.VIDEO_AV1
-        "vp9", "video/x-vnd.on2.vp9" -> MimeTypes.VIDEO_VP9
-        "vp8", "video/x-vnd.on2.vp8" -> MimeTypes.VIDEO_VP8
-        else -> null
+    private fun parseOptionalBackgroundColor(spec: JSONObject, defaultBg: Int?): Int? {
+        val hasBg = spec.has("background") && !spec.isNull("background")
+        val rawBg = if (hasBg) spec.optString("background").trim() else ""
+        val parsed = when {
+            hasBg && rawBg.isNotEmpty() -> parseColorOrDefault(rawBg, defaultBg ?: packArgb(165, 0, 0, 0))
+            hasBg && rawBg.isEmpty() -> 0
+            else -> defaultBg
+        } ?: return null
+        val adjusted = if (spec.has("backgroundAlpha") && !spec.isNull("backgroundAlpha")) {
+            val alphaFrac = spec.optDouble("backgroundAlpha", Double.NaN)
+            if (!alphaFrac.isNaN() && !alphaFrac.isInfinite()) {
+                val a = (alphaFrac.coerceIn(0.0, 1.0) * 255.0).roundToInt()
+                (parsed and 0x00FFFFFF) or ((a and 0xFF) shl 24)
+            } else {
+                parsed
+            }
+        } else {
+            parsed
+        }
+        return if ((adjusted ushr 24) == 0) null else adjusted
     }
 
-    private fun normalizeAudioMime(raw: String?): String? = when (raw?.trim()?.lowercase()) {
-        "aac", "audio/mp4a-latm" -> MimeTypes.AUDIO_AAC
-        "opus", "audio/opus" -> MimeTypes.AUDIO_OPUS
-        "vorbis", "audio/vorbis" -> MimeTypes.AUDIO_VORBIS
-        else -> null
+    internal fun normalizeVideoMime(raw: String?): String? {
+        val clean = raw?.trim()?.lowercase(Locale.US).orEmpty()
+        if (clean.isEmpty() || clean == "auto" || clean == "keep") return null
+        return when (clean) {
+            "h264", "avc", "avc1", "video/avc" -> MimeTypes.VIDEO_H264
+            "h265", "hevc", "hvc1", "hev1", "video/hevc" -> MimeTypes.VIDEO_H265
+            "av1", "av01", "video/av01" -> MimeTypes.VIDEO_AV1
+            "vp9", "video/x-vnd.on2.vp9" -> MimeTypes.VIDEO_VP9
+            "vp8", "video/x-vnd.on2.vp8" -> MimeTypes.VIDEO_VP8
+            else -> throw DeviceActionException(
+                DeviceDenial(
+                    DeviceDenial.BAD_REQUEST,
+                    "output.videoMime 不支持：'$raw'（支持 auto / keep / h264 / h265 / hevc / av1 / vp9 / vp8）。",
+                ),
+            )
+        }
+    }
+
+    internal fun normalizeAudioMime(raw: String?): String? {
+        val clean = raw?.trim()?.lowercase(Locale.US).orEmpty()
+        if (clean.isEmpty() || clean == "auto" || clean == "keep") return null
+        return when (clean) {
+            "aac", "mp4a", "audio/mp4a-latm" -> MimeTypes.AUDIO_AAC
+            "opus", "audio/opus" -> MimeTypes.AUDIO_OPUS
+            "vorbis", "audio/vorbis" -> MimeTypes.AUDIO_VORBIS
+            else -> throw DeviceActionException(
+                DeviceDenial(
+                    DeviceDenial.BAD_REQUEST,
+                    "output.audioMime 不支持：'$raw'（支持 auto / keep / aac / opus / vorbis）。",
+                ),
+            )
+        }
     }
 
     /**
@@ -4134,20 +5308,85 @@ object VideoComposeEngine {
 
     // ------------------------------------------------------------- official Media3 providers & overlays ----
 
+    /**
+     * Canvas-preserving scale + aspect-compensated rotation matrix transformation.
+     *
+     * Unlike Media3's [ScaleAndRotateTransformation] (which shrinks/expands the output texture
+     * bounding box so downstream `Presentation(W, H, LAYOUT_SCALE_TO_FIT)` undoes `scale < 1`
+     * and distorts non-90° rotations), this keeps output size fixed at `Size(inputWidth, inputHeight)`
+     * and performs rotation in isotropic (square-pixel) coordinates via `scale(aspect,1) -> rotate -> scale(1/aspect,1)`.
+     */
+    internal class ClipTransformMatrixTransformation(
+        private val scaleX: Float,
+        private val scaleY: Float,
+        private val rotationDeg: Float,
+    ) : MatrixTransformation {
+        @Volatile private var aspectRatio: Float = 1f
+
+        override fun configure(inputWidth: Int, inputHeight: Int): Size {
+            aspectRatio = if (inputWidth > 0 && inputHeight > 0) {
+                inputWidth.toFloat() / inputHeight.toFloat()
+            } else {
+                1f
+            }
+            return Size(inputWidth, inputHeight)
+        }
+
+        override fun getMatrix(presentationTimeUs: Long): Matrix {
+            val aspect = aspectRatio
+            return Matrix().apply {
+                if (scaleX != 1f || scaleY != 1f) {
+                    postScale(scaleX, scaleY)
+                }
+                if (rotationDeg != 0f) {
+                    if (aspect > 0f && abs(aspect - 1f) > 1e-4f) {
+                        postScale(aspect, 1f)
+                        postRotate(rotationDeg)
+                        postScale(1f / aspect, 1f)
+                    } else {
+                        postRotate(rotationDeg)
+                    }
+                }
+            }
+        }
+    }
+
     private class MotionMatrixTransformation(
         private val spec: ClipMotionSpec,
+        private val timelineStartUs: Long = 0L,
     ) : MatrixTransformation {
+        @Volatile private var aspectRatio: Float = 1f
+
+        override fun configure(inputWidth: Int, inputHeight: Int): Size {
+            aspectRatio = if (inputWidth > 0 && inputHeight > 0) {
+                inputWidth.toFloat() / inputHeight.toFloat()
+            } else {
+                1f
+            }
+            return Size(inputWidth, inputHeight)
+        }
+
         override fun getMatrix(presentationTimeUs: Long): Matrix {
-            val frame = evaluateMotionParams(presentationTimeUs, spec)
+            val localTimeUs = (presentationTimeUs - timelineStartUs).coerceAtLeast(0L)
+            val frame = evaluateMotionParams(localTimeUs, spec)
+            val aspect = aspectRatio
             return Matrix().apply {
-                postScale(frame.scale, frame.scale)
-                if (frame.rotationDeg != 0f) postRotate(frame.rotationDeg)
+                if (frame.scale != 1f) postScale(frame.scale, frame.scale)
+                if (frame.rotationDeg != 0f) {
+                    if (aspect > 0f && abs(aspect - 1f) > 1e-4f) {
+                        postScale(aspect, 1f)
+                        postRotate(frame.rotationDeg)
+                        postScale(1f / aspect, 1f)
+                    } else {
+                        postRotate(frame.rotationDeg)
+                    }
+                }
                 if (frame.tx != 0f || frame.ty != 0f) postTranslate(frame.tx, frame.ty)
             }
         }
     }
 
-    private class PiecewiseSpeedProvider(
+    internal class PiecewiseSpeedProvider(
         private val segments: List<SpeedSegment>,
     ) : SpeedProvider {
         override fun getSpeed(timeUs: Long): Float {
@@ -4167,7 +5406,7 @@ object VideoComposeEngine {
         }
     }
 
-    private class KeyframedGainProvider(
+    internal class KeyframedGainProvider(
         private val baseGain: Float,
         private val fadeInUs: Long,
         private val fadeOutUs: Long,
@@ -4218,7 +5457,31 @@ object VideoComposeEngine {
             return (baseGain * kfGain * fade).coerceIn(0f, 4f)
         }
 
-        override fun isUnityUntil(samplePosition: Long, sampleRate: Int): Long = C.TIME_UNSET
+        override fun isUnityUntil(samplePosition: Long, sampleRate: Int): Long {
+            // Media3 GainProcessor asserts `unityEnd != C.TIME_UNSET` whenever
+            // `getGainFactorAtSamplePosition(samplePosition, sampleRate) == 1f`, and checks
+            // `isUnityUntil(0, sr) != C.TIME_END_OF_SOURCE` inside `isActive()`.
+            if (getGainFactorAtSamplePosition(samplePosition, sampleRate) != 1f) {
+                return C.TIME_UNSET
+            }
+            val sr = sampleRate.coerceAtLeast(1).toLong()
+            val timeUs = (samplePosition * 1_000_000L) / sr
+            if (fadeInUs > 0L && timeUs < fadeInUs) {
+                return samplePosition + 1L
+            }
+            val fadeOutStartUs = if (fadeOutUs > 0L && totalDurationUs > 0L) {
+                (totalDurationUs - fadeOutUs).coerceAtLeast(0L)
+            } else {
+                Long.MAX_VALUE
+            }
+            if (timeUs >= fadeOutStartUs) {
+                return samplePosition + 1L
+            }
+            val nextMsUs = (timeUs / 1000L + 1L) * 1000L
+            val boundaryUs = minOf(nextMsUs, fadeOutStartUs)
+            val boundarySample = (boundaryUs * sr) / 1_000_000L
+            return boundarySample.coerceAtLeast(samplePosition + 1L)
+        }
     }
 
     private class StyledTextCanvasOverlay(
@@ -4235,6 +5498,7 @@ object VideoComposeEngine {
         private val italic: Boolean,
         private val shadow: Boolean,
         private val align: String,
+        private val preserveBoxWidth: Boolean = false,
         customTypeface: Typeface? = null,
         private val visibleSettings: StaticOverlaySettings,
         private val hiddenSettings: StaticOverlaySettings,
@@ -4245,35 +5509,41 @@ object VideoComposeEngine {
         private val keyframes: List<OverlayKeyframe>,
     ) : CanvasOverlay(false) {
 
-        private val baseTypeface = customTypeface ?: Typeface.SANS_SERIF
-        private val typeface = when {
-            bold && italic -> Typeface.create(baseTypeface, Typeface.BOLD_ITALIC)
-            bold -> Typeface.create(baseTypeface, Typeface.BOLD)
-            italic -> Typeface.create(baseTypeface, Typeface.ITALIC)
-            else -> baseTypeface
-        }
         private val textPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
             textSize = sizePx
             color = fgColor
-            this.typeface = this@StyledTextCanvasOverlay.typeface
+            // Preserve custom typeface without letting Typeface.create(..., BOLD) fall back to system sans;
+            // always apply synthetic textSkewX for italic so CJK fonts (NotoSansCJK, no italic file) slant visibly.
+            if (customTypeface != null) {
+                typeface = customTypeface
+                isFakeBoldText = bold
+            } else {
+                typeface = if (bold) Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD) else Typeface.SANS_SERIF
+                if (bold) isFakeBoldText = true
+            }
+            if (italic) textSkewX = -0.22f
             if (shadow) setShadowLayer(6f, 0f, 3f, Color.argb(180, 0, 0, 0))
         }
-        private val strokePaint = strokeColor?.let { sc ->
+        private val strokePaint = if (strokeColor != null && strokeWidth > 0f) {
             TextPaint(textPaint).apply {
                 style = Paint.Style.STROKE
-                this.strokeWidth = this@StyledTextCanvasOverlay.strokeWidth
+                // Stroke is centered on glyph outline and half-covered by fill -> double width for true exterior border.
+                this.strokeWidth = this@StyledTextCanvasOverlay.strokeWidth * 2f
                 strokeJoin = Paint.Join.ROUND
-                color = sc
+                strokeCap = Paint.Cap.ROUND
+                color = strokeColor
                 clearShadowLayer()
             }
+        } else {
+            null
         }
-        private val bgPaint = bgColor?.let { bc ->
+        private val bgPaint = bgColor?.takeIf { Color.alpha(it) > 0 }?.let { bc ->
             Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 style = Paint.Style.FILL
                 color = bc
             }
         }
-        private val alignment = when (align.trim().lowercase()) {
+        private val alignment = when (align.trim().lowercase(Locale.US)) {
             "left", "start" -> Layout.Alignment.ALIGN_NORMAL
             "right", "end" -> Layout.Alignment.ALIGN_OPPOSITE
             else -> Layout.Alignment.ALIGN_CENTER
@@ -4284,21 +5554,38 @@ object VideoComposeEngine {
         private val canvasH: Int
 
         init {
+            val safeMaxW = maxWidthPx.coerceIn(80, 3600)
             val measuredLineMax = text.lines().maxOfOrNull { textPaint.measureText(it) } ?: sizePx
-            val contentW = measuredLineMax.roundToInt().coerceIn(32, maxWidthPx)
-            layout = StaticLayout.Builder.obtain(text, 0, text.length, textPaint, contentW)
+            val initialW = if (preserveBoxWidth && alignment != Layout.Alignment.ALIGN_CENTER) {
+                safeMaxW
+            } else {
+                kotlin.math.ceil(measuredLineMax).toInt().coerceIn(32, safeMaxW)
+            }
+            var builtLayout = StaticLayout.Builder.obtain(text, 0, text.length, textPaint, initialW)
                 .setAlignment(alignment)
                 .setIncludePad(true)
                 .build()
-            strokeLayout = if (strokePaint != null && strokeWidth > 0f) {
-                StaticLayout.Builder.obtain(text, 0, text.length, strokePaint, layout.width)
+            if (!(preserveBoxWidth && alignment != Layout.Alignment.ALIGN_CENTER)) {
+                var maxLineW = 0f
+                for (line in 0 until builtLayout.lineCount) {
+                    maxLineW = maxOf(maxLineW, builtLayout.getLineWidth(line))
+                }
+                val tightW = kotlin.math.ceil(maxLineW).toInt().coerceIn(32, initialW)
+                if (tightW < initialW - 4) {
+                    builtLayout = StaticLayout.Builder.obtain(text, 0, text.length, textPaint, tightW)
+                        .setAlignment(alignment)
+                        .setIncludePad(true)
+                        .build()
+                }
+            }
+            layout = builtLayout
+            strokeLayout = strokePaint?.let { sp ->
+                StaticLayout.Builder.obtain(text, 0, text.length, sp, layout.width)
                     .setAlignment(alignment)
                     .setIncludePad(true)
                     .build()
-            } else {
-                null
             }
-            val extraStroke = strokeWidth.roundToInt() * 2 + 8
+            val extraStroke = (strokeWidth * 2f).roundToInt() + 10
             canvasW = (layout.width + paddingPx * 2 + extraStroke).coerceIn(32, 3840)
             canvasH = (layout.height + paddingPx * 2 + extraStroke).coerceIn(32, 2160)
             setCanvasSize(canvasW, canvasH)
@@ -4306,7 +5593,7 @@ object VideoComposeEngine {
 
         override fun onDraw(canvas: Canvas, presentationTimeUs: Long) {
             canvas.drawColor(Color.TRANSPARENT, android.graphics.PorterDuff.Mode.CLEAR)
-            val inset = strokeWidth + 4f
+            val inset = strokeWidth + 5f
             if (bgPaint != null) {
                 val rect = RectF(inset, inset, canvasW - inset, canvasH - inset)
                 canvas.drawRoundRect(rect, cornerRadius, cornerRadius, bgPaint)
@@ -4522,15 +5809,25 @@ object VideoComposeEngine {
         }
 
     /**
-     * Custom OpenGL ES fragment shader effect running zero-copy inside Media3 Transformer.
+     * Custom OpenGL ES fragment shader effect running zero-copy inside Media3 Transformer, with
+     * native timeline-global `[activeStartUs, activeEndUs]` passthrough gating (no `TimestampWrapper`).
      */
     class CustomGlslEffect(
         private val fragmentShader: String,
         private val floatUniforms: Map<String, FloatArray>,
         private val intUniforms: Map<String, IntArray> = emptyMap(),
+        internal val activeStartUs: Long = -1L,
+        internal val activeEndUs: Long = -1L,
     ) : GlEffect {
         override fun toGlShaderProgram(context: Context, useHdr: Boolean): GlShaderProgram =
-            CustomGlslShaderProgram(useHdr, fragmentShader, floatUniforms, intUniforms)
+            CustomGlslShaderProgram(
+                useHdr = useHdr,
+                fragmentShader = fragmentShader,
+                floatUniforms = floatUniforms,
+                intUniforms = intUniforms,
+                activeStartUs = activeStartUs,
+                activeEndUs = activeEndUs,
+            )
     }
 
     private class CustomGlslShaderProgram(
@@ -4538,9 +5835,12 @@ object VideoComposeEngine {
         fragmentShader: String,
         floatUniforms: Map<String, FloatArray>,
         intUniforms: Map<String, IntArray>,
-    ) : BaseGlShaderProgram(useHdr, 1) {
+        private val activeStartUs: Long = -1L,
+        private val activeEndUs: Long = -1L,
+    ) : BaseGlShaderProgram(useHdr, 2) {
 
         private val glProgram: GlProgram
+        private val passthroughProgram: GlProgram?
         private val hasTexSampler: Boolean
         private val timeUniform = FloatArray(1)
         private val resolutionUniform = FloatArray(2)
@@ -4568,6 +5868,13 @@ object VideoComposeEngine {
                         }
                     }
                 }
+                passthroughProgram = if (activeStartUs >= 0L || activeEndUs >= 0L) {
+                    GlProgram(VERTEX_SHADER_100, FRAGMENT_PASSTHROUGH_100).apply {
+                        setBufferAttribute("aFramePosition", GlUtil.getNormalizedCoordinateBounds(), 4)
+                    }
+                } else {
+                    null
+                }
             } catch (error: GlUtil.GlException) {
                 throw VideoFrameProcessingException("GLSL 编译失败：${error.message}", error)
             }
@@ -4582,6 +5889,17 @@ object VideoComposeEngine {
 
         override fun drawFrame(inputTexId: Int, presentationTimeUs: Long) {
             try {
+                val outsideWindow = (activeStartUs >= 0L && presentationTimeUs < activeStartUs) ||
+                    (activeEndUs >= 0L && presentationTimeUs > activeEndUs)
+                val copy = passthroughProgram
+                if (outsideWindow && copy != null) {
+                    copy.use()
+                    copy.setSamplerTexIdUniform("uTexSampler", inputTexId, 0)
+                    copy.bindAttributesAndUniforms()
+                    GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+                    GlUtil.checkGlError()
+                    return
+                }
                 glProgram.use()
                 if (hasTexSampler) {
                     glProgram.setSamplerTexIdUniform("uTexSampler", inputTexId, 0)
@@ -4599,6 +5917,7 @@ object VideoComposeEngine {
         override fun release() {
             super.release()
             runCatching { glProgram.delete() }
+            runCatching { passthroughProgram?.delete() }
         }
 
         companion object {
@@ -4610,6 +5929,16 @@ object VideoComposeEngine {
                 void main() {
                   gl_Position = aFramePosition;
                   vTexSamplingCoord = vec2(aFramePosition.x * 0.5 + 0.5, aFramePosition.y * 0.5 + 0.5);
+                }
+            """.trimIndent()
+
+            internal val FRAGMENT_PASSTHROUGH_100 = """
+                #version 100
+                precision mediump float;
+                uniform sampler2D uTexSampler;
+                varying vec2 vTexSamplingCoord;
+                void main() {
+                  gl_FragColor = texture2D(uTexSampler, vTexSamplingCoord);
                 }
             """.trimIndent()
 

@@ -21,13 +21,19 @@ object MediaPathResolver {
 
     private const val FALLBACK_OUT_SUBDIR = "pi-media-out"
 
+    /** Request-scoped host working directory propagated from the guest tool's `ctx.cwd`. */
+    private val requestCwdHost = ThreadLocal<String?>()
+
     private fun piPaths(context: Context): PiPaths = PiPaths(
         filesDir = context.filesDir,
         nativeLibDir = File(context.applicationInfo.nativeLibraryDir),
     )
 
+    private fun activeWorkspaceHost(): String? =
+        requestCwdHost.get()?.takeIf { it.isNotBlank() } ?: DeviceWorkspace.shellPath()
+
     private fun defaultOutputBase(context: Context): File =
-        DeviceWorkspace.shellPath()?.let { File(it) }
+        activeWorkspaceHost()?.let { File(it) }
             ?: File(context.cacheDir, FALLBACK_OUT_SUBDIR)
 
     private fun roots(context: Context, fallbackWorkspaceHost: String? = null): GuestPathRoots {
@@ -36,11 +42,66 @@ object MediaPathResolver {
         return GuestPathRoots(
             rootfs = paths.rootfs.absolutePath,
             agentDir = activeLayout.hostAgentDir.absolutePath,
-            workspaceHost = DeviceWorkspace.shellPath() ?: fallbackWorkspaceHost,
+            workspaceHost = activeWorkspaceHost() ?: fallbackWorkspaceHost,
             storage = "/storage/emulated/0",
             homeHost = activeLayout.hostHome.absolutePath,
             ubuntuAgentDir = paths.ubuntuAgentDir.absolutePath,
+            termuxTmp = if (paths.activeSystem == app.pi.runtime.termux.GuestSystem.Termux) {
+                paths.termux.tmp.absolutePath
+            } else {
+                null
+            },
         )
+    }
+
+    /** Returns the currently active request-scoped host cwd (if inside [withRequestCwd]), or null. */
+    fun currentRequestCwd(): String? = requestCwdHost.get()
+
+    /**
+     * Resolves an optional directory path (guest, workspace-relative, or host) into an existing
+     * allowed host [File] directory, or returns null when invalid or outside allowed roots.
+     */
+    internal fun resolveExistingDirectory(context: Context, rawPath: String): File? {
+        val cleaned = normalizeRaw(rawPath)
+        if (cleaned.isEmpty()) return null
+        return resolveOptionalCwdHostDir(context, cleaned)?.let { File(it) }
+    }
+
+    /**
+     * Executes [block] with an optional request-scoped working directory [rawCwd] (supplied by the
+     * guest Pi tool's `ctx.cwd`) so relative paths like `music/Cattails.mp3` resolve accurately even
+     * if the agent `cd`'d into a subdirectory or switched workspaces without restarting the bridge.
+     */
+    fun <T> withRequestCwd(context: Context, rawCwd: String?, block: () -> T): T {
+        val cleaned = rawCwd?.let { normalizeRaw(it) }.orEmpty()
+        if (cleaned.isEmpty()) return block()
+        val resolvedDir = resolveOptionalCwdHostDir(context, cleaned)
+        if (resolvedDir == null) return block()
+        val prev = requestCwdHost.get()
+        requestCwdHost.set(resolvedDir)
+        return try {
+            block()
+        } finally {
+            if (prev == null) requestCwdHost.remove() else requestCwdHost.set(prev)
+        }
+    }
+
+    private fun resolveOptionalCwdHostDir(context: Context, cleaned: String): String? {
+        val allowed = allowedRoots(context)
+        val blocked = blockedSensitivePaths(context)
+        val direct = File(cleaned)
+        if (direct.isAbsolute && direct.isDirectory) {
+            val canonical = canonicalOf(direct)
+            if (isAllowedTarget(canonical.path, allowed, blocked)) return canonical.path
+        }
+        val baseRoots = roots(context, fallbackWorkspaceHost = null)
+        for (cand in GuestPathMapping.candidates(listOf(cleaned), baseRoots)) {
+            val dir = File(cand)
+            if (!dir.isDirectory) continue
+            val canonical = canonicalOf(dir)
+            if (isAllowedTarget(canonical.path, allowed, blocked)) return canonical.path
+        }
+        return null
     }
 
     /** Strips surrounding whitespace and an optional leading `@` prefix (used by LLM tool calls). */
@@ -50,14 +111,47 @@ object MediaPathResolver {
     private fun canonicalOf(file: File): File =
         runCatching { file.canonicalFile }.getOrElse { file.absoluteFile }
 
+    /**
+     * Expands Android's `/data/data/<pkg>` <-> `/data/user/0/<pkg>` bind-mount aliases symmetrically.
+     * MUST be applied identically to BOTH [allowedRoots] AND [blockedSensitivePaths] so credential
+     * denials can never be bypassed via an alternate mount spelling.
+     */
+    internal fun expandAppDataAliases(rawPath: String): List<String> {
+        val clean = rawPath.trimEnd('/')
+        if (clean.isEmpty()) return emptyList()
+        val out = LinkedHashSet<String>(3)
+        out.add(clean)
+        if (clean.startsWith("/data/user/0/")) {
+            out.add("/data/data/" + clean.removePrefix("/data/user/0/"))
+        } else if (clean.startsWith("/data/data/")) {
+            out.add("/data/user/0/" + clean.removePrefix("/data/data/"))
+        }
+        return out.toList()
+    }
+
+    private fun addExpandedPath(target: LinkedHashSet<String>, file: File) {
+        for (alias in expandAppDataAliases(canonicalOf(file).path)) {
+            target.add(alias)
+        }
+        for (alias in expandAppDataAliases(file.absolutePath)) {
+            target.add(alias)
+        }
+    }
+
     private fun allowedRoots(context: Context): List<String> {
         val paths = piPaths(context)
-        val candidates = ArrayList<File>(12).apply {
+        val candidates = ArrayList<File>(18).apply {
+            activeWorkspaceHost()?.let { add(File(it)) }
             DeviceWorkspace.shellPath()?.let { add(File(it)) }
             add(paths.rootfs)
+            add(paths.projectsRoot)
+            add(paths.tmp)
+            add(paths.termux.root)
             add(paths.termux.home)
             add(paths.termux.prefix)
             add(paths.termux.tmp)
+            add(paths.termux.projectsRoot)
+            add(paths.termux.cacheRoot)
             add(File(context.cacheDir, FALLBACK_OUT_SUBDIR))
             add(File(context.filesDir, FALLBACK_OUT_SUBDIR))
             context.externalCacheDir?.let { add(it) }
@@ -68,19 +162,30 @@ object MediaPathResolver {
         }
         val out = LinkedHashSet<String>()
         for (dir in candidates) {
-            val canonical = canonicalOf(dir).path.trimEnd('/')
-            if (canonical.isNotEmpty()) out.add(canonical)
-            val abs = dir.absolutePath.trimEnd('/')
-            if (abs.isNotEmpty()) out.add(abs)
+            addExpandedPath(out, dir)
         }
         return out.toList()
     }
 
-    private fun isWithinAllowedRoots(canonicalPath: String, allowed: List<String>): Boolean {
-        val clean = canonicalPath.trimEnd('/')
-        if (clean.isEmpty()) return false
-        return allowed.any { root ->
-            clean == root || clean.startsWith("$root/")
+    /** Read-only system font directories allowed for reading custom subtitle/overlay `fontPath`s. */
+    private fun readOnlyFontRoots(): List<String> {
+        val out = LinkedHashSet<String>()
+        for (path in listOf("/system/fonts", "/product/fonts", "/system_ext/fonts")) {
+            val f = File(path)
+            out.add(path)
+            val canon = canonicalOf(f).path.trimEnd('/')
+            if (canon.isNotEmpty()) out.add(canon)
+        }
+        return out.toList()
+    }
+
+    internal fun isWithinAllowedRoots(canonicalPath: String, allowed: List<String>): Boolean {
+        val aliases = expandAppDataAliases(canonicalPath)
+        if (aliases.isEmpty()) return false
+        return aliases.any { clean ->
+            allowed.any { root ->
+                clean == root || clean.startsWith("$root/")
+            }
         }
     }
 
@@ -121,19 +226,18 @@ object MediaPathResolver {
         )
         val out = LinkedHashSet<String>()
         for (item in candidates) {
-            val canonical = canonicalOf(item).path.trimEnd('/')
-            if (canonical.isNotEmpty()) out.add(canonical)
-            val abs = item.absolutePath.trimEnd('/')
-            if (abs.isNotEmpty()) out.add(abs)
+            addExpandedPath(out, item)
         }
         return out.toList()
     }
 
     internal fun isPathBlocked(canonicalPath: String, blockedPaths: List<String>): Boolean {
-        val clean = canonicalPath.trimEnd('/')
-        if (clean.isEmpty()) return true
-        return blockedPaths.any { blocked ->
-            clean == blocked || clean.startsWith("$blocked/")
+        val aliases = expandAppDataAliases(canonicalPath)
+        if (aliases.isEmpty()) return true
+        return aliases.any { clean ->
+            blockedPaths.any { blocked ->
+                clean == blocked || clean.startsWith("$blocked/")
+            }
         }
     }
 
@@ -191,15 +295,8 @@ object MediaPathResolver {
             if (parsedPath.isEmpty()) {
                 throw DeviceActionException(DeviceDenial(DeviceDenial.BAD_REQUEST, "无效的 file:// URI：$cleaned"))
             }
-            val file = requireAllowedFile(context, File(parsedPath), cleaned)
-            if (file.isFile) return Uri.fromFile(file)
-            throw DeviceActionException(
-                DeviceDenial(
-                    code = DeviceDenial.NOT_FOUND,
-                    reason = "找不到文件：$cleaned",
-                    hint = "请确认文件存在且位于允许的目录内。",
-                ),
-            )
+            val file = resolveExistingFile(context, parsedPath)
+            return Uri.fromFile(file)
         }
         val file = resolveExistingFile(context, cleaned)
         return Uri.fromFile(file)
@@ -211,14 +308,14 @@ object MediaPathResolver {
         if (cleaned.isEmpty()) {
             throw DeviceActionException(DeviceDenial(DeviceDenial.BAD_REQUEST, "文件路径不能为空。"))
         }
-        val allowed = allowedRoots(context)
+        val readAllowed = allowedRoots(context) + readOnlyFontRoots()
         val blocked = blockedSensitivePaths(context)
         var blockedMatch = false
 
         val direct = File(cleaned)
         if (direct.isAbsolute && direct.isFile) {
             val canonical = canonicalOf(direct)
-            if (isAllowedTarget(canonical.path, allowed, blocked)) return canonical
+            if (isAllowedTarget(canonical.path, readAllowed, blocked)) return canonical
             blockedMatch = true
         }
 
@@ -230,7 +327,7 @@ object MediaPathResolver {
             val f = File(candidate)
             if (!f.isFile) continue
             val canonical = canonicalOf(f)
-            if (isAllowedTarget(canonical.path, allowed, blocked)) return canonical
+            if (isAllowedTarget(canonical.path, readAllowed, blocked)) return canonical
             blockedMatch = true
         }
 
@@ -276,6 +373,11 @@ object MediaPathResolver {
             }
         }
         val target = requireAllowedFile(context, rawTarget, cleaned.ifEmpty { defaultName })
+        if (target.exists() && target.isDirectory) {
+            throw DeviceActionException(
+                DeviceDenial(DeviceDenial.BAD_REQUEST, "目标输出路径是一个目录，请提供具体文件名：${target.absolutePath}"),
+            )
+        }
         val parent = target.parentFile
         if (parent != null && !parent.exists() && !parent.mkdirs() && !parent.isDirectory) {
             throw DeviceActionException(

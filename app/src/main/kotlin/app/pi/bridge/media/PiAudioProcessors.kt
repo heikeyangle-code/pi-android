@@ -161,8 +161,18 @@ data class AudioAnalysisReport(
     val silenceRanges: List<AudioDspMath.TimeIntervalMs>,
     val speechRanges: List<AudioDspMath.TimeIntervalMs>,
     val waveformPeaks: List<Float>,
+    val activeRanges: List<AudioDspMath.TimeIntervalMs> = speechRanges,
+    val speechRatio: Double = 0.0,
+    val isLikelyMusic: Boolean = false,
 ) {
-    fun toJson(): JSONObject = JSONObject().apply {
+    fun toJson(
+        summary: Boolean = false,
+        maxBeats: Int? = null,
+        maxOnsets: Int? = null,
+        includeBeats: Boolean = !summary,
+        includeOnsets: Boolean = !summary,
+        includeWaveform: Boolean = !summary,
+    ): JSONObject = JSONObject().apply {
         put("sampleRate", sampleRate)
         put("channelCount", channelCount)
         put("durationMs", durationMs)
@@ -175,12 +185,33 @@ data class AudioAnalysisReport(
         put("rmsDbfs", round2(rmsDbfs))
         put("bpm", bpm)
         put("bpmConfidence", bpmConfidence)
-        put("beatsMs", JSONArray().apply { beatsMs.forEach { put(it) } })
-        put("onsetsMs", JSONArray().apply { onsetsMs.forEach { put(it) } })
+        put("beatCount", beatsMs.size)
+        put("onsetCount", onsetsMs.size)
+        put("speechRatio", speechRatio)
+        put("isLikelyMusic", isLikelyMusic)
+
+        if (summary) {
+            put("summary", true)
+            if (beatsMs.isNotEmpty()) {
+                put("firstBeatsMs", JSONArray().apply { beatsMs.take(16).forEach { put(it) } })
+            }
+        }
+        if (includeBeats) {
+            val cappedBeats = maxBeats?.coerceAtLeast(0)?.let { beatsMs.take(it) } ?: beatsMs
+            put("beatsMs", JSONArray().apply { cappedBeats.forEach { put(it) } })
+            if (cappedBeats.size < beatsMs.size) put("beatsTruncated", true)
+        }
+        if (includeOnsets) {
+            val cappedOnsets = maxOnsets?.coerceAtLeast(0)?.let { onsetsMs.take(it) } ?: onsetsMs
+            put("onsetsMs", JSONArray().apply { cappedOnsets.forEach { put(it) } })
+            if (cappedOnsets.size < onsetsMs.size) put("onsetsTruncated", true)
+        }
+
+        val maxRangeEntries = if (summary) 40 else Int.MAX_VALUE
         put(
             "silenceRanges",
             JSONArray().apply {
-                silenceRanges.forEach { r ->
+                silenceRanges.take(maxRangeEntries).forEach { r ->
                     put(JSONObject().put("startMs", r.startMs).put("endMs", r.endMs).put("durationMs", r.durationMs))
                 }
             },
@@ -188,12 +219,24 @@ data class AudioAnalysisReport(
         put(
             "speechRanges",
             JSONArray().apply {
-                speechRanges.forEach { r ->
+                speechRanges.take(maxRangeEntries).forEach { r ->
                     put(JSONObject().put("startMs", r.startMs).put("endMs", r.endMs).put("durationMs", r.durationMs))
                 }
             },
         )
-        put("waveform", JSONArray().apply { waveformPeaks.forEach { put(it.toDouble()) } })
+        if (activeRanges != speechRanges) {
+            put(
+                "activeRanges",
+                JSONArray().apply {
+                    activeRanges.take(maxRangeEntries).forEach { r ->
+                        put(JSONObject().put("startMs", r.startMs).put("endMs", r.endMs).put("durationMs", r.durationMs))
+                    }
+                },
+            )
+        }
+        if (includeWaveform) {
+            put("waveform", JSONArray().apply { waveformPeaks.forEach { put(it.toDouble()) } })
+        }
     }
 
     private fun round2(v: Double): Double =
@@ -211,6 +254,7 @@ class AudioMetricsAnalyzerProcessor(
     private val paddingMs: Long = 60L,
     private val waveformBuckets: Int = 96,
     private val computeBeats: Boolean = true,
+    private val speechDetectionMode: String = "auto",
 ) : BasePcmAudioProcessor() {
 
     private var loudnessMeter: AudioDspMath.ItuBs1770LoudnessMeter? = null
@@ -234,6 +278,7 @@ class AudioMetricsAnalyzerProcessor(
             minSilenceMs = minSilenceMs,
             paddingMs = paddingMs,
             waveformBuckets = waveformBuckets,
+            speechDetectionMode = speechDetectionMode,
         )
         beatDetector = if (computeBeats) AudioDspMath.SpectralFluxBeatDetector(sampleRate) else null
         frameScratch = DoubleArray(channelCount)
@@ -284,6 +329,19 @@ class AudioMetricsAnalyzerProcessor(
         val beats = beatDetector?.finish()
             ?: AudioDspMath.BeatAnalysisResult(0.0, 0.0, emptyList(), emptyList())
         val rms = if (totalSamples > 0L) sqrt(totalSumSq / totalSamples.toDouble()) else 0.0
+
+        val energyOnly = speechDetectionMode.trim().lowercase() == "energy"
+        val beatConfirmsContinuousMusic = !energyOnly &&
+            computeBeats &&
+            durMs >= 8_000L &&
+            beats.confidence >= 0.35 &&
+            vad.activeDurationRatio >= 0.85 &&
+            vad.avgVoiceBandRatio < 0.78 &&
+            vad.avgDipFraction < 0.16
+        val finalSpeechRanges = if (beatConfirmsContinuousMusic) emptyList() else vad.speechRanges
+        val finalSpeechRatio = if (beatConfirmsContinuousMusic) 0.0 else vad.speechRatio
+        val finalLikelyMusic = vad.isLikelyMusic || beatConfirmsContinuousMusic
+
         return AudioAnalysisReport(
             sampleRate = sampleRateHz,
             channelCount = channels,
@@ -300,8 +358,11 @@ class AudioMetricsAnalyzerProcessor(
             beatsMs = beats.beatsMs,
             onsetsMs = beats.onsetsMs,
             silenceRanges = vad.silenceRanges,
-            speechRanges = vad.speechRanges,
+            speechRanges = finalSpeechRanges,
             waveformPeaks = vad.waveformPeaks,
+            activeRanges = vad.activeRanges,
+            speechRatio = finalSpeechRatio,
+            isLikelyMusic = finalLikelyMusic,
         )
     }
 }
@@ -1352,12 +1413,12 @@ object AudioMasteringChainBuilder {
         parseToggleOrObject(spec.opt("noiseGate"), "$label.noiseGate")?.let { ng ->
             out.add(
                 NoiseGateAudioProcessor(
-                    thresholdDb = ng.optDouble("thresholdDb", -42.0),
-                    hysteresisDb = ng.optDouble("hysteresisDb", 4.0),
-                    rangeDb = ng.optDouble("rangeDb", -18.0),
-                    attackMs = ng.optDouble("attackMs", 6.0),
-                    holdMs = ng.optDouble("holdMs", 60.0),
-                    releaseMs = ng.optDouble("releaseMs", 180.0),
+                    thresholdDb = safeDouble(ng, "thresholdDb", -42.0),
+                    hysteresisDb = safeDouble(ng, "hysteresisDb", 4.0),
+                    rangeDb = safeDouble(ng, "rangeDb", -18.0),
+                    attackMs = safeDouble(ng, "attackMs", 6.0),
+                    holdMs = safeDouble(ng, "holdMs", 60.0),
+                    releaseMs = safeDouble(ng, "releaseMs", 180.0),
                 ),
             )
         }
@@ -1366,7 +1427,7 @@ object AudioMasteringChainBuilder {
         parseToggleOrObject(spec.opt("denoise"), "$label.denoise")?.let { dn ->
             out.add(
                 WienerDenoiseAudioProcessor(
-                    strength = dn.optDouble("strength", 0.72),
+                    strength = safeDouble(dn, "strength", 0.72),
                     noiseSampleStartMs = dn.optLong("noiseSampleStartMs", -1L),
                     noiseSampleEndMs = dn.optLong("noiseSampleEndMs", -1L),
                 ),
@@ -1382,15 +1443,15 @@ object AudioMasteringChainBuilder {
                         ?: throw DeviceActionException(DeviceDenial(DeviceDenial.BAD_REQUEST, "$label.eq[$i] 必须是对象。"))
                     val type = parseBiquadType(b.optString("type", "peak"), "$label.eq[$i].type")
                     val freq = b.optDouble("freqHz", -1.0)
-                    if (freq.isNaN() || freq < 15.0 || freq > 22000.0) {
+                    if (freq.isNaN() || freq.isInfinite() || freq < 15.0 || freq > 22000.0) {
                         throw DeviceActionException(DeviceDenial(DeviceDenial.BAD_REQUEST, "$label.eq[$i].freqHz 必须在 15..22000 Hz 之间。"))
                     }
                     bands.add(
                         EqBandSpec(
                             type = type,
                             freqHz = freq,
-                            gainDb = b.optDouble("gainDb", 0.0).coerceIn(-24.0, 24.0),
-                            q = b.optDouble("q", 0.7071067811865476).coerceIn(0.1, 24.0),
+                            gainDb = safeDouble(b, "gainDb", 0.0).coerceIn(-24.0, 24.0),
+                            q = safeDouble(b, "q", 0.7071067811865476).coerceIn(0.1, 24.0),
                         ),
                     )
                 }
@@ -1402,11 +1463,11 @@ object AudioMasteringChainBuilder {
         parseToggleOrObject(spec.opt("deesser"), "$label.deesser")?.let { ds ->
             out.add(
                 DeEsserAudioProcessor(
-                    freqHz = ds.optDouble("freqHz", 6500.0).coerceIn(3000.0, 12000.0),
-                    q = ds.optDouble("q", 2.0).coerceIn(0.5, 10.0),
-                    thresholdDb = ds.optDouble("thresholdDb", -24.0),
-                    ratio = ds.optDouble("ratio", 4.0),
-                    maxReductionDb = ds.optDouble("maxReductionDb", 9.0),
+                    freqHz = safeDouble(ds, "freqHz", 6500.0).coerceIn(3000.0, 12000.0),
+                    q = safeDouble(ds, "q", 2.0).coerceIn(0.5, 10.0),
+                    thresholdDb = safeDouble(ds, "thresholdDb", -24.0),
+                    ratio = safeDouble(ds, "ratio", 4.0),
+                    maxReductionDb = safeDouble(ds, "maxReductionDb", 9.0),
                 ),
             )
         }
@@ -1415,12 +1476,12 @@ object AudioMasteringChainBuilder {
         parseToggleOrObject(spec.opt("compressor"), "$label.compressor")?.let { cp ->
             out.add(
                 CompressorAudioProcessor(
-                    thresholdDb = cp.optDouble("thresholdDb", -18.0),
-                    ratio = cp.optDouble("ratio", 3.5),
-                    attackMs = cp.optDouble("attackMs", 10.0),
-                    releaseMs = cp.optDouble("releaseMs", 120.0),
-                    kneeDb = cp.optDouble("kneeDb", 6.0),
-                    makeupGainDb = cp.optDouble("makeupGainDb", 0.0),
+                    thresholdDb = safeDouble(cp, "thresholdDb", -18.0),
+                    ratio = safeDouble(cp, "ratio", 3.5),
+                    attackMs = safeDouble(cp, "attackMs", 10.0),
+                    releaseMs = safeDouble(cp, "releaseMs", 120.0),
+                    kneeDb = safeDouble(cp, "kneeDb", 6.0),
+                    makeupGainDb = safeDouble(cp, "makeupGainDb", 0.0),
                 ),
             )
         }
@@ -1429,16 +1490,16 @@ object AudioMasteringChainBuilder {
         parseToggleOrObject(spec.opt("multibandCompressor"), "$label.multibandCompressor")?.let { mb ->
             fun parseBand(obj: JSONObject?, def: BandCompressorConfig): BandCompressorConfig =
                 if (obj == null) def else BandCompressorConfig(
-                    thresholdDb = obj.optDouble("thresholdDb", def.thresholdDb),
-                    ratio = obj.optDouble("ratio", def.ratio),
-                    attackMs = obj.optDouble("attackMs", def.attackMs),
-                    releaseMs = obj.optDouble("releaseMs", def.releaseMs),
-                    makeupGainDb = obj.optDouble("makeupGainDb", def.makeupGainDb),
+                    thresholdDb = safeDouble(obj, "thresholdDb", def.thresholdDb),
+                    ratio = safeDouble(obj, "ratio", def.ratio),
+                    attackMs = safeDouble(obj, "attackMs", def.attackMs),
+                    releaseMs = safeDouble(obj, "releaseMs", def.releaseMs),
+                    makeupGainDb = safeDouble(obj, "makeupGainDb", def.makeupGainDb),
                 )
             out.add(
                 MultibandCompressorAudioProcessor(
-                    lowCrossHz = mb.optDouble("lowCrossHz", 250.0).coerceIn(60.0, 1000.0),
-                    highCrossHz = mb.optDouble("highCrossHz", 3200.0).coerceIn(1200.0, 10000.0),
+                    lowCrossHz = safeDouble(mb, "lowCrossHz", 250.0).coerceIn(60.0, 1000.0),
+                    highCrossHz = safeDouble(mb, "highCrossHz", 3200.0).coerceIn(1200.0, 10000.0),
                     lowBand = parseBand(mb.optJSONObject("low"), BandCompressorConfig(-20.0, 3.0, 18.0, 160.0, 1.0)),
                     midBand = parseBand(mb.optJSONObject("mid"), BandCompressorConfig(-18.0, 3.5, 10.0, 120.0, 1.5)),
                     highBand = parseBand(mb.optJSONObject("high"), BandCompressorConfig(-22.0, 3.0, 6.0, 90.0, 1.0)),
@@ -1446,22 +1507,32 @@ object AudioMasteringChainBuilder {
             )
         }
 
-        // Warm Tube/Tape Saturation
-        parseToggleOrObject(spec.opt("saturation"), "$label.saturation")?.let { sat ->
-            out.add(
-                SaturationAudioProcessor(
-                    drive = sat.optDouble("drive", 2.2),
-                    mix = sat.optDouble("mix", 0.45),
-                ),
-            )
+        // Warm Tube/Tape Saturation.
+        // Note: on video clip objects, numeric `saturation` (-100..100) means video HSL saturation!
+        // Accept explicit `audioSaturation`, or `saturation` ONLY when it is a Boolean or JSONObject.
+        val rawAudioSat = if (spec.has("audioSaturation") && !spec.isNull("audioSaturation")) {
+            spec.opt("audioSaturation") to "$label.audioSaturation"
+        } else {
+            val rawSat = spec.opt("saturation")
+            if (rawSat is Number) null else rawSat to "$label.saturation"
+        }
+        rawAudioSat?.let { (raw, satLabel) ->
+            parseToggleOrObject(raw, satLabel)?.let { sat ->
+                out.add(
+                    SaturationAudioProcessor(
+                        drive = safeDouble(sat, "drive", 2.2),
+                        mix = safeDouble(sat, "mix", 0.45),
+                    ),
+                )
+            }
         }
 
         // Mid-Side Stereo Carving
         val hasMs = spec.has("stereoWidth") || spec.has("midGainDb") || spec.has("sideGainDb")
         if (hasMs) {
-            val width = spec.optDouble("stereoWidth", 1.0)
-            val midDb = spec.optDouble("midGainDb", 0.0)
-            val sideDb = spec.optDouble("sideGainDb", 0.0)
+            val width = safeDouble(spec, "stereoWidth", 1.0)
+            val midDb = safeDouble(spec, "midGainDb", 0.0)
+            val sideDb = safeDouble(spec, "sideGainDb", 0.0)
             if (abs(width - 1.0) > 1e-3 || abs(midDb) > 1e-3 || abs(sideDb) > 1e-3) {
                 out.add(MidSideStereoAudioProcessor(width, midDb, sideDb))
             }
@@ -1471,11 +1542,11 @@ object AudioMasteringChainBuilder {
         parseToggleOrObject(spec.opt("reverb"), "$label.reverb")?.let { rv ->
             out.add(
                 FreeverbReverbAudioProcessor(
-                    roomSize = rv.optDouble("roomSize", 0.55),
-                    damping = rv.optDouble("damping", 0.45),
-                    wet = rv.optDouble("wet", 0.25),
-                    dry = rv.optDouble("dry", 0.88),
-                    width = rv.optDouble("width", 1.0),
+                    roomSize = safeDouble(rv, "roomSize", 0.55),
+                    damping = safeDouble(rv, "damping", 0.45),
+                    wet = safeDouble(rv, "wet", 0.25),
+                    dry = safeDouble(rv, "dry", 0.88),
+                    width = safeDouble(rv, "width", 1.0),
                 ),
             )
         }
@@ -1484,9 +1555,9 @@ object AudioMasteringChainBuilder {
         parseToggleOrObject(spec.opt("delay"), "$label.delay")?.let { dl ->
             out.add(
                 StereoDelayAudioProcessor(
-                    delayMs = dl.optDouble("delayMs", 280.0),
-                    feedback = dl.optDouble("feedback", 0.35),
-                    wet = dl.optDouble("wet", 0.25),
+                    delayMs = safeDouble(dl, "delayMs", 280.0),
+                    feedback = safeDouble(dl, "feedback", 0.35),
+                    wet = safeDouble(dl, "wet", 0.25),
                     pingPong = dl.optBoolean("pingPong", false),
                 ),
             )
@@ -1497,9 +1568,9 @@ object AudioMasteringChainBuilder {
             limiters.clear()
             limiters.add(
                 LookaheadTruePeakLimiterProcessor(
-                    ceilingDb = lim.optDouble("ceilingDb", -1.0),
-                    lookaheadMs = lim.optDouble("lookaheadMs", 5.0),
-                    releaseMs = lim.optDouble("releaseMs", 80.0),
+                    ceilingDb = safeDouble(lim, "ceilingDb", -1.0),
+                    lookaheadMs = safeDouble(lim, "lookaheadMs", 5.0),
+                    releaseMs = safeDouble(lim, "releaseMs", 80.0),
                 ),
             )
         }
@@ -1642,6 +1713,11 @@ object AudioMasteringChainBuilder {
                 "$label.soundscape 不支持：'$preset'（支持 podcast_voice / cinema_voice / broadcast_master / phone / walkie_talkie / radio / muffled_wall / underwater）。",
             ),
         )
+    }
+
+    private fun safeDouble(obj: JSONObject, key: String, defaultVal: Double): Double {
+        val v = obj.optDouble(key, defaultVal)
+        return if (v.isNaN() || v.isInfinite()) defaultVal else v
     }
 
     private fun parseToggleOrObject(raw: Any?, label: String): JSONObject? {

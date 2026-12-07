@@ -76,7 +76,7 @@ internal object WebViewPdfExporter {
         val safeDocH = documentHeightPx.coerceAtLeast(64)
 
         val scale = printableW.toFloat() / safeViewW.toFloat()
-        val pageSlicePx = (printableH / scale).roundToInt().coerceAtLeast(64)
+        val pageSlicePx = kotlin.math.floor((printableH / scale).toDouble()).toInt().coerceAtLeast(64)
         val totalPages = ceil(safeDocH.toDouble() / pageSlicePx.toDouble())
             .toInt()
             .coerceIn(1, options.maxPages)
@@ -123,8 +123,9 @@ internal object WebViewPdfExporter {
                             }
                         }
 
-                        val clipTopPt = options.marginPt + (stripTop - pageTopPx) * scale
-                        val clipBottomPt = options.marginPt + (stripBottom - pageTopPx) * scale
+                        val maxBottomPt = (options.pageHeightPt - options.marginPt).toFloat()
+                        val clipTopPt = (options.marginPt + (stripTop - pageTopPx) * scale).coerceAtMost(maxBottomPt)
+                        val clipBottomPt = (options.marginPt + (stripBottom - pageTopPx) * scale).coerceAtMost(maxBottomPt)
                         runPageDrawSync(pageLock, pageFinished, pageIndex) {
                             val canvas = page.canvas
                             canvas.save()
