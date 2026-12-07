@@ -52,7 +52,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.pi.i18n.tr
-import app.pi.ui.PiEngineStatusDot
 import app.pi.ui.chat.ChatAction
 import app.pi.ui.chat.activity.ActivityDisplayMode
 import app.pi.ui.components.PiDepth
@@ -77,8 +76,6 @@ import app.pi.ui.components.piSurface
 import app.pi.ui.theme.PiMotion
 import app.pi.ui.theme.PiSpacing
 import app.pi.ui.theme.PiTheme
-import app.pi.ui.theme.engineStateTone
-import app.pi.ui.theme.stateToneColor
 
 /**
  * 悬浮双胶囊对话顶栏（与底部悬浮工作台上下镜像呼应，彻底释放无界阅读画布）：
@@ -162,12 +159,6 @@ internal fun ChatTopBar(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     PiSidebarBarsGlyph(color = palette.dim)
-                    val engineTone = engineStateTone(engineLabel)
-                    val showStatusDot = engineTone == StateTone.Error ||
-                        engineLabel == tr("启动中", "Starting")
-                    if (showStatusDot) {
-                        PiEngineStatusDot(statusLabel = engineLabel)
-                    }
                     Column(
                         modifier = Modifier.weight(1f, fill = false),
                         verticalArrangement = Arrangement.spacedBy(1.5.dp, Alignment.CenterVertically),
@@ -212,7 +203,6 @@ internal fun ChatTopBar(
                     },
                     contentDescription = tr("新建会话", "New session"),
                     icon = PiIcons.Add,
-                    primary = true,
                 )
                 Box {
                     FloatingCapsuleAction(
@@ -518,7 +508,6 @@ private fun ChatCommandCenterSheet(
     val palette = PiTheme.palette
     val isDark = PiTheme.isDark
     val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
-    val statusColor = stateToneColor(engineStateTone(engineLabel), palette)
     PiSheet(onDismiss = onDismiss) {
         Column(
             modifier = Modifier
@@ -578,35 +567,6 @@ private fun ChatCommandCenterSheet(
                                 tint = palette.dim,
                             )
                         }
-                    }
-                }
-                val showSheetStatus = engineStateTone(engineLabel) != StateTone.Success
-                if (showSheetStatus) {
-                    Row(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(999.dp))
-                            .background(app.pi.ui.components.PiSheetChromeMetrics.sheetControlBg)
-                            .border(
-                                PiSpacing.hairlineThin,
-                                MaterialTheme.colorScheme.outlineVariant.copy(alpha = if (isDark) 0.55f else 0.72f),
-                                RoundedCornerShape(999.dp),
-                            )
-                            .padding(horizontal = 9.dp, vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(6.dp)
-                                .clip(CircleShape)
-                                .background(statusColor),
-                        )
-                        Text(
-                            text = engineLabel,
-                            style = PiTheme.text.meta,
-                            color = palette.muted,
-                            maxLines = 1,
-                        )
                     }
                 }
                 val sheetDismiss = LocalPiSheetDismiss.current
