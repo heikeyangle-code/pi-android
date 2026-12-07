@@ -616,12 +616,40 @@ object GpuRenderEngine {
         } else {
             null
         }
-        val width = alignEven(
-            if (explicitW) spec.optInt("width", 1080) else (videoProbe?.displayWidth ?: 1080),
-        ).coerceIn(64, 4096)
-        val height = alignEven(
-            if (explicitH) spec.optInt("height", 1920) else (videoProbe?.displayHeight ?: 1920),
-        ).coerceIn(64, 4096)
+        val imageProbe: Pair<Int, Int>? = if (videoProbe == null) {
+            val firstImgPath = inputImagePaths["uInput"] ?: inputImagePaths.values.firstOrNull()
+            if (!firstImgPath.isNullOrBlank()) {
+                runCatching {
+                    val uri = MediaPathResolver.resolveInputUri(context, firstImgPath)
+                    val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    MediaPathResolver.openInputStream(context, uri).use { BitmapFactory.decodeStream(it, null, opts) }
+                    if (opts.outWidth > 0 && opts.outHeight > 0) opts.outWidth to opts.outHeight else null
+                }.getOrNull()
+            } else {
+                null
+            }
+        } else {
+            null
+        }
+        val srcW = videoProbe?.displayWidth ?: imageProbe?.first
+        val srcH = videoProbe?.displayHeight ?: imageProbe?.second
+        val (resolvedW, resolvedH) = when {
+            explicitW && explicitH -> spec.optInt("width", 1080) to spec.optInt("height", 1920)
+            explicitW && srcW != null && srcH != null && srcW > 0 -> {
+                val w = spec.optInt("width", srcW).coerceIn(64, 4096)
+                w to ((w.toDouble() * srcH.toDouble()) / srcW.toDouble()).roundToInt().coerceIn(64, 4096)
+            }
+            explicitH && srcW != null && srcH != null && srcH > 0 -> {
+                val h = spec.optInt("height", srcH).coerceIn(64, 4096)
+                ((h.toDouble() * srcW.toDouble()) / srcH.toDouble()).roundToInt().coerceIn(64, 4096) to h
+            }
+            explicitW -> spec.optInt("width", 1080) to 1920
+            explicitH -> 1080 to spec.optInt("height", 1920)
+            srcW != null && srcH != null -> srcW to srcH
+            else -> 1080 to 1920
+        }
+        val width = alignEven(resolvedW).coerceIn(64, 4096)
+        val height = alignEven(resolvedH).coerceIn(64, 4096)
         val textOverlays = parseShaderTextOverlays(context, spec, width)
 
         if (agsl.isEmpty() && (passesJson == null || passesJson.length() == 0) && inputImagePaths.isEmpty() && inputVideo.isEmpty() && textOverlays.isEmpty()) {
@@ -760,6 +788,8 @@ object GpuRenderEngine {
                     for (p in extraPasses) {
                         val pImgs = LinkedHashMap<String, Bitmap>()
                         val pBufs = LinkedHashMap<String, Bitmap>()
+                        // Inherit top-level uInput into passes[] when not overridden so passes[].agsl behaves consistently with top-level agsl.
+                        inputBitmaps["uInput"]?.let { pImgs["uInput"] = it }
                         for ((uName, path) in p.inputImagePaths) {
                             if (job.isCancelled) return@withRequestCwd
                             pImgs[uName] = decodeTracked(path)

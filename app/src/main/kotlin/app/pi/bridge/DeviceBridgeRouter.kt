@@ -143,7 +143,11 @@ class DeviceBridgeRouter(
                     }
                 }
                 val intervalMs = params.optLong("intervalMs", 0L)
-                val exact = params.optBoolean("exact", false)
+                val exact = if (params.has("exact") && !params.isNull("exact")) {
+                    params.optBoolean("exact", false)
+                } else {
+                    intervalMs > 0L || timestamps.size > 1 || frameItems.any { it.intervalMs > 0L || it.timestampsMs.size > 1 }
+                }
                 val maxWidth = params.optInt("maxWidth", 720)
                 val outputDir = optNullableString(params, "outputDir")
                 val format = optNullableString(params, "format") ?: "jpg"
@@ -286,6 +290,8 @@ class DeviceBridgeRouter(
                     sourceUri = resolveMediaSourceParam(params),
                     destPath = optNullableString(params, "destPath") ?: optNullableString(params, "outputPath"),
                     outputDir = optNullableString(params, "outputDir"),
+                    displayName = optNullableString(params, "displayName"),
+                    album = optNullableString(params, "album"),
                 )
             }
             "/app/media/save" -> withCapability(DeviceCapability.MediaLibrary) {
@@ -484,7 +490,7 @@ class DeviceBridgeRouter(
                         endMs = params.optLong("endMs", -1L),
                         timestampsMs = tsList,
                         showTimestamps = showTimestamps,
-                        exact = params.optBoolean("exact", false),
+                        exact = if (params.has("exact") && !params.isNull("exact")) params.optBoolean("exact", false) else tsList.isNotEmpty(),
                         format = optNullableString(params, "format") ?: "jpg",
                         quality = params.optInt("quality", 86),
                         outputPath = optNullableString(params, "outputPath"),

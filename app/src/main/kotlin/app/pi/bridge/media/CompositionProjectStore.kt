@@ -528,14 +528,19 @@ object CompositionProjectStore {
                 container = when (container) {
                     is JSONObject -> {
                         if (!container.has(tok) || container.isNull(tok)) {
-                            if (op == "add") {
+                            val knownRootCollections = setOf("clips", "overlays", "audioTracks", "videoTracks", "output", "audio", "colorGrade", "beatSync", "blurBackground")
+                            if (op == "add" && depth == 0 && depth == tokens.size - 2 && tok in knownRootCollections) {
                                 val nextIsIndex = tokens[depth + 1] == "-" || tokens[depth + 1].toIntOrNull() != null
                                 val created: Any = if (nextIsIndex) JSONArray() else JSONObject()
                                 container.put(tok, created)
                                 created
                             } else {
                                 throw DeviceActionException(
-                                    DeviceDenial(DeviceDenial.BAD_REQUEST, "patch[$i].path 中间节点不存在：$rawPath", stage = "validation"),
+                                    DeviceDenial(
+                                        DeviceDenial.BAD_REQUEST,
+                                        "patch[$i].path 中间节点不存在：$rawPath（工程顶层字段为 clips / overlays / audioTracks / videoTracks / output / audio，不要加 /composition 前缀）。",
+                                        stage = "validation",
+                                    ),
                                 )
                             }
                         } else {

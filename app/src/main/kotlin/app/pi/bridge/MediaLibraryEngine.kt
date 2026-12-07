@@ -1038,15 +1038,17 @@ object MediaLibraryEngine {
                     "model" to ExifInterface.TAG_MODEL,
                     "orientation" to ExifInterface.TAG_ORIENTATION,
                 )
+                val lowerToCanonical = allowedWriteMap.keys.associateBy { it.lowercase() }
                 val keys = tags.keys()
                 while (keys.hasNext()) {
-                    val key = keys.next()
-                    val exifTag = allowedWriteMap[key]
-                    if (exifTag == null) {
-                        warnings.add("不支持写入的 EXIF 字段：$key（支持 ${allowedWriteMap.keys.joinToString("/")}）")
+                    val rawKey = keys.next()
+                    val key = lowerToCanonical[rawKey.trim().lowercase()]
+                    val exifTag = key?.let { allowedWriteMap[it] }
+                    if (key == null || exifTag == null) {
+                        warnings.add("不支持写入的 EXIF 字段：$rawKey（支持 ${allowedWriteMap.keys.joinToString("/")}）")
                         continue
                     }
-                    val rawValue = if (tags.isNull(key)) null else tags.optString(key)
+                    val rawValue = if (tags.isNull(rawKey)) null else tags.optString(rawKey)
                     if (rawValue == null) {
                         exif.setAttribute(exifTag, null)
                         if (key in app.pi.bridge.media.MediaExifUtf8.SUPPORTED_TEXT_KEYS) {
@@ -1172,6 +1174,12 @@ object MediaLibraryEngine {
         val runToken = UUID.randomUUID().toString().replace("-", "").take(6)
 
         // Probe basic dimensions & duration cleanly.
+        val mimeProbe = resolveMime(context, uri, source)
+        if (mimeProbe.startsWith("image/") || mimeProbe.startsWith("audio/")) {
+            throw DeviceActionException(
+                DeviceDenial(DeviceDenial.BAD_REQUEST, "该媒体文件不含视频轨（$mimeProbe），无法抽帧。"),
+            )
+        }
         val (durationMs, displayW, displayH) = probeVideoBoundsAndDuration(context, uri)
         val (dstW, dstH) = computeScaledTarget(displayW, displayH, targetMaxWidth)
 
@@ -1811,15 +1819,21 @@ object MediaLibraryEngine {
         sourceUri: String,
         destPath: String?,
         outputDir: String? = null,
+        displayName: String? = null,
+        album: String? = null,
     ): JSONObject {
         val uri = MediaPathResolver.resolveInputUri(context, sourceUri)
-        val fallbackName = queryDisplayName(context, uri)
+        val fallbackName = displayName?.trim()?.takeIf { it.isNotEmpty() }
+            ?: queryDisplayName(context, uri)
             ?: uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
             ?: "media_${System.currentTimeMillis()}"
         val safeFallback = AppFileExport.sanitizeName(fallbackName)
-        val destFile = if (destPath.isNullOrBlank() && !outputDir.isNullOrBlank()) {
-            val dir = MediaPathResolver.resolveOutputDir(context, outputDir, "imports")
-            File(dir, safeFallback)
+        val destFile = if (destPath.isNullOrBlank()) {
+            val baseDir = MediaPathResolver.resolveOutputDir(context, outputDir, "imports")
+            val targetDir = album?.trim()?.takeIf { it.isNotEmpty() }?.let {
+                File(baseDir, sanitizeAlbumName(it)).apply { mkdirs() }
+            } ?: baseDir
+            File(targetDir, safeFallback)
         } else {
             MediaPathResolver.resolveOutputFile(context, destPath, safeFallback)
         }
@@ -1999,7 +2013,7 @@ object MediaLibraryEngine {
             try {
                 val result = MediaPathResolver.withRequestCwd(appContext, capturedCwd) {
                     saveToGallery(appContext, sourcePath, displayName, album)
-                }
+                }.apply { put("ok", true) }
                 if (!job.isCancelled) {
                     job.complete(result)
                 }

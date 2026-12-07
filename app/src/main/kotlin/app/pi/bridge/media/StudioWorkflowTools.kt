@@ -184,9 +184,9 @@ object StudioWorkflowTools {
             reason = "explicit_bitrate"
         } else if (targetSizeMb != null && !targetSizeMb.isNaN() && targetSizeMb > 0.05 && estimatedDurationMs > 0L) {
             val durSec = (estimatedDurationMs / 1000.0).coerceAtLeast(0.5)
-            // Reserve 4% container/mux overhead
-            val totalBps = (targetSizeMb * 1_048_576.0 * 8.0 * 0.96) / durSec
-            computedVideoBr = (totalBps - audioBr).toLong().coerceIn(300_000L, 80_000_000L).toInt()
+            // Reserve 12% container/mux + encoder rate-control overhead so hardware encoders stay within targetSizeMb
+            val totalBps = (targetSizeMb * 1_048_576.0 * 8.0 * 0.88) / durSec
+            computedVideoBr = (totalBps - audioBr).toLong().coerceIn(150_000L, 80_000_000L).toInt()
             reason = "target_size_mb(${String.format(Locale.US, "%.2f", targetSizeMb)}MB)"
         } else {
             computedVideoBr = (outW.toLong() * outH.toLong() * fps.toDouble() * bpp)

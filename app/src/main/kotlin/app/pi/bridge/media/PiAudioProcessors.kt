@@ -386,19 +386,10 @@ class AudioMetricsAnalyzerProcessor(
     }
 
     override fun onPcmFlush() {
-        totalFrames = 0L
-        maxSamplePeak = 0.0
-        maxTruePeak = 0.0
-        totalSumSq = 0.0
-        totalSamples = 0L
-        curHopFrames = 0
-        curHopPeak = 0.0
-        curHopClipped = 0
-        curHopSamples = 0
-        curHopSumSq = 0.0
-        curHopDcSum = 0.0
-        hopTimelineRows.clear()
-        if (sampleRateHz > 0 && channels > 0) {
+        // Media3 Transformer / AudioProcessingPipeline invokes flush() at stream start AND at
+        // EOS/teardown before Listener.onCompleted() reads buildReport(). Lazily initialize
+        // meters once without ever wiping already-accumulated PCM statistics.
+        if (loudnessMeter == null && sampleRateHz > 0 && channels > 0) {
             loudnessMeter = AudioDspMath.ItuBs1770LoudnessMeter(sampleRateHz, channels)
             truePeaks = Array(channels) { AudioDspMath.TruePeakOversampler4x() }
             silenceDetector = AudioDspMath.SilenceSpeechDetector(
@@ -414,22 +405,8 @@ class AudioMetricsAnalyzerProcessor(
     }
 
     override fun onPcmReset() {
-        totalFrames = 0L
-        maxSamplePeak = 0.0
-        maxTruePeak = 0.0
-        totalSumSq = 0.0
-        totalSamples = 0L
-        curHopFrames = 0
-        curHopPeak = 0.0
-        curHopClipped = 0
-        curHopSamples = 0
-        curHopSumSq = 0.0
-        curHopDcSum = 0.0
-        hopTimelineRows.clear()
-        loudnessMeter = null
-        truePeaks = emptyArray()
-        silenceDetector = null
-        beatDetector = null
+        // Keep accumulated report intact across AudioGraph.release() -> pipeline.reset() so
+        // callers reading buildReport() after Transformer.onCompleted() always get full metrics.
     }
 
     fun buildReport(): AudioAnalysisReport {
