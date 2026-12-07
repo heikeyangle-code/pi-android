@@ -23,7 +23,6 @@ import app.pi.ui.components.PiDepth
 import app.pi.ui.components.PiHaptic
 import app.pi.ui.components.PiIcons
 import app.pi.ui.components.piInteractiveSurface
-import app.pi.ui.components.piClickable
 import app.pi.ui.extension.ExtensionHubShortcut
 import app.pi.ui.extension.ExtensionWidgetsSheet
 import app.pi.ui.extension.stripAnsiControls
@@ -31,7 +30,6 @@ import app.pi.ui.extension.widgetCaption
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.distinctUntilChanged
-import androidx.compose.ui.semantics.semantics
 import app.pi.settings.readBoolean
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.Dispatchers
@@ -44,7 +42,6 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -81,7 +78,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -106,7 +102,6 @@ import app.pi.protocol.ModelChange
 import app.pi.protocol.ThinkingBlock
 import app.pi.protocol.ToolCall
 import app.pi.protocol.ToolStatus
-import app.pi.protocol.TranscriptItem
 import app.pi.protocol.PiImage
 import app.pi.protocol.UserMessage
 import app.pi.ui.Boot
@@ -1705,8 +1700,8 @@ internal fun ChatBody(
                 }
             }
 
-            // 底部通透渐隐羽化层：与顶部渐隐严格镜像对称（0.00 / 0.22 / 0.56 / 0.78，统一 28dp 羽化带）。
-            val edgeFeather = 28.dp
+            // 底部 7 阶平滑 Smoothstep 渐隐羽化层：消除 4 段折线断层感，让消息液态淡出在悬浮工作台后方。
+            val edgeFeather = 38.dp
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
@@ -1715,14 +1710,16 @@ internal fun ChatBody(
                     .drawBehind {
                         val h = size.height
                         if (h <= 0f) return@drawBehind
-                        val f = (edgeFeather.toPx() / h).coerceIn(0.10f, 0.48f)
-                        val mid = (f * 0.55f).coerceIn(0.04f, f - 0.02f)
+                        val f = (edgeFeather.toPx() / h).coerceIn(0.12f, 0.52f)
                         drawRect(
                             brush = Brush.verticalGradient(
                                 0f to pageBackground.copy(alpha = 0f),
-                                mid to pageBackground.copy(alpha = 0.22f),
-                                f to pageBackground.copy(alpha = 0.56f),
-                                1f to pageBackground.copy(alpha = 0.78f),
+                                (f * 0.25f) to pageBackground.copy(alpha = 0.07f),
+                                (f * 0.50f) to pageBackground.copy(alpha = 0.21f),
+                                (f * 0.78f) to pageBackground.copy(alpha = 0.44f),
+                                f to pageBackground.copy(alpha = 0.66f),
+                                (f + (1f - f) * 0.45f) to pageBackground.copy(alpha = 0.84f),
+                                1f to pageBackground.copy(alpha = 0.94f),
                             ),
                         )
                     },
@@ -1792,10 +1789,10 @@ internal fun ChatBody(
             }
             }
 
-            // 顶部通透渐隐羽化层：与底部渐隐严格镜像对称（0.78 / 0.56 / 0.22 / 0.00，统一 28dp 羽化带）。
+            // 顶部 7 阶平滑 Smoothstep 渐隐羽化层：与底部羽化严格镜像呼应，无断层带。
             val statusTopDp = with(density) { statusTopPx.toDp() }
-            val topFeather = 28.dp
-            val topScrimHeight = (statusTopDp + topFeather).coerceAtMost(topChromeHeightDp)
+            val topFeather = 36.dp
+            val topScrimHeight = (statusTopDp + topFeather).coerceAtMost(topChromeHeightDp + 10.dp)
             Box(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
@@ -1804,14 +1801,16 @@ internal fun ChatBody(
                     .drawBehind {
                         val h = size.height
                         if (h <= 0f) return@drawBehind
-                        val s = (statusTopPx.toFloat() / h).coerceIn(0.22f, 0.70f)
+                        val s = (statusTopPx.toFloat() / h).coerceIn(0.18f, 0.62f)
                         val rem = 1f - s
-                        val mid = (s + rem * 0.45f).coerceIn(s + 0.04f, 0.94f)
                         drawRect(
                             brush = Brush.verticalGradient(
-                                0f to pageBackground.copy(alpha = 0.78f),
-                                s to pageBackground.copy(alpha = 0.56f),
-                                mid to pageBackground.copy(alpha = 0.22f),
+                                0f to pageBackground.copy(alpha = 0.92f),
+                                (s * 0.65f) to pageBackground.copy(alpha = 0.82f),
+                                s to pageBackground.copy(alpha = 0.64f),
+                                (s + rem * 0.28f) to pageBackground.copy(alpha = 0.41f),
+                                (s + rem * 0.55f) to pageBackground.copy(alpha = 0.20f),
+                                (s + rem * 0.78f) to pageBackground.copy(alpha = 0.07f),
                                 1f to pageBackground.copy(alpha = 0f),
                             ),
                         )

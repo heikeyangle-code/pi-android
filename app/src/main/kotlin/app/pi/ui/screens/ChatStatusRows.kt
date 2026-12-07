@@ -10,7 +10,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -43,6 +42,12 @@ import app.pi.ui.theme.PiShapes
 import app.pi.ui.theme.PiSpacing
 import app.pi.ui.theme.PiTheme
 import app.pi.ui.theme.contrastOn
+import androidx.compose.animation.animateContentSize
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.MaterialTheme
 
 /** 输入框上方的统一精工停靠条：压缩/重试状态条、待发队列托盘、导出交付条。 */
 
@@ -157,62 +162,92 @@ internal fun QueueRow(
         null -> tr("混合", "Mixed")
     }
 
-    val shape = PiShapes.card
+    val isDark = PiTheme.isDark
+    val accentTone = if (steering > 0) palette.warning else palette.accent
+    val trayShape = RoundedCornerShape(16.dp)
+    val trayBg = MaterialTheme.colorScheme.surfaceContainerHigh
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = PiSpacing.composerPageMargin)
-            .padding(bottom = 5.dp)
+            .padding(horizontal = PiSpacing.composerPageMargin + 4.dp)
+            .padding(bottom = 6.dp)
             .piSurface(
-                depth = PiDepth.Card,
-                shape = shape,
-                containerColor = palette.cardBg,
-                borderColor = palette.borderMuted.copy(alpha = 0.60f),
-                borderWidth = PiSpacing.hairlineThin,
+                depth = PiDepth.Raised,
+                shape = trayShape,
+                containerColor = trayBg,
+                borderColor = accentTone.copy(alpha = if (isDark) 0.34f else 0.28f),
+                borderWidth = 0.75.dp,
             ),
         propagateMinConstraints = true,
     ) {
-        Column(modifier = Modifier.fillMaxWidth()) {
-            // 极简顶栏：排队计数 + 投递模式直达微标 + 收回编辑
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .animateContentSize(animationSpec = PiMotion.gentle()),
+        ) {
+            // 嵌套托盘顶栏：语义计数微标 + 投递模式药丸 + 收回编辑触感胶囊
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = 11.dp, end = 8.dp, top = 6.dp, bottom = if (visibleItems.isEmpty()) 6.dp else 5.dp),
+                    .padding(start = 10.dp, end = 8.dp, top = 7.dp, bottom = if (visibleItems.isEmpty()) 7.dp else 5.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(7.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                QueueDirectionGlyph(
-                    isSteer = steering > 0,
-                    color = if (steering > 0) palette.warning else palette.muted,
-                )
-                Text(
-                    text = summaryParts.joinToString(" · "),
-                    style = PiType.chipLabel,
-                    color = palette.text,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                if (steering > 0) {
+                    Row(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(palette.warning.copy(alpha = if (isDark) 0.18f else 0.13f))
+                            .padding(horizontal = 8.dp, vertical = 3.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        QueueDirectionGlyph(isSteer = true, color = palette.warning)
+                        Text(
+                            text = tr("引导 $steering", "Steer $steering"),
+                            style = PiType.chipLabel.copy(fontWeight = FontWeight.SemiBold),
+                            color = palette.warning,
+                            maxLines = 1,
+                        )
+                    }
+                }
+                if (followUp > 0) {
+                    Row(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(palette.accent.copy(alpha = if (isDark) 0.16f else 0.11f))
+                            .padding(horizontal = 8.dp, vertical = 3.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        QueueDirectionGlyph(isSteer = false, color = palette.accent)
+                        Text(
+                            text = tr("后续 $followUp", "Follow-up $followUp"),
+                            style = PiType.chipLabel.copy(fontWeight = FontWeight.Medium),
+                            color = palette.accent,
+                            maxLines = 1,
+                        )
+                    }
+                }
                 if (onOpenQueuePolicy != null) {
-                    val tagShape = PiShapes.tag
                     Box(
                         modifier = Modifier
                             .piInteractiveSurface(
                                 depth = PiDepth.Flat,
-                                shape = tagShape,
-                                containerColor = lerp(palette.pageBg, palette.cardBg, 0.35f),
-                                borderColor = palette.borderMuted.copy(alpha = 0.50f),
+                                shape = CircleShape,
+                                containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                                borderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
                                 borderWidth = PiSpacing.hairlineThin,
                                 onClickLabel = tr("切换队列投递方式", "Configure queue delivery mode"),
                                 pressedScale = PiMotion.pressScale,
                                 haptic = PiHaptic.Tick,
-                            
                             ) { onOpenQueuePolicy() }
-                            .padding(horizontal = 6.dp, vertical = 1.5.dp),
+                            .padding(horizontal = 7.dp, vertical = 3.dp),
                     ) {
                         Text(
                             text = modeLabel,
                             style = PiType.monoSmall,
-                            color = palette.muted,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
                         )
                     }
@@ -220,52 +255,58 @@ internal fun QueueRow(
                 Spacer(Modifier.weight(1f))
                 Row(
                     modifier = Modifier
-                        .clip(PiShapes.chip)
-                        .piClickable(
+                        .piInteractiveSurface(
+                            depth = PiDepth.Flat,
+                            shape = CircleShape,
+                            containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                            borderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.50f),
+                            borderWidth = PiSpacing.hairlineThin,
                             onClickLabel = tr("收回排队消息到输入框编辑", "Restore queued messages to composer"),
                             pressedScale = PiMotion.pressScale,
                             haptic = PiHaptic.Tick,
                         ) { onRestore() }
-                        .padding(horizontal = 7.dp, vertical = 3.dp),
+                        .padding(horizontal = 9.dp, vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    QueueRestoreGlyph(color = palette.muted)
+                    QueueRestoreGlyph(color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Text(
-                        text = tr("收回编辑", "Restore"),
-                        style = PiType.chipLabel,
-                        color = palette.muted,
+                        text = tr("收回", "Restore"),
+                        style = PiType.chipLabel.copy(fontWeight = FontWeight.Medium),
+                        color = MaterialTheme.colorScheme.onSurface,
                         maxLines = 1,
                     )
                 }
             }
 
             if (visibleItems.isNotEmpty()) {
-                HorizontalDivider(
-                    thickness = PiSpacing.hairlineThin,
-                    color = palette.borderMuted.copy(alpha = 0.40f),
-                )
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 11.dp, vertical = 5.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                        .padding(start = 8.dp, end = 8.dp, bottom = 7.dp)
+                        .clip(RoundedCornerShape(11.dp))
+                        .background(MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = if (isDark) 0.72f else 0.80f))
+                        .padding(horizontal = 9.dp, vertical = 6.dp),
+                    verticalArrangement = Arrangement.spacedBy(5.dp),
                 ) {
                     visibleItems.forEach { entry ->
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(7.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            QueueDirectionGlyph(
-                                isSteer = entry.isSteer,
-                                color = if (entry.isSteer) palette.warning else palette.muted.copy(alpha = 0.78f),
+                            Box(
+                                modifier = Modifier
+                                    .width(2.5.dp)
+                                    .height(14.dp)
+                                    .clip(CircleShape)
+                                    .background(if (entry.isSteer) palette.warning else palette.accent),
                             )
                             Text(
                                 text = entry.text.replace('\n', ' '),
                                 modifier = Modifier.weight(1f),
                                 style = PiType.caption,
-                                color = palette.text.copy(alpha = 0.86f),
+                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.88f),
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
@@ -276,7 +317,7 @@ internal fun QueueRow(
                             text = tr("还有 $overflow 条排队中…", "+$overflow more queued…"),
                             style = PiType.monoSmall,
                             color = palette.dim,
-                            modifier = Modifier.padding(start = 17.dp, top = 1.dp),
+                            modifier = Modifier.padding(start = 11.dp, top = 1.dp),
                         )
                     }
                 }

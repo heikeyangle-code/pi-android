@@ -38,16 +38,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.semantics.Role
@@ -352,12 +349,12 @@ private fun FloatingTopCapsule(
         modifier = modifier.piSurface(
             depth = PiDepth.Floating,
             shape = RoundedCornerShape(21.dp),
-            containerColor = palette.cardBg,
-            elevation = if (scrolled) 18.dp else 10.dp,
-            shadowAlpha = if (isDark) (if (scrolled) 0.50f else 0.34f) else (if (scrolled) 0.115f else 0.068f),
-            rimTopAlpha = if (isDark) (if (scrolled) 0.15f else 0.10f) else (if (scrolled) 0.68f else 0.52f),
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            elevation = if (scrolled) 18.dp else 11.dp,
+            shadowAlpha = if (isDark) (if (scrolled) 0.52f else 0.36f) else (if (scrolled) 0.125f else 0.075f),
+            rimTopAlpha = if (isDark) (if (scrolled) 0.20f else 0.14f) else (if (scrolled) 0.80f else 0.62f),
             borderWidth = 0.75.dp,
-            surfaceAlpha = if (isDark) 0.95f else 0.97f,
+            surfaceAlpha = if (isDark) 0.94f else 0.96f,
         ),
     ) {
         content()

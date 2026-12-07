@@ -111,6 +111,7 @@ import app.pi.ui.theme.contrastOn
 import java.util.Locale
 import androidx.compose.ui.platform.LocalView
 import app.pi.ui.components.PiTactile
+import androidx.compose.animation.animateContentSize
 
 private const val COMPOSER_BORDER_MS = 160
 private const val COMPOSER_FADE_MS = 160
@@ -246,19 +247,22 @@ internal fun Composer(
     }
 
     val isDark = PiTheme.isDark
-    val surfaceBrush = remember(palette.cardBg, palette.pageBg, isDark) {
+    val elevatedBase = MaterialTheme.colorScheme.surfaceContainerHigh
+    val surfaceBrush = remember(elevatedBase, palette.pageBg, isDark) {
         if (isDark) {
             Brush.verticalGradient(
                 colors = listOf(
-                    lerp(palette.cardBg, Color.White, 0.055f),
-                    palette.cardBg,
+                    lerp(elevatedBase, Color.White, 0.075f),
+                    elevatedBase,
+                    lerp(elevatedBase, Color.Black, 0.06f),
                 ),
             )
         } else {
             Brush.verticalGradient(
                 colors = listOf(
-                    lerp(palette.cardBg, Color.White, 0.45f),
-                    lerp(palette.cardBg, palette.pageBg, 0.08f),
+                    lerp(elevatedBase, Color.White, 0.62f),
+                    elevatedBase,
+                    lerp(elevatedBase, palette.pageBg, 0.05f),
                 ),
             )
         }
@@ -277,10 +281,11 @@ internal fun Composer(
                 shape = inputShape,
                 isDark = isDark,
                 glowColor = glowColor,
-                intensity = if (focused || isBash || streaming) 1.0f else 0.82f,
+                intensity = if (focused || isBash || streaming) 1.05f else 0.88f,
             )
             .clip(inputShape)
             .background(surfaceBrush, inputShape)
+            .animateContentSize(animationSpec = PiMotion.gentle())
             .drawWithContent {
                 drawContent()
                 val factor = pulseState?.value ?: 1f
@@ -288,11 +293,11 @@ internal fun Composer(
                 val half = strokePx / 2f
                 val radiusPx = (PiSpacing.composerRadius.toPx() - half).coerceAtLeast(0f)
                 if (!isBash) {
-                    val topRimAlpha = if (isDark) 0.13f else 0.78f
+                    val topRimAlpha = if (isDark) 0.18f else 0.86f
                     drawRoundRect(
                         brush = Brush.verticalGradient(
                             0f to Color.White.copy(alpha = topRimAlpha),
-                            0.36f to Color.Transparent,
+                            0.38f to Color.Transparent,
                             startY = 0f,
                             endY = size.height,
                         ),
@@ -302,7 +307,7 @@ internal fun Composer(
                             (PiSpacing.composerRadius.toPx() - 0.5f).coerceAtLeast(0f),
                             (PiSpacing.composerRadius.toPx() - 0.5f).coerceAtLeast(0f),
                         ),
-                        style = Stroke(width = 0.75.dp.toPx()),
+                        style = Stroke(width = 0.9.dp.toPx()),
                     )
                 }
                 val alpha = (borderColor.alpha * idleAlpha * factor).coerceIn(0.15f, 1f)
@@ -831,14 +836,15 @@ private fun UnifiedModelThinkingCapsule(
     onPickThinking: () -> Unit,
 ) {
     val palette = PiTheme.palette
+    val isDark = PiTheme.isDark
     val haptic = LocalHapticFeedback.current
     val shape = PiShapes.chip
-    val capsuleBg = lerp(palette.pageBg, palette.cardBg, 0.35f)
-    val hairline = palette.borderMuted.copy(alpha = 0.58f)
+    val capsuleBg = MaterialTheme.colorScheme.surfaceContainerHighest
+    val hairline = MaterialTheme.colorScheme.outlineVariant.copy(alpha = if (isDark) 0.55f else 0.72f)
 
     Row(
         modifier = Modifier
-            .height(28.dp)
+            .height(30.dp)
             .piSurface(
                 depth = PiDepth.Flat,
                 shape = shape,
@@ -1220,6 +1226,11 @@ private fun ComposerQuickKey(
  * 流式打字时的「引导 │ 后续」一体双段胶囊：
  * 与顶部「模型 ▾ │ ● 思考」胶囊共享完全一致的材质、圆角与发丝分隔，形成上下对称的精密仪表感。
  */
+/**
+ * 流式输入时的主次双触感动作胶囊（与右侧 36dp 停止圆钮严格等高齐平）：
+ *  - 「引导（Steer）」：高优先级插队纠偏，采用克制琥珀柔光釉面底 + 高光细描边 + 轻抬升；
+ *  - 「后续（Follow-up）」：次级排队动作，采用冷静中性 `surfaceContainerHighest` 胶囊拉开层级。
+ */
 @Composable
 private fun UnifiedDeliveryCapsule(
     canSteer: Boolean,
@@ -1228,70 +1239,81 @@ private fun UnifiedDeliveryCapsule(
     onFollowUp: () -> Unit,
 ) {
     val palette = PiTheme.palette
-    val shape = PiShapes.chip
-    val capsuleBg = lerp(palette.pageBg, palette.cardBg, 0.35f)
-    val hairline = palette.borderMuted.copy(alpha = 0.62f)
+    val isDark = PiTheme.isDark
+    val shape = CircleShape
+    val steerBg = if (canSteer) {
+        lerp(MaterialTheme.colorScheme.surfaceContainerHigh, palette.warning, if (isDark) 0.22f else 0.14f)
+    } else {
+        MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.65f)
+    }
+    val steerBorder = if (canSteer) {
+        palette.warning.copy(alpha = if (isDark) 0.52f else 0.42f)
+    } else {
+        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+    }
+    val followBg = MaterialTheme.colorScheme.surfaceContainerHighest
+    val followBorder = MaterialTheme.colorScheme.outlineVariant.copy(alpha = if (isDark) 0.55f else 0.72f)
+
     Row(
-        modifier = Modifier
-            .height(34.dp)
-            .piSurface(
-                depth = PiDepth.Flat,
-                shape = shape,
-                containerColor = capsuleBg,
-                borderColor = hairline,
-                borderWidth = PiSpacing.hairlineThin,
-            ),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Row(
             modifier = Modifier
-                .fillMaxHeight()
+                .height(36.dp)
+                .piSurface(
+                    depth = if (canSteer) PiDepth.Raised else PiDepth.Flat,
+                    shape = shape,
+                    containerColor = steerBg,
+                    borderColor = steerBorder,
+                    borderWidth = if (canSteer) 0.9.dp else PiSpacing.hairlineThin,
+                )
                 .piClickable(
                     enabled = canSteer,
                     role = Role.Button,
                     onClickLabel = tr("引导", "Steer"),
-                    pressedScale = PiMotion.pressScaleSubtle,
-                    // 触感由调用方在 onSteer / onFollowUp 里给（PiTactile.confirm），这里只加按压反馈。
+                    pressedScale = PiMotion.pressScale,
                     haptic = PiHaptic.None,
                     onClick = onSteer,
                 )
-                .padding(start = 12.dp, end = 9.dp),
+                .padding(horizontal = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(5.dp),
         ) {
             PiSteerArrowGlyph(color = if (canSteer) palette.warning else palette.muted)
             Text(
                 text = tr("引导", "Steer"),
-                style = PiType.chipLabel,
+                style = PiType.chipLabel.copy(fontWeight = FontWeight.SemiBold),
                 color = if (canSteer) palette.text else palette.muted,
                 maxLines = 1,
             )
         }
-        Box(
-            modifier = Modifier
-                .width(PiSpacing.hairlineThin)
-                .height(14.dp)
-                .background(palette.borderMuted.copy(alpha = 0.65f)),
-        )
         Row(
             modifier = Modifier
-                .fillMaxHeight()
+                .height(36.dp)
+                .piSurface(
+                    depth = if (canFollowUp) PiDepth.Card else PiDepth.Flat,
+                    shape = shape,
+                    containerColor = followBg,
+                    borderColor = followBorder,
+                    borderWidth = PiSpacing.hairlineThin,
+                )
                 .piClickable(
                     enabled = canFollowUp,
                     role = Role.Button,
                     onClickLabel = tr("后续", "Follow-up"),
-                    pressedScale = PiMotion.pressScaleSubtle,
+                    pressedScale = PiMotion.pressScale,
                     haptic = PiHaptic.None,
                     onClick = onFollowUp,
                 )
-                .padding(start = 9.dp, end = 12.dp),
+                .padding(horizontal = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(5.dp),
         ) {
-            PiFollowUpArrowGlyph(color = if (canFollowUp) palette.muted else palette.dim)
+            PiFollowUpArrowGlyph(color = if (canFollowUp) palette.accent else palette.dim)
             Text(
                 text = tr("后续", "Follow-up"),
-                style = PiType.chipLabel,
+                style = PiType.chipLabel.copy(fontWeight = FontWeight.Medium),
                 color = if (canFollowUp) palette.text else palette.muted,
                 maxLines = 1,
             )
