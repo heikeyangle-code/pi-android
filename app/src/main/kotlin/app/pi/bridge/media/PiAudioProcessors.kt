@@ -488,19 +488,33 @@ class AudioMetricsAnalyzerProcessor(
             val dc = row[4]
             if (clipPct >= 0.1 || peakDb >= -0.05) {
                 if (anomalies.isEmpty() || anomalies.last().optString("type") != "clipping" || (tMs - anomalies.last().optLong("tMs", 0L)) >= 500L) {
-                    anomalies.add(JSONObject().put("tMs", tMs).put("type", "clipping").put("value", (clipPct * 100.0).roundToInt() / 100.0).put("peakDbfs", (peakDb * 100.0).roundToInt() / 100.0))
+                    anomalies.add(JSONObject().apply {
+                        put("tMs", tMs)
+                        put("type", "clipping")
+                        put("value", (clipPct * 100.0).roundToInt() / 100.0)
+                        put("peakDbfs", (peakDb * 100.0).roundToInt() / 100.0)
+                    })
                 }
             }
             if (abs(dc) >= 0.01) {
                 if (anomalies.isEmpty() || anomalies.last().optString("type") != "dc_offset" || (tMs - anomalies.last().optLong("tMs", 0L)) >= 1000L) {
-                    anomalies.add(JSONObject().put("tMs", tMs).put("type", "dc_offset").put("value", (dc * 10000.0).roundToInt() / 10000.0))
+                    anomalies.add(JSONObject().apply {
+                        put("tMs", tMs)
+                        put("type", "dc_offset")
+                        put("value", (dc * 10000.0).roundToInt() / 10000.0)
+                    })
                 }
             }
             if (i >= 10 && i % 5 == 0) {
                 val baseLufs = curve[i - 10][1]
                 if (baseLufs > -55.0 && lufs > -55.0 && abs(lufs - baseLufs) >= 6.0) {
                     if (anomalies.isEmpty() || anomalies.last().optString("type") != "loudness_jump" || (tMs - anomalies.last().optLong("tMs", 0L)) >= 1000L) {
-                        anomalies.add(JSONObject().put("tMs", tMs).put("type", "loudness_jump").put("deltaDb", ((lufs - baseLufs) * 100.0).roundToInt() / 100.0).put("value", (lufs * 100.0).roundToInt() / 100.0))
+                        anomalies.add(JSONObject().apply {
+                            put("tMs", tMs)
+                            put("type", "loudness_jump")
+                            put("deltaDb", ((lufs - baseLufs) * 100.0).roundToInt() / 100.0)
+                            put("value", (lufs * 100.0).roundToInt() / 100.0)
+                        })
                     }
                 }
             }

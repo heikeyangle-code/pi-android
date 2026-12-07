@@ -349,7 +349,7 @@ class StudioPhase2Test {
             explicitFps = 30f,
             estimatedDurationMs = 10_000L,
         )
-        val expectedVideoBps = ((10.0 * 1_048_576.0 * 8.0 * 0.96) / 10.0 - 192_000.0).toInt()
+        val expectedVideoBps = ((10.0 * 1_048_576.0 * 8.0 * 0.88) / 10.0 - 192_000.0).toInt()
         assertTrue(abs(sized.targetVideoBitrate - expectedVideoBps) <= 10)
     }
 
