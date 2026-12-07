@@ -39,6 +39,51 @@ object WorkspaceChoice {
     fun isOwned(name: String): Boolean = nameProblem(name) == null
 
     /**
+     * True when [path] points to a deprecated pre-migration workspace location from older Pi Android
+     * releases (`<rootfs>/workspace/pi/workspaces/...`, `<files>/pi/workspaces/...`, or guest
+     * `/workspace/pi/workspaces/...`). Never deletes files on disk — only prevents old residue in
+     * `settings.json` / session history from hijacking the active project.
+     */
+    fun isLegacyWorkspacePath(
+        path: String,
+        rootfsPath: String,
+        filesDirPath: String,
+    ): Boolean {
+        val normalized = normalizeAliasPath(path)
+        if (normalized.isEmpty()) return false
+        val legacyRoots = buildList {
+            add("/workspace/pi/workspaces")
+            val r = normalizeAliasPath(rootfsPath)
+            if (r.isNotEmpty()) add("$r/workspace/pi/workspaces")
+            val f = normalizeAliasPath(filesDirPath)
+            if (f.isNotEmpty()) add("$f/pi/workspaces")
+        }
+        return legacyRoots.any { root ->
+            normalized == root || normalized.startsWith("$root/")
+        }
+    }
+
+    private fun normalizeAliasPath(raw: String): String {
+        val clean = raw.trim().trim('"', ''')
+        if (clean.isEmpty()) return ""
+        val parts = ArrayList<String>()
+        for (segment in clean.split('/')) {
+            when (segment) {
+                "", "." -> Unit
+                ".." -> if (parts.isNotEmpty()) parts.removeAt(parts.size - 1)
+                else -> parts.add(segment)
+            }
+        }
+        if (parts.isEmpty()) return ""
+        val joined = "/" + parts.joinToString("/")
+        return if (joined.startsWith("/data/user/0/")) {
+            "/data/data/" + joined.removePrefix("/data/user/0/")
+        } else {
+            joined
+        }
+    }
+
+    /**
      * Generates a clean default folder name (`project`, `project-2`, `project-3`, ...) that does not
      * collide with [existing]. Used only if a caller asks to create a sandbox project without specifying a name.
      */

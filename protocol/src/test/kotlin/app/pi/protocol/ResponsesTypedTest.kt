@@ -715,4 +715,25 @@ class ResponsesTypedTest {
         assertEquals(emptyList<PiResponses.SlashCommand>(), PiResponses.slashCommands(responseWithoutData("get_commands")))
     }
 
+    @Test
+    fun `flat tree recovers pure parent-pointer cycles without losing entries`() {
+        val page = PiResponses.tree(
+            response(
+                "get_tree",
+                """{
+                  "leafId": "n2",
+                  "nodes": [
+                    {"entry":{"type":"message","id":"n1","parentId":"n2","message":{"role":"user","content":"a"}}},
+                    {"entry":{"type":"message","id":"n2","parentId":"n1","message":{"role":"assistant","content":"b"}}}
+                  ]
+                }""",
+            ),
+        )!!
+        assertEquals(1, page.tree.size)
+        assertEquals("n1", page.tree[0].entry.id)
+        assertEquals(1, page.tree[0].children.size)
+        assertEquals("n2", page.tree[0].children[0].entry.id)
+        assertEquals(0, page.tree[0].children[0].children.size)
+    }
+
 }

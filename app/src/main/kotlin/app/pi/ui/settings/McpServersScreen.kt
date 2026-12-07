@@ -1183,6 +1183,9 @@ private fun McpServerRow(
                     modifier = Modifier.weight(1f, fill = false),
                 )
                 McpMetaTag(text = if (isHttp) "HTTP" else "STDIO")
+                if (server.protocol == "2026-07-28") {
+                    McpMetaTag(text = "2026-07-28")
+                }
                 if (server.exposure != "codemode") {
                     McpMetaTag(text = mcpExposureShortLabel(server.exposure), tone = palette.accent)
                 }

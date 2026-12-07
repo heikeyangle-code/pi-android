@@ -3,7 +3,7 @@
 <div align="center">
 <h1>Pi for Android</h1>
 <p>手机上的 AI Agent：优雅离线阅读、本地 Linux 编码，与芯片级硬件视频 / GPU 创作引擎</p>
-<p><sub>基于官方 Pi SDK（<code>@earendil-works/pi-coding-agent</code> 1.7.0）构建的第三方 Android 客户端，非官方出品。</sub></p>
+<p><sub>基于官方 Pi SDK（<code>@earendil-works/pi-coding-agent</code> 1.8.0）构建的第三方 Android 客户端，非官方出品。</sub></p>
 <p>
 <a href="https://github.com/heikeyangle-code/pi-android/releases/latest"><img src="https://img.shields.io/github/v/release/heikeyangle-code/pi-android?label=%E6%9C%80%E6%96%B0%E7%89%88%E6%9C%AC&style=flat-square" alt="最新版本" /></a>
 <a href="https://github.com/heikeyangle-code/pi-android/releases"><img src="https://img.shields.io/github/downloads/heikeyangle-code/pi-android/total?label=%E4%B8%8B%E8%BD%BD%E9%87%8F&style=flat-square" alt="总下载量" /></a>
@@ -26,7 +26,7 @@
 - **只想好好聊天**：排版克制、不绑定厂商的原生聊天 App，支持离线公式图表、**系统分享直达聊天**（微信/相册/文件管理器一键把图片、视频、音频、PDF 或文字分享进来），历史对话纯本机 JSONL 保存。
 - **需要它动手写代码与管文件**：内置免配置 Ubuntu 24.04 ARM64 Linux 环境与多标签 PTY 终端；全新重构的工作区支持 O(1) 极速浏览、UTF-8 / UTF-16 / GB18030 自动识别、字级 Diff，以及原生 **PDF / SVG / ZIP / HTML / ExoPlayer 音视频预览**。
 - **想让 AI 在手机上剪视频、做代码动画或驱动真浏览器**：内置可选的**安卓原生硬件媒体、GPU 与浏览器引擎**，直接调用手机芯片硬编（**Jetpack Media3 1.11**）、**系统硬件 GPU WebView + VirtualDisplay**、**Android 13+ AGSL 着色器**、**MediaStore 相册**与**官方 Shizuku UserService**——默认全关，**0 Token 占用**。
-- **遵循 Pi 极简设计哲学，完整兼容上游生态**：底层直调官方 `@earendil-works/pi-coding-agent` 1.7.0 SDK，克制不臃肿——**不内置**子代理、网络搜索等固定工作流；完整兼容上游 Pi 扩展、技能、主题、MCP 与 `~/.pi` 配置，需要什么能力，直接安装社区扩展或让 AI 在对话里自行帮你安装、编写。
+- **遵循 Pi 极简设计哲学，完整兼容上游生态**：底层直调官方 `@earendil-works/pi-coding-agent` 1.8.0 SDK，克制不臃肿——**不内置**子代理、网络搜索等固定工作流；完整兼容上游 Pi 扩展、技能、主题、MCP 与 `~/.pi` 配置，需要什么能力，直接安装社区扩展或让 AI 在对话里自行帮你安装、编写。
 
 ## 好看、好读的聊天
 
@@ -159,7 +159,7 @@
 <details>
 <summary>7. 和桌面版 Pi 配置互通吗？</summary>
 
-互通。应用直接调用官方 `@earendil-works/pi-coding-agent` 1.7.0 SDK，配置目录结构（`~/.pi/agent/` 与项目级 `.pi/`）、`models.json`（含 `thinkingLevelMap`）、主题 JSON、会话 JSONL、技能与扩展格式与桌面端保持一致。
+互通。应用直接调用官方 `@earendil-works/pi-coding-agent` 1.8.0 SDK，配置目录结构（`~/.pi/agent/` 与项目级 `.pi/`）、`models.json`（含 `thinkingLevelMap`）、主题 JSON、会话 JSONL、技能与扩展格式与桌面端保持一致。
 
 </details>
 
@@ -213,7 +213,7 @@ flowchart TB
     B["离线渲染管线（GFM · MathJax 4 · Mermaid 12）· 虚拟 TUI · PTY 终端 · 原生预览（PDF/SVG/ZIP/ExoPlayer）"]
     C["强类型 JSONL 帧协议（seq · epoch · backpressure）"]
     D["Node.js SDK 宿主（host.bundle.mjs + builtin:pi-android-bridge）"]
-    E["官方 @earendil-works/pi-coding-agent 1.7.0 SDK"]
+    E["官方 @earendil-works/pi-coding-agent 1.8.0 SDK"]
     F["容器运行时（PRoot · Proroot · TAWCROOT）+ Ubuntu 24.04 ARM64 / Node 24"]
     G["Android 原生硬件桥接（127.0.0.1 · Bearer Token · 审计日志）\nMedia3 1.11 Transformer · AGSL/EGL MediaCodec · GPU WebView VirtualDisplay · MediaStore · Shizuku UserService"]
 

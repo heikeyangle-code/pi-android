@@ -23,13 +23,40 @@ object DeviceWorkspace {
 
     /** Re-read the active project directory from [WorkspaceStore]. */
     fun refresh(context: Context) {
+        resolveHostPath(context)
+    }
+
+    /**
+     * Live-resolves the active project's canonical host path directly from [WorkspaceStore]
+     * (fast mtime-cached settings read) and atomically updates the process snapshot.
+     * Eliminates stale-cache drift across project switches and Ubuntu <-> Termux switches.
+     */
+    fun resolveHostPath(context: Context): String {
+        val appContext = context.applicationContext ?: context
         val paths = PiPaths(
-            filesDir = context.filesDir,
-            nativeLibDir = File(context.applicationInfo.nativeLibraryDir),
+            filesDir = appContext.filesDir,
+            nativeLibDir = File(appContext.applicationInfo.nativeLibraryDir),
         )
-        val host = runCatching { PtyLauncher.workspaceHost(context).absolutePath }
-            .getOrElse { File(paths.projectsRoot, GuestWorkspacePath.DEFAULT_NAME).absolutePath }
-        val canonical = canonicalize(host)
+        val dir = runCatching { PtyLauncher.workspaceHost(appContext) }
+            .getOrElse { File(paths.projectsRoot, GuestWorkspacePath.DEFAULT_NAME) }
+        return sync(paths, dir)
+    }
+
+    /** Live-resolves the active project's host directory [File]. */
+    fun resolveHostDir(context: Context): File = File(resolveHostPath(context))
+
+    /** Live-resolves the active project's canonical guest path for the active runtime system. */
+    fun resolveGuestPath(context: Context): String {
+        resolveHostPath(context)
+        return engineGuestPath
+    }
+
+    /**
+     * Lightweight, zero-IO-read snapshot update invoked directly by [WorkspaceStore] whenever the
+     * active workspace is reconciled, refreshed, or switched.
+     */
+    internal fun sync(paths: PiPaths, hostDir: File): String {
+        val canonical = canonicalize(hostDir.absolutePath)
         val set = LinkedHashSet<String>()
         set.add(canonical)
         set.add(canonical.replace("/data/data/", "/data/user/0/"))
@@ -44,6 +71,14 @@ object DeviceWorkspace {
         aliases = set.filter { it.isNotEmpty() }.toList()
         hostPath = canonical
         engineGuestPath = paths.hostToGuest(File(canonical))
+        return canonical
+    }
+
+    /** Clears the cached snapshot when switching between Ubuntu and Termux. */
+    internal fun invalidate() {
+        aliases = emptyList()
+        hostPath = null
+        engineGuestPath = GuestWorkspacePath.DEFAULT_GUEST
     }
 
     fun shellPath(): String? = hostPath

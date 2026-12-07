@@ -800,7 +800,8 @@ object HeadlessBrowserEngine {
             return buildLocalFileTarget(context, htmlPath, suffix = "")
         }
         if (inlineHtml.isNotEmpty()) {
-            val workspaceDir = DeviceWorkspace.shellPath()?.let { File(it) }?.takeIf { it.isDirectory }
+            val workspaceDir = MediaPathResolver.currentRequestCwd()?.let { File(it) }?.takeIf { it.isDirectory }
+                ?: runCatching { DeviceWorkspace.resolveHostDir(context) }.getOrNull()?.takeIf { it.isDirectory }
             val explicitHttpBase = rawUrl.takeIf {
                 it.startsWith("http://", ignoreCase = true) || it.startsWith("https://", ignoreCase = true)
             }

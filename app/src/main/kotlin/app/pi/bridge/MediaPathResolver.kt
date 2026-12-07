@@ -29,11 +29,13 @@ object MediaPathResolver {
         nativeLibDir = File(context.applicationInfo.nativeLibraryDir),
     )
 
-    private fun activeWorkspaceHost(): String? =
-        requestCwdHost.get()?.takeIf { it.isNotBlank() } ?: DeviceWorkspace.shellPath()
+    private fun activeWorkspaceHost(context: Context): String? =
+        requestCwdHost.get()?.takeIf { it.isNotBlank() }
+            ?: runCatching { DeviceWorkspace.resolveHostPath(context) }.getOrNull()?.takeIf { it.isNotBlank() }
+            ?: DeviceWorkspace.shellPath()
 
     private fun defaultOutputBase(context: Context): File =
-        activeWorkspaceHost()?.let { File(it) }
+        activeWorkspaceHost(context)?.let { File(it) }
             ?: File(context.cacheDir, FALLBACK_OUT_SUBDIR)
 
     private fun roots(context: Context, fallbackWorkspaceHost: String? = null): GuestPathRoots {
@@ -42,7 +44,7 @@ object MediaPathResolver {
         return GuestPathRoots(
             rootfs = paths.rootfs.absolutePath,
             agentDir = activeLayout.hostAgentDir.absolutePath,
-            workspaceHost = activeWorkspaceHost() ?: fallbackWorkspaceHost,
+            workspaceHost = activeWorkspaceHost(context) ?: fallbackWorkspaceHost,
             storage = "/storage/emulated/0",
             homeHost = activeLayout.hostHome.absolutePath,
             ubuntuAgentDir = paths.ubuntuAgentDir.absolutePath,
@@ -140,9 +142,12 @@ object MediaPathResolver {
 
     private fun allowedRoots(context: Context): List<String> {
         val paths = piPaths(context)
-        val candidates = ArrayList<File>(18).apply {
-            activeWorkspaceHost()?.let { add(File(it)) }
-            DeviceWorkspace.shellPath()?.let { add(File(it)) }
+        val candidates = ArrayList<File>(20).apply {
+            activeWorkspaceHost(context)?.let { add(File(it)) }
+            runCatching { DeviceWorkspace.resolveHostDir(context) }.getOrNull()?.let { add(it) }
+            runCatching { app.pi.runtime.WorkspaceStore.externals(context) }
+                .getOrDefault(emptyList())
+                .forEach { add(File(it)) }
             add(paths.rootfs)
             add(paths.projectsRoot)
             add(paths.tmp)

@@ -1967,9 +1967,7 @@ class PiSessionViewModel(app: Application) : AndroidViewModel(app) {
                         // App 自身发起的切换由 afterSessionReplaced() 统一完成，避免重复回放与高亮跳闪。
                         viewModelScope.launch {
                             if (session !== engine) return@launch
-                            refreshStateNow(engine.api)
-                            replayHistory(engine)
-                            refreshStats()
+                            afterSessionReplaced()
                         }
                     }
                 }

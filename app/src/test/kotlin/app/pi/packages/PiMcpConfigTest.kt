@@ -113,4 +113,23 @@ class PiMcpConfigTest {
         assertNull(auth["provider"])
         assertEquals("keep", auth["customFutureField"]!!.jsonPrimitive.content)
     }
+
+    @Test
+    fun mcpProtocol20260728RoundTripsAndAutoOmitsKey() {
+        val base = Json.parseToJsonElement(
+            """{"url":"https://mcp.example.com/mcp","protocol":"2026-07-28"}""",
+        ).jsonObject
+        val server = PiMcpConfig.Server("stateless", base)
+        assertEquals("2026-07-28", server.protocol)
+
+        val draft = PiMcpConfig.toDraft(server)
+        assertEquals("2026-07-28", draft.protocol)
+
+        val preserved = PiMcpConfig.toConfig(draft, base)
+        assertEquals("2026-07-28", preserved["protocol"]!!.jsonPrimitive.content)
+
+        val auto = PiMcpConfig.toConfig(draft.copy(protocol = ""), base)
+        assertNull(auto["protocol"])
+        assertNull(PiMcpConfig.Server("stateless", auto).protocol)
+    }
 }

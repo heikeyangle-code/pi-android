@@ -783,7 +783,7 @@ internal fun McpEditSheet(
                                 label = tr("工作目录", "Working Directory"),
                                 value = draft.cwd,
                                 onValueChange = { draft = draft.copy(cwd = it) },
-                                placeholder = "/workspace/my-project",
+                                placeholder = "/root/projects/my-project",
                                 supporting = tr("留空默认使用当前项目目录", "Blank defaults to active project directory"),
                             )
                         } else if (authMode != HttpAuthMode.Token) {

@@ -651,17 +651,26 @@ class DeviceBridgeRouter(
     }
 
     private fun health(): JSONObject = JSONObject().apply {
+        val activeTokenFile = runCatching {
+            app.pi.runtime.PiPaths(
+                filesDir = context.filesDir,
+                nativeLibDir = java.io.File(context.applicationInfo.nativeLibraryDir),
+            ).layout().guestBridgeFile
+        }.getOrDefault(tokenFileLabel)
+        val liveWorkspace = MediaPathResolver.currentRequestCwd()
+            ?.let { MediaPathResolver.toGuestPath(context, java.io.File(it)) }
+            ?: runCatching { DeviceWorkspace.resolveGuestPath(context) }.getOrDefault(DeviceWorkspace.guestPath())
         put("ok", true)
         put("service", "pi-android-media-bridge")
         put("version", BRIDGE_VERSION)
         put("port", port)
-        put("tokenFile", tokenFileLabel)
+        put("tokenFile", activeTokenFile)
         put("sdkInt", Build.VERSION.SDK_INT)
         put("agslSupported", store.supportsAgsl())
         put("mediaReadGranted", store.hasMediaReadPermission())
         put("mediaFullGranted", store.hasFullMediaReadPermission())
         put("shizuku", DeviceShizuku.status(context))
-        put("workspace", DeviceWorkspace.guestPath())
+        put("workspace", liveWorkspace)
         put("capabilities", capabilityArray())
         DeviceBridgeController.lastUnpairedReport()?.let { put("lastUnpaired", it) }
     }

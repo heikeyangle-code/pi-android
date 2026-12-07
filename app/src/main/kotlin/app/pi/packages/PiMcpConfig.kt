@@ -73,6 +73,10 @@ object PiMcpConfig {
         val description: String
             get() = (config["description"] as? JsonPrimitive)?.contentOrNull.orEmpty()
 
+        /** Pi 1.8.0+ 服务器级 MCP 协议修订（例如 `"2026-07-28"` 无状态协议）；自动协商时为 null。 */
+        val protocol: String?
+            get() = (config["protocol"] as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it == "2026-07-28" }
+
         /** 官方 HTTP 服务器供应商凭据认证（`auth: { provider }`，仅全局可用）。 */
         val authProvider: String?
             get() = ((config["auth"] as? JsonObject)?.get("provider") as? JsonPrimitive)

@@ -379,10 +379,10 @@ fun parseFlatSessionTree(nodes: kotlinx.serialization.json.JsonArray): List<Sess
 
     val visited = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<MutableNode, Boolean>())
     val outRoots = ArrayList<SessionTreeNode>(roots.size)
-    for (root in roots) {
-        if (!visited.add(root)) continue
+    fun buildFrom(seed: MutableNode) {
+        if (!visited.add(seed)) return
         val stack = ArrayDeque<BuildFrame>()
-        stack.addLast(BuildFrame(root))
+        stack.addLast(BuildFrame(seed))
         while (stack.isNotEmpty()) {
             val top = stack.last()
             if (top.nextIndex < top.node.children.size) {
@@ -403,5 +403,8 @@ fun parseFlatSessionTree(nodes: kotlinx.serialization.json.JsonArray): List<Sess
             }
         }
     }
+    for (root in roots) buildFrom(root)
+    // Recover any disconnected pure-cycle components so corrupted parentId rings never vanish.
+    for (node in all) buildFrom(node)
     return outRoots
 }

@@ -2993,7 +2993,7 @@ object GpuRenderEngine {
             isRemoteUrl -> null
             sourceFile != null -> sourceFile.parentFile
             else -> requestCwd?.let { runCatching { MediaPathResolver.resolveExistingDirectory(context, it) }.getOrNull() }
-                ?: DeviceWorkspace.shellPath()?.let { File(it) }?.takeIf { it.isDirectory }
+                ?: runCatching { DeviceWorkspace.resolveHostDir(context) }.getOrNull()?.takeIf { it.isDirectory }
         }
 
         val callbacks = WebHostCallbacks(
