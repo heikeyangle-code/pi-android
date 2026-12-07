@@ -16,6 +16,8 @@ data class DeviceDenial(
     val reason: String,
     val hint: String? = null,
     val retryable: Boolean = false,
+    val stage: String? = null,
+    val details: org.json.JSONObject? = null,
 ) {
     companion object {
         const val DISABLED = "DISABLED"
@@ -31,7 +33,9 @@ data class DeviceDenial(
     }
 
     fun toMessage(): String = buildString {
-        append('[').append(code).append("] ").append(reason)
+        append('[').append(code)
+        if (!stage.isNullOrBlank()) append('/').append(stage)
+        append("] ").append(reason)
         if (hint != null) append("\n提示：").append(hint)
     }
 }

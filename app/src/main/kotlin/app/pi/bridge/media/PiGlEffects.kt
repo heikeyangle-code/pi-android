@@ -579,6 +579,7 @@ void main() {
         FADE_BLACK(7),
         FADE_WHITE(8),
         CUSTOM_GLSL(9),
+        FADE_COLOR(10),
     }
 
     /**
@@ -595,6 +596,7 @@ void main() {
         private val feather: Float = 0.08f,
         private val isOutgoing: Boolean = false,
         private val customFragment: String? = null,
+        private val fadeColor: FloatArray? = null,
     ) : GlEffect {
 
         override fun toGlShaderProgram(context: Context, useHdr: Boolean): GlShaderProgram {
@@ -602,6 +604,11 @@ void main() {
                 customFragment
             } else {
                 BUILTIN_FRAGMENT
+            }
+            val effectiveFadeColor = when {
+                fadeColor != null && fadeColor.size >= 3 -> floatArrayOf(fadeColor[0], fadeColor[1], fadeColor[2])
+                kind == TransitionShaderKind.FADE_WHITE -> floatArrayOf(1f, 1f, 1f)
+                else -> floatArrayOf(0f, 0f, 0f)
             }
             return object : QuadGlShaderProgram(useHdr, frag) {
                 override fun bindUniforms(presentationTimeUs: Long) {
@@ -624,6 +631,9 @@ void main() {
                     if (glProgram.getUniformLocation("uOutgoing") >= 0) {
                         glProgram.setFloatUniform("uOutgoing", if (isOutgoing) 1f else 0f)
                     }
+                    if (glProgram.getUniformLocation("uFadeColor") >= 0) {
+                        glProgram.setFloatsUniform("uFadeColor", effectiveFadeColor)
+                    }
                 }
             }
         }
@@ -642,6 +652,7 @@ uniform float uProgress;
 uniform float uKind;
 uniform float uFeather;
 uniform float uOutgoing;
+uniform vec3 uFadeColor;
 varying vec2 vTexSamplingCoord;
 
 void main() {
@@ -710,19 +721,9 @@ void main() {
         acc += texture2D(uTexSampler, clamp(uv + vec2( px.x, -px.y), 0.0, 1.0)).rgb * 0.06;
         acc += texture2D(uTexSampler, clamp(uv + vec2(-px.x, -px.y), 0.0, 1.0)).rgb * 0.06;
         gl_FragColor = vec4(acc, tex.a);
-    } else if (uKind < 7.5) {
-        // fade_black: outgoing dips to black in [0..0.5], incoming rises from black in [0.5..1].
-        vec3 target = vec3(0.0);
-        if (uOutgoing > 0.5) {
-            float k = clamp(p * 2.0, 0.0, 1.0);
-            gl_FragColor = vec4(mix(tex.rgb, target, k), tex.a);
-        } else {
-            float k = clamp((p - 0.5) * 2.0, 0.0, 1.0);
-            gl_FragColor = vec4(mix(target, tex.rgb, k), tex.a);
-        }
     } else {
-        // fade_white: outgoing dips to white in [0..0.5], incoming rises from white in [0.5..1].
-        vec3 target = vec3(1.0);
+        // fade_black / fade_white / fade_color: outgoing dips to uFadeColor in [0..0.5], incoming rises in [0.5..1].
+        vec3 target = uFadeColor;
         if (uOutgoing > 0.5) {
             float k = clamp(p * 2.0, 0.0, 1.0);
             gl_FragColor = vec4(mix(tex.rgb, target, k), tex.a);

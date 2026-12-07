@@ -93,6 +93,8 @@ class BridgeHttpResponse(
                 put("code", denial.code)
                 put("reason", denial.reason)
                 if (denial.hint != null) put("hint", denial.hint)
+                if (denial.stage != null) put("stage", denial.stage)
+                if (denial.details != null) put("details", denial.details)
                 if (capability != null) put("capability", capability.id)
                 // Explicit on every denial, including `false`: the model has to be
                 // able to branch on "retry" vs "go find a human" without guessing

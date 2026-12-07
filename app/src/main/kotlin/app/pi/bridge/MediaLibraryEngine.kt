@@ -31,6 +31,7 @@ import androidx.media3.exoplayer.SeekParameters
 import androidx.media3.inspector.MediaExtractorCompat
 import androidx.media3.inspector.MetadataRetriever
 import androidx.media3.inspector.frame.FrameExtractor
+import app.pi.bridge.media.CompositionProjectStore
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedOutputStream
@@ -38,7 +39,10 @@ import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
 import java.util.UUID
+import java.util.concurrent.Callable
 import java.util.concurrent.Executors
+import java.util.concurrent.Future
+import java.util.concurrent.Semaphore
 import java.util.concurrent.TimeUnit
 
 /**
@@ -486,7 +490,114 @@ object MediaLibraryEngine {
         }
     }
 
-    fun inspect(context: Context, source: String): JSONObject {
+    fun inspect(context: Context, source: String, projectPath: String? = null): JSONObject {
+        val result = inspectCore(context, source)
+        if (!projectPath.isNullOrBlank()) {
+            val savedFile = CompositionProjectStore.upsertPiDocAsset(
+                context = context,
+                projectPath = projectPath,
+                assetKey = source,
+                assetInfo = result,
+            )
+            result.put("projectSaved", MediaPathResolver.toGuestPath(context, savedFile))
+        }
+        return result
+    }
+
+    /**
+     * Inspects multiple media sources (`sources[]`) in parallel (bounded 4-way concurrency),
+     * preserving input order and optionally caching every asset into a `.pi-doc.json` manifest.
+     */
+    fun inspectBatch(
+        context: Context,
+        sources: List<String>,
+        projectPath: String? = null,
+    ): JSONObject {
+        val cleaned = sources.map { it.trim() }.filter { it.isNotEmpty() }.take(200)
+        if (cleaned.isEmpty()) {
+            throw DeviceActionException(
+                DeviceDenial(DeviceDenial.BAD_REQUEST, "inspect(sources) 至少需要 1 个有效路径或 URI。", stage = "validation"),
+            )
+        }
+        val appContext = context.applicationContext
+        val capturedCwd = MediaPathResolver.currentRequestCwd()
+        val permits = Semaphore(4)
+        val futures = ArrayList<Future<Pair<JSONObject?, String?>>>(cleaned.size)
+        for (src in cleaned) {
+            futures.add(
+                framePool.submit(
+                    Callable {
+                        permits.acquire()
+                        try {
+                            MediaPathResolver.withRequestCwd(appContext, capturedCwd) {
+                                inspectCore(appContext, src) to null
+                            }
+                        } catch (err: Throwable) {
+                            val msg = (err as? DeviceActionException)?.denial?.reason
+                                ?: err.message
+                                ?: err::class.java.simpleName
+                            null to msg
+                        } finally {
+                            permits.release()
+                        }
+                    },
+                ),
+            )
+        }
+
+        val items = JSONArray()
+        val warnings = ArrayList<String>()
+        var succeeded = 0
+        var failed = 0
+        var savedProjectGuestPath: String? = null
+
+        for (i in cleaned.indices) {
+            val src = cleaned[i]
+            val (okObj, errMsg) = try {
+                futures[i].get(INSPECTOR_TIMEOUT_SEC * 2L, TimeUnit.SECONDS)
+            } catch (err: Throwable) {
+                null to (err.message ?: err::class.java.simpleName)
+            }
+            if (okObj != null) {
+                items.put(okObj)
+                succeeded++
+                if (!projectPath.isNullOrBlank()) {
+                    val f = CompositionProjectStore.upsertPiDocAsset(
+                        context = appContext,
+                        projectPath = projectPath,
+                        assetKey = src,
+                        assetInfo = okObj,
+                    )
+                    savedProjectGuestPath = MediaPathResolver.toGuestPath(appContext, f)
+                }
+            } else {
+                failed++
+                val reason = errMsg ?: "未知错误"
+                items.put(JSONObject().put("source", src).put("error", reason))
+                warnings.add("[$src] 检查失败：$reason")
+            }
+        }
+        if (succeeded == 0 && failed > 0) {
+            throw DeviceActionException(
+                DeviceDenial(
+                    DeviceDenial.ERROR,
+                    "批量检查全部失败：${warnings.firstOrNull() ?: "未知错误"}",
+                    stage = "inspect",
+                ),
+            )
+        }
+        return JSONObject().apply {
+            put("mode", "batch")
+            put("count", items.length())
+            put("succeeded", succeeded)
+            put("failed", failed)
+            put("items", items)
+            if (savedProjectGuestPath != null) put("projectSaved", savedProjectGuestPath)
+            if (warnings.isNotEmpty()) put("warnings", JSONArray(warnings))
+        }
+    }
+
+    private fun inspectCore(context: Context, source: String): JSONObject {
         val uri = MediaPathResolver.resolveInputUri(context, source)
         val mime = resolveMime(context, uri, source)
 
@@ -892,6 +1003,17 @@ object MediaLibraryEngine {
         }
     }
 
+    data class FrameExtractItem(
+        val source: String,
+        val timestampsMs: List<Long> = emptyList(),
+        val intervalMs: Long = 0L,
+        val exact: Boolean? = null,
+        val maxWidth: Int? = null,
+        val format: String? = null,
+        val quality: Int? = null,
+        val thumbnail: Boolean? = null,
+    )
+
     private data class TimestampPlan(
         val requestedMs: Long,
         val effectiveMs: Long,
@@ -914,6 +1036,7 @@ object MediaLibraryEngine {
         quality: Int? = null,
         thumbnail: Boolean = false,
         strictTimestamps: Boolean = false,
+        failOnMissing: Boolean = false,
         job: MediaJobManager.JobHandle? = null,
     ): JSONObject {
         val uri = MediaPathResolver.resolveInputUri(context, source)
@@ -1049,6 +1172,8 @@ object MediaLibraryEngine {
             ext = ext,
             compressFormat = compressFormat,
             compressQuality = compressQuality,
+            failOnMissing = failOnMissing || strictTimestamps,
+            warningsOut = warnings,
             job = job,
         ).apply {
             if (media3FailureReason != null) {
@@ -1073,11 +1198,55 @@ object MediaLibraryEngine {
         quality: Int? = null,
         thumbnail: Boolean = false,
         strictTimestamps: Boolean = false,
+        failOnMissing: Boolean = false,
         job: MediaJobManager.JobHandle? = null,
     ): JSONObject {
         val cleaned = sources.map { it.trim() }.filter { it.isNotEmpty() }
         if (cleaned.isEmpty()) {
             throw DeviceActionException(DeviceDenial(DeviceDenial.BAD_REQUEST, "frames(sources) 至少需要 1 个有效路径或 URI。"))
+        }
+        val items = cleaned.map { src ->
+            FrameExtractItem(
+                source = src,
+                timestampsMs = timestampsMs,
+                intervalMs = intervalMs,
+            )
+        }
+        return extractFramesItems(
+            context = context,
+            items = items,
+            defaultExact = exact,
+            defaultMaxWidth = maxWidth,
+            outputDir = outputDir,
+            defaultFormat = format,
+            defaultQuality = quality,
+            defaultThumbnail = thumbnail,
+            strictTimestamps = strictTimestamps,
+            failOnMissing = failOnMissing,
+            job = job,
+        )
+    }
+
+    /**
+     * Multi-source, per-source-timestamp frame extraction (`items: [{ source, timestampsMs }]`),
+     * avoiding N round trips when sampling different timestamps from multiple clips.
+     */
+    fun extractFramesItems(
+        context: Context,
+        items: List<FrameExtractItem>,
+        defaultExact: Boolean,
+        defaultMaxWidth: Int,
+        outputDir: String?,
+        defaultFormat: String,
+        defaultQuality: Int? = null,
+        defaultThumbnail: Boolean = false,
+        strictTimestamps: Boolean = false,
+        failOnMissing: Boolean = false,
+        job: MediaJobManager.JobHandle? = null,
+    ): JSONObject {
+        val cleaned = items.filter { it.source.isNotBlank() }
+        if (cleaned.isEmpty()) {
+            throw DeviceActionException(DeviceDenial(DeviceDenial.BAD_REQUEST, "frames(items) 至少需要 1 个有效条目。"))
         }
         val results = JSONArray()
         val flatFrames = JSONArray()
@@ -1085,21 +1254,23 @@ object MediaLibraryEngine {
         var succeededSources = 0
         var failedSources = 0
         val totalSources = cleaned.size
-        for ((idx, src) in cleaned.withIndex()) {
+        for ((idx, item) in cleaned.withIndex()) {
             if (job?.isCancelled == true) break
+            val src = item.source.trim()
             try {
                 val res = extractFrames(
                     context = context,
                     source = src,
-                    timestampsMs = timestampsMs,
-                    intervalMs = intervalMs,
-                    exact = exact,
-                    maxWidth = maxWidth,
+                    timestampsMs = item.timestampsMs,
+                    intervalMs = item.intervalMs,
+                    exact = item.exact ?: defaultExact,
+                    maxWidth = item.maxWidth ?: defaultMaxWidth,
                     outputDir = outputDir,
-                    format = format,
-                    quality = quality,
-                    thumbnail = thumbnail,
+                    format = item.format ?: defaultFormat,
+                    quality = item.quality ?: defaultQuality,
+                    thumbnail = item.thumbnail ?: defaultThumbnail,
                     strictTimestamps = strictTimestamps,
+                    failOnMissing = failOnMissing,
                     job = null,
                 )
                 results.put(res)
@@ -1122,6 +1293,11 @@ object MediaLibraryEngine {
                 val msg = (err as? DeviceActionException)?.denial?.reason ?: err.message ?: err::class.java.simpleName
                 results.put(JSONObject().put("source", src).put("error", msg))
                 warnings.add("[$src] 抽帧失败：$msg")
+                if (failOnMissing) {
+                    throw DeviceActionException(
+                        DeviceDenial(DeviceDenial.ERROR, "[$src] 抽帧失败（failOnMissing=true）：$msg", stage = "frames"),
+                    )
+                }
             }
             job?.updateProgress((((idx + 1) * 95) / totalSources).coerceIn(1, 95), "extracting (${idx + 1}/$totalSources)")
         }
@@ -1142,6 +1318,57 @@ object MediaLibraryEngine {
         }
     }
 
+    /** Asynchronous batch frame extraction across `items[]` tracked by [MediaJobManager]. */
+    fun startExtractFramesItemsJob(
+        context: Context,
+        items: List<FrameExtractItem>,
+        defaultExact: Boolean,
+        defaultMaxWidth: Int,
+        outputDir: String?,
+        defaultFormat: String,
+        defaultQuality: Int? = null,
+        defaultThumbnail: Boolean = false,
+        strictTimestamps: Boolean = false,
+        failOnMissing: Boolean = false,
+    ): JSONObject {
+        val appContext = context.applicationContext
+        val capturedCwd = MediaPathResolver.currentRequestCwd()
+        val cleaned = items.filter { it.source.isNotBlank() }
+        if (cleaned.isEmpty()) {
+            throw DeviceActionException(DeviceDenial(DeviceDenial.BAD_REQUEST, "frames(items) 至少需要 1 个有效条目。"))
+        }
+        MediaPathResolver.resolveOutputDir(appContext, outputDir, "media-frames")
+
+        val job = MediaJobManager.create("extract_frames")
+        job.updateProgress(0, "extracting")
+        framePool.execute {
+            if (job.isCancelled) return@execute
+            try {
+                val result = MediaPathResolver.withRequestCwd(appContext, capturedCwd) {
+                    extractFramesItems(
+                        context = appContext,
+                        items = cleaned,
+                        defaultExact = defaultExact,
+                        defaultMaxWidth = defaultMaxWidth,
+                        outputDir = outputDir,
+                        defaultFormat = defaultFormat,
+                        defaultQuality = defaultQuality,
+                        defaultThumbnail = defaultThumbnail,
+                        strictTimestamps = strictTimestamps,
+                        failOnMissing = failOnMissing,
+                        job = job,
+                    )
+                }
+                if (!job.isCancelled) job.complete(result)
+            } catch (error: DeviceActionException) {
+                if (!job.isCancelled) job.fail(error.denial.toMessage())
+            } catch (error: Throwable) {
+                if (!job.isCancelled) job.fail("批量抽帧失败：${error.message ?: error::class.java.simpleName}")
+            }
+        }
+        return job.toJson()
+    }
+
     /** Asynchronous batch frame extraction across `sources[]` tracked by [MediaJobManager]. */
     fun startExtractFramesBatchJob(
         context: Context,
@@ -1155,44 +1382,24 @@ object MediaLibraryEngine {
         quality: Int? = null,
         thumbnail: Boolean = false,
         strictTimestamps: Boolean = false,
+        failOnMissing: Boolean = false,
     ): JSONObject {
-        val appContext = context.applicationContext
-        val capturedCwd = MediaPathResolver.currentRequestCwd()
         val cleaned = sources.map { it.trim() }.filter { it.isNotEmpty() }
         if (cleaned.isEmpty()) {
             throw DeviceActionException(DeviceDenial(DeviceDenial.BAD_REQUEST, "frames(sources) 至少需要 1 个有效路径或 URI。"))
         }
-        MediaPathResolver.resolveOutputDir(appContext, outputDir, "media-frames")
-
-        val job = MediaJobManager.create("extract_frames")
-        job.updateProgress(0, "extracting")
-        framePool.execute {
-            if (job.isCancelled) return@execute
-            try {
-                val result = MediaPathResolver.withRequestCwd(appContext, capturedCwd) {
-                    extractFramesBatch(
-                        context = appContext,
-                        sources = cleaned,
-                        timestampsMs = timestampsMs,
-                        intervalMs = intervalMs,
-                        exact = exact,
-                        maxWidth = maxWidth,
-                        outputDir = outputDir,
-                        format = format,
-                        quality = quality,
-                        thumbnail = thumbnail,
-                        strictTimestamps = strictTimestamps,
-                        job = job,
-                    )
-                }
-                if (!job.isCancelled) job.complete(result)
-            } catch (error: DeviceActionException) {
-                if (!job.isCancelled) job.fail(error.denial.toMessage())
-            } catch (error: Throwable) {
-                if (!job.isCancelled) job.fail("批量抽帧失败：${error.message ?: error::class.java.simpleName}")
-            }
-        }
-        return job.toJson()
+        return startExtractFramesItemsJob(
+            context = context,
+            items = cleaned.map { FrameExtractItem(source = it, timestampsMs = timestampsMs, intervalMs = intervalMs) },
+            defaultExact = exact,
+            defaultMaxWidth = maxWidth,
+            outputDir = outputDir,
+            defaultFormat = format,
+            defaultQuality = quality,
+            defaultThumbnail = thumbnail,
+            strictTimestamps = strictTimestamps,
+            failOnMissing = failOnMissing,
+        )
     }
 
     /** Asynchronous frame extraction tracked by [MediaJobManager] (`kind = "extract_frames"`). */
@@ -1208,6 +1415,7 @@ object MediaLibraryEngine {
         quality: Int? = null,
         thumbnail: Boolean = false,
         strictTimestamps: Boolean = false,
+        failOnMissing: Boolean = false,
     ): JSONObject {
         val appContext = context.applicationContext
         val capturedCwd = MediaPathResolver.currentRequestCwd()
@@ -1233,6 +1441,7 @@ object MediaLibraryEngine {
                         quality = quality,
                         thumbnail = thumbnail,
                         strictTimestamps = strictTimestamps,
+                        failOnMissing = failOnMissing,
                         job = job,
                     )
                 }
@@ -1365,6 +1574,8 @@ object MediaLibraryEngine {
         ext: String,
         compressFormat: Bitmap.CompressFormat,
         compressQuality: Int,
+        failOnMissing: Boolean = false,
+        warningsOut: MutableList<String>? = null,
         job: MediaJobManager.JobHandle?,
     ): JSONObject {
         val retriever = MediaMetadataRetriever()
@@ -1372,6 +1583,7 @@ object MediaLibraryEngine {
             retriever.setDataSource(context, uri)
             val option = if (exact) MediaMetadataRetriever.OPTION_CLOSEST else MediaMetadataRetriever.OPTION_CLOSEST_SYNC
             val frames = JSONArray()
+            val missingTimes = ArrayList<Long>()
             val total = timePlans.size.coerceAtLeast(1)
             for ((idx, plan) in timePlans.withIndex()) {
                 if (job?.isCancelled == true) break
@@ -1387,7 +1599,11 @@ object MediaLibraryEngine {
                         retriever.getScaledFrameAtTime(us, option, dstW, dstH)
                     else ->
                         retriever.getFrameAtTime(us, option)?.let { raw -> scaleDown(raw, targetMaxWidth) }
-                } ?: continue
+                }
+                if (bmp == null) {
+                    missingTimes.add(plan.requestedMs)
+                    continue
+                }
 
                 val file = File(outDir, "frame_${runToken}_${idx}_${plan.effectiveMs}ms.$ext")
                 val w: Int
@@ -1419,13 +1635,27 @@ object MediaLibraryEngine {
                 )
                 job?.updateProgress((((idx + 1) * 95) / total).coerceIn(1, 95), "extracting (${idx + 1}/$total)")
             }
+            if (missingTimes.isNotEmpty()) {
+                val msg = "未能解码 ${missingTimes.size}/${timePlans.size} 个时间点的帧（${missingTimes.joinToString(",") { "${it}ms" }}）。"
+                if (failOnMissing || frames.length() == 0) {
+                    throw DeviceActionException(
+                        DeviceDenial(DeviceDenial.ERROR, "抽帧失败（$source）：$msg", stage = "frames"),
+                    )
+                }
+                warningsOut?.add(msg)
+            }
             JSONObject().apply {
                 put("source", source)
                 put("extractor", "platform_retriever")
                 put("durationMs", durationMs)
                 put("count", frames.length())
                 put("frames", frames)
+                if (missingTimes.isNotEmpty()) {
+                    put("missingTimestampsMs", JSONArray(missingTimes))
+                }
             }
+        } catch (error: DeviceActionException) {
+            throw error
         } catch (error: Exception) {
             throw DeviceActionException(
                 DeviceDenial(DeviceDenial.ERROR, "抽帧失败：${error.message}"),
@@ -1636,6 +1866,40 @@ object MediaLibraryEngine {
                 DeviceDenial(DeviceDenial.ERROR, "写入系统相册失败：${error.message}"),
             )
         }
+    }
+
+    /**
+     * Asynchronous save-to-gallery job (`kind = "media_save"`) so publishing large rendered MP4s
+     * to MediaStore never blocks HTTP request timeouts.
+     */
+    fun startSaveToGalleryJob(
+        context: Context,
+        sourcePath: String,
+        displayName: String?,
+        album: String?,
+    ): JSONObject {
+        val appContext = context.applicationContext
+        val capturedCwd = MediaPathResolver.currentRequestCwd()
+        // Validate input exists synchronously before returning job handle.
+        MediaPathResolver.resolveInputUri(appContext, sourcePath)
+        val job = MediaJobManager.create("media_save")
+        job.updateProgress(10, "saving_to_gallery")
+        framePool.execute {
+            if (job.isCancelled) return@execute
+            try {
+                val result = MediaPathResolver.withRequestCwd(appContext, capturedCwd) {
+                    saveToGallery(appContext, sourcePath, displayName, album)
+                }
+                if (!job.isCancelled) {
+                    job.complete(result)
+                }
+            } catch (error: DeviceActionException) {
+                if (!job.isCancelled) job.fail(error.denial.toMessage(), error.denial.details)
+            } catch (error: Throwable) {
+                if (!job.isCancelled) job.fail("写入系统相册失败：${error.message ?: error::class.java.simpleName}")
+            }
+        }
+        return job.toJson()
     }
 
     private fun inferGalleryMime(context: Context, file: File, safeName: String): String {

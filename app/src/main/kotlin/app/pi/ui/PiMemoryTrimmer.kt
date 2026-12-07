@@ -71,6 +71,7 @@ internal object PiMemoryTrimmer {
             app.pi.update.AppUpdater.clearCache()
             runCatching { HeadlessBrowserEngine.trimMemory(aggressive = true) }
             runCatching { GpuRenderEngine.trimMemory(aggressive = true) }
+            runCatching { app.pi.bridge.media.StudioWorkflowTools.trimPreparedAssetCache(PiApplication.context, aggressive = true) }
             runCatching { DeviceShizuku.unbindIfBound(PiApplication.context) }
         }
     }

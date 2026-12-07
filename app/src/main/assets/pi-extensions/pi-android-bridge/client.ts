@@ -44,6 +44,7 @@ export interface JobStatus {
 	stage: string;
 	output?: Record<string, unknown>;
 	error?: string;
+	errorDetails?: Record<string, unknown>;
 	updatedAtMs?: number;
 }
 
@@ -59,13 +60,18 @@ export class BridgeError extends Error {
 		message: string,
 		public readonly hint?: string,
 		public readonly retryable?: boolean,
+		public readonly stage?: string,
+		public readonly details?: Record<string, unknown>,
 	) {
+		const tag = stage ? `[${code}/${stage}]` : `[${code}]`;
 		const retrySuffix = retryable ? " (retryable)" : "";
-		super(
-			hint
-				? `[${code}]${retrySuffix} ${message}\nHint: ${hint}`
-				: `[${code}]${retrySuffix} ${message}`,
-		);
+		const parts = [`${tag}${retrySuffix} ${message}`];
+		if (hint) parts.push(`Hint: ${hint}`);
+		if (details && Object.keys(details).length > 0) {
+			const compact = JSON.stringify(details);
+			if (compact && compact.length <= 600) parts.push(`Details: ${compact}`);
+		}
+		super(parts.join("\n"));
 		this.name = "BridgeError";
 	}
 }
@@ -272,7 +278,11 @@ export async function bridgeCall<T = Record<string, unknown>>(
 		const reason = typeof data.reason === "string" ? data.reason : typeof data.error === "string" ? data.error : text;
 		const hint = typeof data.hint === "string" ? data.hint : undefined;
 		const retryable = typeof data.retryable === "boolean" ? data.retryable : undefined;
-		throw new BridgeError(code, reason || `Bridge error ${res.status}`, hint, retryable);
+		const stage = typeof data.stage === "string" ? data.stage : undefined;
+		const details = data.details && typeof data.details === "object" && !Array.isArray(data.details)
+			? (data.details as Record<string, unknown>)
+			: undefined;
+		throw new BridgeError(code, reason || `Bridge error ${res.status}`, hint, retryable, stage, details);
 	}
 	return data as T;
 }
@@ -351,7 +361,12 @@ export async function waitForJob(
 		}
 		if (status.status === "completed") return status;
 		if (status.status === "failed") {
-			throw new BridgeError("ERROR", status.error || `Job ${jobId} failed.`);
+			const ed = status.errorDetails;
+			const code = typeof ed?.code === "string" ? ed.code : "ERROR";
+			const stage = typeof ed?.stage === "string" ? ed.stage : status.stage || undefined;
+			const hint = typeof ed?.hint === "string" ? ed.hint : undefined;
+			const retryable = typeof ed?.retryable === "boolean" ? ed.retryable : undefined;
+			throw new BridgeError(code, status.error || `Job ${jobId} failed.`, hint, retryable, stage, ed);
 		}
 		if (status.status === "cancelled") {
 			throw new BridgeError("CANCELLED", `Job ${jobId} was cancelled.`);

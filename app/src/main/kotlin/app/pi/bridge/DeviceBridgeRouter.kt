@@ -69,7 +69,22 @@ class DeviceBridgeRouter(
                 )
             }
             "/app/media/inspect" -> withCapability(DeviceCapability.MediaLibrary) {
-                MediaLibraryEngine.inspect(context, resolveMediaSourceParam(params))
+                val project = optNullableString(params, "project")
+                val sourcesArr = params.optJSONArray("sources")
+                val sourcesList = ArrayList<String>()
+                if (sourcesArr != null) {
+                    for (i in 0 until sourcesArr.length()) {
+                        if (!sourcesArr.isNull(i)) {
+                            val s = sourcesArr.optString(i, "").trim()
+                            if (s.isNotEmpty()) sourcesList.add(s)
+                        }
+                    }
+                }
+                if (sourcesList.isNotEmpty()) {
+                    MediaLibraryEngine.inspectBatch(context, sourcesList, projectPath = project)
+                } else {
+                    MediaLibraryEngine.inspect(context, resolveMediaSourceParam(params), projectPath = project)
+                }
             }
             "/app/media/exif" -> withCapability(DeviceCapability.MediaLibrary) {
                 MediaLibraryEngine.editExif(
@@ -98,6 +113,34 @@ class DeviceBridgeRouter(
                         }
                     }
                 }
+                val itemsArr = params.optJSONArray("items")
+                val frameItems = ArrayList<MediaLibraryEngine.FrameExtractItem>()
+                if (itemsArr != null) {
+                    for (i in 0 until itemsArr.length()) {
+                        val obj = itemsArr.optJSONObject(i) ?: continue
+                        val src = resolveMediaSourceParam(obj)
+                        if (src.isEmpty()) continue
+                        val itemTs = ArrayList<Long>()
+                        val itemTsArr = obj.optJSONArray("timestampsMs")
+                        if (itemTsArr != null) {
+                            for (j in 0 until itemTsArr.length()) itemTs.add(itemTsArr.optLong(j, 0L))
+                        } else if (obj.has("timestampMs") && !obj.isNull("timestampMs")) {
+                            itemTs.add(obj.optLong("timestampMs", 0L))
+                        }
+                        frameItems.add(
+                            MediaLibraryEngine.FrameExtractItem(
+                                source = src,
+                                timestampsMs = if (itemTs.isNotEmpty()) itemTs else timestamps,
+                                intervalMs = obj.optLong("intervalMs", params.optLong("intervalMs", 0L)),
+                                exact = if (obj.has("exact") && !obj.isNull("exact")) obj.optBoolean("exact", false) else null,
+                                maxWidth = if (obj.has("maxWidth") && !obj.isNull("maxWidth")) obj.optInt("maxWidth", 720) else null,
+                                format = optNullableString(obj, "format"),
+                                quality = if (obj.has("quality") && !obj.isNull("quality")) obj.optInt("quality", 86) else null,
+                                thumbnail = if (obj.has("thumbnail") && !obj.isNull("thumbnail")) obj.optBoolean("thumbnail", false) else null,
+                            ),
+                        )
+                    }
+                }
                 val intervalMs = params.optLong("intervalMs", 0L)
                 val exact = params.optBoolean("exact", false)
                 val maxWidth = params.optInt("maxWidth", 720)
@@ -106,8 +149,37 @@ class DeviceBridgeRouter(
                 val quality = if (params.has("quality") && !params.isNull("quality")) params.optInt("quality", 86) else null
                 val thumbnail = params.optBoolean("thumbnail", false)
                 val strictTimestamps = params.optBoolean("strictTimestamps", false)
+                val failOnMissing = params.optBoolean("failOnMissing", false)
                 val async = params.optBoolean("async", false)
-                if (sourcesList.isNotEmpty()) {
+                if (frameItems.isNotEmpty()) {
+                    if (async) {
+                        MediaLibraryEngine.startExtractFramesItemsJob(
+                            context = context,
+                            items = frameItems,
+                            defaultExact = exact,
+                            defaultMaxWidth = maxWidth,
+                            outputDir = outputDir,
+                            defaultFormat = format,
+                            defaultQuality = quality,
+                            defaultThumbnail = thumbnail,
+                            strictTimestamps = strictTimestamps,
+                            failOnMissing = failOnMissing,
+                        )
+                    } else {
+                        MediaLibraryEngine.extractFramesItems(
+                            context = context,
+                            items = frameItems,
+                            defaultExact = exact,
+                            defaultMaxWidth = maxWidth,
+                            outputDir = outputDir,
+                            defaultFormat = format,
+                            defaultQuality = quality,
+                            defaultThumbnail = thumbnail,
+                            strictTimestamps = strictTimestamps,
+                            failOnMissing = failOnMissing,
+                        )
+                    }
+                } else if (sourcesList.isNotEmpty()) {
                     if (async) {
                         MediaLibraryEngine.startExtractFramesBatchJob(
                             context = context,
@@ -121,6 +193,7 @@ class DeviceBridgeRouter(
                             quality = quality,
                             thumbnail = thumbnail,
                             strictTimestamps = strictTimestamps,
+                            failOnMissing = failOnMissing,
                         )
                     } else {
                         MediaLibraryEngine.extractFramesBatch(
@@ -135,6 +208,7 @@ class DeviceBridgeRouter(
                             quality = quality,
                             thumbnail = thumbnail,
                             strictTimestamps = strictTimestamps,
+                            failOnMissing = failOnMissing,
                         )
                     }
                 } else {
@@ -152,6 +226,7 @@ class DeviceBridgeRouter(
                             quality = quality,
                             thumbnail = thumbnail,
                             strictTimestamps = strictTimestamps,
+                            failOnMissing = failOnMissing,
                         )
                     } else {
                         MediaLibraryEngine.extractFrames(
@@ -166,9 +241,35 @@ class DeviceBridgeRouter(
                             quality = quality,
                             thumbnail = thumbnail,
                             strictTimestamps = strictTimestamps,
+                            failOnMissing = failOnMissing,
                         )
                     }
                 }
+            }
+            "/app/media/strip" -> withCapability(DeviceCapability.MediaLibrary) {
+                val tsArr = params.optJSONArray("timestampsMs")
+                val tsList = ArrayList<Long>()
+                if (tsArr != null) {
+                    for (i in 0 until tsArr.length()) tsList.add(tsArr.optLong(i, 0L))
+                }
+                val showTimestamps = when {
+                    params.has("showTimestamps") && !params.isNull("showTimestamps") -> params.optBoolean("showTimestamps", true)
+                    params.has("showLabels") && !params.isNull("showLabels") -> params.optBoolean("showLabels", true)
+                    else -> true
+                }
+                app.pi.bridge.media.StudioWorkflowTools.generateTimelineStrip(
+                    context = context,
+                    source = resolveMediaSourceParam(params),
+                    buckets = params.optInt("buckets", 12),
+                    timestampsMs = tsList,
+                    beatAligned = params.optBoolean("beatAligned", false),
+                    tileWidth = params.optInt("tileWidth", 240),
+                    columns = if (params.has("columns") && !params.isNull("columns")) params.optInt("columns", 0) else 0,
+                    showTimestamps = showTimestamps,
+                    measureLuma = params.optBoolean("measureLuma", false),
+                    exact = params.optBoolean("exact", true),
+                    outputPath = optNullableString(params, "outputPath"),
+                )
             }
             "/app/media/import" -> withCapability(DeviceCapability.MediaLibrary) {
                 MediaLibraryEngine.importToWorkspace(
@@ -193,25 +294,53 @@ class DeviceBridgeRouter(
                         null
                     }
                 }
-                MediaLibraryEngine.saveToGallery(
-                    context = context,
-                    sourcePath = resolveMediaSourceParam(params),
-                    displayName = explicitDisplayName,
-                    album = explicitAlbum,
-                )
+                val src = resolveMediaSourceParam(params)
+                if (params.optBoolean("async", false)) {
+                    MediaLibraryEngine.startSaveToGalleryJob(
+                        context = context,
+                        sourcePath = src,
+                        displayName = explicitDisplayName,
+                        album = explicitAlbum,
+                    )
+                } else {
+                    MediaLibraryEngine.saveToGallery(
+                        context = context,
+                        sourcePath = src,
+                        displayName = explicitDisplayName,
+                        album = explicitAlbum,
+                    )
+                }
             }
             "/app/media/analyze_audio" -> withCapability(DeviceCapability.MediaLibrary) {
                 val source = resolveMediaSourceParam(params)
-                val summary = params.optBoolean("summary", false)
+                val project = optNullableString(params, "project")
+                val hasExplicitDetailFlag =
+                    (params.has("summary") && !params.isNull("summary")) ||
+                        (params.has("includeBeats") && !params.isNull("includeBeats")) ||
+                        (params.has("includeOnsets") && !params.isNull("includeOnsets")) ||
+                        (params.has("includeWaveform") && !params.isNull("includeWaveform")) ||
+                        (params.has("maxBeats") && !params.isNull("maxBeats")) ||
+                        (params.has("maxOnsets") && !params.isNull("maxOnsets"))
+                // Default to compact summary to prevent flooding agent context with thousands of raw beat timestamps;
+                // callers needing full arrays can pass summary=false, includeBeats=true, or project="film.pi-doc.json".
+                val summary = if (params.has("summary") && !params.isNull("summary")) {
+                    params.optBoolean("summary", false)
+                } else {
+                    !hasExplicitDetailFlag
+                }
                 val maxBeats = if (params.has("maxBeats") && !params.isNull("maxBeats")) params.optInt("maxBeats", 0) else null
                 val maxOnsets = if (params.has("maxOnsets") && !params.isNull("maxOnsets")) params.optInt("maxOnsets", 0) else null
                 val includeBeats = if (params.has("includeBeats") && !params.isNull("includeBeats")) {
                     params.optBoolean("includeBeats", !summary)
+                } else if (maxBeats != null) {
+                    true
                 } else {
                     !summary
                 }
                 val includeOnsets = if (params.has("includeOnsets") && !params.isNull("includeOnsets")) {
                     params.optBoolean("includeOnsets", !summary)
+                } else if (maxOnsets != null) {
+                    true
                 } else {
                     !summary
                 }
@@ -233,7 +362,7 @@ class DeviceBridgeRouter(
                     computeBeats = params.optBoolean("computeBeats", true),
                     speechDetectionMode = speechDetectionMode,
                 )
-                report.toJson(
+                val out = report.toJson(
                     summary = summary,
                     maxBeats = maxBeats,
                     maxOnsets = maxOnsets,
@@ -241,6 +370,18 @@ class DeviceBridgeRouter(
                     includeOnsets = includeOnsets,
                     includeWaveform = includeWaveform,
                 ).put("source", source)
+                if (project != null) {
+                    val fullPayload = report.toJson(summary = false)
+                    val savedFile = app.pi.bridge.media.CompositionProjectStore.upsertPiDocAsset(
+                        context = context,
+                        projectPath = project,
+                        assetKey = source,
+                        assetInfo = fullPayload,
+                        section = "audioAnalysis",
+                    )
+                    out.put("projectSaved", MediaPathResolver.toGuestPath(context, savedFile))
+                }
+                out
             }
             "/app/media/contact_sheet" -> withCapability(DeviceCapability.MediaLibrary) {
                 val sourcesArr = params.optJSONArray("sources")
@@ -498,6 +639,7 @@ class DeviceBridgeRouter(
             "/app/media/inspect",
             "/app/media/exif",
             "/app/media/frames",
+            "/app/media/strip",
             "/app/media/analyze_audio",
             "/app/media/contact_sheet",
             "/app/media/scene_cuts",

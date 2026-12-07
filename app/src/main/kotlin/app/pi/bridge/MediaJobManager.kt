@@ -49,6 +49,8 @@ object MediaJobManager {
             private set
         @Volatile var error: String? = null
             private set
+        @Volatile var errorDetails: JSONObject? = null
+            private set
         @Volatile var updatedAtMs: Long = createdAtMs
             private set
         @Volatile var finishedAtMs: Long? = null
@@ -112,13 +114,14 @@ object MediaJobManager {
             if (changed) notifyObserver()
         }
 
-        fun fail(message: String) {
+        fun fail(message: String, details: JSONObject? = null) {
             var changed = false
             synchronized(lock) {
                 if (finishedAtMs != null || cancelledFlag.get()) return
                 status = Status.FAILED
                 stage = "failed"
                 error = message
+                errorDetails = details
                 val now = System.currentTimeMillis()
                 updatedAtMs = now
                 finishedAtMs = now
@@ -160,6 +163,7 @@ object MediaJobManager {
                 finishedAtMs?.let { put("finishedAtMs", it) }
                 output?.let { put("output", it) }
                 error?.let { put("error", it) }
+                errorDetails?.let { put("errorDetails", it) }
             }
         }
     }

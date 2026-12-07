@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.BitmapShader
+import android.graphics.BlendMode
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.HardwareRenderer
@@ -28,6 +29,7 @@ import android.media.ImageReader
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
 import android.media.MediaFormat
+import android.media.MediaMetadataRetriever
 import android.media.MediaMuxer
 import android.net.Uri
 import android.os.Build
@@ -52,13 +54,32 @@ import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
+import androidx.annotation.OptIn
 import androidx.annotation.RequiresApi
+import androidx.media3.common.Effect
+import androidx.media3.common.MediaItem
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.effect.Presentation as Media3Presentation
+import androidx.media3.exoplayer.SeekParameters
+import androidx.media3.inspector.frame.FrameExtractor
+import androidx.media3.transformer.Composition
+import androidx.media3.transformer.DefaultEncoderFactory
+import androidx.media3.transformer.EditedMediaItem
+import androidx.media3.transformer.EditedMediaItemSequence
+import androidx.media3.transformer.Effects
+import androidx.media3.transformer.ExportException
+import androidx.media3.transformer.ExportResult
+import androidx.media3.transformer.Transformer
+import androidx.media3.transformer.VideoEncoderSettings
 import androidx.webkit.ScriptHandler
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import androidx.webkit.WebViewRenderProcess
 import androidx.webkit.WebViewRenderProcessClient
 import app.pi.PiActivityTracker
+import app.pi.bridge.media.CompositionProjectStore
+import app.pi.bridge.media.StudioEffectsEngine
+import app.pi.bridge.media.StudioWorkflowTools
 import app.pi.ui.render.rich.svg.PiWebViewBootstrap
 import org.json.JSONArray
 import org.json.JSONObject
@@ -79,17 +100,18 @@ import kotlin.math.roundToInt
 
 /**
  * Offscreen GPU & hardware-accelerated WebView rendering engine:
- *  1. **AGSL (`RuntimeShader` + `HardwareRenderer` + `RenderNode` + `RenderEffect`, Android 13+)**:
- *     Renders single-pass or multi-pass (`passes[]` + `blurRadius`) GPU shaders with `fitMode`
- *     (`raw`/`stretch`/`cover`/`contain`), `DECAL` tile mode, and optional GPU Canvas text
- *     `overlays[]` (with custom TTF/OTF/TTC font support) into PNG/JPG/WebP or hardware MP4.
+ *  1. **AGSL (`RuntimeShader` + `HardwareRenderer` + `RenderNode` + `RenderEffect`, Android 13+) &
+ *     Zero-Copy Media3 Video Shader Pass (API 28+)**:
+ *     Renders built-in cinema `preset`s (`grain`, `light_leak`, `vignette`, `bokeh`, `film_halation`,
+ *     `bloom`, `chromatic_aberration`, `duotone`), custom AGSL/GLSL shaders over images or `inputVideo`
+ *     with official `BlendMode` + `opacity`, multi-timestamp `previewTimesMs`, and GPU text `overlays[]`.
  *  2. **Hardware-accelerated `WebView` (`VirtualDisplay` + `Presentation` + `WebViewLocalMediaResponder` +
  *     `WebViewCompat.addWebMessageListener` + `EglSurfaceBlitter` + `PdfDocument`)**:
- *     Runs real GPU WebGL / Three.js / CSS 3D / SVG / Canvas / HTML5 `<video>` scenes at exact
- *     1:1 CSS viewport (`dpr = 1.0`, `160 dpi`, `fontScale = 1.0`) with transparent Presentation
- *     surface, lazy warm WebView host reuse (`frames[]` & `items[]` batch rendering), RFC 9110
- *     HTTP `206 Partial Content` local media serving, vector `pdf`, and frame-exact CFR `video`.
+ *     Runs real GPU WebGL / Three.js / CSS 3D / SVG / Canvas / HTML5 `<video>` scenes and offline
+ *     cinema `template`s at exact 1:1 CSS viewport (`dpr = 1.0` or `"device"`), lazy warm WebView
+ *     host reuse (`frames[]` & `items[]`/`batch[]`), vector `pdf`, and CFR `video` with `sampleFrames`.
  */
+@OptIn(UnstableApi::class)
 object GpuRenderEngine {
     private val visualStateSeq = AtomicLong(1L)
 
@@ -198,35 +220,382 @@ object GpuRenderEngine {
         val writtenFrames: Int,
     )
 
+    private val shaderTransformerThread: HandlerThread by lazy {
+        HandlerThread("pi-shader-media3").apply { start() }
+    }
+    private val shaderTransformerHandler: Handler by lazy {
+        Handler(shaderTransformerThread.looper)
+    }
+
+    private fun parseDprParam(context: Context, spec: JSONObject, defaultDpr: Double = 1.0): Double {
+        if (!spec.has("dpr") || spec.isNull("dpr")) return defaultDpr
+        val raw = spec.opt("dpr")
+        if (raw is String) {
+            val clean = raw.trim().lowercase()
+            if (clean == "device" || clean == "auto" || clean == "native") {
+                return AgslHelper.normalizeDpr(context.resources.displayMetrics.density.toDouble())
+            }
+            val parsed = clean.toDoubleOrNull()
+            if (parsed != null) return AgslHelper.normalizeDpr(parsed)
+            return defaultDpr
+        }
+        return AgslHelper.normalizeDpr(spec.optDouble("dpr", defaultDpr))
+    }
+
+    private fun parseLongArrayParam(spec: JSONObject, vararg keys: String): List<Long> {
+        for (k in keys) {
+            val arr = spec.optJSONArray(k) ?: continue
+            val list = ArrayList<Long>(arr.length())
+            for (i in 0 until arr.length()) {
+                val v = arr.optLong(i, -1L)
+                if (v >= 0L) list.add(v)
+            }
+            if (list.isNotEmpty()) return list.distinct().take(32)
+        }
+        return emptyList()
+    }
+
+    @RequiresApi(Build.VERSION_CODES.Q)
+    private fun toAndroidBlendMode(mode: StudioEffectsEngine.BlendModeType): BlendMode = when (mode) {
+        StudioEffectsEngine.BlendModeType.NORMAL -> BlendMode.SRC_OVER
+        StudioEffectsEngine.BlendModeType.SCREEN -> BlendMode.SCREEN
+        StudioEffectsEngine.BlendModeType.MULTIPLY -> BlendMode.MULTIPLY
+        StudioEffectsEngine.BlendModeType.OVERLAY -> BlendMode.OVERLAY
+        StudioEffectsEngine.BlendModeType.ADD -> BlendMode.PLUS
+        StudioEffectsEngine.BlendModeType.SOFT_LIGHT -> BlendMode.SOFT_LIGHT
+        StudioEffectsEngine.BlendModeType.LIGHTEN -> BlendMode.LIGHTEN
+        StudioEffectsEngine.BlendModeType.DARKEN -> BlendMode.DARKEN
+    }
+
+    private fun parsePresetFromShaderSpec(spec: JSONObject): StudioEffectsEngine.ShaderPresetConfig? {
+        if (!spec.has("preset") || spec.isNull("preset")) return null
+        val raw = spec.opt("preset")
+        val mergedObj = when (raw) {
+            is JSONObject -> JSONObject(raw.toString())
+            is String -> {
+                val clean = raw.trim()
+                if (clean.isEmpty() || clean.equals("none", true)) return null
+                JSONObject().put("preset", clean)
+            }
+            else -> return null
+        }
+        val paramsObj = spec.optJSONObject("presetParams") ?: spec.optJSONObject("params")
+        if (paramsObj != null && !mergedObj.has("params")) {
+            mergedObj.put("params", paramsObj)
+        }
+        val topBlend = optStr(spec, "blendMode")
+        if (topBlend.isNotEmpty() && !mergedObj.has("blendMode")) {
+            mergedObj.put("blendMode", topBlend)
+        }
+        if (spec.has("opacity") && !spec.isNull("opacity") && !mergedObj.has("opacity")) {
+            mergedObj.put("opacity", spec.optDouble("opacity", 1.0))
+        }
+        return StudioEffectsEngine.parsePresetConfig(mergedObj, "preset")
+    }
+
+    private data class InputVideoProbe(
+        val displayWidth: Int,
+        val displayHeight: Int,
+        val durationMs: Long,
+        val hasAudio: Boolean,
+    )
+
+    private fun probeVideoBasics(context: Context, uri: Uri): InputVideoProbe {
+        val mmr = MediaMetadataRetriever()
+        return try {
+            mmr.setDataSource(context, uri)
+            val w = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 1080
+            val h = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 1920
+            val rot = ((mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0) % 360 + 360) % 360
+            val dur = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 3000L
+            val hasAudio = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_AUDIO) == "yes"
+            val dw = if (rot == 90 || rot == 270) h else w
+            val dh = if (rot == 90 || rot == 270) w else h
+            InputVideoProbe(
+                displayWidth = alignEven(dw.coerceIn(64, 4096)),
+                displayHeight = alignEven(dh.coerceIn(64, 4096)),
+                durationMs = dur.coerceAtLeast(100L),
+                hasAudio = hasAudio,
+            )
+        } finally {
+            runCatching { mmr.release() }
+        }
+    }
+
+    /**
+     * Zero-copy hardware Media3 `Transformer` pass for `shader_render({ inputVideo, preset | glsl, blendMode, opacity })`.
+     * Runs on ALL API 28+ devices (no Android 13 AGSL requirement) and preserves original audio natively.
+     */
+    private fun runInputVideoMedia3ShaderJob(
+        context: Context,
+        spec: JSONObject,
+        inputVideo: String,
+        presetCfg: StudioEffectsEngine.ShaderPresetConfig?,
+        glsl: String,
+    ): JSONObject {
+        val inputUri = MediaPathResolver.resolveInputUri(context, inputVideo)
+        val probe = probeVideoBasics(context, inputUri)
+        val explicitW = if (spec.has("width") && !spec.isNull("width")) alignEven(spec.optInt("width", probe.displayWidth).coerceIn(64, 4096)) else null
+        val explicitH = if (spec.has("height") && !spec.isNull("height")) alignEven(spec.optInt("height", probe.displayHeight).coerceIn(64, 4096)) else null
+        val outW = explicitW ?: probe.displayWidth
+        val outH = explicitH ?: probe.displayHeight
+        val bitrate = spec.optInt("bitrate", VideoComposeEngine.computeDefaultVideoBitrate(outW, outH, 30f)).coerceIn(500_000, 80_000_000)
+        val iFrameIntervalSec = spec.optInt("iFrameIntervalSec", 1).coerceIn(1, 60)
+        val videoMime = resolveCodecMime(optStr(spec, "codec"))
+        val muteAudio = spec.optBoolean("muteAudio", false)
+        val saveToGallery = spec.optBoolean("saveToGallery", false)
+        val album = optStr(spec, "album").takeIf { it.isNotEmpty() }
+        val sampleTimes = parseLongArrayParam(spec, "sampleFrames", "previewTimesMs")
+        val inlineImage = spec.optBoolean("inlineImage", false)
+        val audioSpec = (spec.opt("audio")?.takeIf { it !== JSONObject.NULL }
+            ?: spec.opt("audioTrack")?.takeIf { it !== JSONObject.NULL })?.also {
+            VideoComposeEngine.validateAudioMuxSpec(context, it)
+        }
+
+        val floatUniforms = LinkedHashMap<String, FloatArray>()
+        val intUniforms = LinkedHashMap<String, IntArray>()
+        val parseWarnings = ArrayList<String>()
+        for ((k, u) in parseUniforms(spec.optJSONObject("uniforms"), parseWarnings)) {
+            when (u) {
+                is AgslUniform.FloatValues -> floatUniforms[k] = u.values
+                is AgslUniform.IntValues -> intUniforms[k] = u.values
+                is AgslUniform.ColorValue -> floatUniforms[k] = floatArrayOf(
+                    Color.red(u.argb) / 255f,
+                    Color.green(u.argb) / 255f,
+                    Color.blue(u.argb) / 255f,
+                    Color.alpha(u.argb) / 255f,
+                )
+            }
+        }
+
+        val outFile = MediaPathResolver.resolveOutputFile(
+            context,
+            optStr(spec, "outputPath").takeIf { it.isNotEmpty() },
+            "shader_vid_${System.currentTimeMillis()}.mp4",
+        )
+        val capturedCwd = MediaPathResolver.currentRequestCwd()
+        val job = MediaJobManager.create("shader_render")
+        job.updateProgress(0, "media3_gl_pass")
+
+        videoPool.execute {
+            if (job.isCancelled) return@execute
+            val rawVideoFile = if (audioSpec != null) File(outFile.parentFile, ".tmp_shader_m3_${outFile.name}") else outFile
+            try {
+                MediaPathResolver.withRequestCwd(context, capturedCwd) {
+                    val videoEffects = ArrayList<Effect>()
+                    if (explicitW != null || explicitH != null) {
+                        videoEffects.add(
+                            Media3Presentation.createForWidthAndHeight(
+                                outW,
+                                outH,
+                                Media3Presentation.LAYOUT_SCALE_TO_FIT,
+                            ),
+                        )
+                    }
+                    if (presetCfg != null) {
+                        videoEffects.add(StudioEffectsEngine.BlendPresetGlEffect(presetCfg))
+                    }
+                    if (glsl.isNotEmpty()) {
+                        videoEffects.add(VideoComposeEngine.CustomGlslEffect(glsl, floatUniforms, intUniforms))
+                    }
+
+                    val item = EditedMediaItem.Builder(MediaItem.fromUri(inputUri))
+                        .setRemoveAudio(muteAudio || audioSpec != null)
+                        .setEffects(Effects(emptyList(), videoEffects))
+                        .build()
+                    val comp = Composition.Builder(listOf(EditedMediaItemSequence.Builder(item).build()))
+                        .setHdrMode(Composition.HDR_MODE_TONE_MAP_HDR_TO_SDR_USING_OPEN_GL)
+                        .build()
+
+                    val encFactory = DefaultEncoderFactory.Builder(context.applicationContext)
+                        .setEnableFallback(true)
+                        .setEnableCodecDbLite(false)
+                        .setRequestedVideoEncoderSettings(
+                            VideoEncoderSettings.Builder()
+                                .setBitrate(bitrate)
+                                .setiFrameIntervalSeconds(iFrameIntervalSec.toFloat())
+                                .build(),
+                        )
+                        .build()
+
+                    val latch = CountDownLatch(1)
+                    val errRef = AtomicReference<Throwable?>(null)
+                    val resRef = AtomicReference<ExportResult?>(null)
+                    val transformerRef = AtomicReference<Transformer?>(null)
+
+                    job.setCancelHook {
+                        shaderTransformerHandler.post {
+                            transformerRef.getAndSet(null)?.let { runCatching { it.cancel() } }
+                            latch.countDown()
+                        }
+                    }
+
+                    shaderTransformerHandler.post {
+                        try {
+                            val tb = Transformer.Builder(context.applicationContext)
+                                .setLooper(shaderTransformerThread.looper)
+                                .setVideoMimeType(videoMime)
+                                .setEncoderFactory(encFactory)
+                                .setMaxDelayBetweenMuxerSamplesMs(30_000L)
+                            if (outH > outW) tb.setPortraitEncodingEnabled(true)
+                            val transformer = tb.addListener(
+                                object : Transformer.Listener {
+                                    override fun onCompleted(c: Composition, r: ExportResult) {
+                                        resRef.set(r)
+                                        latch.countDown()
+                                    }
+                                    override fun onError(c: Composition, r: ExportResult, e: ExportException) {
+                                        errRef.set(e)
+                                        latch.countDown()
+                                    }
+                                },
+                            ).build()
+                            transformerRef.set(transformer)
+                            transformer.start(comp, rawVideoFile.absolutePath)
+                        } catch (err: Throwable) {
+                            errRef.set(err)
+                            latch.countDown()
+                        }
+                    }
+
+                    if (!latch.await(600L, TimeUnit.SECONDS)) {
+                        shaderTransformerHandler.post {
+                            transformerRef.getAndSet(null)?.let { runCatching { it.cancel() } }
+                        }
+                        throw RuntimeException("视频着色器渲染超时（600s）")
+                    }
+                    errRef.get()?.let { throw it }
+                    if (job.isCancelled) return@withRequestCwd
+
+                    if (audioSpec != null) {
+                        job.updateProgress(92, "muxing_audio")
+                        VideoComposeEngine.muxAudioIntoRenderedVideo(
+                            context = context,
+                            rawVideoFile = rawVideoFile,
+                            audioSpecRaw = audioSpec,
+                            videoDurationMs = probe.durationMs,
+                            outFile = outFile,
+                            job = job,
+                        )
+                    }
+                    val exportResult = resRef.get()
+                    val result = JSONObject().apply {
+                        put("mode", "video")
+                        put("backend", "media3_gl_pass")
+                        if (presetCfg != null) {
+                            put("preset", presetCfg.preset.wire)
+                            put("blendMode", presetCfg.blendMode.wire)
+                            put("opacity", presetCfg.opacity.toDouble())
+                        }
+                        put("codec", exportResult?.videoMimeType ?: videoMime)
+                        put("path", MediaPathResolver.toGuestPath(context, outFile))
+                        put("hostPath", outFile.absolutePath)
+                        put("width", exportResult?.width?.takeIf { it > 0 } ?: outW)
+                        put("height", exportResult?.height?.takeIf { it > 0 } ?: outH)
+                        put("durationMs", exportResult?.durationMs?.takeIf { it > 0L } ?: probe.durationMs)
+                        put("hasAudio", !muteAudio && (probe.hasAudio || audioSpec != null))
+                        put("bytes", outFile.length())
+                        if (parseWarnings.isNotEmpty()) put("warnings", JSONArray(parseWarnings))
+                    }
+                    if (sampleTimes.isNotEmpty() || inlineImage) {
+                        val times = if (sampleTimes.isNotEmpty()) sampleTimes else listOf((probe.durationMs / 2L).coerceAtLeast(0L))
+                        val sampled = StudioWorkflowTools.extractSampleAndVerifyFrames(
+                            context = context,
+                            videoFile = outFile,
+                            timestampsMs = times,
+                            buildStrip = times.size >= 3,
+                            maxWidth = 720,
+                        )
+                        result.put("sampleFrames", sampled)
+                        sampled.optJSONArray("frames")?.optJSONObject(0)?.optString("path")
+                            ?.takeIf { it.isNotBlank() }
+                            ?.let { result.put("previewImagePath", it) }
+                    }
+                    if (saveToGallery) {
+                        runCatching {
+                            result.put("gallery", MediaLibraryEngine.saveToGallery(context, outFile.absolutePath, outFile.name, album))
+                        }.onFailure { result.put("galleryError", it.message ?: "save failed") }
+                    }
+                    if (!job.isCancelled) job.complete(result)
+                }
+            } catch (error: Throwable) {
+                runCatching { if (outFile.exists()) outFile.delete() }
+                val diag = CompositionProjectStore.classifyThrowable(error)
+                job.fail("视频着色器渲染失败：${diag.message}", diag.toJson())
+            } finally {
+                if (rawVideoFile !== outFile) runCatching { if (rawVideoFile.exists()) rawVideoFile.delete() }
+            }
+        }
+        return job.toJson()
+    }
+
     fun startShaderRender(context: Context, spec: JSONObject): JSONObject {
+        val inputVideo = optStr(spec, "inputVideo")
+        val glsl = optStr(spec, "glsl")
+        val rawAgsl = optStr(spec, "agsl")
+        val presetCfg = parsePresetFromShaderSpec(spec)
+        val rawMode = optStr(spec, "mode").lowercase()
+
+        // Fast zero-copy hardware Media3 GL pass for `inputVideo` + `preset` / `glsl` (works on ALL API 28+ devices!)
+        if (inputVideo.isNotEmpty() && rawAgsl.isEmpty() && (presetCfg != null || glsl.isNotEmpty()) && rawMode != "image") {
+            return runInputVideoMedia3ShaderJob(context, spec, inputVideo, presetCfg, glsl)
+        }
+
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
             throw DeviceActionException(
                 DeviceDenial(
                     code = DeviceDenial.UNSUPPORTED,
                     reason = "AGSL RuntimeShader 需要 Android 13（API 33）及以上版本，当前为 API ${Build.VERSION.SDK_INT}。",
-                    hint = "在 Android 12 及以下请改用 video_compose 的 GLSL 滤镜或 web_render。",
+                    hint = "在 Android 12 及以下请改用 inputVideo + preset/glsl（硬件 Media3 直通）或 video_compose / web_render。",
                 ),
             )
         }
-        val agsl = optStr(spec, "agsl")
+
         val passesJson = spec.optJSONArray("passes")
-        val hasShorthandInputImage = optStr(spec, "inputImage").isNotEmpty()
+        val hasShorthandInputImage = optStr(spec, "inputImage").isNotEmpty() || inputVideo.isNotEmpty()
         val inputImagePaths = parsePathMap(spec, singleKey = "inputImage", singleUniform = "uInput", mapKey = "inputImages")
         val inputBufferPaths = parsePathMap(spec, singleKey = null, singleUniform = "", mapKey = "inputBuffers")
-        val width = alignEven(spec.optInt("width", 1080).coerceIn(64, 4096))
-        val height = alignEven(spec.optInt("height", 1920).coerceIn(64, 4096))
+        val agslFromPreset = rawAgsl.isEmpty() && presetCfg != null
+        val agsl = if (agslFromPreset && presetCfg != null) {
+            StudioEffectsEngine.buildStandaloneAgslForPreset(
+                cfg = presetCfg,
+                hasInputImage = inputImagePaths.isNotEmpty() || inputVideo.isNotEmpty(),
+            )
+        } else {
+            rawAgsl
+        }
+
+        val explicitW = spec.has("width") && !spec.isNull("width")
+        val explicitH = spec.has("height") && !spec.isNull("height")
+        val explicitDur = spec.has("durationMs") && !spec.isNull("durationMs")
+        val videoProbe = if (inputVideo.isNotEmpty()) {
+            probeVideoBasics(context, MediaPathResolver.resolveInputUri(context, inputVideo))
+        } else {
+            null
+        }
+        val width = alignEven(
+            if (explicitW) spec.optInt("width", 1080) else (videoProbe?.displayWidth ?: 1080),
+        ).coerceIn(64, 4096)
+        val height = alignEven(
+            if (explicitH) spec.optInt("height", 1920) else (videoProbe?.displayHeight ?: 1920),
+        ).coerceIn(64, 4096)
         val textOverlays = parseShaderTextOverlays(context, spec, width)
 
-        if (agsl.isEmpty() && (passesJson == null || passesJson.length() == 0) && inputImagePaths.isEmpty() && textOverlays.isEmpty()) {
+        if (agsl.isEmpty() && (passesJson == null || passesJson.length() == 0) && inputImagePaths.isEmpty() && inputVideo.isEmpty() && textOverlays.isEmpty()) {
             throw DeviceActionException(
-                DeviceDenial(DeviceDenial.BAD_REQUEST, "shader_render 需要提供 agsl、passes、inputImage/inputImages 或 overlays 之一。"),
+                DeviceDenial(DeviceDenial.BAD_REQUEST, "shader_render 需要提供 preset、agsl、glsl、passes、inputImage/inputImages、inputVideo 或 overlays 之一。"),
             )
         }
 
-        val rawMode = optStr(spec, "mode").lowercase()
         val rawFormat = optStr(spec, "format").lowercase()
+        val previewTimesMs = parseLongArrayParam(spec, "previewTimesMs", "sampleFrames")
+        val inlineImage = spec.optBoolean("inlineImage", false)
         val mode = if (rawMode.isEmpty()) {
-            if (rawFormat == "mp4") "video" else "image"
+            when {
+                inputVideo.isNotEmpty() && previewTimesMs.isEmpty() && rawFormat !in setOf("png", "jpg", "jpeg", "webp") -> "video"
+                rawFormat == "mp4" -> "video"
+                else -> "image"
+            }
         } else {
             rawMode
         }
@@ -238,18 +607,27 @@ object GpuRenderEngine {
 
         val format = rawFormat.ifEmpty { if (mode == "video") "mp4" else "png" }
         val fps = spec.optInt("fps", 30).coerceIn(1, 120)
-        val durationMs = spec.optLong("durationMs", 3000L).coerceIn(100L, 1_800_000L)
+        val durationMs = (if (explicitDur) spec.optLong("durationMs", 3000L) else (videoProbe?.durationMs ?: 3000L))
+            .coerceIn(100L, 1_800_000L)
         val timeSec = spec.optDouble("timeSec", 0.0).toFloat().let { if (it.isNaN() || it.isInfinite()) 0f else it }
-        val bitrate = spec.optInt("bitrate", 10_000_000).coerceIn(500_000, 80_000_000)
+        val bitrate = spec.optInt("bitrate", VideoComposeEngine.computeDefaultVideoBitrate(width, height, fps.toFloat())).coerceIn(500_000, 80_000_000)
         val bitrateMode = parseBitrateMode(optStr(spec, "bitrateMode"))
         val iFrameIntervalSec = spec.optInt("iFrameIntervalSec", 1).coerceIn(0, 60)
         val videoMime = resolveCodecMime(optStr(spec, "codec"))
         val tileMode = parseTileMode(optStr(spec, "tileMode").ifEmpty { "clamp" })
-        val fitMode = parseFitMode(optStr(spec, "fitMode").ifEmpty { "raw" })
+        val fitMode = parseFitMode(optStr(spec, "fitMode").ifEmpty { if (agslFromPreset || inputVideo.isNotEmpty()) "cover" else "raw" })
         val opaque = spec.optBoolean("opaque", mode == "video" || format == "jpg" || format == "jpeg")
         val blurRadius = spec.optDouble("blurRadius", 0.0).toFloat().coerceIn(0f, 120f)
         val defaultQuality = if (format == "jpg" || format == "jpeg" || format == "webp") 92 else 100
         val quality = spec.optInt("quality", defaultQuality).coerceIn(1, 100)
+        val muteAudio = spec.optBoolean("muteAudio", false)
+
+        // Blend custom AGSL over inputImage / inputVideo via official Android Skia BlendMode when requested.
+        val explicitBlendMode = optStr(spec, "blendMode").takeIf { it.isNotEmpty() }
+            ?.let { StudioEffectsEngine.parseBlendMode(it) }
+            ?: StudioEffectsEngine.BlendModeType.NORMAL
+        val explicitOpacity = spec.optDouble("opacity", 1.0).toFloat().coerceIn(0f, 1f)
+        val blendOverBase = !agslFromPreset && (explicitBlendMode != StudioEffectsEngine.BlendModeType.NORMAL || explicitOpacity < 0.999f)
 
         val parseWarnings = ArrayList<String>()
         val uniforms = parseUniforms(spec.optJSONObject("uniforms"), parseWarnings)
@@ -276,9 +654,15 @@ object GpuRenderEngine {
         val album = optStr(spec, "album").takeIf { it.isNotEmpty() }
 
         val audioSpec = if (mode == "video") {
-            (spec.opt("audio")?.takeIf { it !== JSONObject.NULL }
-                ?: spec.opt("audioTrack")?.takeIf { it !== JSONObject.NULL })?.also {
-                VideoComposeEngine.validateAudioMuxSpec(context, it)
+            val explicitAudio = spec.opt("audio")?.takeIf { it !== JSONObject.NULL }
+                ?: spec.opt("audioTrack")?.takeIf { it !== JSONObject.NULL }
+            if (explicitAudio != null) {
+                VideoComposeEngine.validateAudioMuxSpec(context, explicitAudio)
+                explicitAudio
+            } else if (inputVideo.isNotEmpty() && !muteAudio && videoProbe?.hasAudio == true) {
+                JSONObject().put("source", inputVideo).put("loop", false)
+            } else {
+                null
             }
         } else {
             null
@@ -314,6 +698,18 @@ object GpuRenderEngine {
                         if (job.isCancelled) return@withRequestCwd
                         inputBitmaps[uName] = decodeTracked(path)
                     }
+                    if (inputVideo.isNotEmpty() && mode == "image" && !inputBitmaps.containsKey("uInput")) {
+                        val vUri = MediaPathResolver.resolveInputUri(context, inputVideo)
+                        FrameExtractor.Builder(context.applicationContext, MediaItem.fromUri(vUri))
+                            .setSeekParameters(SeekParameters.EXACT)
+                            .build().use { extractor ->
+                                val frame = extractor.getFrame((timeSec * 1000f).toLong().coerceAtLeast(0L))
+                                    .get(15L, TimeUnit.SECONDS)
+                                val copy = frame.bitmap.copy(Bitmap.Config.ARGB_8888, false)
+                                decodedBitmaps.add(copy)
+                                inputBitmaps["uInput"] = copy
+                            }
+                    }
                     for ((uName, path) in inputBufferPaths) {
                         if (job.isCancelled) return@withRequestCwd
                         inputBufferBitmaps[uName] = decodeTracked(path)
@@ -341,32 +737,67 @@ object GpuRenderEngine {
                     val warnings = ArrayList<String>(parseWarnings)
                     val result = if (mode == "video") {
                         try {
-                            val rawRes = renderAgslVideo(
-                                context = context,
-                                baseAgsl = agsl.ifEmpty { null },
-                                hasShorthandInputImage = hasShorthandInputImage,
-                                width = width,
-                                height = height,
-                                durationMs = durationMs,
-                                startTimeSec = timeSec,
-                                fps = fps,
-                                bitrate = bitrate,
-                                bitrateMode = bitrateMode,
-                                iFrameIntervalSec = iFrameIntervalSec,
-                                videoMime = videoMime,
-                                tileMode = tileMode,
-                                fitMode = fitMode,
-                                blurRadius = blurRadius,
-                                uniforms = uniforms,
-                                inputBitmaps = inputBitmaps,
-                                inputBufferBitmaps = inputBufferBitmaps,
-                                extraPasses = extraPasses,
-                                passInputBitmaps = passInputBitmaps,
-                                textOverlays = textOverlays,
-                                warnings = warnings,
-                                outFile = rawVideoFile,
-                                job = job,
-                            )
+                            val rawRes = if (inputVideo.isNotEmpty()) {
+                                renderAgslInputVideo(
+                                    context = context,
+                                    inputVideoUri = MediaPathResolver.resolveInputUri(context, inputVideo),
+                                    baseAgsl = agsl.ifEmpty { null },
+                                    width = width,
+                                    height = height,
+                                    durationMs = durationMs,
+                                    startTimeSec = timeSec,
+                                    fps = fps,
+                                    bitrate = bitrate,
+                                    bitrateMode = bitrateMode,
+                                    iFrameIntervalSec = iFrameIntervalSec,
+                                    videoMime = videoMime,
+                                    tileMode = tileMode,
+                                    fitMode = fitMode,
+                                    blurRadius = blurRadius,
+                                    blendMode = explicitBlendMode,
+                                    blendOpacity = explicitOpacity,
+                                    blendOverBase = blendOverBase,
+                                    uniforms = uniforms,
+                                    inputBitmaps = inputBitmaps,
+                                    inputBufferBitmaps = inputBufferBitmaps,
+                                    extraPasses = extraPasses,
+                                    passInputBitmaps = passInputBitmaps,
+                                    textOverlays = textOverlays,
+                                    warnings = warnings,
+                                    outFile = rawVideoFile,
+                                    job = job,
+                                )
+                            } else {
+                                renderAgslVideo(
+                                    context = context,
+                                    baseAgsl = agsl.ifEmpty { null },
+                                    hasShorthandInputImage = hasShorthandInputImage,
+                                    width = width,
+                                    height = height,
+                                    durationMs = durationMs,
+                                    startTimeSec = timeSec,
+                                    fps = fps,
+                                    bitrate = bitrate,
+                                    bitrateMode = bitrateMode,
+                                    iFrameIntervalSec = iFrameIntervalSec,
+                                    videoMime = videoMime,
+                                    tileMode = tileMode,
+                                    fitMode = fitMode,
+                                    blurRadius = blurRadius,
+                                    blendMode = explicitBlendMode,
+                                    blendOpacity = explicitOpacity,
+                                    blendOverBase = blendOverBase,
+                                    uniforms = uniforms,
+                                    inputBitmaps = inputBitmaps,
+                                    inputBufferBitmaps = inputBufferBitmaps,
+                                    extraPasses = extraPasses,
+                                    passInputBitmaps = passInputBitmaps,
+                                    textOverlays = textOverlays,
+                                    warnings = warnings,
+                                    outFile = rawVideoFile,
+                                    job = job,
+                                )
+                            }
                             if (audioSpec != null && !job.isCancelled) {
                                 job.updateProgress(96, "muxing_audio")
                                 VideoComposeEngine.muxAudioIntoRenderedVideo(
@@ -382,10 +813,51 @@ object GpuRenderEngine {
                                 rawRes.put("bytes", outFile.length())
                                 rawRes.put("hasAudio", true)
                             }
+                            if (!job.isCancelled && (previewTimesMs.isNotEmpty() || inlineImage) && outFile.isFile) {
+                                val times = if (previewTimesMs.isNotEmpty()) previewTimesMs else listOf((durationMs / 2L).coerceAtLeast(0L))
+                                val sampled = StudioWorkflowTools.extractSampleAndVerifyFrames(
+                                    context = context,
+                                    videoFile = outFile,
+                                    timestampsMs = times,
+                                    buildStrip = times.size >= 3,
+                                    maxWidth = 720,
+                                )
+                                rawRes.put("sampleFrames", sampled)
+                                sampled.optJSONArray("frames")?.optJSONObject(0)?.optString("path")
+                                    ?.takeIf { it.isNotBlank() }
+                                    ?.let { rawRes.put("previewImagePath", it) }
+                            }
                             rawRes
                         } finally {
                             if (rawVideoFile !== outFile) runCatching { if (rawVideoFile.exists()) rawVideoFile.delete() }
                         }
+                    } else if (previewTimesMs.isNotEmpty()) {
+                        renderAgslPreviewBatch(
+                            context = context,
+                            baseAgsl = agsl.ifEmpty { null },
+                            hasShorthandInputImage = hasShorthandInputImage,
+                            width = width,
+                            height = height,
+                            previewTimesMs = previewTimesMs,
+                            tileMode = tileMode,
+                            fitMode = fitMode,
+                            opaque = opaque,
+                            blurRadius = blurRadius,
+                            blendMode = explicitBlendMode,
+                            blendOpacity = explicitOpacity,
+                            blendOverBase = blendOverBase,
+                            uniforms = uniforms,
+                            inputBitmaps = inputBitmaps,
+                            inputBufferBitmaps = inputBufferBitmaps,
+                            extraPasses = extraPasses,
+                            passInputBitmaps = passInputBitmaps,
+                            textOverlays = textOverlays,
+                            warnings = warnings,
+                            outFile = outFile,
+                            imageFormat = format,
+                            quality = quality,
+                            job = job,
+                        )
                     } else {
                         renderAgslImage(
                             context = context,
@@ -398,6 +870,9 @@ object GpuRenderEngine {
                             fitMode = fitMode,
                             opaque = opaque,
                             blurRadius = blurRadius,
+                            blendMode = explicitBlendMode,
+                            blendOpacity = explicitOpacity,
+                            blendOverBase = blendOverBase,
                             uniforms = uniforms,
                             inputBitmaps = inputBitmaps,
                             inputBufferBitmaps = inputBufferBitmaps,
@@ -412,10 +887,14 @@ object GpuRenderEngine {
                         )
                     }
                     if (!job.isCancelled) {
+                        if (presetCfg != null) {
+                            result.put("preset", presetCfg.preset.wire)
+                            result.put("blendMode", presetCfg.blendMode.wire)
+                        }
                         if (warnings.isNotEmpty()) {
                             result.put("warnings", JSONArray(warnings.distinct()))
                         }
-                        if (saveToGallery) {
+                        if (saveToGallery && outFile.isFile) {
                             runCatching {
                                 result.put(
                                     "gallery",
@@ -709,18 +1188,38 @@ object GpuRenderEngine {
         val baseBlurRadius: Float,
         val tileMode: Shader.TileMode,
         val fitMode: String,
+        val blendMode: StudioEffectsEngine.BlendModeType = StudioEffectsEngine.BlendModeType.NORMAL,
+        val blendOpacity: Float = 1.0f,
+        val blendOverBase: Boolean = false,
         val postPasses: List<CompiledPostPass>,
         val textOverlays: List<ShaderTextOverlaySpec>,
     ) {
         private var lastFittedW: Int = -1
         private var lastFittedH: Int = -1
         private var bgNode: RenderNode? = null
+        @Volatile private var dynamicBaseBitmap: Bitmap? = null
 
         class CompiledPostPass(
             val shader: ConfiguredAgslShader?,
             val inputShaderName: String,
             val blurRadius: Float,
         )
+
+        fun setDynamicInputFrame(bmp: Bitmap, width: Int, height: Int) {
+            dynamicBaseBitmap = bmp
+            val bs = baseShader ?: return
+            val targetName = when {
+                "uInput" in bs.declarations.shaderUniforms -> "uInput"
+                bs.declarations.shaderUniforms.isNotEmpty() -> bs.declarations.shaderUniforms.first()
+                else -> null
+            } ?: return
+            val fitted = buildFittedBitmapShader(bmp, width, height, tileMode, fitMode)
+            runCatching { bs.shader.setInputShader(targetName, fitted) }
+            val sizeName = "${targetName}Size"
+            if (sizeName in bs.declarations.allUniforms) {
+                runCatching { bs.shader.setFloatUniform(sizeName, bmp.width.toFloat(), bmp.height.toFloat()) }
+            }
+        }
 
         fun updateTimeAndResolution(timeSec: Float, width: Int, height: Int) {
             val sizeChanged = fitMode != "raw" && (width != lastFittedW || height != lastFittedH)
@@ -814,14 +1313,28 @@ object GpuRenderEngine {
             if (!opaque) {
                 canvas.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
             }
+            val activeBase = dynamicBaseBitmap ?: baseInputBitmap
             when {
                 baseShader != null -> {
-                    val paint = Paint().apply { shader = baseShader.shader }
-                    canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), paint)
+                    if (blendOverBase && activeBase != null) {
+                        val basePaint = Paint(Paint.FILTER_BITMAP_FLAG).apply {
+                            shader = buildFittedBitmapShader(activeBase, width, height, tileMode, fitMode)
+                        }
+                        canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), basePaint)
+                        val fxPaint = Paint().apply {
+                            shader = baseShader.shader
+                            alpha = (blendOpacity * 255f).roundToInt().coerceIn(0, 255)
+                            blendMode = toAndroidBlendMode(this@CompiledAgslPipeline.blendMode)
+                        }
+                        canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), fxPaint)
+                    } else {
+                        val paint = Paint().apply { shader = baseShader.shader }
+                        canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), paint)
+                    }
                 }
-                baseInputBitmap != null -> {
+                activeBase != null -> {
                     val paint = Paint(Paint.FILTER_BITMAP_FLAG).apply {
-                        shader = buildFittedBitmapShader(baseInputBitmap, width, height, tileMode, fitMode)
+                        shader = buildFittedBitmapShader(activeBase, width, height, tileMode, fitMode)
                     }
                     canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), paint)
                 }
@@ -834,6 +1347,7 @@ object GpuRenderEngine {
         fun dispose() {
             runCatching { bgNode?.discardDisplayList() }
             bgNode = null
+            dynamicBaseBitmap = null
         }
     }
 
@@ -847,6 +1361,9 @@ object GpuRenderEngine {
         tileMode: Shader.TileMode,
         fitMode: String,
         blurRadius: Float,
+        blendMode: StudioEffectsEngine.BlendModeType = StudioEffectsEngine.BlendModeType.NORMAL,
+        blendOpacity: Float = 1.0f,
+        blendOverBase: Boolean = false,
         uniforms: Map<String, AgslUniform>,
         inputBitmaps: Map<String, Bitmap>,
         inputBufferBitmaps: Map<String, Bitmap>,
@@ -903,6 +1420,9 @@ object GpuRenderEngine {
             baseBlurRadius = blurRadius,
             tileMode = tileMode,
             fitMode = fitMode,
+            blendMode = blendMode,
+            blendOpacity = blendOpacity,
+            blendOverBase = blendOverBase,
             postPasses = postPasses,
             textOverlays = textOverlays,
         )
@@ -920,6 +1440,9 @@ object GpuRenderEngine {
         fitMode: String,
         opaque: Boolean,
         blurRadius: Float,
+        blendMode: StudioEffectsEngine.BlendModeType = StudioEffectsEngine.BlendModeType.NORMAL,
+        blendOpacity: Float = 1.0f,
+        blendOverBase: Boolean = false,
         uniforms: Map<String, AgslUniform>,
         inputBitmaps: Map<String, Bitmap>,
         inputBufferBitmaps: Map<String, Bitmap>,
@@ -942,6 +1465,9 @@ object GpuRenderEngine {
             tileMode = tileMode,
             fitMode = fitMode,
             blurRadius = blurRadius,
+            blendMode = blendMode,
+            blendOpacity = blendOpacity,
+            blendOverBase = blendOverBase,
             uniforms = uniforms,
             inputBitmaps = inputBitmaps,
             inputBufferBitmaps = inputBufferBitmaps,
@@ -1000,6 +1526,293 @@ object GpuRenderEngine {
         }
     }
 
+    /**
+     * Multi-timestamp batch preview (`previewTimesMs: [0, 1000, 2000]`): compiles the AGSL pipeline
+     * ONCE and captures every requested timestamp through the same `HardwareRenderer` + `ImageReader`.
+     */
+    @RequiresApi(Build.VERSION_CODES.TIRAMISU)
+    private fun renderAgslPreviewBatch(
+        context: Context,
+        baseAgsl: String?,
+        hasShorthandInputImage: Boolean,
+        width: Int,
+        height: Int,
+        previewTimesMs: List<Long>,
+        tileMode: Shader.TileMode,
+        fitMode: String,
+        opaque: Boolean,
+        blurRadius: Float,
+        blendMode: StudioEffectsEngine.BlendModeType = StudioEffectsEngine.BlendModeType.NORMAL,
+        blendOpacity: Float = 1.0f,
+        blendOverBase: Boolean = false,
+        uniforms: Map<String, AgslUniform>,
+        inputBitmaps: Map<String, Bitmap>,
+        inputBufferBitmaps: Map<String, Bitmap>,
+        extraPasses: List<AgslPassSpec>,
+        passInputBitmaps: List<Pair<Map<String, Bitmap>, Map<String, Bitmap>>>,
+        textOverlays: List<ShaderTextOverlaySpec>,
+        warnings: MutableList<String>,
+        outFile: File,
+        imageFormat: String,
+        quality: Int,
+        job: MediaJobManager.JobHandle,
+    ): JSONObject {
+        val firstTimeSec = (previewTimesMs.firstOrNull() ?: 0L) / 1000f
+        val pipeline = compileAgslPipeline(
+            baseAgsl = baseAgsl,
+            hasShorthandInputImage = hasShorthandInputImage,
+            width = width,
+            height = height,
+            timeSec = firstTimeSec,
+            tileMode = tileMode,
+            fitMode = fitMode,
+            blurRadius = blurRadius,
+            blendMode = blendMode,
+            blendOpacity = blendOpacity,
+            blendOverBase = blendOverBase,
+            uniforms = uniforms,
+            inputBitmaps = inputBitmaps,
+            inputBufferBitmaps = inputBufferBitmaps,
+            extraPasses = extraPasses,
+            passInputBitmaps = passInputBitmaps,
+            textOverlays = textOverlays,
+            warnings = warnings,
+        )
+        val outDir = outFile.parentFile ?: context.cacheDir
+        val stem = outFile.nameWithoutExtension.ifBlank { "shader_preview" }
+        val ext = resolveOutputExtension("image", imageFormat)
+        val imageReader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 2)
+        val renderer = HardwareRenderer()
+        val node = RenderNode("pi-agsl-preview-batch")
+        val framesJson = JSONArray()
+        try {
+            renderer.setOpaque(opaque)
+            renderer.setSurface(imageReader.surface)
+            renderer.setContentRoot(node)
+            val total = previewTimesMs.size.coerceAtLeast(1)
+            for ((idx, tMs) in previewTimesMs.withIndex()) {
+                if (job.isCancelled) break
+                val tSec = tMs / 1000f
+                pipeline.updateTimeAndResolution(tSec, width, height)
+                pipeline.recordToNode(node, width, height, opaque, timeMs = tMs)
+                val syncResult = renderer.createRenderRequest().setWaitForPresent(true).syncAndDraw()
+                if (syncResult != HardwareRenderer.SYNC_OK && syncResult != HardwareRenderer.SYNC_REDRAW_REQUESTED) {
+                    throw IllegalStateException("HardwareRenderer syncAndDraw 失败，状态码：$syncResult")
+                }
+                val image = imageReader.acquireLatestImage()
+                    ?: throw IllegalStateException("HardwareRenderer 未产出预览帧（${tMs}ms）。")
+                val bmp = try {
+                    imageToBitmap(image, width, height)
+                } finally {
+                    image.close()
+                }
+                val frameFile = File(outDir, "${stem}_t${tMs}ms.$ext")
+                try {
+                    writeCompressedBitmap(bmp, frameFile, imageFormat, quality)
+                } finally {
+                    bmp.recycle()
+                }
+                framesJson.put(
+                    JSONObject().apply {
+                        put("timeMs", tMs)
+                        put("timeSec", tSec.toDouble())
+                        put("width", width)
+                        put("height", height)
+                        put("path", MediaPathResolver.toGuestPath(context, frameFile))
+                        put("hostPath", frameFile.absolutePath)
+                        put("bytes", frameFile.length())
+                    },
+                )
+                job.updateProgress((((idx + 1) * 95) / total).coerceIn(5, 95), "preview_${idx + 1}/$total")
+            }
+        } finally {
+            pipeline.dispose()
+            runCatching { node.discardDisplayList() }
+            runCatching { renderer.setSurface(null) }
+            runCatching { renderer.destroy() }
+            runCatching { imageReader.close() }
+        }
+        val firstPath = framesJson.optJSONObject(0)?.optString("path").orEmpty()
+        return JSONObject().apply {
+            put("mode", "preview_batch")
+            put("format", normalizeImageFormat(imageFormat))
+            put("count", framesJson.length())
+            put("frames", framesJson)
+            if (firstPath.isNotEmpty()) {
+                put("path", firstPath)
+                put("previewImagePath", firstPath)
+            }
+            put("width", width)
+            put("height", height)
+        }
+    }
+
+    /**
+     * Per-frame AGSL video shader pass over `inputVideo` (Android 13+):
+     * decodes source frames via official Media3 `FrameExtractor(SeekParameters.EXACT)`, binds each
+     * frame to `uInput` (and optional official Skia `BlendMode` + `opacity`), and encodes via `EglSurfaceBlitter`.
+     */
+    @RequiresApi(Build.VERSION_CODES.TIRAMISU)
+    private fun renderAgslInputVideo(
+        context: Context,
+        inputVideoUri: Uri,
+        baseAgsl: String?,
+        width: Int,
+        height: Int,
+        durationMs: Long,
+        startTimeSec: Float,
+        fps: Int,
+        bitrate: Int,
+        bitrateMode: Int?,
+        iFrameIntervalSec: Int,
+        videoMime: String,
+        tileMode: Shader.TileMode,
+        fitMode: String,
+        blurRadius: Float,
+        blendMode: StudioEffectsEngine.BlendModeType = StudioEffectsEngine.BlendModeType.NORMAL,
+        blendOpacity: Float = 1.0f,
+        blendOverBase: Boolean = false,
+        uniforms: Map<String, AgslUniform>,
+        inputBitmaps: Map<String, Bitmap>,
+        inputBufferBitmaps: Map<String, Bitmap>,
+        extraPasses: List<AgslPassSpec>,
+        passInputBitmaps: List<Pair<Map<String, Bitmap>, Map<String, Bitmap>>>,
+        textOverlays: List<ShaderTextOverlaySpec>,
+        warnings: MutableList<String>,
+        outFile: File,
+        job: MediaJobManager.JobHandle,
+    ): JSONObject {
+        val totalFrames = ((durationMs * fps) / 1000L).coerceAtLeast(1L).toInt()
+        val extractor = FrameExtractor.Builder(context.applicationContext, MediaItem.fromUri(inputVideoUri))
+            .setSeekParameters(SeekParameters.EXACT)
+            .build()
+        val seedBitmaps = LinkedHashMap<String, Bitmap>(inputBitmaps)
+        val seedFrameBmp = try {
+            extractor.getFrame((startTimeSec * 1000f).toLong().coerceAtLeast(0L)).get(15L, TimeUnit.SECONDS).bitmap
+        } catch (err: Throwable) {
+            runCatching { extractor.close() }
+            throw err
+        }
+        if (!seedBitmaps.containsKey("uInput")) {
+            seedBitmaps["uInput"] = seedFrameBmp
+        }
+        val pipeline = try {
+            compileAgslPipeline(
+                baseAgsl = baseAgsl,
+                hasShorthandInputImage = true,
+                width = width,
+                height = height,
+                timeSec = startTimeSec,
+                tileMode = tileMode,
+                fitMode = fitMode,
+                blurRadius = blurRadius,
+                blendMode = blendMode,
+                blendOpacity = blendOpacity,
+                blendOverBase = blendOverBase,
+                uniforms = uniforms,
+                inputBitmaps = seedBitmaps,
+                inputBufferBitmaps = inputBufferBitmaps,
+                extraPasses = extraPasses,
+                passInputBitmaps = passInputBitmaps,
+                textOverlays = textOverlays,
+                warnings = warnings,
+            )
+        } catch (err: Throwable) {
+            runCatching { extractor.close() }
+            throw err
+        }
+
+        var extInput: EglSurfaceBlitter.ExternalSurfaceInput? = null
+        var renderer: HardwareRenderer? = null
+        var node: RenderNode? = null
+        var curW = -1
+        var curH = -1
+
+        val detachRenderer = {
+            pipeline.dispose()
+            runCatching { node?.discardDisplayList() }
+            runCatching { renderer?.setSurface(null) }
+            runCatching { renderer?.destroy() }
+            node = null
+            renderer = null
+            extInput = null
+        }
+
+        val encodeResult = try {
+            encodeSurfaceFrames(
+                width = width,
+                height = height,
+                fps = fps,
+                bitrate = bitrate,
+                bitrateMode = bitrateMode,
+                iFrameIntervalSec = iFrameIntervalSec,
+                videoMime = videoMime,
+                totalFrames = totalFrames,
+                outFile = outFile,
+                job = job,
+                onBeforeBlitterRelease = detachRenderer,
+            ) { blitter, _, presentationTimeUs, encWidth, encHeight ->
+                if (encWidth != curW || encHeight != curH) {
+                    runCatching { node?.discardDisplayList() }
+                    runCatching { renderer?.setSurface(null) }
+                    runCatching { renderer?.destroy() }
+                    runCatching { extInput?.release() }
+
+                    curW = encWidth
+                    curH = encHeight
+                    val newInput = blitter.createExternalInputSurface(encWidth, encHeight)
+                    extInput = newInput
+                    renderer = HardwareRenderer().apply {
+                        setOpaque(true)
+                        setSurface(newInput.surface)
+                    }
+                    node = RenderNode("pi-agsl-input-video-frame")
+                    renderer!!.setContentRoot(node!!)
+                }
+
+                val activeInput = requireNotNull(extInput)
+                val timeSec = startTimeSec + presentationTimeUs / 1_000_000f
+                val timeMs = (startTimeSec * 1000f).toLong().coerceAtLeast(0L) + presentationTimeUs / 1000L
+                val srcFrame = extractor.getFrame(timeMs).get(15L, TimeUnit.SECONDS)
+                pipeline.setDynamicInputFrame(srcFrame.bitmap, encWidth, encHeight)
+                pipeline.updateTimeAndResolution(timeSec, encWidth, encHeight)
+                pipeline.recordToNode(requireNotNull(node), encWidth, encHeight, opaque = true, timeMs = timeMs)
+                val (prevSeq, frameLatch) = activeInput.armWaiter()
+                val syncResult = requireNotNull(renderer).createRenderRequest().setWaitForPresent(true).syncAndDraw()
+                if (syncResult != HardwareRenderer.SYNC_OK && syncResult != HardwareRenderer.SYNC_REDRAW_REQUESTED) {
+                    throw IllegalStateException("HardwareRenderer frame sync 失败：$syncResult")
+                }
+                if (!activeInput.awaitFrame(prevSeq, frameLatch, 800L)) {
+                    throw IllegalStateException("GPU 渲染帧超时未就绪（pts=${timeMs}ms）。")
+                }
+                blitter.drawExternalTexture(activeInput, presentationTimeUs)
+            }
+        } finally {
+            detachRenderer()
+            runCatching { extractor.close() }
+        }
+
+        return JSONObject().apply {
+            put("mode", "video")
+            put("backend", "agsl_input_video")
+            put("codec", encodeResult.mime)
+            put("passes", 1 + extraPasses.size)
+            if (blendOverBase) {
+                put("blendMode", blendMode.wire)
+                put("opacity", blendOpacity.toDouble())
+            }
+            if (textOverlays.isNotEmpty()) put("overlayCount", textOverlays.size)
+            put("path", MediaPathResolver.toGuestPath(context, outFile))
+            put("hostPath", outFile.absolutePath)
+            put("width", encodeResult.width)
+            put("height", encodeResult.height)
+            put("fps", fps)
+            put("durationMs", durationMs)
+            put("frames", encodeResult.writtenFrames)
+            put("bytes", outFile.length())
+        }
+    }
+
     @RequiresApi(Build.VERSION_CODES.TIRAMISU)
     private fun renderAgslVideo(
         context: Context,
@@ -1017,6 +1830,9 @@ object GpuRenderEngine {
         tileMode: Shader.TileMode,
         fitMode: String,
         blurRadius: Float,
+        blendMode: StudioEffectsEngine.BlendModeType = StudioEffectsEngine.BlendModeType.NORMAL,
+        blendOpacity: Float = 1.0f,
+        blendOverBase: Boolean = false,
         uniforms: Map<String, AgslUniform>,
         inputBitmaps: Map<String, Bitmap>,
         inputBufferBitmaps: Map<String, Bitmap>,
@@ -1037,6 +1853,9 @@ object GpuRenderEngine {
             tileMode = tileMode,
             fitMode = fitMode,
             blurRadius = blurRadius,
+            blendMode = blendMode,
+            blendOpacity = blendOpacity,
+            blendOverBase = blendOverBase,
             uniforms = uniforms,
             inputBitmaps = inputBitmaps,
             inputBufferBitmaps = inputBufferBitmaps,
@@ -1444,32 +2263,27 @@ object GpuRenderEngine {
 
     fun startWebRender(context: Context, spec: JSONObject): JSONObject {
         val capturedCwd = MediaPathResolver.currentRequestCwd()
-        val itemsArr = spec.optJSONArray("items")
+        val itemsArr = spec.optJSONArray("items") ?: spec.optJSONArray("batch")
         if (itemsArr != null && itemsArr.length() > 0) {
             return startWebRenderBatch(context, spec, itemsArr, capturedCwd)
         }
 
-        val target = resolveWebRenderTarget(
-            rawUrl = optStr(spec, "url"),
-            rawHtmlInline = if (spec.has("html") && !spec.isNull("html")) spec.optString("html", "") else "",
-            rawHtmlPath = optStr(spec, "htmlPath"),
-        )
-        val url = target.loadUrl
-        val baseUrlOverride = target.baseUrlOverride
-        val htmlInline = target.htmlInline
-        val htmlPath = target.htmlPath
-
         val framesArr = spec.optJSONArray("frames")
         val hasMultiFrames = framesArr != null && framesArr.length() > 0
+        val templateName = optStr(spec, "template")
+        val rawUrl = optStr(spec, "url")
+        val rawHtmlInline = if (spec.has("html") && !spec.isNull("html")) spec.optString("html", "") else ""
+        val rawHtmlPath = optStr(spec, "htmlPath")
 
         val rawMode = optStr(spec, "mode").lowercase()
         val rawFormat = optStr(spec, "format").lowercase()
         val defaultMode = when {
             hasMultiFrames -> "image"
+            templateName.isNotEmpty() -> "image"
             rawFormat == "mp4" -> "video"
             rawFormat == "pdf" -> "pdf"
             rawFormat in setOf("png", "jpg", "jpeg", "webp") -> "image"
-            url.isNotEmpty() -> "extract"
+            rawUrl.isNotEmpty() && rawHtmlInline.isEmpty() && rawHtmlPath.isEmpty() -> "extract"
             else -> "video"
         }
         val mode = rawMode.ifEmpty { defaultMode }
@@ -1488,7 +2302,25 @@ object GpuRenderEngine {
         }
         val width = alignEven(spec.optInt("width", if (mode == "extract" || mode == "pdf") 1280 else 1080).coerceIn(64, 3840))
         val height = alignEven(spec.optInt("height", if (mode == "extract" || mode == "pdf") 800 else 1920).coerceIn(64, 3840))
-        val dpr = AgslHelper.normalizeDpr(spec.optDouble("dpr", 1.0))
+
+        val effectiveHtmlInline = if (rawHtmlInline.isEmpty() && rawHtmlPath.isEmpty() && rawUrl.isEmpty() && templateName.isNotEmpty()) {
+            val tplParams = spec.optJSONObject("templateParams") ?: spec
+            StudioWorkflowTools.buildTemplateHtml(templateName, tplParams, width, height)
+        } else {
+            rawHtmlInline
+        }
+
+        val target = resolveWebRenderTarget(
+            rawUrl = rawUrl,
+            rawHtmlInline = effectiveHtmlInline,
+            rawHtmlPath = rawHtmlPath,
+        )
+        val url = target.loadUrl
+        val baseUrlOverride = target.baseUrlOverride
+        val htmlInline = target.htmlInline
+        val htmlPath = target.htmlPath
+
+        val dpr = parseDprParam(context, spec, defaultDpr = 1.0)
         val hardware = spec.optBoolean("hardware", mode != "pdf")
         val requireHardware = spec.optBoolean("requireHardware", false)
         val initScript = optStr(spec, "initScript").takeIf { it.isNotEmpty() }
@@ -1500,6 +2332,7 @@ object GpuRenderEngine {
         val evalJs = optStr(spec, "evalJs").takeIf { it.isNotEmpty() }
         val includeHtml = spec.optBoolean("includeHtml", false)
         val inlineImage = spec.optBoolean("inlineImage", false)
+        val sampleTimes = parseLongArrayParam(spec, "sampleFrames", "previewTimesMs")
         val userAgent = optStr(spec, "userAgent").takeIf { it.isNotEmpty() }
         val headers = parseStringMap(spec.optJSONObject("headers"))
         val cookiesSpec = spec.optJSONObject("cookies")
@@ -1630,6 +2463,21 @@ object GpuRenderEngine {
                             rawRes.put("bytes", outFile.length())
                             rawRes.put("hasAudio", true)
                         }
+                        if (mode == "video" && outFile != null && outFile.isFile && !job.isCancelled && (sampleTimes.isNotEmpty() || inlineImage)) {
+                            val times = if (sampleTimes.isNotEmpty()) sampleTimes else listOf((durationMs / 2L).coerceAtLeast(0L))
+                            val sampled = StudioWorkflowTools.extractSampleAndVerifyFrames(
+                                context = context,
+                                videoFile = outFile,
+                                timestampsMs = times,
+                                buildStrip = times.size >= 3,
+                                maxWidth = 720,
+                            )
+                            rawRes.put("sampleFrames", sampled)
+                            sampled.optJSONArray("frames")?.optJSONObject(0)?.optString("path")
+                                ?.takeIf { it.isNotBlank() }
+                                ?.let { rawRes.put("previewImagePath", it) }
+                        }
+                        if (templateName.isNotEmpty()) rawRes.put("template", templateName)
                         rawRes
                     } finally {
                         if (rawVideoFile != null && rawVideoFile !== outFile) {
@@ -1672,13 +2520,14 @@ object GpuRenderEngine {
     ): JSONObject {
         val defaultWidth = alignEven(rootSpec.optInt("width", 1080).coerceIn(64, 3840))
         val defaultHeight = alignEven(rootSpec.optInt("height", 1920).coerceIn(64, 3840))
-        val defaultDpr = AgslHelper.normalizeDpr(rootSpec.optDouble("dpr", 1.0))
+        val defaultDpr = parseDprParam(context, rootSpec, defaultDpr = 1.0)
         val defaultFormat = optStr(rootSpec, "format").lowercase().ifEmpty { "png" }
         val defaultHardware = rootSpec.optBoolean("hardware", true)
         val defaultRequireHw = rootSpec.optBoolean("requireHardware", false)
         val defaultWaitMs = rootSpec.optLong("waitMs", 120L).coerceIn(0L, 15_000L)
         val defaultUserAgent = optStr(rootSpec, "userAgent").takeIf { it.isNotEmpty() }
         val defaultQuality = rootSpec.optInt("quality", if (defaultFormat in setOf("jpg", "jpeg", "webp")) 92 else 100).coerceIn(1, 100)
+        val rootTemplate = optStr(rootSpec, "template")
 
         data class BatchItem(
             val index: Int,
@@ -1702,10 +2551,22 @@ object GpuRenderEngine {
         val baseTs = System.currentTimeMillis()
         for (i in 0 until itemsArr.length()) {
             val item = itemsArr.optJSONObject(i) ?: continue
+            val itemW = alignEven(item.optInt("width", defaultWidth).coerceIn(64, 3840))
+            val itemH = alignEven(item.optInt("height", defaultHeight).coerceIn(64, 3840))
+            val itemTemplate = optStr(item, "template").ifEmpty { rootTemplate }
+            val rawItemUrl = optStr(item, "url")
+            val rawItemHtml = if (item.has("html") && !item.isNull("html")) item.optString("html", "") else ""
+            val rawItemHtmlPath = optStr(item, "htmlPath")
+            val effectiveItemHtml = if (rawItemHtml.isEmpty() && rawItemHtmlPath.isEmpty() && rawItemUrl.isEmpty() && itemTemplate.isNotEmpty()) {
+                val tplParams = item.optJSONObject("templateParams") ?: item
+                StudioWorkflowTools.buildTemplateHtml(itemTemplate, tplParams, itemW, itemH)
+            } else {
+                rawItemHtml
+            }
             val target = resolveWebRenderTarget(
-                rawUrl = optStr(item, "url"),
-                rawHtmlInline = if (item.has("html") && !item.isNull("html")) item.optString("html", "") else "",
-                rawHtmlPath = optStr(item, "htmlPath"),
+                rawUrl = rawItemUrl,
+                rawHtmlInline = effectiveItemHtml,
+                rawHtmlPath = rawItemHtmlPath,
                 fieldPrefix = "items[$i].",
             )
             val srcFile = if (target.htmlPath.isNotEmpty()) MediaPathResolver.resolveExistingFile(context, target.htmlPath) else null
@@ -1723,9 +2584,9 @@ object GpuRenderEngine {
                     baseUrlOverride = target.baseUrlOverride,
                     htmlInline = target.htmlInline,
                     sourceFile = srcFile,
-                    width = alignEven(item.optInt("width", defaultWidth).coerceIn(64, 3840)),
-                    height = alignEven(item.optInt("height", defaultHeight).coerceIn(64, 3840)),
-                    dpr = AgslHelper.normalizeDpr(if (item.has("dpr") && !item.isNull("dpr")) item.optDouble("dpr", defaultDpr) else defaultDpr),
+                    width = itemW,
+                    height = itemH,
+                    dpr = parseDprParam(context, item, defaultDpr = defaultDpr),
                     waitMs = item.optLong("waitMs", defaultWaitMs).coerceIn(0L, 15_000L),
                     timeMs = item.optLong("timeMs", 0L).coerceAtLeast(0L),
                     waitForSelector = optStr(item, "waitForSelector").takeIf { it.isNotEmpty() },
@@ -1737,7 +2598,7 @@ object GpuRenderEngine {
             )
         }
         if (resolvedItems.isEmpty()) {
-            throw DeviceActionException(DeviceDenial(DeviceDenial.BAD_REQUEST, "items[] 不能为空。"))
+            throw DeviceActionException(DeviceDenial(DeviceDenial.BAD_REQUEST, "items[] / batch[] 不能为空。"))
         }
 
         val job = MediaJobManager.create("web_render")
