@@ -1162,7 +1162,7 @@ internal fun McpImportSheet(
                         .fillMaxWidth()
                         .piSurface(
                             depth = PiDepth.Card,
-                            shape = PiShapes.cardInner,
+                            shape = PiShapes.card,
                             containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
                             borderColor = palette.accent.copy(alpha = 0.40f),
                         )

@@ -15,7 +15,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -38,6 +37,8 @@ import androidx.compose.ui.unit.dp
 import app.pi.i18n.tr
 import app.pi.protocol.TranscriptItem
 import app.pi.ui.components.PiDepth
+import app.pi.ui.components.PiCardGroup
+import androidx.compose.foundation.layout.PaddingValues
 import app.pi.ui.components.PiHaptic
 import app.pi.ui.components.PiIcon
 import app.pi.ui.components.PiIconSize
@@ -214,51 +215,62 @@ private fun MessageActionSheet(
                     }
 
                     if (actions != null && !actions.streaming) {
-                        val cardShape = RoundedCornerShape(16.dp)
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .piSurface(
-                                    depth = PiDepth.Card,
-                                    shape = cardShape,
-                                    containerColor = app.pi.ui.components.PiSheetChromeMetrics.sheetCardBg,
-                                    borderColor = palette.borderMuted.copy(alpha = 0.45f),
-                                ),
-                        ) {
+                        PiCardGroup {
                             if (onEditAndFork != null) {
-                                MessageSheetRow(
-                                    icon = PiIcons.Edit,
-                                    label = tr("编辑并从此分叉", "Edit & fork from here"),
-                                    subtitle = tr("回到此处重新编辑，保留原分支", "Re-edit from this point while keeping the original branch"),
+                                item(
+                                    key = "edit-fork",
+                                    containerColor = app.pi.ui.components.PiSheetChromeMetrics.sheetCardBg,
+                                    contentPadding = PaddingValues(0.dp),
                                 ) {
-                                    onEditAndFork()
+                                    MessageSheetRow(
+                                        icon = PiIcons.Edit,
+                                        label = tr("编辑并从此分叉", "Edit & fork from here"),
+                                        subtitle = tr("回到此处重新编辑，保留原分支", "Re-edit from this point while keeping the original branch"),
+                                    ) {
+                                        onEditAndFork()
+                                        onDismiss()
+                                    }
+                                }
+                            }
+                            item(
+                                key = "continue-branch",
+                                containerColor = app.pi.ui.components.PiSheetChromeMetrics.sheetCardBg,
+                                contentPadding = PaddingValues(0.dp),
+                            ) {
+                                MessageSheetRow(
+                                    icon = PiIcons.Tree,
+                                    label = tr("从这里继续（开新分支）", "Continue from here (new branch)"),
+                                    subtitle = tr("在会话树中以此消息为起点继续对话", "Branch the session tree from this message"),
+                                ) {
+                                    actions.continueFrom(item)
                                     onDismiss()
                                 }
-                                MessageSheetDivider()
                             }
-                            MessageSheetRow(
-                                icon = PiIcons.Tree,
-                                label = tr("从这里继续（开新分支）", "Continue from here (new branch)"),
-                                subtitle = tr("在会话树中以此消息为起点继续对话", "Branch the session tree from this message"),
+                            item(
+                                key = "label-node",
+                                containerColor = app.pi.ui.components.PiSheetChromeMetrics.sheetCardBg,
+                                contentPadding = PaddingValues(0.dp),
                             ) {
-                                actions.continueFrom(item)
-                                onDismiss()
+                                MessageSheetRow(
+                                    icon = PiIcons.Bookmark,
+                                    label = tr("添加 / 修改标签", "Add / edit label"),
+                                    subtitle = tr("在会话树中快速定位此节点", "Bookmark this node in the session tree"),
+                                ) { mode = Mode.Label }
                             }
-                            MessageSheetDivider()
-                            MessageSheetRow(
-                                icon = PiIcons.Bookmark,
-                                label = tr("添加 / 修改标签", "Add / edit label"),
-                                subtitle = tr("在会话树中快速定位此节点", "Bookmark this node in the session tree"),
-                            ) { mode = Mode.Label }
-                            MessageSheetDivider()
-                            MessageSheetRow(
-                                icon = PiIcons.VisibilityOff,
-                                label = tr("从模型上下文隐藏", "Hide from model context"),
-                                subtitle = tr("保留显示，但后续请求不再发给模型", "Keep visible in chat, omit from future model requests"),
-                                tint = palette.warning,
+                            item(
+                                key = "hide-context",
+                                containerColor = app.pi.ui.components.PiSheetChromeMetrics.sheetCardBg,
+                                contentPadding = PaddingValues(0.dp),
                             ) {
-                                actions.hideFromContext(item)
-                                onDismiss()
+                                MessageSheetRow(
+                                    icon = PiIcons.VisibilityOff,
+                                    label = tr("从模型上下文隐藏", "Hide from model context"),
+                                    subtitle = tr("保留显示，但后续请求不再发给模型", "Keep visible in chat, omit from future model requests"),
+                                    tint = palette.warning,
+                                ) {
+                                    actions.hideFromContext(item)
+                                    onDismiss()
+                                }
                             }
                         }
                     }
@@ -427,13 +439,5 @@ private fun MessageSheetRow(
     }
 }
 
-@Composable
-private fun MessageSheetDivider() {
-    HorizontalDivider(
-        modifier = Modifier.padding(start = 45.dp),
-        thickness = PiSpacing.hairlineThin,
-        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
-    )
-}
 
 private const val PREVIEW_LINES = 3

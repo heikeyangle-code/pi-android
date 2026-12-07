@@ -553,7 +553,7 @@ private fun HomeHeroCard(
                 size = PiSpacing.glyphBox,
                 iconSize = PiIconSize.Control.glyph,
                 tone = accent,
-                shape = PiShapes.cardInner,
+                shape = PiShapes.card,
             )
             Column(
                 modifier = Modifier.weight(1f),

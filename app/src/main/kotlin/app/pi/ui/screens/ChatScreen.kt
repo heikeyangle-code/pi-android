@@ -1561,10 +1561,10 @@ internal fun ChatBody(
                         ).coerceAtLeast(0.dp)
                     val highlightModifier = when {
                         isCurrentMatch -> Modifier
-                            .border(1.5.dp, PiTheme.palette.borderAccent, PiShapes.cardInner)
-                            .background(PiTheme.palette.searchMatchBg, PiShapes.cardInner)
+                            .border(1.5.dp, PiTheme.palette.borderAccent, PiShapes.card)
+                            .background(PiTheme.palette.searchMatchBg, PiShapes.card)
 
-                        isMatch -> Modifier.background(PiTheme.palette.searchMatchBg, PiShapes.cardInner)
+                        isMatch -> Modifier.background(PiTheme.palette.searchMatchBg, PiShapes.card)
                         else -> Modifier
                     }
                     val singleItem = (row as? ChatRow.Single)?.item
@@ -2541,7 +2541,7 @@ private fun PromptHistorySheet(
                             .fillMaxWidth()
                             .piInteractiveSurface(
                                 depth = PiDepth.Flat,
-                                shape = PiShapes.cardInner,
+                                shape = PiShapes.card,
                                 containerColor = MaterialTheme.colorScheme.surfaceContainer,
                                 borderColor = palette.borderMuted.copy(alpha = 0.5f),
                                 borderWidth = PiSpacing.hairlineThin,

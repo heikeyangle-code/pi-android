@@ -45,6 +45,7 @@ import androidx.compose.ui.unit.dp
 import app.pi.i18n.tr
 import app.pi.ui.components.EffectiveKind
 import app.pi.ui.components.PiDepth
+import app.pi.ui.components.PiSegmentedControl
 import app.pi.ui.components.PiHaptic
 import app.pi.ui.components.PiSectionHeader
 import app.pi.ui.components.PiType
@@ -166,94 +167,12 @@ internal fun PiInlineSegmentRow(
                 )
             }
         }
-        val selectedIdx = options.indexOfFirst { it.first == selected }
-        val trackShape = RoundedCornerShape(10.dp)
-        val thumbShape = RoundedCornerShape(7.dp)
-        val view = LocalView.current
-        BoxWithConstraints(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(trackBg, trackShape)
-                .piTrackRecess(trackShape, isDark)
-                .border(PiSpacing.hairlineThin, trackBorder, trackShape)
-                .padding(3.dp),
-        ) {
-            val count = options.size.coerceAtLeast(1)
-            val gap = 3.dp
-            val slotWidth = ((maxWidth - gap * (count - 1)) / count).coerceAtLeast(0.dp)
-            val density = LocalDensity.current
-            val stepPx = with(density) { (slotWidth + gap).toPx() }
-            val thumbOffset = remember(count) { Animatable(if (selectedIdx >= 0) selectedIdx * stepPx else 0f) }
-            var ready by remember(count) { mutableStateOf(false) }
-
-            LaunchedEffect(selectedIdx, stepPx) {
-                if (selectedIdx < 0) return@LaunchedEffect
-                val targetPx = selectedIdx * stepPx
-                if (!ready) {
-                    thumbOffset.snapTo(targetPx)
-                    ready = true
-                } else {
-                    thumbOffset.animateTo(targetPx, PiMotion.snap())
-                }
-            }
-
-            if (selectedIdx >= 0) {
-                Box(
-                    modifier = Modifier
-                        .matchParentSize(),
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .width(slotWidth)
-                            .fillMaxHeight()
-                            .graphicsLayer { translationX = thumbOffset.value }
-                            .piThumbShadow(thumbShape, isDark)
-                            .clip(thumbShape)
-                            .background(activeBg)
-                            .piSurfaceSpecularRim(thumbShape, isDark)
-                            .border(PiSpacing.hairlineThin, activeBorder, thumbShape),
-                    )
-                }
-            }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(gap),
-            ) {
-                options.forEach { (wire, label) ->
-                    val active = wire == selected
-                    val interaction = remember { MutableInteractionSource() }
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .clip(thumbShape)
-                            .clickable(
-                                interactionSource = interaction,
-                                indication = null,
-                                enabled = enabled,
-                                role = Role.Tab,
-                            ) {
-                                if (!active) {
-                                    PiTactile.tick(view)
-                                    onSelect(wire)
-                                }
-                            }
-                            .padding(vertical = 8.dp, horizontal = 4.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text = label,
-                            style = PiTheme.text.meta.copy(
-                                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
-                                fontFeatureSettings = PiFontFeatures.TABULAR,
-                            ),
-                            color = if (active) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                }
-            }
-        }
+        PiSegmentedControl(
+            options = options,
+            selected = selected,
+            onSelect = onSelect,
+            enabled = enabled,
+        )
     }
 }
 

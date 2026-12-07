@@ -1107,7 +1107,7 @@ private fun TextBox(value: String, onChange: (String) -> Unit, placeholder: Stri
             .heightIn(min = boxMin)
             .piInteractiveSurface(
                 depth = PiDepth.Flat,
-                shape = PiShapes.cardInner,
+                shape = PiShapes.card,
                 containerColor = app.pi.ui.components.PiSheetChromeMetrics.sheetCardBg,
                 indication = null,
                 pressedScale = PiMotion.pressScaleSubtle,

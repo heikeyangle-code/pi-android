@@ -236,7 +236,7 @@ internal fun AppUpdateSheet(
                 PiCard(
                     modifier = Modifier.fillMaxWidth(),
                     depth = PiDepth.Card,
-                    shape = PiShapes.cardInner,
+                    shape = PiShapes.card,
                     containerColor = palette.error.copy(alpha = 0.10f),
                     borderColor = palette.error.copy(alpha = 0.35f),
                     contentPadding = PaddingValues(12.dp),

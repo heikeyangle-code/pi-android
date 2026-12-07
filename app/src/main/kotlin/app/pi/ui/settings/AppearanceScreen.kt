@@ -349,7 +349,7 @@ fun AppearanceScreen(
                                 .padding(horizontal = PiSettingsMetrics.pageHorizontal)
                                 .piSurface(
                                     depth = PiDepth.Card,
-                                    shape = PiShapes.cardInner,
+                                    shape = PiShapes.card,
                                     containerColor = PiTheme.palette.toolErrorBg,
                                 ),
                         ) {
