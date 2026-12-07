@@ -420,18 +420,13 @@ private fun EditorSheetContent(
         )
         DialogMessage(dialog.message)
         Spacer(Modifier.height(DialogControlGap))
-        ExtField(
+        PiTextField(
             value = draft,
             onValueChange = onDraftChange,
             placeholder = dialog.placeholder ?: tr("编辑内容", "Edit text"),
             singleLine = false,
-            height = null,
-            paddingHorizontal = 12.dp,
-            paddingVertical = 10.dp,
-            onSubmit = {},
-            minLinesOverride = 6,
-            maxLinesOverride = 14,
-            inSheet = true,
+            minHeight = 148.dp,
+            containerColor = PiSheetChromeMetrics.sheetControlBg,
         )
         Spacer(Modifier.height(PiSpacing.small))
         Row(

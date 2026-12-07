@@ -215,11 +215,12 @@ private fun MessageActionSheet(
                     }
 
                     if (actions != null && !actions.streaming) {
+                        val sheetCardBg = app.pi.ui.components.PiSheetChromeMetrics.sheetCardBg
                         PiCardGroup {
                             if (onEditAndFork != null) {
                                 item(
                                     key = "edit-fork",
-                                    containerColor = app.pi.ui.components.PiSheetChromeMetrics.sheetCardBg,
+                                    containerColor = sheetCardBg,
                                     contentPadding = PaddingValues(0.dp),
                                 ) {
                                     MessageSheetRow(
@@ -234,7 +235,7 @@ private fun MessageActionSheet(
                             }
                             item(
                                 key = "continue-branch",
-                                containerColor = app.pi.ui.components.PiSheetChromeMetrics.sheetCardBg,
+                                containerColor = sheetCardBg,
                                 contentPadding = PaddingValues(0.dp),
                             ) {
                                 MessageSheetRow(
@@ -248,7 +249,7 @@ private fun MessageActionSheet(
                             }
                             item(
                                 key = "label-node",
-                                containerColor = app.pi.ui.components.PiSheetChromeMetrics.sheetCardBg,
+                                containerColor = sheetCardBg,
                                 contentPadding = PaddingValues(0.dp),
                             ) {
                                 MessageSheetRow(
@@ -259,7 +260,7 @@ private fun MessageActionSheet(
                             }
                             item(
                                 key = "hide-context",
-                                containerColor = app.pi.ui.components.PiSheetChromeMetrics.sheetCardBg,
+                                containerColor = sheetCardBg,
                                 contentPadding = PaddingValues(0.dp),
                             ) {
                                 MessageSheetRow(

@@ -60,6 +60,7 @@ import app.pi.ui.theme.PiShapes
 import app.pi.ui.theme.PiSpacing
 import app.pi.ui.theme.PiTheme
 import app.pi.ui.theme.PiThinkingLevel
+import androidx.compose.animation.animateContentSize
 
 /** 扩展给折叠思考块定的标题（已去掉颜色码）；null = 用 App 自己的措辞。 */
 val LocalThinkingLabel = staticCompositionLocalOf<String?> { null }
@@ -150,7 +151,7 @@ fun ThinkingBlockBlock(
     }
     val borderColor = remember(palette, item.streaming, expanded, pen) {
         when {
-            item.streaming -> pen.copy(alpha = 0.36f)
+            item.streaming -> pen.copy(alpha = 0.44f)
             expanded -> lerp(palette.borderMuted, pen, 0.20f).copy(alpha = 0.56f)
             else -> palette.borderMuted.copy(alpha = 0.50f)
         }
@@ -164,12 +165,13 @@ fun ThinkingBlockBlock(
         Column(
             modifier = (if (compactPill) Modifier else Modifier.fillMaxWidth())
                 .piSurface(
-                    depth = PiDepth.Flat,
-                    shape = if (compactPill) RoundedCornerShape(10.dp) else PiShapes.card,
+                    depth = if (item.streaming) PiDepth.Card else PiDepth.Flat,
+                    shape = if (compactPill) PiShapes.chip else PiShapes.card,
                     containerColor = cardBg,
                     borderColor = borderColor,
-                    borderWidth = PiSpacing.hairlineThin,
-                ),
+                    borderWidth = if (item.streaming) 0.85.dp else PiSpacing.hairlineThin,
+                )
+                .animateContentSize(animationSpec = PiMotion.gentle()),
         ) {
             ToggleContent(expanded = expanded, onToggle = onToggle) {
                 Column(modifier = if (compactPill) Modifier else Modifier.fillMaxWidth()) {

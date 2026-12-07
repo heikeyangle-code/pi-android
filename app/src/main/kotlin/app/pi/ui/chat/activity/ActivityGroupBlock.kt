@@ -77,8 +77,10 @@ import app.pi.ui.components.piSurface
 import app.pi.ui.theme.PiMotion
 import app.pi.ui.theme.PiSpacing
 import app.pi.ui.theme.PiTheme
+import androidx.compose.animation.animateContentSize
+import app.pi.ui.theme.PiShapes
 
-private val ACTIVITY_CARD_SHAPE = RoundedCornerShape(13.dp)
+private val ACTIVITY_CARD_SHAPE = PiShapes.card
 private val SPINE_RAIL_X = 7.dp
 private val SPINE_CONTENT_INDENT = 20.dp
 private const val MAX_TRAIL_DOTS = 12
@@ -147,7 +149,7 @@ fun ActivityGroupBlock(
     }
     val borderColor = remember(palette, summary.isRunning, expanded, activeTone) {
         when {
-            summary.isRunning -> activeTone.copy(alpha = 0.36f)
+            summary.isRunning -> activeTone.copy(alpha = 0.44f)
             expanded -> palette.borderMuted.copy(alpha = 0.64f)
             else -> palette.borderMuted.copy(alpha = 0.52f)
         }
@@ -192,12 +194,13 @@ fun ActivityGroupBlock(
                 modifier = Modifier
                     .fillMaxWidth()
                     .piSurface(
-                        depth = PiDepth.Flat,
+                        depth = if (summary.isRunning) PiDepth.Card else PiDepth.Flat,
                         shape = ACTIVITY_CARD_SHAPE,
                         containerColor = containerBg,
                         borderColor = borderColor,
-                        borderWidth = PiSpacing.hairlineThin,
-                    ),
+                        borderWidth = if (summary.isRunning) 0.85.dp else PiSpacing.hairlineThin,
+                    )
+                    .animateContentSize(animationSpec = PiMotion.gentle()),
             ) {
                 // Header zone: wrapped in ToggleContent so expanding/collapsing holds viewport
                 // anchor & tail-follow rock-steady with zero jump.

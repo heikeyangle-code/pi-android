@@ -589,9 +589,9 @@ internal fun ProjectTopBarSwitcher(
             size = PiSpacing.glyphBox,
             iconSize = PiIconSize.Inline.glyph,
             tone = palette.accent,
-            shape = PiShapes.cardInner,
+            shape = PiShapes.card,
             modifier = Modifier
-                .clip(PiShapes.cardInner)
+                .clip(PiShapes.card)
                 .piClickable(
                     pressedScale = PiMotion.pressScale,
                     haptic = PiHaptic.Click,
@@ -908,7 +908,7 @@ internal fun ProjectConfigQuickCard(
         modifier = modifier
             .piInteractiveSurface(
                 depth = PiDepth.Raised,
-                shape = PiShapes.cardInner,
+                shape = PiShapes.card,
                 containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
                 borderColor = palette.borderMuted.copy(alpha = 0.45f),
                 pressedScale = PiMotion.pressScaleSubtle,
@@ -928,7 +928,7 @@ internal fun ProjectConfigQuickCard(
                 size = PiSpacing.glyphBox,
                 iconSize = PiIconSize.Control.glyph,
                 tone = tone,
-                shape = PiShapes.cardInner,
+                shape = PiShapes.card,
             )
             Column(
                 modifier = Modifier.weight(1f),

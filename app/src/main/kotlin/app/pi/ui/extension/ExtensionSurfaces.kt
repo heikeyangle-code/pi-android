@@ -893,7 +893,7 @@ private fun SurfaceSheetBody(
                     .fillMaxWidth()
                     .piSurface(
                         depth = PiDepth.Flat,
-                        shape = PiShapes.cardInner,
+                        shape = PiShapes.card,
                         containerColor = palette.infoBg,
                         borderColor = bannerTint.copy(alpha = 0.42f),
                     )
@@ -1500,7 +1500,7 @@ private fun SurfaceControlDock(
                     .fillMaxWidth()
                     .piSurface(
                         depth = PiDepth.Flat,
-                        shape = PiShapes.cardInner,
+                        shape = PiShapes.card,
                         containerColor = surfaceWellBg(palette),
                         borderColor = palette.borderMuted,
                         borderWidth = PiSpacing.hairline,

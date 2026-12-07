@@ -121,6 +121,7 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonPrimitive
+import app.pi.ui.theme.PiShapes
 
 private val PLAYABLE_VIDEO_EXTS = setOf("mp4", "m4v", "mov", "webm", "mkv", "3gp")
 private val PLAYABLE_AUDIO_EXTS = setOf("mp3", "m4a", "aac", "ogg", "opus", "wav", "flac")
@@ -320,7 +321,7 @@ internal fun PiInlineMediaCard(
         }
     }
 
-    val shape = RoundedCornerShape(12.dp)
+    val shape = PiShapes.card
     val cardInteraction = remember { MutableInteractionSource() }
     Surface(
         modifier = modifier

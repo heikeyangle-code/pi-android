@@ -100,7 +100,7 @@ fun ImageGridBlock(
             targetWidthPx = displayBox.width,
             targetHeightPx = displayBox.height,
             headerAspect = headerAspect,
-            shape = PiShapes.cardInner,
+            shape = PiShapes.card,
             modifier = modifier.size(width = displayWidthDp, height = displayHeightDp),
             onClick = onImageClick?.let { open -> { open(images, 0) } },
         )
@@ -140,7 +140,7 @@ fun ImageGridBlock(
                         targetHeightPx = cellPx,
                         headerAspect = headerAspect,
                         overflow = overflow,
-                        shape = PiShapes.cardInner,
+                        shape = PiShapes.card,
                         modifier = Modifier
                             .weight(1f)
                             .aspectRatio(1f),
