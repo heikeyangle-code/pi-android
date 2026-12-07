@@ -281,11 +281,7 @@ internal fun PiSessionViewModel.cancelAllDialogs() {
 
 /** Forget per-session chrome that a gone engine can no longer maintain. */
 internal fun PiSessionViewModel.clearExtensionChrome() {
-    toolRenderCache.reset()
-    messageRenderCache.reset()
-    entryRenderCache.reset()
-    markdownTransformCache.reset()
-    _entryRenderable.value = emptySet()
+    extensionRenderRepo.resetAll(clearEntryRenderable = true)
     _state.update { s -> s.copy(
         ext = ExtUiState(),
         overriddenNativeTools = emptySet(),

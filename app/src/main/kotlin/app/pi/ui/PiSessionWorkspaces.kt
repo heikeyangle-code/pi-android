@@ -57,22 +57,22 @@ internal fun PiSessionViewModel.guestProjectsRoot(): String =
  * called from a composition-driven refresh path — the same shape the settings
  * stack already uses for pi's own directories.
  */
-internal fun PiSessionViewModel.workspaceEntriesImpl(): List<WorkspaceStore.Entry> = WorkspaceStore.list(getApplication<Application>())
+internal fun PiSessionViewModel.workspaceEntriesImpl(): List<WorkspaceStore.Entry> = workspaceRepo.list()
 
 /** Create project directory [name] under the app-private projects root. Does **not** switch to it; see [switchWorkspace]. */
-internal fun PiSessionViewModel.createWorkspaceImpl(name: String? = null): WorkspaceStore.Create = WorkspaceStore.create(getApplication<Application>(), name)
+internal fun PiSessionViewModel.createWorkspaceImpl(name: String? = null): WorkspaceStore.Create = workspaceRepo.create(name)
 
 /** Create a new project folder [folderName] inside any writable [parentDir] and register it. */
 internal fun PiSessionViewModel.createProjectInDirectoryImpl(parentDir: File, folderName: String): WorkspaceStore.Create =
-    WorkspaceStore.createInDirectory(getApplication<Application>(), parentDir, folderName)
+    workspaceRepo.createInDirectory(parentDir, folderName)
 
 /** Register any existing host directory [dir] as a project without copying or moving files. */
 internal fun PiSessionViewModel.registerProjectDirectoryImpl(dir: File): WorkspaceStore.Create =
-    WorkspaceStore.registerDirectory(getApplication<Application>(), dir)
+    workspaceRepo.registerDirectory(dir)
 
 /** Give a project a display label. Never moves the directory — see [WorkspaceStore.rename]. */
 internal fun PiSessionViewModel.renameWorkspaceImpl(name: String, label: String): WorkspaceStore.Rename {
-    val result = WorkspaceStore.rename(getApplication<Application>(), name, label)
+    val result = workspaceRepo.rename(name, label)
     if (result is WorkspaceStore.Rename.Ok && name == _state.value.workspace.name) {
         publishWorkspaceState(name, note = null, bumped = false)
     }
@@ -86,11 +86,11 @@ internal fun PiSessionViewModel.renameWorkspaceImpl(name: String, label: String)
  * convention and becomes the API shape.
  */
 internal fun PiSessionViewModel.previewWorkspaceDeleteImpl(name: String): WorkspaceStore.Preview =
-    WorkspaceStore.previewDelete(getApplication<Application>(), name)
+    workspaceRepo.previewDelete(name)
 
 /** Delete what [confirmation] described. Never the current workspace. */
 internal fun PiSessionViewModel.deleteWorkspaceImpl(confirmation: WorkspaceStore.DeleteConfirmation): WorkspaceStore.Delete =
-    WorkspaceStore.delete(getApplication<Application>(), confirmation)
+    workspaceRepo.delete(confirmation)
 
 /**
  * Move the engine into another workspace: persist the choice, stop the current
@@ -310,11 +310,7 @@ private fun PiSessionViewModel.afterWorkspaceChanged(name: String, engine: PiEng
     rebuildWorkspaceScopedCaches()
     // Clear any stale trust prompt & project-extension render caches from the previous project.
     _trustPrompt.value = null
-    toolRenderCache.reset()
-    messageRenderCache.reset()
-    entryRenderCache.reset()
-    markdownTransformCache.reset()
-    _renderRev.value += 1
+    extensionRenderRepo.resetAll(bumpRevision = true)
     // `attach` is not optional and not cosmetic: `PiEngineHost.restart` closed
     // the old engine before starting the new one, and every action here checks
     // `api != null`, so without it the UI would be inert until the next boot.
@@ -331,9 +327,9 @@ private fun PiSessionViewModel.afterWorkspaceChanged(name: String, engine: PiEng
 }
 
 internal fun PiSessionViewModel.rebuildWorkspaceScopedCaches() {
-    settingsStoreCache = null
-    mentionSourceCache = null
-    sessionLibraryCache = null
+    settingsRepo.invalidateCache()
+    autocompleteRepo.invalidateCache()
+    sessionLibraryRepo.invalidateCache()
 }
 
 /**

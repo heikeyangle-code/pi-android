@@ -1,12 +1,9 @@
 package app.pi.ui
 
 import android.app.Application
-import android.content.Intent
 import android.content.res.Configuration
 import android.net.Uri
 import android.os.SystemClock
-import android.provider.OpenableColumns
-import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import app.pi.host.ExtUiState
@@ -18,8 +15,6 @@ import app.pi.host.HostEngineApi
 import app.pi.engine.PiEngineHost
 import app.pi.engine.PiEngineSession
 import app.pi.host.HostCommandException
-import app.pi.i18n.AppLanguage
-import app.pi.i18n.PiLocale
 import app.pi.i18n.tr
 import app.pi.packages.EngineRestartCoordinator
 import app.pi.packages.asOutcome
@@ -32,7 +27,6 @@ import app.pi.protocol.parseSessionEntry
 import app.pi.protocol.QueueMode
 import app.pi.protocol.SessionEntry
 import app.pi.protocol.StreamingBehavior
-import app.pi.runtime.PiPaths
 import app.pi.protocol.TOOL_UPDATE_THROTTLE_MS
 import app.pi.protocol.ToolCall
 import app.pi.protocol.ToolStatus
@@ -44,61 +38,43 @@ import app.pi.ui.chat.EntryText
 import app.pi.ui.chat.MessageEntryResolver
 import app.pi.ui.chat.MessageRole
 import app.pi.protocol.extensionErrorHeadline
-import app.pi.runtime.GuestWorkspacePath
-import app.pi.runtime.PtyLauncher
 import app.pi.runtime.RuntimePreferences
-import app.pi.runtime.RuntimeSelection
-import app.pi.runtime.WorkspaceChoice
 import app.pi.runtime.WorkspaceStore
 import app.pi.session.SessionLibrary
 import app.pi.session.SessionListQuery
 import app.pi.session.SessionSort
 import app.pi.session.SessionSummary
 import app.pi.session.ResumeTarget
-import app.pi.session.SessionExportNaming
 import app.pi.session.SessionFileReader
-import app.pi.session.SessionImport
 import app.pi.session.countIdLookupCandidates
 import app.pi.session.resumeTargetFor
 import app.pi.service.PiEngineController
 import app.pi.service.PiEngineLifecyclePolicy
 import app.pi.service.PiEngineService
-import app.pi.settings.PiSettingsFileStore
 import app.pi.settings.readBoolean
 import app.pi.settings.readString
 import app.pi.ui.chat.BASH_OUTPUT_MAX_CHARS
 import app.pi.ui.chat.BranchSummaryChoice
-import app.pi.ui.chat.NavigateOutcome
 import app.pi.ui.chat.ChatAction
 import app.pi.ui.chat.PiCommandSource
 import app.pi.ui.chat.PiFileMentions
 import app.pi.ui.chat.MentionLookup
 import app.pi.ui.chat.PiMentionSource
 import app.pi.ui.chat.PiSlashCommand
-import app.pi.ui.chat.activeBranch
 import app.pi.ui.chat.appendTailBounded
-import app.pi.ui.chat.navigateOutcome
 import app.pi.ui.chat.builtinRows
 import app.pi.ui.chat.piCommandPalette
-import app.pi.ui.chat.wantsSummary
 import app.pi.ui.extension.ComposerFill
-import app.pi.protocol.ExtensionEntry
 import app.pi.ui.extension.EntryRenderer
-import app.pi.ui.extension.EntryRendererCache
 import app.pi.ui.extension.MarkdownTransform
-import app.pi.ui.extension.MarkdownTransformCache
 import app.pi.ui.extension.ExtensionAnswer
 import app.pi.ui.extension.ExtensionDialog
-import app.pi.ui.extension.ExtensionDialogMethod
 import app.pi.ui.extension.ExtensionDialogQueue
 import app.pi.ui.extension.ExtensionNotice
 import app.pi.ui.extension.MessageRenderer
-import app.pi.ui.extension.MessageRendererCache
 import app.pi.ui.extension.ToolRenderer
-import app.pi.ui.extension.ToolRendererCache
 import app.pi.ui.extension.chromeText
 import app.pi.ui.extension.effectiveExtensionColumns
-import app.pi.ui.extension.noticeToneOf
 import app.pi.ui.extension.trimNoticeQueue
 import app.pi.ui.settings.EngineDiagnostics
 import app.pi.ui.settings.PiSettingsCatalog
@@ -107,7 +83,6 @@ import app.pi.ui.settings.boolIn
 import app.pi.ui.theme.PiResolvedTheme
 import app.pi.ui.theme.PiThemeEntry
 import app.pi.ui.theme.PiThemeLoader
-import app.pi.ui.theme.PiTypographyProfile
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -128,11 +103,10 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonArray
-import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import java.io.File
-import java.io.IOException
+import app.pi.di.PiAppContainer
 /**
  * Owns the engine for the life of the UI and projects it into renderable state.
  *
@@ -425,7 +399,15 @@ class PiSessionViewModel(app: Application) : AndroidViewModel(app) {
             get() = transcript.any { it is ToolCall && it.status == ToolStatus.Pending }
     }
 
-    internal val host = PiEngineHost(app)
+    internal val container: PiAppContainer =
+        (app as? app.pi.PiApplication)?.container ?: PiAppContainer(app)
+    internal val settingsRepo = container.settings
+    internal val workspaceRepo = container.workspaces
+    internal val sessionLibraryRepo = container.sessionLibrary
+    internal val extensionRenderRepo = container.extensionRender
+    internal val autocompleteRepo = container.autocomplete
+    internal val navOverlayRepo = container.navigationOverlay
+    internal val host: PiEngineHost = container.engineHost
     internal var session: PiEngineSession? = null
 
     /** Guards concurrent backward SDK history page fetches on the same session. */
@@ -524,6 +506,10 @@ class PiSessionViewModel(app: Application) : AndroidViewModel(app) {
     private val stopEngineHook: () -> Unit = { teardownScope.launch { host.shutdown() } }
 
     init {
+        extensionRenderRepo.bind(
+            commands = { session?.commands },
+            columns = { extensionRenderColumns() },
+        )
         PiEngineController.registerStopHandler(stopEngineHook)
     }
 
@@ -576,88 +562,20 @@ class PiSessionViewModel(app: Application) : AndroidViewModel(app) {
      * this field, and the next read builds a store bound to the new cwd. Between
      * switches the instance is stable, so a reader that holds it sees no churn.
      */
-    @Volatile
-    internal var settingsStoreCache: PiSettingsStore? = null
-
     val settingsStore: PiSettingsStore
-        get() = settingsStoreCache ?: PiSettingsFileStore.forWorkspace(
-            agentDir = host.paths().agentDir,
-            workspace = defaultWorkspace(),
-        ).also { settingsStoreCache = it }
+        get() = settingsRepo.settingsStore(host.paths().agentDir, defaultWorkspace())
 
-    /**
-     * The store the **settings screen** must be handed: [settingsStore] with the
-     * app-only sidecar for `app.extensions.args` ([ExtensionArgsStoreDecorator]).
-     * System prompt & context files are now managed directly via SDK Host
-     * (`resources.loaded` + `ContextScreen`).
-     */
     fun settingsStoreForSettingsUi(): PiSettingsStore =
-        ExtensionArgsStoreDecorator(settingsStore, extensionArgsStore)
+        settingsRepo.settingsStoreForUi(host.paths().agentDir, defaultWorkspace())
 
-    /**
-     * The app-only sidecar behind `app.extensions.args`.
-     *
-     * The launch mapping reads it ([launchOptions]) and the settings stack writes it
-     * through [ExtensionArgsStoreDecorator]; this is the one instance the mapping
-     * needs. App-only on purpose — pi has no settings key for extension flags, so a
-     * value in `settings.json` would be a key pi never reads (see [ExtensionArgsStore]).
-     */
-    private val extensionArgsStore: ExtensionArgsStore by lazy { ExtensionArgsStore(getApplication()) }
-
-    /**
-     * 会话库：列表 / 搜索 / 改名 / 删除，全部经宿主命令（SDK 的 `SessionManager`）。
-     * 不再自己扫目录、解析 JSONL（docs/sdk-host/sessions.md）。需要引擎已打开。
-     */
-    @Volatile
-    internal var sessionLibraryCache: SessionLibrary? = null
+    private val extensionArgsStore: ExtensionArgsStore
+        get() = settingsRepo.extensionArgsStore()
 
     internal val sessionLibrary: SessionLibrary
-        get() = sessionLibraryCache ?: SessionLibrary(
-            host.paths().agentDir,
-            host.guestAgentDir,
-            java.io.File(
-                getApplication<Application>().filesDir,
-                "pi/session-list-cache-${host.paths().activeSystem.name.lowercase()}.json",
-            ),
-        ) { session?.commands }.also { sessionLibraryCache = it }
-
-    /**
-     * The `@` mention candidate source: the guest's own `fd`, run through the
-     * app-side guest command channel. Built lazily because it touches the runtime
-     * layout, and with the same workspace the engine is given
-     * (`PtyLauncher.workspaceHost`, the one authority the terminal tab, the package
-     * commands and the engine already share) rather than a second spelling of that
-     * path.
-     *
-     * **Dropped on a workspace switch** by [rebuildWorkspaceScopedCaches]: its
-     * `AgentLayout` carries `hostWorkspace` and `guestWorkspace` as fields, so a
-     * kept instance would keep completing `@` paths out of the previous workspace
-     * while the model works in the new one. Rebuilding is one `File` and one
-     * `proot` argv; the first query after a switch pays for it once.
-     */
-    @Volatile
-    internal var mentionSourceCache: PiMentionSource? = null
+        get() = sessionLibraryRepo.library { session?.commands }
 
     private val mentionSource: PiMentionSource
-        get() = mentionSourceCache ?: PiMentionSource(
-            getApplication(),
-            PtyLauncher.workspaceHost(getApplication()),
-        ).also { mentionSourceCache = it }
-
-    /**
-     * Which mention request is the current one. Only this class writes it, and only
-     * the main thread does, so `@Volatile` is enough for the coroutine that reads it
-     * from `Dispatchers.IO` to decide a request is stale.
-     */
-    @Volatile
-    private var mentionRequestId: Int = 0
-
-    /**
-     * The last `@` failure the user was told about, so the 150 ms debounce cannot turn one
-     * broken runtime into a notice per keystroke. Main-dispatcher only, like the state it
-     * gates; cleared by any successful lookup.
-     */
-    private var lastMentionFailure: String? = null
+        get() = autocompleteRepo.mentionSource()
 
     /**
      * 会话列表（官方 `/resume` 选择器）的整个状态。排序 / 成树 / 过滤 / 搜索都由宿主用官方实现算好
@@ -687,16 +605,14 @@ class PiSessionViewModel(app: Application) : AndroidViewModel(app) {
         val queryError: String? = null,
     )
 
-    internal val _sessionList = MutableStateFlow(SessionListState())
-    val sessionList: StateFlow<SessionListState> = _sessionList.asStateFlow()
+    internal val _sessionList: MutableStateFlow<SessionListState>
+        get() = sessionLibraryRepo._sessionList
+    val sessionList: StateFlow<SessionListState>
+        get() = sessionLibraryRepo.sessionList
 
-    /** 每发一次请求 +1；旧请求回来时发现号变了就丢弃（官方 `isActive` 守卫）。主线程读写。 */
-    private var sessionListGeneration = 0L
-    private var sessionListJob: kotlinx.coroutines.Job? = null
-    private var sessionListPrimed = false
-
-    /** 成功读完过一次：之后打开列表屏直接用手上的行（秒开），变更靠 [watchSessionListChanges] 在后台补。 */
-    internal var sessionListLoadedOnce = false
+    internal var sessionListLoadedOnce: Boolean
+        get() = sessionLibraryRepo.loadedOnce
+        set(value) { sessionLibraryRepo.loadedOnce = value }
 
     /**
      * 列表屏挂载时立刻把当前活动会话叠加到列表头部（即使刚新建、尚无助手回复未落盘），
@@ -823,106 +739,46 @@ class PiSessionViewModel(app: Application) : AndroidViewModel(app) {
      * 冷启动：宿主要几秒才起得来、SDK 还要逐个解析会话文件，这段时间先画**上次的列表**
      * （`SessionLibrary.writeCache`）。只在手上还没有行时用；宿主读完会换成新的。
      */
-    private fun primeSessionList() {
-        if (sessionListPrimed) return
-        sessionListPrimed = true
-        viewModelScope.launch {
-            val cached = withContext(Dispatchers.IO) { sessionLibrary.readCache(_sessionList.value.query) } ?: return@launch
-            if (!sessionListLoadedOnce && !_sessionList.value.streamingPartial) {
-                _sessionList.value = _sessionList.value.copy(rows = cached.rows, total = cached.total, fromCache = true)
-                applyActiveRow()
-            }
-        }
-    }
+    private fun primeSessionList() = sessionLibraryRepo.primeCache(
+        scope = viewModelScope,
+        commandsProvider = { session?.commands },
+        onPrimed = { applyActiveRow() },
+    )
 
-    /** 重读磁盘（引擎就绪、会话 / 工作区变了、手动刷新）；手上有行时静默，读完无声替换。 */
     fun refreshSessions() = loadSessionList(refresh = true)
 
-    /** 切排序 / 命名过滤：宿主有缓存就只重算视图，没有才读磁盘。范围固定为全部，列表按工作区分组（见 SessionsScreen）。 */
-    fun setSessionSort(sort: SessionSort) = changeSessionQuery(_sessionList.value.query.copy(sort = sort))
-    fun setSessionNamedOnly(named: Boolean) = changeSessionQuery(_sessionList.value.query.copy(namedOnly = named))
-    fun toggleSessionPath() {
-        _sessionList.value = _sessionList.value.copy(showPath = !_sessionList.value.showPath)
-    }
+    fun setSessionSort(sort: SessionSort) = sessionLibraryRepo.setSort(
+        scope = viewModelScope,
+        sort = sort,
+        commandsProvider = { session?.commands },
+        onLoaded = { applyActiveRow() },
+    )
 
-    private var sessionQueryJob: kotlinx.coroutines.Job? = null
+    fun setSessionNamedOnly(named: Boolean) = sessionLibraryRepo.setNamedOnly(
+        scope = viewModelScope,
+        named = named,
+        commandsProvider = { session?.commands },
+        onLoaded = { applyActiveRow() },
+    )
 
-    /** 搜索词（官方语法：`re:<正则>`、`"短语"`、模糊词）。清空时立即恢复视图并把「最相关」自动切回「按分支」，输入时轻量防抖。 */
-    fun setSessionQuery(text: String) {
-        val prev = _sessionList.value.query
-        val restoredSort = if (text.isBlank() && prev.sort == SessionSort.Relevance) SessionSort.Threaded else prev.sort
-        val next = prev.copy(query = text, sort = restoredSort)
-        _sessionList.value = _sessionList.value.copy(
-            query = next,
-            queryError = if (text.isBlank()) null else _sessionList.value.queryError,
-        )
-        sessionQueryJob?.cancel()
-        if (text.isBlank()) {
-            loadSessionList(refresh = false)
-        } else {
-            sessionQueryJob = viewModelScope.launch {
-                kotlinx.coroutines.delay(180)
-                loadSessionList(refresh = false)
-            }
-        }
-    }
+    fun toggleSessionPath() = sessionLibraryRepo.togglePath()
 
-    private fun changeSessionQuery(next: SessionListQuery) {
-        if (next == _sessionList.value.query) return
-        // 不清行、不转圈：宿主有缓存，换排序 / 过滤只是重算视图，行读完无声替换。
-        _sessionList.value = _sessionList.value.copy(query = next)
-        loadSessionList(refresh = false)
-    }
+    fun setSessionQuery(text: String) = sessionLibraryRepo.setQuery(
+        scope = viewModelScope,
+        text = text,
+        commandsProvider = { session?.commands },
+        onLoaded = { applyActiveRow() },
+    )
 
-    private fun loadSessionList(refresh: Boolean) {
-        val generation = ++sessionListGeneration
-        val requested = _sessionList.value.query
-        sessionListJob?.cancel()
-        // 手上有行时是后台刷新 / 换视图：不盖转圈、不清行，读完无声替换。
-        _sessionList.value = _sessionList.value.copy(loading = true, loaded = 0, loadTotal = 0)
-        sessionListJob = viewModelScope.launch {
-            val read = runCatching { sessionLibrary.list(requested, refresh) }
-            // 取消不是「读失败」；被新请求取代也不是（宿主对被取代的加载回 busy）。
-            read.exceptionOrNull()?.let { if (it is CancellationException) throw it }
-            if (generation != sessionListGeneration) return@launch
-            read.fold(
-                onSuccess = { page ->
-                    sessionListLoadedOnce = true
-                    _sessionList.value = _sessionList.value.copy(
-                        rows = page.rows,
-                        total = page.total,
-                        loading = false,
-                        fromCache = false,
-                        streamingPartial = false,
-                        failed = false,
-                        queryError = page.queryError,
-                    )
-                    applyActiveRow()
-                    withContext(Dispatchers.IO) { sessionLibrary.writeCache(requested, page.raw, page.total) }
-                },
-                onFailure = {
-                    // **保留手上那份列表**：读失败不该把已经显示出来的行也拿走。
-                    _sessionList.value = _sessionList.value.copy(loading = false, streamingPartial = false, failed = true)
-                },
-            )
-        }
-    }
+    private fun loadSessionList(refresh: Boolean) = sessionLibraryRepo.load(
+        scope = viewModelScope,
+        refresh = refresh,
+        commandsProvider = { session?.commands },
+        onLoaded = { applyActiveRow() },
+    )
 
-    /** 宿主的 `sessions.progress`：官方 `onProgress(loaded, total, partial)`。 */
-    private fun onSessionLoadProgress(p: app.pi.session.SessionLoadProgress) {
-        val cur = _sessionList.value
-        if (!cur.loading || p.scope != cur.query.scope) return
-        // 已有上次缓存的完整列表时，绝不用 loaded=1 的部分结果把整页替换成 1 条，
-        // 保持缓存完整可见直到扫描结束再无声替换；无缓存首次扫描时则持续接收每一批进度行（1→10→20…）。
-        val adoptPartial = p.rows != null && (cur.rows.isEmpty() || cur.streamingPartial)
-        _sessionList.value = cur.copy(
-            loaded = p.loaded,
-            loadTotal = p.total,
-            rows = if (adoptPartial) p.rows!! else cur.rows,
-            fromCache = if (adoptPartial) false else cur.fromCache,
-            streamingPartial = if (adoptPartial) true else cur.streamingPartial,
-        )
-    }
+    private fun onSessionLoadProgress(p: app.pi.session.SessionLoadProgress) =
+        sessionLibraryRepo.onProgress(p)
 
     /**
      * 官方 `/resume` 的「会话记录的 cwd 在这台设备上不存在」流程（`session-cwd.js`
@@ -936,8 +792,10 @@ class PiSessionViewModel(app: Application) : AndroidViewModel(app) {
 
     data class CwdMissingPrompt(val reason: String, val issue: String?, val action: CwdMissingAction)
 
-    internal val _cwdMissing = MutableStateFlow<CwdMissingPrompt?>(null)
-    val cwdMissing: StateFlow<CwdMissingPrompt?> = _cwdMissing.asStateFlow()
+    internal val _cwdMissing: MutableStateFlow<CwdMissingPrompt?>
+        get() = navOverlayRepo._cwdMissing
+    val cwdMissing: StateFlow<CwdMissingPrompt?>
+        get() = navOverlayRepo.cwdMissing
 
     internal val sessionOpSeq = java.util.concurrent.atomic.AtomicLong(0L)
 
@@ -1013,8 +871,10 @@ class PiSessionViewModel(app: Application) : AndroidViewModel(app) {
      * dark frame and then swap: the composition's first frame read this flow, and
      * the resolved theme only arrived after a file read on `Dispatchers.IO`.
      */
-    internal val _theme = MutableStateFlow(PiResolvedTheme.fallback(systemDark = systemDarkAtStartup(app)))
-    val theme: StateFlow<PiResolvedTheme> = _theme.asStateFlow()
+    internal val _theme: MutableStateFlow<PiResolvedTheme>
+        get() = settingsRepo._theme
+    val theme: StateFlow<PiResolvedTheme>
+        get() = settingsRepo.theme
 
     /**
      * Every theme name the picker may offer, with the file behind it.
@@ -1023,8 +883,10 @@ class PiSessionViewModel(app: Application) : AndroidViewModel(app) {
      * the `themes` setting names neither (`resource-loader.ts:872-880`), so the
      * picker must not be limited to the setting's own list.
      */
-    internal val _themeEntries = MutableStateFlow<List<PiThemeEntry>>(emptyList())
-    val themeEntries: StateFlow<List<PiThemeEntry>> = _themeEntries.asStateFlow()
+    internal val _themeEntries: MutableStateFlow<List<PiThemeEntry>>
+        get() = settingsRepo._themeEntries
+    val themeEntries: StateFlow<List<PiThemeEntry>>
+        get() = settingsRepo.themeEntries
 
     /** The system appearance, remembered so the `a/b` pair can be re-resolved. */
     internal var lastSystemDark: Boolean = true
@@ -3682,102 +3544,28 @@ class PiSessionViewModel(app: Application) : AndroidViewModel(app) {
 
     private var renderInvalidateJob: Job? = null
     private var hostRequestJob: Job? = null
-    internal val _renderRev = MutableStateFlow(0)
+    internal val _renderRev: MutableStateFlow<Int>
+        get() = extensionRenderRepo._renderRev
+    val renderRev: StateFlow<Int>
+        get() = extensionRenderRepo.renderRev
 
-    /** 宿主说「渲染结果变了」时加一；聊天页据此换一个 [ToolRenderer] 实例，卡片的 produceState 就重取。 */
-    val renderRev: StateFlow<Int> = _renderRev.asStateFlow()
+    internal val toolRenderCache get() = extensionRenderRepo.toolRenderCache
+    internal val messageRenderCache get() = extensionRenderRepo.messageRenderCache
+    internal val entryRenderCache get() = extensionRenderRepo.entryRenderCache
+    internal val markdownTransformCache get() = extensionRenderRepo.markdownTransformCache
 
-    internal val toolRenderCache = ToolRendererCache { item, expanded, width ->
-        val commands = session?.commands ?: throw IllegalStateException("no session")
-        commands.renderTool(
-            toolName = item.toolName,
-            toolCallId = item.toolCallId,
-            args = item.args,
-            resultText = if (item.status == ToolStatus.Pending && item.output.isEmpty()) null else item.output,
-            // 已结束取结果的 details，运行中取最新的进度快照（`tool_execution_update.partialResult.details`）。
-            details = item.details ?: item.liveDetails,
-            images = item.images,
-            argsComplete = item.args != null,
-            isError = item.isError,
-            expanded = expanded,
-            isPartial = item.status == ToolStatus.Pending,
-            durationMs = item.durationMs,
-            width = width,
-        )
-    }
+    val messageRenderer: MessageRenderer get() = extensionRenderRepo.messageRenderer
+    val entryRenderer: EntryRenderer get() = extensionRenderRepo.entryRenderer
+    val markdownTransform: MarkdownTransform get() = extensionRenderRepo.markdownTransform
+    val toolRenderer: ToolRenderer get() = extensionRenderRepo.toolRenderer
 
-    internal val messageRenderCache = MessageRendererCache { item, expanded, width ->
-        val commands = session?.commands ?: throw IllegalStateException("no session")
-        commands.renderMessage(item.customType, item.markdown, item.details, expanded, width)
-    }
+    internal val _entryRenderable: MutableStateFlow<Set<String>>
+        get() = extensionRenderRepo._entryRenderable
+    val entryRenderable: StateFlow<Set<String>>
+        get() = extensionRenderRepo.entryRenderable
 
-    /** 扩展自定义消息的渲染入口：没有渲染器 / 宿主不可达回 null，消息回落 markdown。 */
-    val messageRenderer = MessageRenderer { item, expanded ->
-        val width = extensionRenderColumns()
-        runCatching { messageRenderCache.render(item, expanded, width) }.getOrNull()
-    }
-
-    internal val entryRenderCache = EntryRendererCache { item, expanded, width ->
-        val commands = session?.commands ?: throw IllegalStateException("no session")
-        commands.renderEntry(item.customType, item.key, item.data, expanded, width)
-    }
-
-    /** 扩展自定义会话条目的渲染入口（`registerEntryRenderer`）：没有渲染器 / 宿主不可达回 null。 */
-    val entryRenderer = EntryRenderer { item, expanded ->
-        val width = extensionRenderColumns()
-        runCatching { entryRenderCache.render(item, expanded, width) }.getOrNull()
-    }
-
-    internal val _entryRenderable = MutableStateFlow<Set<String>>(emptySet())
-
-    /** 有扩展渲染器的条目 customType：转录里只有这些 `custom` 条目会画出来（pi：没渲染器就不添加任何子组件）。 */
-    val entryRenderable: StateFlow<Set<String>> = _entryRenderable.asStateFlow()
-
-    internal val markdownTransformCache = MarkdownTransformCache { text, type, id, width ->
-        val commands = session?.commands ?: throw IllegalStateException("no session")
-        commands.renderMarkdown(text, type, isStreaming = false, width = width, messageId = id)
-    }
-
-    /** 已完成消息的 markdown 经扩展 transformer 改写；没有 transformer / 宿主不可达就原样返回。 */
-    val markdownTransform = MarkdownTransform { text, type, id ->
-        val width = extensionRenderColumns()
-        runCatching { markdownTransformCache.transform(text, type, id, width) }.getOrDefault(text)
-    }
-
-    /** 转录里新出现的 `custom` 条目类型各问宿主一次「有没有渲染器」，结果驱动 [entryRenderable]。 */
-    private fun probeEntryTypes(transcript: List<TranscriptItem>, changedIndices: List<Int>? = null) {
-        val fresh = if (changedIndices != null) {
-            var list: MutableList<ExtensionEntry>? = null
-            var seen: HashSet<String>? = null
-            for (idx in changedIndices) {
-                val entry = transcript.getOrNull(idx) as? ExtensionEntry ?: continue
-                if (entryRenderCache.known(entry.customType)) continue
-                val set = seen ?: HashSet<String>().also { seen = it }
-                if (set.add(entry.customType)) {
-                    (list ?: mutableListOf<ExtensionEntry>().also { list = it }).add(entry)
-                }
-            }
-            list ?: return
-        } else {
-            transcript.filterIsInstance<ExtensionEntry>()
-                .filter { !entryRenderCache.known(it.customType) }
-                .distinctBy { it.customType }
-        }
-        if (fresh.isEmpty()) return
-        val width = extensionRenderColumns()
-        viewModelScope.launch {
-            for (item in fresh) runCatching { entryRenderCache.render(item, false, width) }
-            val newlyRenderable = fresh.map { it.customType }.filter(entryRenderCache::hasRenderer)
-            if (newlyRenderable.isNotEmpty()) {
-                _entryRenderable.update { it + newlyRenderable }
-            }
-        }
-    }
-
-    /** 工具卡的扩展渲染入口：宿主不可达 / 没有渲染器都回 null，卡片回落通用样式。 */
-    val toolRenderer = ToolRenderer { item, expanded ->
-        runCatching { toolRenderCache.render(item, expanded, extensionRenderColumns()) }.getOrNull()
-    }
+    private fun probeEntryTypes(transcript: List<TranscriptItem>, changedIndices: List<Int>? = null) =
+        extensionRenderRepo.probeEntryTypes(viewModelScope, transcript, changedIndices)
 
 
     /** 键盘 / 文本 → 一个交互式表面（`ctx.ui.custom()` / 工厂 widget）。宿主喂给组件的 `handleInput` 后重绘。 */
@@ -4403,8 +4191,10 @@ class PiSessionViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** 模型选择器打开时预填的搜索词（`/model <词>` 没有精确匹配时）。 */
-    private val _modelPickerSeed = MutableStateFlow("")
-    val modelPickerSeed: StateFlow<String> = _modelPickerSeed.asStateFlow()
+    private val _modelPickerSeed: MutableStateFlow<String>
+        get() = navOverlayRepo._modelPickerSeed
+    val modelPickerSeed: StateFlow<String>
+        get() = navOverlayRepo.modelPickerSeed
 
     fun seedModelPicker(text: String) {
         _modelPickerSeed.value = text
@@ -4536,33 +4326,26 @@ class PiSessionViewModel(app: Application) : AndroidViewModel(app) {
      *    still queued is skipped instead of being executed.
      */
     fun requestMentions(prefix: String) {
-        val id = ++mentionRequestId
+        val id = autocompleteRepo.nextMentionSeq()
         viewModelScope.launch {
-            val answer = mentionSource.query(prefix) { id != mentionRequestId }
-            if (id != mentionRequestId) return@launch
+            val answer = mentionSource.query(prefix) { id != autocompleteRepo.currentMentionSeq() }
+            if (id != autocompleteRepo.currentMentionSeq()) return@launch
             when (answer) {
-                // Superseded between the run and this line; the id check above is the
-                // authority, this branch only keeps the `when` exhaustive.
                 null -> Unit
 
                 is MentionLookup.Candidates -> {
-                    lastMentionFailure = null
+                    autocompleteRepo.lastMentionFailure = null
                     _state.update { s ->
                         s.copy(mentions = MentionList(query = prefix, items = answer.items))
                     }
                 }
 
                 is MentionLookup.Unavailable -> {
-                    // The lookup did not happen, so no list may stay on screen claiming to
-                    // be one — and the reason is said **once per distinct failure**: the
-                    // composer asks on a 150 ms debounce, and one notice per keystroke
-                    // would bury the message the user needs to read. Cleared when a lookup
-                    // succeeds, so a later failure of the same shape is reported again.
                     if (_state.value.mentions != null) {
                         _state.update { s -> s.copy(mentions = null) }
                     }
-                    if (lastMentionFailure != answer.sentence) {
-                        lastMentionFailure = answer.sentence
+                    if (autocompleteRepo.lastMentionFailure != answer.sentence) {
+                        autocompleteRepo.lastMentionFailure = answer.sentence
                         pushNotice(answer.sentence, Notice.Tone.Warning)
                     }
                 }
@@ -4570,42 +4353,33 @@ class PiSessionViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private var argCompletionId = 0
-
-    /**
-     * 向扩展命令要参数候选（pi 的 `getArgumentCompletions`）。后发先至：旧请求的应答一律丢弃；
-     * 失败不弹通知（补全是锦上添花，扩展里抛了就当没有候选）。
-     */
     fun requestArgCompletions(name: String, prefix: String) {
-        val id = ++argCompletionId
+        val id = autocompleteRepo.nextArgSeq()
         val engine = session ?: return
         val api = this.api ?: return
         viewModelScope.launch {
             if (!awaitServing(engine)) return@launch
             val items = runCatching { api.getCommandCompletions(name, prefix) }.getOrNull() ?: return@launch
-            if (id != argCompletionId) return@launch
+            if (id != autocompleteRepo.currentArgSeq()) return@launch
             _state.update { s -> s.copy(argCompletions = ArgCompletions(name, prefix, items)) }
         }
     }
 
     fun dismissArgCompletions() {
-        argCompletionId++
+        autocompleteRepo.nextArgSeq()
         if (_state.value.argCompletions != null) {
             _state.update { s -> s.copy(argCompletions = null) }
         }
     }
 
-    private var extCompletionId = 0
-
-    /** 查询扩展通过 `ctx.ui.addAutocompleteProvider` 注册的补全候选（`ui.autocomplete`）。 */
     fun requestExtensionAutocomplete(draft: String, cursorOffset: Int = draft.length) {
-        val id = ++extCompletionId
+        val id = autocompleteRepo.nextExtSeq()
         val commands = session?.commands ?: return
         val clamped = cursorOffset.coerceIn(0, draft.length)
         viewModelScope.launch {
             val (lines, cursorLine, cursorCol) = lineColOf(draft, clamped)
             val reply = runCatching { commands.uiAutocomplete(lines, cursorLine, cursorCol) }.getOrNull() ?: return@launch
-            if (id != extCompletionId) return@launch
+            if (id != autocompleteRepo.currentExtSeq()) return@launch
             _state.update { s -> s.copy(
                 extCompletions = if (reply.items.isNotEmpty()) {
                     ExtensionCompletions(draft = draft, cursorOffset = clamped, prefix = reply.prefix, items = reply.items)
@@ -4682,15 +4456,14 @@ class PiSessionViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun dismissExtensionAutocomplete() {
-        extCompletionId++
+        autocompleteRepo.nextExtSeq()
         if (_state.value.extCompletions != null) {
             _state.update { s -> s.copy(extCompletions = null) }
         }
     }
 
-    /** Close the mention list: the token stopped being a mention, or the screen left. */
     fun dismissMentions() {
-        mentionRequestId++
+        autocompleteRepo.nextMentionSeq()
         if (_state.value.mentions != null) {
             _state.update { s -> s.copy(mentions = null) }
         }
@@ -4796,42 +4569,21 @@ class PiSessionViewModel(app: Application) : AndroidViewModel(app) {
      * 走它。[discardPendingNav] 把它推到 [navIssued]，于是"关掉覆盖层"同时作废**所有
      * 还没落地的请求** —— 一条请求最多被处理一次，而且关掉之后永远不会再被处理。
      */
-    private var navIssued = 0L
-    private var navHandled = 0L
-
-    /** Ask `PiRoot` to change destination, raise an overlay, or focus a screen. */
     fun requestNav(request: NavRequest) {
-        navIssued += 1
-        _state.update { s -> s.copy(navRequest = request, navSeq = navIssued) }
+        val seq = navOverlayRepo.issueNavSeq()
+        _state.update { s -> s.copy(navRequest = request, navSeq = seq) }
     }
 
-    /**
-     * 领取 [seq] 这条请求的处理权 —— **只对还没被处理、也没被作废的请求返回一次 `true`**。
-     *
-     * `PiRoot` 先问这一句，再执行请求：关掉覆盖层之后才轮到的那条请求会在这里被拒
-     * （[discardPendingNav] 已经把高水位推过去了），所以"点叉就退出"由构造保证。
-     */
     fun claimNav(seq: Long): Boolean {
-        if (seq <= navHandled || seq > navIssued) return false
-        navHandled = seq
+        if (!navOverlayRepo.claimNavSeq(seq)) return false
         if (_state.value.navSeq == seq) {
             _state.update { s -> s.copy(navRequest = null) }
         }
         return true
     }
 
-    /**
-     * 覆盖层此刻是否显示、显示哪一屏 —— **单独一条流，绝不放进 `UiState`**。
-     *
-     * 用户的要求是硬的：「点叉就必须退出，**不管打断还是怎么的**，不能给我拉回来。」
-     * 于是"覆盖层开着"这件事只能由 [raiseOverlay] / [closeOverlay] 这一对动作拥有。
-     * 为什么必须与 `UiState` 分开：`_state.value = _state.value.copy(...)` 有七十多处，
-     * 任何一次晚到的写、任何一份 restored state / 过期快照都可能把"覆盖层开着"再送回
-     * 来 —— 而这条流它们一个都碰不到。[closeOverlay] 之后，只有**新的** [raiseOverlay]
-     * 能让它再显示；排队中的导航请求同时被 [discardPendingNav] 作废。
-     */
-    private val _overlay = MutableStateFlow<OverlayState?>(null)
-    val overlay: StateFlow<OverlayState?> = _overlay.asStateFlow()
+    val overlay: StateFlow<OverlayState?>
+        get() = navOverlayRepo.overlay
 
     /** Incoming payload shared from another Android app via `ACTION_SEND` / `ACTION_SEND_MULTIPLE`. */
     data class IncomingShare(
@@ -4840,50 +4592,27 @@ class PiSessionViewModel(app: Application) : AndroidViewModel(app) {
         val uris: List<android.net.Uri>,
     )
 
-    private val shareSeq = java.util.concurrent.atomic.AtomicLong(0L)
-    private val _pendingShare = MutableStateFlow<IncomingShare?>(null)
-    val pendingShare: StateFlow<IncomingShare?> = _pendingShare.asStateFlow()
+    val pendingShare: StateFlow<IncomingShare?>
+        get() = navOverlayRepo.pendingShare
 
-    fun enqueueIncomingShare(text: String?, uris: List<android.net.Uri>) {
-        val cleanText = text?.trim()?.takeIf { it.isNotEmpty() }
-        if (cleanText == null && uris.isEmpty()) return
-        _pendingShare.value = IncomingShare(
-            id = shareSeq.incrementAndGet(),
-            text = cleanText,
-            uris = uris,
-        )
-    }
+    fun enqueueIncomingShare(text: String?, uris: List<android.net.Uri>) =
+        navOverlayRepo.enqueueIncomingShare(text, uris)
 
-    fun consumeIncomingShare(id: Long) {
-        if (_pendingShare.value?.id == id) {
-            _pendingShare.value = null
+    fun consumeIncomingShare(id: Long) =
+        navOverlayRepo.consumeIncomingShare(id)
+
+    fun raiseOverlay(slot: OverlaySlot, view: OverlayView) =
+        navOverlayRepo.raiseOverlay(slot, view)
+
+    fun closeOverlay() {
+        navOverlayRepo.closeOverlay()
+        if (_state.value.navRequest != null) {
+            _state.update { s -> s.copy(navRequest = null) }
         }
     }
 
-    /** 举起覆盖层；重复调用就是改 [OverlayState.view]（覆盖层开着时再来一次 `/tree`）。 */
-    fun raiseOverlay(slot: OverlaySlot, view: OverlayView) {
-        _overlay.value = OverlayState(slot, view)
-    }
-
-    /**
-     * 关掉覆盖层 —— **并且作废排队中的导航请求**。
-     *
-     * 两件事必须一起做：请求是在 `PiRoot` 的效果体里落地的，而效果体要等下一帧才跑，
-     * 所以一条已经点下去的 `SessionTree` 可能在 ✕ 之后才轮到（用户读数：消息越多越明显、
-     * 有时要等一秒多，于是"点出去 1 秒内又被拉回来"）。关掉之后它再也过不了
-     * [claimNav]，覆盖层也不会再显示。
-     */
-    fun closeOverlay() {
-        _overlay.value = null
-        discardPendingNav()
-    }
-
-    /**
-     * 作废**所有尚未落地**的导航请求：用户把覆盖层关掉了，`PiRoot` 里那条排着队、
-     * 还没跑到的效果不许再执行（见 [navIssued] 的 KDoc）。
-     */
     fun discardPendingNav() {
-        navHandled = navIssued
+        navOverlayRepo.discardPendingNav()
         if (_state.value.navRequest != null) {
             _state.update { s -> s.copy(navRequest = null) }
         }

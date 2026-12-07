@@ -11,6 +11,7 @@ import app.pi.i18n.PiLocale
 import app.pi.i18n.PiStrings
 import app.pi.runtime.PiCrashStore
 import app.pi.service.PiEngineService
+import app.pi.di.PiAppContainer
 
 /**
  * Process-wide entry point.
@@ -19,6 +20,9 @@ import app.pi.service.PiEngineService
  * here (see `PiWebViewBootstrap.ensureWholeDocumentDraw()` for lazy one-time WebView setup).
  */
 class PiApplication : Application() {
+
+    /** Process-wide lazy dependency container (zero cold-start cost). */
+    val container: PiAppContainer by lazy { PiAppContainer(this) }
 
     override fun onCreate() {
         super.onCreate()
