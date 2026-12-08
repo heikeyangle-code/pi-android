@@ -263,7 +263,38 @@ object DeviceBridgeController {
      * (`/usr/local/bin/pimedia`) and native Termux (`$PREFIX/bin/pimedia`) plus `agentDir/bin`,
      * and extracts built-in HyperFrames + Android Media skills for `resources_discover`.
      */
+    private val BUILTIN_SKILL_NAMES = listOf(
+        "hyperframes",
+        "hyperframes-registry",
+        "media-audio-sfx",
+        "slideshow",
+        "reverse-any-video",
+        "style-sampling",
+        "android-media",
+    )
+
+    private const val MEDIA_V2_ASSETS_STAMP = "pi-media-v2-skills-20261208-v3"
+
     private fun publishMediaV2Assets(context: Context, paths: PiPaths): List<String> {
+        val appContext = context.applicationContext
+        val layout = paths.layout()
+        val stampFile = File(layout.hostAgentDir, ".builtin-skills/.skills-stamp")
+        val alreadyStaged = runCatching { stampFile.readText().trim() == MEDIA_V2_ASSETS_STAMP }.getOrDefault(false)
+        if (!alreadyStaged) {
+            // Stage asynchronously on a background daemon thread so DeviceBridgeController.start()
+            // never blocks Pi cold startup on APK asset I/O.
+            Thread({
+                stageMediaV2AssetsSync(appContext, paths)
+                runCatching { refreshTokenSnapshot(appContext) }
+            }, "pi-media-v2-stage").apply {
+                isDaemon = true
+                start()
+            }
+        }
+        return resolveGuestSkillPaths(paths)
+    }
+
+    private fun stageMediaV2AssetsSync(context: Context, paths: PiPaths) {
         // 1. Stage pimedia CLI
         runCatching {
             val cliBytes = context.assets.open("pi-media-v2/pimedia.mjs").use { it.readBytes() }
@@ -280,10 +311,7 @@ object DeviceBridgeController {
                 }
             }
         }
-        // 2. Recursively stage all built-in skills (HyperFrames full suite, registry,
-        //    frame presets, 20 offline SFX MP3s, slideshow, reverse-any-video, style-sampling,
-        //    and android-media) into every layout's agentDir/.builtin-skills/ with a fast stamp check.
-        val skillsStamp = "pi-media-v2-skills-20261208-v2"
+        // 2. Recursively stage all built-in skills into every layout's agentDir/.builtin-skills/
         val agentDirs = buildList {
             add(paths.agentDir)
             for (layout in paths.allLayouts()) {
@@ -297,21 +325,27 @@ object DeviceBridgeController {
                 val targetRoot = File(dir, ".builtin-skills")
                 val stampFile = File(targetRoot, ".skills-stamp")
                 val currentStamp = runCatching { stampFile.readText().trim() }.getOrNull()
-                if (currentStamp != skillsStamp) {
+                if (currentStamp != MEDIA_V2_ASSETS_STAMP) {
                     extractAssetTree(context.assets, "pi-media-v2/skills", targetRoot)
                     targetRoot.mkdirs()
-                    stampFile.writeText(skillsStamp)
+                    stampFile.writeText(MEDIA_V2_ASSETS_STAMP)
                 }
             }
         }
-        return resolveGuestSkillPaths(paths)
     }
 
+    /**
+     * Return explicit SKILL.md paths (7 files) instead of the root `.builtin-skills/` directory
+     * so Pi 1.8.0's ResourceLoader does not recursively crawl 125+ nested preset/SFX/reference
+     * files through PRoot syscalls on every cold launch.
+     */
     private fun resolveGuestSkillPaths(paths: PiPaths): List<String> {
         val layout = paths.layout()
-        val hostDir = File(layout.hostAgentDir, ".builtin-skills")
-        if (!hostDir.isDirectory) return emptyList()
-        return listOf("${layout.guestAgentDir}/.builtin-skills")
+        val hostRoot = File(layout.hostAgentDir, ".builtin-skills")
+        val guestRoot = "${layout.guestAgentDir}/.builtin-skills"
+        return BUILTIN_SKILL_NAMES.mapNotNull { name ->
+            if (File(hostRoot, "$name/SKILL.md").isFile) "$guestRoot/$name/SKILL.md" else null
+        }
     }
 
     private fun extractAssetTree(

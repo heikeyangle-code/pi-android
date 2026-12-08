@@ -1,11 +1,12 @@
 /**
  * Thin authenticated HTTP client for the Pi Android Media v2 & Device Bridge (127.0.0.1:3175).
- * Reads `device-bridge.json` (with 0-HTTP cold-start `usableCapabilities` and `skillPaths`)
- * and polls async render/shizuku jobs with AbortSignal cancellation.
+ * Reads `device-bridge.json` (with 0-HTTP cold-start `usableCapabilities` and `skillPaths`),
+ * polls async render/shizuku jobs with AbortSignal cancellation, and loads inline Pi ImageContent
+ * blocks for rendered frames/screenshots.
  */
-import { readFile } from "node:fs/promises";
+import { readFile, stat } from "node:fs/promises";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { extname, join } from "node:path";
 
 export interface BridgeConfig {
 	port: number;
@@ -41,6 +42,52 @@ export interface JobStatus {
 	stage: string;
 	output?: Record<string, unknown>;
 	error?: string;
+}
+
+export interface InlineImageContent {
+	type: "image";
+	data: string;
+	mimeType: string;
+}
+
+export interface InlineImageLoadResult {
+	image: InlineImageContent | null;
+	skipReason?: string;
+}
+
+const IMAGE_MIME_MAP: Record<string, string> = {
+	".png": "image/png",
+	".jpg": "image/jpeg",
+	".jpeg": "image/jpeg",
+	".webp": "image/webp",
+	".gif": "image/gif",
+};
+
+export async function loadInlineImageWithReason(
+	filePath: string | undefined,
+	maxBytes = 2 * 1024 * 1024,
+): Promise<InlineImageLoadResult> {
+	if (!filePath || typeof filePath !== "string") {
+		return { image: null, skipReason: "missing image output path" };
+	}
+	const ext = extname(filePath).toLowerCase();
+	const mimeType = IMAGE_MIME_MAP[ext];
+	if (!mimeType) {
+		return { image: null, skipReason: `unsupported inline image format '${ext || "(none)"}' (${filePath})` };
+	}
+	try {
+		const info = await stat(filePath);
+		if (!info.isFile()) return { image: null, skipReason: `not a regular file (${filePath})` };
+		if (info.size <= 0) return { image: null, skipReason: `empty image file (${filePath})` };
+		if (info.size > maxBytes) {
+			const mb = (info.size / (1024 * 1024)).toFixed(2);
+			return { image: null, skipReason: `image too large to inline (${mb} MiB): ${filePath}` };
+		}
+		const buf = await readFile(filePath);
+		return { image: { type: "image", data: buf.toString("base64"), mimeType } };
+	} catch (err) {
+		return { image: null, skipReason: err instanceof Error ? err.message : String(err) };
+	}
 }
 
 export class BridgeError extends Error {

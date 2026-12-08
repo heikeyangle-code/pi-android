@@ -712,16 +712,13 @@ object PiFrameProducer {
 
                 if (zeroCopyUsed) {
                     val (prevSeq, latch) = extInput.armWaiter()
-                    val unchanged = hasDrawnFirst && seekHyperFrames(host.webView, tMs)
+                    val unchanged = seekAndCommitFrame(host.webView, tMs, allowUnchanged = hasDrawnFirst)
                     if (unchanged) {
                         dedupHits++
                         // Zero-copy GPU texture reuse: blit the already-bound OES frame directly.
                         blitter.drawExternalTexture(extInput, ptsUs)
                     } else {
-                        if (!hasDrawnFirst) seekHyperFrames(host.webView, tMs)
-                        waitVisualCommit(host.webView)
-                        mainHandler.post { host.webView.invalidate() }
-                        extInput.awaitFrame(prevSeq, latch, timeoutMs = 400L)
+                        extInput.awaitFrame(prevSeq, latch, timeoutMs = 120L)
                         blitter.drawExternalTexture(extInput, ptsUs)
                         hasDrawnFirst = true
                     }
@@ -1048,8 +1045,12 @@ object PiFrameProducer {
                 (document.body || document.documentElement).appendChild(svg);
                 return svg;
               }
+              var _hasGraded = null;
               function applyColorGrading() {
+                if (_hasGraded === false) return;
                 var graded = document.querySelectorAll('[data-color-grading]');
+                if (_hasGraded === null) _hasGraded = graded.length > 0;
+                if (!_hasGraded) return;
                 for (var gIdx = 0; gIdx < graded.length; gIdx++) {
                   var el = graded[gIdx];
                   var raw = el.getAttribute('data-color-grading');
@@ -1226,6 +1227,29 @@ object PiFrameProducer {
         } else {
             "$shim\n$html"
         }
+    }
+
+    private fun seekAndCommitFrame(wv: WebView, timeMs: Long, allowUnchanged: Boolean): Boolean {
+        val latch = CountDownLatch(1)
+        val unchangedRef = AtomicReference(false)
+        mainHandler.post {
+            wv.evaluateJavascript("window.__piSeek($timeMs)") { value ->
+                val isUnchanged = allowUnchanged && value?.trim('"') == "unchanged"
+                if (isUnchanged) {
+                    unchangedRef.set(true)
+                    latch.countDown()
+                } else {
+                    wv.postVisualStateCallback(System.nanoTime(), object : WebView.VisualStateCallback() {
+                        override fun onComplete(requestId: Long) {
+                            wv.invalidate()
+                            latch.countDown()
+                        }
+                    })
+                }
+            }
+        }
+        latch.await(1500L, TimeUnit.MILLISECONDS)
+        return unchangedRef.get()
     }
 
     private fun seekHyperFrames(wv: WebView, timeMs: Long): Boolean {
