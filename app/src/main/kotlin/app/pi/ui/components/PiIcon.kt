@@ -1,19 +1,15 @@
 package app.pi.ui.components
 
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import app.pi.ui.theme.PiMotion
 import app.pi.ui.theme.PiTheme
 
 /**
@@ -81,8 +77,7 @@ fun piIconTint(
  *
  * @param contentDescription `null` **only** when the icon is decorative and the
  *   text next to it already says what it means. An icon that is the only content
- *   of a tappable thing must have one — use [PiIconButton] for those, which makes
- *   the description part of the call.
+ *   of a tappable thing must have one so screen readers can announce it.
  */
 @Composable
 fun PiIcon(
@@ -100,47 +95,3 @@ fun PiIcon(
     )
 }
 
-/**
- * A tappable icon.
- *
- * Every affordance an icon button needs, in one place: the press scale, the
- * semantic haptic, the button role, and — the part that was missing most often —
- * a **required** content description, because an icon-only control without one is
- * invisible to a screen reader.
- *
- * The visual box stays exactly the size the caller asks for; the touch target is
- * the caller's own layout's business, because growing it here would silently
- * change the height of the top bar and the composer tool row.
- */
-@Composable
-fun PiIconButton(
-    icon: ImageVector,
-    contentDescription: String,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-    size: PiIconSize = PiIconSize.Tile,
-    tint: Color = piIconTint(),
-    enabled: Boolean = true,
-    haptic: PiHaptic = PiHaptic.Tick,
-) {
-    Box(
-        modifier = modifier
-            .size(size.box)
-            .piClickable(
-                enabled = enabled,
-                role = Role.Button,
-                onClickLabel = contentDescription,
-                pressedScale = PiMotion.pressScaleStrong,
-                haptic = haptic,
-                onClick = onClick,
-            ),
-        contentAlignment = Alignment.Center,
-    ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = contentDescription,
-            tint = if (enabled) tint else PiTheme.palette.dim,
-            modifier = Modifier.size(size.glyph),
-        )
-    }
-}

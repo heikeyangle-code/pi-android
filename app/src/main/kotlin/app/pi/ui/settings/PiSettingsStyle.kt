@@ -218,18 +218,7 @@ internal fun Modifier.settingsPageTopInset(contentPadding: PaddingValues): Modif
  *
  * `outlineVariant` 就是 `borderMuted.copy(alpha = 0.55f)`（`PiPalette.colorScheme()`），
  * 所以这里直接用它，不再自造一个透明度。
- */@Composable
-internal fun PiSettingsHairline(inset: Dp = PiSettingsMetrics.dividerInset) {
-    HorizontalDivider(
-        modifier = Modifier.padding(start = inset),
-        // 0.5dp：卡内的线比页面级的分栏更细（与工作区那一版同一条规矩）。
-        // 1dp 的不透明线在一块只比页面亮 6% 的卡上，深色主题里会读成一条压过卡片的黑线。
-        thickness = PiSpacing.hairlineThin,
-        color = MaterialTheme.colorScheme.outlineVariant,
-    )
-}
-
-
+ */
 /**
  * 设置面唯一的一种卡：圆角 10、`surfaceContainerLow` 底、1px `outlineVariant` 描边，
  * 左右各留 14px 页边（v2 的 `Card` 是 `margin:0 14px`）。
@@ -266,26 +255,6 @@ internal fun PiSettingsCard(
     ) {
         content()
     }
-}
-
-@Composable
-internal fun PiSettingsChip(
-    text: String,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-    active: Boolean = false,
-    glyph: String? = null,
-    /** 忙碌的行（例如正在安装）上置灰并吞掉点击，避免“看着能点却没反应”。 */
-    enabled: Boolean = true,
-) {
-    app.pi.ui.components.PiChip(
-        text = text,
-        onClick = onClick,
-        modifier = modifier,
-        selected = active,
-        glyph = glyph,
-        enabled = enabled,
-    )
 }
 
 @Composable
@@ -341,21 +310,6 @@ internal fun PiSettingsEffectiveBadge(
         EffectiveKind.RestartApp -> tr("需重启", "Restart app") to palette.warning
     }
     PiSettingsBadge(label = label, tone = tone, modifier = modifier)
-}
-
-@Composable
-internal fun PiSettingsSwitch(
-    checked: Boolean,
-    onCheckedChange: ((Boolean) -> Unit)?,
-    modifier: Modifier = Modifier,
-    enabled: Boolean = true,
-) {
-    app.pi.ui.components.PiSwitch(
-        checked = checked,
-        onCheckedChange = onCheckedChange,
-        modifier = modifier,
-        enabled = enabled,
-    )
 }
 
 /**

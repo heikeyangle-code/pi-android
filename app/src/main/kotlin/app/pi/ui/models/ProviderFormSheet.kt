@@ -53,7 +53,6 @@ import app.pi.ui.components.piClickable
 import app.pi.ui.components.piInteractiveSurface
 import app.pi.ui.components.piSurface
 import app.pi.ui.settings.McpSegmentedTrack
-import app.pi.ui.settings.PiSettingsChip
 import app.pi.ui.settings.PiSettingsDialog
 import app.pi.ui.settings.PiSettingsMetrics
 import app.pi.ui.settings.PiSettingsToggleRow
@@ -62,6 +61,8 @@ import app.pi.ui.theme.PiSpacing
 import app.pi.ui.theme.PiTheme
 import kotlinx.coroutines.launch
 import androidx.compose.ui.semantics.Role
+import app.pi.ui.components.PiSearchField
+import app.pi.ui.components.PiChip
 
 /** 内置供应商参考信息与外层凭据状态（从已加载的 SDK 状态透传，避免表单误导）。 */
 internal data class BuiltinProviderHint(
@@ -257,9 +258,9 @@ internal fun ProviderFormSheet(
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
                             for (c in COMMON_APIS) {
-                                PiSettingsChip(
+                                PiChip(
                                     text = c.label,
-                                    active = f.api == c.api,
+                                    selected = f.api == c.api,
                                     onClick = {
                                         // 再次点击当前已选协议可取消选择，恢复留空。
                                         f = f.copy(api = if (f.api == c.api) "" else c.api)
@@ -734,9 +735,9 @@ internal fun ProviderFormSheet(
                                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                                         ) {
                                             ProviderForm.MODEL_THINKING_LEVELS.forEach { lvl ->
-                                                PiSettingsChip(
+                                                PiChip(
                                                     text = thinkingLabelOf(lvl),
-                                                    active = lvl in effectiveLevels,
+                                                    selected = lvl in effectiveLevels,
                                                     onClick = {
                                                         updateModel(i) {
                                                             it.copy(
@@ -1077,9 +1078,9 @@ private fun CompatEditorFields(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 COMMON_THINKING_FORMATS.forEach { (value, label) ->
-                    PiSettingsChip(
+                    PiChip(
                         text = label,
-                        active = compat.thinkingFormat == value,
+                        selected = compat.thinkingFormat == value,
                         onClick = { onChange(compat.copy(thinkingFormat = value)) },
                     )
                 }
@@ -1276,7 +1277,7 @@ private fun ProbeModelsPickerSheet(
             }
 
             if (result.models.size >= 5) {
-                ModelsSearchBar(
+                PiSearchField(
                     value = query,
                     onValueChange = { query = it },
                     placeholder = tr("搜索模型 ID 或名称", "Filter by model ID or name"),
@@ -1293,14 +1294,14 @@ private fun ProbeModelsPickerSheet(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     if (hasExistingOverlap) {
-                        PiSettingsChip(
+                        PiChip(
                             text = tr("全部 (${result.models.size})", "All (${result.models.size})"),
-                            active = !onlyNew,
+                            selected = !onlyNew,
                             onClick = { onlyNew = false },
                         )
-                        PiSettingsChip(
+                        PiChip(
                             text = tr("未添加 ($availableCount)", "New ($availableCount)"),
-                            active = onlyNew,
+                            selected = onlyNew,
                             onClick = { onlyNew = true },
                         )
                     } else {

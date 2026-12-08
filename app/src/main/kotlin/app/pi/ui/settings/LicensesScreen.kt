@@ -27,6 +27,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import app.pi.ui.components.rememberPiClipboard
 import androidx.compose.ui.unit.dp
+import app.pi.ui.components.PiSearchField
 
 /**
  * Third-party licence notices for what this app distributes.
@@ -124,7 +125,7 @@ fun LicensesScreen(
             ),
         ) {
             item(key = "license-search", contentType = "search_bar") {
-                app.pi.ui.models.ModelsSearchBar(
+                PiSearchField(
                     value = query,
                     onValueChange = { query = it },
                     placeholder = tr("搜索组件或协议名称", "Search package or license"),

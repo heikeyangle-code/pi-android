@@ -107,6 +107,7 @@ fun PiTextField(
                     borderColor = borderColor,
                     borderWidth = borderWidth,
                 )
+                .then(if (!focused) Modifier.piTrackRecess(shape, isDark = PiTheme.isDark) else Modifier)
                 .padding(horizontal = 12.dp, vertical = 10.dp),
             verticalAlignment = if (singleLine) Alignment.CenterVertically else Alignment.Top,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -163,7 +164,7 @@ fun PiSearchField(
     onValueChange: (String) -> Unit,
     placeholder: String,
     modifier: Modifier = Modifier,
-    minHeight: Dp = 42.dp,
+    minHeight: Dp = 40.dp,
     containerColor: Color = MaterialTheme.colorScheme.surfaceContainerLow,
 ) {
     PiTextField(

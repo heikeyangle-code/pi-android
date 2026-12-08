@@ -54,7 +54,6 @@ import app.pi.ui.settings.PiInlineSegmentRow
 import app.pi.ui.settings.PiSetting
 import app.pi.ui.settings.PiSettingEditorSheet
 import app.pi.ui.settings.PiSettingsCatalog
-import app.pi.ui.settings.PiSettingsChip
 import app.pi.ui.settings.PiSettingsEntryRow
 import app.pi.ui.settings.PiSettingsMetrics
 import app.pi.ui.settings.PiSettingsStore
@@ -75,6 +74,8 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import app.pi.ui.components.PiSkeletonCard
 import app.pi.ui.components.rememberPiShimmerPhase
+import app.pi.ui.components.PiSearchField
+import app.pi.ui.components.PiChip
 
 /**
  * 模型、供应商与推理设置（100% 对齐 Pi 1.6.1 `ModelRuntime` 单一供应商注册表与 `SettingsManager` 语义）：
@@ -432,9 +433,9 @@ fun ModelsScreen(
                                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                                     ) {
                                         d.thinkingLevels.forEach { level ->
-                                            PiSettingsChip(
+                                            PiChip(
                                                 text = thinkingLabel(level),
-                                                active = d.thinkingLevel == level,
+                                                selected = d.thinkingLevel == level,
                                                 onClick = { selectSessionThinking(level) },
                                             )
                                         }
@@ -508,7 +509,7 @@ fun ModelsScreen(
                             }
                         },
                     )
-                    ModelsSearchBar(
+                    PiSearchField(
                         value = query,
                         onValueChange = { query = it },
                         placeholder = tr("搜索供应商（如 Anthropic、ChatGPT、OpenRouter、DeepSeek…）", "Search providers (Anthropic, ChatGPT, OpenRouter, DeepSeek…)"),
@@ -524,9 +525,9 @@ fun ModelsScreen(
                         ProviderFilter.entries.forEach { f ->
                             val count = unified.counts.countOf(f)
                             if (f == ProviderFilter.All || count > 0 || filter == f) {
-                                PiSettingsChip(
+                                PiChip(
                                     text = "${f.label} · $count",
-                                    active = filter == f,
+                                    selected = filter == f,
                                     onClick = { filter = f },
                                 )
                             }
@@ -711,11 +712,11 @@ fun ModelsScreen(
                                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 ) {
                                     defaultLevels.forEach { lvl ->
-                                        PiSettingsChip(
+                                        PiChip(
                                             text = thinkingLabel(lvl),
-                                            active = defaultThinkingValue == lvl,
+                                            selected = defaultThinkingValue == lvl,
                                             onClick = {
-                                                if (defaultThinkingValue == lvl) return@PiSettingsChip
+                                                if (defaultThinkingValue == lvl) return@PiChip
                                                 val h = host()
                                                 if (h != null) {
                                                     scope.launch {

@@ -155,6 +155,10 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import app.pi.ui.components.PiCardGroupMetrics
+import app.pi.ui.components.PiCardGroupPosition
+import app.pi.ui.components.PiCardGroupRow
+import app.pi.ui.components.PiSheetChromeMetrics
 
 /** Target file to open in [WorkspaceViewer]. */
 internal data class WorkspaceViewerTarget(
@@ -1835,7 +1839,16 @@ private fun ArchivePreviewBody(
             contentPadding = PaddingValues(vertical = 10.dp),
         ) {
             itemsIndexed(opened.entries, key = { idx, item -> "zip:$idx:${item.path}" }, contentType = { _, _ -> "archive_entry" }) { idx, item ->
-                WsCardSlice(index = idx, lastIndex = opened.entries.lastIndex, hairlineStart = WsIconHairlineStart) {
+                PiCardGroupRow(
+                    position = PiCardGroupPosition.of(idx, (opened.entries.lastIndex) + 1),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = PiSettingsMetrics.pageHorizontal)
+                        .padding(top = if (idx > 0) PiCardGroupMetrics.itemGap else 0.dp),
+                    containerColor = if (LocalInsideWsSheet.current) PiSheetChromeMetrics.sheetCardBg else MaterialTheme.colorScheme.surfaceContainerLow,
+                    lightweight = true,
+                    contentPadding = PaddingValues(0.dp),
+                ) {
                     val leaf = item.path.trimEnd('/').substringAfterLast('/').ifEmpty { item.path }
                     val kind = if (item.isDirectory) {
                         WorkspaceEntryKind.Directory

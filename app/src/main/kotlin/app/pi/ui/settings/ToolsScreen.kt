@@ -44,6 +44,8 @@ import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonPrimitive
 import app.pi.ui.components.PiCardGroup
+import app.pi.ui.components.PiSearchField
+import app.pi.ui.components.PiSwitch
 
 private val BUILTIN_CORE_TOOLS = setOf("read", "bash", "edit", "write", "grep", "find", "ls", "powershell")
 private val BUILTIN_EXT_TOOLS = setOf("codemode", "tool_search", "mcp")
@@ -303,7 +305,7 @@ internal fun ToolsScreen(
                         },
                     )
                     if (list.size > 8) {
-                        app.pi.ui.models.ModelsSearchBar(
+                        PiSearchField(
                             value = query,
                             onValueChange = { query = it },
                             placeholder = tr("搜索工具名、描述或来源", "Search tool name, description, or source"),
@@ -595,7 +597,7 @@ private fun ToolGroupCard(
                                 )
                             }
                         }
-                        PiSettingsSwitch(
+                        PiSwitch(
                             checked = tool.active,
                             enabled = togglingName == null,
                             onCheckedChange = { on -> onToggle(tool, on) },

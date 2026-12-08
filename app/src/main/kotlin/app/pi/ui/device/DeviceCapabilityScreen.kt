@@ -75,9 +75,7 @@ import app.pi.ui.components.piSurface
 import app.pi.ui.rememberPiScreenVisible
 import app.pi.ui.settings.PiSettingsCard
 import app.pi.ui.settings.PiSettingsCardShape
-import app.pi.ui.settings.PiSettingsHairline
 import app.pi.ui.settings.PiSettingsMetrics
-import app.pi.ui.settings.PiSettingsSwitch
 import app.pi.ui.settings.settingsPageTopInset
 import app.pi.ui.theme.PiMotion
 import app.pi.ui.theme.PiSpacing
@@ -86,6 +84,8 @@ import app.pi.ui.theme.piStagger
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import app.pi.ui.components.PiSwitch
+import androidx.compose.material3.HorizontalDivider
 
 /**
  * 原生媒体与 GPU 渲染能力控制台：
@@ -489,7 +489,11 @@ fun DeviceCapabilityScreen(
                             ) + fadeOut(PiMotion.tweenFast()),
                         ) {
                             Column {
-                                PiSettingsHairline()
+                                HorizontalDivider(
+                                    modifier = Modifier.padding(start = PiSettingsMetrics.dividerInset),
+                                    thickness = PiSpacing.hairlineThin,
+                                    color = PiTheme.palette.borderMuted.copy(alpha = 0.45f),
+                                )
                                 Column(
                                     modifier = Modifier.fillMaxWidth().padding(16.dp),
                                     verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -582,7 +586,7 @@ private fun CapabilityGroupCard(
                         color = if (badgeOk) palette.success else palette.warning,
                     )
                 }
-                PiSettingsSwitch(
+                PiSwitch(
                     checked = state.enabled,
                     onCheckedChange = onToggle,
                 )

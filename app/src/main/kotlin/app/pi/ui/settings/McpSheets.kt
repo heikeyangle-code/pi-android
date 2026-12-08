@@ -58,6 +58,7 @@ import app.pi.ui.theme.PiSpacing
 import app.pi.ui.theme.PiTheme
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
+import app.pi.ui.components.PiChip
 
 private val mcpPrettyJson = Json { prettyPrint = true; prettyPrintIndent = "  " }
 
@@ -552,9 +553,9 @@ internal fun McpEditSheet(
                                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 ) {
                                     listOf("anthropic", "openai", "github-copilot", "google").forEach { id ->
-                                        PiSettingsChip(
+                                        PiChip(
                                             text = id,
-                                            active = draft.authProvider.trim() == id,
+                                            selected = draft.authProvider.trim() == id,
                                             onClick = { draft = draft.copy(authProvider = id) },
                                         )
                                     }
@@ -825,9 +826,9 @@ internal fun McpEditSheet(
                                         val draftMode = draftExposureMap[tool]
                                         val current = draftMode ?: state.toolExposure[tool]
                                         val inDraft = draftMode != null
-                                        PiSettingsChip(
+                                        PiChip(
                                             text = if (current == null) tool else "$tool · ${mcpExposureShortLabel(current)}",
-                                            active = inDraft || current != null,
+                                            selected = inDraft || current != null,
                                             onClick = {
                                                 val nextMode = when (draftMode) {
                                                     null -> cycleOrder.first()

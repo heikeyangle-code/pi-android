@@ -94,6 +94,9 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonPrimitive
 import androidx.compose.ui.graphics.graphicsLayer
 import app.pi.ui.components.PiCardGroup
+import app.pi.ui.components.PiSearchField
+import app.pi.ui.components.PiSwitch
+import androidx.compose.material3.HorizontalDivider
 
 /**
  * 现代 Material 3 外观设置专页：
@@ -406,7 +409,7 @@ fun AppearanceScreen(
                                 )
                             }
                             Spacer(Modifier.width(PiSpacing.inline))
-                            PiSettingsSwitch(
+                            PiSwitch(
                                 checked = followSystem,
                                 onCheckedChange = { on ->
                                     if (on) enableFollowSystem() else writeStr("theme", if (systemDark) darkSlot else lightSlot)
@@ -415,7 +418,11 @@ fun AppearanceScreen(
                         }
 
                         if (followSystem) {
-                            PiSettingsHairline()
+                            HorizontalDivider(
+                                modifier = Modifier.padding(start = PiSettingsMetrics.dividerInset),
+                                thickness = PiSpacing.hairlineThin,
+                                color = PiTheme.palette.borderMuted.copy(alpha = 0.45f),
+                            )
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -463,7 +470,7 @@ fun AppearanceScreen(
 
                     // Quick search bar when the user has a large theme library
                     if (themeEntries.size > 6) {
-                        app.pi.ui.models.ModelsSearchBar(
+                        PiSearchField(
                             value = themeQuery,
                             onValueChange = { themeQuery = it },
                             placeholder = tr("筛选 ${themeEntries.size} 套主题…", "Filter ${themeEntries.size} themes…"),
@@ -1859,7 +1866,7 @@ private fun AppearanceSwitchRow(
             )
         }
         Spacer(Modifier.width(PiSpacing.inline))
-        PiSettingsSwitch(
+        PiSwitch(
             checked = checked,
             enabled = enabled,
             onCheckedChange = onCheckedChange,

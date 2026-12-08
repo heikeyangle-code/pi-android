@@ -76,6 +76,9 @@ import androidx.activity.compose.PredictiveBackHandler
 import app.pi.ui.theme.piPredictiveBackTransform
 import app.pi.ui.theme.rememberPiPredictiveBackState
 import kotlinx.coroutines.CancellationException
+import app.pi.ui.components.PiCardGroupMetrics
+import app.pi.ui.components.PiCardGroupPosition
+import app.pi.ui.components.PiCardGroupRow
 
 /**
  * Workspace & project files screen (`ProjectScreen`).
@@ -1023,7 +1026,14 @@ fun ProjectScreen(
                 } else if (entries == null) {
                     item(key = "dir-loading", contentType = "dir_skeleton") {
                         val shimmer = rememberPiShimmerPhase()
-                        WsCardSlice(index = 0, lastIndex = 0) {
+                        PiCardGroupRow(
+                            position = PiCardGroupPosition.Single,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = PiSettingsMetrics.pageHorizontal),
+                            lightweight = true,
+                            contentPadding = PaddingValues(0.dp),
+                        ) {
                             Column(Modifier.fillMaxWidth()) {
                                 PiSkeletonListRow(phase = shimmer, titleFraction = 0.56f, subtitleFraction = 0.34f)
                                 PiSkeletonListRow(phase = shimmer, titleFraction = 0.68f, subtitleFraction = 0.40f)
@@ -1033,7 +1043,14 @@ fun ProjectScreen(
                     }
                 } else if (entries.isEmpty()) {
                     item(key = "dir-empty", contentType = "dir_empty") {
-                        WsCardSlice(index = 0, lastIndex = 0) {
+                        PiCardGroupRow(
+                            position = PiCardGroupPosition.Single,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = PiSettingsMetrics.pageHorizontal),
+                            lightweight = true,
+                            contentPadding = PaddingValues(0.dp),
+                        ) {
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -1112,7 +1129,14 @@ fun ProjectScreen(
                         if (recursiveSearching) {
                             item(key = "entry-content-loading", contentType = "search_skeleton") {
                                 val shimmer = rememberPiShimmerPhase()
-                                WsCardSlice(index = 0, lastIndex = 0) {
+                                PiCardGroupRow(
+                                    position = PiCardGroupPosition.Single,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = PiSettingsMetrics.pageHorizontal),
+                                    lightweight = true,
+                                    contentPadding = PaddingValues(0.dp),
+                                ) {
                                     Column(Modifier.fillMaxWidth()) {
                                         PiSkeletonListRow(phase = shimmer, titleFraction = 0.62f, subtitleFraction = 0.44f)
                                         PiSkeletonListRow(phase = shimmer, titleFraction = 0.50f, subtitleFraction = 0.36f)
@@ -1144,10 +1168,14 @@ fun ProjectScreen(
                                         val displayPath = remember(workspaceCanonicalPath, rootfsCanonicalPath, hitCanonical) {
                                             workspaceDisplayPathFast(workspaceCanonicalPath, rootfsCanonicalPath, hitCanonical)
                                         }
-                                        WsCardSlice(
-                                            index = index,
-                                            lastIndex = contentHits.lastIndex,
-                                            hairlineStart = WsIconHairlineStart,
+                                        PiCardGroupRow(
+                                            position = PiCardGroupPosition.of(index, (contentHits.lastIndex) + 1),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = PiSettingsMetrics.pageHorizontal)
+                                                .padding(top = if (index > 0) PiCardGroupMetrics.itemGap else 0.dp),
+                                            lightweight = true,
+                                            contentPadding = PaddingValues(0.dp),
                                         ) {
                                             ContentSearchHitRow(
                                                 hit = hit,
@@ -1177,7 +1205,14 @@ fun ProjectScreen(
                         if (isNamesSearchActive && recursiveSearching) {
                             item(key = "entry-recursive-loading", contentType = "search_skeleton") {
                                 val shimmer = rememberPiShimmerPhase()
-                                WsCardSlice(index = 0, lastIndex = 0) {
+                                PiCardGroupRow(
+                                    position = PiCardGroupPosition.Single,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = PiSettingsMetrics.pageHorizontal),
+                                    lightweight = true,
+                                    contentPadding = PaddingValues(0.dp),
+                                ) {
                                     Column(Modifier.fillMaxWidth()) {
                                         PiSkeletonListRow(phase = shimmer, titleFraction = 0.58f, subtitleFraction = 0.36f)
                                         PiSkeletonListRow(phase = shimmer, titleFraction = 0.46f, subtitleFraction = 0.30f)
@@ -1230,10 +1265,14 @@ fun ProjectScreen(
                                         }?.value
                                     }
                                     val isSelected = entryFile.absolutePath in selectedPaths
-                                    WsCardSlice(
-                                        index = index,
-                                        lastIndex = shown.lastIndex,
-                                        hairlineStart = WsIconHairlineStart,
+                                    PiCardGroupRow(
+                                        position = PiCardGroupPosition.of(index, (shown.lastIndex) + 1),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = PiSettingsMetrics.pageHorizontal)
+                                            .padding(top = if (index > 0) PiCardGroupMetrics.itemGap else 0.dp),
+                                        lightweight = true,
+                                        contentPadding = PaddingValues(0.dp),
                                     ) {
                                         WorkspaceEntryRow(
                                             entry = entry,
@@ -1287,7 +1326,14 @@ fun ProjectScreen(
                         if (foldedAway > 0 && filterText.isBlank()) {
                             item(key = "folded-ignored", contentType = "folded_footer") {
                                 Spacer(Modifier.height(8.dp))
-                                WsCardSlice(index = 0, lastIndex = 0) {
+                                PiCardGroupRow(
+                                    position = PiCardGroupPosition.Single,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = PiSettingsMetrics.pageHorizontal),
+                                    lightweight = true,
+                                    contentPadding = PaddingValues(0.dp),
+                                ) {
                                     WsRow(
                                         title = tr("已收起 $foldedAway 项（.git / node_modules）", "$foldedAway hidden (.git / node_modules)"),
                                         trail = { Text(tr("显示", "Show"), style = PiTheme.text.meta, color = PiTheme.palette.accent) },

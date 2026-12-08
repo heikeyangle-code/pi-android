@@ -268,31 +268,3 @@ fun PiCardGroupRow(
     }
 }
 
-/**
- * Lightweight card variant for high-frequency 120Hz `LazyColumn` rows: skips multi-pass
- * drop-shadow blur while preserving the Studio surface fill, top specular hairline, and
- * concentric corner geometry.
- */
-@Composable
-fun PiCardLight(
-    modifier: Modifier = Modifier,
-    shape: Shape = PiShapes.card,
-    containerColor: Color = MaterialTheme.colorScheme.surfaceContainerLow,
-    borderColor: Color? = null,
-    borderWidth: Dp = PiSpacing.hairlineThin,
-    contentPadding: PaddingValues = PaddingValues(0.dp),
-    content: @Composable ColumnScope.() -> Unit,
-) {
-    Column(
-        modifier = modifier
-            .piSurface(
-                depth = PiDepth.Flat,
-                shape = shape,
-                containerColor = containerColor,
-                borderColor = borderColor,
-                borderWidth = borderWidth,
-            )
-            .padding(contentPadding),
-        content = content,
-    )
-}

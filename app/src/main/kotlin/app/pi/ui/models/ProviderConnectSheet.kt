@@ -43,7 +43,6 @@ import app.pi.ui.components.piClickable
 import app.pi.ui.components.piInteractiveSurface
 import app.pi.ui.components.piSurface
 import app.pi.ui.settings.PiEditorField
-import app.pi.ui.settings.PiSettingsChip
 import app.pi.ui.settings.PiSettingsDialog
 import app.pi.ui.settings.PiSettingsMetrics
 import app.pi.ui.theme.PiMotion
@@ -59,6 +58,8 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonObject
 import app.pi.ui.components.rememberPiClipboard
+import app.pi.ui.components.PiSearchField
+import app.pi.ui.components.PiChip
 
 private data class LoginState(
     val loginId: String,
@@ -739,7 +740,7 @@ internal fun ProviderSheet(
                         },
                     )
                     if (allModels.size > PROVIDER_MODEL_SEARCH_THRESHOLD) {
-                        ModelsSearchBar(
+                        PiSearchField(
                             value = modelQuery,
                             onValueChange = { modelQuery = it },
                             placeholder = tr("搜索该供应商的模型", "Search provider models"),
@@ -900,7 +901,7 @@ private fun LoginProgress(
         if (l.links.isNotEmpty()) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 l.links.forEach { link ->
-                    PiSettingsChip(
+                    PiChip(
                         text = link.label?.takeIf { it.isNotBlank() } ?: tr("打开说明", "Open Guide"),
                         onClick = { onOpenUrl(link.url) },
                     )

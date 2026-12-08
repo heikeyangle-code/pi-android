@@ -72,6 +72,8 @@ import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import app.pi.ui.components.PiSwitch
+import app.pi.ui.components.PiChip
 
 /**
  * 现代主题工坊弹层（Theme Studio）：
@@ -206,9 +208,9 @@ internal fun PiThemeStudioSheet(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            PiSettingsChip(
+                            PiChip(
                                 text = tr("深色", "Dark"),
-                                active = isDark,
+                                selected = isDark,
                                 onClick = {
                                     if (!isDark) {
                                         isDark = true
@@ -223,9 +225,9 @@ internal fun PiThemeStudioSheet(
                                     }
                                 },
                             )
-                            PiSettingsChip(
+                            PiChip(
                                 text = tr("浅色", "Light"),
-                                active = !isDark,
+                                selected = !isDark,
                                 onClick = {
                                     if (isDark) {
                                         isDark = false
@@ -569,7 +571,7 @@ internal fun PiThemeStudioSheet(
                                 overflow = TextOverflow.Ellipsis,
                             )
                         }
-                        PiSettingsSwitch(
+                        PiSwitch(
                             checked = saveDualPair,
                             onCheckedChange = { saveDualPair = it },
                         )

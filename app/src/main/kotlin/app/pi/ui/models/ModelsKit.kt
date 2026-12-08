@@ -150,22 +150,6 @@ internal fun ModelsSectionLabel(
     }
 }
 
-/** 带搜索图标与一键清除的搜索栏。 */
-@Composable
-internal fun ModelsSearchBar(
-    value: String,
-    onValueChange: (String) -> Unit,
-    placeholder: String,
-    modifier: Modifier = Modifier,
-) {
-    app.pi.ui.components.PiSearchField(
-        value = value,
-        onValueChange = onValueChange,
-        placeholder = placeholder,
-        modifier = modifier,
-        minHeight = PiSettingsMetrics.searchFieldHeight,
-    )
-}
 
 // ------------------------------------------------------------------ 头像（克制单色字标槽）
 

@@ -53,7 +53,6 @@ import app.pi.ui.components.piSurface
 import app.pi.ui.settings.McpSegmentedTrack
 import app.pi.ui.settings.PiEditorField
 import app.pi.ui.settings.PiFieldPaddingBlock
-import app.pi.ui.settings.PiSettingsChip
 import app.pi.ui.settings.PiSettingsMetrics
 import app.pi.ui.settings.PiTextFieldMinHeight
 import app.pi.ui.theme.PiMotion
@@ -64,6 +63,8 @@ import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import androidx.compose.ui.graphics.graphicsLayer
+import app.pi.ui.components.PiSearchField
+import app.pi.ui.components.PiChip
 
 /** 懒加载列表卡片切片：首/末项圆角 + 统一 surfaceContainerLow 底色 + 内部发丝分隔。 */
 @Composable
@@ -157,7 +158,7 @@ internal fun ModelPickerSheet(
             color = MaterialTheme.colorScheme.onSurface,
             modifier = Modifier.padding(horizontal = PiSettingsMetrics.pageHorizontal + PiSpacing.small),
         )
-        ModelsSearchBar(
+        PiSearchField(
             value = query,
             onValueChange = { query = it },
             placeholder = tr("搜索模型或供应商", "Search models or providers"),
@@ -444,7 +445,7 @@ internal fun ScopedModelsSheet(
                 )
             }
         }
-        ModelsSearchBar(
+        PiSearchField(
             value = query,
             onValueChange = { query = it },
             placeholder = tr("搜索模型或供应商", "Search models or providers"),
@@ -457,7 +458,7 @@ internal fun ScopedModelsSheet(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            PiSettingsChip(
+            PiChip(
                 text = tr("全选可见", "Select Visible"),
                 onClick = {
                     userEdited = true
@@ -465,7 +466,7 @@ internal fun ScopedModelsSheet(
                     selectedKeys = (selectedKeys + visibleKeys).distinct()
                 },
             )
-            PiSettingsChip(
+            PiChip(
                 text = tr("清空", "Clear"),
                 enabled = selectedKeys.isNotEmpty(),
                 onClick = {
@@ -543,9 +544,9 @@ internal fun ScopedModelsSheet(
                         "${g.providerName} · ${g.models.size}",
                         modifier = Modifier.padding(top = 14.dp, bottom = 6.dp),
                         trailing = {
-                            PiSettingsChip(
+                            PiChip(
                                 text = if (allIn) tr("取消全选", "Deselect All") else tr("全选该供应商", "Select Provider"),
-                                active = allIn,
+                                selected = allIn,
                                 onClick = { toggleProvider(providerKeys) },
                             )
                         },
@@ -696,7 +697,7 @@ internal fun ModelThinkingLevelsSheet(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            ModelsSearchBar(
+            PiSearchField(
                 value = query,
                 onValueChange = { query = it },
                 placeholder = tr("搜索推理模型", "Search reasoning models"),

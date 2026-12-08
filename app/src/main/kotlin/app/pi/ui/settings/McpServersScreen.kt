@@ -74,6 +74,7 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import app.pi.ui.components.PiCardGroup
+import app.pi.ui.components.PiSwitch
 
 /**
  * 设置 → 「MCP 服务器」：pi 的 `mcp.json` 可视化管理器（100% 对齐 Pi 1.6.1 SDK）。
@@ -1248,7 +1249,7 @@ private fun McpServerRow(
         if (state?.needsAuth == true && server.enabled && oauthEligible) {
             PiPrimaryButton(label = tr("登录", "Sign In"), compact = true, onClick = onLogin)
         }
-        PiSettingsSwitch(checked = server.enabled, onCheckedChange = onToggle)
+        PiSwitch(checked = server.enabled, onCheckedChange = onToggle)
     }
 }
 
@@ -1307,7 +1308,7 @@ private fun InheritedServerRow(
                 maxLines = 1,
             )
         }
-        PiSettingsSwitch(checked = row.effectiveEnabled, onCheckedChange = onToggle)
+        PiSwitch(checked = row.effectiveEnabled, onCheckedChange = onToggle)
     }
 }
 

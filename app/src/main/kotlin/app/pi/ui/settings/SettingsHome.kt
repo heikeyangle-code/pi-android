@@ -56,6 +56,7 @@ import app.pi.update.AppUpdater
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonPrimitive
+import app.pi.ui.components.PiSearchField
 
 /**
  * 设置首页：1 张焦点卡（模型与供应商）+ 4 个清晰视觉分组，所有高频入口直达（无嵌套「其他」中间页）。
@@ -137,7 +138,7 @@ fun SettingsHome(
             verticalArrangement = Arrangement.spacedBy(PiSpacing.unit),
         ) {
             item(key = "search", contentType = "search") {
-                app.pi.ui.models.ModelsSearchBar(
+                PiSearchField(
                     value = query,
                     onValueChange = { query = it },
                     placeholder = tr("搜索设置、功能、MCP 或键名", "Search settings, features, MCP, or key"),

@@ -566,38 +566,6 @@ internal fun WsCard(modifier: Modifier = Modifier, content: @Composable () -> Un
     }
 }
 
-/**
- * Lazy-list slice of a unified M3 card matching [WsCard] visually (outer hairline without
- * horizontal seams between adjacent items, rounded corners only on first/last slices).
- */
-@Composable
-internal fun WsCardSlice(
-    index: Int,
-    lastIndex: Int,
-    modifier: Modifier = Modifier,
-    @Suppress("UNUSED_PARAMETER") hairlineStart: Dp = PiSettingsMetrics.rowPaddingHorizontal,
-    content: @Composable () -> Unit,
-) {
-    val position = PiCardGroupPosition.of(index, lastIndex + 1)
-    val bg = if (LocalInsideWsSheet.current) {
-        PiSheetChromeMetrics.sheetCardBg
-    } else {
-        MaterialTheme.colorScheme.surfaceContainerLow
-    }
-    PiCardGroupRow(
-        position = position,
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(horizontal = PiSettingsMetrics.pageHorizontal)
-            .padding(top = if (index > 0) PiCardGroupMetrics.itemGap else 0.dp),
-        containerColor = bg,
-        lightweight = true,
-        contentPadding = PaddingValues(0.dp),
-    ) {
-        content()
-    }
-}
-
 // ------------------------------------------------------------------ Sheet ----
 
 @Composable

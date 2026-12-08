@@ -48,17 +48,17 @@ import app.pi.ui.components.piInteractiveSurface
 import app.pi.ui.models.ModelsCard
 import app.pi.ui.models.ModelsCardPadding
 import app.pi.ui.models.ModelsDivider
-import app.pi.ui.models.ModelsSearchBar
 import app.pi.ui.models.ModelsSectionLabel
 import app.pi.ui.models.TagRow
 import app.pi.ui.settings.PiInfoNote
 import app.pi.ui.settings.PiSettingsMetrics
-import app.pi.ui.settings.PiSettingsSwitch
 import app.pi.ui.theme.PiMotion
 import app.pi.ui.theme.PiSpacing
 import app.pi.ui.theme.PiTheme
 import kotlinx.coroutines.launch
 import androidx.compose.ui.graphics.graphicsLayer
+import app.pi.ui.components.PiSearchField
+import app.pi.ui.components.PiSwitch
 
 /**
  * 一类资源（扩展 / 技能 / 提示模板 / 主题）的列表：**开关清单**（pi 的 `pi config`，含没开的）按来源分段，
@@ -148,7 +148,7 @@ internal fun ResourceTypeScreen(
             }
             model.error?.let { item(key = "error", contentType = "info_note") { PiInfoNote(it, tone = PiTheme.palette.error) } }
             item(key = "search-bar", contentType = "search_bar") {
-                ModelsSearchBar(
+                PiSearchField(
                     value = query,
                     onValueChange = { query = it },
                     placeholder = tr("搜索名字、描述、路径", "Search name, description, path"),
@@ -295,7 +295,7 @@ private fun ResourceRowView(
         if (layer == Layer.Project) {
             OverrideChip(row.item, row.effective, enabled = !busy, onClick = onToggle)
         } else {
-            PiSettingsSwitch(checked = row.effective, onCheckedChange = { onToggle() }, enabled = !busy)
+            PiSwitch(checked = row.effective, onCheckedChange = { onToggle() }, enabled = !busy)
         }
     }
 }

@@ -48,12 +48,12 @@ import app.pi.ui.models.PrimaryAction
 import app.pi.ui.models.TagRow
 import app.pi.ui.settings.PiEditorField
 import app.pi.ui.settings.PiInfoNote
-import app.pi.ui.settings.PiSettingsChip
 import app.pi.ui.settings.PiSettingsDialog
 import app.pi.ui.settings.PiSettingsMetrics
 import app.pi.ui.theme.PiSpacing
 import app.pi.ui.theme.PiTheme
 import kotlinx.coroutines.launch
+import app.pi.ui.components.PiChip
 
 /**
  * 资源文件全屏编辑器（技能 / 提示模板 / 主题 / 扩展 / 系统提示词 / 上下文文件统一入口）：
@@ -278,7 +278,7 @@ internal fun ResourceFileEditor(
                             color = palette.muted,
                         )
                         if (d.writable && d.size >= 0L) {
-                            PiSettingsChip(
+                            PiChip(
                                 text = if (deleting) tr("删除中…", "Deleting…") else deleteLabel(d),
                                 enabled = !saving && !deleting,
                                 onClick = { askDelete = true },
@@ -389,8 +389,8 @@ internal fun NewResourceDialog(
         content = {
             Column(verticalArrangement = Arrangement.spacedBy(PiSpacing.inline)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(PiSpacing.small)) {
-                    PiSettingsChip(text = tr("全局", "Global"), active = !project, onClick = { project = false })
-                    PiSettingsChip(text = tr("本项目", "Project"), active = project, enabled = model.projectUsable, onClick = { project = true })
+                    PiChip(text = tr("全局", "Global"), selected = !project, onClick = { project = false })
+                    PiChip(text = tr("本项目", "Project"), selected = project, enabled = model.projectUsable, onClick = { project = true })
                 }
                 if (!model.projectUsable) Text(tr("项目还没被信任，只能建全局的。", "Project is not trusted yet; only global resources can be created."), style = PiTheme.text.meta, color = PiTheme.palette.muted)
                 PiEditorField(value = name, onValueChange = { name = it; failure = null }, placeholder = type.nameHint)

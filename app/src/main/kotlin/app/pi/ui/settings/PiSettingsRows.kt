@@ -40,10 +40,11 @@ import app.pi.ui.theme.PiTheme
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalView
 import app.pi.ui.components.PiTactile
+import app.pi.ui.components.PiSwitch
 
 /**
  * Unified settings rows:
- *  1. Switch row: whole-row toggleable + `PiSettingsSwitch`;
+ *  1. Switch row: whole-row toggleable + `PiSwitch`;
  *  2. Value row: title + description + right-aligned mono value + chevron;
  *  3. Action / Entry row: optional leading icon tile + title + description + trailing badge + chevron.
  */
@@ -82,7 +83,7 @@ fun PiSettingRow(
                     effective = setting.effective,
                     onExplainEffect = onExplainEffect,
                 )
-                PiSettingsSwitch(
+                PiSwitch(
                     checked = checked,
                     onCheckedChange = null,
                     enabled = enabled,
@@ -174,7 +175,7 @@ internal fun PiSettingsToggleRow(
             supporting = supporting,
             supportingTone = supportingTone,
         )
-        PiSettingsSwitch(
+        PiSwitch(
             checked = checked,
             onCheckedChange = null,
             enabled = enabled,
