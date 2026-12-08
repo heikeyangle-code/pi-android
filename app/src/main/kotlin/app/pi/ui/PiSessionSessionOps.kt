@@ -20,8 +20,8 @@ import app.pi.session.SessionImport
 import app.pi.session.SessionLibrary
 import app.pi.session.SessionSummary
 import app.pi.settings.readBoolean
-import app.pi.ui.PiSessionViewModel.CwdMissingAction
-import app.pi.ui.PiSessionViewModel.CwdMissingPrompt
+import app.pi.domain.CwdMissingAction
+import app.pi.domain.CwdMissingPrompt
 import app.pi.ui.PiSessionViewModel.SessionHints
 import app.pi.ui.PiSessionViewModel.UiState
 import app.pi.ui.chat.BranchSummaryChoice

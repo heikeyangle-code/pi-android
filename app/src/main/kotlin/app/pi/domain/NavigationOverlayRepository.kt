@@ -4,7 +4,6 @@ import android.net.Uri
 import app.pi.ui.OverlaySlot
 import app.pi.ui.OverlayState
 import app.pi.ui.OverlayView
-import app.pi.ui.PiSessionViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -24,11 +23,11 @@ class NavigationOverlayRepository {
     val overlay: StateFlow<OverlayState?> = _overlay.asStateFlow()
 
     private val shareSeq = AtomicLong(0L)
-    private val _pendingShare = MutableStateFlow<PiSessionViewModel.IncomingShare?>(null)
-    val pendingShare: StateFlow<PiSessionViewModel.IncomingShare?> = _pendingShare.asStateFlow()
+    private val _pendingShare = MutableStateFlow<IncomingShare?>(null)
+    val pendingShare: StateFlow<IncomingShare?> = _pendingShare.asStateFlow()
 
-    internal val _cwdMissing = MutableStateFlow<PiSessionViewModel.CwdMissingPrompt?>(null)
-    val cwdMissing: StateFlow<PiSessionViewModel.CwdMissingPrompt?> = _cwdMissing.asStateFlow()
+    internal val _cwdMissing = MutableStateFlow<CwdMissingPrompt?>(null)
+    val cwdMissing: StateFlow<CwdMissingPrompt?> = _cwdMissing.asStateFlow()
 
     internal val _modelPickerSeed = MutableStateFlow("")
     val modelPickerSeed: StateFlow<String> = _modelPickerSeed.asStateFlow()
@@ -63,7 +62,7 @@ class NavigationOverlayRepository {
     fun enqueueIncomingShare(text: String?, uris: List<Uri>) {
         val cleanText = text?.trim()?.takeIf { it.isNotEmpty() }
         if (cleanText == null && uris.isEmpty()) return
-        _pendingShare.value = PiSessionViewModel.IncomingShare(
+        _pendingShare.value = IncomingShare(
             id = shareSeq.incrementAndGet(),
             text = cleanText,
             uris = uris,
@@ -80,7 +79,7 @@ class NavigationOverlayRepository {
         _modelPickerSeed.value = seed
     }
 
-    fun setCwdMissing(prompt: PiSessionViewModel.CwdMissingPrompt?) {
+    fun setCwdMissing(prompt: CwdMissingPrompt?) {
         _cwdMissing.value = prompt
     }
 }

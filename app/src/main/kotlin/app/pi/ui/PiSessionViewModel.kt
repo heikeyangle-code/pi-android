@@ -107,6 +107,9 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import java.io.File
 import app.pi.di.PiAppContainer
+import app.pi.domain.CwdMissingAction
+import app.pi.domain.CwdMissingPrompt
+import app.pi.domain.IncomingShare
 /**
  * Owns the engine for the life of the UI and projects it into renderable state.
  *
@@ -413,7 +416,7 @@ class PiSessionViewModel(app: Application) : AndroidViewModel(app) {
     internal var session: PiEngineSession? = null
 
     /** Guards concurrent backward SDK history page fetches on the same session. */
-    private var historyLoadJob: Job? = null
+    internal var historyLoadJob: Job? = null
 
     /**
      * Prompts typed before an engine attached, replayed in order by [attach].
@@ -433,7 +436,7 @@ class PiSessionViewModel(app: Application) : AndroidViewModel(app) {
      * 再点第二下」 defect — it used to go straight to `call`'s not-ready branch and never ran).
      * `stop`, `restoreQueue` and the rest are *about* a live engine and mean nothing without one.
      */
-    private val pendingPrompts = mutableListOf<() -> Unit>()
+    internal val pendingPrompts = mutableListOf<() -> Unit>()
 
     /**
      * Park [action] unless this engine can actually execute it now; `true` when it was parked.
@@ -480,7 +483,9 @@ class PiSessionViewModel(app: Application) : AndroidViewModel(app) {
      * failure screen with an empty detail line while the user's only report was
      * `rpc: engine exited with code 1`.
      */
-    private var lastEngineExit: EngineDiagnostics? = null
+    internal var lastEngineExit: EngineDiagnostics?
+        get() = engineRuntimeRepo.lastEngineExit
+        set(value) { engineRuntimeRepo.lastEngineExit = value }
 
     /**
      * The typed façade over the live engine, rebuilt whenever an engine is
@@ -527,7 +532,9 @@ class PiSessionViewModel(app: Application) : AndroidViewModel(app) {
      * remove the foreground protection the *new* engine is about to need and can
      * silently switch the user's session — see [attach] and [restartEngine].
      */
-    internal var engineTransition = false
+    internal var engineTransition: Boolean
+        get() = engineRuntimeRepo.engineTransition
+        set(value) { engineRuntimeRepo.engineTransition = value }
 
     /**
      * 这条会话里已经替用户**静默重启**过几次引擎（见 [EngineCrashRecovery]）。
@@ -536,7 +543,9 @@ class PiSessionViewModel(app: Application) : AndroidViewModel(app) {
      * 计数就归零（[attach]），所以它数的是**连续**失败。用户从失败页点「重试」也走
      * [boot]，那条路上计数不归零没关系 —— 下一次起来时 [attach] 会清。
      */
-    private var autoEngineRestarts = 0
+    internal var autoEngineRestarts: Int
+        get() = engineRuntimeRepo.autoEngineRestarts
+        set(value) { engineRuntimeRepo.autoEngineRestarts = value }
 
     /**
      * 这条启动链上是否已经试过**不删数据的修复**（`ensureReady(repair = true)`）。
@@ -546,7 +555,9 @@ class PiSessionViewModel(app: Application) : AndroidViewModel(app) {
      * guest 里装的一切。现在第一次重试走修复（重新解包、不 wipe），再失败回到普通重试，
      * 重建仍然只由用户显式点。
      */
-    private var provisioningRepairAttempted = false
+    internal var provisioningRepairAttempted: Boolean
+        get() = engineRuntimeRepo.provisioningRepairAttempted
+        set(value) { engineRuntimeRepo.provisioningRepairAttempted = value }
 
     /**
      * pi's settings documents, addressed exactly as a desktop install has them.
@@ -570,13 +581,13 @@ class PiSessionViewModel(app: Application) : AndroidViewModel(app) {
     fun settingsStoreForSettingsUi(): PiSettingsStore =
         settingsRepo.settingsStoreForUi(host.paths().agentDir, defaultWorkspace())
 
-    private val extensionArgsStore: ExtensionArgsStore
+    internal val extensionArgsStore: ExtensionArgsStore
         get() = settingsRepo.extensionArgsStore()
 
     internal val sessionLibrary: SessionLibrary
         get() = sessionLibraryRepo.library { session?.commands }
 
-    private val mentionSource: PiMentionSource
+    internal val mentionSource: PiMentionSource
         get() = autocompleteRepo.mentionSource()
 
     /**
@@ -779,7 +790,7 @@ class PiSessionViewModel(app: Application) : AndroidViewModel(app) {
         onLoaded = { applyActiveRow() },
     )
 
-    private fun onSessionLoadProgress(p: app.pi.session.SessionLoadProgress) =
+    internal fun onSessionLoadProgress(p: app.pi.session.SessionLoadProgress) =
         sessionLibraryRepo.onProgress(p)
 
     /**
@@ -787,12 +798,7 @@ class PiSessionViewModel(app: Application) : AndroidViewModel(app) {
      * `MissingSessionCwdError` / `formatMissingSessionCwdPrompt`）：宿主回 `cwd_missing`，
      * 这里把它变成一个确认框，选「继续」就以当前工作区为 `cwdOverride` 重试，选「分支」走 `forkFrom`。
      */
-    sealed interface CwdMissingAction {
-        data class Switch(val summary: SessionSummary, val guestPath: String) : CwdMissingAction
-        data class Import(val stagedFile: File?, val guestPath: String, val displayName: String) : CwdMissingAction
-    }
 
-    data class CwdMissingPrompt(val reason: String, val issue: String?, val action: CwdMissingAction)
 
     internal val _cwdMissing: MutableStateFlow<CwdMissingPrompt?>
         get() = navOverlayRepo._cwdMissing
@@ -925,203 +931,17 @@ class PiSessionViewModel(app: Application) : AndroidViewModel(app) {
     fun liveEngineState(): PiEngineSession.EngineState? = liveEngineStateImpl()
     fun selectRuntimeEngine(engine: app.pi.runtime.GuestEngine) = selectRuntimeEngineImpl(engine)
 
-    /**
-     * Cleanly detach all collectors and live handles before intentional teardown / switching
-     * so the retired session can never race with or pollute the incoming engine's UI state.
-     */
-    internal fun detachCurrentEngine() {
-        extUiJob?.cancel(); extUiJob = null
-        hostStateJob?.cancel(); hostStateJob = null
-        renderInvalidateJob?.cancel(); renderInvalidateJob = null
-        hostRequestJob?.cancel(); hostRequestJob = null
-        engineStateJob?.cancel(); engineStateJob = null
-        enginePublicationJob?.cancel(); enginePublicationJob = null
-        engineEventsJob?.cancel(); engineEventsJob = null
-        historyLoadJob?.cancel(); historyLoadJob = null
-        cancelAllDialogs()
-        clearExtensionChrome()
-        treeRefreshInFlight = false
-        treeRefreshQueued = false
-        api = null
-        session = null
-    }
+    internal var dualSystemState: app.pi.runtime.DualSystemSwitchState?
+        get() = engineRuntimeRepo.dualSystemState
+        set(value) { engineRuntimeRepo.dualSystemState = value }
 
-    /**
-     * Complete state reset when switching between Ubuntu 24.04 and Termux Native.
-     * Clears every system-scoped cache, session list flag, model list, metadata, and render cache
-     * so nothing from the previous system ever leaks into the new system.
-     */
-    internal suspend fun resetStateForSystemChange(application: Application) {
-        app.pi.runtime.WorkspaceStore.invalidateCache()
-        rebuildWorkspaceScopedCaches()
-        sessionLibraryRepo.reset()
-        historyLoadJob?.cancel()
-        historyLoadJob = null
-        _trustPrompt.value = null
-        toolRenderCache.reset()
-        messageRenderCache.reset()
-        entryRenderCache.reset()
-        markdownTransformCache.reset()
-        _renderRev.value += 1
-        PiMemoryTrimmer.onSessionReplaced()
-        _state.update { s ->
-            s.copy(
-                models = emptyList(),
-                meta = EngineMeta(),
-                stats = null,
-                tree = null,
-                treeError = null,
-                commands = emptyList(),
-                transcript = emptyList(),
-                history = null,
-                revision = 0,
-                streaming = false,
-                busy = null,
-                bash = null,
-                lastUsage = null,
-                turnUsage = null,
-                lastError = null,
-            )
-        }
-        runCatching { app.pi.bridge.DeviceBridgeController.refreshTokenSnapshot(application) }
-        val nextWorkspace = withContext(Dispatchers.IO) {
-            val ws = app.pi.runtime.WorkspaceStore.refresh(application).name
-            app.pi.bridge.DeviceWorkspace.refresh(application)
-            ws
-        }
-        publishWorkspaceState(nextWorkspace, note = null, bumped = true)
-    }
+    fun chooseInitialSystem(system: app.pi.runtime.termux.GuestSystem) = chooseInitialSystemImpl(system)
 
-    private var dualSystemState: app.pi.runtime.DualSystemSwitchState? = null
+    fun selectGuestSystem(system: app.pi.runtime.termux.GuestSystem) = selectGuestSystemImpl(system)
 
-    private fun ensureDualSystemState(): app.pi.runtime.DualSystemSwitchState {
-        val existing = dualSystemState
-        if (existing != null) return existing
-        val prefs = app.pi.runtime.RuntimePreferences.get(getApplication())
-        return app.pi.runtime.DualSystemSwitchState(
-            committedSystem = prefs.selectedSystem,
-            pendingSystem = null,
-            hasCommittedInitialChoice = prefs.hasChosenSystem,
-        ).also { dualSystemState = it }
-    }
+    fun fallbackToSystem(system: app.pi.runtime.termux.GuestSystem) = fallbackToSystemImpl(system)
 
-    internal fun computeFallbackOption(
-        failedSystem: app.pi.runtime.termux.GuestSystem,
-    ): app.pi.runtime.DualSystemSwitchState.FallbackOption? {
-        val application = getApplication<Application>()
-        val p = host.paths()
-        val ubuntuReady = p.layoutFor(app.pi.runtime.termux.GuestSystem.Ubuntu).isRuntimeReady()
-        val termuxReady = p.layoutFor(app.pi.runtime.termux.GuestSystem.Termux).isRuntimeReady()
-        val termuxSupported = app.pi.runtime.termux.TermuxCapability.check(
-            application.applicationInfo.targetSdkVersion,
-            android.os.Build.SUPPORTED_ABIS,
-        ).supported
-        return ensureDualSystemState().fallbackCandidate(
-            failedSystem = failedSystem,
-            ubuntuReady = ubuntuReady,
-            termuxReady = termuxReady,
-            termuxSupported = termuxSupported,
-        )
-    }
-
-    fun chooseInitialSystem(system: app.pi.runtime.termux.GuestSystem) {
-        dualSystemState = ensureDualSystemState().beginSwitch(system)
-        provisioningRepairAttempted = false
-        _state.update { it.copy(boot = Boot.Idle) }
-        boot(targetSystemOverride = system, awaitHandshake = true)
-    }
-
-    /**
-     * Atomic dual-system switch:
-     * 1. Marks intentional transition and detaches the old engine BEFORE shutting it down
-     *    (zero false crash-recovery / zero "auto-restarting attempt N" banner spam).
-     * 2. Boots the target system with `awaitHandshake = true` using explicit `activeLayout` paths
-     *    so `RuntimePreferences.selectedSystem` is committed ONLY after `host.ready` + `session.open` succeed.
-     * 3. On failure, keeps the previously working system untouched on disk with one-tap return.
-     */
-    fun selectGuestSystem(system: app.pi.runtime.termux.GuestSystem) {
-        val cur = ensureDualSystemState()
-        if (cur.committedSystem == system && cur.pendingSystem == null && session != null) return
-        if (bootInFlight || _runtimeSwitch.value.inFlight) return
-        dualSystemState = cur.beginSwitch(system)
-        provisioningRepairAttempted = false
-        val targetLabel = when (system) {
-            app.pi.runtime.termux.GuestSystem.Ubuntu -> "Ubuntu 24.04"
-            app.pi.runtime.termux.GuestSystem.Termux -> tr("Termux 原生", "Termux Native")
-        }
-        viewModelScope.launch {
-            _runtimeSwitch.value = RuntimeSwitchState(
-                inFlight = true,
-                label = tr("正在切换到 $targetLabel…", "Switching to $targetLabel…"),
-                targetSystem = system,
-            )
-            _state.update { s ->
-                s.copy(
-                    boot = Boot.Working(
-                        app.pi.runtime.RuntimeProvisioner.Step(
-                            label = tr("正在切换到 $targetLabel", "Switching to $targetLabel"),
-                            index = 0,
-                            total = 2,
-                            detail = tr("正在安全停止当前引擎并准备目标环境…", "Stopping current engine and preparing target environment…"),
-                            subProgress = 0.25f,
-                            phaseKey = "switch",
-                        ),
-                    ),
-                )
-            }
-            engineTransition = true
-            try {
-                detachCurrentEngine()
-                app.pi.ui.terminal.PiTerminalManager.closeAll()
-                withContext(Dispatchers.IO) { host.shutdown() }
-            } finally {
-                engineTransition = false
-            }
-            // Start boot immediately without dropping to Boot.Idle (prevents flash)
-            boot(targetSystemOverride = system, awaitHandshake = true, allowFromWorking = true)
-        }
-    }
-
-    /** One-tap escape hatch from a failed boot/switch back to a working or alternative system. */
-    fun fallbackToSystem(system: app.pi.runtime.termux.GuestSystem) {
-        dualSystemState = ensureDualSystemState().fallbackTo(system)
-        provisioningRepairAttempted = false
-        _state.update { it.copy(boot = Boot.Idle) }
-        boot(targetSystemOverride = system, awaitHandshake = true)
-    }
-
-    fun uninstallTermux() {
-        val application = getApplication<Application>()
-        val prefs = app.pi.runtime.RuntimePreferences.get(application)
-        val wasOnTermux = prefs.selectedSystem == app.pi.runtime.termux.GuestSystem.Termux ||
-            ensureDualSystemState().targetSystem == app.pi.runtime.termux.GuestSystem.Termux
-        viewModelScope.launch {
-            if (wasOnTermux) {
-                engineTransition = true
-                try {
-                    detachCurrentEngine()
-                    app.pi.ui.terminal.PiTerminalManager.closeAll()
-                    withContext(Dispatchers.IO) { host.shutdown() }
-                } finally {
-                    engineTransition = false
-                }
-                prefs.setSelectedSystem(app.pi.runtime.termux.GuestSystem.Ubuntu)
-                dualSystemState = app.pi.runtime.DualSystemSwitchState(
-                    committedSystem = app.pi.runtime.termux.GuestSystem.Ubuntu,
-                    pendingSystem = null,
-                    hasCommittedInitialChoice = true,
-                )
-            }
-            withContext(Dispatchers.IO) {
-                app.pi.runtime.termux.TermuxBootstrapInstaller.uninstall(host.paths().termux)
-            }
-            if (wasOnTermux) {
-                resetStateForSystemChange(application)
-                _state.update { it.copy(boot = Boot.Idle) }
-                boot(targetSystemOverride = app.pi.runtime.termux.GuestSystem.Ubuntu, awaitHandshake = true)
-            }
-        }
-    }
+    fun uninstallTermux() = uninstallTermuxImpl()
     fun repairRuntime() = repairRuntimeImpl()
     fun invalidateSettingsCache() = invalidateSettingsCacheImpl()
 
@@ -1134,14 +954,18 @@ class PiSessionViewModel(app: Application) : AndroidViewModel(app) {
     internal val dialogs get() = extensionUiRepo.dialogs
 
     /** The countdown coroutine for the dialog named by [armedDialogId]. */
-    internal var dialogTimeoutJob: Job? = null
+    internal var dialogTimeoutJob: Job?
+        get() = extensionUiRepo.dialogTimeoutJob
+        set(value) { extensionUiRepo.dialogTimeoutJob = value }
 
     /**
      * Which dialog the running [dialogTimeoutJob] belongs to. Without this a
      * countdown tick would re-arm its own timer (cancelling the coroutine that is
      * ticking) and the countdown would never reach zero.
      */
-    internal var armedDialogId: String? = null
+    internal var armedDialogId: String?
+        get() = extensionUiRepo.armedDialogId
+        set(value) { extensionUiRepo.armedDialogId = value }
 
     /**
      * The engine revision this consumer has already applied to [UiState]; `0` is
@@ -1154,7 +978,7 @@ class PiSessionViewModel(app: Application) : AndroidViewModel(app) {
      * held — applying them to the old session's list. It is reset with the engine
      * for exactly that reason. See [syncTranscript].
      */
-    private var appliedRevision = 0
+    internal var appliedRevision = 0
 
     /**
      * The three collectors [attach] starts for one engine, so the next [attach] can
@@ -1168,9 +992,9 @@ class PiSessionViewModel(app: Application) : AndroidViewModel(app) {
      * cooperative — a `PiEngineSession` reader already inside `handle()` finishes that
      * record and publishes (see the guards for the full chain).
      */
-    private var engineStateJob: Job? = null
-    private var enginePublicationJob: Job? = null
-    private var engineEventsJob: Job? = null
+    internal var engineStateJob: Job? = null
+    internal var enginePublicationJob: Job? = null
+    internal var engineEventsJob: Job? = null
 
     /**
      * The running `bash` command's output, accumulated in place.
@@ -1187,7 +1011,7 @@ class PiSessionViewModel(app: Application) : AndroidViewModel(app) {
      * collector and the response replaces the state in `runBash`, both on
      * `viewModelScope`.
      */
-    private val bashStream = StringBuilder()
+    internal val bashStream: StringBuilder get() = extensionUiRepo.bashStream
 
     /**
      * Whether [bashStream] has had its front dropped for the run in flight.
@@ -1196,60 +1020,30 @@ class PiSessionViewModel(app: Application) : AndroidViewModel(app) {
      * driven by `BashRun.truncated`, and a run that once passed the bound must keep
      * saying so even on a publication that happens not to trim.
      */
-    private var bashStreamTrimmed = false
+    internal var bashStreamTrimmed: Boolean
+        get() = extensionUiRepo.bashStreamTrimmed
+        set(value) { extensionUiRepo.bashStreamTrimmed = value }
 
     /**
      * When [bashStream] was last published, as [SystemClock.elapsedRealtime], or `0` for
      * "the run has not published yet" — the first chunk of a command must appear at once
      * rather than after the first window.
      */
-    private var lastBashPublishAt = 0L
+    internal var lastBashPublishAt: Long
+        get() = extensionUiRepo.lastBashPublishAt
+        set(value) { extensionUiRepo.lastBashPublishAt = value }
 
     /** Monotonic ids for snackbar notices and composer fills. */
-    private var noticeSeq = 0L
-    internal var composerFillSeq = 0L
+    internal var noticeSeq: Long
+        get() = extensionUiRepo.noticeSeq
+        set(value) { extensionUiRepo.noticeSeq = value }
+    internal var composerFillSeq: Long
+        get() = extensionUiRepo.composerFillSeq
+        set(value) { extensionUiRepo.composerFillSeq = value }
 
-    /**
-     * Start the foreground service that keeps a running turn alive.
-     *
-     * Android 12+ requires the service to post its notification within a few
-     * seconds of being started, which [PiEngineService] does in `onStartCommand`.
-     * On Android 13+ the notification itself needs `POST_NOTIFICATIONS`; without
-     * the grant the service still runs and the turn still survives, it is simply
-     * less visible — which is why this does not block boot on asking.
-     */
-    private fun startEngineService() {
-        PiEngineService.ensureRunning(getApplication<Application>())
-    }
 
-    /**
-     * Called when the activity enters foreground (`onStart`): always re-asserts
-     * foreground keep-alive whenever the engine is alive, booting, or active.
-     */
-    fun ensureKeepAliveRunning() {
-        val current = _state.value
-        val alive = session != null ||
-            engineTransition ||
-            current.boot is Boot.Working ||
-            turnRunning()
-        if (alive) {
-            startEngineService()
-            reportWakeLockNeed()
-        }
-    }
+    fun ensureKeepAliveRunning() = ensureKeepAliveRunningImpl()
 
-    /**
-     * Synchronize the always-on foreground keep-alive service with engine liveness.
-     * Foreground protection stays unconditionally active whenever the engine is alive,
-     * booting, or running a turn, and only stops once the engine is genuinely stopped.
-     */
-    internal fun syncEngineService(engineAttached: Boolean, bootInProgress: Boolean) {
-        if (PiEngineLifecyclePolicy.shouldServiceRun(true, engineAttached, bootInProgress, turnRunning())) {
-            startEngineService()
-            return
-        }
-        PiEngineService.stopServiceOnly()
-    }
 
     /** 与 [reportWakeLockNeed] 同一组输入：引擎在忙、正在流式、或有一个工具在跑。 */
     internal fun turnRunning(): Boolean {
@@ -1259,74 +1053,8 @@ class PiSessionViewModel(app: Application) : AndroidViewModel(app) {
             current.busy != null
     }
 
-    private fun deriveAgentStatus(current: UiState, booting: Boolean): PiEngineService.AgentStatus {
-        if (booting) return PiEngineService.AgentStatus(PiEngineService.AgentPhase.Booting)
-        // Scan backwards from the tail so finding an active tool is O(1) in practice.
-        val rows = current.transcript
-        for (i in rows.lastIndex downTo 0) {
-            val row = rows[i]
-            if (row is ToolCall && row.status == ToolStatus.Pending) {
-                return PiEngineService.AgentStatus(
-                    phase = PiEngineService.AgentPhase.RunningTool,
-                    detail = row.toolName,
-                )
-            }
-            if (row is UserMessage) break
-        }
-        current.busy?.takeIf { it.isNotBlank() }?.let { label ->
-            return PiEngineService.AgentStatus(PiEngineService.AgentPhase.Busy, label)
-        }
-        if (current.streaming) {
-            for (i in rows.lastIndex downTo 0) {
-                when (val row = rows[i]) {
-                    is AssistantText -> {
-                        if (row.streaming || row.text.isNotEmpty()) {
-                            return PiEngineService.AgentStatus(PiEngineService.AgentPhase.Replying)
-                        }
-                    }
-                    is ThinkingBlock -> {
-                        if (row.streaming) {
-                            return PiEngineService.AgentStatus(PiEngineService.AgentPhase.Thinking)
-                        }
-                    }
-                    is UserMessage -> break
-                    else -> Unit
-                }
-            }
-            return PiEngineService.AgentStatus(PiEngineService.AgentPhase.Replying)
-        }
-        if (current.engine == PiEngineSession.EngineState.Busy) {
-            return PiEngineService.AgentStatus(PiEngineService.AgentPhase.Thinking)
-        }
-        return PiEngineService.AgentStatus(PiEngineService.AgentPhase.Idle)
-    }
-
-    /**
-     * Tell the foreground service whether anything needs the CPU awake and what
-     * high-level phase to show in the minimalist live notification. Strictly
-     * change-gated by [reportedWork] & [reportedAgentStatus] so streamed tokens
-     * never trigger notification churn.
-     */
-    internal fun reportWakeLockNeed() {
-        val current = _state.value
-        val booting = engineTransition ||
-            current.boot is Boot.Working ||
-            current.engine == PiEngineSession.EngineState.Starting
-        val active = PiEngineLifecyclePolicy.shouldHoldWakeLock(
-            booting = booting,
-            turnRunning = current.engine == PiEngineSession.EngineState.Busy ||
-                current.streaming ||
-                current.busy != null,
-        )
-        val status = deriveAgentStatus(current, booting)
-        if (reportedWork == active && reportedAgentStatus == status) return
-        reportedWork = active
-        reportedAgentStatus = status
-        PiEngineService.reportAgentState(active, status)
-    }
-
-    private var reportedWork: Boolean? = null
-    private var reportedAgentStatus: PiEngineService.AgentStatus? = null
+    internal var reportedWork: Boolean? = null
+    internal var reportedAgentStatus: PiEngineService.AgentStatus? = null
 
     fun workspaceEntries(): List<WorkspaceStore.Entry> = workspaceEntriesImpl()
     fun createWorkspace(name: String? = null): WorkspaceStore.Create = createWorkspaceImpl(name)
@@ -1379,113 +1107,6 @@ class PiSessionViewModel(app: Application) : AndroidViewModel(app) {
      * Read fresh on every boot and every restart: a restart that replayed the
      * boot-time set would silently ignore a change made since.
      */
-    /**
-     * 这一次启动要传给 pi 的进程参数。
-     *
-     * @param continueSessionId 这一次启动**必须落在哪条对话**上（pi 的 session id）。只有
-     *   `restartEngine`（工作区没有变的重启）会传它 —— 那是唯一一处「App 知道用户此刻在哪条
-     *   对话上、而且这条对话在同一个 cwd 里」的时刻。冷启动（`boot`）与切工作区
-     *   （`switchWorkspace`）都传 null：前者的进程里没有这个知识，后者换了 cwd、旧 id 不是
-     *   `findById` 的答案（它的 cwd 过滤会用同一个 id 再建一个文件）。两条路都退到
-     *   [PiLaunchOptions.continueMostRecent]（`-c`，受 `app.sessions.resumeLast` 管辖）。
-     * @param resumeSessionPath 这一次启动要打开的**文件**（pi 的 `--session <path>`）。只有
-     *   [resumeTarget] 判定「id 形式注定解析不到、而那个文件确实就是这一段会话」时才给 ——
-     *   也就是 `findById` 的 cwd 过滤会漏掉、从而**再建一个同 id 文件**的那一格。
-     *   与 [continueSessionId] 二选一，两者都给时 pi 先看路径（`PiLaunchOptions.resumeSessionPath`）。
-     */
-    internal fun launchOptions(
-        continueSessionId: String? = null,
-        resumeSessionPath: String? = null,
-    ): PiLaunchOptions = PiLaunchOptions.fromSettingValues(
-        offline = null,
-        cacheRetention = settingsStore.readString("app.runtime.cacheRetention")?.takeIf { it.isNotBlank() },
-        noContextFiles = null,
-        noExtensions = null,
-        noSkills = null,
-        noPromptTemplates = null,
-        noThemes = null,
-        extensionArgs = extensionArgsStore.read(),
-        continueSessionId = continueSessionId,
-        resumeSessionPath = resumeSessionPath,
-        continueMostRecent = resumeLastEnabled(),
-    )
-
-    /**
-     * `app.sessions.resumeLast`：**冷启动是否接回同一工作区的最近一段**（argv 里的 `-c`）。
-     *
-     * 默认值只有一处：注册表那一行（`PiSettingsCatalog`，`defaultValue = bool(true)`，用户裁决）。
-     * 老写法是「`readBoolean` 加一个 `?: false` 兜底」—— 而 `readBoolean` 对**没写过**的键回 null，
-     * 所以「默认翻成开」如果只改注册表，运行时仍按关处理：设置页显示「开」、行为却是「每次启动
-     * 新对话」。`boolIn` 正是「显式值优先、否则用注册表默认值」的那一处实现。
-     *
-     * 它只在**冷启动**这条路上说话：进程内重启由 [launchOptions] 的 `continueSessionId` 精确
-     * 钉住，与这个开关无关（id 优先于 `-c`）。
-     */
-    private fun resumeLastEnabled(): Boolean = runCatching {
-        PiSettingsCatalog.settings
-            .firstOrNull { it.key == RESUME_LAST_SETTING_KEY }
-            ?.boolIn(settingsStore)
-    }.getOrNull() ?: false
-
-    /**
-     * 这一次（重新）启动该把哪一段对话交出去 —— **id 形式，还是那个文件**。
-     *
-     * `--session-id` 的前提比它看上去强：pi 的 `SessionManager.findById` 要求
-     * **① id 相等 ∧ ② header 的 `cwd` 经 `resolvePath` 后等于这个即将启动的进程的 cwd ∧
-     * ③ 文件是 `--session-dir` 那一层的直接子文件**（`core/session-manager.js:1421-1441`、
-     * `:441-443`）。三条里漏一条它不是报错，而是**用同一个 id 新建一个文件**
-     * （`dist/main.js:344-351`），此后每条消息都写进那个新文件 —— 于是一段对话变成两个文件、
-     * 两个都顶着同一个 id。列表**两行都留**（SDK `SessionManager.list` 一个文件一行、不按 id 去重），名字各取自己文件里的第一条 user 消息 —— 这正是用户看到的「名字变成半截开头的
-     * 那条」；而在这一条 argv 修好之前，旧版本的列表按 id 只留一行，剩下的那半截看上去就是整段对话
-     * （「往上翻，翻到头也没有了」「转录顶部没有『加载更早』」—— 那个文件确实是从那儿开始的）。
-     *
-     * 第 ② 条在真机上真的会漏：proroot 的 `getcwd()` 会泄漏宿主拼写
-     * （`docs/proroot-mode-audit.md:20-48`），所以「同一个目录的两种拼法」写入的会话，在另一种拼法
-     * 下 `findById` 的**字符串**比较不过（pi 的 `resolvePath` 不做 realpath）。切换运行时、
-     * 重建运行时、换工作区名字，都会翻转这个拼写。
-     *
-     * 所以这里把「App 知道的文件事实」读出来，交给纯逻辑
-     * `app.pi.session.resumeTargetFor` 判定（判定与断言都在 `SessionResume.kt` /
-     * `SessionResumeCheck.kt`）：**只有当 pi 的 `findById` 一定、且唯一地命中这个文件时才留在 id
-     * 形式**（那一格 argv 与以前逐字相同），其余「App 能为这个文件担保、而 pi 会找不到或会给出
-     * 另一份」的格子改成把文件路径交给 pi。**唯一性**是第二条理由：`findById` 取的是 `readdirSync`
-     * 顺序里的第一个命中，而不是 mtime 最新的那个 —— 同一个 id 有两份（真劈开的两半都躺在平铺层）
-     * 时它可能给出另一份，用户重启后会看到另一个半截、新消息也写进那一份（`countIdLookupCandidates`
-     * 数这个，见它的 KDoc）。
-     *
-     * 与 [resolveSessionFile] 同一个纪律：**不许拿一个 App 说不清的文件去开**。映射不出 host 文件、
-     * header 读不出来、header 的 id 不是本机 `get_state` 报的那一个 —— 一律退回 id 形式
-     * （也就是今天的行为），因为拿错文件去开等于把用户换到另一段对话里。
-     */
-    internal suspend fun resumeTarget(): ResumeTarget {
-        val meta = _state.value.meta
-        val guestPath = meta.sessionFile
-        return withContext(Dispatchers.IO) {
-            val file = hostSessionFile(guestPath)
-            val header = file?.let { runCatching { SessionFileReader.readHeader(it) }.getOrNull() }
-            fun field(key: String): String? =
-                (header?.get(key) as? JsonPrimitive)?.takeIf { it.isString }?.content
-            val root = File(host.paths().agentDir, "sessions")
-            val flat = file?.parentFile?.absolutePath == root.absolutePath
-            val launchCwd = guestWorkspace()
-            val id = meta.sessionId
-            // 「pi 的 `findById` 会不会唯一地命中这个文件」只在文件确实躺在那一层里时才需要问；
-            // 其余情况 [resumeTargetFor] 的 flat 判据已经定了路径形式。**算不出来就按 `false` 传**
-            // （走路径）—— 那是安全的一边：多走一次精确形式，不会藏掉任何东西。
-            val unique = id != null && flat &&
-                countIdLookupCandidates(root, id, launchCwd) { SessionFileReader.readHeader(it) } == 1
-            resumeTargetFor(
-                requestedId = id,
-                guestPath = guestPath,
-                fileExists = file != null,
-                flatChildOfSessionDir = flat,
-                headerId = field("id"),
-                headerCwd = field("cwd"),
-                launchCwd = launchCwd,
-                idResolvesUniquely = unique,
-            )
-        }
-    }
 
     /**
      * The engine's last exit, for 设置 → 运行时与诊断 → 导出诊断报告.
@@ -1509,27 +1130,7 @@ class PiSessionViewModel(app: Application) : AndroidViewModel(app) {
      */
     fun engineEntryLabel(): String? = host.lastEngineEntry?.label
 
-    /**
-     * What this app has already recorded going wrong, newest first, for the
-     * report's 最近的失败 section.
-     *
-     * Two sources, because the app records failures in two places: the AppBar's
-     * error line ([UiState.lastError], which `fail()` sets on every failed RPC call
-     * — that is where `rpc: engine exited with code 1` itself lands) and the error
-     * notices the transcript shows. Distinct and bounded, so the same sentence does
-     * not appear four times in one report.
-     */
-    fun recentFailures(): List<String> {
-        val state = _state.value
-        val seen = LinkedHashSet<String>()
-        state.lastError?.takeIf { it.isNotBlank() }?.let { seen += it }
-        state.notices
-            .filter { it.tone == Notice.Tone.Error }
-            .map { it.message }
-            .filter { it.isNotBlank() }
-            .forEach { seen += it }
-        return seen.toList().take(MAX_REPORTED_FAILURES)
-    }
+    fun recentFailures(): List<String> = recentFailuresImpl()
 
     /**
      * Boot the engine, optionally through the **explicit repair path**.
@@ -1543,7 +1144,7 @@ class PiSessionViewModel(app: Application) : AndroidViewModel(app) {
      *        the only path in the app that may delete the tree; a payload change never
      *        reaches it.
      */
-    private var bootInFlight: Boolean = false
+    internal var bootInFlight: Boolean = false
 
     fun boot(
         rebuild: Boolean = false,
@@ -1551,200 +1152,12 @@ class PiSessionViewModel(app: Application) : AndroidViewModel(app) {
         targetSystemOverride: app.pi.runtime.termux.GuestSystem? = null,
         awaitHandshake: Boolean = false,
         allowFromWorking: Boolean = false,
-    ) {
-        if (bootInFlight || (!allowFromWorking && _state.value.boot is Boot.Working)) return
-        if (!rebuild && !forceRepair) {
-            val live = session
-            if (live != null &&
-                live.state.value != PiEngineSession.EngineState.Stopped &&
-                live.state.value != PiEngineSession.EngineState.Failed
-            ) {
-                return
-            }
-        }
-        bootInFlight = true
-        val retryMode = if (rebuild) {
-            RetryMode.Plain
-        } else {
-            (_state.value.boot as? Boot.Failed)?.failure?.retryMode(provisioningRepairAttempted)
-                ?: RetryMode.Plain
-        }
-        val repair = forceRepair || retryMode == RetryMode.Repair
-        if (repair) provisioningRepairAttempted = true
-        viewModelScope.launch {
-            try {
-            val switchSnapshot = ensureDualSystemState()
-            val targetSystem = targetSystemOverride ?: switchSnapshot.targetSystem
-            if (!rebuild && !forceRepair && targetSystemOverride == null && switchSnapshot.pendingSystem == null) {
-                val needsChoice = withContext(Dispatchers.IO) {
-                    val application = getApplication<Application>()
-                    val rPrefs = app.pi.runtime.RuntimePreferences.get(application)
-                    val p = host.paths()
-                    !rPrefs.hasChosenSystem &&
-                        !p.stampFile().isFile &&
-                        !app.pi.runtime.termux.TermuxProvisioner.isReady(p.termux)
-                }
-                if (needsChoice) {
-                    _state.update { s -> s.copy(boot = Boot.ChooseSystem) }
-                    return@launch
-                }
-            }
-            val prefs = withContext(Dispatchers.IO) { readPrefs() }
-            _state.update { s -> s.copy(prefs = prefs) }
-            startEngineService()
-            engineTransition = true
-            val launchOptions = launchOptions()
-            reportExtensionArgsRefusal(launchOptions)
-            val verifyHandshake = awaitHandshake || switchSnapshot.isSwitching
-            val boot = try {
-                val application = getApplication<Application>()
-                host.boot(
-                    workspaceProvider = {
-                        app.pi.runtime.WorkspaceStore.currentHostForSystem(application, targetSystem)
-                    },
-                    launch = launchOptions,
-                    rebuild = rebuild,
-                    repair = repair,
-                    targetSystem = targetSystem,
-                    awaitHandshake = verifyHandshake,
-                ) { step ->
-                    _state.update { s -> s.copy(boot = Boot.Working(step)) }
-                }
-            } finally {
-                engineTransition = false
-            }
-            when (boot) {
-                is PiEngineHost.Boot.Ready -> {
-                    val application = getApplication<Application>()
-                    val rPrefs = app.pi.runtime.RuntimePreferences.get(application)
-                    val systemChanged = rPrefs.selectedSystem != targetSystem
-                    rPrefs.setSelectedSystem(targetSystem)
-                    dualSystemState = ensureDualSystemState().commitReady()
-                    if (systemChanged) {
-                        resetStateForSystemChange(application)
-                    }
-                    attach(boot.session)
-                }
-                is PiEngineHost.Boot.Failed -> {
-                    val fallback = withContext(Dispatchers.IO) { computeFallbackOption(boot.system) }
-                    _state.update { s -> s.copy(
-                        boot = Boot.Failed(
-                            failure = EngineFailureClassify.provisioning(
-                                system = boot.system,
-                                message = boot.message,
-                                detail = boot.detail,
-                                cause = boot.cause,
-                            ),
-                            fallback = fallback,
-                        ),
-                    ) }
-                    syncEngineService(engineAttached = session != null, bootInProgress = false)
-                    reportWakeLockNeed()
-                }
-                else -> Unit
-            }
-            } finally {
-                bootInFlight = false
-                if (_runtimeSwitch.value.targetSystem != null) {
-                    _runtimeSwitch.value = RuntimeSwitchState()
-                }
-            }
-        }
-    }
+    ) = bootImpl(rebuild, forceRepair, targetSystemOverride, awaitHandshake, allowFromWorking)
 
-    /**
-     * Restart the engine, then re-attach this ViewModel to the new process.
-     *
-     * This is the callback the package and credential screens call through
-     * [EngineRestartCoordinator], whose KDoc names the real restart as
-     * `{ reason, allow -> engineHost.restart(reason, ...) }`. It lives here
-     * because `host` is private, and because the ViewModel — not the settings
-     * screen — is what has to keep talking to the engine afterwards.
-     *
-     * `allowInterrupt` is forwarded verbatim. The coordinator always passes
-     * `false`, and pi's own `Busy` state is re-checked independently by
-     * [PiEngineHost.restart] (`PiEngineHost.kt:367-372`), so a turn that started
-     * between the user's tap and this call cannot be interrupted by accident.
-     *
-     * Re-attaching on success is not optional: `restart` closes the old process
-     * before starting the new one (`PiEngineHost.kt:389-393`) and every action
-     * here checks `api != null`, so without it the UI would be inert until the
-     * next `boot()`.
-     *
-     * The launch options are re-read here rather than replayed: the 进程 switches
-     * are pi's process configuration, so a restart is exactly the moment they are
-     * supposed to take effect (`PiEngineHost.restart`'s `launch` parameter).
-     */
     suspend fun restartEngine(
         reason: String,
         allowInterrupt: Boolean,
-    ): EngineRestartCoordinator.Outcome {
-        // **接回只有一条路：argv。** `host.restart` 的 `launch` 实参在进程被换掉之前求值
-        // （下面 `launchOptions(continueSessionId = …)` / `launchOptions(resumeSessionPath = …)`），
-        // pi 就带着 `--session-id <id>` 或 `--session <path>` 起来：前者在 `findById` 找到那个 id 时
-        // **追加**、找不到就用同一个 id 新建（`main.ts:435-447`、`core/session-manager.ts:938-961`），
-        // 后者直接打开那个文件、**没有 cwd 过滤**（`main.ts:337-345`）⇒ 重启用的是同一条对话，
-        // 不需要事后再发一条 `switch_session`。用户报的「一个对话被切成好几段」正是从"每个重启
-        // 入口各自补一次 `switch_session`"的缝隙里来的，所以这里删除那套机制、只留 argv。
-        //
-        // **两种形式二选一，由 [resumeTarget] 判定**，因为「找不到就用同一个 id 新建」在
-        // `findById` 的三条判据（id ∧ header 的 cwd 等于引擎 cwd ∧ 文件在平铺层）漏掉一条时
-        // 会**再建一个同 id 的文件**：一段对话变成两个文件、两个都顶着同一个 id，App 的列表按 id
-        // 去重后只剩其中一个 —— 用户报的「重装完只剩后面这一半截、名字也改成半截开头的名字」。
-        // 那一格必须走路径形式（`--session <path>`），其余情况一律保持 `--session-id` 逐字不变。
-        //
-        // **抓在手里再换进程**：`host.restart` 一进去旧引擎就退场（`Stopped` 那一支会清
-        // `api`/`session`），期间的 `meta` 谁先写没有约束；把 `_state.value` 读在 `host.restart`
-        // 的实参位置上，就多了一处「求值顺序由别人决定」的假设。所以 [resumeTarget] 在这里求值，
-        // 它读的 `meta` 就是「换进程之前的那一份」。
-        //
-        // 覆盖范围：本函数是进程内重启的唯一入口（全仓对该 host 调用的只有两处，另一处在
-        // `switchWorkspace` —— 换了 cwd 就该是新会话，那里**不**传 id），运行时开关（proroot
-        // 开/关）与装包走的是 `EngineRestartCoordinator` → `PiRoot.kt:787` → 这里。
-        //
-        // The old engine publishes `Stopped` while it is being retired, and
-        // `session` still points at it — the state collector cannot tell that apart
-        // from a crash. [engineTransition] is what tells it: without this the
-        // collector would stop the foreground service in the middle of a restart,
-        // i.e. drop the wake lock across the *new* engine's cold start.
-        //
-        // 这一行在 `engineTransition = true` **之前**、也在 `host.restart` 之前，见上面那段
-        // 「抓在手里再换进程」。**它现在回答的是「用哪种形式钉住」而不是「哪个 id」**：
-        // 只有 pi 的 `findById` 真的能找到那个文件时才发 `--session-id`
-        // （`app.pi.session.SessionResume.kt` 的 KDoc 与 [resumeTarget]），否则发文件路径 ——
-        // 因为那一格 pi 的行为是「用同一个 id 再建一个文件」，也就是用户报的「只剩后面这一半截」。
-        val resume = resumeTarget()
-        engineTransition = true
-        val result = try {
-            host.restart(
-                reason = reason,
-                workspaceProvider = ::defaultWorkspace,
-                allowInterrupt = allowInterrupt,
-                launch = when (resume) {
-                    is ResumeTarget.ById -> launchOptions(continueSessionId = resume.id)
-                    is ResumeTarget.ByPath -> launchOptions(resumeSessionPath = resume.guestPath)
-                    ResumeTarget.None -> launchOptions()
-                },
-            )
-        } finally {
-            engineTransition = false
-        }
-        if (result is PiEngineHost.Restart.Ok) {
-            // 接回**不需要在这里做**：这一次 `host.restart` 的 argv 里已经带了 `--session-id`
-            // 或 `--session`（上面那次 `launchOptions(…)`），新引擎启动时就落在同一条对话上。
-            attach(result.session)
-        } else {
-            // A refused restart leaves the old engine running (nothing changes); a
-            // failed one leaves none. `session` may lag behind by one collector
-            // dispatch, which is why the death branch below is the authority — this
-            // call is only here so the service does not outlive a failed restart, and
-            // the wake-lock report so the lock taken across the transition is
-            // released when the transition ends with no engine.
-            syncEngineService(engineAttached = session != null, bootInProgress = false)
-            reportWakeLockNeed()
-        }
-        return result.asOutcome()
-    }
+    ): EngineRestartCoordinator.Outcome = restartEngineImpl(reason, allowInterrupt)
 
     /**
      * Live turn state for callers that must not interrupt a turn.
@@ -1753,808 +1166,6 @@ class PiSessionViewModel(app: Application) : AndroidViewModel(app) {
      * host.
      */
     fun isTurnRunning(): Boolean = host.turnRunning
-
-    internal fun attach(engine: PiEngineSession) {
-        // Anything still pending belongs to the *previous* engine (a boot after a
-        // failure, or a restart). It can never be answered now, so answer it
-        // cancelled against the old session before this one's events arrive —
-        // otherwise a dialog from the dead session would be shown against a live
-        // engine whose request ids it does not match. Runs before `session` is
-        // replaced, which is the whole point.
-        cancelAllDialogs()
-        clearExtensionChrome()
-
-        session = engine
-        api = engine.api
-        syncPanelColumnsTo(engine)
-        // 扩展 UI 的状态直接来自引擎的归并器；换引擎时 [clearExtensionChrome] 已经清空了上一份。
-        extUiJob?.cancel()
-        extUiJob = viewModelScope.launch {
-            engine.extUi.collect { ext -> _state.update { s -> s.copy(ext = ext) } }
-        }
-        // 宿主状态快照（debounced `state` 事件 + 所有变更命令的 `withState` 应答）直接同步上下文用量、
-        // 累计 token、费用与消息数，不再等用户点开详情页或靠 `delay(700)` 补读 `session.stats`。
-        hostStateJob?.cancel()
-        hostStateJob = viewModelScope.launch {
-            engine.commands.stateStore.state.collect { hostState ->
-                if (session !== engine || hostState == null) return@collect
-                val prev = _state.value.stats
-                val next = hostState.toSessionStats(previousToolResults = prev?.toolResults ?: 0)
-                if (next != prev) {
-                    _state.update { s -> s.copy(stats = next) }
-                }
-                hostState.toSessionState()?.let { remote ->
-                    applySessionState(remote, hostState.availableThinkingLevels, hostState)
-                }
-            }
-        }
-        // 官方渲染组件自己要求重绘（`ui.requestRender()`：动画、定时刷新）→ 清缓存、换一版，卡片重取。
-        // 新转写行在 [syncTranscript] 内按 `changedIndices` 增量探测（O(1)），不再每个流式 token 全表扫描。
-        probeEntryTypes(_state.value.transcript)
-        renderInvalidateJob?.cancel()
-        renderInvalidateJob = viewModelScope.launch {
-            engine.hostEvents.collect { ev ->
-                onExtensionHostEvent(ev)
-                if (ev.name == "ui.cancel") {
-                    // 宿主收回一个挂起对话框（超时 / AbortSignal / 会话替换）：立刻移出队列，避免死弹窗滞留屏幕。
-                    val cancelId = ((ev.data as? JsonObject)?.get("id") as? JsonPrimitive)?.takeIf { it.isString }?.content
-                    if (cancelId != null && dialogs.remove(cancelId) != null) {
-                        publishDialogs()
-                    }
-                }
-                if (ev.name == "ext.bound") {
-                    val obj = ev.data as? JsonObject
-                    val ok = (obj?.get("ok") as? JsonPrimitive)?.content?.toBooleanStrictOrNull() ?: true
-                    if (!ok) {
-                        val errText = (obj?.get("error") as? JsonPrimitive)?.content?.takeIf { it.isNotBlank() }
-                            ?: tr("扩展绑定失败", "Failed to bind extensions")
-                        _state.update { s -> s.copy(lastError = errText) }
-                        pushNotice(tr("扩展加载失败：$errText", "Extension bind failed: $errText"), Notice.Tone.Error)
-                    } else {
-                        // 后台扩展绑定完成：清空可能提前缓存的「无渲染器」标记，补刷命令表和自定义条目探测。
-                        toolRenderCache.reset()
-                        messageRenderCache.reset()
-                        entryRenderCache.reset()
-                        markdownTransformCache.reset()
-                        probeEntryTypes(_state.value.transcript)
-                        _renderRev.value += 1
-                        syncPanelColumnsTo(engine)
-                        refreshCommands()
-                    }
-                }
-                if (ev.name == "session.bound") {
-                    val obj = ev.data as? JsonObject
-                    val first = (obj?.get("first") as? JsonPrimitive)?.content?.toBooleanStrictOrNull() ?: false
-                    val boundId = (obj?.get("sessionId") as? JsonPrimitive)?.takeIf { it.isString }?.content
-                    val curId = _state.value.meta.sessionId
-                    if (!first && internalSessionTransitions.get() == 0 && boundId != null && boundId != curId) {
-                        // 仅在扩展主动通过 ctx.newSession / ctx.switchSession / ctx.fork 切换会话时同步刷新；
-                        // App 自身发起的切换由 afterSessionReplaced() 统一完成，避免重复回放与高亮跳闪。
-                        viewModelScope.launch {
-                            if (session !== engine) return@launch
-                            afterSessionReplaced()
-                        }
-                    }
-                }
-                if (ev.name == "agent.error" || ev.name == "host.fatal") {
-                    val obj = ev.data as? JsonObject
-                    val msg = (obj?.get("message") as? JsonPrimitive)?.content
-                        ?: (obj?.get("error") as? JsonPrimitive)?.content
-                        ?: tr("引擎发生错误", "Engine error")
-                    _state.update { s -> s.copy(lastError = msg) }
-                    pushNotice(msg, Notice.Tone.Error)
-                }
-                if (ev.name == "project.trust.required") {
-                    // 官方弹窗：项目里有要信任才加载的东西、又没人表态。事件只发一次，
-                    // 错过（界面还没挂上）就再也问不到，所以状态存在这里，由 [ProjectTrustHost] 显示。
-                    refreshTrustPrompt()
-                }
-                if (ev.name == "sessions.progress") {
-                    sessionLibrary.parseProgress(ev.data)?.let(::onSessionLoadProgress)
-                }
-                if (ev.name == "auth.changed" || ev.name == "models.changed") {
-                    refreshModels()
-                    refreshState()
-                }
-                if (ev.name == "catalog.changed") {
-                    // 宿主重载了（扩展 runner 重建、技能 / 模板 / 主题重读）：命令表、工具表、资源与渲染器都可能变了。
-                    // 任何入口触发的重载都走到这里，面板不再只在 attach / agent_settled 才更新。
-                    toolRenderCache.reset()
-                    messageRenderCache.reset()
-                    entryRenderCache.reset()
-                    probeEntryTypes(_state.value.transcript)
-                    markdownTransformCache.reset()
-                    _renderRev.value += 1
-                    refreshCommands()
-                    refreshModels() // 扩展可以注册供应商 / 模型
-                    refreshState() // 工具表、扩展绑定都在宿主的状态快照里
-                }
-                if (ev.name == "render.invalidate") {
-                    val toolCallId = ((ev.data as? JsonObject)?.get("toolCallId") as? JsonPrimitive)?.takeIf { it.isString }?.content
-                    if (toolCallId != null) {
-                        // 定向失效单张工具卡，避免一个异步动画把全会话 200 张卡的缓存清空。
-                        toolRenderCache.invalidateTool(toolCallId)
-                    } else {
-                        toolRenderCache.reset()
-                        messageRenderCache.reset()
-                        entryRenderCache.reset()
-                    }
-                    _renderRev.value += 1
-                }
-                if (ev.name == "settings.changed") {
-                    val obj = ev.data as? JsonObject
-                    val method = (obj?.get("method") as? JsonPrimitive)?.takeIf { it.isString }?.content
-                    val key = (obj?.get("key") as? JsonPrimitive)?.takeIf { it.isString }?.content
-                    val fullReload = method == "reload" || (method == null && key == null)
-                    invalidateSettingsCache()
-                    refreshPrefs()
-                    if (fullReload || key == "theme" || method == "setTheme" || method == "setThemes") {
-                        refreshTheme()
-                    }
-                    if (fullReload || method == "setEnableSkillCommands") {
-                        refreshCommands()
-                    }
-                }
-            }
-        }
-        hostRequestJob?.cancel()
-        hostRequestJob = viewModelScope.launch {
-            engine.hostRequests.collect { req ->
-                onExtensionHostRequest(req)
-            }
-        }
-        // 事件可能在界面订阅之前就发过了：引擎就绪后延迟问一次信任状态，避免与 replayHistory 争抢单线程 Node。
-        viewModelScope.launch {
-            engine.state.first { it == PiEngineSession.EngineState.Ready || it == PiEngineSession.EngineState.Busy }
-            if (session === engine) {
-                if (overlay.value?.slot == OverlaySlot.SessionList) refreshSessions()
-            }
-        }
-        // A fresh engine is exactly the moment the settings documents may have
-        // changed on disk, so the cache is dropped here rather than left showing
-        // pre-write values. See [invalidateSettingsCache].
-        invalidateSettingsCache()
-        // 引擎真的起来了：连续失败的计数归零。放在 `Boot.Ready` 这一句旁边，是因为
-        // "起来了"就是它的判据 —— 不能放在 `boot()` 的开头（那时还不知道会不会失败）。
-        autoEngineRestarts = 0
-        provisioningRepairAttempted = false
-        // **换了引擎就是换了会话：先把上一段对话的投影清空。**
-        //
-        // 以前这里只把 `boot` 改成 Ready，转录（`transcript`/`revision`/`streaming`）留着
-        // 等新引擎的第一条 publication 来覆盖。那条路依赖 `pub.replaced`/`appliedRevision`
-        // 的时序：只要新引擎的第一帧没有以 `replaced = true` 抵达（或者被 `session !== engine`
-        // 的守卫吞掉），屏幕上就会**一直留着旧对话**，而模型那边是全新的会话 —— 用户报的
-        // 「切完工作区，老对话还在屏幕上，发消息却像新会话」就是这一格。
-        //
-        // 现在无条件清空：宁可让新会话先空一帧（紧接着 `get_entries` 就把它的内容补上），
-        // 也不能让一段已经不属于当前引擎的对话继续显示。
-        _state.update { s -> s.copy(
-            boot = Boot.Ready,
-            transcript = emptyList(),
-            revision = 0,
-            streaming = false,
-            busy = null,
-            bash = null,
-            nowMs = null,
-            lastUsage = null,
-            turnUsage = null,
-        ) }
-        appliedRevision = 0
-        // The queue counters describe **this engine process's** queues, and the engine in
-        // hand is brand new, so its queues are empty. pi sends `queue_update` only when
-        // the queue changes — `_emitQueueUpdate` (`core/agent-session.js:655`) is called
-        // on a steer enqueue (`:1767`), a follow-up enqueue (`:1783`), the removal of a
-        // message as it is delivered (`:740` / `:747`) and by `clearQueue` (`:1920`),
-        // which is the whole set — so a fresh process
-        // never re-states the empty queue — and the counters would keep saying 「排队中 N」
-        // about messages no pi process is holding. Reachable by: queue a message while a
-        // turn runs, switch workspace (the switch kills that turn), land in the new one.
-        //
-        // Why this does **not** duplicate [afterSessionReplaced]'s copy of the same reset,
-        // and cannot conflict with it: the two answer different facts. That one is 「the
-        // engine's session was replaced」 — the five RPC commands (`newSession` /
-        // `switchSession` / `importSession` / fork / clone): same process, new session
-        // file, and pi re-binds the queues without the app hearing about it. This one is
-        // 「the engine is a different process」 — workspace switch, restart, rollback, cold
-        // boot — where the queue cannot survive by construction. The two sets of events are
-        // disjoint (no caller of [afterSessionReplaced] restarts the engine, and [attach] is
-        // never reached by a session-only switch), and even if a future path triggered both,
-        // this is an idempotent write of the same value. Dropping either one re-opens its own
-        // leak; the session half's argument is on the [UiState.queueSteering] note there.
-        if (_state.value.queueSteering != 0 || _state.value.queueFollowUp != 0) {
-            // The texts go with the counts: both are written by the same
-            // `queue_update` arm ([onEvent]), so clearing one without the other
-            // would leave the pending row drawing a message pi no longer holds.
-            _state.update { s -> s.copy(
-                queueSteering = 0,
-                queueFollowUp = 0,
-                queueSteeringTexts = emptyList(),
-                queueFollowUpTexts = emptyList(),
-            ) }
-        }
-        // Anything typed before this engine attached is deliverable now: replay it in
-        // order ([pendingPrompts]). The list is copied and cleared **before** the
-        // closures run, so a replay that re-reaches `send` cannot append to the list
-        // being iterated — and so a replay that fails cannot leave the queue holding
-        // an entry that already ran.
-        if (pendingPrompts.isNotEmpty()) {
-            val queued = pendingPrompts.toList()
-            pendingPrompts.clear()
-            queued.forEach { it() }
-        }
-        engineStateJob?.cancel()
-        viewModelScope.launch {
-            // 本次收集里**上一个**状态。用收集器自己的局部量而不是 `_state.value.engine`：引擎重启时
-            // 旧引擎的收尾（`Stopped`）会因为 `session !== engine` 被丢掉，`_state` 里留下的可能是旧
-            // 引擎的 `Ready`，那样「刚起来」这件事就看不出来了。局部量从现在这个引擎的第一条发射
-            // 开始数，语义就是「这个引擎刚起来的第一次」。
-            var previousState: PiEngineSession.EngineState? = null
-            engine.state.collect { engineState ->
-                // Only the engine that is still current may write state. A
-                // restart attaches a new engine while the old one's collector is
-                // still alive, and `PiEngineSession.close()` publishes `Stopped`
-                // — that value can be delivered after
-                // `attach` has already installed the new session, which would
-                // null out the fresh `api` and leave the whole UI inert.
-                if (session !== engine) return@collect
-                val wasEngineState = previousState
-                previousState = engineState
-                _state.update { s -> s.copy(engine = engineState) }
-                // 引擎**刚起来**时补一次 `get_session_stats`（`Starting` → `Ready`，以及引擎重启
-                // 之后的第一帧）。
-                //
-                // **这不是「每轮一次」的那一次，也没有让它变成两次。** 每轮结束的那一次在
-                // `PiEvent.AgentSettled` 那一段（`:2740` 的 `refreshStats()`，F10 本来就有的）；
-                // 这里必须把 `Busy → Ready` 排除掉 —— 那**也是**「变成 Ready」（`PiEngineSession.kt:673`
-                // 在 `agent_settled`/`agent_end` 上把状态写回 `Ready`），不排除就是每轮读两次。
-                // 所以条件是「进入 Ready，且上一个状态不是 Busy」，也就是只有这个引擎的
-                // `Starting` → `Ready`（收集器里的第一条 `Ready`）才命中：**每个引擎一次**。`engine.state` 是 StateFlow，相等的值
-                // 不会重复发射，所以也不存在「每一帧一次」。
-                //
-                // 为什么非取不可：环与详情页那些数字唯一的源就是它。`get_state` 不带 contextUsage
-                // （`modes/rpc/rpc-mode.ts:450-466` 的 `RpcSessionState` 里没有这个字段），唯一的
-                // 提供者是 `getSessionStats`（`core/agent-session.ts:3407` 的
-                // `contextUsage: this.getContextUsage()`）。而这个值原来只在**用户打开详情面板**时
-                // 才取，于是没点过面板的人看到的百分比一直是 `?`，点一次（哪怕立刻关掉）之后环才开始
-                // 工作 —— 用户报的就是这个：「原来不点不工作，点一次在外面才正常工作」。
-                //
-                // 修好之后 `?` 只剩 D27 那**一个**含义：压缩之后到下次回复之前 pi 真的报不出 percent
-                // （`agent-session.ts:3441-3445` 返回 `{tokens:null, percent:null}`，而 contextWindow
-                // 仍在）。把「还没取过 stats」也用 `?` 表示，是把 pi 的拼法扩用到了另一个含义上。
-                //
-                // 频率：`getSessionStats` 要遍历整份会话算累计（`agent-session.ts:3359-3408`），
-                // 所以「每次引擎启动一次 + 每轮一次」是它能承受的上限，也是它一直以来的口径。
-                if (engineState == PiEngineSession.EngineState.Ready &&
-                    wasEngineState != PiEngineSession.EngineState.Busy &&
-                    _state.value.stats == null
-                ) {
-                    refreshStats()
-                }
-                if (
-                    engineState == PiEngineSession.EngineState.Stopped ||
-                    engineState == PiEngineSession.EngineState.Failed
-                ) {
-                    api = null
-                    session = null
-                    cancelAllDialogs()
-                    clearExtensionChrome()
-                    bashStream.setLength(0)
-                    lastBashPublishAt = 0L
-                    bashStreamTrimmed = false
-
-                    val intentional = engine.wasIntentionalClose || engineTransition
-                    if (intentional) {
-                        // Clean intentional teardown (dual-system switch, runtime engine switch,
-                        // rebuild, workspace switch, or explicit stop from notification bar):
-                        // NEVER record as a crash incident, NEVER fire crash recovery, and NEVER
-                        // show "auto-restarting attempt N" banners.
-                        _state.update { s ->
-                            s.copy(
-                                bash = null,
-                                busy = null,
-                                streaming = false,
-                            )
-                        }
-                        if (!engineTransition) {
-                            syncEngineService(engineAttached = false, bootInProgress = false)
-                        }
-                    } else {
-                        val capturedStderr = engine.stderrSnapshot()
-                        lastEngineExit = EngineDiagnostics(
-                            state = engineState.name,
-                            exitCode = engine.lastExitCode,
-                            stderr = capturedStderr.ifBlank { null },
-                            startupMs = PiEngineSession.lastServingMs,
-                            droppedEvents = engine.droppedEvents,
-                            reducerFailures = engine.reducerFailures,
-                            lastRecordProblem = engine.lastRecordProblem,
-                        )
-                        val recovery = EngineCrashRecovery.decide(
-                            attempts = autoEngineRestarts,
-                            exitCode = engine.lastExitCode,
-                            stderr = capturedStderr,
-                        )
-                        val autoRestarting = recovery == EngineCrashRecovery.Decision.Restart
-                        val failedBoot = if (autoRestarting) {
-                            null
-                        } else {
-                            val fallback = withContext(Dispatchers.IO) { computeFallbackOption(host.activeSystem) }
-                            Boot.Failed(
-                                failure = EngineFailureClassify.exit(
-                                    exitCode = engine.lastExitCode,
-                                    stderr = capturedStderr,
-                                    detail = EngineExitCause.detail(
-                                        engine.lastExitCode,
-                                        capturedStderr,
-                                        extensionArgsStore.read(),
-                                    ),
-                                    system = host.activeSystem,
-                                ),
-                                fallback = fallback,
-                            )
-                        }
-                        _state.update { s ->
-                            s.copy(
-                                bash = null,
-                                busy = null,
-                                streaming = false,
-                                boot = failedBoot ?: s.boot,
-                            )
-                        }
-                        if (autoRestarting) {
-                            autoEngineRestarts += 1
-                            pushNotice(
-                                tr("引擎连接中断，正在自动恢复…", "Engine disconnected; restoring automatically…"),
-                                Notice.Tone.Warning,
-                            )
-                            viewModelScope.launch {
-                                delay(EngineCrashRecovery.RESTART_DELAY_MS)
-                                if (session == null && !engineTransition) runCatching { boot() }
-                            }
-                        } else {
-                            syncEngineService(engineAttached = false, bootInProgress = false)
-                        }
-                    }
-                }
-                reportWakeLockNeed()
-            }
-        }.also { engineStateJob = it }
-        // The publication stream starts over with this engine (a fresh
-        // `PiEngineSession` counts from 1), so the consumer's marker must too:
-        // otherwise the first publication of the new engine could look like the
-        // continuation of the old one's revisions, and its `changedIndices` would
-        // be applied to the previous session's rows.
-        appliedRevision = 0
-        // Every collector this function starts is torn down here, before the next one
-        // replaces it. They used to live for the whole ViewModel (`viewModelScope`
-        // outlives an engine), so a restart or a workspace switch left one set per
-        // retired engine running; each of those sets keeps folding its own engine's
-        // values, and the guard below is what makes that harmless rather than
-        // visible.
-        enginePublicationJob?.cancel()
-        engineEventsJob?.cancel()
-        viewModelScope.launch {
-            // The publication, not `revision`: it carries the rows that moved
-            // (`TranscriptPublication.changedIndices`), which is the whole point
-            // of F7/RR-P7. A `revision` collector can only re-read the reducer's
-            // list and diff it here — an O(n) scan per streamed delta.
-            engine.publication.collect { pub ->
-                // Only the engine that is still current may write state — the same
-                // rule the state collector below states for `Stopped`/`Failed`, and
-                // the reason it is needed here too: `PiEngineSession.close()` cancels
-                // its reader cooperatively (`PiEngineSession.kt:1018`), so a `handle()`
-                // already in flight still folds its record and publishes. Without this
-                // guard `syncTranscript` would take that publication — the *previous*
-                // session's rows — and write it into the state the new engine has
-                // already installed, with `appliedRevision` moved to the retired
-                // engine's revision as well.
-                if (session !== engine) return@collect
-                syncTranscript(engine, pub)
-            }
-        }.also { enginePublicationJob = it }
-        viewModelScope.launch {
-            engine.events.collect { event ->
-                // Same guard, same reason: `onEvent` writes `queueSteering`,
-                // `queueFollowUp`, `bash`, `lastError` and the compaction flag
-                // unconditionally, and `afterSessionReplaced` has just zeroed the
-                // queue counts for the new session.
-                if (session !== engine) return@collect
-                onEvent(event)
-            }
-        }.also { engineEventsJob = it }
-        // A fresh engine has no transcript in this process. pi owns the session
-        // file, so the rows are rebuilt from `get_entries` rather than from memory
-        // (audit §6.7) — this is also what makes an extension's `appendEntry`
-        // state and its `custom_message`s visible at all.
-        viewModelScope.launch {
-            // 见 [awaitServing]：宿主 `session.open` 应答前所有读取都会被拒。
-            if (!awaitServing(engine)) return@launch
-            // The replay projects the whole session. `seedHistory` suspends now, so
-            // this no longer blocks the frame thread — but the screen would sit on
-            // the previous (usually empty) transcript with no explanation. `busy` is
-            // already the AppBar's second line (`engineLabel`), and the switch /
-            // fork / clone replays get it from `call`; this attach-time replay is the
-            // one that never did. Cleared token-matched, exactly like `call`'s
-            // `finally`, so a newer operation's label is never wiped.
-            // **刷新状态在 replay 之前**，与 [afterSessionReplaced] 同一条规则（那句
-            // KDoc 就是权威版本：replay 的源文件只能由 `get_state` 刚报出来的那个名字决定）。
-            //
-            // 这一条以前在 attach 里是**反的**（replay 先、refreshState 后），后果正是「一个对话
-            // 被切成好几段」：进程内重启时 `_state.meta` 还指着**上一个引擎**的会话文件，而
-            // `resolveSessionFile()` 信任 meta（`meta.sessionId` 与那个文件的 header id 一致，
-            // 所以校验通过）⇒ 屏幕重新画的是**老对话**，pi 却已经在一个**全新的空会话**上。
-            // 用户继续打字，消息落进新文件，列表里于是多出一段标题不同的「版本」。
-            //
-            // 冷启动的代价是**中性**的：那时 meta 本来就是空的，replay 会走 `get_entries` 那条
-            // RPC 回落；现在先问一次 `get_state`、读的是新会话自己的文件（多半只有一行头），仍然
-            // 回落一次 —— 一次 RPC 换一次 RPC。
-            //
-            // 它在 `busy = "正在加载会话"` **之前**：`refreshState` 走 `call`，会先把自己的标签
-            // （「读取会话状态」）写上、再在 finally 里清掉；放在它后面写，外层那句会被那次清理
-            // 抹掉，replay 期间顶栏什么都不说。
-            // **必须 await**：`refreshState` 只是排了一次协程，紧接着的 `replayHistory`
-            // 会用**旧 meta** 去挑会话文件 —— 切工作区后重新画出老对话、要发一句消息才切换，
-            // 就是这一格。`refreshStateNow` 的 KDoc 是权威版本。
-            val initialHostState = engine.commands.stateStore.state.value
-            val initialSessionState = initialHostState?.toSessionState()
-            if (initialHostState != null && initialSessionState != null) {
-                applySessionState(initialSessionState, initialHostState.availableThinkingLevels, initialHostState)
-                _state.update { s -> s.copy(stats = initialHostState.toSessionStats(previousToolResults = s.stats?.toolResults ?: 0)) }
-                if (initialHostState.availableThinkingLevels == null) {
-                    refreshThinkingLevels()
-                }
-            } else {
-                api?.let { refreshStateNow(it) }
-            }
-            // 同一个 `claimBusy`/`releaseBusy` 令牌（见那对函数的 KDoc）：这条路的标签也是
-            // **这一次 replay 的**，所以只有它还握着这行时才允许清掉。
-            val replayToken = claimBusy(tr("正在加载会话", "Loading session"))
-            try {
-                replayHistory(engine)
-            } finally {
-                releaseBusy(replayToken)
-            }
-            refreshCommands()
-            // The agent dir exists for sure by now, so a theme dropped into it
-            // while the app was closed is discovered here as well.
-            refreshPrefs()
-            refreshTheme()
-            // 主对话已就绪：稍作错峰再问信任状态与预热会话列表，避免与后台 bindExtensions 争抢单线程 Node；
-            // 若用户提前点开会话列表，ensureSessionList 会立即拉取（且冷启动已有磁盘缓存瞬时展示）。
-            if (overlay.value?.slot == OverlaySlot.SessionList && !sessionListLoadedOnce && !_sessionList.value.loading) {
-                refreshSessions()
-            }
-            viewModelScope.launch {
-                delay(400)
-                if (session === engine) refreshTrustPrompt()
-                delay(800)
-                if (session === engine && !sessionListLoadedOnce && !_sessionList.value.loading) {
-                    refreshSessions()
-                }
-                if (session === engine && _state.value.models.isEmpty()) {
-                    refreshModels()
-                }
-            }
-            // **没有"接回"这一步了。** 会话由 argv 钉住（[launchOptions] 的
-            // `continueSessionId` / `continueMostRecent`）：进程内重启带 `--session-id` 起来，
-            // 冷启动带 `-c`（受 `app.sessions.resumeLast` 管辖）。所以这里既不需要事后
-            // `switch_session`，也不需要清理"这次新建的空会话"——pi 在没有 assistant 消息时根本
-            // 不落盘（`_persist` 的 `hasAssistant` 守卫，`session-manager.ts:1029-1052`）。
-        }
-    }
-
-    /**
-     * Republish the engine's projection into [UiState].
-     *
-     * Two rendering-review defects are fixed here, both in the app's own layer:
-     *
-     *  - **F2**: a tool card must not keep claiming "运行中" after the turn it
-     *    belonged to has ended. pi closes every pending tool with
-     *    `updateResult({isError:true})` when a turn stops for `aborted`/`error`
-     *    (`interactive-mode.ts:3294-3302`), and the reducer now does the same on
-     *    `message_end` (the `PiEvent.MessageEnd` arm of `TranscriptReducer.onEvent`
-     *    calls `TranscriptReducer.failTurn`),
-     *    so what remains uncovered is the path pi never models: **the engine was
-     *    killed or restarted mid-turn**, where no `message_end` ever arrives. The
-     *    pending rows are therefore closed here, and the card says the turn ended
-     *    without a result instead of looking like a hang. Scope, exactly: only a
-     *    row still at `ToolStatus.Pending` is touched — `status` becomes
-     *    `ToolStatus.Error` / `isError = true`, and `output` is filled **only when
-     *    it is empty** (`ifEmpty`), so a result the reducer already wrote is never
-     *    replaced.
-     *  - **F7**: the engine publishes the rows that actually moved
-     *    (`PiEngineSession.TranscriptPublication.changedIndices`, an identity diff
-     *    it already has to compute), so this function updates those indices instead
-     *    of copying the whole list and diffing it here. The old check — "scan every
-     *    row, skip the copy when none moved" — was an O(n) scan per streamed delta,
-     *    which is what F7/RR-P7 asked to remove.
-     *
-     * ## Adopting wholesale, and why four cases do
-     *
-     * `changedIndices` describes the engine's *previous* snapshot, so it is only
-     * usable while this consumer is exactly one publication behind holding those
-     * same rows ([appliedRevision] is that bookkeeping):
-     *
-     *  1. [PiEngineSession.TranscriptPublication.replaced] — the list was rebuilt
-     *     (`seedHistory`) and indices mean nothing;
-     *  2. `revision != pub.revision - 1` — a `StateFlow` conflates and the engine
-     *     publishes from its own reader thread, so a gap is normal and the only
-     *     safe move is to adopt the rows again;
-     *  3. the streaming flag flipped — the F2 projection below rewrites *every*
-     *     pending tool card, which no per-index list can describe;
-     *  4. this list is shorter than `pub.rows` — it is behind, and the missing
-     *     tail would otherwise be dropped.
-     *
-     * **Work is decided by `changedIndices`, never by `change`.** F8's throttled
-     * `tool_execution_update` mutates its row and answers `TranscriptChange.None`
-     * on purpose (the throttle branch of `TranscriptReducer.onToolUpdate`), so a
-     * `null`-looking change can
-     * still carry a row: branching on the change kind would freeze that row's
-     * streamed output forever.
-     *
-     * When there is no row work at all, the list is left alone but [UiState] is
-     * still rewritten: the revision always advances, so a publication that carried
-     * only `usage` or `thinkingLevel` still wakes its readers (that wake-up is what
-     * a future usage row depends on). `StateFlow` drops an assignment that is
-     * `equals` to the current value, so this costs a comparison, not a
-     * recomposition, when nothing moved.
-     *
-     * No turn-outcome row lives here any more: the reducer appends it from
-     * `stopReason` itself (`TranscriptReducer.failTurn`), and every event publishes
-     * except the tool updates F8 throttles away (`PiEngineSession.foldEvent`), so
-     * keeping a second copy in the ViewModel
-     * would have rendered the same failure twice, with different wording.
-     */
-    internal fun syncTranscript(engine: PiEngineSession, pub: PiEngineSession.TranscriptPublication) {
-        val previous = _state.value
-        // An interrupted turn: a tool still pending can never receive its result
-        // now.
-        val interrupted = !pub.streaming && pub.rows.any { it is ToolCall && it.status == ToolStatus.Pending }
-        val fullProbe = pub.replaced || appliedRevision != pub.revision - 1
-        val adopt = fullProbe ||
-            previous.streaming != pub.streaming ||
-            previous.transcript.size < pub.rows.size
-
-        val transcript = when {
-            // `projectRow` is the identity unless `interrupted`, and adopting the
-            // engine's snapshot as-is is safe because `rows` is documented
-            // immutable and nothing below mutates a list in place (`applyChanged`
-            // copies). It saves one N-element copy per replay, session switch, fork,
-            // clone or revision gap — the adopt path is the common one.
-            adopt -> if (interrupted) pub.rows.map { row -> projectRow(row, true) } else pub.rows
-
-            pub.changedIndices.isNotEmpty() -> applyChanged(
-                current = previous.transcript,
-                rows = pub.rows,
-                changedIndices = pub.changedIndices,
-                interrupted = interrupted,
-            )
-
-            else -> previous.transcript
-        }
-
-        // The marker only moves once the list above is built from this revision:
-        // if anything between here and the assignment could throw, the next
-        // publication would still be treated as a gap and adopt wholesale.
-        _state.update { s -> s.copy(
-            transcript = transcript,
-            revision = pub.revision,
-            streaming = pub.streaming,
-            // The latest assistant usage, published so the UI can read it.
-            //
-            // It has **no reader in the transcript any more**: the status row's
-            // `latestUsage` parameter — which this comment used to name — was deleted
-            // when the row was re-laid out to v2's own readings, and the row itself is
-            // now folded into the composer's context ring and the 会话信息 sheet. Its
-            // three fields (`input` / `cacheRead` / `cacheWrite`) are pi's inputs to
-            // the cache-hit rate (`components/footer.ts:95-98`: `cacheRead ÷ (input +
-            // cacheRead + cacheWrite)`), which is what the sheet's 命中率 row reads.
-            // The reducer is still its writer (`TranscriptReducer.lastUsage`).
-            lastUsage = engine.transcript.lastUsage,
-            // The turn's own accounting, on the same publication (see `turnUsage`).
-            turnUsage = engine.transcript.turnUsage,
-        ) }
-        appliedRevision = pub.revision
-        if (fullProbe) {
-            probeEntryTypes(transcript)
-        } else if (pub.changedIndices.isNotEmpty()) {
-            probeEntryTypes(transcript, pub.changedIndices)
-        }
-        // `streaming` moved, which is one of the two inputs to "does the CPU have to
-        // stay awake" (`reportWakeLockNeed`). Change-gated there, so this costs one
-        // field comparison per publication — not a notification per streamed token.
-        reportWakeLockNeed()
-    }
-
-    /**
-     * The F2 projection for one row: a tool card the engine never closed (the
-     * process died mid-turn) is reported as interrupted rather than left saying
-     * "运行中". See [syncTranscript].
-     */
-    private fun projectRow(item: TranscriptItem, interrupted: Boolean): TranscriptItem =
-        if (interrupted && item is ToolCall && item.status == ToolStatus.Pending) {
-            item.copy(
-                status = ToolStatus.Error,
-                isError = true,
-                output = item.output.ifEmpty { tr("回合已结束，未收到工具结果（被停止或出错）", "Turn ended without a tool result (aborted or failed)") },
-            )
-        } else {
-            item
-        }
-
-    /**
-     * Apply [changedIndices] to [current], projecting each row first.
-     *
-     * The engine's indices are ascending and always valid in [rows]
-     * (`PiEngineSession.diffIndices` diffs against its own previous snapshot): an
-     * index below the consumer's length is a replacement, one at or past it is an
-     * append — which is why the list is grown rather than indexed blindly.
-     */
-    private fun applyChanged(
-        current: List<TranscriptItem>,
-        rows: List<TranscriptItem>,
-        changedIndices: List<Int>,
-        interrupted: Boolean,
-    ): List<TranscriptItem> {
-        val next = current.toMutableList()
-        for (index in changedIndices) {
-            val row = projectRow(rows[index], interrupted)
-            if (index < next.size) next[index] = row else next.add(row)
-        }
-        return next
-    }
-
-    internal fun onEvent(event: PiEvent) {
-        when (event) {
-            is PiEvent.QueueUpdate -> _state.update { s -> s.copy(
-                queueSteering = event.steering.size,
-                queueFollowUp = event.followUp.size,
-                queueSteeringTexts = event.steering,
-                queueFollowUpTexts = event.followUp,
-            ) }
-
-            // The window in which pi refuses a plain `prompt`
-            // (`core/agent-session.js:1619`). Kept
-            // here rather than read off the transcript reducer (which draws the
-            // compaction card) because the *send* path is what needs it, and the
-            // reconciliation in [refreshState] is what heals a dropped event.
-            is PiEvent.CompactionStart -> setCompacting(true)
-            is PiEvent.CompactionEnd -> setCompacting(false)
-
-            // A turn that ends for a reason other than "stop"/"toolUse" is not a
-            // finished answer, and pi says so under the partial text
-            // (`components/assistant-message.ts:182-200`). The reducer renders that
-            // row itself from `stopReason` now (`TranscriptReducer.failTurn`), and
-            // every event publishes — except the `tool_execution_update` chunks F8
-            // throttles away (`PiEngineSession.foldEvent`), whose rows the reducer
-            // already holds — so nothing is projected here. This branch exists only
-            // so the decision is visible where the old duplicate row used to be
-            // built.
-            is PiEvent.MessageEnd -> Unit
-
-            // An extension that throws is otherwise invisible: pi reports it as
-            // this event and nothing else, so a broken extension looks exactly
-            // like an extension that chose to do nothing. The transcript reducer
-            // already turns it into an `ErrorText` row (protocol/.../Transcript.kt), which
-            // is only visible on the Chat destination — hence the snackbar too.
-            // Both name the extension from `extensionPath` so a failure is
-            // attributable; the reducer and this notice share the wording.
-            is PiEvent.ExtensionError -> {
-                _state.update { s -> s.copy(lastError = event.message) }
-                pushNotice(
-                    message = extensionErrorHeadline(event.extensionPath) + "：" +
-                        (event.message?.takeIf { it.isNotBlank() } ?: tr("pi 没有给出详情", "No details provided by pi")),
-                    tone = Notice.Tone.Error,
-                )
-            }
-
-            // `set_thinking_level` clamps silently (`agent-session.ts`
-            // `setThinkingLevel`), so this event — not the requested value — is
-            // the truth. pi advertises the twin `thinking_level_changed` on the
-            // wire precisely because `thinking_level_select` is extension-only.
-            is PiEvent.ThinkingLevelChanged -> {
-                val level = event.level
-                if (!level.isNullOrBlank()) {
-                    _state.update { s -> s.copy(
-                        meta = s.meta.copy(thinkingLevel = level),
-                    ) }
-                }
-            }
-
-            // pi's rename path: `set_session_name` emits this, and it also fires
-            // when an extension renames the session (`agent-session.ts:159`).
-            is PiEvent.SessionInfoChanged -> _state.update { s -> s.copy(
-                meta = s.meta.copy(sessionName = event.name?.takeIf { it.isNotBlank() }),
-            ) }
-
-            // An extension's own entry (`pi.appendEntry`) — the documented way to
-            // keep extension state across restarts. Nothing to do here: the engine
-            // already routes `entry_appended` through the reducer
-            // (`PiEngineSession.foldEvent` folds it), and it bumps its revision for
-            // every event it publishes, so the projection below republishes on its
-            // own. Projecting a second time from this branch
-            // (F5 in `docs/rendering-review.md`) would render every such entry
-            // twice the moment the reducer gains a case for `custom` entries.
-            is PiEvent.EntryAppended -> Unit
-
-            // pi streams a running `bash` command as deltas and emits nothing else
-            // until the response; accumulate here so the panel grows live.
-            //
-            // **The accumulation is a builder and the publication is throttled**, for the
-            // two costs that made a chatty command (`yes`, a build log) stall the frame
-            // thread:
-            //
-            //  - `current.output + delta` rebuilt the whole accumulated string per chunk,
-            //    which is quadratic in the output's length: measured on a desktop JVM,
-            //    ~2.4 s of CPU to accumulate 1 MiB from 200-char chunks. A builder appends
-            //    in place and only `toString()`s at publication time.
-            //  - every chunk published a new `UiState`, so the panel's single `Text` was
-            //    re-laid out over the whole output per chunk. `TranscriptReducer` already
-            //    has this exact rule for tool output (F8,
-            //    `protocol/.../Transcript.kt` `TOOL_UPDATE_THROTTLE_MS`); bash had none.
-            //
-            // Nothing is lost by waiting: the deltas all land in the builder, and the
-            // `bash` response replaces the whole output when the command ends
-            // (`runBash`), so the tail cannot be dropped by a coalesced publication.
-            //
-            // The builder is also **bounded at the tail**, at the same number pi truncates
-            // its own panel and its `bash` response at ([BASH_OUTPUT_MAX_CHARS],
-            // `bash-execution.js:93-98`). Without that, a long-running command
-            // (`!yes`, a build log) grew a `String` and a `Text` without any ceiling at
-            // all; with it the panel shows the same window pi would, and nothing is
-            // hidden about it — a trim sets `truncated`, which is the flag `BashPanel`
-            // already turns into its 「输出被截断」 sentence.
-            is PiEvent.BashExecutionUpdate -> {
-                val delta = event.delta.orEmpty()
-                val current = _state.value.bash ?: return
-                if (delta.isEmpty()) return
-                val trimmed = appendTailBounded(bashStream, delta, BASH_OUTPUT_MAX_CHARS)
-                if (trimmed) bashStreamTrimmed = true
-                val now = SystemClock.elapsedRealtime()
-                if (lastBashPublishAt != 0L && now - lastBashPublishAt < TOOL_UPDATE_THROTTLE_MS) {
-                    return
-                }
-                lastBashPublishAt = now
-                val outputSnapshot = bashStream.toString()
-                val trimmedSnapshot = bashStreamTrimmed
-                _state.update { s ->
-                    val latestBash = s.bash ?: return@update s
-                    s.copy(
-                        bash = latestBash.copy(
-                            output = outputSnapshot,
-                            // Sticky for this run: once the front has been dropped the panel
-                            // is showing a window, and a later publication that happens not to
-                            // trim must not take the sentence away again. The `bash` response
-                            // replaces the whole run at the end, so pi's own answer (and its
-                            // own `fullOutputPath`) wins then.
-                            truncated = latestBash.truncated || trimmedSnapshot,
-                        ),
-                    )
-                }
-            }
-
-            // 宿主已在 `agent_settled` 上自动推送完整 `state` 快照（含最新 model、thinkingLevel、
-            // availableThinkingLevels、contextUsage、tokens、cost 与 messageCounts），经 `hostStateJob`
-            // 自动折叠到 `_state.meta` 与 `_state.stats`；此处不再补发重复的 `session.snapshot` /
-            // `session.stats` 往返，仅在扩展动态注册命令时刷新命令表。
-            is PiEvent.AgentSettled -> {
-                viewModelScope.launch {
-                    refreshCommands()
-                }
-            }
-
-            is PiEvent.Response -> {
-                val err = event.error
-                val cmd = event.command
-                if (!event.success && err != null && cmd != null) {
-                    _state.update { s -> s.copy(lastError = "$cmd: $err") }
-                    pushNotice(err, Notice.Tone.Error)
-                }
-            }
-
-            else -> Unit
-        }
-    }
 
     // ---------------------------------------------------------- extension UI
 
@@ -2568,19 +1179,6 @@ class PiSessionViewModel(app: Application) : AndroidViewModel(app) {
      * is dropped when nothing is on screen to show them. Dialog requests are
      * never dropped: they are the blocking half and live in their own queue.
      */
-    /**
-     * Say, in words, when `app.extensions.args` could not be handed to pi.
-     *
-     * The parser refuses the same texts pi would have ended the run over — a
-     * single-dash option, an `@file`, `--`, a stray word (`ExtensionFlagArgs.Refusal`)
-     * — and the honest consequence is that **nothing** from the row is passed
-     * (`PiLaunchOptions.extensionFlags` is empty). Saying so here, at the moment the
-     * engine is asked to start, is what keeps that from looking like "my flag was
-     * ignored". It is a notice rather than a boot failure: the engine is fine.
-     */
-    private fun reportExtensionArgsRefusal(launch: PiLaunchOptions) {
-        launch.extensionArgsRefusal?.let { pushNotice(message = it, tone = Notice.Tone.Warning) }
-    }
 
     internal fun pushNotice(message: String, tone: Notice.Tone) {
         if (message.isBlank()) return
@@ -2593,36 +1191,6 @@ class PiSessionViewModel(app: Application) : AndroidViewModel(app) {
             // `takeLast` used to delete it out from under the reader.
             notices = trimNoticeQueue(s.notices + notice, MAX_PENDING_NOTICES),
         ) }
-    }
-
-    /**
-     * The two "nothing to compact" reasons in the user's language.
-     *
-     * pi's own words stay in parentheses: the sentence has to be readable in a
-     * Chinese UI, and the original has to survive for a bug report
-     * (`core/agent-session.ts:1985-1992`). Anything else comes back untouched —
-     * a reason this app has never seen is more valuable verbatim than guessed at.
-     */
-    private fun compactReasonInChinese(reason: String): String = when {
-        reason.contains("Nothing to compact", ignoreCase = true) ->
-            tr("这个会话还太小，没有可压缩的内容（pi：$reason）", "Session is too small to compact (pi: $reason)")
-
-        reason.contains("Already compacted", ignoreCase = true) ->
-            tr("这个会话已经压缩过了，没有新的内容可压（pi：$reason）", "Session is already compacted with nothing new to compact (pi: $reason)")
-
-        else -> reason
-    }
-
-    /**
-     * Track pi's compaction window.
-     *
-     * Change-gated so a duplicated `compaction_start` does not republish state, and
-     * so the two sources ([PiEvent.CompactionStart]/[PiEvent.CompactionEnd] and the
-     * `get_state` reconciliation in [refreshState]) can both write it.
-     */
-    private fun setCompacting(value: Boolean) {
-        if (_state.value.meta.compacting == value) return
-        _state.update { s -> s.copy(meta = s.meta.copy(compacting = value)) }
     }
 
     /** A user-visible failure: a snackbar plus the AppBar's error line. */
@@ -2672,66 +1240,7 @@ class PiSessionViewModel(app: Application) : AndroidViewModel(app) {
      * can run in the same frame when an engine dies, and four copies of one
      * sentence read as four failures.
      */
-    /**
-     * 引擎的"会话已建好"闸门。
-     *
-     * SDK 宿主在 `session.open` 应答之前拒绝一切读写（`NOT_OPEN`，「会话还没有建立」）；RPC 时代命令
-     * 排在管道里自然等着，现在没有这个缓冲。所以**所有以会话为前提的读取/命令**都经过这里：
-     * 引擎就绪（Ready/Busy）返回 true，引擎已死（Failed/Stopped）返回 false，其余状态一直等
-     * （手机冷启动可能很慢，那是慢不是坏）。
-     */
-    private suspend fun awaitServing(engine: PiEngineSession): Boolean {
-        val reached = engine.state.first {
-            it == PiEngineSession.EngineState.Ready || it == PiEngineSession.EngineState.Busy ||
-                it == PiEngineSession.EngineState.Failed || it == PiEngineSession.EngineState.Stopped
-        }
-        if (session !== engine) return false
-        return reached == PiEngineSession.EngineState.Ready || reached == PiEngineSession.EngineState.Busy
-    }
 
-    internal fun call(
-        label: String,
-        noEngine: NoEngine = NoEngine.Notify,
-        /**
-         * Optional translation of a failure into something the user can act on.
-         *
-         * The default is [Throwable.message], which for a [HostCommandException] is pi's
-         * own English sentence prefixed with the command name — correct, but it
-         * names the *symptom* and not one thing to do next. A command whose
-         * failures have a small, knowable set of causes passes a mapper here
-         * instead; pi's own text is kept inside the sentence, never replaced.
-         */
-        errorText: ((Throwable) -> String)? = null,
-        block: suspend (HostEngineApi) -> Unit,
-    ) {
-        val api = this.api
-        if (api == null) {
-            if (noEngine == NoEngine.Notify) {
-                val message = tr("引擎未就绪：pi 现在不在运行，$label 没有执行。", "Engine not ready: pi is not running; $label skipped.")
-                if (_state.value.notices.lastOrNull()?.message != message) fail(message)
-            }
-            return
-        }
-        val engine = session
-        viewModelScope.launch {
-            // 命令先排队，等宿主打开会话再发；引擎死了就悄悄放弃（死因已有专门的界面）。
-            if (engine != null && !awaitServing(engine)) return@launch
-            val token = claimBusy(label)
-            try {
-                block(api)
-            } catch (error: CancellationException) {
-                throw error
-            } catch (error: Throwable) {
-                fail(
-                    errorText?.invoke(error)
-                        ?: error.message?.takeIf { it.isNotBlank() }
-                        ?: tr("$label 失败", "$label failed"),
-                )
-            } finally {
-                releaseBusy(token)
-            }
-        }
-    }
 
     // -------------------------------------------------------- the status line
     //
@@ -2739,7 +1248,7 @@ class PiSessionViewModel(app: Application) : AndroidViewModel(app) {
     // where `app/src/test/kotlin/app/pi/ui/EngineStatusLineCheck.kt` pins it without a
     // device (see `tools/run-app-pure-checks.sh`). These two are only the `UiState`
     // half of it.
-    private val statusLine = EngineStatusLine()
+    internal val statusLine = EngineStatusLine()
 
     /** Take the status line for [label] and return the token [releaseBusy] needs. */
     internal fun claimBusy(label: String): Long {
@@ -2811,433 +1320,28 @@ class PiSessionViewModel(app: Application) : AndroidViewModel(app) {
      *. The transcript is still not cleared on
      * failure: a rebuild that cannot repopulate its rows must not destroy them.
      */
-    /**
-     * Rebuild the transcript directly from the official Pi SDK active branch (`session.entries`
-     * with `branchOnly = true`, backed by `sessionManager.getBranch()`).
-     *
-     *  - For ordinary conversations (≤ [HISTORY_PAGE_ENTRIES] entries and ≤ [HISTORY_PAGE_CHARS]),
-     *    the entire active branch arrives in one fast SDK call (`reachedStart = true`).
-     *  - For giant or multi-image sessions, the newest bounded page lands immediately and older
-     *    active-branch pages silently auto-prepend via [expandEarlierHistory] as the user scrolls
-     *    near the top — never leaking abandoned `/tree` branches, never wiping newly chatted live
-     *    messages, and completely independent of Ubuntu vs Termux host file paths.
-     */
-    internal suspend fun replayHistory(engine: PiEngineSession, brandNew: Boolean = false) {
-        historyLoadJob?.cancel()
-        historyLoadJob = null
-        if (brandNew) {
-            engine.seedHistory(emptyList())
-            _state.update { s ->
-                s.copy(
-                    history = HistoryCursor(
-                        nextBeforeId = null,
-                        reachedStart = true,
-                        totalBranchEntries = 0,
-                    ),
-                )
-            }
-            syncTranscript(engine, engine.publication.value)
-            return
-        }
-        val page = try {
-            engine.api.getBranchPage(
-                beforeId = null,
-                limit = HISTORY_PAGE_ENTRIES,
-                maxChars = HISTORY_PAGE_CHARS,
-            )
-        } catch (e: HostCommandException) {
-            fail(tr("读取会话内容失败：${e.reason}。", "Failed to read session: ${e.reason}."))
-            return
-        } catch (e: Exception) {
-            fail(tr("引擎没能返回这个会话的内容，可以重新打开这个会话再试一次。", "Engine did not return session contents. Reopen the session and try again."))
-            return
-        }
-        engine.seedHistory(page.entries)
-        _state.update { s ->
-            s.copy(
-                history = HistoryCursor(
-                    nextBeforeId = page.nextBeforeId,
-                    reachedStart = !page.hasMore,
-                    totalBranchEntries = page.totalCount,
-                ),
-            )
-        }
-        syncTranscript(engine, engine.publication.value)
-    }
 
     /** Kept only for source compatibility while callers clear stale hints on session switch. */
     internal object SessionHints {
         var file: File? = null
     }
 
-    /**
-     * Fetch the previous page of the **active branch** strictly before [HistoryCursor.nextBeforeId]
-     * from `sdk-host` and losslessly prepend it ahead of the current transcript via
-     * [PiEngineSession.prependHistory].
-     *
-     * Safe while the user is chatting or while the assistant is streaming at the tail: never clears
-     * newly sent messages, never cancels streaming deltas, and never pulls in abandoned `/tree`
-     * branches.
-     */
-    fun expandEarlierHistory() {
-        val engine = session ?: return
-        val cursor = _state.value.history ?: return
-        val beforeId = cursor.nextBeforeId
-        if (cursor.reachedStart || cursor.loading || beforeId.isNullOrEmpty()) return
-        if (_state.value.engine != PiEngineSession.EngineState.Ready &&
-            _state.value.engine != PiEngineSession.EngineState.Busy
-        ) {
-            return
-        }
-        _state.update { s -> s.copy(history = cursor.copy(loading = true, stop = null)) }
-        historyLoadJob?.cancel()
-        historyLoadJob = viewModelScope.launch {
-            val page = try {
-                engine.api.getBranchPage(
-                    beforeId = beforeId,
-                    limit = HISTORY_PAGE_ENTRIES,
-                    maxChars = HISTORY_PAGE_CHARS,
-                )
-            } catch (e: kotlinx.coroutines.CancellationException) {
-                throw e
-            } catch (e: HostCommandException) {
-                _state.update { s ->
-                    s.copy(
-                        history = s.history?.copy(
-                            loading = false,
-                            stop = HistoryStop(tr("读取更早记录失败：${e.reason}", "Failed to load earlier history: ${e.reason}")),
-                        ),
-                    )
-                }
-                return@launch
-            } catch (e: Exception) {
-                val detail = e.message?.trim()?.take(100)?.takeIf { it.isNotEmpty() }
-                val msg = if (detail != null) {
-                    tr("读取更早记录失败：$detail", "Failed to load earlier history: $detail")
-                } else {
-                    tr("读取更早记录失败，点此重试", "Failed to load earlier history; tap to retry")
-                }
-                _state.update { s ->
-                    s.copy(history = s.history?.copy(loading = false, stop = HistoryStop(msg)))
-                }
-                return@launch
-            }
-            if (session !== engine || _state.value.history?.nextBeforeId != beforeId) return@launch
-            if (page.entries.isNotEmpty()) {
-                engine.prependHistory(page.entries)
-            }
-            _state.update { s ->
-                if (s.history?.nextBeforeId != beforeId) {
-                    s
-                } else {
-                    s.copy(
-                        history = HistoryCursor(
-                            nextBeforeId = page.nextBeforeId,
-                            reachedStart = !page.hasMore || page.entries.isEmpty(),
-                            loading = false,
-                            stop = null,
-                            totalBranchEntries = page.totalCount,
-                        ),
-                    )
-                }
-            }
-            syncTranscript(engine, engine.publication.value)
-        }
-    }
+    fun expandEarlierHistory() = expandEarlierHistoryImpl()
 
-    /**
-     * Load all remaining older active-branch pages in one smooth batch so tapping "Scroll to top"
-     * reaches the real beginning of the conversation in a single tap instead of stepping page by
-     * page. Bounded by [HISTORY_JUMP_TOP_MAX_CHARS] so gigantic base64-image sessions stay OOM-safe.
-     */
-    fun loadAllEarlierHistory() {
-        val engine = session ?: return
-        val cursor = _state.value.history ?: return
-        val initialBeforeId = cursor.nextBeforeId
-        if (cursor.reachedStart || initialBeforeId.isNullOrEmpty()) return
-        if (_state.value.engine != PiEngineSession.EngineState.Ready &&
-            _state.value.engine != PiEngineSession.EngineState.Busy
-        ) {
-            return
-        }
-        _state.update { s -> s.copy(history = cursor.copy(loading = true, stop = null)) }
-        historyLoadJob?.cancel()
-        historyLoadJob = viewModelScope.launch {
-            var currentBeforeId: String? = initialBeforeId
-            var totalCharsLoaded = 0L
-            val collectedPagesNewestFirst = ArrayList<List<JsonObject>>()
-            var reachedStart = false
-            var lastTotalCount = cursor.totalBranchEntries
-            var pageCount = 0
+    fun loadAllEarlierHistory() = loadAllEarlierHistoryImpl()
 
-            while (!currentBeforeId.isNullOrEmpty() && pageCount < 25) {
-                val page = try {
-                    engine.api.getBranchPage(
-                        beforeId = currentBeforeId,
-                        limit = HISTORY_PAGE_ENTRIES,
-                        maxChars = HISTORY_PAGE_CHARS,
-                    )
-                } catch (e: kotlinx.coroutines.CancellationException) {
-                    throw e
-                } catch (e: HostCommandException) {
-                    if (session !== engine) return@launch
-                    _state.update { s ->
-                        val h = s.history
-                        if (h == null || h.nextBeforeId != initialBeforeId) s
-                        else s.copy(
-                            history = h.copy(
-                                loading = false,
-                                stop = HistoryStop(tr("读取更早记录失败：${e.reason}", "Failed to load earlier history: ${e.reason}")),
-                            ),
-                        )
-                    }
-                    return@launch
-                } catch (e: Exception) {
-                    if (session !== engine) return@launch
-                    val detail = e.message?.trim()?.take(100)?.takeIf { it.isNotEmpty() }
-                    val msg = if (detail != null) {
-                        tr("读取更早记录失败：$detail", "Failed to load earlier history: $detail")
-                    } else {
-                        tr("读取更早记录失败，点此重试", "Failed to load earlier history; tap to retry")
-                    }
-                    _state.update { s ->
-                        val h = s.history
-                        if (h == null || h.nextBeforeId != initialBeforeId) s
-                        else s.copy(history = h.copy(loading = false, stop = HistoryStop(msg)))
-                    }
-                    return@launch
-                }
-                if (session !== engine || _state.value.history?.nextBeforeId != initialBeforeId) return@launch
-                pageCount++
-                lastTotalCount = page.totalCount
-                if (page.entries.isNotEmpty()) {
-                    collectedPagesNewestFirst += page.entries
-                    for (entry in page.entries) {
-                        totalCharsLoaded += entry.toString().length
-                    }
-                }
-                if (!page.hasMore || page.entries.isEmpty() || page.nextBeforeId.isNullOrEmpty()) {
-                    reachedStart = true
-                    currentBeforeId = null
-                    break
-                }
-                currentBeforeId = page.nextBeforeId
-                if (totalCharsLoaded >= HISTORY_JUMP_TOP_MAX_CHARS) {
-                    break
-                }
-            }
 
-            if (session !== engine || _state.value.history?.nextBeforeId != initialBeforeId) return@launch
-            if (collectedPagesNewestFirst.isNotEmpty()) {
-                val chronological = ArrayList<JsonObject>()
-                for (i in collectedPagesNewestFirst.lastIndex downTo 0) {
-                    chronological.addAll(collectedPagesNewestFirst[i])
-                }
-                engine.prependHistory(chronological)
-            }
-            _state.update { s ->
-                if (s.history?.nextBeforeId != initialBeforeId) s
-                else s.copy(
-                    history = HistoryCursor(
-                        nextBeforeId = if (reachedStart) null else currentBeforeId,
-                        reachedStart = reachedStart,
-                        loading = false,
-                        stop = null,
-                        totalBranchEntries = lastTotalCount,
-                    ),
-                )
-            }
-            syncTranscript(engine, engine.publication.value)
-        }
-    }
+    fun refreshState() = refreshStateImpl()
 
-    /**
-     * Host path of a guest session path, or null.
-     *
-     * The inverse of [guestSessionPath], and the same mapping the export's byte copy applies
-     * ([exportedSessionFile]). The guards matter: `get_state`'s `sessionFile`
-     * comes from pi, so a malformed or escaping value must not become an arbitrary
-     * read — only a path under the guest's session directory that resolves inside
-     * the host's is accepted, and only when it is a regular file.
-     */
-    internal fun hostSessionFile(guestPath: String?): File? {
-        val path = guestPath ?: return null
-        val prefix = "${host.guestAgentDir}/sessions/"
-        if (!path.startsWith(prefix)) return null
-        val relative = path.removePrefix(prefix)
-        if (relative.isEmpty() || relative.contains("..")) return null
-        val root = File(host.paths().agentDir, "sessions")
-        val file = File(root, relative)
-        val rootPath = root.absolutePath
-        val filePath = file.absolutePath
-        if (filePath != rootPath && !filePath.startsWith(rootPath + File.separator)) return null
-        if (!file.isFile) return null
-        return file
-    }
+    fun refreshThinkingLevels() = refreshThinkingLevelsImpl()
 
-    /**
-     * Re-read everything `get_state` carries.
-     *
-     * Polled rather than event-driven on purpose: `model_select` never reaches
-     * session listeners (`agent-session.ts:1659-1670`), so an extension that
-     * switches the model would otherwise leave the app's indicator lying. Called
-     * on attach and after every `agent_settled` (audit §6.8).
-     */
-    fun refreshState() {
-        call(tr("读取会话状态", "Load session state"), NoEngine.Quiet) { api -> loadState(api) }
-    }
+    fun refreshModels() = refreshModelsImpl()
 
-    /**
-     * [refreshState] 的**可等待**版本：发一次 `get_state`、写进 meta，然后才返回。
-     *
-     * ## 为什么必须有它（2026-11-04 用户报的「切完工作区还是老会话」）
-     *
-     * `call` 是 fire-and-forget —— 它内部 `viewModelScope.launch`，**立刻返回**。于是
-     *
-     *     refreshState()          // 只是排了一次协程（fire-and-forget）
-     *     replayHistory(engine)   // 用的仍然是**旧** meta
-     *
-     * 两句写在相邻行也毫无顺序保证。`replayHistory` 的源文件由 `meta.sessionFile` 决定，
-     * 所以它读的是**上一个引擎那段会话的文件**：切工作区之后，新引擎在一个全新的空会话上，
-     * 屏幕上却重新画出了旧对话；而 clearing 那一帧要等到新会话的第一条 publication
-     * (`replaced = true`) 才到 —— 用户看到的就是「表面上还是老会话，发一句话才切换」。
-     *
-     * 所以凡是以 meta 为输入的后续动作（`attach` 的 replay、`afterSessionReplaced` 的
-     * replay）都必须先 await 这一句。失败不抛：`get_state` 拿不到时 replay 会走
-     * `get_entries` 回落，而 `call` 版本的报错行为一点没变。
-     */
-    internal suspend fun refreshStateNow(api: HostEngineApi) {
-        runCatching { loadState(api) }
-    }
+    fun refreshModelsCatalog() = refreshModelsCatalogImpl()
 
-    internal fun applySessionState(
-        remote: PiResponses.SessionState,
-        levels: List<String>? = null,
-        hostState: app.pi.host.HostState? = null,
-    ) {
-        val routed = hostState?.let { hs ->
-            val p = hs.routedModelProvider
-            val id = hs.routedModelId
-            when {
-                !p.isNullOrBlank() && !id.isNullOrBlank() -> "$p/$id"
-                !id.isNullOrBlank() -> id
-                else -> null
-            }
-        }
-        _state.update { s ->
-            val current = s.meta
-            val level = remote.thinkingLevel?.takeIf { it.isNotBlank() } ?: current.thinkingLevel
-            val resolvedLevels = levels ?: current.thinkingLevels
-            val resolvedSupportsThinking = hostState?.supportsThinking
-                ?: remote.model?.reasoning
-                ?: (if (resolvedLevels.isNotEmpty()) resolvedLevels.size > 1 else current.supportsThinking)
-            s.copy(
-                meta = current.copy(
-                    model = remote.model,
-                    thinkingLevel = level,
-                    thinkingLevels = resolvedLevels,
-                    steeringMode = queueModeOf(remote.steeringMode) ?: current.steeringMode,
-                    followUpMode = queueModeOf(remote.followUpMode) ?: current.followUpMode,
-                    autoCompaction = remote.autoCompactionEnabled,
-                    autoRetry = hostState?.autoRetryEnabled ?: current.autoRetry,
-                    sessionName = remote.sessionName?.takeIf { it.isNotBlank() },
-                    sessionId = remote.sessionId,
-                    sessionFile = remote.sessionFile,
-                    messageCount = remote.messageCount,
-                    compacting = remote.isCompacting,
-                    retrying = hostState?.isRetrying ?: current.retrying,
-                    retryAttempt = hostState?.retryAttempt ?: current.retryAttempt,
-                    bashRunning = hostState?.isBashRunning ?: current.bashRunning,
-                    scopedModelCount = hostState?.scopedModelCount ?: current.scopedModelCount,
-                    routedModel = if (hostState != null) routed else current.routedModel,
-                    supportsThinking = resolvedSupportsThinking,
-                ),
-                overriddenNativeTools = hostState?.overriddenNativeTools ?: s.overriddenNativeTools,
-            )
-        }
-    }
+    fun refreshCommands() = refreshCommandsImpl()
 
-    private suspend fun loadState(api: HostEngineApi) {
-        val remote = api.getState()
-        val cached = session?.commands?.stateStore?.state?.value
-        applySessionState(remote, cached?.availableThinkingLevels, cached)
-        if (cached?.availableThinkingLevels == null) {
-            refreshThinkingLevels()
-        }
-    }
-
-    /**
-     * `get_available_thinking_levels`. The set is a function of the selected
-     * model (`agent-session.ts` `getAvailableThinkingLevels`), so it is reloaded
-     * after every model change as well as on attach.
-     */
-    fun refreshThinkingLevels() {
-        call(tr("读取思考等级", "Load thinking levels")) { api ->
-            val levels = api.getAvailableThinkingLevels()
-            _state.update { s -> s.copy(
-                meta = s.meta.copy(
-                    thinkingLevels = levels,
-                    supportsThinking = (s.meta.model?.reasoning == true) || levels.size > 1,
-                ),
-            ) }
-        }
-    }
-
-    /** `get_available_models`, for the model picker. */
-    fun refreshModels() {
-        call(tr("读取模型列表", "Load models")) { api ->
-            val models = api.getAvailableModels()
-            _state.update { s -> s.copy(models = models) }
-        }
-    }
-
-    /** 对齐官方 ModelSelectorComponent：主动从各已连接供应商拉取最新模型目录并刷新列表。 */
-    fun refreshModelsCatalog() {
-        call(tr("刷新模型目录", "Refresh models")) { api ->
-            session?.auth?.let { auth -> runCatching { auth.refreshModels() } }
-            val models = api.getAvailableModels()
-            _state.update { s -> s.copy(models = models) }
-        }
-    }
-
-    /**
-     * `get_commands` plus pi's built-ins — the `/` palette.
-     *
-     * Reloaded on attach and after every `agent_settled`: extensions register
-     * commands at load time and `resources_discover` can add skills and templates
-     * later, both of which change this list with no dedicated wire event.
-     *
-     * Also reloaded when `enableSkillCommands` is written ([onSettingWritten]): the
-     * filter that implements it lives in `piCommandPalette`, so the cached list has
-     * to be rebuilt for the switch to be anything but decorative.
-     */
-    fun refreshCommands() {
-        call(tr("读取命令列表", "Load commands")) { api ->
-            // pi's own default is true (`settings-manager.ts:1165`).
-            val skillCommands = settingsStore.readBoolean("enableSkillCommands") ?: true
-            val catalog = api.getCommandCatalog()
-            val palette = piCommandPalette(
-                catalog.commands,
-                builtins = builtinRows(catalog.builtins),
-                skillCommandsEnabled = skillCommands,
-            )
-            _state.update { s ->
-                s.copy(
-                    commands = palette,
-                    commandsLoaded = true,
-                    extensionShortcuts = catalog.shortcuts,
-                )
-            }
-        }
-    }
-
-    /** `get_session_stats`, for the stats sheet and the context-usage line. */
-    fun refreshStats() {
-        call(tr("读取会话统计", "Load session stats")) { api ->
-            val stats = api.getSessionStats()
-            _state.update { s -> s.copy(stats = stats) }
-        }
-    }
+    fun refreshStats() = refreshStatsImpl()
 
     /**
      * `get_tree` for the session tree overlay.
@@ -3262,246 +1366,54 @@ class PiSessionViewModel(app: Application) : AndroidViewModel(app) {
     // block** ⇒ 这棵树在这一代 ViewModel 里再也不会被读（顶栏可能永远停在「读取会话树」
     // 或永远停在「就绪」，而树本身不再更新）。所以派发本身被包住：block 没跑起来，
     // 标志在这里释放。
-    private var treeRefreshInFlight = false
-    private var treeRefreshQueued = false
+    internal var treeRefreshInFlight = false
+    internal var treeRefreshQueued = false
 
-    /**
-     * 给会话树上的条目打标签（书签）；`label` 为 null/空 = 清除。SDK 的 `appendLabelChange`：
-     * 只追加一条 `label` 条目，不改写已有记录。树随后重读，标签就出现在那一行上。
-     */
-    fun setEntryLabel(entryId: String, label: String?) {
-        val engine = session ?: return fail(tr("引擎未就绪：pi 现在不在运行，标签没有保存。", "Engine not ready: label not saved."))
-        call(tr("保存标签", "Save label")) { _ ->
-            engine.commands.setLabel(entryId, label)
-            refreshTree()
-        }
-    }
+    fun setEntryLabel(entryId: String, label: String?) = setEntryLabelImpl(entryId, label)
 
-    /**
-     * 把一条用户消息从**模型上下文**里隐藏（SDK 的 `appendContextEdit`）：对话页仍然看得见、记录一个字不少，
-     * 只是之后发给模型的上下文里不再有它。宿主在流式生成中会拒绝，原话经 [call] 的失败通道告诉用户。
-     */
-    fun hideEntryFromContext(entryId: String) {
-        val engine = session ?: return fail(tr("引擎未就绪：pi 现在不在运行，没有执行。", "Engine not ready: action not executed."))
-        call(tr("从上下文隐藏", "Hide from context")) { _ ->
-            engine.commands.hideFromContext(entryId)
-            refreshTree()
-            refreshStats()
-        }
-    }
+    fun hideEntryFromContext(entryId: String) = hideEntryFromContextImpl(entryId)
 
     // ------------------------------------------------------ 消息长按面的动作（见 chat/MessageActions.kt）
 
-    /**
-     * `/bug`：让当前模型描述「这个会话哪里不对」，成文后交给 [deliver]（界面负责复制到剪贴板）。
-     * 宿主的 `session.bugReport` 要等一轮模型调用，所以先说一声在生成；失败如实说。
-     */
-    fun generateBugReport(hint: String?, deliver: (String) -> Unit) {
-        val adv = advanced() ?: return pushNotice(tr("引擎未就绪：pi 现在不在运行，没有生成问题报告。", "Engine not ready: bug report not generated."), Notice.Tone.Warning)
-        pushNotice(tr("正在生成问题报告，要等模型回一轮…", "Generating bug report…"), Notice.Tone.Info)
-        viewModelScope.launch {
-            runCatching { adv.bugReport(hint) }
-                .onSuccess { text ->
-                    if (text.isBlank()) pushNotice(tr("模型没有给出报告内容。", "Model returned an empty report."), Notice.Tone.Warning) else deliver(text)
-                }
-                .onFailure { pushNotice(tr("生成问题报告失败：${it.message ?: it::class.simpleName}", "Bug report failed: ${it.message ?: it::class.simpleName}"), Notice.Tone.Warning) }
-        }
-    }
+    fun generateBugReport(hint: String?, deliver: (String) -> Unit) = generateBugReportImpl(hint, deliver)
 
-    private var reloadingResources = false
+    internal var reloadingResources = false
 
-    /**
-     * 重新加载扩展、技能、提示词模板和主题（pi 的 `/reload`，宿主的 `session.reload`）。
-     * 不重启引擎：host 在进程内重建资源加载器，对话和进行中的会话都不受影响。
-     * 启动尚未完成时自动排队（避免要点两次），执行期间带明确忙碌提示并主动刷新命令表与状态。
-     */
-    fun reloadResources() {
-        if (parkUntilAttached { reloadResources() }) {
-            pushNotice(tr("引擎还在启动：重新加载已排队，启动完成后会自动执行。", "Engine is starting: reload queued and will run once ready."), Notice.Tone.Info)
-            return
-        }
-        if (reloadingResources) return
-        val ext = extensionsAccess()?.ext ?: return pushNotice(tr("引擎未就绪：pi 现在不在运行，没有重新加载。", "Engine not ready: reload skipped."), Notice.Tone.Warning)
-        reloadingResources = true
-        viewModelScope.launch {
-            val token = claimBusy(tr("正在重新加载扩展与资源", "Reloading extensions & resources"))
-            try {
-                runCatching { ext.reload() }
-                    .onSuccess {
-                        refreshCommands()
-                        refreshPrefs()
-                        refreshTheme()
-                        pushNotice(tr("已重新加载扩展、技能、提示词和主题。", "Reloaded extensions, skills, prompts, and themes."), Notice.Tone.Info)
-                    }
-                    .onFailure { pushNotice(tr("重新加载失败：${it.message ?: it::class.simpleName}", "Reload failed: ${it.message ?: it::class.simpleName}"), Notice.Tone.Warning) }
-            } finally {
-                reloadingResources = false
-                releaseBusy(token)
-            }
-        }
-    }
+    fun reloadResources() = reloadResourcesImpl()
 
-    /**
-     * 错误卡的「重试」：把最后一条用户消息（文字和图片）原样再发一次。
-     *
-     * pi 的 SDK 没有「立刻重试」——`session.retry` 只管自动重试的开关和中止；它自己的自动重试
-     * 内部是把出错的助手消息从上下文摘掉再 `agent.continue()`，那条路不对外。出错的助手消息
-     * （stopReason=error）在发给模型前会被 pi-ai 的 transformMessages 丢掉，所以重发同一句
-     * 提示，模型看到的上下文和第一次是一致的；代价是会话里多一条重复的用户消息。
-     */
-    fun retryLastPrompt() {
-        val last = _state.value.transcript.lastOrNull { it is UserMessage } as? UserMessage
-            ?: return pushNotice(tr("没有可以重发的上一条消息。", "No previous message to resend."), Notice.Tone.Warning)
-        send(last.text, last.images)
-    }
+    fun retryLastPrompt() = retryLastPromptImpl()
 
-    /** 把引用块接在输入框草稿后面（和扩展的 `pasteToEditor` 同一条通道）。 */
-    fun quoteIntoComposer(text: String) {
-        composerFillSeq += 1
-        _state.update { s -> s.copy(composerFill = ComposerFill(composerFillSeq, text, append = true)) }
-    }
+    fun quoteIntoComposer(text: String) = quoteIntoComposerImpl(text)
 
-    /**
-     * 找出这行消息在 pi 会话里的条目 id，再交给 [then]；找不到就如实说，不猜。
-     * 匹配规则与它的 harness 在 [MessageEntryResolver]。pi 只在第一条助手消息写完后才把会话落盘，
-     * 所以刚发出的第一轮里这里可能还找不到——话术里写明原因，而不是报一个泛泛的「失败」。
-     */
-    private fun resolveEntryThen(item: TranscriptItem, what: String, then: (String) -> Unit) {
-        val api = this.api ?: return fail(tr("引擎未就绪：pi 现在不在运行，$what 没有执行。", "Engine not ready: $what skipped."))
-        val (role, text) = when (item) {
-            is UserMessage -> MessageRole.User.wire to item.text
-            is AssistantText -> MessageRole.Assistant.wire to item.text
-            else -> return
-        }
-        viewModelScope.launch {
-            val id = runCatching {
-                val raw = api.getEntriesRaw().entries
-                MessageEntryResolver.resolve(raw.mapNotNull(::entryText), item.key, role, text)
-            }.getOrNull()
-            if (id == null) {
-                pushNotice(tr("这条消息还没写进 pi 的会话文件（pi 在第一轮回答结束后才落盘），$what 暂时做不了。", "This message is not persisted to the session file yet; $what is unavailable until the first turn finishes."), Notice.Tone.Warning)
-            } else {
-                then(id)
-            }
-        }
-    }
+    fun continueFromMessage(item: TranscriptItem) = continueFromMessageImpl(item)
 
-    /** 原始条目 → 只剩角色与文本块；不是消息条目的返回 null。 */
-    private fun entryText(entry: kotlinx.serialization.json.JsonObject): EntryText? {
-        val id = (entry["id"] as? kotlinx.serialization.json.JsonPrimitive)?.takeIf { it.isString }?.content ?: return null
-        if ((entry["type"] as? kotlinx.serialization.json.JsonPrimitive)?.content != "message") return null
-        val message = entry["message"] as? kotlinx.serialization.json.JsonObject ?: return null
-        val role = (message["role"] as? kotlinx.serialization.json.JsonPrimitive)?.content?.lowercase() ?: return null
-        val content = message["content"]
-        val texts = when (content) {
-            is kotlinx.serialization.json.JsonPrimitive -> listOf(content.content)
-            is kotlinx.serialization.json.JsonArray -> content.mapNotNull { block ->
-                val o = block as? kotlinx.serialization.json.JsonObject ?: return@mapNotNull null
-                if ((o["type"] as? kotlinx.serialization.json.JsonPrimitive)?.content != "text") null
-                else (o["text"] as? kotlinx.serialization.json.JsonPrimitive)?.content
-            }
-            else -> emptyList()
-        }
-        return EntryText(id, role, texts)
-    }
+    fun labelMessage(item: TranscriptItem, label: String?) = labelMessageImpl(item, label)
 
-    /** 「从这里继续」：把叶子移到这条消息，不做摘要（要摘要走会话树页）。 */
-    fun continueFromMessage(item: TranscriptItem) =
-        resolveEntryThen(item, tr("从这里继续", "Continue from here")) { navigateTo(it, BranchSummaryChoice.NoSummary) }
-
-    fun labelMessage(item: TranscriptItem, label: String?) =
-        resolveEntryThen(item, tr("加标签", "Add label")) { setEntryLabel(it, label) }
-
-    fun hideMessageFromContext(item: TranscriptItem) =
-        resolveEntryThen(item, tr("从上下文隐藏", "Hide from context")) { hideEntryFromContext(it) }
+    fun hideMessageFromContext(item: TranscriptItem) = hideMessageFromContextImpl(item)
 
     /** 宿主的高级命令入口；引擎没跑时 null。 */
     fun advanced(): app.pi.host.HostAdvanced? = session?.advanced
 
-    private var extUiJob: Job? = null
-    private var hostStateJob: Job? = null
-    private var panelColumns = 0
-    private var panelResizeJob: Job? = null
+    internal var extUiJob: Job? = null
+    internal var hostStateJob: Job? = null
+    internal var panelColumns = 0
+    internal var panelResizeJob: Job? = null
 
-    private fun extensionRenderColumns(): Int = effectiveExtensionColumns(panelColumns)
 
-    /**
-     * 面板能放多少列等宽字符 → 宿主，让组件工厂按这个宽度重绘。布局抖动时防抖 100 ms；
-     * 经过 [effectiveExtensionColumns] 保留官方 Pi 桌面 80 列下限（窄屏靠卡片横向滑动阅读，
-     * 不把桌面扩展压扁砍成 `...`；大屏/横屏 > 80 列仍按实测宽度自然铺开）。
-     * 引擎冷启动挂接（attach）或扩展绑定完成（ext.bound）时由 [syncPanelColumnsTo] 主动补发。
-     */
-    fun setPanelColumns(columns: Int) {
-        val target = effectiveExtensionColumns(columns)
-        if (target == panelColumns) return
-        panelColumns = target
-        panelResizeJob?.cancel()
-        panelResizeJob = viewModelScope.launch {
-            delay(PANEL_RESIZE_DEBOUNCE_MS)
-            runCatching { session?.commands?.uiResize(target) }
-        }
-    }
+    fun setPanelColumns(columns: Int) = setPanelColumnsImpl(columns)
 
-    private fun syncPanelColumnsTo(engine: PiEngineSession) {
-        val cols = extensionRenderColumns()
-        viewModelScope.launch {
-            if (session !== engine) return@launch
-            runCatching { engine.commands.uiResize(cols) }
-        }
-    }
 
-    /** 「扩展 / MCP」界面的宿主入口；引擎没起来为 null（界面据此说明，而不是假装有数据）。 */
-    fun extensionsAccess(): app.pi.host.ExtensionsAccess? {
-        val s = session ?: return null
-        return app.pi.host.ExtensionsAccess(
-            ext = app.pi.host.HostExtensions(s.commands),
-            resources = app.pi.host.HostResources { s.commands },
-            events = s.hostEvents,
-            requests = s.hostRequests,
-            respond = { id, value, cancelled -> s.client.respond(id, value, cancelled) },
-        )
-    }
+    fun extensionsAccess(): app.pi.host.ExtensionsAccess? = extensionsAccessImpl()
 
     internal val _trustPrompt: MutableStateFlow<app.pi.packages.PiProjectTrust.State?>
         get() = extensionUiRepo._trustPrompt
     val trustPrompt: StateFlow<app.pi.packages.PiProjectTrust.State?>
         get() = extensionUiRepo.trustPrompt
 
-    internal fun refreshTrustPrompt() {
-        val c = session?.commands ?: return
-        viewModelScope.launch {
-            val st = runCatching { app.pi.packages.PiProjectTrust.parse(c.trustState().data) }.getOrNull()
-            _trustPrompt.value = st?.takeIf { it.undecided }
-        }
-    }
 
-    /** 用户在弹窗里选了一项。失败时返回宿主原话（弹窗保留，用户可重试）。 */
-    suspend fun answerTrust(option: app.pi.packages.PiProjectTrust.Option): String? {
-        val c = session?.commands ?: return tr("引擎没在运行。", "Engine is not running.")
-        return try {
-            c.setTrust(option.trusted, option.remember.key)
-            _trustPrompt.value = null
-            null
-        } catch (e: app.pi.host.HostException) {
-            e.message ?: e.code
-        }
-    }
+    suspend fun answerTrust(option: app.pi.packages.PiProjectTrust.Option): String? = answerTrustImpl(option)
 
-    /** 用户通过 `/trust` 主动弹出官方项目信任弹窗（无论是否已表态均可就地管理）。 */
-    fun openProjectTrustPrompt() {
-        val c = session?.commands ?: run {
-            pushNotice(tr("引擎未运行，暂时无法读取项目信任状态。", "Engine is not running; cannot read project trust."), Notice.Tone.Warning)
-            return
-        }
-        viewModelScope.launch {
-            val st = runCatching { app.pi.packages.PiProjectTrust.parse(c.trustState().data) }.getOrNull()
-            if (st != null) {
-                _trustPrompt.value = st
-            } else {
-                pushNotice(tr("读取项目信任状态失败。", "Failed to read project trust status."), Notice.Tone.Error)
-            }
-        }
-    }
+    fun openProjectTrustPrompt() = openProjectTrustPromptImpl()
 
     /** 先不决定：这次不再问（下次开这个项目还会问）。 */
     fun dismissTrustPrompt() { _trustPrompt.value = null }
@@ -3512,41 +1424,12 @@ class PiSessionViewModel(app: Application) : AndroidViewModel(app) {
     /** 宿主认证入口（引擎没起来为 null），供 `/logout` 等就地管理登录态使用。 */
     fun hostAuth(): app.pi.host.HostAuth? = session?.auth
 
-    /** `/logout <provider>`：就地调用官方 `auth.logout` 移除指定服务商登录凭据。 */
-    fun logoutProvider(providerId: String) {
-        val auth = hostAuth() ?: run {
-            pushNotice(tr("引擎未运行，暂时无法退出登录。", "Engine is not running; cannot log out."), Notice.Tone.Warning)
-            return
-        }
-        val target = providerId.trim()
-        if (target.isEmpty()) return
-        viewModelScope.launch {
-            runCatching { auth.logout(target) }
-                .onSuccess {
-                    refreshModels()
-                    pushNotice(tr("已退出「$target」的登录凭据。", "Logged out of \"$target\"."), Notice.Tone.Info)
-                }
-                .onFailure { err ->
-                    pushNotice(
-                        err.message ?: tr("退出「$target」登录失败。", "Failed to log out of \"$target\"."),
-                        Notice.Tone.Error,
-                    )
-                }
-        }
-    }
+    fun logoutProvider(providerId: String) = logoutProviderImpl(providerId)
 
-    /**
-     * 把 App 当前色板与主题名交给宿主，让扩展组件的 `theme.fg(...)` 与 `theme.name` 跟着 App 主题走。
-     * 宿主进程重启后色板回到默认，所以界面在引擎每次就绪时再推一次。失败不打扰用户：
-     * 最坏只是扩展组件用默认暗色。
-     */
-    fun pushExtensionPalette(palette: Map<String, String>, themeName: String? = null) {
-        val commands = hostCommands() ?: return
-        viewModelScope.launch { runCatching { commands.uiPalette(palette, themeName) } }
-    }
+    fun pushExtensionPalette(palette: Map<String, String>, themeName: String? = null) = pushExtensionPaletteImpl(palette, themeName)
 
-    private var renderInvalidateJob: Job? = null
-    private var hostRequestJob: Job? = null
+    internal var renderInvalidateJob: Job? = null
+    internal var hostRequestJob: Job? = null
     internal val _renderRev: MutableStateFlow<Int>
         get() = extensionRenderRepo._renderRev
     val renderRev: StateFlow<Int>
@@ -3567,17 +1450,8 @@ class PiSessionViewModel(app: Application) : AndroidViewModel(app) {
     val entryRenderable: StateFlow<Set<String>>
         get() = extensionRenderRepo.entryRenderable
 
-    private fun probeEntryTypes(transcript: List<TranscriptItem>, changedIndices: List<Int>? = null) =
-        extensionRenderRepo.probeEntryTypes(viewModelScope, transcript, changedIndices)
+    fun sendSurfaceInput(surfaceId: String, data: String) = sendSurfaceInputImpl(surfaceId, data)
 
-
-    /** 键盘 / 文本 → 一个交互式表面（`ctx.ui.custom()` / 工厂 widget）。宿主喂给组件的 `handleInput` 后重绘。 */
-    fun sendSurfaceInput(surfaceId: String, data: String) {
-        val commands = session?.commands ?: return
-        viewModelScope.launch { runCatching { commands.uiInput(surfaceId, data) } }
-    }
-
-    /** 触控事件 → 组件 `handleMouse`（`ui.mouse`，支持 press / click / release / wheel）。 */
     fun sendSurfaceMouse(
         surfaceId: String,
         x: Int,
@@ -3586,948 +1460,121 @@ class PiSessionViewModel(app: Application) : AndroidViewModel(app) {
         height: Int,
         type: String = "click",
         wheelDelta: Int? = null,
-    ) {
-        val commands = session?.commands ?: return
-        viewModelScope.launch {
-            runCatching {
-                commands.uiMouse(
-                    surfaceId = surfaceId,
-                    x = x,
-                    y = y,
-                    type = type,
-                    width = width,
-                    height = height,
-                    wheelDelta = wheelDelta,
-                )
-            }
-        }
-    }
+    ) = sendSurfaceMouseImpl(surfaceId, x, y, width, height, type, wheelDelta)
 
-    private var surfaceResizeJob: Job? = null
+    internal var surfaceResizeJob: Job? = null
 
-    /** 全屏/浮层表面独立尺寸同步（带 `surfaceId`），不与聊天区 widget 栏列宽互相覆盖。 */
-    fun resizeSurface(surfaceId: String, columns: Int, rows: Int) {
-        surfaceResizeJob?.cancel()
-        surfaceResizeJob = viewModelScope.launch {
-            delay(PANEL_RESIZE_DEBOUNCE_MS)
-            runCatching { session?.commands?.uiResize(columns, rows.takeIf { it > 0 }, surfaceId = surfaceId) }
-        }
-    }
+    fun resizeSurface(surfaceId: String, columns: Int, rows: Int) = resizeSurfaceImpl(surfaceId, columns, rows)
 
-    /** 关闭持久化 widget 的交互表面弹窗时清空该表面的独立列宽覆写，恢复随全局面板宽度重绘。 */
-    fun resetSurfaceSize(surfaceId: String) {
-        surfaceResizeJob?.cancel()
-        viewModelScope.launch {
-            runCatching { session?.commands?.uiResetSurfaceSize(surfaceId) }
-        }
-    }
+    fun resetSurfaceSize(surfaceId: String) = resetSurfaceSizeImpl(surfaceId)
 
-    private var editorSyncJob: Job? = null
-    private var lastSyncedEditorText: String? = null
+    internal var editorSyncJob: Job? = null
+    internal var lastSyncedEditorText: String? = null
 
-    /** 把聊天输入框内容同步到宿主，让扩展调用 `ctx.ui.getEditorText()` 能拿到真实草稿。 */
-    fun syncEditorState(text: String) {
-        if (text == lastSyncedEditorText) return
-        editorSyncJob?.cancel()
-        editorSyncJob = viewModelScope.launch {
-            delay(150)
-            val commands = session?.commands ?: return@launch
-            lastSyncedEditorText = text
-            runCatching { commands.uiEditorState(text) }
-        }
-    }
+    fun syncEditorState(text: String) = syncEditorStateImpl(text)
 
-    /** 将用户在 App 中切换的工具展开态同步回宿主（`ctx.ui.getToolsExpanded()` 一致）。 */
-    fun setToolsExpandedRemote(expanded: Boolean) {
-        val commands = session?.commands ?: return
-        viewModelScope.launch { runCatching { commands.uiSetToolsExpanded(expanded) } }
-    }
+    fun setToolsExpandedRemote(expanded: Boolean) = setToolsExpandedRemoteImpl(expanded)
 
-    /** 触屏触发扩展通过 `pi.registerShortcut(shortcut, ...)` 注册的快捷键。 */
-    fun triggerExtensionShortcut(shortcut: String) {
-        call(tr("执行快捷键", "Trigger shortcut")) { api -> api.triggerShortcut(shortcut) }
-    }
+    fun triggerExtensionShortcut(shortcut: String) = triggerExtensionShortcutImpl(shortcut)
 
-    /** 将终端按键或已提交输入送过扩展 `ctx.ui.onTerminalInput` 监听器链，并把 `{ consume, data }` 回传给输入框。 */
     fun dispatchTerminalInput(
         data: String,
         onResult: ((consumed: Boolean, rewritten: String) -> Unit)? = null,
-    ) {
-        val commands = session?.commands ?: return
-        viewModelScope.launch {
-            val res = runCatching { commands.uiTerminalInput(data) }.getOrNull() ?: return@launch
-            onResult?.invoke(res.first, res.second)
-        }
-    }
+    ) = dispatchTerminalInputImpl(data, onResult)
 
-    /** 兼容旧签名：单向送出硬件键序列。 */
-    fun sendTerminalInput(data: String) = dispatchTerminalInput(data, null)
+    fun sendTerminalInput(data: String) = sendTerminalInputImpl(data)
 
-    /** 按需把扩展注册的自定义编辑器（`setEditorComponent`）以 TUI 交互表面打开。 */
-    fun openCustomEditor() {
-        val commands = session?.commands ?: return
-        viewModelScope.launch {
-            val opened = runCatching { commands.uiOpenCustomEditor() }.getOrDefault(false)
-            if (!opened) {
-                pushNotice(
-                    tr("当前没有扩展注册自定义编辑器。", "No extension has registered a custom editor."),
-                    Notice.Tone.Info,
-                )
-            }
-        }
-    }
+    fun openCustomEditor() = openCustomEditorImpl()
 
-    /** 用户点 ✕：先 Esc（组件自己收尾、自己 `done()`），它不理就强关；强关会让扩展的 await 以 undefined 返回。 */
-    fun closeSurface(surfaceId: String) {
-        val commands = session?.commands ?: return
-        viewModelScope.launch {
-            runCatching { commands.uiInput(surfaceId, "\u001b") }
-            delay(SURFACE_ESC_GRACE_MS)
-            if (_state.value.ext.customStack.any { it.surfaceId == surfaceId }) {
-                runCatching { commands.uiClose(surfaceId) }
-            }
-        }
-    }
+    fun closeSurface(surfaceId: String) = closeSurfaceImpl(surfaceId)
 
-    /** 「模型与供应商」页要的全部宿主能力；引擎没跑时 null。 */
-    fun modelsHost(): app.pi.ui.models.ModelsHost? {
-        val engine = session ?: return null
-        val api = engine.api
-        return app.pi.ui.models.ModelsHost(
-            auth = engine.auth,
-            advanced = engine.advanced,
-            events = engine.client.signals.filterIsInstance<app.pi.host.HostSignal.Event>(),
-            requests = engine.client.requests,
-            answer = { id, value, cancelled ->
-                engine.client.respond(id, value?.let { kotlinx.serialization.json.JsonPrimitive(it) }, cancelled)
-            },
-            models = { api.getAvailableModels().also { m -> _state.update { s -> s.copy(models = m) } } },
-            catalog = { provider -> api.getModelCatalog(provider) },
-            selectModel = { provider, id, persist ->
-                val applied = api.setModel(provider, id, persist)
-                _state.update { s -> s.copy(meta = s.meta.copy(model = applied)) }
-            },
-            currentModel = { _state.value.meta.model?.let { m -> m.provider?.let { it to m.id } } },
-            currentThinking = { _state.value.meta.thinkingLevel },
-            thinkingLevels = {
-                val cached = engine.commands.stateStore.state.value?.availableThinkingLevels
-                val levels = if (!cached.isNullOrEmpty()) cached else api.getAvailableThinkingLevels()
-                _state.update { s -> s.copy(meta = s.meta.copy(thinkingLevels = levels)) }
-                levels
-            },
-            setThinking = { level ->
-                api.setThinkingLevel(level)
-                val applied = engine.commands.stateStore.state.value?.thinkingLevel?.takeIf { it.isNotBlank() } ?: level
-                _state.update { s -> s.copy(meta = s.meta.copy(thinkingLevel = applied)) }
-            },
-            setDefaultThinkingLevel = { level ->
-                engine.commands.settingsSet("setDefaultThinkingLevel", listOf(JsonPrimitive(level)))
-                invalidateSettingsCache()
-            },
-            setModelThinkingLevel = { provider, modelId, level ->
-                engine.commands.settingsSet(
-                    "setModelThinkingLevel",
-                    listOf(JsonPrimitive(provider), JsonPrimitive(modelId), JsonPrimitive(level)),
-                )
-                invalidateSettingsCache()
-            },
-            removeModelThinkingLevel = { provider, modelId ->
-                engine.commands.settingsSet(
-                    "removeModelThinkingLevel",
-                    listOf(JsonPrimitive(provider), JsonPrimitive(modelId)),
-                )
-                invalidateSettingsCache()
-            },
-            setEnabledModels = { patterns ->
-                val params = if (patterns.isNullOrEmpty()) {
-                    emptyList()
-                } else {
-                    listOf(JsonArray(patterns.map { JsonPrimitive(it) }))
-                }
-                engine.commands.settingsSet("setEnabledModels", params)
-                invalidateSettingsCache()
-            },
-            setNotice = { key, show ->
-                engine.commands.settingsSet("setNotice", listOf(JsonPrimitive(key), JsonPrimitive(show)))
-                invalidateSettingsCache()
-                refreshPrefs()
-            },
-        )
-    }
+    fun modelsHost(): app.pi.ui.models.ModelsHost? = modelsHostImpl()
 
-    /** 只改「发给模型的版本」（SDK `appendContextEdit` 带替换内容），原文保留。 */
-    fun replaceEntryInContext(entryId: String, text: String) {
-        val engine = session ?: return fail(tr("引擎未就绪：pi 现在不在运行，没有执行。", "Engine not ready: action not executed."))
-        call(tr("改写上下文", "Edit context")) { _ ->
-            engine.commands.replaceInContext(entryId, text)
-            refreshTree()
-            refreshStats()
-        }
-    }
+    fun replaceEntryInContext(entryId: String, text: String) = replaceEntryInContextImpl(entryId, text)
 
-    /** 停止正在进行的上下文压缩（SDK `abortCompaction`）；聊天页的状态卡直接用。 */
-    fun abortCompaction() {
-        val engine = session ?: return
-        viewModelScope.launch { runCatching { engine.advanced.abortCompaction() } }
-    }
+    fun abortCompaction() = abortCompactionImpl()
 
-    /** 停止正在进行的分支摘要（SDK `abortBranchSummary`）。 */
-    fun abortBranchSummary() {
-        val engine = session ?: return
-        viewModelScope.launch { runCatching { engine.advanced.abortBranchSummary() } }
-    }
+    fun abortBranchSummary() = abortBranchSummaryImpl()
 
-    fun refreshTree() {
-        if (treeRefreshInFlight) {
-            treeRefreshQueued = true
-            return
-        }
-        if (api == null) {
-            // 引擎没跑：照旧走 call() 自己的「引擎未就绪」提示；block 不会执行，
-            // 所以这条路不落守卫（否则 flag 永远清不掉）。
-            _state.update { s ->
-                if (s.tree == null) s.copy(treeError = tr("引擎未就绪：pi 现在不在运行。", "Engine not ready: pi is not running.")) else s
-            }
-            call(tr("读取会话树", "Load session tree")) { live ->
-                val tree = live.getTree()
-                _state.update { s -> s.copy(tree = tree, treeError = null) }
-            }
-            return
-        }
-        _state.update { s -> if (s.treeError != null) s.copy(treeError = null) else s }
-        treeRefreshInFlight = true
-        // `call` 的 block 在 `Main.immediate` 上是**同步跑起来**的（调用点在主线程），
-        // 所以它返回时 `started` 已经如实回答了「block 到底进没进」。进了，标志属于这次
-        // 读，由 block 自己的 `finally` 释放；没进，只能在这里释放，否则标志永远不落。
-        var started = false
-        try {
-            call(tr("读取会话树", "Load session tree")) { live ->
-                started = true
-                try {
-                    val tree = live.getTree()
-                    _state.update { s -> s.copy(tree = tree, treeError = null) }
-                } catch (error: CancellationException) {
-                    throw error
-                } catch (error: Throwable) {
-                    val detail = error.message?.takeIf { it.isNotBlank() }
-                        ?: tr("读取会话树失败", "Failed to load session tree")
-                    _state.update { s -> s.copy(treeError = detail) }
-                    throw error
-                } finally {
-                    treeRefreshInFlight = false
-                    if (treeRefreshQueued) {
-                        treeRefreshQueued = false
-                        refreshTree()
-                    }
-                }
-            }
-        } finally {
-            if (!started) {
-                // 同一条排空规则，只是从「block 的 finally」搬到了「派发的 finally」。
-                treeRefreshInFlight = false
-                if (treeRefreshQueued) {
-                    treeRefreshQueued = false
-                    refreshTree()
-                }
-            }
-        }
-    }
+    fun refreshTree() = refreshTreeImpl()
 
-    /**
-     * The raw entry log, for the tree screen's 条目 tab — read from the **session
-     * file**, streamed, and sanitised.
-     *
-     * This was the last whole-session `get_entries` in the app, and it was the one
-     * that needed the framer's record cap raised to survive a session with pictures
-     * in it. It does not, now: [SessionFileReader.readEntries] walks the file line by
-     * line and reduces each entry to the small part this screen reads (identity,
-     * `type`, the printed fields, and a bounded text preview), so a session whose
-     * file is 40 MB of inline images produces an entry list of a few hundred
-     * kilobytes and never holds an image in memory.
-     *
-     * That is also why this is **not** the transcript's window: the tab is a list of
-     * the whole session (that is what it is for — including the `label`,
-     * `session_info` and `custom` entries the reducer ignores), so a window of it
-     * would present a partial log as the whole one. All of it is read; none of the
-     * bulk is kept.
-     *
-     * `get_entries` remains the fallback for the case the file cannot answer — a
-     * session pi holds in memory before it has written a header — and it is
-     * deliberately reached only then. When even that is unreadable the screen says so
-     * through [fail] instead of showing an empty log, because an empty log and an
-     * unreadable one look identical and only one of them is the truth.
-     */
-    fun refreshEntries() {
-        call(tr("读取会话条目", "Load session entries"), NoEngine.Quiet) {
-            val file = hostSessionFile(_state.value.meta.sessionFile)
-            if (file == null) {
-                refreshEntriesFromHost()
-                return@call
-            }
-            val parsed = withContext(Dispatchers.IO) {
-                val out = ArrayList<SessionEntry>()
-                val complete = SessionFileReader.readEntries(file) { raw ->
-                    out += parseSessionEntry(raw)
-                }
-                if (complete) out else null
-            }
-            if (parsed == null) {
-                refreshEntriesFromHost()
-                return@call
-            }
-            _state.update { s -> s.copy(entries = parsed) }
-        }
-    }
+    fun refreshEntries() = refreshEntriesImpl()
 
-    /** `get_entries` for the entry log — see [refreshEntries] for when this is used. */
-    private fun refreshEntriesFromHost() {
-        call(tr("读取会话条目", "Load session entries"), NoEngine.Quiet) { api ->
-            val entries = api.getEntries().entries
-            _state.update { s -> s.copy(entries = entries) }
-        }
-    }
 
-    /** `get_fork_messages` — the user messages pi will let a fork start from. */
-    fun refreshForkMessages() {
-        call(tr("读取可分叉消息", "Load forkable messages")) { api ->
-            val forkMessages = api.getForkMessages()
-            _state.update { s -> s.copy(forkMessages = forkMessages) }
-        }
-    }
+    fun refreshForkMessages() = refreshForkMessagesImpl()
 
     // ------------------------------------------------------------------ actions
 
-    fun send(text: String, images: List<PiImage> = emptyList()) {
-        val trimmed = text.trim()
-        if (trimmed.isEmpty() && images.isEmpty()) return
-        // No engine yet: hold the call instead of dropping it ([pendingPrompts]).
-        if (parkUntilAttached { send(text, images) }) return
-        val engine = session ?: return
-        // **Compacting: the one window in which `prompt` is not an option.** pi
-        // throws there — `Cannot submit a prompt while compaction is in progress.
-        // Wait for compaction to finish and retry.` (`core/agent-session.js:1619`,
-        // checked after the extension-command branch at `:1611` and before the
-        // streaming branch). The bare `steer`/`follow_up` commands have no such
-        // check: they go through `_queueUserInput` (`:1722-1740`), which runs the
-        // extension `input` handlers and the skill/template expansion and then
-        // pushes the text onto pi's own `_steeringMessages`/`_followUpMessages`. So
-        // during a compaction the message is **queued by pi** (visible in the
-        // pending row, which reads `queue_update`), the submission does not fail,
-        // and the app needs no local hold-and-flush of its own.
-        //
-        // Worst case if this flag is ever stale-true: the text lands in pi's
-        // steering queue and is delivered at the next agent step. Slower, not lost,
-        // not an error — which is why the trade is worth taking. (The flag is
-        // reconciled from `get_state` in [refreshState], so a dropped
-        // `compaction_end` heals at the next attach or settle.)
-        //
-        // No echo here: this path *always* queues, so the row belongs to pi's
-        // delivery, not to this submission (see `PiEngineSession.prompt`). The
-        // pending row is what shows the message in the meantime.
-        if (_state.value.meta.compacting) {
-            engine.fire("session.steer", app.pi.host.sendArgs(trimmed, images))
-            syncTranscript(engine, engine.publication.value)
-            // pi answers this window with its own status line — `Queued message for
-            // after compaction` (`interactive-mode.js:3916`, in
-            // `queueCompactionMessage`). The pending row will show the text too once
-            // pi's `queue_update` lands (`core/agent-session.js:1767`); the notice is
-            // what says *why* it is waiting, which the row does not.
-            pushNotice(tr("已排队，压缩结束后投递", "Queued; will deliver after compaction"), Notice.Tone.Info)
-            return
-        }
-        // Otherwise: one entry point, two delivery choices — pi's own shape. Its TUI
-        // submits every non-built-in message through `session.prompt(text, {
-        // streamingBehavior: "steer" })` while a turn is running
-        // (`interactive-mode.js:2717-2723`, the call itself at `:2720`) and through
-        // an ordinary submit when the agent is idle (`:2726-2734`).
-        //
-        // What `prompt` adds over the bare `steer` command: pi's own pre-flight —
-        // the compaction check above, the model/credential validation and the rest
-        // of `prompt`'s checks — and it is the path pi's TUI exercises, which is why
-        // `docs/feature-gaps.md:96` recorded the old app as never sending
-        // `streamingBehavior` on `prompt` ("used only through `follow_up`"). It is
-        // **not** "the only path that runs the input handlers": `_queueUserInput`
-        // runs those (`core/agent-session.js:1722-1740`) for the bare commands too.
-        //
-        // The echo is `PiEngineSession.prompt`'s own, and it is no longer done here:
-        // it publishes the row *and* registers it in the reducer's pending-echo
-        // queue, which is what makes pi's later `message_end(role="user")` a
-        // confirmation instead of a second bubble (`protocol/.../Transcript.kt`
-        // records the echo, `:1065-1068` matches it by text). Echoing here as well
-        // would render the row twice and leave a stale pending echo behind — the same
-        // failure the queue fix removes for queued messages.
-        //
-        // `streamingBehavior` now goes out **always**. pi reads it only inside its
-        // `if (this.isStreaming)` branch (`core/agent-session.js:1635`) and ignores
-        // it otherwise, falling through to an ordinary turn at `:1663`, so no state
-        // makes sending it wrong. What the app's own flag still decides is only the
-        // echo: `queued` says whether this message will wait in pi's queue rather
-        // than be delivered now, which is precisely what official pi draws in its
-        // pending area instead of the chat (`interactive-mode.js:3873-3889`).
-        engine.prompt(
-            message = trimmed,
-            images = images,
-            streamingBehavior = StreamingBehavior.Steer,
-            queued = engine.transcript.streaming,
-        )
-        // Published by `prompt` only when it echoed; a queued message publishes when
-        // pi confirms it instead.
-        syncTranscript(engine, engine.publication.value)
-    }
+    fun send(text: String, images: List<PiImage> = emptyList()) = sendImpl(text, images)
 
-    /**
-     * Invoke one palette command whose action is [ChatAction.Prompt].
-     *
-     * Always through `prompt`, **never** `steer`, even mid-turn: pi's
-     * `_queueUserInput` calls `_throwIfExtensionCommand` first, so a `steer` or
-     * `follow_up` carrying `/name` fails with an error instead of running the
-     * command (`agent-session.ts:1390-1400`). `prompt` executes extension
-     * commands immediately, "even during streaming" (`:1181-1190`), and expands
-     * skill commands and prompt templates for the same text.
-     */
-    fun runPromptCommand(command: PiSlashCommand, args: String) {
-        // Same hold as [send]: a palette command picked in the first second of a
-        // launch is remembered, not swallowed.
-        if (parkUntilAttached { runPromptCommand(command, args) }) return
-        val engine = session ?: return
-        val text = if (args.isBlank()) command.invocation else "${command.invocation} ${args.trim()}"
-        if (command.source == PiCommandSource.Extension) {
-            // pi answers an extension command inside its own process and emits no
-            // user message at all: `prompt()` calls `_tryExecuteExtensionCommand`
-            // and returns on success (`agent-session.ts:1181-1190`, `:1331-1356`).
-            // pi's TUI therefore shows only what the handler sends — usually a
-            // `pi.sendMessage(...)`, which this app already renders from the
-            // `role: "custom"` event. Echoing here would leave a bubble pi never
-            // confirms, and that unconfirmed row would then be mistaken for the
-            // confirmation of a later message.
-            //
-            // `send`, not `prompt`: only `PiEngineSession.prompt` echoes, and this
-            // is the one `/` path that must not.
-            engine.fire("session.prompt", app.pi.host.sendArgs(text, emptyList()))
-        } else {
-            // Templates and skills are expanded inside pi into a real user message
-            // (`core/agent-session.js:1631-1632`), so the optimistic echo is confirmed
-            // by that event and replaced by pi's own projection of it.
-            //
-            // Mid-turn the submission needs pi's `streamingBehavior`, exactly as
-            // pi's own TUI sends it (`interactive-mode.js:2717-2723`, the call at
-            // `:2720`: `session.prompt(text, { streamingBehavior: "steer" })` for
-            // every non-built-in submit while streaming). Without it pi rejects the
-            // `prompt` outright — "Agent is already processing. Specify
-            // streamingBehavior ('steer' or 'followUp') to queue the message"
-            // (`core/agent-session.js:1637`) — so selecting a template or a skill
-            // from the palette during a turn raised that error instead of queueing,
-            // while the same selection works in pi's TUI. `steer` is pi's own choice
-            // for Enter; the follow-up gesture is separate and still goes through
-            // [sendFollowUp].
-            //
-            // `queued` is this app's belief, and it gates the echo only: a palette
-            // skill or template picked mid-turn waits in pi's queue like any other
-            // mid-turn message, so it belongs in the pending row until pi delivers it.
-            engine.prompt(
-                message = text,
-                streamingBehavior = StreamingBehavior.Steer,
-                queued = engine.transcript.streaming,
-            )
-        }
-        syncTranscript(engine, engine.publication.value)
-    }
+    fun runPromptCommand(command: PiSlashCommand, args: String) = runPromptCommandImpl(command, args)
 
-    /**
-     * `follow_up` — pi's `alt+enter` (`interactive-mode.js:3653-3682`).
-     *
-     * The delivery choice *is* the difference between the two queueing commands:
-     * `steer` lands after this turn's tool calls (`_queueSteer`,
-     * `core/agent-session.js:1765`), `follow_up` only once the agent would otherwise
-     * stop (`_queueFollowUp`, `:1781`), and `set_follow_up_mode` configures the
-     * second one. pi's TUI queues a follow-up only while the agent is streaming
-     * (`interactive-mode.js:3671-3677`); when it is idle alt+enter is an ordinary
-     * submit (`:3679-3682`), so the composer offers this only while streaming and
-     * [send] handles the idle case.
-     *
-     * [images] travels the whole way because pi's follow-up carries them: the
-     * TUI hands its editor attachments to `session.prompt(text, {
-     * streamingBehavior: "followUp" })` (`interactive-mode.js:3674`), which
-     * reaches `_queueFollowUp(expandedText, currentImages)`
-     * (`core/agent-session.js:1639-1642`). F21's investigation in
-     * `docs/gap-disposition.md` §10 found that the wire command already had the
-     * parameter and this signature did not, so the 后续 chip silently dropped an
-     * attachment the user had added — a visible action with no effect, the same
-     * class of bug F19 removed elsewhere.
-     */
-    fun sendFollowUp(text: String, images: List<PiImage> = emptyList()) {
-        if (parkUntilAttached { sendFollowUp(text, images) }) return
-        val engine = session ?: return
-        val trimmed = text.trim()
-        if (trimmed.isEmpty() && images.isEmpty()) return
-        // Compacting: [send] documents the window — pi's `prompt` throws
-        // (`core/agent-session.js:1619`) and the bare `follow_up` command queues the
-        // text instead (`_queueUserInput`, `:1722-1740`, no compaction check). Same
-        // trade, same worst case. No echo, for the same reason as [send].
-        if (_state.value.meta.compacting) {
-            engine.fire("session.followUp", app.pi.host.sendArgs(trimmed, images))
-            syncTranscript(engine, engine.publication.value)
-            // Same status line as [send]'s compaction branch, and pi's own wording
-            // for it (`interactive-mode.js:3916`).
-            pushNotice(tr("已排队，压缩结束后投递", "Queued; will deliver after compaction"), Notice.Tone.Info)
-            return
-        }
-        // pi's `alt+enter` is the *same* submit with the other delivery choice:
-        // `session.prompt(text, { streamingBehavior: "followUp" })`
-        // (`interactive-mode.js:3671-3677`), not the bare `follow_up` command — see
-        // [send] for what the command form gives up (pi's pre-flight checks). The
-        // echo is `PiEngineSession.prompt`'s, for the same single-render reason.
-        //
-        // `streamingBehavior` goes out always: it is what pi consults *if* it is
-        // streaming (`core/agent-session.js:1635`), and it is ignored otherwise, so
-        // with the agent idle alt+enter still becomes an ordinary submit — pi's own
-        // `:3679-3682` behavior — without this app having to guess. `queued` carries
-        // this app's guess separately, because only the echo depends on it: a
-        // follow-up that pi queues must not be drawn in the transcript, since
-        // official draws it in the pending area (`interactive-mode.js:3873-3889`) and
-        // adds the chat row when it is delivered.
-        engine.prompt(
-            message = trimmed,
-            images = images,
-            streamingBehavior = StreamingBehavior.FollowUp,
-            queued = engine.transcript.streaming,
-        )
-        syncTranscript(engine, engine.publication.value)
-    }
+    fun sendFollowUp(text: String, images: List<PiImage> = emptyList()) = sendFollowUpImpl(text, images)
 
-    /** pi's Escape: abort, and hand the queued text back so the composer can restore it. */
-    fun stop(onRestored: (List<String>) -> Unit = {}) {
-        val engine = session ?: return
-        viewModelScope.launch {
-            val restored = runCatching { engine.stopAndDrainQueue() }.getOrDefault(emptyList())
-            syncTranscript(engine, engine.publication.value)
-            // viewModelScope already runs on the main dispatcher, so this is
-            // called from the UI thread without needing Dispatchers.Main.
-            onRestored(restored)
-        }
-    }
+    fun stop(onRestored: (List<String>) -> Unit = {}) = stopImpl(onRestored)
 
-    /**
-     * pi's `app.message.dequeue` (`alt+up`): take the queued messages back out of
-     * pi and hand them to the composer **without aborting the turn**
-     * (`interactive-mode.js:3684-3693` — `handleDequeue`, wired to the keybinding at
-     * `:2463` — → `restoreQueuedMessagesToEditor()` with no options,
-     * `:3891-3910`).
-     *
-     * The difference from [stop] is exactly the missing `abort`, and it is pi's
-     * whole point of the action: the current turn keeps running, only the queue
-     * moves back into the editor. `clear_queue` is all-or-nothing
-     * (`rpc-types.d.ts:35`), so "one message at a time" is not on offer here — nor in
-     * pi, whose pending-messages list is read-only and whose hint restores them all.
-     *
-     * Both answers are reported, matching pi's own two status lines: an empty one is
-     * `No queued messages to restore` (`interactive-mode.js:3687`) and it is the only
-     * signal that the dequeue raced the turn's own consumption of the queue; a
-     * non-empty one is `Restored N queued messages to editor` (`:3690`), which this
-     * app was missing entirely — the text reappeared in the composer with nothing
-     * saying that it had come *back* rather than been typed.
-     */
-    fun restoreQueue(onRestored: (List<String>) -> Unit = {}) {
-        val engine = session ?: return
-        viewModelScope.launch {
-            val restored = runCatching { engine.drainQueue() }.getOrDefault(emptyList())
-            syncTranscript(engine, engine.publication.value)
-            if (restored.isEmpty()) {
-                pushNotice(tr("队列里没有待收回的消息", "No queued messages to restore"), Notice.Tone.Warning)
-            } else {
-                pushNotice(tr("已收回 ${restored.size} 条排队消息到输入框", "Restored ${restored.size} queued message(s) to composer"), Notice.Tone.Info)
-            }
-            onRestored(restored)
-        }
-    }
+    fun restoreQueue(onRestored: (List<String>) -> Unit = {}) = restoreQueueImpl(onRestored)
 
-    /**
-     * `set_thinking_level`.
-     *
-     * pi clamps to what the model supports and only emits
-     * `thinking_level_changed` when the level actually changes
-     * (`agent-session.ts` `setThinkingLevel`), so the state update is left to that
-     * event rather than written optimistically here — a level the model cannot
-     * use would otherwise be displayed as if it had taken effect.
-     */
-    fun setThinkingLevel(level: String, persist: Boolean = false) {
-        call(tr("切换思考等级", "Change thinking level")) { api ->
-            api.setThinkingLevel(level, persist)
-            val applied = session?.commands?.stateStore?.state?.value?.thinkingLevel?.takeIf { it.isNotBlank() } ?: level
-            _state.update { s -> s.copy(meta = s.meta.copy(thinkingLevel = applied)) }
-        }
-    }
+    fun setThinkingLevel(level: String, persist: Boolean = false) = setThinkingLevelImpl(level, persist)
 
-    /** `cycle_thinking_level`. `null` is pi's documented answer. */
-    fun cycleThinkingLevel() {
-        call(tr("切换思考等级", "Change thinking level")) { api ->
-            val result = api.cycleThinkingLevel()
-            if (result == null) {
-                pushNotice(tr("当前模型不支持思考等级", "Current model does not support thinking levels"), Notice.Tone.Warning)
-                return@call
-            }
-            val level = result.level
-            if (!level.isNullOrBlank()) {
-                _state.update { s -> s.copy(
-                    meta = s.meta.copy(thinkingLevel = level),
-                ) }
-            }
-        }
-    }
+    fun cycleThinkingLevel() = cycleThinkingLevelImpl()
 
-    /**
-     * `model.cycle`：按作用域顺序切到下一个模型（pi 的 Ctrl+P）。
-     * 只有一个可选模型时宿主答 null，给一句提示而不是静默。
-     * 宿主应答已附带最新 `withState`（含新模型的 `availableThinkingLevels` 与 `contextUsage`），无需补发 `snapshot`/`stats`。
-     */
-    fun cycleModel() {
-        call(tr("切换模型", "Switch model")) { api ->
-            val result = api.cycleModel()
-            val model = result?.model
-            if (model == null) {
-                pushNotice(tr("没有其他可切换的模型", "No other models available to cycle"), Notice.Tone.Warning)
-                return@call
-            }
-            _state.update { s -> s.copy(meta = s.meta.copy(model = model)) }
-            applyLatestHostState()
-        }
-    }
+    fun cycleModel() = cycleModelImpl()
 
     /** 模型选择器打开时预填的搜索词（`/model <词>` 没有精确匹配时）。 */
-    private val _modelPickerSeed: MutableStateFlow<String>
+    internal val _modelPickerSeed: MutableStateFlow<String>
         get() = navOverlayRepo._modelPickerSeed
     val modelPickerSeed: StateFlow<String>
         get() = navOverlayRepo.modelPickerSeed
 
-    fun seedModelPicker(text: String) {
-        _modelPickerSeed.value = text
-    }
+    fun seedModelPicker(text: String) = seedModelPickerImpl(text)
 
-    /**
-     * `/model <引用>`（官方 `handleModelCommand`）：精确匹配就直接切（只改本会话，`persist:false`），
-     * 否则打开选择器并预填 [term]。[openPicker] 在没有精确匹配时回到界面去开弹层。
-     */
-    fun runModelCommand(term: String, openPicker: () -> Unit) {
-        call(tr("切换模型", "Switch model")) { api ->
-            val ref = api.resolveModel(term)
-            if (ref == null) {
-                _modelPickerSeed.value = term
-                openPicker()
-                return@call
-            }
-            val applied = api.setModel(ref.first, ref.second)
-            _state.update { s -> s.copy(meta = s.meta.copy(model = applied)) }
-            applyLatestHostState()
-        }
-    }
+    fun runModelCommand(term: String, openPicker: () -> Unit) = runModelCommandImpl(term, openPicker)
 
-    /** `set_model`. pi answers with the model it actually switched to + embedded `withState` snapshot. */
-    fun setModel(model: PiResponses.ModelInfo, persist: Boolean = false) {
-        val provider = model.provider
-        if (provider.isNullOrBlank()) {
-            fail(tr("该模型没有 provider，pi 无法按 provider/id 定位它", "Model has no provider and cannot be resolved by provider/id"))
-            return
-        }
-        call(tr("切换模型", "Switch model")) { api ->
-            val applied = api.setModel(provider, model.id, persist = persist)
-            _state.update { s -> s.copy(meta = s.meta.copy(model = applied)) }
-            applyLatestHostState()
-        }
-    }
+    fun setModel(model: PiResponses.ModelInfo, persist: Boolean = false) = setModelImpl(model, persist)
 
-    /** 立刻折叠 `withState` 刚写进 `stateStore` 的快照（新模型思考档位 + 上下文窗口），省去额外 RPC 往返。 */
-    private fun applyLatestHostState() {
-        val hostState = session?.commands?.stateStore?.state?.value ?: return
-        hostState.toSessionState()?.let { remote ->
-            applySessionState(remote, hostState.availableThinkingLevels, hostState)
-        }
-        _state.update { s ->
-            s.copy(stats = hostState.toSessionStats(previousToolResults = s.stats?.toolResults ?: 0))
-        }
-    }
 
-    /**
-     * `set_steering_mode` / `set_follow_up_mode`.
-     *
-     * Both persist to pi's own settings (`settings-manager.ts:758-774`), and
-     * `get_state` is the only readback — so the mirror is updated with the value
-     * this app just sent, and the next `get_state` corrects it if pi disagreed.
-     */
-    fun setSteeringMode(mode: QueueMode) {
-        call(tr("设置引导模式", "Set steering mode")) { api ->
-            api.setSteeringMode(mode)
-            _state.update { s -> s.copy(meta = s.meta.copy(steeringMode = mode)) }
-        }
-    }
+    fun setSteeringMode(mode: QueueMode) = setSteeringModeImpl(mode)
 
-    fun setFollowUpMode(mode: QueueMode) {
-        call(tr("设置后续模式", "Set follow-up mode")) { api ->
-            api.setFollowUpMode(mode)
-            _state.update { s -> s.copy(meta = s.meta.copy(followUpMode = mode)) }
-        }
-    }
+    fun setFollowUpMode(mode: QueueMode) = setFollowUpModeImpl(mode)
 
-    /**
-     * `compact`. pi first aborts any in-flight turn and then runs a full
-     * summarization call, so it is one of the few commands with a slow timeout and
-     * a progress label the user can see.
-     */
-    fun compact(customInstructions: String? = null) {
-        call(tr("压缩上下文", "Compact context")) { api ->
-            val result = try {
-                api.compact(customInstructions?.takeIf { it.isNotBlank() })
-            } catch (error: HostCommandException) {
-                // pi 用英文原文说明「没什么可压」的两种情形
-                // (`core/agent-session.ts:1985-1992`)，原样弹出来就是中文界面里的一句
-                // 英文。只映射这两条**已知**原因，其余 reason 一字不改地透出：这里不是
-                // 一个把 pi 的话吞掉的翻译层，用户拿它去搜/去报错仍然要对得上。
-                throw HostCommandException(error.command, compactReasonInChinese(error.reason))
-            }
-            val before = result.tokensBefore
-            val after = result.estimatedTokensAfter
-            val detail = if (before != null && after != null) "（$before → $after tokens）" else ""
-            pushNotice(tr("上下文已压缩$detail", "Context compacted$detail"), Notice.Tone.Info)
-        }
-    }
+    fun compact(customInstructions: String? = null) = compactImpl(customInstructions)
 
-    fun setAutoCompaction(enabled: Boolean) {
-        call(tr("设置自动压缩", "Set auto-compaction")) { api ->
-            api.setAutoCompaction(enabled)
-            _state.update { s -> s.copy(meta = s.meta.copy(autoCompaction = enabled)) }
-        }
-    }
+    fun setAutoCompaction(enabled: Boolean) = setAutoCompactionImpl(enabled)
 
-    fun setAutoRetry(enabled: Boolean) {
-        call(tr("设置自动重试", "Set auto-retry")) { api ->
-            api.setAutoRetry(enabled)
-            _state.update { s -> s.copy(meta = s.meta.copy(autoRetry = enabled)) }
-        }
-    }
+    fun setAutoRetry(enabled: Boolean) = setAutoRetryImpl(enabled)
 
-    /** `abort_retry` — cancel the pending retry delay and stop retrying. */
-    fun abortRetry() {
-        call(tr("取消重试", "Cancel retry")) { it.abortRetry() }
-    }
+    fun abortRetry() = abortRetryImpl()
 
     // ---------------------------------------------------------------- mentions
 
-    /**
-     * Refresh the `@` mention list for [prefix], the mention token the composer is
-     * typing (see `PiFileMentions.prefixOf`).
-     *
-     * pi resolves these candidates with `fd` in its own process
-     * (`packages/tui/src/autocomplete.ts:289-311`); this app has no such process, so
-     * the lookup is a guest command (see [PiMentionSource]) and therefore costs a
-     * process. Three consequences, all of them the caller's contract:
-     *
-     *  - the composer debounces before calling this, so a burst of keystrokes is not
-     *    a burst of proot spawns;
-     *  - only the newest request publishes a result ([mentionRequestId]); an answer
-     *    that arrives after the user typed on is dropped rather than replacing the
-     *    list with one for a prefix that is no longer on screen;
-     *  - [PiMentionSource] runs them one at a time, so a superseded request that is
-     *    still queued is skipped instead of being executed.
-     */
-    fun requestMentions(prefix: String) {
-        val id = autocompleteRepo.nextMentionSeq()
-        viewModelScope.launch {
-            val answer = mentionSource.query(prefix) { id != autocompleteRepo.currentMentionSeq() }
-            if (id != autocompleteRepo.currentMentionSeq()) return@launch
-            when (answer) {
-                null -> Unit
+    fun requestMentions(prefix: String) = requestMentionsImpl(prefix)
 
-                is MentionLookup.Candidates -> {
-                    autocompleteRepo.lastMentionFailure = null
-                    _state.update { s ->
-                        s.copy(mentions = MentionList(query = prefix, items = answer.items))
-                    }
-                }
+    fun requestArgCompletions(name: String, prefix: String) = requestArgCompletionsImpl(name, prefix)
 
-                is MentionLookup.Unavailable -> {
-                    if (_state.value.mentions != null) {
-                        _state.update { s -> s.copy(mentions = null) }
-                    }
-                    if (autocompleteRepo.lastMentionFailure != answer.sentence) {
-                        autocompleteRepo.lastMentionFailure = answer.sentence
-                        pushNotice(answer.sentence, Notice.Tone.Warning)
-                    }
-                }
-            }
-        }
-    }
+    fun dismissArgCompletions() = dismissArgCompletionsImpl()
 
-    fun requestArgCompletions(name: String, prefix: String) {
-        val id = autocompleteRepo.nextArgSeq()
-        val engine = session ?: return
-        val api = this.api ?: return
-        viewModelScope.launch {
-            if (!awaitServing(engine)) return@launch
-            val items = runCatching { api.getCommandCompletions(name, prefix) }.getOrNull() ?: return@launch
-            if (id != autocompleteRepo.currentArgSeq()) return@launch
-            _state.update { s -> s.copy(argCompletions = ArgCompletions(name, prefix, items)) }
-        }
-    }
+    fun requestExtensionAutocomplete(draft: String, cursorOffset: Int = draft.length) = requestExtensionAutocompleteImpl(draft, cursorOffset)
 
-    fun dismissArgCompletions() {
-        autocompleteRepo.nextArgSeq()
-        if (_state.value.argCompletions != null) {
-            _state.update { s -> s.copy(argCompletions = null) }
-        }
-    }
-
-    fun requestExtensionAutocomplete(draft: String, cursorOffset: Int = draft.length) {
-        val id = autocompleteRepo.nextExtSeq()
-        val commands = session?.commands ?: return
-        val clamped = cursorOffset.coerceIn(0, draft.length)
-        viewModelScope.launch {
-            val (lines, cursorLine, cursorCol) = lineColOf(draft, clamped)
-            val reply = runCatching { commands.uiAutocomplete(lines, cursorLine, cursorCol) }.getOrNull() ?: return@launch
-            if (id != autocompleteRepo.currentExtSeq()) return@launch
-            _state.update { s -> s.copy(
-                extCompletions = if (reply.items.isNotEmpty()) {
-                    ExtensionCompletions(draft = draft, cursorOffset = clamped, prefix = reply.prefix, items = reply.items)
-                } else {
-                    null
-                },
-            ) }
-        }
-    }
-
-    /** 调官方 `AutocompleteProvider.applyCompletion` 精确应用补全并回传新光标位置，失败时在光标处安全回退前缀替换。 */
     fun applyExtensionCompletion(
         draft: String,
         item: app.pi.host.HostCommands.ExtensionCompletion,
         prefix: String,
         cursorOffset: Int = draft.length,
         onApplied: (nextDraft: String, nextCursor: Int) -> Unit,
-    ) {
-        val commands = session?.commands
-        val clamped = cursorOffset.coerceIn(0, draft.length)
-        dismissExtensionAutocomplete()
-        fun fallbackApply(): Pair<String, Int> {
-            val before = draft.substring(0, clamped)
-            val after = draft.substring(clamped)
-            val replacedBefore = if (prefix.isNotEmpty() && before.endsWith(prefix)) {
-                before.removeSuffix(prefix) + item.value
-            } else {
-                before + item.value
-            }
-            return (replacedBefore + after) to replacedBefore.length
-        }
-        if (commands == null) {
-            val (text, nextCursor) = fallbackApply()
-            onApplied(text, nextCursor)
-            return
-        }
-        viewModelScope.launch {
-            val (lines, cursorLine, cursorCol) = lineColOf(draft, clamped)
-            val applied = runCatching {
-                commands.uiAutocompleteApply(lines, cursorLine, cursorCol, item, prefix)
-            }.getOrNull()
-            if (applied != null) {
-                val nextText = applied.lines.joinToString("\n")
-                val nextCursor = offsetOfLineCol(applied.lines, applied.cursorLine, applied.cursorCol)
-                onApplied(nextText, nextCursor)
-            } else {
-                val (text, nextCursor) = fallbackApply()
-                onApplied(text, nextCursor)
-            }
-        }
-    }
+    ) = applyExtensionCompletionImpl(draft, item, prefix, cursorOffset, onApplied)
 
-    private fun lineColOf(text: String, rawOffset: Int): Triple<List<String>, Int, Int> {
-        val lines = text.split('\n')
-        val offset = rawOffset.coerceIn(0, text.length)
-        var acc = 0
-        for (i in lines.indices) {
-            val len = lines[i].length
-            if (offset <= acc + len) return Triple(lines, i, (offset - acc).coerceIn(0, len))
-            acc += len + 1
-        }
-        val last = (lines.size - 1).coerceAtLeast(0)
-        return Triple(lines, last, lines.getOrNull(last)?.length ?: 0)
-    }
+    fun dismissExtensionAutocomplete() = dismissExtensionAutocompleteImpl()
 
-    private fun offsetOfLineCol(lines: List<String>, line: Int, col: Int): Int {
-        if (lines.isEmpty()) return 0
-        val targetLine = line.coerceIn(0, lines.lastIndex)
-        var acc = 0
-        for (i in 0 until targetLine) {
-            acc += lines[i].length + 1
-        }
-        return acc + col.coerceIn(0, lines[targetLine].length)
-    }
-
-    fun dismissExtensionAutocomplete() {
-        autocompleteRepo.nextExtSeq()
-        if (_state.value.extCompletions != null) {
-            _state.update { s -> s.copy(extCompletions = null) }
-        }
-    }
-
-    fun dismissMentions() {
-        autocompleteRepo.nextMentionSeq()
-        if (_state.value.mentions != null) {
-            _state.update { s -> s.copy(mentions = null) }
-        }
-    }
+    fun dismissMentions() = dismissMentionsImpl()
 
     // -------------------------------------------------------------------- bash
 
-    /**
-     * pi's `!` / `!!` composer mode (`interactive-mode.ts:3106-3116`: `!` runs the
-     * command, `!!` additionally keeps the output out of the model's context).
-     *
-     * One command at a time, as in pi: a second run while one is in flight is
-     * refused instead of interleaving two commands in one panel. The output joins
-     * the model's context on the next prompt unless [excludeFromContext]
-     * (`agent-session.ts` `executeBash` → `recordBashResult`).
-     */
-    fun runBash(command: String, excludeFromContext: Boolean) {
-        val trimmed = command.trim()
-        if (trimmed.isEmpty()) return
-        if (_state.value.bash?.running == true) {
-            pushNotice(tr("已有 bash 命令在运行，先停止再执行新的命令", "A bash command is already running; stop it before running another"), Notice.Tone.Warning)
-            return
-        }
-        bashStream.setLength(0)
-        lastBashPublishAt = 0L
-        bashStreamTrimmed = false
-        _state.update { s -> s.copy(
-            bash = BashRun(command = trimmed, excludeFromContext = excludeFromContext),
-        ) }
-        call(tr("执行命令", "Run command")) { api ->
-            val result = api.bash(trimmed, excludeFromContext = excludeFromContext.takeIf { it })
-            _state.update { s -> s.copy(
-                bash = BashRun(
-                    command = trimmed,
-                    excludeFromContext = excludeFromContext,
-                    // The response repeats the whole output, so it replaces the
-                    // accumulated deltas rather than appending to them.
-                    output = result.output,
-                    running = false,
-                    exitCode = result.exitCode,
-                    cancelled = result.cancelled,
-                    truncated = result.truncated,
-                    fullOutputPath = result.fullOutputPath,
-                    fullOutputError = result.fullOutputError,
-                ),
-            ) }
-        }
-    }
+    fun runBash(command: String, excludeFromContext: Boolean) = runBashImpl(command, excludeFromContext)
 
-    fun abortBash() {
-        call(tr("停止命令", "Stop command")) { it.abortBash() }
-    }
+    fun abortBash() = abortBashImpl()
 
-    fun dismissBash() {
-        // The panel is gone, so its accumulation has no reader. Dropping it here is what
-        // keeps a dismissed 50 MiB output from sitting in the heap until the next run.
-        bashStream.setLength(0)
-        lastBashPublishAt = 0L
-        bashStreamTrimmed = false
-        _state.update { s -> s.copy(bash = null) }
-    }
+    fun dismissBash() = dismissBashImpl()
 
     // --------------------------------------------------------- session actions
 
@@ -4587,13 +1634,6 @@ class PiSessionViewModel(app: Application) : AndroidViewModel(app) {
 
     val overlay: StateFlow<OverlayState?>
         get() = navOverlayRepo.overlay
-
-    /** Incoming payload shared from another Android app via `ACTION_SEND` / `ACTION_SEND_MULTIPLE`. */
-    data class IncomingShare(
-        val id: Long,
-        val text: String?,
-        val uris: List<android.net.Uri>,
-    )
 
     val pendingShare: StateFlow<IncomingShare?>
         get() = navOverlayRepo.pendingShare
@@ -4824,7 +1864,7 @@ class PiSessionViewModel(app: Application) : AndroidViewModel(app) {
 
     private val viewModelGeneration: Long = activeViewModelGeneration.incrementAndGet()
 
-    private companion object {
+    internal companion object {
         private val activeViewModelGeneration = java.util.concurrent.atomic.AtomicLong(0L)
         /**
          * 「启动续接最近会话」那一行的键。默认值不在这里 —— 它在注册表那一行
@@ -4889,21 +1929,7 @@ class PiSessionViewModel(app: Application) : AndroidViewModel(app) {
  * 用的也是 pi 自己的写法（`ToolOutputParse.formatDuration`）。比 1 s 更密的心跳除了多重组
  * 几次什么都不改。只在有 pending 行时存在，见发布者那段 KDoc。
  */
-private const val TOOL_CLOCK_TICK_MS = 1_000L
-
-/**
- * The system night mode at the moment this view model was built.
- *
- * Read synchronously from the application's configuration so the very first
- * composition — which happens before any theme file has been read — can already
- * paint the right polarity. `isSystemInDarkTheme()` is the same value, but it is
- * `@Composable` and therefore unavailable here; the caller supplies it again on
- * every `LaunchedEffect(systemDark)` so a later switch re-resolves the theme.
- */
-private fun systemDarkAtStartup(application: Application): Boolean =
-    (application.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
-        Configuration.UI_MODE_NIGHT_YES
-
+internal const val TOOL_CLOCK_TICK_MS = 1_000L
 
 /**
  * 覆盖层的**槽位**：这个 App 只有一个覆盖层，会话列表与 pi 的 `/tree` 是它的两种视图
@@ -4920,5 +1946,5 @@ data class OverlayState(val slot: OverlaySlot, val view: OverlayView)
 /** 跳转进行中的忙碌文案；会话树据此显示「停止摘要」。 */
 val NAVIGATE_BUSY_LABEL: String get() = tr("跳转到会话位置…", "Navigating session…")
 
-private const val PANEL_RESIZE_DEBOUNCE_MS = 100L
-private const val SURFACE_ESC_GRACE_MS = 250L
+internal const val PANEL_RESIZE_DEBOUNCE_MS = 100L
+internal const val SURFACE_ESC_GRACE_MS = 250L

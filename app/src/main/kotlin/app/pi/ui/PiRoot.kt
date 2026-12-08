@@ -132,7 +132,9 @@ import androidx.navigation3.runtime.rememberNavBackStack
 import androidx.navigation3.runtime.rememberSaveableStateHolderNavEntryDecorator
 import androidx.navigation3.ui.NavDisplay
 import app.pi.ui.navigation.PiRoute
+import app.pi.ui.navigation.ChatRouteViewModel
 import app.pi.ui.navigation.SettingsRouteViewModel
+import app.pi.ui.navigation.WorkbenchRouteViewModel
 import app.pi.ui.navigation.navigateSingleTop
 import app.pi.ui.navigation.popToRoot
 
@@ -819,13 +821,14 @@ fun PiRoot() {
                     predictivePopTransitionSpec = { PiNavTransition.predictivePop() },
                     entryProvider = entryProvider {
                     entry<PiRoute.Chat> {
+                        val chatVm: ChatRouteViewModel = viewModel()
                         Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
                         ChatScreen(
                             contentPadding = padding,
                             session = session,
                             onOpenSessions = {
                                 latestDismissIme()
-                                session.raiseOverlay(OverlaySlot.SessionList, OverlayView.List)
+                                chatVm.navOverlay.raiseOverlay(OverlaySlot.SessionList, OverlayView.List)
                             },
                             onOpenWorkspace = openWorkspace,
                             onOpenSettings = openSettings,
@@ -834,11 +837,15 @@ fun PiRoot() {
 
                     }
                     entry<PiRoute.Workbench> {
+                        val workbenchVm: WorkbenchRouteViewModel = viewModel()
                         Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
                         ProjectScreen(
                             contentPadding = padding,
                             session = session,
-                            onBack = openChat,
+                            onBack = {
+                                workbenchVm.navOverlay.discardPendingNav()
+                                openChat()
+                            },
                         )
                     }
 

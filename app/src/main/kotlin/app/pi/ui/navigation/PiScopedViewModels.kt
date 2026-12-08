@@ -4,6 +4,7 @@ import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import app.pi.PiApplication
 import app.pi.di.PiAppContainer
+import app.pi.domain.AutocompleteRepository
 import app.pi.domain.EngineRuntimeRepository
 import app.pi.domain.ExtensionRenderRepository
 import app.pi.domain.NavigationOverlayRepository
@@ -25,6 +26,7 @@ class ChatRouteViewModel(app: Application) : AndroidViewModel(app) {
     private val container = containerOf(app)
     val extensionRender: ExtensionRenderRepository get() = container.extensionRender
     val navOverlay: NavigationOverlayRepository get() = container.navigationOverlay
+    val autocomplete: AutocompleteRepository get() = container.autocomplete
 }
 
 /**

@@ -30,4 +30,10 @@ class ExtensionUiRepository {
 
     fun nextNoticeSeq(): Long = ++noticeSeq
     fun nextComposerFillSeq(): Long = ++composerFillSeq
+
+    fun resetBashStream() {
+        bashStream.setLength(0)
+        lastBashPublishAt = 0L
+        bashStreamTrimmed = false
+    }
 }
