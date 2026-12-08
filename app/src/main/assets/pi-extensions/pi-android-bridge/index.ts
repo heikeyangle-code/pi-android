@@ -334,7 +334,7 @@ export default async function (pi: ExtensionAPI) {
 			"Use media(action=\"image\") for image resize/crop/convert instead of installing sharp.",
 		],
 		namespace: ANDROID_NAMESPACE,
-		exposure: "direct",
+		exposure: initial.has("media_library") ? "direct" : "hidden",
 		executionMode: "parallel",
 		annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
 		parameters: MediaParams as any,
@@ -396,7 +396,7 @@ export default async function (pi: ExtensionAPI) {
 			"Use action='still' or action='preview' to inspect frames before full export.",
 		],
 		namespace: ANDROID_NAMESPACE,
-		exposure: "direct",
+		exposure: initial.has("video_engine") ? "direct" : "hidden",
 		executionMode: "sequential",
 		annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
 		parameters: RenderParams as any,
@@ -459,7 +459,7 @@ export default async function (pi: ExtensionAPI) {
 		description: "Persistent hardware-accelerated Android WebView browser: open, eval, click, type, scroll, extract, screenshot, pdf, network, cookies, close.",
 		promptSnippet: "Control persistent headless Android WebView sessions with JS, network capture, PDF, and CookieManager",
 		namespace: ANDROID_NAMESPACE,
-		exposure: "deferred",
+		exposure: initial.has("gpu_renderer") ? "deferred" : "hidden",
 		executionMode: "sequential",
 		annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
 		parameters: WebBrowserParams as any,
@@ -504,7 +504,7 @@ export default async function (pi: ExtensionAPI) {
 		description: "Run ADB/Root commands, query packages, or read system properties via Shizuku UserService.",
 		promptSnippet: "Execute ADB/Root shell commands via Shizuku UserService",
 		namespace: ANDROID_NAMESPACE,
-		exposure: "deferred",
+		exposure: initial.has("shizuku_shell") ? "deferred" : "hidden",
 		executionMode: "sequential",
 		annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: false },
 		parameters: ShizukuParams as any,
@@ -599,9 +599,6 @@ export default async function (pi: ExtensionAPI) {
 			}
 		},
 	});
-
-	// Apply initial tool gating synchronously from device-bridge.json (0 HTTP round-trips on cold start)
-	syncActiveTools(pi, initial);
 
 	pi.on("before_agent_start", async (event) => {
 		const live = await usableCapabilitySet();
