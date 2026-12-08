@@ -1,6 +1,7 @@
 package app.pi.ui.navigation
 
 import android.app.Application
+import androidx.annotation.Keep
 import androidx.lifecycle.AndroidViewModel
 import app.pi.PiApplication
 import app.pi.di.PiAppContainer
@@ -22,6 +23,7 @@ private fun containerOf(app: Application): PiAppContainer =
  * Route-scoped ViewModel bound to `PiRoute.Chat` via Navigation 3
  * `rememberViewModelStoreNavEntryDecorator()`.
  */
+@Keep
 class ChatRouteViewModel(app: Application) : AndroidViewModel(app) {
     private val container = containerOf(app)
     val extensionRender: ExtensionRenderRepository get() = container.extensionRender
@@ -34,6 +36,7 @@ class ChatRouteViewModel(app: Application) : AndroidViewModel(app) {
  * `rememberViewModelStoreNavEntryDecorator()`. Cleared automatically when
  * Workbench is popped from the back stack.
  */
+@Keep
 class WorkbenchRouteViewModel(app: Application) : AndroidViewModel(app) {
     private val container = containerOf(app)
     val workspaces: WorkspaceRepository get() = container.workspaces
@@ -46,6 +49,7 @@ class WorkbenchRouteViewModel(app: Application) : AndroidViewModel(app) {
  * theme, and runtime-switch domain flows — completely isolated from chat
  * streaming recompositions and cleared automatically on pop.
  */
+@Keep
 class SettingsRouteViewModel(app: Application) : AndroidViewModel(app) {
     private val container = containerOf(app)
     val settings: SettingsRepository get() = container.settings
