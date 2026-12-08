@@ -426,9 +426,9 @@ class RuntimeAndTermuxTest {
         assertFalse(ubuntuAgentCandidates.any { "/tmx/" in it })
 
         val endpoints = app.pi.bridge.DeviceBridgeRouter.ENDPOINTS
-        assertTrue("/app/media/analyze_audio" in endpoints)
-        assertTrue("/app/media/contact_sheet" in endpoints)
-        assertTrue("/app/media/scene_cuts" in endpoints)
+        assertTrue("/app/media/find" in endpoints)
+        assertTrue("/app/media/image" in endpoints)
+        assertTrue("/app/render/video" in endpoints)
     }
 
     @Test

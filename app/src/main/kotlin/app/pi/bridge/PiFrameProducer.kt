@@ -87,9 +87,9 @@ object PiFrameProducer {
         token: String,
         script: String,
     ): String {
-        val secretJson = JSONObject.quote(secret)
-        val tokenJson = JSONObject.quote(token)
-        val scriptJson = JSONObject.quote(script)
+        val secretJson = quoteJsonString(secret)
+        val tokenJson = quoteJsonString(token)
+        val scriptJson = quoteJsonString(script)
         return """
             (async () => {
               const __send = (payload) => {
@@ -1029,6 +1029,25 @@ object PiFrameProducer {
         val cropped = Bitmap.createBitmap(raw, 0, 0, width, height)
         raw.recycle()
         return cropped
+    }
+
+
+    private fun quoteJsonString(raw: String): String = buildString(raw.length + 2) {
+        append('"')
+        for (ch in raw) {
+            when (ch) {
+                '\' -> append("\\")
+                '"' -> append("\"")
+                '
+' -> append("\n")
+                '' -> append("\r")
+                '	' -> append("\t")
+                '' -> append("\b")
+                '' -> append("\f")
+                else -> if (ch.code < 0x20) append(String.format("\u%04x", ch.code)) else append(ch)
+            }
+        }
+        append('"')
     }
 
     private fun alignEven(v: Int): Int = if (v % 2 == 0) v else (v - 1).coerceAtLeast(2)
