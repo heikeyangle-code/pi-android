@@ -1,24 +1,12 @@
 #!/usr/bin/env node
 /**
  * pimedia — Zero-dependency dual-system (PRoot Ubuntu + native Termux) CLI
- * for the Pi Android native MediaStore & HyperFrames hardware render bridge.
- *
- * Usage:
- *   pimedia health
- *   pimedia media find [--type video|image|audio|all] [--query <q>] [--album <a>] [--limit <n>]
- *   pimedia media probe <source>
- *   pimedia media frames <source> [--interval <ms>] [--times 0,1000,2000] [--exact] [--out <dir>]
- *   pimedia media image <source> [--width <px>] [--height <px>] [--rotate <deg>] [--format jpg|png|webp] [-o <path>]
- *   pimedia media import <uri> [-o <destPath>]
- *   pimedia media save <path> [--name <displayName>] [--album <album>]
- *   pimedia render check <projectOrHtml>
- *   pimedia render still <projectOrHtml> [--at <ms>] [-o <path>]
- *   pimedia render preview <projectOrHtml> [-o <path>] [--verify <n>]
- *   pimedia render video <projectOrHtml> [-o <path>] [--codec h264|hevc] [--bitrate <bps>] [--save]
+ * for the Pi Android native MediaStore, HyperFrames hardware renderer, and
+ * official 456-component HyperFrames registry index.
  */
-import { readFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 
 async function loadBridgeConfig() {
 	const candidates = [
@@ -75,6 +63,30 @@ async function waitJob(jobId) {
 	}
 }
 
+async function loadRegistryIndex() {
+	const cfg = await loadBridgeConfig().catch(() => null);
+	const skillDirs = Array.isArray(cfg?.skillPaths) ? cfg.skillPaths : [];
+	const candidates = [
+		...skillDirs.map((d) => join(d, "hyperframes", "registry.json")),
+		join(homedir(), ".pi", "agent", ".builtin-skills", "hyperframes", "registry.json"),
+		"/root/.pi/agent/.builtin-skills/hyperframes/registry.json",
+	];
+	for (const p of candidates) {
+		try {
+			return JSON.parse(await readFile(p, "utf8"));
+		} catch {
+			// next candidate
+		}
+	}
+	throw new Error("Bundled hyperframes registry.json not found.");
+}
+
+function registryFolderForType(type) {
+	if (String(type).includes("example")) return "examples";
+	if (String(type).includes("block")) return "blocks";
+	return "components";
+}
+
 function parseFlags(argv) {
 	const pos = [];
 	const flags = {};
@@ -109,10 +121,12 @@ async function main() {
 	if (!group || group === "-h" || group === "--help") {
 		console.log(
 			[
-				"pimedia — Pi Android native media & HyperFrames CLI",
+				"pimedia — Pi Android native media, HyperFrames & registry CLI",
 				"  pimedia health",
-				"  pimedia media <find|probe|frames|image|import|save> [args...]",
+				"  pimedia media <find|probe|frames|contact_sheet|image|import|save> [args...]",
 				"  pimedia render <check|still|preview|video> <projectOrHtml> [args...]",
+				"  pimedia registry search [query] [--type component|block|example] [--limit 30]",
+				"  pimedia registry add <name> [destDir]",
 			].join("\n"),
 		);
 		return;
@@ -124,6 +138,44 @@ async function main() {
 	}
 
 	const { pos, flags } = parseFlags(rest);
+
+	if (group === "registry") {
+		const reg = await loadRegistryIndex();
+		const items = Array.isArray(reg.items) ? reg.items : [];
+		if (sub === "search" || sub === "list") {
+			const q = (pos[0] || "").toLowerCase();
+			const typeFilter = flags.type ? String(flags.type).toLowerCase() : "";
+			const limit = flags.limit ? Number(flags.limit) : 30;
+			const hits = items
+				.filter((it) => (!q || String(it.name).toLowerCase().includes(q)) && (!typeFilter || String(it.type).toLowerCase().includes(typeFilter)))
+				.slice(0, limit);
+			console.log(JSON.stringify({ total: items.length, count: hits.length, items: hits }, null, 2));
+			return;
+		}
+		if (sub === "add") {
+			const name = pos[0];
+			if (!name) throw new Error("Usage: pimedia registry add <name> [destDir]");
+			const entry = items.find((it) => it.name === name);
+			if (!entry) throw new Error(`Registry item not found: ${name}`);
+			const folder = registryFolderForType(entry.type);
+			const apiUrl = `https://api.github.com/repos/heygen-com/hyperframes/contents/registry/${folder}/${name}`;
+			const res = await fetch(apiUrl, { headers: { "User-Agent": "pi-android-pimedia" } });
+			if (!res.ok) throw new Error(`GitHub API ${res.status} fetching ${apiUrl}`);
+			const files = await res.json();
+			const destBase = resolve(pos[1] || join(process.cwd(), "compositions", name));
+			const written = [];
+			for (const f of Array.isArray(files) ? files : []) {
+				if (f.type !== "file" || !f.download_url) continue;
+				const content = await (await fetch(f.download_url, { headers: { "User-Agent": "pi-android-pimedia" } })).text();
+				const outPath = join(destBase, f.name);
+				await mkdir(dirname(outPath), { recursive: true });
+				await writeFile(outPath, content, "utf8");
+				written.push(outPath);
+			}
+			console.log(JSON.stringify({ name, type: entry.type, destDir: destBase, files: written }, null, 2));
+			return;
+		}
+	}
 
 	if (group === "media") {
 		if (sub === "find" || sub === "list") {
@@ -151,6 +203,17 @@ async function main() {
 				maxWidth: flags.width ? Number(flags.width) : 720,
 				outputDir: flags.out ? resolve(flags.out) : undefined,
 				format: flags.format || "jpg",
+			});
+			console.log(JSON.stringify(out, null, 2));
+			return;
+		}
+		if (sub === "contact_sheet") {
+			const out = await call("/app/media/contact_sheet", {
+				source: resolveMaybeLocal(pos[0]),
+				count: flags.count ? Number(flags.count) : 9,
+				columns: flags.columns ? Number(flags.columns) : 3,
+				cellWidth: flags.width ? Number(flags.width) : 360,
+				outputPath: flags.out ? resolve(flags.out) : undefined,
 			});
 			console.log(JSON.stringify(out, null, 2));
 			return;

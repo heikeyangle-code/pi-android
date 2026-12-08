@@ -42,7 +42,7 @@ const ANDROID_NAMESPACE = {
 // ----------------------------------------------------------------- Schemas ----
 
 const MediaParams = Type.Object({
-	action: StringEnum(["find", "probe", "frames", "image", "import", "save"] as const),
+	action: StringEnum(["find", "probe", "frames", "contact_sheet", "image", "import", "save"] as const),
 	type: Type.Optional(StringEnum(["all", "video", "image", "audio"] as const)),
 	query: Type.Optional(Type.String()),
 	album: Type.Optional(Type.String()),
@@ -59,6 +59,9 @@ const MediaParams = Type.Object({
 	intervalMs: Type.Optional(Type.Number()),
 	exact: Type.Optional(Type.Boolean()),
 	maxWidth: Type.Optional(Type.Number()),
+	count: Type.Optional(Type.Number()),
+	columns: Type.Optional(Type.Number()),
+	cellWidth: Type.Optional(Type.Number()),
 	width: Type.Optional(Type.Number()),
 	height: Type.Optional(Type.Number()),
 	crop: Type.Optional(Type.Array(Type.Number(), { description: "image: [x, y, w, h] px" })),

@@ -283,6 +283,7 @@ object DeviceBridgeController {
         // 2. Stage built-in skills into every layout's agentDir/.builtin-skills/
         val skillFiles = listOf(
             "hyperframes/SKILL.md",
+            "hyperframes/registry.json",
             "hyperframes/references/format.md",
             "hyperframes/references/captions.md",
             "hyperframes/references/motion.md",

@@ -67,10 +67,14 @@ import java.util.concurrent.atomic.AtomicReference
  *
  * Three hardware-backed render paths:
  *  1. `PASSTHROUGH`   — Media3 Transformer zero-reencode transmux for pure video cuts/concats.
- *  2. `HYBRID_MEDIA3` — Media3 hardware video/audio pipeline + transparent GPU WebView overlay.
- *  3. `HTML_ONLY`     — HTTPS `WebViewLocalMediaResponder` + `VirtualDisplay` hardware WebView
- *                       + per-scene local-clock `window.__hf`/`window.__timelines`/WAAPI seek
- *                       + static-frame dedup + `MediaCodec` exact CFR H.264/HEVC encoding.
+ *  2. `HYBRID_MEDIA3` — Media3 hardware video/audio pipeline (with fade-in + fade-out) +
+ *                       transparent GPU WebView overlay.
+ *  3. `HTML_ONLY`     — True GPU zero-copy pipeline:
+ *                       `WebView -> VirtualDisplay -> SurfaceTexture (OES) -> EglSurfaceBlitter -> MediaCodec InputSurface`
+ *                       (zero ImageReader/Bitmap readbacks, `eglPresentationTimeANDROID` exact CFR,
+ *                       async `<video>` frame-accurate seek + `window.__hf` + per-scene local clocks
+ *                       + static-frame GPU texture reuse), with automatic software fallback if an OEM
+ *                       ROM disallows VirtualDisplay.
  */
 @OptIn(UnstableApi::class)
 object PiFrameProducer {
@@ -144,7 +148,7 @@ object PiFrameProducer {
     }
 
     fun trimMemory(@Suppress("UNUSED_PARAMETER") aggressive: Boolean) {
-        // Offscreen WebViews are created per render job and destroyed in finally blocks.
+        // Offscreen WebViews and EGL blitters are scoped per job and released in finally blocks.
     }
 
     // -------------------------------------------------------------- Actions ----
@@ -231,7 +235,7 @@ object PiFrameProducer {
                             HyperFramesCompiler.RenderPath.HYBRID_MEDIA3 ->
                                 renderHybridMedia3(context, baseDir, effectivePlan, bitrate, videoMime, outFile, job)
                             HyperFramesCompiler.RenderPath.HTML_ONLY ->
-                                renderHtmlVideo(context, baseDir, effectivePlan, bitrate, videoMime, outFile, job)
+                                renderHtmlVideoZeroCopy(context, baseDir, effectivePlan, bitrate, videoMime, outFile, job)
                         }
                     }
                     else -> throw IllegalArgumentException("未知渲染模式：$cleanMode（支持 check / still / preview / video）")
@@ -290,7 +294,16 @@ object PiFrameProducer {
             "<style>html,body{background:transparent!important;}video{visibility:hidden!important;}</style></head>",
             ignoreCase = true,
         )
-        val host = createWebHost(context, overlayHtml, baseDir, plan.width, plan.height, transparent = true, sceneSlots = plan.sceneSlots)
+        val host = createWebHost(
+            context = context,
+            html = overlayHtml,
+            baseDir = baseDir,
+            width = plan.width,
+            height = plan.height,
+            transparent = true,
+            sceneSlots = plan.sceneSlots,
+            externalSurface = null,
+        )
         try {
             val frameCache = AtomicReference<Bitmap?>(null)
             var lastRenderedBucket = -1L
@@ -305,7 +318,7 @@ object PiFrameProducer {
                         lastRenderedBucket = bucket
                         return existing
                     }
-                    waitFrameCommit(host.webView)
+                    waitVisualCommit(host.webView)
                     val fresh = captureHostBitmap(host, plan.width, plan.height)
                     frameCache.getAndSet(fresh)?.recycle()
                     lastRenderedBucket = bucket
@@ -367,7 +380,9 @@ object PiFrameProducer {
             }
             val audioProcessors = ArrayList<AudioProcessor>()
             if (clip.hasAudio && clip.volume != 1f) audioProcessors.add(gainProcessor(clip.volume))
-            if (clip.hasAudio && clip.fadeInMs > 0L) audioProcessors.add(FadeInAudioProcessor(clip.fadeInMs))
+            if (clip.hasAudio && (clip.fadeInMs > 0L || clip.fadeOutMs > 0L)) {
+                audioProcessors.add(FadeAudioProcessor(clip.fadeInMs, clip.fadeOutMs, clip.durationMs ?: plan.durationMs))
+            }
             val editedBuilder = EditedMediaItem.Builder(itemBuilder.build())
                 .setRemoveAudio(!clip.hasAudio)
                 .setEffects(Effects(audioProcessors, emptyList()))
@@ -402,7 +417,9 @@ object PiFrameProducer {
             }
             val audioProcessors = ArrayList<AudioProcessor>()
             if (clip.volume != 1f) audioProcessors.add(gainProcessor(clip.volume))
-            if (clip.fadeInMs > 0L) audioProcessors.add(FadeInAudioProcessor(clip.fadeInMs))
+            if (clip.fadeInMs > 0L || clip.fadeOutMs > 0L) {
+                audioProcessors.add(FadeAudioProcessor(clip.fadeInMs, clip.fadeOutMs, clip.durationMs ?: plan.durationMs))
+            }
             val edited = EditedMediaItem.Builder(itemBuilder.build())
                 .setRemoveVideo(true)
                 .setEffects(Effects(audioProcessors, emptyList()))
@@ -517,7 +534,7 @@ object PiFrameProducer {
         }
     }
 
-    // ----------------------------------------- Path 3: HTML / WebView + Codec ----
+    // ----------------------------------------- Path 3: Zero-Copy GPU Video ----
 
     private fun renderStill(
         context: Context,
@@ -529,10 +546,19 @@ object PiFrameProducer {
         job: MediaJobManager.JobHandle,
     ): JSONObject {
         job.updateProgress(20, "loading_html")
-        val host = createWebHost(context, plan.assembledHtml, baseDir, plan.width, plan.height, transparent = false, sceneSlots = plan.sceneSlots)
+        val host = createWebHost(
+            context = context,
+            html = plan.assembledHtml,
+            baseDir = baseDir,
+            width = plan.width,
+            height = plan.height,
+            transparent = false,
+            sceneSlots = plan.sceneSlots,
+            externalSurface = null,
+        )
         try {
             seekHyperFrames(host.webView, timeMs)
-            waitFrameCommit(host.webView)
+            waitVisualCommit(host.webView)
             val bmp = captureHostBitmap(host, plan.width, plan.height)
             try {
                 FileOutputStream(outFile).use { stream ->
@@ -560,7 +586,13 @@ object PiFrameProducer {
         }
     }
 
-    private fun renderHtmlVideo(
+    /**
+     * Zero-copy GPU HTML video renderer:
+     *   `WebView -> VirtualDisplay -> SurfaceTexture (GL_TEXTURE_EXTERNAL_OES) -> EglSurfaceBlitter -> MediaCodec InputSurface`
+     * Eliminates all `ImageReader` / `Bitmap` CPU readbacks and automatically falls back
+     * to `EglSurfaceBlitter.drawBitmap` if an OEM ROM refuses VirtualDisplay creation.
+     */
+    private fun renderHtmlVideoZeroCopy(
         context: Context,
         baseDir: File?,
         plan: HyperFramesCompiler.CompiledPlan,
@@ -569,59 +601,158 @@ object PiFrameProducer {
         outFile: File,
         job: MediaJobManager.JobHandle,
     ): JSONObject {
-        job.updateProgress(5, "loading_html")
-        val host = createWebHost(context, plan.assembledHtml, baseDir, plan.width, plan.height, transparent = false, sceneSlots = plan.sceneSlots)
-        val totalFrames = ((plan.durationMs * plan.fps) / 1000L).coerceAtLeast(1L).toInt()
-        var lastBmp: Bitmap? = null
+        if (outFile.exists()) outFile.delete()
+        val width = plan.width
+        val height = plan.height
+        val fps = plan.fps
+        val totalFrames = ((plan.durationMs * fps) / 1000L).coerceAtLeast(1L).toInt()
+        val frameDurationUs = 1_000_000L / fps.toLong()
+
+        val format = MediaFormat.createVideoFormat(videoMime, width, height).apply {
+            setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
+            setInteger(MediaFormat.KEY_BIT_RATE, bitrate)
+            setInteger(MediaFormat.KEY_FRAME_RATE, fps)
+            setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0)
+            }
+        }
+
+        val codec = MediaCodec.createEncoderByType(videoMime)
+        val muxer = MediaMuxer(outFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+        var inputSurface: Surface? = null
+        var blitter: EglSurfaceBlitter? = null
+        var extInput: EglSurfaceBlitter.ExternalSurfaceInput? = null
+        var host: OffscreenWebHost? = null
+        var swBmp: Bitmap? = null
+        var swCanvas: Canvas? = null
+        var muxerStarted = false
+        var trackIndex = -1
+        var writtenFrames = 0L
         var dedupHits = 0
-        try {
-            encodeSurfaceFrames(
-                width = plan.width,
-                height = plan.height,
-                fps = plan.fps,
-                bitrate = bitrate,
-                videoMime = videoMime,
-                totalFrames = totalFrames,
-                outFile = outFile,
-                job = job,
-            ) { surface, frameIndex, ptsUs ->
-                val tMs = ptsUs / 1000L
-                val unchanged = frameIndex > 0 && seekHyperFrames(host.webView, tMs)
-                val frame = if (unchanged && lastBmp != null) {
-                    dedupHits++
-                    lastBmp!!
-                } else {
-                    if (frameIndex == 0) seekHyperFrames(host.webView, tMs)
-                    waitFrameCommit(host.webView)
-                    val fresh = captureHostBitmap(host, plan.width, plan.height)
-                    lastBmp?.recycle()
-                    lastBmp = fresh
-                    fresh
-                }
-                val canvas = surface.lockHardwareCanvas()
-                try {
-                    canvas.drawBitmap(frame, 0f, 0f, null)
-                } finally {
-                    surface.unlockCanvasAndPost(canvas)
+        var zeroCopyUsed = false
+        val bufferInfo = MediaCodec.BufferInfo()
+
+        fun drainEncoder(endOfStream: Boolean) {
+            if (endOfStream) codec.signalEndOfInputStream()
+            val timeoutUs = if (endOfStream) 10_000L else 0L
+            while (true) {
+                val outIndex = codec.dequeueOutputBuffer(bufferInfo, timeoutUs)
+                when {
+                    outIndex == MediaCodec.INFO_TRY_AGAIN_LATER -> if (!endOfStream) break
+                    outIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+                        if (!muxerStarted) {
+                            trackIndex = muxer.addTrack(codec.outputFormat)
+                            muxer.start()
+                            muxerStarted = true
+                        }
+                    }
+                    outIndex >= 0 -> {
+                        val encoded: ByteBuffer? = codec.getOutputBuffer(outIndex)
+                        if (encoded != null && (bufferInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0 && bufferInfo.size > 0 && muxerStarted) {
+                            bufferInfo.presentationTimeUs = writtenFrames * frameDurationUs
+                            writtenFrames++
+                            encoded.position(bufferInfo.offset)
+                            encoded.limit(bufferInfo.offset + bufferInfo.size)
+                            muxer.writeSampleData(trackIndex, encoded, bufferInfo)
+                        }
+                        codec.releaseOutputBuffer(outIndex, false)
+                        if ((bufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) break
+                    }
                 }
             }
+        }
+
+        try {
+            codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+            inputSurface = codec.createInputSurface()
+            codec.start()
+
+            blitter = EglSurfaceBlitter(inputSurface, width, height)
+            extInput = blitter.createExternalInputSurface(width, height)
+
+            job.updateProgress(5, "loading_html")
+            host = createWebHost(
+                context = context,
+                html = plan.assembledHtml,
+                baseDir = baseDir,
+                width = width,
+                height = height,
+                transparent = false,
+                sceneSlots = plan.sceneSlots,
+                externalSurface = extInput.surface,
+            )
+            zeroCopyUsed = host.virtualDisplay != null
+
+            if (!zeroCopyUsed) {
+                swBmp = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+                swCanvas = Canvas(swBmp)
+            }
+
+            var hasDrawnFirst = false
+            for (i in 0 until totalFrames) {
+                if (job.isCancelled) return JSONObject()
+                val ptsUs = i * frameDurationUs
+                val tMs = ptsUs / 1000L
+
+                if (zeroCopyUsed) {
+                    val unchanged = hasDrawnFirst && seekHyperFrames(host.webView, tMs)
+                    if (unchanged) {
+                        dedupHits++
+                        // Zero-copy GPU texture reuse: blit the already-bound OES frame directly.
+                        blitter.drawExternalTexture(extInput, ptsUs)
+                    } else {
+                        val (prevSeq, latch) = extInput.armWaiter()
+                        if (!hasDrawnFirst) seekHyperFrames(host.webView, tMs)
+                        waitVisualCommit(host.webView)
+                        mainHandler.post { host.webView.invalidate() }
+                        extInput.awaitFrame(prevSeq, latch, timeoutMs = 400L)
+                        blitter.drawExternalTexture(extInput, ptsUs)
+                        hasDrawnFirst = true
+                    }
+                } else {
+                    val unchanged = hasDrawnFirst && seekHyperFrames(host.webView, tMs)
+                    if (unchanged) {
+                        dedupHits++
+                    } else {
+                        if (!hasDrawnFirst) seekHyperFrames(host.webView, tMs)
+                        waitVisualCommit(host.webView)
+                        drawSoftwareWebView(host.webView, requireNotNull(swBmp), requireNotNull(swCanvas))
+                        hasDrawnFirst = true
+                    }
+                    blitter.drawBitmap(requireNotNull(swBmp), ptsUs)
+                }
+
+                drainEncoder(endOfStream = false)
+                job.updateProgress((((i + 1) * 95) / totalFrames).coerceIn(1, 95), "frame_${i + 1}/$totalFrames")
+            }
+            drainEncoder(endOfStream = true)
+
             return JSONObject().apply {
                 put("renderPath", "html_only")
-                put("hardware", host.isHardware)
+                put("zeroCopyGpu", zeroCopyUsed)
+                put("hardware", zeroCopyUsed)
                 put("codec", videoMime)
                 put("path", MediaPathResolver.toGuestPath(context, outFile))
                 put("hostPath", outFile.absolutePath)
-                put("width", plan.width)
-                put("height", plan.height)
-                put("fps", plan.fps)
+                put("width", width)
+                put("height", height)
+                put("fps", fps)
                 put("durationMs", plan.durationMs)
                 put("frames", totalFrames)
                 put("dedupFrames", dedupHits)
                 put("bytes", outFile.length())
             }
         } finally {
-            lastBmp?.recycle()
             destroyWebHost(host)
+            swBmp?.recycle()
+            runCatching { extInput?.release() }
+            runCatching { blitter?.release() }
+            runCatching { codec.stop() }
+            runCatching { codec.release() }
+            runCatching { inputSurface?.release() }
+            if (muxerStarted) runCatching { muxer.stop() }
+            runCatching { muxer.release() }
         }
     }
 
@@ -633,7 +764,7 @@ object PiFrameProducer {
         val presentation: Presentation?,
         val imageReader: ImageReader?,
     ) {
-        val isHardware: Boolean get() = virtualDisplay != null && imageReader != null
+        val isHardware: Boolean get() = virtualDisplay != null
     }
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -645,6 +776,7 @@ object PiFrameProducer {
         height: Int,
         transparent: Boolean,
         sceneSlots: List<HyperFramesCompiler.SceneSlot>,
+        externalSurface: Surface?,
     ): OffscreenWebHost {
         val hostRef = AtomicReference<OffscreenWebHost?>()
         val loadLatch = CountDownLatch(1)
@@ -660,21 +792,27 @@ object PiFrameProducer {
 
                 runCatching {
                     val dm = appContext.getSystemService(Context.DISPLAY_SERVICE) as DisplayManager
-                    val imgReader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 3)
+                    val targetSurface: Surface = if (externalSurface != null) {
+                        externalSurface
+                    } else {
+                        val imgReader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 3)
+                        reader = imgReader
+                        imgReader.surface
+                    }
                     val vd = dm.createVirtualDisplay(
                         "pi-hf-${System.nanoTime()}",
                         width,
                         height,
                         160,
-                        imgReader.surface,
+                        targetSurface,
                         DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY,
                     )
                     if (vd != null) {
                         vDisplay = vd
-                        reader = imgReader
                         displayCtx = appContext.createDisplayContext(vd.display)
                     } else {
-                        imgReader.close()
+                        reader?.close()
+                        reader = null
                     }
                 }
 
@@ -750,8 +888,8 @@ object PiFrameProducer {
      * Injects deterministic HyperFrames runtime (`window.__piSeek(ms)`):
      *  - Drives `window.__hf.seek(ms)` and `window.__renderAt(ms)`
      *  - Drives each mounted sub-composition's `window.__timelines[id]` using its local clock
-     *    (`localMs = ms - slot.startMs`, clamped to `[0, slot.durationMs]`) per official format.md
-     *  - Drives root timelines and native CSS/WAAPI `document.getAnimations()`
+     *  - Drives native CSS/WAAPI `document.getAnimations()`
+     *  - Frame-accurately seeks any complex inline `<video>` elements (`currentTime` + `seeked`)
      *  - Toggles `.clip[data-start][data-duration]` visibility and detects unchanged static frames
      */
     private fun injectHyperFramesShim(html: String, sceneSlots: List<HyperFramesCompiler.SceneSlot>): String {
@@ -803,6 +941,22 @@ object PiFrameProducer {
                     dynamic = true;
                   }
                 }
+                var vids = document.querySelectorAll('video');
+                for (var vIdx = 0; vIdx < vids.length; vIdx++) {
+                  var v = vids[vIdx];
+                  if (v.style.visibility === 'hidden') continue;
+                  var vStart = parseFloat(v.getAttribute('data-start') || '0');
+                  var vDur = parseFloat(v.getAttribute('data-duration') || '999999');
+                  var vMediaStart = parseFloat(v.getAttribute('data-media-start') || v.getAttribute('data-trim-start') || '0');
+                  var vRate = parseFloat(v.getAttribute('data-playback-rate') || '1') || 1;
+                  if (sec >= vStart && sec < vStart + vDur) {
+                    var target = Math.max(0, vMediaStart + (sec - vStart) * vRate);
+                    if (v.readyState >= 1 && Math.abs(v.currentTime - target) > 0.008) {
+                      try { v.pause(); v.currentTime = target; } catch (_) {}
+                    }
+                    dynamic = true;
+                  }
+                }
                 var clips = document.querySelectorAll('.clip[data-start]');
                 var mask = '';
                 for (var j = 0; j < clips.length; j++) {
@@ -842,11 +996,19 @@ object PiFrameProducer {
         return out.get().trim('"') == "unchanged"
     }
 
-    private fun waitFrameCommit(wv: WebView) {
+    private fun waitVisualCommit(wv: WebView) {
         val latch = CountDownLatch(1)
         mainHandler.post {
-            wv.evaluateJavascript("new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => r(1))))") {
-                latch.countDown()
+            if (wv.layerType != View.LAYER_TYPE_SOFTWARE) {
+                wv.postVisualStateCallback(System.nanoTime(), object : WebView.VisualStateCallback() {
+                    override fun onComplete(requestId: Long) {
+                        latch.countDown()
+                    }
+                })
+            } else {
+                wv.evaluateJavascript("new Promise(r => requestAnimationFrame(() => r(1)))") {
+                    latch.countDown()
+                }
             }
         }
         latch.await(1, TimeUnit.SECONDS)
@@ -875,14 +1037,18 @@ object PiFrameProducer {
         }
         val bmp = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bmp)
+        drawSoftwareWebView(host.webView, bmp, canvas)
+        return bmp
+    }
+
+    private fun drawSoftwareWebView(wv: WebView, bmp: Bitmap, canvas: Canvas) {
         val latch = CountDownLatch(1)
         mainHandler.post {
             bmp.eraseColor(Color.TRANSPARENT)
-            host.webView.draw(canvas)
+            wv.draw(canvas)
             latch.countDown()
         }
         latch.await(2, TimeUnit.SECONDS)
-        return bmp
     }
 
     private fun destroyWebHost(host: OffscreenWebHost?) {
@@ -893,88 +1059,6 @@ object PiFrameProducer {
             runCatching { host.virtualDisplay?.release() }
             runCatching { host.imageReader?.close() }
             runCatching { host.webView.destroy() }
-        }
-    }
-
-    // --------------------------------------------------- MediaCodec + Muxer ----
-
-    private fun encodeSurfaceFrames(
-        width: Int,
-        height: Int,
-        fps: Int,
-        bitrate: Int,
-        videoMime: String,
-        totalFrames: Int,
-        outFile: File,
-        job: MediaJobManager.JobHandle,
-        renderFrame: (surface: Surface, frameIndex: Int, ptsUs: Long) -> Unit,
-    ) {
-        if (outFile.exists()) outFile.delete()
-        val format = MediaFormat.createVideoFormat(videoMime, width, height).apply {
-            setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
-            setInteger(MediaFormat.KEY_BIT_RATE, bitrate)
-            setInteger(MediaFormat.KEY_FRAME_RATE, fps)
-            setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0)
-            }
-        }
-        val codec = MediaCodec.createEncoderByType(videoMime)
-        val muxer = MediaMuxer(outFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
-        var inputSurface: Surface? = null
-        var muxerStarted = false
-        var trackIndex = -1
-        var writtenFrames = 0L
-        val frameDurationUs = 1_000_000L / fps.toLong()
-        val bufferInfo = MediaCodec.BufferInfo()
-
-        fun drainEncoder(endOfStream: Boolean) {
-            if (endOfStream) codec.signalEndOfInputStream()
-            val timeoutUs = if (endOfStream) 10_000L else 0L
-            while (true) {
-                val outIndex = codec.dequeueOutputBuffer(bufferInfo, timeoutUs)
-                when {
-                    outIndex == MediaCodec.INFO_TRY_AGAIN_LATER -> if (!endOfStream) break
-                    outIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
-                        if (!muxerStarted) {
-                            trackIndex = muxer.addTrack(codec.outputFormat)
-                            muxer.start()
-                            muxerStarted = true
-                        }
-                    }
-                    outIndex >= 0 -> {
-                        val encoded: ByteBuffer? = codec.getOutputBuffer(outIndex)
-                        if (encoded != null && (bufferInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0 && bufferInfo.size > 0 && muxerStarted) {
-                            bufferInfo.presentationTimeUs = writtenFrames * frameDurationUs
-                            writtenFrames++
-                            encoded.position(bufferInfo.offset)
-                            encoded.limit(bufferInfo.offset + bufferInfo.size)
-                            muxer.writeSampleData(trackIndex, encoded, bufferInfo)
-                        }
-                        codec.releaseOutputBuffer(outIndex, false)
-                        if ((bufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) break
-                    }
-                }
-            }
-        }
-
-        try {
-            codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
-            inputSurface = codec.createInputSurface()
-            codec.start()
-            for (i in 0 until totalFrames) {
-                if (job.isCancelled) return
-                renderFrame(inputSurface, i, i * frameDurationUs)
-                drainEncoder(endOfStream = false)
-                job.updateProgress((((i + 1) * 95) / totalFrames).coerceIn(1, 95), "frame_${i + 1}/$totalFrames")
-            }
-            drainEncoder(endOfStream = true)
-        } finally {
-            runCatching { codec.stop() }
-            runCatching { codec.release() }
-            runCatching { inputSurface?.release() }
-            if (muxerStarted) runCatching { muxer.stop() }
-            runCatching { muxer.release() }
         }
     }
 
@@ -1022,18 +1106,42 @@ object PiFrameProducer {
             putChannelMixingMatrix(ChannelMixingMatrix.createForConstantGain(2, 2).scaleBy(gain))
         }
 
-    /** Linear PCM-16 fade-in processor for HyperFrames `data-fade-in`. */
-    private class FadeInAudioProcessor(private val fadeInMs: Long) : BaseAudioProcessor() {
-        private var totalFadeFrames: Long = 0L
+    /** Linear PCM-16 fade-in + fade-out processor for HyperFrames `data-fade-in` & `data-fade-out`. */
+    internal class FadeAudioProcessor(
+        private val fadeInMs: Long,
+        private val fadeOutMs: Long,
+        private val totalDurationMs: Long,
+    ) : BaseAudioProcessor() {
+        private var fadeInFrames: Long = 0L
+        private var fadeOutFrames: Long = 0L
+        private var totalFrames: Long = 0L
         private var processedFrames: Long = 0L
 
         override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
-            if (inputAudioFormat.encoding != C.ENCODING_PCM_16BIT || fadeInMs <= 0L) {
+            if (inputAudioFormat.encoding != C.ENCODING_PCM_16BIT || (fadeInMs <= 0L && fadeOutMs <= 0L)) {
                 return AudioProcessor.AudioFormat.NOT_SET
             }
-            totalFadeFrames = (inputAudioFormat.sampleRate.toLong() * fadeInMs) / 1000L
+            val sr = inputAudioFormat.sampleRate.toLong()
+            fadeInFrames = (sr * fadeInMs.coerceAtLeast(0L)) / 1000L
+            fadeOutFrames = (sr * fadeOutMs.coerceAtLeast(0L)) / 1000L
+            totalFrames = (sr * totalDurationMs.coerceAtLeast(0L)) / 1000L
             processedFrames = 0L
             return inputAudioFormat
+        }
+
+        internal fun gainAtFrame(frameIndex: Long): Float {
+            var g = 1f
+            if (fadeInFrames > 0L && frameIndex < fadeInFrames) {
+                g = minOf(g, frameIndex.toFloat() / fadeInFrames.toFloat())
+            }
+            if (fadeOutFrames > 0L && totalFrames > 0L) {
+                val fadeOutStart = (totalFrames - fadeOutFrames).coerceAtLeast(0L)
+                if (frameIndex >= fadeOutStart) {
+                    val remaining = (totalFrames - frameIndex).coerceAtLeast(0L)
+                    g = minOf(g, remaining.toFloat() / fadeOutFrames.toFloat())
+                }
+            }
+            return g.coerceIn(0f, 1f)
         }
 
         override fun queueInput(inputBuffer: ByteBuffer) {
@@ -1045,11 +1153,7 @@ object PiFrameProducer {
             var offset = inputBuffer.position()
             val limit = inputBuffer.limit()
             while (offset + frameBytes <= limit) {
-                val factor = if (processedFrames < totalFadeFrames && totalFadeFrames > 0L) {
-                    processedFrames.toFloat() / totalFadeFrames.toFloat()
-                } else {
-                    1f
-                }
+                val factor = gainAtFrame(processedFrames)
                 for (ch in 0 until channels) {
                     val sample = inputBuffer.getShort(offset + ch * 2)
                     val scaled = (sample * factor).toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()

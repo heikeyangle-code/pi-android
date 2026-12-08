@@ -74,3 +74,7 @@ Write a standard HTML composition (`index.html`), validate it with `render(actio
 - `references/captions.md` — caption timing, safe-box layout, and kinetic word highlights.
 - `references/motion.md` — easing curves, punch-ins, speed, and hold patterns.
 - `references/overlays.md` — cards, lower-thirds, and callouts over footage.
+
+## Official 456-Component Registry (On-Demand)
+- Search offline index (`registry.json`, 456 components/blocks/examples): `pimedia registry search <keyword>`
+- Download a component into your project: `pimedia registry add <name> [destDir]`

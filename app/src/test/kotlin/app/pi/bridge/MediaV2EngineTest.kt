@@ -136,4 +136,21 @@ class MediaV2EngineTest {
         assertTrue(wrapped.contains("sec_1"))
         assertTrue(wrapped.contains("tok_1"))
     }
+
+    @Test
+    fun `FadeAudioProcessor applies linear fade-in and fade-out gain envelope`() {
+        val proc = PiFrameProducer.FadeAudioProcessor(fadeInMs = 1000L, fadeOutMs = 1000L, totalDurationMs = 5000L)
+        proc.configure(
+            androidx.media3.common.audio.AudioProcessor.AudioFormat(
+                48_000,
+                2,
+                androidx.media3.common.C.ENCODING_PCM_16BIT,
+            ),
+        )
+        assertEquals(0.0f, proc.gainAtFrame(0L), 1e-4f)
+        assertEquals(0.5f, proc.gainAtFrame(24_000L), 1e-3f)
+        assertEquals(1.0f, proc.gainAtFrame(120_000L), 1e-4f)
+        assertEquals(0.5f, proc.gainAtFrame(216_000L), 1e-3f)
+        assertEquals(0.0f, proc.gainAtFrame(240_000L), 1e-4f)
+    }
 }

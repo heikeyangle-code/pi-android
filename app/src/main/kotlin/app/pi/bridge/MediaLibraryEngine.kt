@@ -5,7 +5,10 @@ import android.content.ContentValues
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.Color
 import android.graphics.Matrix
+import android.graphics.Paint
 import android.media.MediaCodec
 import android.media.MediaExtractor
 import android.media.MediaFormat
@@ -314,6 +317,90 @@ object MediaLibraryEngine {
      * resize, crop, rotate, and re-encode (PNG / JPG / WebP) with automatic EXIF orientation.
      * Works identically on both PRoot Ubuntu and native Termux without needing `sharp`.
      */
+
+    /**
+     * Extracts [count] evenly spaced keyframes and composites them into a single labeled
+     * contact sheet JPG so multimodal models can inspect an entire video in 1 image.
+     */
+    fun contactSheet(
+        context: Context,
+        source: String,
+        count: Int = 9,
+        columns: Int = 3,
+        cellWidth: Int = 360,
+        outputPath: String? = null,
+    ): JSONObject {
+        val uri = MediaPathResolver.resolveInputUri(context, source)
+        val n = count.coerceIn(1, 25)
+        val cols = columns.coerceIn(1, 6)
+        val cw = cellWidth.coerceIn(160, 720)
+        val outFile = MediaPathResolver.resolveOutputFile(
+            context,
+            outputPath?.takeIf { it.isNotBlank() },
+            "contact_${System.currentTimeMillis()}.jpg",
+        )
+        val retriever = MediaMetadataRetriever()
+        val frames = ArrayList<Pair<Long, Bitmap>>()
+        try {
+            retriever.setDataSource(context, uri)
+            val durationMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+            for (i in 0 until n) {
+                val ms = if (n == 1 || durationMs <= 0L) durationMs / 2 else (durationMs * i) / (n - 1)
+                val us = ms.coerceAtLeast(0L) * 1000L
+                val bmp = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+                    retriever.getScaledFrameAtTime(us, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, cw, cw)
+                } else {
+                    retriever.getFrameAtTime(us, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)?.let { scaleDown(it, cw) }
+                } ?: continue
+                frames.add(ms to bmp)
+            }
+            if (frames.isEmpty()) {
+                throw DeviceActionException(DeviceDenial(DeviceDenial.ERROR, "无法从视频中抽取关键帧：$source"))
+            }
+            val cellW = frames.maxOf { it.second.width }
+            val cellH = frames.maxOf { it.second.height }
+            val rows = (frames.size + cols - 1) / cols
+            val sheet = Bitmap.createBitmap(cols * cellW, rows * cellH, Bitmap.Config.ARGB_8888)
+            try {
+                val canvas = Canvas(sheet)
+                canvas.drawColor(Color.BLACK)
+                val bgPaint = Paint().apply { color = Color.argb(170, 0, 0, 0) }
+                val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = Color.WHITE
+                    textSize = (cellH * 0.08f).coerceIn(14f, 28f)
+                }
+                for ((idx, pair) in frames.withIndex()) {
+                    val (ms, bmp) = pair
+                    val x = (idx % cols) * cellW
+                    val y = (idx / cols) * cellH
+                    canvas.drawBitmap(bmp, x.toFloat(), y.toFloat(), null)
+                    val label = String.format(java.util.Locale.US, "%.1fs", ms / 1000.0)
+                    val tw = textPaint.measureText(label)
+                    canvas.drawRect(x + 6f, y + 6f, x + 16f + tw, y + 14f + textPaint.textSize, bgPaint)
+                    canvas.drawText(label, x + 11f, y + 8f + textPaint.textSize, textPaint)
+                }
+                FileOutputStream(outFile).use { sheet.compress(Bitmap.CompressFormat.JPEG, 86, it) }
+                return JSONObject().apply {
+                    put("source", source)
+                    put("durationMs", durationMs)
+                    put("frames", frames.size)
+                    put("columns", cols)
+                    put("rows", rows)
+                    put("width", sheet.width)
+                    put("height", sheet.height)
+                    put("path", MediaPathResolver.toGuestPath(context, outFile))
+                    put("hostPath", outFile.absolutePath)
+                    put("bytes", outFile.length())
+                }
+            } finally {
+                sheet.recycle()
+            }
+        } finally {
+            frames.forEach { it.second.recycle() }
+            runCatching { retriever.release() }
+        }
+    }
+
     fun processImage(context: Context, spec: JSONObject): JSONObject {
         val source = spec.optString("source").trim()
         if (source.isEmpty()) {

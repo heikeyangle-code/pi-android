@@ -68,6 +68,16 @@ class DeviceBridgeRouter(
                         format = params.optString("format", "jpg"),
                     )
                 }
+                "/app/media/contact_sheet" -> withCapability(DeviceCapability.MediaLibrary) {
+                    MediaLibraryEngine.contactSheet(
+                        context = context,
+                        source = params.optString("source"),
+                        count = params.optInt("count", 9),
+                        columns = params.optInt("columns", 3),
+                        cellWidth = params.optInt("cellWidth", 360),
+                        outputPath = params.optString("outputPath").takeIf { it.isNotBlank() },
+                    )
+                }
                 "/app/media/image" -> withCapability(DeviceCapability.MediaLibrary) {
                     MediaLibraryEngine.processImage(context, params)
                 }
@@ -263,6 +273,7 @@ class DeviceBridgeRouter(
             "/app/media/find",
             "/app/media/probe",
             "/app/media/frames",
+            "/app/media/contact_sheet",
             "/app/media/image",
             "/app/media/import",
             "/app/media/save",
