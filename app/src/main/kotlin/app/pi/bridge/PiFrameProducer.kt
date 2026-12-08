@@ -34,6 +34,7 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.SpeedParameters
 import androidx.media3.common.audio.AudioProcessor
+import androidx.media3.common.audio.BaseAudioProcessor
 import androidx.media3.common.audio.ChannelMixingAudioProcessor
 import androidx.media3.common.audio.ChannelMixingMatrix
 import androidx.media3.common.audio.SpeedProvider
@@ -64,13 +65,12 @@ import java.util.concurrent.atomic.AtomicReference
 /**
  * Android-native HyperFrames producer (`PiFrameProducer`).
  *
- * Replaces 25,000+ lines of hand-rolled video/DSP/layout code with a thin glue layer over:
- *  1. **Media3 Transformer passthrough** (`PASSTHROUGH`) — near-instant zero-reencode cut/concat.
- *  2. **Media3 Transformer + transparent WebView overlay** (`HYBRID_MEDIA3`) — hardware video/audio
- *     pipeline with GPU-composited HTML graphics/captions.
- *  3. **Hardware-accelerated offscreen WebView + MediaCodec** (`HTML_ONLY`) — served via HTTPS
- *     `WebViewLocalMediaResponder` (Secure Context for WebCodecs/ESM/fonts), driven deterministically
- *     via injected `window.__hf.seek(ms)` + WAAPI/CSS `document.getAnimations()` + static-frame dedup.
+ * Three hardware-backed render paths:
+ *  1. `PASSTHROUGH`   — Media3 Transformer zero-reencode transmux for pure video cuts/concats.
+ *  2. `HYBRID_MEDIA3` — Media3 hardware video/audio pipeline + transparent GPU WebView overlay.
+ *  3. `HTML_ONLY`     — HTTPS `WebViewLocalMediaResponder` + `VirtualDisplay` hardware WebView
+ *                       + per-scene local-clock `window.__hf`/`window.__timelines`/WAAPI seek
+ *                       + static-frame dedup + `MediaCodec` exact CFR H.264/HEVC encoding.
  */
 @OptIn(UnstableApi::class)
 object PiFrameProducer {
@@ -144,8 +144,7 @@ object PiFrameProducer {
     }
 
     fun trimMemory(@Suppress("UNUSED_PARAMETER") aggressive: Boolean) {
-        // Offscreen WebViews are created per render job and destroyed in finally blocks;
-        // nothing long-lived is pinned in memory.
+        // Offscreen WebViews are created per render job and destroyed in finally blocks.
     }
 
     // -------------------------------------------------------------- Actions ----
@@ -159,6 +158,7 @@ object PiFrameProducer {
             overrideHeight = spec.optInt("height", 0).takeIf { it > 0 },
             overrideFps = spec.optInt("fps", 0).takeIf { it > 0 },
             overrideDurationMs = spec.optLong("durationMs", 0L).takeIf { it > 0L },
+            overrideVariables = parseStringMap(spec.optJSONObject("variables")),
         )
         return plan.toSummaryJson().apply {
             if (entryPath != null) put("entry", entryPath)
@@ -176,6 +176,7 @@ object PiFrameProducer {
             overrideHeight = spec.optInt("height", 0).takeIf { it > 0 },
             overrideFps = spec.optInt("fps", 0).takeIf { it > 0 },
             overrideDurationMs = spec.optLong("durationMs", 0L).takeIf { it > 0L },
+            overrideVariables = parseStringMap(spec.optJSONObject("variables")),
         )
         val errors = plan.issues.filter { it.severity == "error" }
         if (errors.isNotEmpty()) {
@@ -213,7 +214,7 @@ object PiFrameProducer {
             if (job.isCancelled) return@execute
             try {
                 val result = when (cleanMode) {
-                    "still" -> renderStill(context, html, baseDir, plan, timeMs, useJpeg, outFile, job)
+                    "still" -> renderStill(context, baseDir, plan, timeMs, useJpeg, outFile, job)
                     "preview", "video" -> {
                         val effectivePlan = if (cleanMode == "preview") {
                             plan.copy(
@@ -228,9 +229,9 @@ object PiFrameProducer {
                             HyperFramesCompiler.RenderPath.PASSTHROUGH ->
                                 renderWithMedia3(context, baseDir, effectivePlan, htmlOverlay = null, bitrate = bitrate, videoMime = videoMime, passthrough = true, outFile = outFile, job = job)
                             HyperFramesCompiler.RenderPath.HYBRID_MEDIA3 ->
-                                renderHybridMedia3(context, html, baseDir, effectivePlan, bitrate, videoMime, outFile, job)
+                                renderHybridMedia3(context, baseDir, effectivePlan, bitrate, videoMime, outFile, job)
                             HyperFramesCompiler.RenderPath.HTML_ONLY ->
-                                renderHtmlVideo(context, html, baseDir, effectivePlan, bitrate, videoMime, outFile, job)
+                                renderHtmlVideo(context, baseDir, effectivePlan, bitrate, videoMime, outFile, job)
                         }
                     }
                     else -> throw IllegalArgumentException("未知渲染模式：$cleanMode（支持 check / still / preview / video）")
@@ -277,7 +278,6 @@ object PiFrameProducer {
 
     private fun renderHybridMedia3(
         context: Context,
-        html: String,
         baseDir: File?,
         plan: HyperFramesCompiler.CompiledPlan,
         bitrate: Int,
@@ -285,14 +285,12 @@ object PiFrameProducer {
         outFile: File,
         job: MediaJobManager.JobHandle,
     ): JSONObject {
-        // Hide native <video> elements inside the transparent WebView so Media3 renders footage
-        // directly on hardware while WebView draws crisp HTML titles, captions, SVGs & graphics.
-        val overlayHtml = html.replace(
+        val overlayHtml = plan.assembledHtml.replace(
             "</head>",
             "<style>html,body{background:transparent!important;}video{visibility:hidden!important;}</style></head>",
             ignoreCase = true,
         )
-        val host = createWebHost(context, overlayHtml, baseDir, plan.width, plan.height, transparent = true)
+        val host = createWebHost(context, overlayHtml, baseDir, plan.width, plan.height, transparent = true, sceneSlots = plan.sceneSlots)
         try {
             val frameCache = AtomicReference<Bitmap?>(null)
             var lastRenderedBucket = -1L
@@ -349,7 +347,6 @@ object PiFrameProducer {
         if (outFile.exists()) outFile.delete()
         val sequences = ArrayList<EditedMediaItemSequence>()
 
-        // Primary video sequence
         val videoSeqBuilder = EditedMediaItemSequence.Builder(emptyList())
         var cursorMs = 0L
         for (clip in plan.videoClips) {
@@ -369,9 +366,8 @@ object PiFrameProducer {
                 )
             }
             val audioProcessors = ArrayList<AudioProcessor>()
-            if (clip.hasAudio && clip.volume != 1f) {
-                audioProcessors.add(gainProcessor(clip.volume))
-            }
+            if (clip.hasAudio && clip.volume != 1f) audioProcessors.add(gainProcessor(clip.volume))
+            if (clip.hasAudio && clip.fadeInMs > 0L) audioProcessors.add(FadeInAudioProcessor(clip.fadeInMs))
             val editedBuilder = EditedMediaItem.Builder(itemBuilder.build())
                 .setRemoveAudio(!clip.hasAudio)
                 .setEffects(Effects(audioProcessors, emptyList()))
@@ -392,7 +388,6 @@ object PiFrameProducer {
         }
         sequences.add(videoSeqBuilder.build())
 
-        // Additional audio tracks
         for (clip in plan.audioClips) {
             val uri = resolveMediaUri(context, baseDir, clip.src)
             val itemBuilder = MediaItem.Builder().setUri(uri)
@@ -407,6 +402,7 @@ object PiFrameProducer {
             }
             val audioProcessors = ArrayList<AudioProcessor>()
             if (clip.volume != 1f) audioProcessors.add(gainProcessor(clip.volume))
+            if (clip.fadeInMs > 0L) audioProcessors.add(FadeInAudioProcessor(clip.fadeInMs))
             val edited = EditedMediaItem.Builder(itemBuilder.build())
                 .setRemoveVideo(true)
                 .setEffects(Effects(audioProcessors, emptyList()))
@@ -525,7 +521,6 @@ object PiFrameProducer {
 
     private fun renderStill(
         context: Context,
-        html: String,
         baseDir: File?,
         plan: HyperFramesCompiler.CompiledPlan,
         timeMs: Long,
@@ -534,7 +529,7 @@ object PiFrameProducer {
         job: MediaJobManager.JobHandle,
     ): JSONObject {
         job.updateProgress(20, "loading_html")
-        val host = createWebHost(context, html, baseDir, plan.width, plan.height, transparent = false)
+        val host = createWebHost(context, plan.assembledHtml, baseDir, plan.width, plan.height, transparent = false, sceneSlots = plan.sceneSlots)
         try {
             seekHyperFrames(host.webView, timeMs)
             waitFrameCommit(host.webView)
@@ -567,7 +562,6 @@ object PiFrameProducer {
 
     private fun renderHtmlVideo(
         context: Context,
-        html: String,
         baseDir: File?,
         plan: HyperFramesCompiler.CompiledPlan,
         bitrate: Int,
@@ -576,7 +570,7 @@ object PiFrameProducer {
         job: MediaJobManager.JobHandle,
     ): JSONObject {
         job.updateProgress(5, "loading_html")
-        val host = createWebHost(context, html, baseDir, plan.width, plan.height, transparent = false)
+        val host = createWebHost(context, plan.assembledHtml, baseDir, plan.width, plan.height, transparent = false, sceneSlots = plan.sceneSlots)
         val totalFrames = ((plan.durationMs * plan.fps) / 1000L).coerceAtLeast(1L).toInt()
         var lastBmp: Bitmap? = null
         var dedupHits = 0
@@ -650,6 +644,7 @@ object PiFrameProducer {
         width: Int,
         height: Int,
         transparent: Boolean,
+        sceneSlots: List<HyperFramesCompiler.SceneSlot>,
     ): OffscreenWebHost {
         val hostRef = AtomicReference<OffscreenWebHost?>()
         val loadLatch = CountDownLatch(1)
@@ -727,9 +722,7 @@ object PiFrameProducer {
 
                 hostRef.set(OffscreenWebHost(wv, vDisplay, presentation, reader))
 
-                // Serve under HTTPS local asset origin so WebCodecs, ES Modules, and @font-face
-                // operate in a real Secure Context without file:// restrictions.
-                val injectedHtml = injectHyperFramesShim(html)
+                val injectedHtml = injectHyperFramesShim(html, sceneSlots)
                 val baseUrl = if (baseDir != null) {
                     WebViewLocalMediaResponder.LOCAL_ASSET_PREFIX + baseDir.absolutePath.trimStart('/') + "/"
                 } else {
@@ -754,18 +747,24 @@ object PiFrameProducer {
     }
 
     /**
-     * Injects a tiny deterministic HyperFrames runtime bridge (`window.__piSeek(ms)`) that:
-     *  1. Calls `window.__hf.seek(ms)` or `window.__renderAt(ms)` if defined by the composition.
-     *  2. Seeks all registered `window.__timelines[id]` (GSAP / custom timelines).
-     *  3. Seeks all native CSS `@keyframes` & Web Animations via `document.getAnimations()`.
-     *  4. Updates visibility of `.clip[data-start][data-duration]` elements cleanly.
-     *  5. Returns `"unchanged"` when no animations exist and clip visibility state did not change.
+     * Injects deterministic HyperFrames runtime (`window.__piSeek(ms)`):
+     *  - Drives `window.__hf.seek(ms)` and `window.__renderAt(ms)`
+     *  - Drives each mounted sub-composition's `window.__timelines[id]` using its local clock
+     *    (`localMs = ms - slot.startMs`, clamped to `[0, slot.durationMs]`) per official format.md
+     *  - Drives root timelines and native CSS/WAAPI `document.getAnimations()`
+     *  - Toggles `.clip[data-start][data-duration]` visibility and detects unchanged static frames
      */
-    private fun injectHyperFramesShim(html: String): String {
+    private fun injectHyperFramesShim(html: String, sceneSlots: List<HyperFramesCompiler.SceneSlot>): String {
+        val slotsMapJson = JSONObject().apply {
+            for (s in sceneSlots) {
+                put(s.id, JSONObject().put("startMs", s.startMs).put("durationMs", s.durationMs))
+            }
+        }
         val shim = """
             <script>
             (function(){
               window.__timelines = window.__timelines || {};
+              var sceneSlots = $slotsMapJson;
               var lastClipMask = null;
               window.__piSeek = function(ms) {
                 var sec = ms / 1000;
@@ -782,12 +781,16 @@ object PiFrameProducer {
                 var tls = window.__timelines;
                 for (var k in tls) {
                   var tl = tls[k];
-                  if (tl && typeof tl.time === 'function') {
+                  if (!tl) continue;
+                  var slot = sceneSlots[k];
+                  var localMs = slot ? Math.max(0, ms - slot.startMs) : ms;
+                  if (slot && slot.durationMs > 0 && localMs > slot.durationMs) localMs = slot.durationMs;
+                  if (typeof tl.time === 'function') {
                     if (typeof tl.pause === 'function') tl.pause();
-                    tl.time(sec);
+                    tl.time(localMs / 1000);
                     dynamic = true;
-                  } else if (tl && typeof tl.seek === 'function') {
-                    tl.seek(ms);
+                  } else if (typeof tl.seek === 'function') {
+                    tl.seek(localMs);
                     dynamic = true;
                   }
                 }
@@ -1019,6 +1022,62 @@ object PiFrameProducer {
             putChannelMixingMatrix(ChannelMixingMatrix.createForConstantGain(2, 2).scaleBy(gain))
         }
 
+    /** Linear PCM-16 fade-in processor for HyperFrames `data-fade-in`. */
+    private class FadeInAudioProcessor(private val fadeInMs: Long) : BaseAudioProcessor() {
+        private var totalFadeFrames: Long = 0L
+        private var processedFrames: Long = 0L
+
+        override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
+            if (inputAudioFormat.encoding != C.ENCODING_PCM_16BIT || fadeInMs <= 0L) {
+                return AudioProcessor.AudioFormat.NOT_SET
+            }
+            totalFadeFrames = (inputAudioFormat.sampleRate.toLong() * fadeInMs) / 1000L
+            processedFrames = 0L
+            return inputAudioFormat
+        }
+
+        override fun queueInput(inputBuffer: ByteBuffer) {
+            val remaining = inputBuffer.remaining()
+            if (remaining == 0) return
+            val out = replaceOutputBuffer(remaining)
+            val channels = inputAudioFormat.channelCount.coerceAtLeast(1)
+            val frameBytes = channels * 2
+            var offset = inputBuffer.position()
+            val limit = inputBuffer.limit()
+            while (offset + frameBytes <= limit) {
+                val factor = if (processedFrames < totalFadeFrames && totalFadeFrames > 0L) {
+                    processedFrames.toFloat() / totalFadeFrames.toFloat()
+                } else {
+                    1f
+                }
+                for (ch in 0 until channels) {
+                    val sample = inputBuffer.getShort(offset + ch * 2)
+                    val scaled = (sample * factor).toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
+                    out.putShort(scaled)
+                }
+                offset += frameBytes
+                processedFrames++
+            }
+            inputBuffer.position(limit)
+            out.flip()
+        }
+
+        override fun onFlush() {
+            processedFrames = 0L
+        }
+    }
+
+    private fun parseStringMap(obj: JSONObject?): Map<String, String> {
+        if (obj == null) return emptyMap()
+        val out = LinkedHashMap<String, String>()
+        val keys = obj.keys()
+        while (keys.hasNext()) {
+            val k = keys.next()
+            if (!obj.isNull(k)) out[k] = obj.opt(k)?.toString().orEmpty()
+        }
+        return out
+    }
+
     private fun imageToBitmap(image: android.media.Image, width: Int, height: Int): Bitmap {
         val plane = image.planes[0]
         val rowPadding = plane.rowStride - plane.pixelStride * width
@@ -1031,20 +1090,18 @@ object PiFrameProducer {
         return cropped
     }
 
-
     private fun quoteJsonString(raw: String): String = buildString(raw.length + 2) {
         append('"')
         for (ch in raw) {
             when (ch) {
-                '\' -> append("\\")
-                '"' -> append("\"")
-                '
-' -> append("\n")
-                '' -> append("\r")
-                '	' -> append("\t")
-                '' -> append("\b")
-                '' -> append("\f")
-                else -> if (ch.code < 0x20) append(String.format("\u%04x", ch.code)) else append(ch)
+                '\\' -> append("\\\\")
+                '"' -> append("\\\"")
+                '\n' -> append("\\n")
+                '\r' -> append("\\r")
+                '\t' -> append("\\t")
+                '\b' -> append("\\b")
+                '\u000C' -> append("\\f")
+                else -> if (ch.code < 0x20) append(String.format(java.util.Locale.US, "\\u%04x", ch.code)) else append(ch)
             }
         }
         append('"')

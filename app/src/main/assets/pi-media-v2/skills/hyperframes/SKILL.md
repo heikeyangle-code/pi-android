@@ -68,3 +68,9 @@ Write a standard HTML composition (`index.html`), validate it with `render(actio
 3. Run `render(action="check", project="...")` and fix all errors.
 4. Run `render(action="preview", project="...")` — returns 4 verification keyframes automatically so you can inspect layout/text before full-resolution export.
 5. Run `render(action="video", project="...", outputPath="out.mp4", saveToGallery=true)`.
+
+## Official Reference Docs (Bundled)
+- `references/format.md` — full composition format, `data-composition-src` `<template>` scenes, variables (`data-var-text`/`data-var-src`), relative `data-start="id + 0.5"`, `data-media-start`, `data-fade-in`, `data-hidden`.
+- `references/captions.md` — caption timing, safe-box layout, and kinetic word highlights.
+- `references/motion.md` — easing curves, punch-ins, speed, and hold patterns.
+- `references/overlays.md` — cards, lower-thirds, and callouts over footage.

@@ -9,14 +9,19 @@ import java.io.File
 import kotlin.math.roundToLong
 
 /**
- * Compiles a standard HyperFrames HTML composition (`index.html`) into a concrete
- * Android native render plan, and validates HyperFrames contract rules (`check`).
+ * Compiles a standard HyperFrames HTML composition (`index.html`, including nested
+ * `data-composition-src="compositions/scene.html"` `<template>` scenes, variables, and relative
+ * `data-start="<id> + <offset>"` expressions) into an Android-native render plan.
  *
- * Supported HyperFrames HTML attributes:
- *  - Root: `data-composition-id`, `data-width`, `data-height`, `data-fps`, `data-duration` (seconds)
- *  - Media clips (`<video>`, `<audio>`): `src` (or `<source src>`), `id`, `class="clip"`,
- *    `data-start`, `data-duration`, `data-trim-start`, `data-trim-end`, `data-has-audio`,
- *    `data-muted`, `data-volume`, `data-playback-rate`, `data-loop`
+ * Synced with official `heygen-com/hyperframes` `format.md` contract:
+ *  - Root: `data-composition-id`, `data-width`, `data-height`, `data-fps`, `data-duration`,
+ *    `data-composition-variables`, `data-no-timeline`
+ *  - Scenes: `data-composition-src`, `data-variable-values`, `<template>` unpacking
+ *  - Variables: `data-var-text`, `data-var-src`, CSS `var(--id)`, `window.__hyperframes.getVariables()`
+ *  - Timing: `class="clip"`, `data-start` (seconds or `"<id> + <sec>"`), `data-duration`, `data-hidden`
+ *  - Media: `<video>` / `<audio>` `src`, `id`, `data-media-start` (or `data-trim-start`),
+ *    `data-trim-end`, `data-has-audio`, `muted`, `data-volume`, `data-fade-in`, `data-fade-out`,
+ *    `data-playback-rate`, `data-loop`
  */
 object HyperFramesCompiler {
 
@@ -29,6 +34,12 @@ object HyperFramesCompiler {
         HTML_ONLY("html_only"),
     }
 
+    data class SceneSlot(
+        val id: String,
+        val startMs: Long,
+        val durationMs: Long,
+    )
+
     data class MediaClip(
         val id: String,
         val tag: String, // "video" or "audio"
@@ -39,6 +50,8 @@ object HyperFramesCompiler {
         val trimEndMs: Long?,
         val hasAudio: Boolean,
         val volume: Float,
+        val fadeInMs: Long,
+        val fadeOutMs: Long,
         val playbackRate: Float,
         val loop: Boolean,
         val hasComplexCss: Boolean,
@@ -67,6 +80,9 @@ object HyperFramesCompiler {
         val renderPath: RenderPath,
         val videoClips: List<MediaClip>,
         val audioClips: List<MediaClip>,
+        val sceneSlots: List<SceneSlot>,
+        val variables: Map<String, String>,
+        val assembledHtml: String,
         val hasHtmlGraphics: Boolean,
         val issues: List<LintIssue>,
     ) {
@@ -79,6 +95,7 @@ object HyperFramesCompiler {
             put("renderPath", renderPath.wire)
             put("videoClipCount", videoClips.size)
             put("audioClipCount", audioClips.size)
+            put("sceneCount", sceneSlots.size)
             put("hasHtmlGraphics", hasHtmlGraphics)
             put("errorCount", issues.count { it.severity == "error" })
             put("warningCount", issues.count { it.severity == "warning" })
@@ -105,8 +122,98 @@ object HyperFramesCompiler {
         overrideHeight: Int? = null,
         overrideFps: Int? = null,
         overrideDurationMs: Long? = null,
+        overrideVariables: Map<String, String> = emptyMap(),
     ): CompiledPlan {
         val doc: Document = Jsoup.parse(html)
+        val issues = ArrayList<LintIssue>()
+
+        // 1. Resolve root variables from <html data-composition-variables='[...]'> + caller overrides
+        val rootVars = LinkedHashMap<String, String>()
+        parseVariableDefaults(doc.selectFirst("html")?.attr("data-composition-variables"), rootVars)
+        parseVariableDefaults(doc.selectFirst("[data-composition-variables]")?.attr("data-composition-variables"), rootVars)
+        rootVars.putAll(overrideVariables)
+
+        // 2. Remove data-hidden elements before compilation (official reversible hide rule)
+        for (hidden in doc.select("[data-hidden]")) {
+            val v = hidden.attr("data-hidden").trim().lowercase()
+            if (v.isEmpty() || v == "true" || v == "1") {
+                hidden.remove()
+            }
+        }
+
+        // 3. Resolve relative timing expressions (`data-start="intro + 0.5"`) in document order
+        val endTimeByIdSec = LinkedHashMap<String, Double>()
+        for (el in doc.select("[data-start]")) {
+            val startSec = resolveStartSec(el.attr("data-start"), endTimeByIdSec)
+            el.attr("data-start", formatSec(startSec))
+            val durSec = parseDoubleAttr(el, "data-duration")
+            val elId = el.id().trim()
+            if (elId.isNotEmpty() && durSec != null) {
+                endTimeByIdSec[elId] = startSec + durSec
+            }
+        }
+
+        // 4. Expand sub-compositions (`data-composition-src="compositions/intro.html"`)
+        val sceneSlots = ArrayList<SceneSlot>()
+        for (host in doc.select("[data-composition-src]")) {
+            val srcRel = host.attr("data-composition-src").trim()
+            if (srcRel.isEmpty()) continue
+            val hostId = host.attr("data-composition-id").trim().ifEmpty { host.id().trim() }
+            val hostStartSec = parseDoubleAttr(host, "data-start") ?: 0.0
+            val hostDurSec = parseDoubleAttr(host, "data-duration") ?: 0.0
+            val hostStartMs = (hostStartSec.coerceAtLeast(0.0) * 1000.0).roundToLong()
+            val hostDurMs = (hostDurSec.coerceAtLeast(0.0) * 1000.0).roundToLong()
+
+            if (hostId.isNotEmpty()) {
+                sceneSlots.add(SceneSlot(id = hostId, startMs = hostStartMs, durationMs = hostDurMs))
+            }
+
+            if (baseDir == null) continue
+            val sceneFile = if (File(srcRel).isAbsolute) File(srcRel) else File(baseDir, srcRel)
+            if (!sceneFile.isFile) {
+                issues.add(
+                    LintIssue(
+                        severity = "error",
+                        rule = "scene_not_found",
+                        message = "找不到子场景文件：$srcRel",
+                        fix = "确认 $srcRel 存在于项目目录中。",
+                    ),
+                )
+                continue
+            }
+
+            val sceneDoc = Jsoup.parse(sceneFile.readText(Charsets.UTF_8))
+            val template = sceneDoc.selectFirst("template")
+            val contentHtml = template?.html() ?: sceneDoc.body()?.html().orEmpty()
+            val fragment = Jsoup.parseBodyFragment(contentHtml)
+
+            // Apply per-mount variable values (`data-variable-values`) on top of root variables
+            val mountVars = LinkedHashMap<String, String>(rootVars)
+            parseVariableOverrides(host.attr("data-variable-values"), mountVars)
+            applyVariablesToElement(fragment.body(), mountVars)
+
+            // Offset nested clip/media data-start by hostStartSec so media & visibility share root clock
+            val sceneEndMap = LinkedHashMap<String, Double>()
+            for (child in fragment.body().select("[data-start]")) {
+                val localStart = resolveStartSec(child.attr("data-start"), sceneEndMap)
+                val childDur = parseDoubleAttr(child, "data-duration")
+                val cid = child.id().trim()
+                if (cid.isNotEmpty() && childDur != null) {
+                    sceneEndMap[cid] = localStart + childDur
+                }
+                child.attr("data-start", formatSec(hostStartSec + localStart))
+            }
+            if (!host.hasClass("clip") && host.hasAttr("data-start")) {
+                host.addClass("clip")
+            }
+            host.empty()
+            host.append(fragment.body().html())
+        }
+
+        // 5. Apply root variables to remaining root elements + inject CSS custom properties & window.__hyperframes
+        applyVariablesToElement(doc.body(), rootVars)
+        injectVariablesIntoHead(doc, rootVars)
+
         val root = doc.selectFirst("[data-composition-id]")
             ?: doc.selectFirst("[data-duration]")
             ?: doc.body()
@@ -119,9 +226,7 @@ object HyperFramesCompiler {
             (overrideHeight ?: parseIntAttr(root, "data-height") ?: 1920).coerceIn(64, 4096),
         )
         val fps = (overrideFps ?: parseIntAttr(root, "data-fps") ?: 30).coerceIn(1, 120)
-
         val rootDurationSec = parseDoubleAttr(root, "data-duration")
-        val issues = ArrayList<LintIssue>()
 
         val videoClips = ArrayList<MediaClip>()
         val audioClips = ArrayList<MediaClip>()
@@ -171,7 +276,7 @@ object HyperFramesCompiler {
                             severity = "error",
                             rule = "asset_not_found",
                             message = "找不到引用的媒体文件：$src",
-                            fix = "确认文件存在于项目目录或使用 media_library(action=\"import\") 导入。",
+                            fix = "确认文件存在于项目目录或使用 media(action=\"import\") 导入。",
                         ),
                     )
                 }
@@ -199,15 +304,26 @@ object HyperFramesCompiler {
                 )
             }
             val durSec = parseDoubleAttr(el, "data-duration")
-            val trimStartSec = parseDoubleAttr(el, "data-trim-start") ?: 0.0
+            val trimStartSec = parseDoubleAttr(el, "data-media-start")
+                ?: parseDoubleAttr(el, "data-trim-start")
+                ?: 0.0
             val trimEndSec = parseDoubleAttr(el, "data-trim-end")
             val muted = el.hasAttr("muted") || el.attr("data-muted").equals("true", ignoreCase = true)
-            val hasAudio = if (tag == "audio") {
-                !muted
-            } else {
-                !muted && el.attr("data-has-audio").equals("true", ignoreCase = true)
+            val explicitHasAudio = el.attr("data-has-audio").equals("true", ignoreCase = true)
+            if (tag == "video" && !muted && !explicitHasAudio && el.hasAttr("data-start")) {
+                issues.add(
+                    LintIssue(
+                        severity = "warning",
+                        rule = "video_missing_audio_attr",
+                        message = "<video id=\"$id\"> 未声明 data-has-audio=\"true\" 也未设置 muted，将默认静音。",
+                        fix = "保留原声请添加 data-has-audio=\"true\"，否则添加 muted。",
+                    ),
+                )
             }
+            val hasAudio = if (tag == "audio") !muted else (!muted && explicitHasAudio)
             val volume = (parseDoubleAttr(el, "data-volume") ?: 1.0).toFloat().coerceIn(0f, 4f)
+            val fadeInMs = ((parseDoubleAttr(el, "data-fade-in") ?: 0.0).coerceAtLeast(0.0) * 1000.0).roundToLong()
+            val fadeOutMs = ((parseDoubleAttr(el, "data-fade-out") ?: 0.0).coerceAtLeast(0.0) * 1000.0).roundToLong()
             val playbackRate = (parseDoubleAttr(el, "data-playback-rate") ?: 1.0).toFloat().coerceIn(0.1f, 16f)
             val loop = el.hasAttr("loop") || el.attr("data-loop").equals("true", ignoreCase = true)
             val style = el.attr("style").lowercase()
@@ -228,6 +344,8 @@ object HyperFramesCompiler {
                 trimEndMs = trimEndSec?.let { (it.coerceAtLeast(0.0) * 1000.0).roundToLong() },
                 hasAudio = hasAudio,
                 volume = volume,
+                fadeInMs = fadeInMs,
+                fadeOutMs = fadeOutMs,
                 playbackRate = playbackRate,
                 loop = loop,
                 hasComplexCss = hasComplexCss,
@@ -268,7 +386,6 @@ object HyperFramesCompiler {
             )
         }
 
-        // Compute total duration
         val inferredMaxMs = (videoClips + audioClips).maxOfOrNull { c ->
             c.startMs + (c.durationMs ?: 0L)
         } ?: 0L
@@ -290,12 +407,14 @@ object HyperFramesCompiler {
 
         val hasHtmlGraphics = detectHtmlGraphics(doc)
         val hasComplexVideo = videoClips.any { it.hasComplexCss }
-        val hasSpeedOrVolumeChange = (videoClips + audioClips).any { it.playbackRate != 1f || it.volume != 1f }
+        val hasAudioTransforms = (videoClips + audioClips).any {
+            it.playbackRate != 1f || it.volume != 1f || it.fadeInMs > 0L || it.fadeOutMs > 0L
+        }
 
         val renderPath = when {
             videoClips.isEmpty() -> RenderPath.HTML_ONLY
             hasComplexVideo -> RenderPath.HTML_ONLY
-            !hasHtmlGraphics && !hasSpeedOrVolumeChange && audioClips.isEmpty() && videoClips.all { it.startMs >= 0L } ->
+            !hasHtmlGraphics && !hasAudioTransforms && audioClips.isEmpty() && videoClips.all { it.startMs >= 0L } ->
                 RenderPath.PASSTHROUGH
             else -> RenderPath.HYBRID_MEDIA3
         }
@@ -309,9 +428,75 @@ object HyperFramesCompiler {
             renderPath = renderPath,
             videoClips = videoClips.sortedBy { it.startMs },
             audioClips = audioClips.sortedBy { it.startMs },
+            sceneSlots = sceneSlots,
+            variables = rootVars,
+            assembledHtml = doc.outerHtml(),
             hasHtmlGraphics = hasHtmlGraphics,
             issues = issues,
         )
+    }
+
+    private fun resolveStartSec(raw: String, endById: Map<String, Double>): Double {
+        val trimmed = raw.trim()
+        trimmed.toDoubleOrNull()?.let { return it }
+        // Support official relative expression: `intro + 0.5` or `intro - 0.2`
+        val match = Regex("^([A-Za-z0-9_-]+)\\s*([+-])\\s*([0-9.]+)$").matchEntire(trimmed)
+        if (match != null) {
+            val refEnd = endById[match.groupValues[1]] ?: return 0.0
+            val delta = match.groupValues[3].toDoubleOrNull() ?: 0.0
+            return if (match.groupValues[2] == "-") (refEnd - delta).coerceAtLeast(0.0) else refEnd + delta
+        }
+        return endById[trimmed] ?: 0.0
+    }
+
+    private fun parseVariableDefaults(raw: String?, out: MutableMap<String, String>) {
+        val trimmed = raw?.trim().orEmpty()
+        if (trimmed.isEmpty()) return
+        runCatching {
+            val arr = JSONArray(trimmed)
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val id = obj.optString("id").trim()
+                if (id.isNotEmpty() && obj.has("default") && !obj.isNull("default")) {
+                    out[id] = obj.opt("default")?.toString().orEmpty()
+                }
+            }
+        }
+    }
+
+    private fun parseVariableOverrides(raw: String?, out: MutableMap<String, String>) {
+        val trimmed = raw?.trim().orEmpty()
+        if (trimmed.isEmpty()) return
+        runCatching {
+            val obj = JSONObject(trimmed)
+            val keys = obj.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                if (!obj.isNull(k)) out[k] = obj.opt(k)?.toString().orEmpty()
+            }
+        }
+    }
+
+    private fun applyVariablesToElement(root: Element?, vars: Map<String, String>) {
+        if (root == null || vars.isEmpty()) return
+        for (el in root.select("[data-var-text]")) {
+            val key = el.attr("data-var-text").trim()
+            vars[key]?.let { el.text(it) }
+        }
+        for (el in root.select("[data-var-src]")) {
+            val key = el.attr("data-var-src").trim()
+            vars[key]?.takeIf { it.isNotEmpty() }?.let { el.attr("src", it) }
+        }
+    }
+
+    private fun injectVariablesIntoHead(doc: Document, vars: Map<String, String>) {
+        if (vars.isEmpty()) return
+        val cssVars = vars.entries.joinToString("") { (k, v) -> "--$k:$v;" }
+        val jsonObj = JSONObject()
+        for ((k, v) in vars) jsonObj.put(k, v)
+        val head = doc.head()
+        head.append("<style>:root{$cssVars}</style>")
+        head.append("<script>window.__hyperframes=window.__hyperframes||{};window.__hyperframes.getVariables=function(){return ${jsonObj};};</script>")
     }
 
     private fun detectHtmlGraphics(doc: Document): Boolean {
@@ -328,6 +513,9 @@ object HyperFramesCompiler {
         }
         return false
     }
+
+    private fun formatSec(v: Double): String =
+        if (v % 1.0 == 0.0) v.toLong().toString() else String.format(java.util.Locale.US, "%.4f", v).trimEnd('0').trimEnd('.')
 
     private fun parseIntAttr(el: Element?, attr: String): Int? =
         el?.attr(attr)?.trim()?.toIntOrNull()

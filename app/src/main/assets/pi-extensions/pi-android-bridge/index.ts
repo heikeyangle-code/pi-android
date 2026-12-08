@@ -70,6 +70,7 @@ const MediaParams = Type.Object({
 const RenderParams = Type.Object({
 	action: StringEnum(["check", "still", "preview", "video"] as const),
 	project: Type.Optional(Type.String({ description: "HyperFrames project dir or index.html path" })),
+	variables: Type.Optional(Type.Record(Type.String(), Type.String(), { description: "override data-composition-variables" })),
 	html: Type.Optional(Type.String({ description: "inline HyperFrames HTML" })),
 	outputPath: Type.Optional(Type.String()),
 	width: Type.Optional(Type.Number()),
