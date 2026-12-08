@@ -117,7 +117,8 @@ function resolveMaybeLocal(raw) {
 }
 
 async function main() {
-	const [group, sub, ...rest] = process.argv.slice(2);
+	const rawArgs = process.argv.slice(2);
+	let [group, sub, ...rest] = rawArgs;
 	if (!group || group === "-h" || group === "--help") {
 		console.log(
 			[
@@ -127,6 +128,8 @@ async function main() {
 				"  pimedia render <check|still|preview|video> <projectOrHtml> [args...]",
 				"  pimedia registry search [query] [--type component|block|example] [--limit 30]",
 				"  pimedia registry add <name> [destDir]",
+				"  pimedia catalog [--query <q>] [--type component|block|example] [--limit 30]",
+				"  pimedia add <name> [destDir]",
 			].join("\n"),
 		);
 		return;
@@ -137,17 +140,40 @@ async function main() {
 		return;
 	}
 
+	// Official HyperFrames skill aliases: `pimedia catalog ...`, `pimedia add ...`, `pimedia check ...`
+	if (group === "catalog") {
+		rest = rawArgs.slice(1);
+		group = "registry";
+		sub = "search";
+	} else if (group === "add") {
+		rest = rawArgs.slice(1);
+		group = "registry";
+		sub = "add";
+	} else if (group === "check") {
+		rest = rawArgs.slice(1);
+		group = "render";
+		sub = "check";
+	}
+
 	const { pos, flags } = parseFlags(rest);
 
 	if (group === "registry") {
 		const reg = await loadRegistryIndex();
 		const items = Array.isArray(reg.items) ? reg.items : [];
 		if (sub === "search" || sub === "list") {
-			const q = (pos[0] || "").toLowerCase();
+			const q = String(flags.query || pos[0] || "").toLowerCase();
 			const typeFilter = flags.type ? String(flags.type).toLowerCase() : "";
+			const tagFilter = flags.tag ? String(flags.tag).toLowerCase() : "";
 			const limit = flags.limit ? Number(flags.limit) : 30;
+			const tokens = q.split(/\s+/).filter(Boolean);
 			const hits = items
-				.filter((it) => (!q || String(it.name).toLowerCase().includes(q)) && (!typeFilter || String(it.type).toLowerCase().includes(typeFilter)))
+				.filter((it) => {
+					const hay = `${it.name || ""} ${(it.tags || []).join(" ")}`.toLowerCase();
+					const matchQ = tokens.length === 0 || tokens.every((tk) => hay.includes(tk));
+					const matchType = !typeFilter || String(it.type).toLowerCase().includes(typeFilter);
+					const matchTag = !tagFilter || hay.includes(tagFilter);
+					return matchQ && matchType && matchTag;
+				})
 				.slice(0, limit);
 			console.log(JSON.stringify({ total: items.length, count: hits.length, items: hits }, null, 2));
 			return;

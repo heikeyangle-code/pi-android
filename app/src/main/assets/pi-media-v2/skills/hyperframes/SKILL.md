@@ -69,12 +69,24 @@ Write a standard HTML composition (`index.html`), validate it with `render(actio
 4. Run `render(action="preview", project="...")` — returns 4 verification keyframes automatically so you can inspect layout/text before full-resolution export.
 5. Run `render(action="video", project="...", outputPath="out.mp4", saveToGallery=true)`.
 
-## Official Reference Docs (Bundled)
-- `references/format.md` — full composition format, `data-composition-src` `<template>` scenes, variables (`data-var-text`/`data-var-src`), relative `data-start="id + 0.5"`, `data-media-start`, `data-fade-in`, `data-hidden`.
-- `references/captions.md` — caption timing, safe-box layout, and kinetic word highlights.
-- `references/motion.md` — easing curves, punch-ins, speed, and hold patterns.
-- `references/overlays.md` — cards, lower-thirds, and callouts over footage.
+## Official Reference Docs & Bundled Assets
 
-## Official 456-Component Registry (On-Demand)
-- Search offline index (`registry.json`, 456 components/blocks/examples): `pimedia registry search <keyword>`
-- Download a component into your project: `pimedia registry add <name> [destDir]`
+All core HyperFrames specifications, director craft guides, 7 genre playbooks, 13 visual presets, and the 456-item registry index are bundled locally in this skill directory:
+
+- **Core Contract & Technical Specs:**
+  - `references/format.md` — Full HTML schema, timing, sub-compositions, variables, media attributes.
+  - `references/motion.md` — GSAP / WAAPI determinism, easing curves, `window.__hf.seek(t)`.
+  - `references/captions.md` — Subtitle & word-level karaoke caption styling.
+  - `references/overlays.md` — Lower-thirds, callouts, badges, and safe margins.
+  - `references/path-tracing.md` — SVG path drawing & camera-follow motion.
+- **Director Craft & Storyboarding:**
+  - `references/story.md`, `references/storyboard.md`, `references/storyboard-format.md`, `references/spec.md`
+  - `references/film.md`, `references/look.md`, `references/sound.md`, `references/review.md`
+- **Genre Playbooks (`references/types/`):**
+  - `3d.md`, `character.md`, `data.md`, `explainer.md`, `launch.md`, `music.md`, `vertical.md`
+- **13 Visual Theme Presets (`assets/frame-presets/`):**
+  - `biennale-yellow`, `blockframe`, `blue-professional`, `bold-poster`, `broadside`, `capsule`, `cartesian`, `cobalt-grid`, `code-editorial` (with bundled OFL fonts), `coral`, `creative-mode`, `daisy-days`, `editorial-forest` (each contains `FRAME.md`, `caption-skin.html`, `frame-showcase.html`).
+- **456-Item Registry Index (`registry.json`):**
+  - Run `pimedia registry search "<query>"` (or `pimedia catalog --query "<query>"`) and `pimedia registry add <name> [dir]` (or `pimedia add <name>`).
+- **Companion Skills (load on demand):**
+  - `hyperframes-registry`, `media-audio-sfx` (20 bundled offline SFX MP3s + mixing/grading), `slideshow`, `reverse-any-video`, `style-sampling`, `android-media`.

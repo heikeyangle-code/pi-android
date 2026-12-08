@@ -280,33 +280,27 @@ object DeviceBridgeController {
                 }
             }
         }
-        // 2. Stage built-in skills into every layout's agentDir/.builtin-skills/
-        val skillFiles = listOf(
-            "hyperframes/SKILL.md",
-            "hyperframes/registry.json",
-            "hyperframes/references/format.md",
-            "hyperframes/references/captions.md",
-            "hyperframes/references/motion.md",
-            "hyperframes/references/overlays.md",
-            "android-media/SKILL.md",
-        )
-        for (rel in skillFiles) {
-            val bytes = runCatching {
-                context.assets.open("pi-media-v2/skills/$rel").use { it.readBytes() }
-            }.getOrNull() ?: continue
-            val agentDirs = buildList {
-                add(paths.agentDir)
-                for (layout in paths.allLayouts()) {
-                    if (layout.hostAgentDir !in this && layout.hostAgentDir.parentFile?.isDirectory == true) {
-                        add(layout.hostAgentDir)
-                    }
+        // 2. Recursively stage all built-in skills (HyperFrames full suite, registry,
+        //    frame presets, 20 offline SFX MP3s, slideshow, reverse-any-video, style-sampling,
+        //    and android-media) into every layout's agentDir/.builtin-skills/ with a fast stamp check.
+        val skillsStamp = "pi-media-v2-skills-20261208-full"
+        val agentDirs = buildList {
+            add(paths.agentDir)
+            for (layout in paths.allLayouts()) {
+                if (layout.hostAgentDir !in this && layout.hostAgentDir.parentFile?.isDirectory == true) {
+                    add(layout.hostAgentDir)
                 }
             }
-            for (dir in agentDirs) {
-                runCatching {
-                    val out = File(dir, ".builtin-skills/$rel")
-                    out.parentFile?.mkdirs()
-                    out.writeBytes(bytes)
+        }
+        for (dir in agentDirs) {
+            runCatching {
+                val targetRoot = File(dir, ".builtin-skills")
+                val stampFile = File(targetRoot, ".skills-stamp")
+                val currentStamp = runCatching { stampFile.readText().trim() }.getOrNull()
+                if (currentStamp != skillsStamp) {
+                    extractAssetTree(context.assets, "pi-media-v2/skills", targetRoot)
+                    targetRoot.mkdirs()
+                    stampFile.writeText(skillsStamp)
                 }
             }
         }
@@ -318,6 +312,28 @@ object DeviceBridgeController {
         val hostDir = File(layout.hostAgentDir, ".builtin-skills")
         if (!hostDir.isDirectory) return emptyList()
         return listOf("${layout.guestAgentDir}/.builtin-skills")
+    }
+
+    private fun extractAssetTree(
+        assets: android.content.res.AssetManager,
+        assetPath: String,
+        targetDir: File,
+    ) {
+        val children = runCatching { assets.list(assetPath) }.getOrNull().orEmpty()
+        if (children.isEmpty()) {
+            // Leaf file
+            runCatching {
+                targetDir.parentFile?.mkdirs()
+                assets.open(assetPath).use { input ->
+                    targetDir.outputStream().use { output -> input.copyTo(output) }
+                }
+            }
+            return
+        }
+        targetDir.mkdirs()
+        for (child in children) {
+            extractAssetTree(assets, "$assetPath/$child", File(targetDir, child))
+        }
     }
 
     internal fun buildVanillaCliPiScript(guestCli: String): String =
