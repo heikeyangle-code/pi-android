@@ -96,8 +96,6 @@ import app.pi.protocol.PiResponses
 import app.pi.ui.chat.thinkingLabelOf
 import app.pi.ui.components.PiContextRing
 import app.pi.ui.components.PiDepth
-import app.pi.ui.components.PiGlassSurfaceBackdrop
-import app.pi.ui.components.LocalPiBackdrop
 import app.pi.ui.components.PiHaptic
 import app.pi.ui.components.PiIcon
 import app.pi.ui.components.PiIconSize
@@ -106,6 +104,11 @@ import app.pi.ui.components.PiType
 import app.pi.ui.components.piClickable
 import app.pi.ui.components.piPressScale
 import app.pi.ui.components.piSurface
+import app.pi.ui.components.piTrackRecess
+import app.pi.ui.components.piInteractiveSurface
+import app.pi.ui.components.piFloatingCapsuleShadow
+import app.pi.ui.components.piCeramicSurface
+import androidx.compose.ui.draw.innerShadow
 import app.pi.ui.theme.PiMotion
 import app.pi.ui.theme.PiShapes
 import app.pi.ui.theme.PiSpacing
@@ -251,67 +254,78 @@ internal fun Composer(
 
     val isDark = PiTheme.isDark
     val elevatedBase = MaterialTheme.colorScheme.surfaceContainerHigh
-    val backdrop = LocalPiBackdrop.current
-    val shadowRadius = if (isDark) 12.dp else 7.dp
-    val shadowOffsetY = if (isDark) 2.dp else 1.dp
-    val shadowAlpha = if (isDark) 0.30f else 0.042f
+    val activeGlowTint: Color? = when {
+        isBash -> palette.bashMode
+        focused && hasThinkingTint -> thinkingTint
+        focused -> palette.accent
+        streaming && hasThinkingTint -> thinkingTint
+        else -> null
+    }
+    val dockShadowIntensity = when {
+        focused || isBash -> if (isDark) 1.05f else 0.96f
+        streaming -> if (isDark) 0.95f else 0.88f
+        else -> if (isDark) 0.86f else 0.78f
+    }
+    val actionTrayBg = remember(elevatedBase, palette.pageBg, isDark) {
+        if (isDark) {
+            lerp(elevatedBase, Color.Black, 0.22f)
+        } else {
+            lerp(elevatedBase, palette.pageBg, 0.42f)
+        }
+    }
+    val actionTraySeam = remember(palette.borderMuted, isDark) {
+        palette.borderMuted.copy(alpha = if (isDark) 0.34f else 0.42f)
+    }
 
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .dropShadow(
+            .piFloatingCapsuleShadow(
                 shape = inputShape,
-                shadow = Shadow(
-                    radius = shadowRadius,
-                    color = Color.Black.copy(alpha = shadowAlpha),
-                    spread = 0.dp,
-                    offset = DpOffset(0.dp, shadowOffsetY),
-                ),
+                isDark = isDark,
+                glowColor = activeGlowTint,
+                intensity = dockShadowIntensity,
             )
-            .clip(inputShape)
+            .piCeramicSurface(
+                shape = inputShape,
+                containerColor = elevatedBase,
+                drawBorder = false,
+                topHighlightAlpha = if (isDark) (if (focused) 0.28f else 0.22f) else 0.98f,
+                surfaceAlpha = if (isDark) 0.985f else 0.99f,
+            )
             .animateContentSize(animationSpec = PiMotion.gentle()),
     ) {
-        PiGlassSurfaceBackdrop(
-            state = backdrop,
-            shape = inputShape,
-            tintColor = elevatedBase,
-            blurBackdrop = false,
-            glassAlpha = if (isDark) 0.64f else 0.68f,
-            specularTopAlpha = if (isDark) 0.18f else 0.85f,
-            borderColor = null,
-            borderWidth = 0.dp,
-            modifier = Modifier.matchParentSize(),
-        )
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .drawWithContent {
                     drawContent()
                     val factor = pulseState?.value ?: 1f
-                    val strokePx = borderWidth.toPx()
+                    val strokePx = borderWidth.coerceAtLeast(0.85.dp).toPx()
                     val half = strokePx / 2f
                     val radiusPx = (PiSpacing.composerRadius.toPx() - half).coerceAtLeast(0f)
-                    if (!isBash) {
-                        val topRimAlpha = if (isDark) 0.18f else 0.86f
-                        drawRoundRect(
-                            brush = Brush.verticalGradient(
-                                0f to Color.White.copy(alpha = topRimAlpha),
-                                0.38f to Color.Transparent,
-                                startY = 0f,
-                                endY = size.height,
-                            ),
-                            topLeft = Offset(0.5f, 0.5f),
-                            size = Size(size.width - 1f, size.height - 1f),
-                            cornerRadius = CornerRadius(
-                                (PiSpacing.composerRadius.toPx() - 0.5f).coerceAtLeast(0f),
-                                (PiSpacing.composerRadius.toPx() - 0.5f).coerceAtLeast(0f),
-                            ),
-                            style = Stroke(width = 0.9.dp.toPx()),
-                        )
+                    val activeAlpha = (borderColor.alpha * idleAlpha * factor).coerceIn(0.22f, 1f)
+                    val baseRim = borderColor.copy(alpha = activeAlpha)
+                    val rimTop = when {
+                        isBash -> lerp(palette.bashMode, Color.White, if (isDark) 0.25f else 0.35f).copy(alpha = activeAlpha)
+                        focused || streaming -> lerp(baseRim, Color.White, if (isDark) 0.30f else 0.45f)
+                        isDark -> Color.White.copy(alpha = 0.24f)
+                        else -> Color.White.copy(alpha = 0.98f)
                     }
-                    val alpha = (borderColor.alpha * idleAlpha * factor).coerceIn(0.15f, 1f)
+                    val rimBottom = if (isDark) {
+                        lerp(baseRim, Color.Black, 0.26f)
+                    } else {
+                        lerp(baseRim, Color.Black, if (focused || isBash) 0.10f else 0.16f)
+                    }
+                    // 3D 方向性精工倒角描边：顶部迎光高光过渡到底部沉稳收边，彻底告别扁平贴纸感
                     drawRoundRect(
-                        color = borderColor.copy(alpha = alpha),
+                        brush = Brush.verticalGradient(
+                            0.00f to rimTop,
+                            0.38f to baseRim,
+                            1.00f to rimBottom,
+                            startY = 0f,
+                            endY = size.height,
+                        ),
                         topLeft = Offset(half, half),
                         size = Size(size.width - strokePx, size.height - strokePx),
                         cornerRadius = CornerRadius(radiusPx, radiusPx),
@@ -580,17 +594,29 @@ internal fun Composer(
             }
         }
 
-        // 4) 底部操作工具栏：左侧高频直达键（/、@、!、📎、历史召回），右侧流式控制或主发送按钮
+        // 4) 底部精工操控托盘：极细蚀刻微沟 + 轻沉陶瓷色阶区分输入井与按键区，左侧直达键、右侧立体发光发送钮
         val showDeliveryPills = streaming && (canSteer || canFollowUp)
         val activeCaret = activeValue.selection.end.coerceIn(0, draft.length)
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(PiSpacing.hairlineThin)
+                .background(
+                    Brush.horizontalGradient(
+                        0.00f to Color.Transparent,
+                        0.08f to actionTraySeam,
+                        0.92f to actionTraySeam,
+                        1.00f to Color.Transparent,
+                    ),
+                ),
+        )
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                // 行外高度守恒：内容行 36→40dp（发送/停止升为 PiSpacing.composerSendSize），
-                // 上下内边距 2+8 → 0+6，行外仍是 46dp —— 悬浮工作台总高与转录底部 inset 零变化。
-                .padding(start = 8.dp, end = 8.dp, top = 0.dp, bottom = 6.dp),
+                .background(actionTrayBg)
+                .padding(start = 10.dp, end = 10.dp, top = 6.dp, bottom = 7.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(PiSpacing.gutter),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             // 流式输入草稿时保留 @ 与附件键（支持引导/后续消息直接带图和文件），仅折叠 / 与 ! 防止 360dp 窄屏裁切。
             if (!showDeliveryPills) {
@@ -620,11 +646,15 @@ internal fun Composer(
                 )
             }
             val attachInteraction = remember { MutableInteractionSource() }
+            val toolWellBg = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = if (isDark) 0.45f else 0.72f)
+            val toolWellRim = palette.borderMuted.copy(alpha = if (isDark) 0.32f else 0.44f)
             Box(
                 modifier = Modifier
                     .piPressScale(attachInteraction, pressedScale = PiMotion.pressScaleStrong)
                     .size(PiSpacing.composerToolSize)
                     .clip(CircleShape)
+                    .background(toolWellBg)
+                    .border(PiSpacing.hairlineThin, toolWellRim, CircleShape)
                     .clickable(
                         interactionSource = attachInteraction,
                         indication = LocalIndication.current,
@@ -762,7 +792,7 @@ internal fun Composer(
                     targetValue = when {
                         isBashReady -> palette.bashMode
                         hasPayload -> palette.accent
-                        else -> lerp(palette.pageBg, palette.cardBg, 0.35f)
+                        else -> lerp(elevatedBase, palette.pageBg, if (isDark) 0.48f else 0.55f)
                     },
                     animationSpec = PiMotion.quick(),
                     label = "sendBtnBg",
@@ -770,12 +800,30 @@ internal fun Composer(
                 val sendFg = when {
                     isBashReady -> palette.contrastOn(palette.bashMode)
                     hasPayload -> palette.contrastOn(palette.accent)
-                    else -> palette.dim
+                    else -> palette.dim.copy(alpha = 0.72f)
                 }
-                val sendBevelBorder = if (hasPayload) {
-                    lerp(sendBg, Color.Black, 0.22f).copy(alpha = 0.45f)
-                } else {
-                    null
+                val sendFillBrush = remember(sendBg, hasPayload, isDark) {
+                    if (hasPayload) {
+                        Brush.verticalGradient(
+                            0.00f to lerp(sendBg, Color.White, 0.18f),
+                            0.48f to sendBg,
+                            1.00f to lerp(sendBg, Color.Black, 0.16f),
+                        )
+                    } else {
+                        Brush.verticalGradient(listOf(sendBg, sendBg))
+                    }
+                }
+                val sendRimBrush = remember(sendBg, hasPayload, palette.borderMuted, isDark) {
+                    if (hasPayload) {
+                        Brush.verticalGradient(
+                            0.00f to lerp(sendBg, Color.White, 0.42f).copy(alpha = 0.78f),
+                            0.55f to sendBg.copy(alpha = 0.25f),
+                            1.00f to lerp(sendBg, Color.Black, 0.34f).copy(alpha = 0.65f),
+                        )
+                    } else {
+                        val idleRim = palette.borderMuted.copy(alpha = if (isDark) 0.42f else 0.56f)
+                        Brush.verticalGradient(listOf(idleRim, idleRim))
+                    }
                 }
                 Box(
                     modifier = Modifier
@@ -784,15 +832,49 @@ internal fun Composer(
                             scaleX = sendScale
                             scaleY = sendScale
                         }
-                        // 与「进入工坊」PiPrimaryButton 同款精工材质：主色实心 + 同色发光阴影 + 暗边立体描边 + 顶部高光。
-                        .piSurface(
-                            depth = if (hasPayload) PiDepth.Raised else PiDepth.Flat,
-                            shape = CircleShape,
-                            containerColor = sendBg,
-                            shadowColor = if (hasPayload) sendBg else null,
-                            borderColor = sendBevelBorder,
-                            borderWidth = if (hasPayload) PiSpacing.hairlineThin else 0.dp,
+                        .then(
+                            if (hasPayload) {
+                                Modifier
+                                    .dropShadow(
+                                        shape = CircleShape,
+                                        shadow = Shadow(
+                                            radius = if (isDark) 13.dp else 11.dp,
+                                            color = sendBg.copy(alpha = if (isDark) 0.48f else 0.32f),
+                                            spread = 0.dp,
+                                            offset = DpOffset(0.dp, 4.dp),
+                                        ),
+                                    )
+                                    .dropShadow(
+                                        shape = CircleShape,
+                                        shadow = Shadow(
+                                            radius = 2.5.dp,
+                                            color = Color.Black.copy(alpha = if (isDark) 0.38f else 0.14f),
+                                            spread = 0.dp,
+                                            offset = DpOffset(0.dp, 1.5.dp),
+                                        ),
+                                    )
+                            } else {
+                                Modifier
+                            },
                         )
+                        .clip(CircleShape)
+                        .background(sendFillBrush)
+                        .then(
+                            if (hasPayload) {
+                                Modifier.innerShadow(
+                                    shape = CircleShape,
+                                    shadow = Shadow(
+                                        radius = 1.5.dp,
+                                        color = Color.White.copy(alpha = 0.36f),
+                                        spread = 0.dp,
+                                        offset = DpOffset(0.dp, 1.dp),
+                                    ),
+                                )
+                            } else {
+                                Modifier.piTrackRecess(CircleShape, isDark = isDark)
+                            },
+                        )
+                        .border(if (hasPayload) 0.9.dp else 0.65.dp, sendRimBrush, CircleShape)
                         .clickable(
                             interactionSource = sendInteraction,
                             indication = LocalIndication.current,
@@ -1190,19 +1272,21 @@ private fun ComposerQuickKey(
     onLongClick: (() -> Unit)? = null,
 ) {
     val palette = PiTheme.palette
-    val shape = PiShapes.chip
+    val isDark = PiTheme.isDark
+    val shape = CircleShape
     val keyInteraction = remember { MutableInteractionSource() }
+    val idleBg = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = if (isDark) 0.45f else 0.72f)
+    val idleRim = palette.borderMuted.copy(alpha = if (isDark) 0.32f else 0.44f)
     Box(
         modifier = Modifier
             .piPressScale(keyInteraction, pressedScale = PiMotion.pressScaleStrong)
-            // 辅助键从 34dp 收到 PiSpacing.composerToolSize（30dp）：与 40dp 主发送钮拉开层级，
-            // 且行高仍由发送/停止钮决定，悬浮工作台总高不变。
             .size(PiSpacing.composerToolSize)
             .clip(shape)
-            .background(if (active) activeColor.copy(alpha = 0.11f) else Color.Transparent)
-            .then(
-                if (active) Modifier.border(PiSpacing.hairlineThin, activeColor.copy(alpha = 0.35f), shape)
-                else Modifier,
+            .background(if (active) activeColor.copy(alpha = if (isDark) 0.20f else 0.13f) else idleBg)
+            .border(
+                width = PiSpacing.hairlineThin,
+                color = if (active) activeColor.copy(alpha = 0.48f) else idleRim,
+                shape = shape,
             )
             .combinedClickable(
                 interactionSource = keyInteraction,
@@ -1216,7 +1300,7 @@ private fun ComposerQuickKey(
     ) {
         Text(
             text = label,
-            style = PiTheme.text.mono.copy(fontWeight = FontWeight.Bold, fontSize = 15.sp),
+            style = PiTheme.text.mono.copy(fontWeight = FontWeight.Bold, fontSize = 14.sp),
             color = if (active) activeColor else palette.muted,
         )
     }
@@ -1261,14 +1345,12 @@ private fun UnifiedDeliveryCapsule(
         Row(
             modifier = Modifier
                 .height(36.dp)
-                .piSurface(
+                .piInteractiveSurface(
                     depth = if (canSteer) PiDepth.Raised else PiDepth.Flat,
                     shape = shape,
                     containerColor = steerBg,
                     borderColor = steerBorder,
                     borderWidth = if (canSteer) 0.9.dp else PiSpacing.hairlineThin,
-                )
-                .piClickable(
                     enabled = canSteer,
                     role = Role.Button,
                     onClickLabel = tr("引导", "Steer"),
@@ -1291,14 +1373,12 @@ private fun UnifiedDeliveryCapsule(
         Row(
             modifier = Modifier
                 .height(36.dp)
-                .piSurface(
+                .piInteractiveSurface(
                     depth = if (canFollowUp) PiDepth.Card else PiDepth.Flat,
                     shape = shape,
                     containerColor = followBg,
                     borderColor = followBorder,
                     borderWidth = PiSpacing.hairlineThin,
-                )
-                .piClickable(
                     enabled = canFollowUp,
                     role = Role.Button,
                     onClickLabel = tr("后续", "Follow-up"),

@@ -25,6 +25,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.dropShadow
 import androidx.compose.ui.draw.innerShadow
 import androidx.compose.ui.graphics.Brush
@@ -573,4 +574,144 @@ fun Modifier.piClickable(
             dispatchPiHaptic(view, haptic)
             onClick()
         }
+}
+
+
+/**
+ * Zero-blur, zero-offscreen 120Hz edge fade scrim for top and bottom chat chrome.
+ *
+ * Uses a single hardware-accelerated vertical gradient quad with a 9-stop Hermite
+ * smoothstep opacity curve in [color] (typically `pageBg`). Eliminates every
+ * `GraphicsLayer.record`, `Modifier.blur`, and `CompositingStrategy.Offscreen` pass
+ * while dissolving scrolling transcript text cleanly behind floating capsules and
+ * the floating composer dock.
+ */
+@Composable
+fun PiEdgeScrim(
+    isTop: Boolean,
+    color: Color,
+    modifier: Modifier = Modifier,
+) {
+    val brush = remember(isTop, color) {
+        if (isTop) {
+            Brush.verticalGradient(
+                0.00f to color,
+                0.24f to color.copy(alpha = 0.985f),
+                0.42f to color.copy(alpha = 0.93f),
+                0.56f to color.copy(alpha = 0.82f),
+                0.68f to color.copy(alpha = 0.65f),
+                0.79f to color.copy(alpha = 0.43f),
+                0.89f to color.copy(alpha = 0.21f),
+                0.96f to color.copy(alpha = 0.06f),
+                1.00f to color.copy(alpha = 0.00f),
+            )
+        } else {
+            Brush.verticalGradient(
+                0.00f to color.copy(alpha = 0.00f),
+                0.05f to color.copy(alpha = 0.06f),
+                0.13f to color.copy(alpha = 0.21f),
+                0.23f to color.copy(alpha = 0.44f),
+                0.35f to color.copy(alpha = 0.69f),
+                0.48f to color.copy(alpha = 0.87f),
+                0.62f to color.copy(alpha = 0.965f),
+                0.76f to color,
+                1.00f to color,
+            )
+        }
+    }
+    Box(
+        modifier = modifier.drawBehind {
+            drawRect(brush = brush)
+        },
+    )
+}
+
+/**
+ * Zero-blur 120Hz Sculpted Ceramic surface for floating chrome (top bar capsules,
+ * floating composer dock, floating sheets/menus).
+ *
+ * Combines:
+ *  - an opaque 3-stop vertical ceramic curvature sheen (lifted top crown -> body ->
+ *    grounded lower lip) so scrolling text underneath never creates murky noise;
+ *  - a crisp 1px inner top specular catchlight (`Modifier.innerShadow`);
+ *  - an optional 3D directional machined bevel perimeter (bright top catchlight
+ *    tapering cleanly to a grounded lower rim).
+ */
+@Composable
+fun Modifier.piCeramicSurface(
+    shape: Shape,
+    containerColor: Color = MaterialTheme.colorScheme.surfaceContainerHigh,
+    drawBorder: Boolean = true,
+    borderColor: Color? = null,
+    borderWidth: Dp = 0.85.dp,
+    topHighlightAlpha: Float? = null,
+    surfaceAlpha: Float = 0.985f,
+): Modifier {
+    val palette = PiTheme.palette
+    val isDark = PiTheme.isDark
+    val pageBg = palette.pageBg
+    val bodyBrush = remember(containerColor, pageBg, isDark, surfaceAlpha) {
+        val base = containerColor.copy(alpha = 1f)
+        val a = surfaceAlpha.coerceIn(0f, 1f)
+        if (isDark) {
+            Brush.verticalGradient(
+                0.00f to lerp(base, Color.White, 0.070f).copy(alpha = a),
+                0.42f to base.copy(alpha = a),
+                1.00f to lerp(base, Color.Black, 0.11f).copy(alpha = a),
+            )
+        } else {
+            Brush.verticalGradient(
+                0.00f to lerp(base, Color.White, 0.78f).copy(alpha = a),
+                0.44f to lerp(base, Color.White, 0.36f).copy(alpha = a),
+                1.00f to lerp(base, pageBg, 0.14f).copy(alpha = a),
+            )
+        }
+    }
+    val innerCrownAlpha = topHighlightAlpha ?: if (isDark) 0.20f else 0.94f
+    val rimBrush = remember(borderColor, palette.borderMuted, isDark, drawBorder) {
+        if (!drawBorder) {
+            null
+        } else if (borderColor != null) {
+            val topEdge = lerp(borderColor, Color.White, if (isDark) 0.24f else 0.42f)
+            val bottomEdge = lerp(borderColor, Color.Black, if (isDark) 0.16f else 0.10f)
+            Brush.verticalGradient(
+                0.00f to topEdge,
+                0.45f to borderColor,
+                1.00f to bottomEdge,
+            )
+        } else if (isDark) {
+            val mid = palette.borderMuted.copy(alpha = 0.54f)
+            Brush.verticalGradient(
+                0.00f to Color.White.copy(alpha = 0.23f),
+                0.36f to mid,
+                1.00f to lerp(mid, Color.Black, 0.28f),
+            )
+        } else {
+            val mid = palette.borderMuted.copy(alpha = 0.62f)
+            Brush.verticalGradient(
+                0.00f to Color.White.copy(alpha = 0.96f),
+                0.32f to mid,
+                1.00f to lerp(mid, Color.Black, 0.14f),
+            )
+        }
+    }
+    return this
+        .clip(shape)
+        .background(bodyBrush)
+        .innerShadow(
+            shape = shape,
+            shadow = Shadow(
+                radius = if (isDark) 1.5.dp else 2.dp,
+                color = Color.White.copy(alpha = innerCrownAlpha),
+                spread = 0.dp,
+                offset = DpOffset(0.dp, 1.dp),
+            ),
+        )
+        .then(
+            if (rimBrush != null && borderWidth > 0.dp) {
+                Modifier.border(borderWidth, rimBrush, shape)
+            } else {
+                Modifier
+            },
+        )
 }

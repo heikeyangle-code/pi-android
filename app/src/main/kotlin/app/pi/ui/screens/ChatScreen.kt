@@ -20,10 +20,7 @@ import androidx.compose.ui.layout.onSizeChanged
 import app.pi.engine.PiEngineSession
 import app.pi.i18n.tr
 import app.pi.ui.components.PiDepth
-import app.pi.ui.components.rememberPiBackdropState
-import app.pi.ui.components.piBackdropSource
-import app.pi.ui.components.PiGlassEdgeScrim
-import app.pi.ui.components.LocalPiBackdrop
+import app.pi.ui.components.PiEdgeScrim
 import app.pi.ui.components.PiHaptic
 import app.pi.ui.components.PiIcons
 import app.pi.ui.components.piInteractiveSurface
@@ -1363,11 +1360,8 @@ internal fun ChatBody(
     val swipeEdgeGuardPx = with(density) { 24.dp.toPx() }
     val swipeTriggerPx = with(density) { 64.dp.toPx() }
 
-    val backdropState = rememberPiBackdropState()
-
     // 全高无界聊天画布：从屏幕最顶端（状态栏下方）一路铺到最底端（手势条区域），
-    // 消息流实时录制进 backdropState，上下双侧边缘与悬浮胶囊/输入框均呈现实时透字磨砂玻璃质感。
-    CompositionLocalProvider(LocalPiBackdrop provides backdropState) {
+    // 上下双侧采用零模糊 120Hz 丝滑渐变遮罩 + 悬浮陶瓷精工胶囊/输入框，零离屏录屏开销。
     Box(
         Modifier
             .fillMaxSize()
@@ -1407,7 +1401,6 @@ internal fun ChatBody(
                 modifier = Modifier
                     .fillMaxSize()
                     .background(pageBackground)
-                    .piBackdropSource(backdropState),
             ) {
             if (emptyTranscript) {
                 ChatEmptyWelcome(
@@ -1715,19 +1708,12 @@ internal fun ChatBody(
                 }
             }
 
-            // 底部实时透字磨砂玻璃羽化带：消息滚至输入框后方与小白条底部时柔焦透出，无遮挡死墙。
-            val edgeFeather = 34.dp
+            // 底部零模糊 120Hz 丝滑渐变遮罩：单次 GPU 渐变绘制，消息在输入框后方柔和隐没，零离屏录屏开销。
+            val edgeFeather = 32.dp
             val bottomScrimHeight = dockHeightDp + edgeFeather
-            val bottomFeatherFraction = remember(bottomScrimHeight) {
-                (edgeFeather / bottomScrimHeight).coerceIn(0.18f, 0.52f)
-            }
-            PiGlassEdgeScrim(
-                state = backdropState,
+            PiEdgeScrim(
                 isTop = false,
-                tintColor = pageBackground,
-                isDark = PiTheme.isDark,
-                blurRadius = 13.dp,
-                featherFraction = bottomFeatherFraction,
+                color = pageBackground,
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
@@ -1798,20 +1784,13 @@ internal fun ChatBody(
             }
             }
 
-            // 顶部实时透字磨砂玻璃羽化带：与底部镜像呼应，滚到状态栏与胶囊背后的文字柔焦透出。
+            // 顶部零模糊 120Hz 丝滑渐变遮罩：与底部镜像呼应，状态栏与悬浮胶囊背后平滑过渡。
             val statusTopDp = with(density) { statusTopPx.toDp() }
             val topFeather = 22.dp
             val topScrimHeight = (topChromeHeightDp + topFeather).coerceAtLeast(statusTopDp + 44.dp)
-            val topFeatherFraction = remember(topScrimHeight) {
-                ((topFeather + 10.dp) / topScrimHeight).coerceIn(0.22f, 0.50f)
-            }
-            PiGlassEdgeScrim(
-                state = backdropState,
+            PiEdgeScrim(
                 isTop = true,
-                tintColor = pageBackground,
-                isDark = PiTheme.isDark,
-                blurRadius = 13.dp,
-                featherFraction = topFeatherFraction,
+                color = pageBackground,
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .fillMaxWidth()
@@ -2492,7 +2471,6 @@ internal fun ChatBody(
             }
         }
     }
-}
 
 private sealed interface ViewedGallery {
     data class Static(val images: List<PiImage>, val initialIndex: Int = 0) : ViewedGallery

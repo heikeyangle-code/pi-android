@@ -55,10 +55,9 @@ import app.pi.i18n.tr
 import app.pi.ui.chat.ChatAction
 import app.pi.ui.chat.activity.ActivityDisplayMode
 import app.pi.ui.components.PiDepth
-import app.pi.ui.components.PiGlassSurfaceBackdrop
+import app.pi.ui.components.piCeramicSurface
 import app.pi.ui.components.piFloatingCapsuleShadow
 import app.pi.ui.components.LocalPiSheetDismiss
-import app.pi.ui.components.LocalPiBackdrop
 import app.pi.ui.components.PiHaptic
 import app.pi.ui.components.PiIcon
 import app.pi.ui.components.PiIconSize
@@ -343,29 +342,24 @@ private fun FloatingTopCapsule(
     modifier: Modifier = Modifier,
     content: @Composable () -> Unit,
 ) {
-    val palette = PiTheme.palette
     val isDark = PiTheme.isDark
-    val backdrop = LocalPiBackdrop.current
     val capsuleShape = RoundedCornerShape(21.dp)
-    val shadowIntensity = if (isDark) (if (scrolled) 0.78f else 0.48f) else (if (scrolled) 0.62f else 0.38f)
+    val shadowIntensity = if (isDark) (if (scrolled) 0.90f else 0.54f) else (if (scrolled) 0.86f else 0.52f)
     Box(
-        modifier = modifier.piFloatingCapsuleShadow(
-            shape = capsuleShape,
-            isDark = isDark,
-            intensity = shadowIntensity,
-        ),
+        modifier = modifier
+            .piFloatingCapsuleShadow(
+                shape = capsuleShape,
+                isDark = isDark,
+                intensity = shadowIntensity,
+            )
+            .piCeramicSurface(
+                shape = capsuleShape,
+                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                borderWidth = 0.85.dp,
+                topHighlightAlpha = if (isDark) (if (scrolled) 0.24f else 0.18f) else (if (scrolled) 0.98f else 0.88f),
+                surfaceAlpha = if (isDark) 0.97f else 0.985f,
+            ),
     ) {
-        PiGlassSurfaceBackdrop(
-            state = backdrop,
-            shape = capsuleShape,
-            tintColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-            blurBackdrop = false,
-            glassAlpha = if (isDark) 0.60f else 0.64f,
-            specularTopAlpha = if (isDark) (if (scrolled) 0.22f else 0.15f) else (if (scrolled) 0.82f else 0.66f),
-            borderColor = palette.borderMuted.copy(alpha = if (isDark) 0.52f else 0.45f),
-            borderWidth = 0.65.dp,
-            modifier = Modifier.matchParentSize(),
-        )
         content()
     }
 }
