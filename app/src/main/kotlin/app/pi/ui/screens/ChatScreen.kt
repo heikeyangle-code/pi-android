@@ -2329,7 +2329,6 @@ internal fun ChatBody(
                 }
             }
     }
-    }
 
     ChatSheetHost(sheet = sheet, onSheet = { sheet = it }, state = state, session = session)
 
@@ -2471,6 +2470,7 @@ internal fun ChatBody(
             }
         }
     }
+}
 
 private sealed interface ViewedGallery {
     data class Static(val images: List<PiImage>, val initialIndex: Int = 0) : ViewedGallery

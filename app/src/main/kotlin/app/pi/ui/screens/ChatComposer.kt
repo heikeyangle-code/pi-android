@@ -256,9 +256,9 @@ internal fun Composer(
     val elevatedBase = MaterialTheme.colorScheme.surfaceContainerHigh
     val activeGlowTint: Color? = when {
         isBash -> palette.bashMode
-        focused && hasThinkingTint -> thinkingTint
+        focused && hasThinkingTint -> thinkingColor
         focused -> palette.accent
-        streaming && hasThinkingTint -> thinkingTint
+        streaming && hasThinkingTint -> thinkingColor
         else -> null
     }
     val dockShadowIntensity = when {
