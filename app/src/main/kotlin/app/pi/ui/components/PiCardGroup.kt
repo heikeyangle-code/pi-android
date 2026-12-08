@@ -201,7 +201,7 @@ fun PiCardGroupRow(
 
     if (onClick != null) {
         val interaction = remember { MutableInteractionSource() }
-        val shape = if (lightweight || position == PiCardGroupPosition.Only) {
+        val shape = if (lightweight || position == PiCardGroupPosition.Single) {
             piGroupItemShape(position = position, outerRadius = outerRadius, innerRadius = innerRadius)
         } else {
             val pressed by interaction.collectIsPressedAsState()

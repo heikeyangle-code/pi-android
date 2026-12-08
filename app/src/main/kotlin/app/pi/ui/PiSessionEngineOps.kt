@@ -115,6 +115,7 @@ import app.pi.ui.PiSessionViewModel.EngineMeta
 import app.pi.ui.PiSessionViewModel.ExtensionCompletions
 import app.pi.ui.PiSessionViewModel.MentionList
 import app.pi.ui.PiSessionViewModel.SessionListState
+import app.pi.ui.PiSessionViewModel.NoEngine
 import app.pi.ui.PiSessionViewModel.UiState
 
 /**

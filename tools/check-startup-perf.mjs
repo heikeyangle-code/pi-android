@@ -59,22 +59,24 @@ check(
   "DeviceBridgeController must not copy extensions to disk and must write usableCapabilities into device-bridge.json",
 );
 
-// 5: PiSessionViewModel.kt
+// 5: PiSessionViewModel.kt + PiSessionEngineOps.kt
 const vmKt = readFileSync(join(repo, "app/src/main/kotlin/app/pi/ui/PiSessionViewModel.kt"), "utf8");
+const engineOpsKt = readFileSync(join(repo, "app/src/main/kotlin/app/pi/ui/PiSessionEngineOps.kt"), "utf8");
+const vmAndEngineKt = vmKt + "\n" + engineOpsKt;
 check(
-  "PiSessionViewModel.kt deduplicated startup refreshStats",
-  vmKt.includes("wasEngineState != PiEngineSession.EngineState.Busy &&\n                    _state.value.stats == null"),
+  "PiSessionEngineOps.kt deduplicated startup refreshStats",
+  /wasEngineState != PiEngineSession\.EngineState\.Busy &&\s+_state\.value\.stats == null/.test(vmAndEngineKt),
   "attach() must only call refreshStats() when _state.value.stats == null",
 );
 check(
-  "PiSessionViewModel.kt staggered startup background tasks",
-  /delay\(400\)[\s\S]{0,120}refreshTrustPrompt\(\)[\s\S]{0,120}delay\(800\)[\s\S]{0,160}refreshSessions\(\)/.test(vmKt),
+  "PiSessionEngineOps.kt staggered startup background tasks",
+  /delay\(400\)[\s\S]{0,120}refreshTrustPrompt\(\)[\s\S]{0,120}delay\(800\)[\s\S]{0,160}refreshSessions\(\)/.test(vmAndEngineKt),
   "attach() must keep staggered delays before refreshTrustPrompt() and background refreshSessions()",
 );
 check(
-  "PiSessionViewModel.kt zero-RTT stateStore attach & bootInFlight guard",
-  vmKt.includes("val initialHostState = engine.commands.stateStore.state.value") &&
-    vmKt.includes("private var bootInFlight: Boolean = false"),
+  "PiSessionViewModel / PiSessionEngineOps zero-RTT stateStore attach & bootInFlight guard",
+  vmAndEngineKt.includes("val initialHostState = engine.commands.stateStore.state.value") &&
+    /(private|internal) var bootInFlight: Boolean = false/.test(vmAndEngineKt),
   "attach() must reuse stateStore from session.open and boot() must guard concurrent calls with bootInFlight",
 );
 
