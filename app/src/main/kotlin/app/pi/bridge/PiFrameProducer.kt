@@ -80,26 +80,64 @@ object PiFrameProducer {
         Thread(r, "pi-frame-producer").apply { isDaemon = true }
     }
 
-    /** Shared async JS evaluation wrapper also reused by [HeadlessBrowserEngine]. */
-    fun buildAsyncEvalWrapper(script: String, token: String): String {
-        val quotedToken = JSONObject.quote(token)
+    /** Shared async JS evaluation wrapper reused by [HeadlessBrowserEngine]. */
+    internal fun buildAsyncEvalWrapper(
+        bridgeName: String,
+        secret: String,
+        token: String,
+        script: String,
+    ): String {
+        val secretJson = JSONObject.quote(secret)
+        val tokenJson = JSONObject.quote(token)
+        val scriptJson = JSONObject.quote(script)
         return """
-            (function(){
-              window.__piEvalResults = window.__piEvalResults || {};
-              var key = $quotedToken;
-              delete window.__piEvalResults[key];
-              try {
-                var val = (function(){ return ($script); })();
-                if (val && typeof val.then === 'function') {
-                  val.then(
-                    function(r){ window.__piEvalResults[key] = { done: true, ok: true, value: r }; },
-                    function(e){ window.__piEvalResults[key] = { done: true, ok: false, error: String(e && e.message || e) }; }
-                  );
-                } else {
-                  window.__piEvalResults[key] = { done: true, ok: true, value: val };
+            (async () => {
+              const __send = (payload) => {
+                if (window.$bridgeName && typeof window.$bridgeName.postMessage === 'function') {
+                  window.$bridgeName.postMessage(JSON.stringify({ secret: $secretJson, token: $tokenJson, payload }));
                 }
-              } catch (e) {
-                window.__piEvalResults[key] = { done: true, ok: false, error: String(e && e.message || e) };
+              };
+              const __serialize = (v) => {
+                if (v === undefined) return 'null';
+                try {
+                  const s = JSON.stringify(v);
+                  return s === undefined ? 'null' : s;
+                } catch (_) {
+                  return JSON.stringify(String(v));
+                }
+              };
+              const __src = $scriptJson;
+              const __AF = Object.getPrototypeOf(async function () {}).constructor;
+              let __fn = null;
+              let __useBlockEval = false;
+              try {
+                __fn = new __AF('return (\n' + __src + '\n);');
+              } catch (__syntaxErr) {
+                const __trimmedExpr = __src.replace(/;\s*$/, '');
+                if (__trimmedExpr !== __src && __trimmedExpr.trim().length > 0) {
+                  try { __fn = new __AF('return (\n' + __trimmedExpr + '\n);'); } catch (_) {}
+                }
+                if (!__fn) {
+                  try {
+                    __fn = new __AF(__src);
+                    if (!/\b(return|await)\b/.test(__src)) __useBlockEval = true;
+                  } catch (__syntaxErr2) {
+                    __send(JSON.stringify({ error: 'SyntaxError: ' + String(__syntaxErr2 && __syntaxErr2.message ? __syntaxErr2.message : __syntaxErr2) }));
+                    return;
+                  }
+                }
+              }
+              try {
+                let __v;
+                if (__useBlockEval) {
+                  try { __v = await (0, eval)('{\n' + __src + '\n}'); }
+                  catch (__evalErr) { __v = (__evalErr instanceof SyntaxError) ? await __fn() : (() => { throw __evalErr; })(); }
+                } else {
+                  __v = await __fn();
+                }
+                __send(__serialize(__v));
+              } catch (__runErr) {
+                __send(JSON.stringify({ error: String(__runErr && __runErr.message ? __runErr.message : __runErr) }));
               }
             })();
         """.trimIndent()
@@ -659,10 +697,6 @@ object PiFrameProducer {
                 wv.webChromeClient = object : WebChromeClient() {
                     override fun onConsoleMessage(msg: ConsoleMessage): Boolean = true
                 }
-                val roots = buildList {
-                    if (baseDir != null) add(baseDir)
-                    DeviceWorkspace.shellPath()?.let { add(File(it)) }
-                }
                 wv.webViewClient = object : WebViewClient() {
                     override fun shouldInterceptRequest(
                         view: WebView,
@@ -670,7 +704,8 @@ object PiFrameProducer {
                     ): WebResourceResponse? = WebViewLocalMediaResponder.intercept(
                         context = appContext,
                         request = request,
-                        allowedRoots = roots,
+                        baseDir = baseDir,
+                        allowLocalMedia = true,
                     )
 
                     override fun onPageFinished(view: WebView, url: String?) {

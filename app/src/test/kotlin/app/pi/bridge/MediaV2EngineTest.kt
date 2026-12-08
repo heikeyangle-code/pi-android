@@ -102,10 +102,10 @@ class MediaV2EngineTest {
     }
 
     @Test
-    fun `buildAsyncEvalWrapper embeds token and handles Promise return`() {
-        val wrapped = PiFrameProducer.buildAsyncEvalWrapper("Promise.resolve(42)", "tok_1")
+    fun `buildAsyncEvalWrapper embeds bridgeName, secret, and token for WebMessage`() {
+        val wrapped = PiFrameProducer.buildAsyncEvalWrapper("piBridge", "sec_1", "tok_1", "Promise.resolve(42)")
+        assertTrue(wrapped.contains("window.piBridge"))
+        assertTrue(wrapped.contains("sec_1"))
         assertTrue(wrapped.contains("tok_1"))
-        assertTrue(wrapped.contains("window.__piEvalResults"))
-        assertTrue(wrapped.contains("typeof val.then === 'function'"))
     }
 }
