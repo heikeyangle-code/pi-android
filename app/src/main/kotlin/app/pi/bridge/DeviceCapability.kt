@@ -23,14 +23,14 @@ enum class DeviceCapability(
     VideoEngine(
         id = "video_engine",
         title = "硬件视频剪辑",
-        summary = "Media3 Transformer 硬件裁剪拼接、静图转视频、叠字/贴纸、多轨混音淡入淡出与 GPU 滤镜",
+        summary = "HyperFrames HTML 原生硬件生产端（Media3 无损直通 / 混合叠层 / WebView+MediaCodec）与 pimedia CLI",
         defaultEnabled = false,
     ),
 
     GpuRenderer(
         id = "gpu_renderer",
         title = "GPU 与网页渲染",
-        summary = "持久化硬件 WebView 浏览器、HTML/SVG/WebGL 逐帧出图录视频与 AGSL 着色器渲染",
+        summary = "持久化硬件加速无头 WebView 浏览器（点击、输入、抓包、PDF、Cookie）",
         defaultEnabled = false,
     ),
 

@@ -1,0 +1,1000 @@
+package app.pi.bridge
+
+import android.annotation.SuppressLint
+import android.app.Presentation
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.PixelFormat
+import android.hardware.display.DisplayManager
+import android.hardware.display.VirtualDisplay
+import android.media.ImageReader
+import android.media.MediaCodec
+import android.media.MediaCodecInfo
+import android.media.MediaFormat
+import android.media.MediaMuxer
+import android.net.Uri
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.view.Surface
+import android.view.View
+import android.webkit.ConsoleMessage
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import androidx.annotation.OptIn
+import androidx.media3.common.C
+import androidx.media3.common.Effect
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MimeTypes
+import androidx.media3.common.SpeedParameters
+import androidx.media3.common.audio.AudioProcessor
+import androidx.media3.common.audio.ChannelMixingAudioProcessor
+import androidx.media3.common.audio.ChannelMixingMatrix
+import androidx.media3.common.audio.SpeedProvider
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.effect.BitmapOverlay
+import androidx.media3.effect.OverlayEffect
+import androidx.media3.effect.Presentation as Media3Presentation
+import androidx.media3.transformer.Composition
+import androidx.media3.transformer.DefaultEncoderFactory
+import androidx.media3.transformer.EditedMediaItem
+import androidx.media3.transformer.EditedMediaItemSequence
+import androidx.media3.transformer.Effects
+import androidx.media3.transformer.ExportException
+import androidx.media3.transformer.ExportResult
+import androidx.media3.transformer.ProgressHolder
+import androidx.media3.transformer.Transformer
+import androidx.media3.transformer.VideoEncoderSettings
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.io.FileOutputStream
+import java.nio.ByteBuffer
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
+
+/**
+ * Android-native HyperFrames producer (`PiFrameProducer`).
+ *
+ * Replaces 25,000+ lines of hand-rolled video/DSP/layout code with a thin glue layer over:
+ *  1. **Media3 Transformer passthrough** (`PASSTHROUGH`) — near-instant zero-reencode cut/concat.
+ *  2. **Media3 Transformer + transparent WebView overlay** (`HYBRID_MEDIA3`) — hardware video/audio
+ *     pipeline with GPU-composited HTML graphics/captions.
+ *  3. **Hardware-accelerated offscreen WebView + MediaCodec** (`HTML_ONLY`) — served via HTTPS
+ *     `WebViewLocalMediaResponder` (Secure Context for WebCodecs/ESM/fonts), driven deterministically
+ *     via injected `window.__hf.seek(ms)` + WAAPI/CSS `document.getAnimations()` + static-frame dedup.
+ */
+@OptIn(UnstableApi::class)
+object PiFrameProducer {
+
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val workerPool = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "pi-frame-producer").apply { isDaemon = true }
+    }
+
+    /** Shared async JS evaluation wrapper also reused by [HeadlessBrowserEngine]. */
+    fun buildAsyncEvalWrapper(script: String, token: String): String {
+        val quotedToken = JSONObject.quote(token)
+        return """
+            (function(){
+              window.__piEvalResults = window.__piEvalResults || {};
+              var key = $quotedToken;
+              delete window.__piEvalResults[key];
+              try {
+                var val = (function(){ return ($script); })();
+                if (val && typeof val.then === 'function') {
+                  val.then(
+                    function(r){ window.__piEvalResults[key] = { done: true, ok: true, value: r }; },
+                    function(e){ window.__piEvalResults[key] = { done: true, ok: false, error: String(e && e.message || e) }; }
+                  );
+                } else {
+                  window.__piEvalResults[key] = { done: true, ok: true, value: val };
+                }
+              } catch (e) {
+                window.__piEvalResults[key] = { done: true, ok: false, error: String(e && e.message || e) };
+              }
+            })();
+        """.trimIndent()
+    }
+
+    fun trimMemory(@Suppress("UNUSED_PARAMETER") aggressive: Boolean) {
+        // Offscreen WebViews are created per render job and destroyed in finally blocks;
+        // nothing long-lived is pinned in memory.
+    }
+
+    // -------------------------------------------------------------- Actions ----
+
+    fun check(context: Context, spec: JSONObject): JSONObject {
+        val (html, baseDir, entryPath) = loadInputHtml(context, spec)
+        val plan = HyperFramesCompiler.compileHtml(
+            html = html,
+            baseDir = baseDir,
+            overrideWidth = spec.optInt("width", 0).takeIf { it > 0 },
+            overrideHeight = spec.optInt("height", 0).takeIf { it > 0 },
+            overrideFps = spec.optInt("fps", 0).takeIf { it > 0 },
+            overrideDurationMs = spec.optLong("durationMs", 0L).takeIf { it > 0L },
+        )
+        return plan.toSummaryJson().apply {
+            if (entryPath != null) put("entry", entryPath)
+            put("ok", plan.issues.none { it.severity == "error" })
+        }
+    }
+
+    fun startRender(context: Context, mode: String, spec: JSONObject): JSONObject {
+        val cleanMode = mode.trim().lowercase().ifEmpty { "video" }
+        val (html, baseDir, _) = loadInputHtml(context, spec)
+        val plan = HyperFramesCompiler.compileHtml(
+            html = html,
+            baseDir = baseDir,
+            overrideWidth = spec.optInt("width", 0).takeIf { it > 0 },
+            overrideHeight = spec.optInt("height", 0).takeIf { it > 0 },
+            overrideFps = spec.optInt("fps", 0).takeIf { it > 0 },
+            overrideDurationMs = spec.optLong("durationMs", 0L).takeIf { it > 0L },
+        )
+        val errors = plan.issues.filter { it.severity == "error" }
+        if (errors.isNotEmpty()) {
+            throw DeviceActionException(
+                DeviceDenial(
+                    DeviceDenial.BAD_REQUEST,
+                    "HyperFrames 检查未通过（${errors.size} 个错误）：${errors.first().message}",
+                    hint = errors.first().fix,
+                ),
+            )
+        }
+
+        val format = spec.optString("format", if (cleanMode == "still") "png" else "mp4").trim().lowercase()
+        val useJpeg = format == "jpg" || format == "jpeg"
+        val ext = if (cleanMode == "still") (if (useJpeg) "jpg" else "png") else "mp4"
+        val outFile = MediaPathResolver.resolveOutputFile(
+            context,
+            spec.optString("outputPath").takeIf { it.isNotBlank() },
+            "render_${System.currentTimeMillis()}.$ext",
+        )
+        val bitrate = spec.optInt("bitrate", 10_000_000).coerceIn(500_000, 80_000_000)
+        val videoMime = when (spec.optString("codec").trim().lowercase()) {
+            "hevc", "h265" -> MimeTypes.VIDEO_H265
+            else -> MimeTypes.VIDEO_H264
+        }
+        val timeMs = spec.optLong("timeMs", 0L).coerceAtLeast(0L)
+        val verifyFrames = spec.optInt("verifyFrames", if (cleanMode == "preview") 4 else 0).coerceIn(0, 8)
+        val saveToGallery = spec.optBoolean("saveToGallery", false)
+        val album = spec.optString("album").takeIf { it.isNotBlank() }
+
+        val job = MediaJobManager.create("render_$cleanMode")
+        job.updateProgress(0, "compiled_${plan.renderPath.wire}")
+
+        workerPool.execute {
+            if (job.isCancelled) return@execute
+            try {
+                val result = when (cleanMode) {
+                    "still" -> renderStill(context, html, baseDir, plan, timeMs, useJpeg, outFile, job)
+                    "preview", "video" -> {
+                        val effectivePlan = if (cleanMode == "preview") {
+                            plan.copy(
+                                width = alignEven(minOf(plan.width, 720)),
+                                height = alignEven((plan.height * minOf(plan.width, 720)) / plan.width.coerceAtLeast(1)),
+                                fps = minOf(plan.fps, 24),
+                            )
+                        } else {
+                            plan
+                        }
+                        when (effectivePlan.renderPath) {
+                            HyperFramesCompiler.RenderPath.PASSTHROUGH ->
+                                renderWithMedia3(context, baseDir, effectivePlan, htmlOverlay = null, bitrate = bitrate, videoMime = videoMime, passthrough = true, outFile = outFile, job = job)
+                            HyperFramesCompiler.RenderPath.HYBRID_MEDIA3 ->
+                                renderHybridMedia3(context, html, baseDir, effectivePlan, bitrate, videoMime, outFile, job)
+                            HyperFramesCompiler.RenderPath.HTML_ONLY ->
+                                renderHtmlVideo(context, html, baseDir, effectivePlan, bitrate, videoMime, outFile, job)
+                        }
+                    }
+                    else -> throw IllegalArgumentException("未知渲染模式：$cleanMode（支持 check / still / preview / video）")
+                }
+
+                if (!job.isCancelled) {
+                    if (cleanMode != "still" && verifyFrames > 0 && outFile.isFile) {
+                        runCatching {
+                            val dur = result.optLong("durationMs", plan.durationMs).coerceAtLeast(1L)
+                            val times = (0 until verifyFrames).map { i ->
+                                if (verifyFrames == 1) dur / 2 else (dur * i) / (verifyFrames - 1).coerceAtLeast(1)
+                            }
+                            val extracted = MediaLibraryEngine.extractFrames(
+                                context = context,
+                                source = outFile.absolutePath,
+                                timestampsMs = times,
+                                intervalMs = 0L,
+                                exact = false,
+                                maxWidth = 720,
+                                outputDir = null,
+                                format = "jpg",
+                            )
+                            result.put("verifyFrames", extracted.optJSONArray("frames") ?: JSONArray())
+                        }
+                    }
+                    if (saveToGallery && outFile.isFile) {
+                        runCatching {
+                            result.put(
+                                "gallery",
+                                MediaLibraryEngine.saveToGallery(context, outFile.absolutePath, outFile.name, album),
+                            )
+                        }.onFailure { result.put("galleryError", it.message ?: "save failed") }
+                    }
+                    job.complete(result)
+                }
+            } catch (error: Exception) {
+                job.fail("渲染失败：${error.message}")
+            }
+        }
+        return job.toJson()
+    }
+
+    // ------------------------------------------------- Path 1 & 2: Media3 ----
+
+    private fun renderHybridMedia3(
+        context: Context,
+        html: String,
+        baseDir: File?,
+        plan: HyperFramesCompiler.CompiledPlan,
+        bitrate: Int,
+        videoMime: String,
+        outFile: File,
+        job: MediaJobManager.JobHandle,
+    ): JSONObject {
+        // Hide native <video> elements inside the transparent WebView so Media3 renders footage
+        // directly on hardware while WebView draws crisp HTML titles, captions, SVGs & graphics.
+        val overlayHtml = html.replace(
+            "</head>",
+            "<style>html,body{background:transparent!important;}video{visibility:hidden!important;}</style></head>",
+            ignoreCase = true,
+        )
+        val host = createWebHost(context, overlayHtml, baseDir, plan.width, plan.height, transparent = true)
+        try {
+            val frameCache = AtomicReference<Bitmap?>(null)
+            var lastRenderedBucket = -1L
+            val overlay = object : BitmapOverlay() {
+                override fun getBitmap(presentationTimeUs: Long): Bitmap {
+                    val bucket = (presentationTimeUs * plan.fps) / 1_000_000L
+                    val existing = frameCache.get()
+                    if (existing != null && bucket == lastRenderedBucket) return existing
+                    val tMs = presentationTimeUs / 1000L
+                    val unchanged = seekHyperFrames(host.webView, tMs)
+                    if (unchanged && existing != null) {
+                        lastRenderedBucket = bucket
+                        return existing
+                    }
+                    waitFrameCommit(host.webView)
+                    val fresh = captureHostBitmap(host, plan.width, plan.height)
+                    frameCache.getAndSet(fresh)?.recycle()
+                    lastRenderedBucket = bucket
+                    return fresh
+                }
+
+                override fun release() {
+                    super.release()
+                    frameCache.getAndSet(null)?.recycle()
+                }
+            }
+            return renderWithMedia3(
+                context = context,
+                baseDir = baseDir,
+                plan = plan,
+                htmlOverlay = OverlayEffect(listOf(overlay)),
+                bitrate = bitrate,
+                videoMime = videoMime,
+                passthrough = false,
+                outFile = outFile,
+                job = job,
+            )
+        } finally {
+            destroyWebHost(host)
+        }
+    }
+
+    private fun renderWithMedia3(
+        context: Context,
+        baseDir: File?,
+        plan: HyperFramesCompiler.CompiledPlan,
+        htmlOverlay: Effect?,
+        bitrate: Int,
+        videoMime: String,
+        passthrough: Boolean,
+        outFile: File,
+        job: MediaJobManager.JobHandle,
+    ): JSONObject {
+        if (outFile.exists()) outFile.delete()
+        val sequences = ArrayList<EditedMediaItemSequence>()
+
+        // Primary video sequence
+        val videoSeqBuilder = EditedMediaItemSequence.Builder(emptyList())
+        var cursorMs = 0L
+        for (clip in plan.videoClips) {
+            if (clip.startMs > cursorMs) {
+                videoSeqBuilder.addGap((clip.startMs - cursorMs) * 1000L)
+                cursorMs = clip.startMs
+            }
+            val uri = resolveMediaUri(context, baseDir, clip.src)
+            val itemBuilder = MediaItem.Builder().setUri(uri)
+            val trimEnd = clip.trimEndMs ?: clip.durationMs?.let { clip.trimStartMs + it }
+            if (clip.trimStartMs > 0L || trimEnd != null) {
+                itemBuilder.setClippingConfiguration(
+                    MediaItem.ClippingConfiguration.Builder().apply {
+                        if (clip.trimStartMs > 0L) setStartPositionMs(clip.trimStartMs)
+                        if (trimEnd != null) setEndPositionMs(trimEnd)
+                    }.build(),
+                )
+            }
+            val audioProcessors = ArrayList<AudioProcessor>()
+            if (clip.hasAudio && clip.volume != 1f) {
+                audioProcessors.add(gainProcessor(clip.volume))
+            }
+            val editedBuilder = EditedMediaItem.Builder(itemBuilder.build())
+                .setRemoveAudio(!clip.hasAudio)
+                .setEffects(Effects(audioProcessors, emptyList()))
+            if (clip.playbackRate != 1f) {
+                val rate = clip.playbackRate
+                editedBuilder.setSpeed(
+                    SpeedParameters(
+                        object : SpeedProvider {
+                            override fun getSpeed(timeUs: Long): Float = rate
+                            override fun getNextSpeedChangeTimeUs(timeUs: Long): Long = C.TIME_UNSET
+                        },
+                        true,
+                    ),
+                )
+            }
+            videoSeqBuilder.addItem(editedBuilder.build())
+            cursorMs += clip.durationMs ?: 0L
+        }
+        sequences.add(videoSeqBuilder.build())
+
+        // Additional audio tracks
+        for (clip in plan.audioClips) {
+            val uri = resolveMediaUri(context, baseDir, clip.src)
+            val itemBuilder = MediaItem.Builder().setUri(uri)
+            val trimEnd = clip.trimEndMs ?: clip.durationMs?.let { clip.trimStartMs + it }
+            if (clip.trimStartMs > 0L || trimEnd != null) {
+                itemBuilder.setClippingConfiguration(
+                    MediaItem.ClippingConfiguration.Builder().apply {
+                        if (clip.trimStartMs > 0L) setStartPositionMs(clip.trimStartMs)
+                        if (trimEnd != null) setEndPositionMs(trimEnd)
+                    }.build(),
+                )
+            }
+            val audioProcessors = ArrayList<AudioProcessor>()
+            if (clip.volume != 1f) audioProcessors.add(gainProcessor(clip.volume))
+            val edited = EditedMediaItem.Builder(itemBuilder.build())
+                .setRemoveVideo(true)
+                .setEffects(Effects(audioProcessors, emptyList()))
+                .build()
+            val seqBuilder = EditedMediaItemSequence.Builder(emptyList())
+            if (clip.startMs > 0L) seqBuilder.addGap(clip.startMs * 1000L)
+            seqBuilder.addItem(edited)
+            if (clip.loop) seqBuilder.setIsLooping(true)
+            sequences.add(seqBuilder.build())
+        }
+
+        val compBuilder = Composition.Builder(sequences)
+        if (passthrough) {
+            compBuilder.setTransmuxVideo(true)
+            compBuilder.setTransmuxAudio(true)
+        } else {
+            val effects = ArrayList<Effect>()
+            effects.add(
+                Media3Presentation.createForWidthAndHeight(
+                    plan.width,
+                    plan.height,
+                    Media3Presentation.LAYOUT_SCALE_TO_FIT,
+                ),
+            )
+            if (htmlOverlay != null) effects.add(htmlOverlay)
+            compBuilder.setEffects(Effects(emptyList(), effects))
+        }
+        val composition = compBuilder.build()
+
+        val doneLatch = CountDownLatch(1)
+        val exportResultRef = AtomicReference<ExportResult?>()
+        val exportErrorRef = AtomicReference<String?>()
+
+        mainHandler.post {
+            if (job.isCancelled) {
+                doneLatch.countDown()
+                return@post
+            }
+            val tBuilder = Transformer.Builder(context.applicationContext)
+            if (!passthrough) {
+                tBuilder.setVideoMimeType(videoMime)
+                tBuilder.setAudioMimeType(MimeTypes.AUDIO_AAC)
+                val encFactory = DefaultEncoderFactory.Builder(context.applicationContext)
+                    .setRequestedVideoEncoderSettings(VideoEncoderSettings.Builder().setBitrate(bitrate).build())
+                    .build()
+                tBuilder.setEncoderFactory(encFactory)
+            }
+            var pollRunnable: Runnable? = null
+            val transformer = tBuilder.addListener(
+                object : Transformer.Listener {
+                    override fun onCompleted(composition: Composition, exportResult: ExportResult) {
+                        pollRunnable?.let { mainHandler.removeCallbacks(it) }
+                        exportResultRef.set(exportResult)
+                        doneLatch.countDown()
+                    }
+
+                    override fun onError(
+                        composition: Composition,
+                        exportResult: ExportResult,
+                        exportException: ExportException,
+                    ) {
+                        pollRunnable?.let { mainHandler.removeCallbacks(it) }
+                        exportErrorRef.set("${exportException.errorCodeName}: ${exportException.message}")
+                        doneLatch.countDown()
+                    }
+                },
+            ).build()
+
+            job.setCancelHook {
+                mainHandler.post {
+                    pollRunnable?.let { mainHandler.removeCallbacks(it) }
+                    runCatching { transformer.cancel() }
+                    doneLatch.countDown()
+                }
+            }
+            try {
+                job.updateProgress(5, if (passthrough) "passthrough" else "encoding")
+                transformer.start(composition, outFile.absolutePath)
+                val holder = ProgressHolder()
+                val poll = object : Runnable {
+                    override fun run() {
+                        if (job.isCancelled || doneLatch.count == 0L) return
+                        val state = runCatching { transformer.getProgress(holder) }
+                            .getOrDefault(Transformer.PROGRESS_STATE_NOT_STARTED)
+                        if (state == Transformer.PROGRESS_STATE_AVAILABLE) {
+                            job.updateProgress(holder.progress, if (passthrough) "passthrough" else "encoding")
+                        }
+                        mainHandler.postDelayed(this, 200L)
+                    }
+                }
+                pollRunnable = poll
+                mainHandler.postDelayed(poll, 200L)
+            } catch (e: Exception) {
+                exportErrorRef.set("Media3 启动失败：${e.message}")
+                doneLatch.countDown()
+            }
+        }
+
+        doneLatch.await(15, TimeUnit.MINUTES)
+        exportErrorRef.get()?.let { throw IllegalStateException(it) }
+        val res = exportResultRef.get()
+        return JSONObject().apply {
+            put("renderPath", if (passthrough) "passthrough" else "hybrid_media3")
+            put("path", MediaPathResolver.toGuestPath(context, outFile))
+            put("hostPath", outFile.absolutePath)
+            put("bytes", outFile.length())
+            put("durationMs", res?.durationMs ?: plan.durationMs)
+            put("width", res?.width ?: plan.width)
+            put("height", res?.height ?: plan.height)
+            res?.videoFrameCount?.let { put("videoFrameCount", it) }
+            res?.videoEncoderName?.let { put("videoEncoder", it) }
+        }
+    }
+
+    // ----------------------------------------- Path 3: HTML / WebView + Codec ----
+
+    private fun renderStill(
+        context: Context,
+        html: String,
+        baseDir: File?,
+        plan: HyperFramesCompiler.CompiledPlan,
+        timeMs: Long,
+        useJpeg: Boolean,
+        outFile: File,
+        job: MediaJobManager.JobHandle,
+    ): JSONObject {
+        job.updateProgress(20, "loading_html")
+        val host = createWebHost(context, html, baseDir, plan.width, plan.height, transparent = false)
+        try {
+            seekHyperFrames(host.webView, timeMs)
+            waitFrameCommit(host.webView)
+            val bmp = captureHostBitmap(host, plan.width, plan.height)
+            try {
+                FileOutputStream(outFile).use { stream ->
+                    bmp.compress(
+                        if (useJpeg) Bitmap.CompressFormat.JPEG else Bitmap.CompressFormat.PNG,
+                        if (useJpeg) 92 else 100,
+                        stream,
+                    )
+                }
+            } finally {
+                bmp.recycle()
+            }
+            return JSONObject().apply {
+                put("mode", "still")
+                put("hardware", host.isHardware)
+                put("timeMs", timeMs)
+                put("path", MediaPathResolver.toGuestPath(context, outFile))
+                put("hostPath", outFile.absolutePath)
+                put("width", plan.width)
+                put("height", plan.height)
+                put("bytes", outFile.length())
+            }
+        } finally {
+            destroyWebHost(host)
+        }
+    }
+
+    private fun renderHtmlVideo(
+        context: Context,
+        html: String,
+        baseDir: File?,
+        plan: HyperFramesCompiler.CompiledPlan,
+        bitrate: Int,
+        videoMime: String,
+        outFile: File,
+        job: MediaJobManager.JobHandle,
+    ): JSONObject {
+        job.updateProgress(5, "loading_html")
+        val host = createWebHost(context, html, baseDir, plan.width, plan.height, transparent = false)
+        val totalFrames = ((plan.durationMs * plan.fps) / 1000L).coerceAtLeast(1L).toInt()
+        var lastBmp: Bitmap? = null
+        var dedupHits = 0
+        try {
+            encodeSurfaceFrames(
+                width = plan.width,
+                height = plan.height,
+                fps = plan.fps,
+                bitrate = bitrate,
+                videoMime = videoMime,
+                totalFrames = totalFrames,
+                outFile = outFile,
+                job = job,
+            ) { surface, frameIndex, ptsUs ->
+                val tMs = ptsUs / 1000L
+                val unchanged = frameIndex > 0 && seekHyperFrames(host.webView, tMs)
+                val frame = if (unchanged && lastBmp != null) {
+                    dedupHits++
+                    lastBmp!!
+                } else {
+                    if (frameIndex == 0) seekHyperFrames(host.webView, tMs)
+                    waitFrameCommit(host.webView)
+                    val fresh = captureHostBitmap(host, plan.width, plan.height)
+                    lastBmp?.recycle()
+                    lastBmp = fresh
+                    fresh
+                }
+                val canvas = surface.lockHardwareCanvas()
+                try {
+                    canvas.drawBitmap(frame, 0f, 0f, null)
+                } finally {
+                    surface.unlockCanvasAndPost(canvas)
+                }
+            }
+            return JSONObject().apply {
+                put("renderPath", "html_only")
+                put("hardware", host.isHardware)
+                put("codec", videoMime)
+                put("path", MediaPathResolver.toGuestPath(context, outFile))
+                put("hostPath", outFile.absolutePath)
+                put("width", plan.width)
+                put("height", plan.height)
+                put("fps", plan.fps)
+                put("durationMs", plan.durationMs)
+                put("frames", totalFrames)
+                put("dedupFrames", dedupHits)
+                put("bytes", outFile.length())
+            }
+        } finally {
+            lastBmp?.recycle()
+            destroyWebHost(host)
+        }
+    }
+
+    // --------------------------------------------------- WebView Host & __hf ----
+
+    private class OffscreenWebHost(
+        val webView: WebView,
+        val virtualDisplay: VirtualDisplay?,
+        val presentation: Presentation?,
+        val imageReader: ImageReader?,
+    ) {
+        val isHardware: Boolean get() = virtualDisplay != null && imageReader != null
+    }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    private fun createWebHost(
+        context: Context,
+        html: String,
+        baseDir: File?,
+        width: Int,
+        height: Int,
+        transparent: Boolean,
+    ): OffscreenWebHost {
+        val hostRef = AtomicReference<OffscreenWebHost?>()
+        val loadLatch = CountDownLatch(1)
+        val errRef = AtomicReference<String?>()
+
+        mainHandler.post {
+            try {
+                val appContext = context.applicationContext
+                var vDisplay: VirtualDisplay? = null
+                var presentation: Presentation? = null
+                var reader: ImageReader? = null
+                var displayCtx: Context = appContext
+
+                runCatching {
+                    val dm = appContext.getSystemService(Context.DISPLAY_SERVICE) as DisplayManager
+                    val imgReader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 3)
+                    val vd = dm.createVirtualDisplay(
+                        "pi-hf-${System.nanoTime()}",
+                        width,
+                        height,
+                        160,
+                        imgReader.surface,
+                        DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY,
+                    )
+                    if (vd != null) {
+                        vDisplay = vd
+                        reader = imgReader
+                        displayCtx = appContext.createDisplayContext(vd.display)
+                    } else {
+                        imgReader.close()
+                    }
+                }
+
+                val wv = WebView(displayCtx)
+                if (vDisplay == null) wv.setLayerType(View.LAYER_TYPE_SOFTWARE, null)
+                wv.setBackgroundColor(if (transparent) Color.TRANSPARENT else Color.BLACK)
+                wv.settings.apply {
+                    javaScriptEnabled = true
+                    domStorageEnabled = true
+                    mediaPlaybackRequiresUserGesture = false
+                    cacheMode = WebSettings.LOAD_NO_CACHE
+                    useWideViewPort = true
+                    loadWithOverviewMode = true
+                }
+                wv.webChromeClient = object : WebChromeClient() {
+                    override fun onConsoleMessage(msg: ConsoleMessage): Boolean = true
+                }
+                val roots = buildList {
+                    if (baseDir != null) add(baseDir)
+                    DeviceWorkspace.shellPath()?.let { add(File(it)) }
+                }
+                wv.webViewClient = object : WebViewClient() {
+                    override fun shouldInterceptRequest(
+                        view: WebView,
+                        request: WebResourceRequest,
+                    ): WebResourceResponse? = WebViewLocalMediaResponder.intercept(
+                        context = appContext,
+                        request = request,
+                        allowedRoots = roots,
+                    )
+
+                    override fun onPageFinished(view: WebView, url: String?) {
+                        loadLatch.countDown()
+                    }
+                }
+
+                if (vDisplay != null) {
+                    val pres = object : Presentation(displayCtx, vDisplay!!.display) {}
+                    pres.setContentView(wv)
+                    runCatching { pres.show() }
+                    presentation = pres
+                } else {
+                    val wSpec = View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY)
+                    val hSpec = View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY)
+                    wv.measure(wSpec, hSpec)
+                    wv.layout(0, 0, width, height)
+                }
+
+                hostRef.set(OffscreenWebHost(wv, vDisplay, presentation, reader))
+
+                // Serve under HTTPS local asset origin so WebCodecs, ES Modules, and @font-face
+                // operate in a real Secure Context without file:// restrictions.
+                val injectedHtml = injectHyperFramesShim(html)
+                val baseUrl = if (baseDir != null) {
+                    WebViewLocalMediaResponder.LOCAL_ASSET_PREFIX + baseDir.absolutePath.trimStart('/') + "/"
+                } else {
+                    WebViewLocalMediaResponder.LOCAL_ASSET_PREFIX
+                }
+                wv.loadDataWithBaseURL(baseUrl, injectedHtml, "text/html", "UTF-8", null)
+            } catch (e: Exception) {
+                errRef.set(e.message ?: "WebView init failed")
+                loadLatch.countDown()
+            }
+        }
+
+        if (!loadLatch.await(20, TimeUnit.SECONDS)) {
+            destroyWebHost(hostRef.get())
+            throw IllegalStateException("HyperFrames 页面加载超时（20s）。")
+        }
+        errRef.get()?.let {
+            destroyWebHost(hostRef.get())
+            throw IllegalStateException(it)
+        }
+        return hostRef.get() ?: throw IllegalStateException("WebView 初始化失败。")
+    }
+
+    /**
+     * Injects a tiny deterministic HyperFrames runtime bridge (`window.__piSeek(ms)`) that:
+     *  1. Calls `window.__hf.seek(ms)` or `window.__renderAt(ms)` if defined by the composition.
+     *  2. Seeks all registered `window.__timelines[id]` (GSAP / custom timelines).
+     *  3. Seeks all native CSS `@keyframes` & Web Animations via `document.getAnimations()`.
+     *  4. Updates visibility of `.clip[data-start][data-duration]` elements cleanly.
+     *  5. Returns `"unchanged"` when no animations exist and clip visibility state did not change.
+     */
+    private fun injectHyperFramesShim(html: String): String {
+        val shim = """
+            <script>
+            (function(){
+              window.__timelines = window.__timelines || {};
+              var lastClipMask = null;
+              window.__piSeek = function(ms) {
+                var sec = ms / 1000;
+                var dynamic = false;
+                if (window.__hf && typeof window.__hf.seek === 'function') {
+                  var res = window.__hf.seek(ms);
+                  if (res === 'unchanged') return 'unchanged';
+                  dynamic = true;
+                }
+                if (typeof window.__renderAt === 'function') {
+                  window.__renderAt(ms);
+                  dynamic = true;
+                }
+                var tls = window.__timelines;
+                for (var k in tls) {
+                  var tl = tls[k];
+                  if (tl && typeof tl.time === 'function') {
+                    if (typeof tl.pause === 'function') tl.pause();
+                    tl.time(sec);
+                    dynamic = true;
+                  } else if (tl && typeof tl.seek === 'function') {
+                    tl.seek(ms);
+                    dynamic = true;
+                  }
+                }
+                if (document.getAnimations) {
+                  var anims = document.getAnimations();
+                  for (var i = 0; i < anims.length; i++) {
+                    var a = anims[i];
+                    if (a.playState !== 'paused') a.pause();
+                    a.currentTime = ms;
+                    dynamic = true;
+                  }
+                }
+                var clips = document.querySelectorAll('.clip[data-start]');
+                var mask = '';
+                for (var j = 0; j < clips.length; j++) {
+                  var el = clips[j];
+                  var s = parseFloat(el.getAttribute('data-start') || '0');
+                  var d = parseFloat(el.getAttribute('data-duration') || '999999');
+                  var vis = (sec >= s && sec < s + d);
+                  el.style.visibility = vis ? 'visible' : 'hidden';
+                  mask += vis ? '1' : '0';
+                }
+                if (!dynamic && lastClipMask !== null && mask === lastClipMask) {
+                  return 'unchanged';
+                }
+                lastClipMask = mask;
+                return 'drawn';
+              };
+            })();
+            </script>
+        """.trimIndent()
+        return if (html.contains("</head>", ignoreCase = true)) {
+            html.replaceFirst(Regex("</head>", RegexOption.IGNORE_CASE), "$shim</head>")
+        } else {
+            "$shim\n$html"
+        }
+    }
+
+    private fun seekHyperFrames(wv: WebView, timeMs: Long): Boolean {
+        val latch = CountDownLatch(1)
+        val out = AtomicReference("")
+        mainHandler.post {
+            wv.evaluateJavascript("window.__piSeek($timeMs)") { value ->
+                out.set(value ?: "")
+                latch.countDown()
+            }
+        }
+        latch.await(2, TimeUnit.SECONDS)
+        return out.get().trim('"') == "unchanged"
+    }
+
+    private fun waitFrameCommit(wv: WebView) {
+        val latch = CountDownLatch(1)
+        mainHandler.post {
+            wv.evaluateJavascript("new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => r(1))))") {
+                latch.countDown()
+            }
+        }
+        latch.await(1, TimeUnit.SECONDS)
+    }
+
+    private fun captureHostBitmap(host: OffscreenWebHost, width: Int, height: Int): Bitmap {
+        val reader = host.imageReader
+        if (reader != null && host.virtualDisplay != null) {
+            val redrawLatch = CountDownLatch(1)
+            mainHandler.post {
+                host.webView.invalidate()
+                redrawLatch.countDown()
+            }
+            redrawLatch.await(2, TimeUnit.SECONDS)
+            for (attempt in 0 until 8) {
+                val img = reader.acquireLatestImage()
+                if (img != null) {
+                    return try {
+                        imageToBitmap(img, width, height)
+                    } finally {
+                        img.close()
+                    }
+                }
+                Thread.sleep(12L)
+            }
+        }
+        val bmp = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bmp)
+        val latch = CountDownLatch(1)
+        mainHandler.post {
+            bmp.eraseColor(Color.TRANSPARENT)
+            host.webView.draw(canvas)
+            latch.countDown()
+        }
+        latch.await(2, TimeUnit.SECONDS)
+        return bmp
+    }
+
+    private fun destroyWebHost(host: OffscreenWebHost?) {
+        if (host == null) return
+        mainHandler.post {
+            runCatching { host.webView.stopLoading() }
+            runCatching { host.presentation?.dismiss() }
+            runCatching { host.virtualDisplay?.release() }
+            runCatching { host.imageReader?.close() }
+            runCatching { host.webView.destroy() }
+        }
+    }
+
+    // --------------------------------------------------- MediaCodec + Muxer ----
+
+    private fun encodeSurfaceFrames(
+        width: Int,
+        height: Int,
+        fps: Int,
+        bitrate: Int,
+        videoMime: String,
+        totalFrames: Int,
+        outFile: File,
+        job: MediaJobManager.JobHandle,
+        renderFrame: (surface: Surface, frameIndex: Int, ptsUs: Long) -> Unit,
+    ) {
+        if (outFile.exists()) outFile.delete()
+        val format = MediaFormat.createVideoFormat(videoMime, width, height).apply {
+            setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
+            setInteger(MediaFormat.KEY_BIT_RATE, bitrate)
+            setInteger(MediaFormat.KEY_FRAME_RATE, fps)
+            setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0)
+            }
+        }
+        val codec = MediaCodec.createEncoderByType(videoMime)
+        val muxer = MediaMuxer(outFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+        var inputSurface: Surface? = null
+        var muxerStarted = false
+        var trackIndex = -1
+        var writtenFrames = 0L
+        val frameDurationUs = 1_000_000L / fps.toLong()
+        val bufferInfo = MediaCodec.BufferInfo()
+
+        fun drainEncoder(endOfStream: Boolean) {
+            if (endOfStream) codec.signalEndOfInputStream()
+            val timeoutUs = if (endOfStream) 10_000L else 0L
+            while (true) {
+                val outIndex = codec.dequeueOutputBuffer(bufferInfo, timeoutUs)
+                when {
+                    outIndex == MediaCodec.INFO_TRY_AGAIN_LATER -> if (!endOfStream) break
+                    outIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+                        if (!muxerStarted) {
+                            trackIndex = muxer.addTrack(codec.outputFormat)
+                            muxer.start()
+                            muxerStarted = true
+                        }
+                    }
+                    outIndex >= 0 -> {
+                        val encoded: ByteBuffer? = codec.getOutputBuffer(outIndex)
+                        if (encoded != null && (bufferInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0 && bufferInfo.size > 0 && muxerStarted) {
+                            bufferInfo.presentationTimeUs = writtenFrames * frameDurationUs
+                            writtenFrames++
+                            encoded.position(bufferInfo.offset)
+                            encoded.limit(bufferInfo.offset + bufferInfo.size)
+                            muxer.writeSampleData(trackIndex, encoded, bufferInfo)
+                        }
+                        codec.releaseOutputBuffer(outIndex, false)
+                        if ((bufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) break
+                    }
+                }
+            }
+        }
+
+        try {
+            codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+            inputSurface = codec.createInputSurface()
+            codec.start()
+            for (i in 0 until totalFrames) {
+                if (job.isCancelled) return
+                renderFrame(inputSurface, i, i * frameDurationUs)
+                drainEncoder(endOfStream = false)
+                job.updateProgress((((i + 1) * 95) / totalFrames).coerceIn(1, 95), "frame_${i + 1}/$totalFrames")
+            }
+            drainEncoder(endOfStream = true)
+        } finally {
+            runCatching { codec.stop() }
+            runCatching { codec.release() }
+            runCatching { inputSurface?.release() }
+            if (muxerStarted) runCatching { muxer.stop() }
+            runCatching { muxer.release() }
+        }
+    }
+
+    // -------------------------------------------------------------- Helpers ----
+
+    private fun loadInputHtml(context: Context, spec: JSONObject): Triple<String, File?, String?> {
+        val inline = spec.optString("html").trim()
+        if (inline.isNotEmpty()) {
+            val ws = DeviceWorkspace.shellPath()?.let { File(it) }
+            return Triple(inline, ws, null)
+        }
+        val rawPath = spec.optString("project").trim().ifEmpty { spec.optString("htmlPath").trim() }
+        if (rawPath.isEmpty()) {
+            throw DeviceActionException(
+                DeviceDenial(DeviceDenial.BAD_REQUEST, "render 需要提供 project（目录或 index.html 路径）或 html。"),
+            )
+        }
+        val resolved = runCatching { MediaPathResolver.resolveExistingFile(context, rawPath) }
+            .getOrElse {
+                val dir = MediaPathResolver.resolveOutputDir(context, rawPath, "")
+                HyperFramesCompiler.resolveEntryHtml(dir)
+            }
+        val entry = HyperFramesCompiler.resolveEntryHtml(resolved)
+        return Triple(entry.readText(Charsets.UTF_8), entry.parentFile, MediaPathResolver.toGuestPath(context, entry))
+    }
+
+    private fun resolveMediaUri(context: Context, baseDir: File?, src: String): Uri {
+        val trimmed = src.trim()
+        if (trimmed.startsWith("content://", ignoreCase = true) ||
+            trimmed.startsWith("http://", ignoreCase = true) ||
+            trimmed.startsWith("https://", ignoreCase = true)
+        ) {
+            return Uri.parse(trimmed)
+        }
+        if (baseDir != null) {
+            val rel = File(baseDir, trimmed)
+            if (rel.isFile) return Uri.fromFile(rel)
+        }
+        return MediaPathResolver.resolveInputUri(context, trimmed)
+    }
+
+    private fun gainProcessor(gain: Float): AudioProcessor =
+        ChannelMixingAudioProcessor().apply {
+            putChannelMixingMatrix(ChannelMixingMatrix.createForConstantGain(1, 2).scaleBy(gain))
+            putChannelMixingMatrix(ChannelMixingMatrix.createForConstantGain(2, 2).scaleBy(gain))
+        }
+
+    private fun imageToBitmap(image: android.media.Image, width: Int, height: Int): Bitmap {
+        val plane = image.planes[0]
+        val rowPadding = plane.rowStride - plane.pixelStride * width
+        val paddedWidth = width + rowPadding / plane.pixelStride
+        val raw = Bitmap.createBitmap(paddedWidth, height, Bitmap.Config.ARGB_8888)
+        raw.copyPixelsFromBuffer(plane.buffer)
+        if (paddedWidth == width) return raw
+        val cropped = Bitmap.createBitmap(raw, 0, 0, width, height)
+        raw.recycle()
+        return cropped
+    }
+
+    private fun alignEven(v: Int): Int = if (v % 2 == 0) v else (v - 1).coerceAtLeast(2)
+}

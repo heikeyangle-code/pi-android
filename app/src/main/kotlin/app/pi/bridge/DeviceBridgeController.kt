@@ -120,7 +120,8 @@ object DeviceBridgeController {
         val minted = mintToken()
         token = minted
 
-        publishTokenFile(appContext, paths, minted)
+        val skillPaths = publishMediaV2Assets(appContext, paths)
+        publishTokenFile(appContext, paths, minted, skillPaths)
 
         val router = DeviceBridgeRouter(
             context = appContext,
@@ -151,7 +152,7 @@ object DeviceBridgeController {
         server = null
         runCatching { MediaJobManager.cancelAllActive() }
         runCatching { HeadlessBrowserEngine.closeAllSessions() }
-        runCatching { GpuRenderEngine.trimMemory(aggressive = true) }
+        runCatching { PiFrameProducer.trimMemory(aggressive = true) }
         lastReport = "已停止"
     }
 
@@ -201,7 +202,8 @@ object DeviceBridgeController {
             filesDir = appContext.filesDir,
             nativeLibDir = File(appContext.applicationInfo.nativeLibraryDir),
         )
-        runCatching { publishTokenFile(appContext, paths, currentToken) }
+        val skillPaths = resolveGuestSkillPaths(paths)
+        runCatching { publishTokenFile(appContext, paths, currentToken, skillPaths) }
     }
 
     // ------------------------------------------------------------- internals ----
@@ -216,7 +218,7 @@ object DeviceBridgeController {
      * Publish the token JSON to every place the guest might look. Returns a short
      * description of what was written, for the status line.
      */
-    private fun publishTokenFile(context: Context, paths: PiPaths, token: String): String {
+    private fun publishTokenFile(context: Context, paths: PiPaths, token: String, skillPaths: List<String> = emptyList()): String {
         val usableCaps = runCatching {
             DeviceCapabilityStore.get(context).states().filter { it.usable }.map { it.capability.id }
         }.getOrDefault(emptyList())
@@ -229,6 +231,7 @@ object DeviceBridgeController {
             put("createdAt", System.currentTimeMillis())
             put("usableCapabilities", JSONArray(usableCaps))
             put("endpoints", JSONArray(DeviceBridgeRouter.ENDPOINTS))
+            if (skillPaths.isNotEmpty()) put("skillPaths", JSONArray(skillPaths))
         }.toString(2)
 
         val targets = buildList {
@@ -252,6 +255,64 @@ object DeviceBridgeController {
             lastReport = "无法写入 token 文件（运行时尚未解包）"
         }
         return if (written.isEmpty()) "未写入" else written.joinToString(", ")
+    }
+
+
+    /**
+     * Stages the dual-system zero-dependency `pimedia` CLI into both PRoot Ubuntu
+     * (`/usr/local/bin/pimedia`) and native Termux (`$PREFIX/bin/pimedia`) plus `agentDir/bin`,
+     * and extracts built-in HyperFrames + Android Media skills for `resources_discover`.
+     */
+    private fun publishMediaV2Assets(context: Context, paths: PiPaths): List<String> {
+        // 1. Stage pimedia CLI
+        runCatching {
+            val cliBytes = context.assets.open("pi-media-v2/pimedia.mjs").use { it.readBytes() }
+            val binTargets = buildList {
+                add(File(paths.agentDir, "bin/pimedia"))
+                if (paths.rootfs.isDirectory) add(File(paths.rootfs, "usr/local/bin/pimedia"))
+                if (paths.termux.bin.isDirectory) add(File(paths.termux.bin, "pimedia"))
+            }
+            for (target in binTargets) {
+                runCatching {
+                    target.parentFile?.mkdirs()
+                    target.writeBytes(cliBytes)
+                    target.setExecutable(true, false)
+                }
+            }
+        }
+        // 2. Stage built-in skills into every layout's agentDir/.builtin-skills/
+        val skillFiles = listOf(
+            "hyperframes/SKILL.md",
+            "android-media/SKILL.md",
+        )
+        for (rel in skillFiles) {
+            val bytes = runCatching {
+                context.assets.open("pi-media-v2/skills/$rel").use { it.readBytes() }
+            }.getOrNull() ?: continue
+            val agentDirs = buildList {
+                add(paths.agentDir)
+                for (layout in paths.allLayouts()) {
+                    if (layout.hostAgentDir !in this && layout.hostAgentDir.parentFile?.isDirectory == true) {
+                        add(layout.hostAgentDir)
+                    }
+                }
+            }
+            for (dir in agentDirs) {
+                runCatching {
+                    val out = File(dir, ".builtin-skills/$rel")
+                    out.parentFile?.mkdirs()
+                    out.writeBytes(bytes)
+                }
+            }
+        }
+        return resolveGuestSkillPaths(paths)
+    }
+
+    private fun resolveGuestSkillPaths(paths: PiPaths): List<String> {
+        val layout = paths.layout()
+        val hostDir = File(layout.hostAgentDir, ".builtin-skills")
+        if (!hostDir.isDirectory) return emptyList()
+        return listOf("${layout.guestAgentDir}/.builtin-skills")
     }
 
     internal fun buildVanillaCliPiScript(guestCli: String): String =

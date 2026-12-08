@@ -1048,7 +1048,7 @@ object HeadlessBrowserEngine {
             var createdProfileName: String? = null
             var createdProfile: Profile? = null
             var initScriptAppliedFlag = false
-            val densityDpi = AgslHelper.computeWebRenderDensityDpi(1.0)
+            val densityDpi = 160
             val msgBridge = MsgBridge(UUID.randomUUID().toString().replace("-", ""))
             val supportsWebMsg = WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)
             val activeActivity = PiActivityTracker.currentActivity()
@@ -1923,7 +1923,7 @@ object HeadlessBrowserEngine {
             return evalJsSync(session, script, timeoutMs)
         }
         val (token, latch, valueRef) = session.msgBridge.register()
-        val wrapped = GpuRenderEngine.buildAsyncEvalWrapper(
+        val wrapped = PiFrameProducer.buildAsyncEvalWrapper(
             bridgeName = WEB_MSG_BRIDGE_NAME,
             secret = session.msgBridge.secret,
             token = token,

@@ -283,7 +283,7 @@ fun DeviceCapabilityScreen(
                         "MediaStore 检索相册图片/视频/音频、抽关键帧给模型看，以及将成片写入系统相册。",
                         "Query MediaStore photos/videos/audio, extract keyframes, and save renders to Gallery.",
                     ),
-                    tools = listOf("media_library"),
+                    tools = listOf("media", "pimedia CLI"),
                     state = snapshot.mediaLibrary,
                     badge = when {
                         snapshot.mediaFullGranted -> tr("媒体权限已完整授予", "Full media access granted")
@@ -327,7 +327,7 @@ fun DeviceCapabilityScreen(
                         "Jetpack Media3 Transformer 硬件裁剪拼接、静图转视频、叠字/贴纸、多轨混音与 GLSL GPU 滤镜。",
                         "Jetpack Media3 Transformer hardware trim/concat, still-to-video, overlays, audio mix, and custom GLSL filters.",
                     ),
-                    tools = listOf("video_compose"),
+                    tools = listOf("render (HyperFrames)", "pimedia CLI"),
                     state = snapshot.videoEngine,
                     badge = tr("Media3 1.11 · 芯片硬编", "Media3 1.11 · HW Codec"),
                     badgeOk = true,
@@ -352,7 +352,7 @@ fun DeviceCapabilityScreen(
                         "持久化硬件 WebView 浏览器（支持 Cookie/网络抓包/长截图）、HTML/WebGL 逐帧录视频与 Android 13+ AGSL 着色器。",
                         "Persistent hardware WebView browser (cookies/network/full-page), HTML/WebGL video render, and Android 13+ AGSL shaders.",
                     ),
-                    tools = listOf("web_browser (deferred)", "web_render (deferred)", "shader_render (deferred)"),
+                    tools = listOf("web_browser (deferred)"),
                     state = snapshot.gpuRenderer,
                     badge = if (snapshot.agslSupported) {
                         tr("WebView + AGSL (API ${Build.VERSION.SDK_INT})", "WebView + AGSL (API ${Build.VERSION.SDK_INT})")
@@ -404,7 +404,7 @@ fun DeviceCapabilityScreen(
                         "通过官方 Shizuku UserService（自动兼容 Sui）以 ADB（uid=2000）或 Root 身份直接执行完整系统 Shell 命令。",
                         "Run full Android shell commands via official Shizuku UserService (Sui-compatible) as ADB (uid=2000) or Root.",
                     ),
-                    tools = listOf("android_shizuku"),
+                    tools = listOf("android_shizuku (deferred)"),
                     state = snapshot.shizukuShell,
                     badge = shizukuBadge,
                     badgeOk = shizukuReady,

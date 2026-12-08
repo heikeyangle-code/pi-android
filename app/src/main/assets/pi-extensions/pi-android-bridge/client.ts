@@ -1,17 +1,17 @@
 /**
- * Thin authenticated HTTP client for the Android local media, GPU & Shizuku bridge (127.0.0.1:3175).
- * Reads `device-bridge.json` (with 0-HTTP cold-start `usableCapabilities` snapshot),
- * provides structured error mapping, async job polling with real AbortSignal cancellation,
- * and bounded inline ImageContent loading for multimodal tools.
+ * Thin authenticated HTTP client for the Pi Android Media v2 & Device Bridge (127.0.0.1:3175).
+ * Reads `device-bridge.json` (with 0-HTTP cold-start `usableCapabilities` and `skillPaths`)
+ * and polls async render/shizuku jobs with AbortSignal cancellation.
  */
-import { readFile, stat } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
-import { extname, join } from "node:path";
+import { join } from "node:path";
 
 export interface BridgeConfig {
 	port: number;
 	token: string;
 	usableCapabilities?: string[];
+	skillPaths?: string[];
 }
 
 export interface BridgeCapability {
@@ -28,10 +28,7 @@ export interface BridgeHealth {
 	ok: boolean;
 	version: number;
 	sdkInt: number;
-	agslSupported: boolean;
 	mediaReadGranted: boolean;
-	mediaFullGranted?: boolean;
-	shizuku?: Record<string, unknown>;
 	workspace: string;
 	capabilities: BridgeCapability[];
 }
@@ -44,14 +41,6 @@ export interface JobStatus {
 	stage: string;
 	output?: Record<string, unknown>;
 	error?: string;
-	errorDetails?: Record<string, unknown>;
-	updatedAtMs?: number;
-}
-
-export interface InlineImageContent {
-	type: "image";
-	data: string;
-	mimeType: string;
 }
 
 export class BridgeError extends Error {
@@ -59,19 +48,8 @@ export class BridgeError extends Error {
 		public readonly code: string,
 		message: string,
 		public readonly hint?: string,
-		public readonly retryable?: boolean,
-		public readonly stage?: string,
-		public readonly details?: Record<string, unknown>,
 	) {
-		const tag = stage ? `[${code}/${stage}]` : `[${code}]`;
-		const retrySuffix = retryable ? " (retryable)" : "";
-		const parts = [`${tag}${retrySuffix} ${message}`];
-		if (hint) parts.push(`Hint: ${hint}`);
-		if (details && Object.keys(details).length > 0) {
-			const compact = JSON.stringify(details);
-			if (compact && compact.length <= 600) parts.push(`Details: ${compact}`);
-		}
-		super(parts.join("\n"));
+		super(hint ? `[${code}] ${message}\nHint: ${hint}` : `[${code}] ${message}`);
 		this.name = "BridgeError";
 	}
 }
@@ -83,6 +61,8 @@ const CANDIDATE_PATHS = (): string[] => {
 	paths.push(
 		join(homedir(), ".pi", "agent", "device-bridge.json"),
 		join(homedir(), ".pi", "device-bridge.json"),
+		"/root/.pi/device-bridge.json",
+		"/root/.pi/agent/device-bridge.json",
 	);
 	return paths;
 };
@@ -102,107 +82,30 @@ export async function readBridgeConfig(forceRefresh = false): Promise<BridgeConf
 					usableCapabilities: Array.isArray(parsed.usableCapabilities)
 						? parsed.usableCapabilities.map(String)
 						: undefined,
+					skillPaths: Array.isArray(parsed.skillPaths)
+						? parsed.skillPaths.map(String)
+						: undefined,
 				};
 				return cachedConfig;
 			}
 		} catch {
-			// Try next candidate path.
+			// next candidate
 		}
 	}
 	cachedConfig = null;
 	return null;
 }
 
-export async function loadInitialUsableCapabilities(): Promise<Set<string> | undefined> {
+export async function loadInitialBridgeSnapshot(): Promise<{
+	usable?: Set<string>;
+	skillPaths: string[];
+}> {
 	const cfg = await readBridgeConfig(true);
-	if (!cfg || !Array.isArray(cfg.usableCapabilities)) return undefined;
-	return new Set(cfg.usableCapabilities);
-}
-
-const IMAGE_MIME_MAP: Record<string, string> = {
-	".png": "image/png",
-	".jpg": "image/jpeg",
-	".jpeg": "image/jpeg",
-	".webp": "image/webp",
-	".gif": "image/gif",
-};
-
-export interface InlineImageLoadResult {
-	image: InlineImageContent | null;
-	skipReason?: string;
-}
-
-/**
- * Loads a rendered/captured image from guest path into an official Pi `ImageContent` block
- * when under `maxBytes` (default 2 MiB), returning an explicit `skipReason` when skipped.
- */
-export async function loadInlineImageWithReason(
-	filePath: string | undefined,
-	maxBytes = 2 * 1024 * 1024,
-): Promise<InlineImageLoadResult> {
-	if (!filePath || typeof filePath !== "string") {
-		return { image: null, skipReason: "missing image output path" };
-	}
-	const ext = extname(filePath).toLowerCase();
-	const mimeType = IMAGE_MIME_MAP[ext];
-	if (!mimeType) {
-		return { image: null, skipReason: `unsupported inline image format '${ext || "(none)"}' (${filePath})` };
-	}
-	try {
-		const info = await stat(filePath);
-		if (!info.isFile()) {
-			return { image: null, skipReason: `not a regular file (${filePath})` };
-		}
-		if (info.size <= 0) {
-			return { image: null, skipReason: `empty image file (${filePath})` };
-		}
-		if (info.size > maxBytes) {
-			const mb = (info.size / (1024 * 1024)).toFixed(2);
-			const limitMb = (maxBytes / (1024 * 1024)).toFixed(1);
-			return {
-				image: null,
-				skipReason: `image too large to inline (${mb} MiB > ${limitMb} MiB limit): ${filePath}; use format="jpg" or smaller width/quality to inline`,
-			};
-		}
-		const buf = await readFile(filePath);
-		return {
-			image: {
-				type: "image",
-				data: buf.toString("base64"),
-				mimeType,
-			},
-		};
-	} catch (err) {
-		const msg = err instanceof Error ? err.message : String(err);
-		return { image: null, skipReason: `failed to read inline image (${filePath}): ${msg}` };
-	}
-}
-
-/**
- * Loads a rendered/captured image from guest path into an official Pi `ImageContent` block
- * when under `maxBytes` (default 2 MiB) so multimodal models can inspect renders in one turn.
- */
-export async function loadInlineImageContent(
-	filePath: string | undefined,
-	maxBytes = 2 * 1024 * 1024,
-): Promise<InlineImageContent | null> {
-	const res = await loadInlineImageWithReason(filePath, maxBytes);
-	return res.image;
-}
-
-function abortableSleep(ms: number, signal?: AbortSignal): Promise<void> {
-	if (signal?.aborted) return Promise.resolve();
-	return new Promise((resolve) => {
-		const onAbort = () => {
-			clearTimeout(timer);
-			resolve();
-		};
-		const timer = setTimeout(() => {
-			signal?.removeEventListener("abort", onAbort);
-			resolve();
-		}, ms);
-		signal?.addEventListener("abort", onAbort, { once: true });
-	});
+	if (!cfg) return { usable: undefined, skillPaths: [] };
+	return {
+		usable: Array.isArray(cfg.usableCapabilities) ? new Set(cfg.usableCapabilities) : undefined,
+		skillPaths: cfg.skillPaths ?? [],
+	};
 }
 
 export async function bridgeCall<T = Record<string, unknown>>(
@@ -211,22 +114,13 @@ export async function bridgeCall<T = Record<string, unknown>>(
 	signal?: AbortSignal,
 	timeoutMs = 30_000,
 ): Promise<T> {
-	if (signal?.aborted) {
-		throw new BridgeError("CANCELLED", `Request cancelled (${endpoint}).`);
-	}
 	const cfg = await readBridgeConfig();
 	if (!cfg) {
-		throw new BridgeError("BRIDGE_DOWN", "Android local bridge config not found.", undefined, true);
+		throw new BridgeError("BRIDGE_DOWN", "Android local bridge config not found.");
 	}
-
-	let timedOut = false;
 	const run = async (c: BridgeConfig): Promise<Response> => {
 		const controller = new AbortController();
-		timedOut = false;
-		const timer = setTimeout(() => {
-			timedOut = true;
-			controller.abort();
-		}, timeoutMs);
+		const timer = setTimeout(() => controller.abort(), timeoutMs);
 		const onAbort = () => controller.abort();
 		signal?.addEventListener("abort", onAbort, { once: true });
 		try {
@@ -250,19 +144,11 @@ export async function bridgeCall<T = Record<string, unknown>>(
 		res = await run(cfg);
 		if (res.status === 401) {
 			const fresh = await readBridgeConfig(true);
-			if (fresh && fresh.token !== cfg.token) {
-				res = await run(fresh);
-			}
+			if (fresh && fresh.token !== cfg.token) res = await run(fresh);
 		}
 	} catch (error) {
-		if (signal?.aborted) {
-			throw new BridgeError("CANCELLED", `Request cancelled (${endpoint}).`);
-		}
-		if (timedOut) {
-			throw new BridgeError("TIMEOUT", `Android bridge request timed out after ${timeoutMs}ms (${endpoint}).`, undefined, true);
-		}
 		const msg = error instanceof Error ? error.message : String(error);
-		throw new BridgeError("BRIDGE_DOWN", `Failed to reach Android bridge (${endpoint}): ${msg}`, undefined, true);
+		throw new BridgeError("BRIDGE_DOWN", `Failed to reach Android bridge (${endpoint}): ${msg}`);
 	}
 
 	const text = await res.text();
@@ -277,12 +163,7 @@ export async function bridgeCall<T = Record<string, unknown>>(
 		const code = typeof data.code === "string" ? data.code : `HTTP_${res.status}`;
 		const reason = typeof data.reason === "string" ? data.reason : typeof data.error === "string" ? data.error : text;
 		const hint = typeof data.hint === "string" ? data.hint : undefined;
-		const retryable = typeof data.retryable === "boolean" ? data.retryable : undefined;
-		const stage = typeof data.stage === "string" ? data.stage : undefined;
-		const details = data.details && typeof data.details === "object" && !Array.isArray(data.details)
-			? (data.details as Record<string, unknown>)
-			: undefined;
-		throw new BridgeError(code, reason || `Bridge error ${res.status}`, hint, retryable, stage, details);
+		throw new BridgeError(code, reason || `Bridge error ${res.status}`, hint);
 	}
 	return data as T;
 }
@@ -295,92 +176,34 @@ export async function bridgeHealth(signal?: AbortSignal): Promise<BridgeHealth |
 	}
 }
 
-/** Computes stall timeout budget for media/render jobs; active progress extends the deadline up to hardCapMs. */
-export function computeRenderMaxWaitMs(durationMs?: number): number {
-	const base = 10 * 60 * 1000;
-	if (typeof durationMs !== "number" || !Number.isFinite(durationMs) || durationMs <= 0) {
-		return base;
-	}
-	return Math.min(30 * 60 * 1000, Math.max(base, Math.round(durationMs * 2 + 120_000)));
-}
-
 export async function waitForJob(
 	jobId: string,
 	options: {
 		signal?: AbortSignal;
 		onProgress?: (status: JobStatus) => void;
 		pollMs?: number;
-		/** Maximum time allowed without any progress/stage advance before treating the job as stalled. */
 		maxWaitMs?: number;
-		/** Absolute upper bound even if progress keeps advancing (default 2 hours). */
-		hardCapMs?: number;
 	} = {},
 ): Promise<JobStatus> {
-	const fixedPollMs = options.pollMs;
-	const stallTimeoutMs = options.maxWaitMs ?? 10 * 60 * 1000;
-	const hardCapMs = options.hardCapMs ?? Math.max(2 * 60 * 60 * 1000, stallTimeoutMs * 2);
-	const startNow = Date.now();
-	const hardDeadline = startNow + hardCapMs;
-	let stallDeadline = Math.min(hardDeadline, startNow + stallTimeoutMs);
-	let lastProgress = -1;
-	let lastStage = "";
-	let lastUpdatedAtMs = -1;
+	const pollMs = options.pollMs ?? 250;
+	const deadline = Date.now() + (options.maxWaitMs ?? 15 * 60 * 1000);
+	let lastReported = -1;
 
-	const cancelRemote = async (): Promise<void> => {
-		await bridgeCall("/app/jobs/cancel", { jobId }, undefined, 5_000).catch(() => {});
-	};
-
-	while (Date.now() < stallDeadline) {
+	while (Date.now() < deadline) {
 		if (options.signal?.aborted) {
-			await cancelRemote();
+			await bridgeCall("/app/jobs/cancel", { jobId }).catch(() => {});
 			throw new BridgeError("CANCELLED", `Job ${jobId} cancelled.`);
 		}
-		let status: JobStatus;
-		try {
-			status = await bridgeCall<JobStatus>("/app/jobs/status", { jobId }, options.signal, 10_000);
-		} catch (error) {
-			if (options.signal?.aborted || (error instanceof BridgeError && error.code === "CANCELLED")) {
-				await cancelRemote();
-				throw new BridgeError("CANCELLED", `Job ${jobId} cancelled.`);
-			}
-			throw error;
-		}
-		const updatedAtMs = typeof status.updatedAtMs === "number" ? status.updatedAtMs : -1;
-		const advanced =
-			status.progress !== lastProgress ||
-			status.stage !== lastStage ||
-			(updatedAtMs > 0 && updatedAtMs !== lastUpdatedAtMs);
-		if (advanced) {
-			stallDeadline = Math.min(hardDeadline, Date.now() + stallTimeoutMs);
-			lastUpdatedAtMs = updatedAtMs;
-		}
-		if (status.progress !== lastProgress || status.stage !== lastStage) {
-			lastProgress = status.progress;
-			lastStage = status.stage;
+		const status = await bridgeCall<JobStatus>("/app/jobs/status", { jobId }, options.signal, 10_000);
+		if (status.progress !== lastReported) {
+			lastReported = status.progress;
 			options.onProgress?.(status);
 		}
 		if (status.status === "completed") return status;
-		if (status.status === "failed") {
-			const ed = status.errorDetails;
-			const code = typeof ed?.code === "string" ? ed.code : "ERROR";
-			const stage = typeof ed?.stage === "string" ? ed.stage : status.stage || undefined;
-			const hint = typeof ed?.hint === "string" ? ed.hint : undefined;
-			const retryable = typeof ed?.retryable === "boolean" ? ed.retryable : undefined;
-			throw new BridgeError(code, status.error || `Job ${jobId} failed.`, hint, retryable, stage, ed);
-		}
-		if (status.status === "cancelled") {
-			throw new BridgeError("CANCELLED", `Job ${jobId} was cancelled.`);
-		}
-		const elapsed = Date.now() - startNow;
-		const nextPollMs = fixedPollMs ?? (elapsed < 600 ? 60 : elapsed < 3_000 ? 120 : 250);
-		await abortableSleep(nextPollMs, options.signal);
+		if (status.status === "failed") throw new BridgeError("ERROR", status.error || `Job ${jobId} failed.`);
+		if (status.status === "cancelled") throw new BridgeError("CANCELLED", `Job ${jobId} was cancelled.`);
+		await new Promise((resolve) => setTimeout(resolve, pollMs));
 	}
-	await cancelRemote();
-	const stalled = Date.now() < hardDeadline;
-	throw new BridgeError(
-		"TIMEOUT",
-		stalled
-			? `Job ${jobId} stalled with no progress for ${Math.round(stallTimeoutMs / 1000)}s.`
-			: `Job ${jobId} exceeded hard limit of ${Math.round(hardCapMs / 60000)} minutes.`,
-	);
+	await bridgeCall("/app/jobs/cancel", { jobId }).catch(() => {});
+	throw new BridgeError("TIMEOUT", `Job ${jobId} timed out.`);
 }

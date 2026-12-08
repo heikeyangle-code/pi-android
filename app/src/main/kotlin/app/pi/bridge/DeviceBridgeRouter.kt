@@ -7,13 +7,18 @@ import org.json.JSONObject
 
 /**
  * Thrown by any bridge handler when a call cannot be satisfied cleanly.
- * The router turns it into a structured JSON error response.
  */
 class DeviceActionException(val denial: DeviceDenial) : RuntimeException(denial.reason)
 
 /**
- * HTTP router for the local native media & GPU bridge (`127.0.0.1:3175`).
- * Every media/render endpoint passes through [DeviceCapabilityStore.check].
+ * Thin HTTP router for the Pi Android Media v2 & Device Bridge (`127.0.0.1:3175`).
+ *
+ * Surface:
+ *  - `/app/media/`   — MediaStore + MediaMetadataRetriever + ImageDecoder (`media`)
+ *  - `/app/render/`  — Android-native HyperFrames producer (`render`)
+ *  - `/app/browser/` — Persistent hardware WebView browser (`web_browser`)
+ *  - `/app/shizuku/` — Shizuku UserService shell (`android_shizuku`)
+ *  - `/app/jobs/`    — Async render/exec job polling & cancellation
  */
 class DeviceBridgeRouter(
     private val context: Context,
@@ -26,515 +31,77 @@ class DeviceBridgeRouter(
     fun route(request: BridgeHttpRequest): BridgeHttpResponse {
         val path = request.path
         val params = request.json()
-        val reqCwd = optNullableString(params, "cwd")
         return try {
-            MediaPathResolver.withRequestCwd(context, reqCwd) {
-                routeInternal(path, params)
-            }
-        } catch (error: DeviceActionException) {
-            BridgeHttpResponse.denial(error.denial)
-        } catch (error: Exception) {
-            BridgeHttpResponse.denial(
-                DeviceDenial(
-                    code = DeviceDenial.ERROR,
-                    reason = "${error::class.java.simpleName}: ${error.message ?: "内部错误"}",
-                ),
-            )
-        }
-    }
+            when (path) {
+                "/app/health" -> BridgeHttpResponse.okRaw(health())
+                "/app/capabilities" -> BridgeHttpResponse.okRaw(JSONObject().put("capabilities", capabilityArray()))
+                "/app/audit" -> BridgeHttpResponse.okRaw(audit(params.optInt("lines", 100)))
 
-    private fun routeInternal(path: String, params: JSONObject): BridgeHttpResponse {
-        return when (path) {
-            "/app/health" -> BridgeHttpResponse.okRaw(health())
-            "/app/capabilities" -> BridgeHttpResponse.okRaw(JSONObject().put("capabilities", capabilityArray()))
-            "/app/audit" -> BridgeHttpResponse.okRaw(audit(params.optInt("lines", 100)))
-
-            // --- MediaLibrary (MediaStore + Media3 Inspector + FrameExtractor + ExifInterface + XMP) ---
-            "/app/media/list" -> withCapability(DeviceCapability.MediaLibrary) {
-                MediaLibraryEngine.list(
-                    context = context,
-                    type = optNullableString(params, "type") ?: "all",
-                    query = optNullableString(params, "query"),
-                    album = optNullableString(params, "album"),
-                    limit = params.optInt("limit", 40),
-                    offset = params.optInt("offset", 0),
-                    sortBy = optNullableString(params, "sortBy") ?: "dateModified",
-                    sortOrder = optNullableString(params, "sortOrder") ?: "desc",
-                )
-            }
-            "/app/media/albums" -> withCapability(DeviceCapability.MediaLibrary) {
-                MediaLibraryEngine.listAlbums(
-                    context = context,
-                    type = optNullableString(params, "type") ?: "all",
-                )
-            }
-            "/app/media/inspect" -> withCapability(DeviceCapability.MediaLibrary) {
-                val project = optNullableString(params, "project")
-                val sourcesArr = params.optJSONArray("sources")
-                val sourcesList = ArrayList<String>()
-                if (sourcesArr != null) {
-                    for (i in 0 until sourcesArr.length()) {
-                        if (!sourcesArr.isNull(i)) {
-                            val s = sourcesArr.optString(i, "").trim()
-                            if (s.isNotEmpty()) sourcesList.add(s)
-                        }
-                    }
-                }
-                val compact = params.optBoolean("compact", false)
-                if (sourcesList.isNotEmpty()) {
-                    MediaLibraryEngine.inspectBatch(context, sourcesList, projectPath = project, compact = compact)
-                } else {
-                    MediaLibraryEngine.inspect(context, resolveMediaSourceParam(params), projectPath = project)
-                }
-            }
-            "/app/media/exif" -> withCapability(DeviceCapability.MediaLibrary) {
-                MediaLibraryEngine.editExif(
-                    context = context,
-                    source = resolveMediaSourceParam(params),
-                    stripAll = params.optBoolean("stripAll", false),
-                    tags = params.optJSONObject("tags"),
-                    outputPath = optNullableString(params, "outputPath"),
-                )
-            }
-            "/app/media/frames" -> withCapability(DeviceCapability.MediaLibrary) {
-                val tsJson = params.optJSONArray("timestampsMs")
-                val timestamps = ArrayList<Long>()
-                if (tsJson != null) {
-                    for (i in 0 until tsJson.length()) {
-                        timestamps.add(tsJson.optLong(i, 0L))
-                    }
-                }
-                val sourcesArr = params.optJSONArray("sources")
-                val sourcesList = ArrayList<String>()
-                if (sourcesArr != null) {
-                    for (i in 0 until sourcesArr.length()) {
-                        if (!sourcesArr.isNull(i)) {
-                            val s = sourcesArr.optString(i, "").trim()
-                            if (s.isNotEmpty()) sourcesList.add(s)
-                        }
-                    }
-                }
-                val itemsArr = params.optJSONArray("items")
-                val frameItems = ArrayList<MediaLibraryEngine.FrameExtractItem>()
-                if (itemsArr != null) {
-                    for (i in 0 until itemsArr.length()) {
-                        val obj = itemsArr.optJSONObject(i) ?: continue
-                        val src = resolveMediaSourceParam(obj)
-                        if (src.isEmpty()) continue
-                        val itemTs = ArrayList<Long>()
-                        val itemTsArr = obj.optJSONArray("timestampsMs")
-                        if (itemTsArr != null) {
-                            for (j in 0 until itemTsArr.length()) itemTs.add(itemTsArr.optLong(j, 0L))
-                        } else if (obj.has("timestampMs") && !obj.isNull("timestampMs")) {
-                            itemTs.add(obj.optLong("timestampMs", 0L))
-                        }
-                        frameItems.add(
-                            MediaLibraryEngine.FrameExtractItem(
-                                source = src,
-                                timestampsMs = if (itemTs.isNotEmpty()) itemTs else timestamps,
-                                intervalMs = obj.optLong("intervalMs", params.optLong("intervalMs", 0L)),
-                                exact = if (obj.has("exact") && !obj.isNull("exact")) obj.optBoolean("exact", false) else null,
-                                maxWidth = if (obj.has("maxWidth") && !obj.isNull("maxWidth")) obj.optInt("maxWidth", 720) else null,
-                                format = optNullableString(obj, "format"),
-                                quality = if (obj.has("quality") && !obj.isNull("quality")) obj.optInt("quality", 86) else null,
-                                thumbnail = if (obj.has("thumbnail") && !obj.isNull("thumbnail")) obj.optBoolean("thumbnail", false) else null,
-                            ),
-                        )
-                    }
-                }
-                val intervalMs = params.optLong("intervalMs", 0L)
-                val exact = if (params.has("exact") && !params.isNull("exact")) {
-                    params.optBoolean("exact", false)
-                } else {
-                    intervalMs > 0L || timestamps.size > 1 || frameItems.any { it.intervalMs > 0L || it.timestampsMs.size > 1 }
-                }
-                val maxWidth = params.optInt("maxWidth", 720)
-                val outputDir = optNullableString(params, "outputDir")
-                val format = optNullableString(params, "format") ?: "jpg"
-                val quality = if (params.has("quality") && !params.isNull("quality")) params.optInt("quality", 86) else null
-                val thumbnail = params.optBoolean("thumbnail", false)
-                val strictTimestamps = params.optBoolean("strictTimestamps", false)
-                val failOnMissing = params.optBoolean("failOnMissing", false)
-                val async = params.optBoolean("async", false)
-                if (frameItems.isNotEmpty()) {
-                    if (async) {
-                        MediaLibraryEngine.startExtractFramesItemsJob(
-                            context = context,
-                            items = frameItems,
-                            defaultExact = exact,
-                            defaultMaxWidth = maxWidth,
-                            outputDir = outputDir,
-                            defaultFormat = format,
-                            defaultQuality = quality,
-                            defaultThumbnail = thumbnail,
-                            strictTimestamps = strictTimestamps,
-                            failOnMissing = failOnMissing,
-                        )
-                    } else {
-                        MediaLibraryEngine.extractFramesItems(
-                            context = context,
-                            items = frameItems,
-                            defaultExact = exact,
-                            defaultMaxWidth = maxWidth,
-                            outputDir = outputDir,
-                            defaultFormat = format,
-                            defaultQuality = quality,
-                            defaultThumbnail = thumbnail,
-                            strictTimestamps = strictTimestamps,
-                            failOnMissing = failOnMissing,
-                        )
-                    }
-                } else if (sourcesList.isNotEmpty()) {
-                    if (async) {
-                        MediaLibraryEngine.startExtractFramesBatchJob(
-                            context = context,
-                            sources = sourcesList,
-                            timestampsMs = timestamps,
-                            intervalMs = intervalMs,
-                            exact = exact,
-                            maxWidth = maxWidth,
-                            outputDir = outputDir,
-                            format = format,
-                            quality = quality,
-                            thumbnail = thumbnail,
-                            strictTimestamps = strictTimestamps,
-                            failOnMissing = failOnMissing,
-                        )
-                    } else {
-                        MediaLibraryEngine.extractFramesBatch(
-                            context = context,
-                            sources = sourcesList,
-                            timestampsMs = timestamps,
-                            intervalMs = intervalMs,
-                            exact = exact,
-                            maxWidth = maxWidth,
-                            outputDir = outputDir,
-                            format = format,
-                            quality = quality,
-                            thumbnail = thumbnail,
-                            strictTimestamps = strictTimestamps,
-                            failOnMissing = failOnMissing,
-                        )
-                    }
-                } else {
-                    val source = resolveMediaSourceParam(params)
-                    if (async) {
-                        MediaLibraryEngine.startExtractFramesJob(
-                            context = context,
-                            source = source,
-                            timestampsMs = timestamps,
-                            intervalMs = intervalMs,
-                            exact = exact,
-                            maxWidth = maxWidth,
-                            outputDir = outputDir,
-                            format = format,
-                            quality = quality,
-                            thumbnail = thumbnail,
-                            strictTimestamps = strictTimestamps,
-                            failOnMissing = failOnMissing,
-                        )
-                    } else {
-                        MediaLibraryEngine.extractFrames(
-                            context = context,
-                            source = source,
-                            timestampsMs = timestamps,
-                            intervalMs = intervalMs,
-                            exact = exact,
-                            maxWidth = maxWidth,
-                            outputDir = outputDir,
-                            format = format,
-                            quality = quality,
-                            thumbnail = thumbnail,
-                            strictTimestamps = strictTimestamps,
-                            failOnMissing = failOnMissing,
-                        )
-                    }
-                }
-            }
-            "/app/media/strip" -> withCapability(DeviceCapability.MediaLibrary) {
-                val tsArr = params.optJSONArray("timestampsMs")
-                val tsList = ArrayList<Long>()
-                if (tsArr != null) {
-                    for (i in 0 until tsArr.length()) tsList.add(tsArr.optLong(i, 0L))
-                }
-                val showTimestamps = when {
-                    params.has("showTimestamps") && !params.isNull("showTimestamps") -> params.optBoolean("showTimestamps", true)
-                    params.has("showLabels") && !params.isNull("showLabels") -> params.optBoolean("showLabels", true)
-                    params.has("timestamps") && !params.isNull("timestamps") -> params.optBoolean("timestamps", true)
-                    else -> true
-                }
-                val measureLuma = when {
-                    params.has("measureLuma") && !params.isNull("measureLuma") -> params.optBoolean("measureLuma", false)
-                    params.has("luma") && !params.isNull("luma") -> params.optBoolean("luma", false)
-                    else -> false
-                }
-                app.pi.bridge.media.StudioWorkflowTools.generateTimelineStrip(
-                    context = context,
-                    source = resolveMediaSourceParam(params),
-                    buckets = params.optInt("buckets", 12),
-                    timestampsMs = tsList,
-                    beatAligned = params.optBoolean("beatAligned", false),
-                    tileWidth = params.optInt("tileWidth", 240),
-                    columns = if (params.has("columns") && !params.isNull("columns")) params.optInt("columns", 0) else 0,
-                    showTimestamps = showTimestamps,
-                    measureLuma = measureLuma,
-                    exact = params.optBoolean("exact", true),
-                    format = optNullableString(params, "format") ?: "jpg",
-                    quality = params.optInt("quality", 88),
-                    outputPath = optNullableString(params, "outputPath"),
-                )
-            }
-            "/app/media/import" -> withCapability(DeviceCapability.MediaLibrary) {
-                MediaLibraryEngine.importToWorkspace(
-                    context = context,
-                    sourceUri = resolveMediaSourceParam(params),
-                    destPath = optNullableString(params, "destPath") ?: optNullableString(params, "outputPath"),
-                    outputDir = optNullableString(params, "outputDir"),
-                    displayName = optNullableString(params, "displayName"),
-                    album = optNullableString(params, "album"),
-                )
-            }
-            "/app/media/save" -> withCapability(DeviceCapability.MediaLibrary) {
-                val rawDest = optNullableString(params, "destPath") ?: optNullableString(params, "outputPath")
-                val destName = rawDest?.let { p -> java.io.File(p).name.takeIf { it.isNotBlank() } }
-                val explicitDisplayName = optNullableString(params, "displayName")
-                    ?: optNullableString(params, "fileName")
-                    ?: optNullableString(params, "name")
-                    ?: destName
-                val explicitAlbum = optNullableString(params, "album") ?: rawDest?.let { p ->
-                    val parent = java.io.File(p).parent?.trim('/')
-                    if (!parent.isNullOrBlank() && !p.startsWith("/") && !parent.contains("..")) {
-                        parent.substringAfterLast('/')
-                    } else {
-                        null
-                    }
-                }
-                val src = resolveMediaSourceParam(params)
-                if (params.optBoolean("async", false)) {
-                    MediaLibraryEngine.startSaveToGalleryJob(
+                // --- Media Library (MediaStore + ImageDecoder) ---
+                "/app/media/find", "/app/media/list" -> withCapability(DeviceCapability.MediaLibrary) {
+                    MediaLibraryEngine.list(
                         context = context,
-                        sourcePath = src,
-                        displayName = explicitDisplayName,
-                        album = explicitAlbum,
+                        type = params.optString("type", "all"),
+                        query = params.optString("query").takeIf { it.isNotBlank() },
+                        album = params.optString("album").takeIf { it.isNotBlank() },
+                        limit = params.optInt("limit", 40),
+                        offset = params.optInt("offset", 0),
                     )
-                } else {
+                }
+                "/app/media/probe", "/app/media/inspect" -> withCapability(DeviceCapability.MediaLibrary) {
+                    MediaLibraryEngine.inspect(context, params.optString("source"))
+                }
+                "/app/media/frames" -> withCapability(DeviceCapability.MediaLibrary) {
+                    val tsJson = params.optJSONArray("timestampsMs")
+                    val timestamps = ArrayList<Long>()
+                    if (tsJson != null) {
+                        for (i in 0 until tsJson.length()) timestamps.add(tsJson.optLong(i, 0L))
+                    }
+                    MediaLibraryEngine.extractFrames(
+                        context = context,
+                        source = params.optString("source"),
+                        timestampsMs = timestamps,
+                        intervalMs = params.optLong("intervalMs", 0L),
+                        exact = params.optBoolean("exact", false),
+                        maxWidth = params.optInt("maxWidth", 720),
+                        outputDir = params.optString("outputDir").takeIf { it.isNotBlank() },
+                        format = params.optString("format", "jpg"),
+                    )
+                }
+                "/app/media/image" -> withCapability(DeviceCapability.MediaLibrary) {
+                    MediaLibraryEngine.processImage(context, params)
+                }
+                "/app/media/import" -> withCapability(DeviceCapability.MediaLibrary) {
+                    MediaLibraryEngine.importToWorkspace(
+                        context = context,
+                        sourceUri = params.optString("uri").ifBlank { params.optString("source") },
+                        destPath = params.optString("destPath").takeIf { it.isNotBlank() },
+                    )
+                }
+                "/app/media/save" -> withCapability(DeviceCapability.MediaLibrary) {
                     MediaLibraryEngine.saveToGallery(
                         context = context,
-                        sourcePath = src,
-                        displayName = explicitDisplayName,
-                        album = explicitAlbum,
+                        sourcePath = params.optString("path").ifBlank { params.optString("source") },
+                        displayName = params.optString("displayName").takeIf { it.isNotBlank() },
+                        album = params.optString("album").takeIf { it.isNotBlank() },
                     )
                 }
-            }
-            "/app/media/analyze_audio" -> withCapability(DeviceCapability.MediaLibrary) {
-                val source = resolveMediaSourceParam(params)
-                val project = optNullableString(params, "project")
-                val hasExplicitDetailFlag =
-                    (params.has("summary") && !params.isNull("summary")) ||
-                        (params.has("includeBeats") && !params.isNull("includeBeats")) ||
-                        (params.has("includeOnsets") && !params.isNull("includeOnsets")) ||
-                        (params.has("includeWaveform") && !params.isNull("includeWaveform")) ||
-                        (params.has("maxBeats") && !params.isNull("maxBeats")) ||
-                        (params.has("maxOnsets") && !params.isNull("maxOnsets"))
-                // Default to compact summary to prevent flooding agent context with thousands of raw beat timestamps;
-                // callers needing full arrays can pass summary=false, includeBeats=true, or project="film.pi-doc.json".
-                val summary = if (params.has("summary") && !params.isNull("summary")) {
-                    params.optBoolean("summary", false)
-                } else {
-                    !hasExplicitDetailFlag
-                }
-                val maxBeats = if (params.has("maxBeats") && !params.isNull("maxBeats")) params.optInt("maxBeats", 0) else null
-                val maxOnsets = if (params.has("maxOnsets") && !params.isNull("maxOnsets")) params.optInt("maxOnsets", 0) else null
-                val includeBeats = if (params.has("includeBeats") && !params.isNull("includeBeats")) {
-                    params.optBoolean("includeBeats", !summary)
-                } else if (maxBeats != null) {
-                    true
-                } else {
-                    !summary
-                }
-                val includeOnsets = if (params.has("includeOnsets") && !params.isNull("includeOnsets")) {
-                    params.optBoolean("includeOnsets", !summary)
-                } else if (maxOnsets != null) {
-                    true
-                } else {
-                    !summary
-                }
-                val includeWaveform = if (params.has("includeWaveform") && !params.isNull("includeWaveform")) {
-                    params.optBoolean("includeWaveform", !summary)
-                } else {
-                    !summary
-                }
-                val speechDetectionMode = optNullableString(params, "speechDetectionMode") ?: "auto"
-                val report = app.pi.bridge.media.MediaAnalyzerEngine.analyzeAudio(
-                    context = context,
-                    source = source,
-                    startMs = if (params.has("startMs") && !params.isNull("startMs")) params.optLong("startMs", -1L) else -1L,
-                    endMs = if (params.has("endMs") && !params.isNull("endMs")) params.optLong("endMs", -1L) else -1L,
-                    silenceThresholdDb = params.optDouble("silenceThresholdDb", -38.0),
-                    minSilenceMs = params.optLong("minSilenceMs", 350L),
-                    paddingMs = params.optLong("paddingMs", 60L),
-                    waveformBuckets = params.optInt("waveformBuckets", 96),
-                    computeBeats = params.optBoolean("computeBeats", true),
-                    speechDetectionMode = speechDetectionMode,
-                )
-                val includeTimeline = params.optBoolean("timeline", false) ||
-                    params.optBoolean("includeTimeline", false) ||
-                    params.optBoolean("audioScan", false)
-                val out = report.toJson(
-                    summary = summary,
-                    maxBeats = maxBeats,
-                    maxOnsets = maxOnsets,
-                    includeBeats = includeBeats,
-                    includeOnsets = includeOnsets,
-                    includeWaveform = includeWaveform,
-                    includeTimeline = includeTimeline,
-                ).put("source", source)
-                if (project != null) {
-                    val fullPayload = report.toJson(summary = false)
-                    val savedFile = app.pi.bridge.media.CompositionProjectStore.upsertPiDocAsset(
-                        context = context,
-                        projectPath = project,
-                        assetKey = source,
-                        assetInfo = fullPayload,
-                        section = "audioAnalysis",
-                    )
-                    out.put("projectSaved", MediaPathResolver.toGuestPath(context, savedFile))
-                }
-                out
-            }
-            "/app/media/scan" -> withCapability(DeviceCapability.MediaLibrary) {
-                val rawStep = params.opt("stepMs")
-                val stepMs = when {
-                    rawStep is String && rawStep.equals("everyFrame", ignoreCase = true) -> 0L
-                    rawStep is Number -> rawStep.toLong().coerceAtLeast(0L)
-                    else -> 33L
-                }
-                val detArr = params.optJSONArray("detectors")
-                val detectors = if (detArr != null) {
-                    val s = LinkedHashSet<String>()
-                    for (i in 0 until detArr.length()) {
-                        val v = detArr.optString(i, "").trim().lowercase()
-                        if (v.isNotEmpty()) s.add(v)
-                    }
-                    s
-                } else {
-                    setOf("black", "freeze", "scene")
-                }
-                val maxW = if (params.has("maxWidth") && !params.isNull("maxWidth")) {
-                    params.optInt("maxWidth", 480)
-                } else {
-                    480
-                }
-                app.pi.bridge.media.MediaAnalyzerEngine.scanVideo(
-                    context = context,
-                    source = resolveMediaSourceParam(params),
-                    stepMs = stepMs,
-                    regionSpec = params.opt("region"),
-                    maxWidth = maxW,
-                    detectors = detectors,
-                    zThreshold = params.optDouble("zThreshold", 3.5),
-                    startMs = if (params.has("startMs") && !params.isNull("startMs")) params.optLong("startMs", -1L) else -1L,
-                    endMs = if (params.has("endMs") && !params.isNull("endMs")) params.optLong("endMs", -1L) else -1L,
-                    darkThreshold = params.optInt("darkThreshold", 16),
-                    brightThreshold = params.optInt("brightThreshold", 240),
-                    blackLumaThreshold = params.optDouble("blackLumaThreshold", 12.0),
-                    minBlackMs = params.optLong("minBlackMs", 250L),
-                    freezeDiffThreshold = params.optDouble("freezeDiffThreshold", 0.8),
-                    minFreezeMs = params.optLong("minFreezeMs", 400L),
-                    sceneDiffThreshold = params.optDouble("sceneDiffThreshold", 18.0),
-                    minShotMs = params.optLong("minShotMs", 500L),
-                )
-            }
-            "/app/media/contact_sheet" -> withCapability(DeviceCapability.MediaLibrary) {
-                val sourcesArr = params.optJSONArray("sources")
-                val sourcesList = ArrayList<String>()
-                if (sourcesArr != null) {
-                    for (i in 0 until sourcesArr.length()) {
-                        if (!sourcesArr.isNull(i)) {
-                            val s = sourcesArr.optString(i, "").trim()
-                            if (s.isNotEmpty()) sourcesList.add(s)
-                        }
-                    }
-                }
-                val showTimestamps = when {
-                    params.has("showTimestamps") && !params.isNull("showTimestamps") -> params.optBoolean("showTimestamps", true)
-                    params.has("showLabels") && !params.isNull("showLabels") -> params.optBoolean("showLabels", true)
-                    params.has("timestamps") && !params.isNull("timestamps") -> params.optBoolean("timestamps", true)
-                    else -> true
-                }
-                if (sourcesList.isNotEmpty()) {
-                    app.pi.bridge.media.MediaAnalyzerEngine.generateBatchContactSheet(
-                        context = context,
-                        sources = sourcesList,
-                        framesPerSource = params.optInt("framesPerSource", 1),
-                        columns = if (params.has("columns") && !params.isNull("columns")) params.optInt("columns", 0) else 0,
-                        tileWidth = params.optInt("tileWidth", 240),
-                        showTimestamps = showTimestamps,
-                        format = optNullableString(params, "format") ?: "jpg",
-                        quality = params.optInt("quality", 86),
-                        outputPath = optNullableString(params, "outputPath"),
-                    )
-                } else {
-                    val tsArr = params.optJSONArray("timestampsMs")
-                    val tsList = ArrayList<Long>()
-                    if (tsArr != null) {
-                        for (i in 0 until tsArr.length()) tsList.add(tsArr.optLong(i, 0L))
-                    }
-                    app.pi.bridge.media.MediaAnalyzerEngine.generateContactSheet(
-                        context = context,
-                        source = resolveMediaSourceParam(params),
-                        columns = params.optInt("columns", 4),
-                        rows = params.optInt("rows", 4),
-                        tileWidth = params.optInt("tileWidth", 320),
-                        startMs = params.optLong("startMs", 0L),
-                        endMs = params.optLong("endMs", -1L),
-                        timestampsMs = tsList,
-                        showTimestamps = showTimestamps,
-                        exact = if (params.has("exact") && !params.isNull("exact")) params.optBoolean("exact", false) else tsList.isNotEmpty(),
-                        format = optNullableString(params, "format") ?: "jpg",
-                        quality = params.optInt("quality", 86),
-                        outputPath = optNullableString(params, "outputPath"),
-                    )
-                }
-            }
-            "/app/media/scene_cuts" -> withCapability(DeviceCapability.MediaLibrary) {
-                val showTimestamps = when {
-                    params.has("showTimestamps") && !params.isNull("showTimestamps") -> params.optBoolean("showTimestamps", true)
-                    params.has("showLabels") && !params.isNull("showLabels") -> params.optBoolean("showLabels", true)
-                    else -> true
-                }
-                app.pi.bridge.media.MediaAnalyzerEngine.detectSceneCuts(
-                    context = context,
-                    source = resolveMediaSourceParam(params),
-                    sampleIntervalMs = params.optLong("sampleIntervalMs", 0L),
-                    threshold = params.optDouble("threshold", 0.36),
-                    minShotDurationMs = params.optLong("minShotDurationMs", 800L),
-                    maxSamples = params.optInt("maxSamples", 180),
-                    generateSheet = params.optBoolean("contactSheet", false),
-                    showTimestamps = showTimestamps,
-                    exact = if (params.has("exact") && !params.isNull("exact")) params.optBoolean("exact", false) else null,
-                    columns = if (params.has("columns") && !params.isNull("columns")) params.optInt("columns", 0) else 0,
-                    tileWidth = params.optInt("tileWidth", 320),
-                    format = optNullableString(params, "format") ?: "jpg",
-                    quality = params.optInt("quality", 86),
-                    outputPath = optNullableString(params, "outputPath"),
-                )
-            }
 
-            // --- VideoEngine (Media3 Transformer + GLSL GlEffect) ---
-            "/app/video/compose" -> withCapability(DeviceCapability.VideoEngine) {
-                VideoComposeEngine.startCompose(context, params)
-            }
+                // --- HyperFrames Native Producer (Media3 + WebView + MediaCodec) ---
+                "/app/render/check" -> withCapability(DeviceCapability.VideoEngine) {
+                    PiFrameProducer.check(context, params)
+                }
+                "/app/render/still" -> withCapability(DeviceCapability.VideoEngine) {
+                    PiFrameProducer.startRender(context, "still", params)
+                }
+                "/app/render/preview" -> withCapability(DeviceCapability.VideoEngine) {
+                    PiFrameProducer.startRender(context, "preview", params)
+                }
+                "/app/render/video" -> withCapability(DeviceCapability.VideoEngine) {
+                    PiFrameProducer.startRender(context, "video", params)
+                }
 
-            // --- GpuRenderer (WebView + EGL/MediaCodec & AGSL RuntimeShader) ---
-            "/app/render/web" -> withCapability(DeviceCapability.GpuRenderer) {
-                GpuRenderEngine.startWebRender(context, params)
-            }
-            "/app/render/shader" -> withCapability(DeviceCapability.GpuRenderer) {
-                GpuRenderEngine.startShaderRender(context, params)
-            }
-
-                // --- Headless Browser Sessions (WebView + ProfileStore + WebMessageListener) ---
+                // --- Persistent Headless WebView Browser ---
                 "/app/browser/open" -> withCapability(DeviceCapability.GpuRenderer) {
                     HeadlessBrowserEngine.open(context, params)
                 }
@@ -576,14 +143,12 @@ class DeviceBridgeRouter(
                     BridgeHttpResponse.okRaw(JSONObject().put("closed", closed))
                 }
 
-                // --- Shizuku Official UserService (uid=2000 / root) ---
+                // --- Shizuku Device Shell ---
                 "/app/shizuku/status" -> BridgeHttpResponse.okRaw(DeviceShizuku.status(context))
                 "/app/shizuku/exec" -> withCapability(DeviceCapability.ShizukuShell) {
                     val command = params.optString("command").trim()
                     if (command.isEmpty()) {
-                        throw DeviceActionException(
-                            DeviceDenial(DeviceDenial.BAD_REQUEST, "shizuku/exec 缺少必填参数 command"),
-                        )
+                        throw DeviceActionException(DeviceDenial(DeviceDenial.BAD_REQUEST, "shizuku/exec 缺少必填参数 command"))
                     }
                     val cwd = params.optString("cwd").takeIf { it.isNotBlank() }
                     val stdin = if (params.has("stdin") && !params.isNull("stdin")) params.optString("stdin") else null
@@ -619,23 +184,25 @@ class DeviceBridgeRouter(
                 )
                 "/app/jobs/status" -> {
                     val jobId = params.optString("jobId").trim()
-                    if (jobId.isEmpty()) {
-                        throw DeviceActionException(DeviceDenial(DeviceDenial.BAD_REQUEST, "缺少 jobId 参数。"))
-                    }
                     val job = MediaJobManager.get(jobId)
                         ?: throw DeviceActionException(DeviceDenial(DeviceDenial.NOT_FOUND, "找不到任务：$jobId"))
                     BridgeHttpResponse.okRaw(job.toJson())
                 }
                 "/app/jobs/cancel" -> {
                     val jobId = params.optString("jobId").trim()
-                    if (jobId.isEmpty()) {
-                        throw DeviceActionException(DeviceDenial(DeviceDenial.BAD_REQUEST, "缺少 jobId 参数。"))
-                    }
                     BridgeHttpResponse.okRaw(MediaJobManager.cancel(jobId))
                 }
 
-            else -> BridgeHttpResponse.denial(
-                DeviceDenial(DeviceDenial.NOT_FOUND, "未知端点：$path"),
+                else -> BridgeHttpResponse.denial(DeviceDenial(DeviceDenial.NOT_FOUND, "未知端点：$path"))
+            }
+        } catch (error: DeviceActionException) {
+            BridgeHttpResponse.denial(error.denial)
+        } catch (error: Exception) {
+            BridgeHttpResponse.denial(
+                DeviceDenial(
+                    code = DeviceDenial.ERROR,
+                    reason = "${error::class.java.simpleName}: ${error.message ?: "内部错误"}",
+                ),
             )
         }
     }
@@ -651,26 +218,14 @@ class DeviceBridgeRouter(
     }
 
     private fun health(): JSONObject = JSONObject().apply {
-        val activeTokenFile = runCatching {
-            app.pi.runtime.PiPaths(
-                filesDir = context.filesDir,
-                nativeLibDir = java.io.File(context.applicationInfo.nativeLibraryDir),
-            ).layout().guestBridgeFile
-        }.getOrDefault(tokenFileLabel)
-        val liveWorkspace = MediaPathResolver.currentRequestCwd()
-            ?.let { MediaPathResolver.toGuestPath(context, java.io.File(it)) }
-            ?: runCatching { DeviceWorkspace.resolveGuestPath(context) }.getOrDefault(DeviceWorkspace.guestPath())
         put("ok", true)
         put("service", "pi-android-media-bridge")
         put("version", BRIDGE_VERSION)
         put("port", port)
-        put("tokenFile", activeTokenFile)
+        put("tokenFile", tokenFileLabel)
         put("sdkInt", Build.VERSION.SDK_INT)
-        put("agslSupported", store.supportsAgsl())
         put("mediaReadGranted", store.hasMediaReadPermission())
-        put("mediaFullGranted", store.hasFullMediaReadPermission())
-        put("shizuku", DeviceShizuku.status(context))
-        put("workspace", liveWorkspace)
+        put("workspace", DeviceWorkspace.guestPath())
         put("capabilities", capabilityArray())
         DeviceBridgeController.lastUnpairedReport()?.let { put("lastUnpaired", it) }
     }
@@ -705,21 +260,16 @@ class DeviceBridgeRouter(
             "/app/health",
             "/app/capabilities",
             "/app/audit",
-            "/app/media/list",
-            "/app/media/albums",
-            "/app/media/inspect",
-            "/app/media/exif",
+            "/app/media/find",
+            "/app/media/probe",
             "/app/media/frames",
-            "/app/media/strip",
-            "/app/media/analyze_audio",
-            "/app/media/contact_sheet",
-            "/app/media/scene_cuts",
-            "/app/media/scan",
+            "/app/media/image",
             "/app/media/import",
             "/app/media/save",
-            "/app/video/compose",
-            "/app/render/web",
-            "/app/render/shader",
+            "/app/render/check",
+            "/app/render/still",
+            "/app/render/preview",
+            "/app/render/video",
             "/app/browser/open",
             "/app/browser/eval",
             "/app/browser/click",
@@ -742,26 +292,5 @@ class DeviceBridgeRouter(
             "/app/jobs/status",
             "/app/jobs/cancel",
         )
-
-        internal fun optNullableString(obj: JSONObject, key: String): String? {
-            if (!obj.has(key) || obj.isNull(key)) return null
-            return obj.optString(key, "").trim().takeIf { it.isNotEmpty() }
-        }
-
-        /**
-         * Unified input locator resolution across all `media_library` actions (`inspect`, `exif`,
-         * `frames`, `import`, `save`), accepting `source`, `path`, or `uri` interchangeably.
-         */
-        internal fun resolveMediaSourceParam(params: JSONObject): String =
-            resolveMediaSource(
-                source = optNullableString(params, "source"),
-                path = optNullableString(params, "path"),
-                uri = optNullableString(params, "uri"),
-            )
-
-        internal fun resolveMediaSource(source: String?, path: String?, uri: String?): String =
-            source?.trim().orEmpty()
-                .ifEmpty { path?.trim().orEmpty() }
-                .ifEmpty { uri?.trim().orEmpty() }
     }
 }

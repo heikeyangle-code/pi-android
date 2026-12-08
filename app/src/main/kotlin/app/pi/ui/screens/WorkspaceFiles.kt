@@ -235,7 +235,6 @@ internal object WorkspaceFiles {
         if (suffix == "svg") return WorkspaceEntryKind.Svg
         if (suffix == "pdf") return WorkspaceEntryKind.Pdf
         if (suffix in IMAGE_SUFFIXES) return WorkspaceEntryKind.Image
-        if (app.pi.bridge.media.CompositionDraftStore.isCompositionDraftFile(name)) return WorkspaceEntryKind.Media
         if (suffix in MEDIA_SUFFIXES) return WorkspaceEntryKind.Media
         if (suffix == "html" || suffix == "htm") return WorkspaceEntryKind.Html
         if (suffix in ZIP_READABLE_ARCHIVE_SUFFIXES) return WorkspaceEntryKind.Archive

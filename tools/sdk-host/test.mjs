@@ -1887,12 +1887,10 @@ try {
       const activeTools = bOpen.data?.state?.tools?.active ?? [];
       expect(
         "bundle 从 device-bridge.json 快照零 HTTP 激活对应媒体工具（deferred 工具不常驻）",
-        activeTools.includes("media_library") &&
-          activeTools.includes("video_compose") &&
+        activeTools.includes("media") &&
+          activeTools.includes("render") &&
           !activeTools.includes("android_shizuku") &&
-          !activeTools.includes("web_browser") &&
-          !activeTools.includes("web_render") &&
-          !activeTools.includes("shader_render"),
+          !activeTools.includes("web_browser"),
         JSON.stringify(activeTools),
       );
       const bLoaded = await b.call("resources.loaded", {}, 15000);

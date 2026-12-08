@@ -98,8 +98,6 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.transformer.CompositionPlayer
 import app.pi.bridge.AppFileExport
 import app.pi.bridge.MediaLibraryEngine
-import app.pi.bridge.media.CompositionDraftStore
-import app.pi.bridge.media.MediaAnalyzerEngine
 import app.pi.i18n.tr
 import app.pi.ui.components.ConfigurePiDialogWindow
 import app.pi.ui.components.PiSlider
@@ -139,7 +137,6 @@ private val CINEMA_FG = Color(0xFFF3F4F6)
 private val CINEMA_MUTED = Color(0xFF9CA3AF)
 
 internal fun isPlayableMediaPath(path: String): Boolean {
-    if (CompositionDraftStore.isCompositionDraftFile(path)) return true
     val ext = path.substringAfterLast('.', "").lowercase(Locale.US)
     return ext in PLAYABLE_VIDEO_EXTS || ext in PLAYABLE_AUDIO_EXTS
 }
@@ -260,7 +257,7 @@ internal fun PiInlineMediaCard(
     val haptic = LocalHapticFeedback.current
     val palette = PiTheme.palette
     val scope = rememberCoroutineScope()
-    val isDraft = remember(file.name) { CompositionDraftStore.isCompositionDraftFile(file.name) }
+    val isDraft = false
     val isAudio = remember(file.name) { !isDraft && isAudioOnlyMediaPath(file.name) }
     var openPlayer by remember(file.absolutePath) { mutableStateOf(false) }
 
@@ -527,7 +524,7 @@ internal fun PiMediaPlayerDialog(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val haptic = LocalHapticFeedback.current
-    val isDraft = remember(file.name) { CompositionDraftStore.isCompositionDraftFile(file.name) }
+    val isDraft = false
     val isAudio = remember(file.name) { !isDraft && isAudioOnlyMediaPath(file.name) }
     val darkCinema = !isAudio
     val sizeLabel = remember(file.absolutePath, file.length()) { formatFileBytes(file.length()) }
@@ -727,7 +724,7 @@ internal fun PiMediaPlayerSurface(
     val lifecycleOwner = LocalLifecycleOwner.current
     val haptic = LocalHapticFeedback.current
     val palette = PiTheme.palette
-    val isDraft = remember(file.name) { CompositionDraftStore.isCompositionDraftFile(file.name) }
+    val isDraft = false
     val isAudioOnly = remember(file.name) { !isDraft && isAudioOnlyMediaPath(file.name) }
     val darkStage = !isAudioOnly
 
@@ -751,7 +748,6 @@ internal fun PiMediaPlayerSurface(
     var showHud by remember(file.absolutePath) { mutableStateOf(false) }
     var hudSummary by remember(file.absolutePath) { mutableStateOf("") }
     var audioWaveform by remember(file.absolutePath) { mutableStateOf<List<Float>>(emptyList()) }
-    var draftHandle by remember(file.absolutePath) { mutableStateOf<CompositionDraftStore.PreviewCompositionHandle?>(null) }
 
     val player: Player = remember(file.absolutePath) {
         val audioAttrs = AudioAttributes.Builder()
@@ -778,46 +774,6 @@ internal fun PiMediaPlayerSurface(
                     playWhenReady = autoPlay
                     prepare()
                 }
-        }
-    }
-
-    // Hydrate real-time CompositionPlayer draft asynchronously on IO
-    LaunchedEffect(file.absolutePath, player, isDraft) {
-        if (!isDraft) return@LaunchedEffect
-        val compPlayer = player as? CompositionPlayer ?: return@LaunchedEffect
-        isBuffering = true
-        val handleRef = AtomicReference<CompositionDraftStore.PreviewCompositionHandle?>(null)
-        try {
-            val loaded = withContext(Dispatchers.IO) {
-                runCatching {
-                    CompositionDraftStore.loadForCompositionPlayer(context.applicationContext, file).also {
-                        handleRef.set(it)
-                    }
-                }
-            }
-            if (!isActive) {
-                handleRef.getAndSet(null)?.releaseBitmaps()
-                return@LaunchedEffect
-            }
-            loaded.onSuccess { handle ->
-                handleRef.set(null)
-                draftHandle?.releaseBitmaps()
-                draftHandle = handle
-                if (handle.estimatedDurationMs > 0L) durationMs = handle.estimatedDurationMs
-                if (handle.width > 0 && handle.height > 0) {
-                    videoAspect = (handle.width.toFloat() / handle.height.toFloat()).coerceIn(0.4f, 2.5f)
-                }
-                compPlayer.setComposition(handle.composition)
-                compPlayer.prepare()
-                if (autoPlay) compPlayer.play()
-                isBuffering = false
-            }.onFailure { err ->
-                isBuffering = false
-                errorMessage = err.message ?: tr("无法加载实时合成草稿", "Unable to load live composition draft")
-            }
-        } catch (cancel: CancellationException) {
-            handleRef.getAndSet(null)?.releaseBitmaps()
-            throw cancel
         }
     }
 
@@ -851,17 +807,11 @@ internal fun PiMediaPlayerSurface(
         try {
             val peaks = withContext(Dispatchers.IO) {
                 runCatching {
-                    MediaAnalyzerEngine.analyzeAudio(
+                    MediaLibraryEngine.extractAudioWaveformPeaks(
                         context = context.applicationContext,
                         source = file.absolutePath,
-                        waveformBuckets = 48,
-                        computeBeats = false,
-                        cancelSignal = cancelSignal,
-                        onCancelAction = { fn ->
-                            cancelHook.set(fn)
-                            if (cancelSignal.get()) fn?.invoke()
-                        },
-                    ).waveformPeaks
+                        buckets = 48,
+                    )
                 }.getOrDefault(emptyList())
             }
             if (isActive && !cancelSignal.get()) {
@@ -937,8 +887,6 @@ internal fun PiMediaPlayerSurface(
         onDispose {
             player.removeListener(listener)
             runCatching { player.release() }
-            draftHandle?.releaseBitmaps()
-            draftHandle = null
         }
     }
 
@@ -1261,8 +1209,7 @@ internal fun PiMediaPlayerSurface(
 
                     if (showHud && (hudSummary.isNotEmpty() || isDraft)) {
                         val hudLine = hudSummary.ifEmpty {
-                            val h = draftHandle
-                            if (h != null) "${h.width}×${h.height} · CompositionPlayer" else formatFileBytes(file.length())
+                            formatFileBytes(file.length())
                         }
                         Surface(
                             color = Color.Black.copy(alpha = 0.68f),
