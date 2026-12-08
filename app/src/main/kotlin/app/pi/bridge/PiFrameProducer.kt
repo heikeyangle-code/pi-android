@@ -3,12 +3,15 @@ package app.pi.bridge
 import android.annotation.SuppressLint
 import android.app.Presentation
 import android.content.Context
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.PixelFormat
+import android.graphics.drawable.ColorDrawable
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
+import android.util.DisplayMetrics
 import android.media.ImageReader
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
@@ -20,13 +23,19 @@ import android.os.Handler
 import android.os.Looper
 import android.view.Surface
 import android.view.View
+import android.view.ViewGroup
+import android.view.WindowManager
 import android.webkit.ConsoleMessage
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.FrameLayout
+import app.pi.PiActivityTracker
 import androidx.annotation.OptIn
 import androidx.media3.common.C
 import androidx.media3.common.Effect
@@ -696,13 +705,13 @@ object PiFrameProducer {
                 val tMs = ptsUs / 1000L
 
                 if (zeroCopyUsed) {
+                    val (prevSeq, latch) = extInput.armWaiter()
                     val unchanged = hasDrawnFirst && seekHyperFrames(host.webView, tMs)
                     if (unchanged) {
                         dedupHits++
                         // Zero-copy GPU texture reuse: blit the already-bound OES frame directly.
                         blitter.drawExternalTexture(extInput, ptsUs)
                     } else {
-                        val (prevSeq, latch) = extInput.armWaiter()
                         if (!hasDrawnFirst) seekHyperFrames(host.webView, tMs)
                         waitVisualCommit(host.webView)
                         mainHandler.post { host.webView.invalidate() }
@@ -767,6 +776,14 @@ object PiFrameProducer {
         val isHardware: Boolean get() = virtualDisplay != null
     }
 
+    private fun createPinnedDensityContext(base: Context, densityDpi: Int): Context {
+        val cfg = Configuration(base.resources.configuration).apply {
+            this.densityDpi = densityDpi
+            fontScale = 1.0f
+        }
+        return base.createConfigurationContext(cfg)
+    }
+
     @SuppressLint("SetJavaScriptEnabled")
     private fun createWebHost(
         context: Context,
@@ -783,91 +800,169 @@ object PiFrameProducer {
         val errRef = AtomicReference<String?>()
 
         mainHandler.post {
+            val appContext = context.applicationContext
+            val activeActivity = PiActivityTracker.currentActivity()
+            val densityDpi = DisplayMetrics.DENSITY_DEFAULT
+            var vDisplay: VirtualDisplay? = null
+            var presentation: Presentation? = null
+            var reader: ImageReader? = null
+            var wv: WebView? = null
+
             try {
-                val appContext = context.applicationContext
-                var vDisplay: VirtualDisplay? = null
-                var presentation: Presentation? = null
-                var reader: ImageReader? = null
-                var displayCtx: Context = appContext
+                var displayCtx: Context = createPinnedDensityContext(appContext, densityDpi)
 
-                runCatching {
-                    val dm = appContext.getSystemService(Context.DISPLAY_SERVICE) as DisplayManager
-                    val targetSurface: Surface = if (externalSurface != null) {
-                        externalSurface
-                    } else {
-                        val imgReader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 3)
-                        reader = imgReader
-                        imgReader.surface
-                    }
-                    val vd = dm.createVirtualDisplay(
-                        "pi-hf-${System.nanoTime()}",
-                        width,
-                        height,
-                        160,
-                        targetSurface,
-                        DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY,
-                    )
-                    if (vd != null) {
-                        vDisplay = vd
-                        displayCtx = appContext.createDisplayContext(vd.display)
-                    } else {
-                        reader?.close()
+                if (activeActivity != null) {
+                    runCatching {
+                        val dm = appContext.getSystemService(Context.DISPLAY_SERVICE) as DisplayManager
+                        val targetSurface: Surface = if (externalSurface != null) {
+                            externalSurface
+                        } else {
+                            val imgReader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 3)
+                            reader = imgReader
+                            imgReader.surface
+                        }
+                        val vd = dm.createVirtualDisplay(
+                            "pi-hf-${System.nanoTime()}",
+                            width,
+                            height,
+                            densityDpi,
+                            targetSurface,
+                            DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY,
+                        )
+                        if (vd != null) {
+                            vDisplay = vd
+                            displayCtx = createPinnedDensityContext(activeActivity.createDisplayContext(vd.display), densityDpi)
+                        } else {
+                            runCatching { reader?.close() }
+                            reader = null
+                        }
+                    }.onFailure {
+                        runCatching { reader?.close() }
+                        runCatching { vDisplay?.release() }
                         reader = null
+                        vDisplay = null
+                        displayCtx = createPinnedDensityContext(appContext, densityDpi)
                     }
                 }
 
-                val wv = WebView(displayCtx)
-                if (vDisplay == null) wv.setLayerType(View.LAYER_TYPE_SOFTWARE, null)
-                wv.setBackgroundColor(if (transparent) Color.TRANSPARENT else Color.BLACK)
-                wv.settings.apply {
-                    javaScriptEnabled = true
-                    domStorageEnabled = true
-                    mediaPlaybackRequiresUserGesture = false
-                    cacheMode = WebSettings.LOAD_NO_CACHE
-                    useWideViewPort = true
-                    loadWithOverviewMode = true
-                }
-                wv.webChromeClient = object : WebChromeClient() {
-                    override fun onConsoleMessage(msg: ConsoleMessage): Boolean = true
-                }
-                wv.webViewClient = object : WebViewClient() {
-                    override fun shouldInterceptRequest(
-                        view: WebView,
-                        request: WebResourceRequest,
-                    ): WebResourceResponse? = WebViewLocalMediaResponder.intercept(
-                        context = appContext,
-                        request = request,
-                        baseDir = baseDir,
-                        allowLocalMedia = true,
-                    )
+                fun configureWebView(target: WebView, isSoftware: Boolean) {
+                    if (isSoftware) {
+                        target.setLayerType(View.LAYER_TYPE_SOFTWARE, null)
+                    }
+                    target.setBackgroundColor(if (transparent) Color.TRANSPARENT else Color.BLACK)
+                    target.isVerticalScrollBarEnabled = false
+                    target.isHorizontalScrollBarEnabled = false
+                    target.overScrollMode = View.OVER_SCROLL_NEVER
+                    target.settings.apply {
+                        javaScriptEnabled = true
+                        domStorageEnabled = true
+                        mediaPlaybackRequiresUserGesture = false
+                        allowContentAccess = false
+                        allowFileAccess = false
+                        cacheMode = WebSettings.LOAD_NO_CACHE
+                        useWideViewPort = false
+                        loadWithOverviewMode = false
+                        layoutAlgorithm = WebSettings.LayoutAlgorithm.NORMAL
+                        textZoom = 100
+                        setSupportZoom(false)
+                        builtInZoomControls = false
+                    }
+                    target.webChromeClient = object : WebChromeClient() {
+                        override fun onConsoleMessage(msg: ConsoleMessage): Boolean = true
+                    }
+                    target.webViewClient = object : WebViewClient() {
+                        override fun shouldInterceptRequest(
+                            view: WebView,
+                            request: WebResourceRequest,
+                        ): WebResourceResponse? = WebViewLocalMediaResponder.intercept(
+                            context = appContext,
+                            request = request,
+                            baseDir = baseDir,
+                            allowLocalMedia = true,
+                        )
 
-                    override fun onPageFinished(view: WebView, url: String?) {
-                        loadLatch.countDown()
+                        override fun onPageFinished(view: WebView, url: String?) {
+                            loadLatch.countDown()
+                        }
+
+                        override fun onReceivedError(
+                            view: WebView,
+                            request: WebResourceRequest,
+                            error: WebResourceError,
+                        ) {
+                            if (request.isForMainFrame) {
+                                errRef.compareAndSet(null, "页面加载失败（${error.errorCode}）：${error.description}")
+                                loadLatch.countDown()
+                            }
+                        }
+
+                        override fun onRenderProcessGone(
+                            view: WebView,
+                            detail: RenderProcessGoneDetail,
+                        ): Boolean {
+                            errRef.compareAndSet(null, "WebView 渲染进程异常终止（didCrash=${detail.didCrash()}）。")
+                            loadLatch.countDown()
+                            return true
+                        }
                     }
                 }
 
-                if (vDisplay != null) {
-                    val pres = object : Presentation(displayCtx, vDisplay!!.display) {}
-                    pres.setContentView(wv)
-                    runCatching { pres.show() }
-                    presentation = pres
-                } else {
+                fun layoutSoftware(target: WebView) {
                     val wSpec = View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY)
                     val hSpec = View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY)
-                    wv.measure(wSpec, hSpec)
-                    wv.layout(0, 0, width, height)
+                    target.measure(wSpec, hSpec)
+                    target.layout(0, 0, width, height)
                 }
 
-                hostRef.set(OffscreenWebHost(wv, vDisplay, presentation, reader))
+                var webView = WebView(displayCtx)
+                configureWebView(webView, isSoftware = vDisplay == null)
+
+                if (vDisplay != null && activeActivity != null) {
+                    val pres = object : Presentation(activeActivity, vDisplay!!.display) {}
+                    pres.window?.apply {
+                        setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+                        setFormat(PixelFormat.TRANSLUCENT)
+                        clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+                    }
+                    val container = FrameLayout(displayCtx).apply {
+                        setBackgroundColor(if (transparent) Color.TRANSPARENT else Color.BLACK)
+                        clipChildren = true
+                        clipToPadding = true
+                        addView(webView, FrameLayout.LayoutParams(width, height))
+                    }
+                    pres.setContentView(container)
+                    val shown = runCatching { pres.show() }.isSuccess
+                    if (shown) {
+                        presentation = pres
+                    } else {
+                        runCatching { pres.dismiss() }
+                        runCatching { (webView.parent as? ViewGroup)?.removeView(webView) }
+                        runCatching { webView.destroy() }
+                        runCatching { vDisplay?.release() }
+                        runCatching { reader?.close() }
+                        vDisplay = null
+                        reader = null
+                        val swCtx = createPinnedDensityContext(appContext, densityDpi)
+                        webView = WebView(swCtx)
+                        configureWebView(webView, isSoftware = true)
+                        layoutSoftware(webView)
+                    }
+                } else {
+                    layoutSoftware(webView)
+                }
+
+                wv = webView
+                hostRef.set(OffscreenWebHost(webView, vDisplay, presentation, reader))
 
                 val injectedHtml = injectHyperFramesShim(html, sceneSlots)
-                val baseUrl = if (baseDir != null) {
-                    WebViewLocalMediaResponder.LOCAL_ASSET_PREFIX + baseDir.absolutePath.trimStart('/') + "/"
-                } else {
-                    WebViewLocalMediaResponder.LOCAL_ASSET_PREFIX
-                }
-                wv.loadDataWithBaseURL(baseUrl, injectedHtml, "text/html", "UTF-8", null)
+                val baseUrl = "https://${WebViewLocalMediaResponder.LOCAL_ASSET_DOMAIN}${WebViewLocalMediaResponder.LOCAL_ASSET_PREFIX}"
+                webView.loadDataWithBaseURL(baseUrl, injectedHtml, "text/html", "UTF-8", null)
             } catch (e: Exception) {
+                runCatching { presentation?.dismiss() }
+                runCatching { (wv?.parent as? ViewGroup)?.removeView(wv) }
+                runCatching { wv?.destroy() }
+                runCatching { vDisplay?.release() }
+                runCatching { reader?.close() }
                 errRef.set(e.message ?: "WebView init failed")
                 loadLatch.countDown()
             }
@@ -1056,9 +1151,10 @@ object PiFrameProducer {
         mainHandler.post {
             runCatching { host.webView.stopLoading() }
             runCatching { host.presentation?.dismiss() }
+            runCatching { (host.webView.parent as? ViewGroup)?.removeView(host.webView) }
+            runCatching { host.webView.destroy() }
             runCatching { host.virtualDisplay?.release() }
             runCatching { host.imageReader?.close() }
-            runCatching { host.webView.destroy() }
         }
     }
 
