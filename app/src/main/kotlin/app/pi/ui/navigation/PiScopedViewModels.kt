@@ -51,5 +51,6 @@ class SettingsRouteViewModel(app: Application) : AndroidViewModel(app) {
 
     val theme: StateFlow<PiResolvedTheme> get() = settings.theme
     val themeEntries: StateFlow<List<PiThemeEntry>> get() = settings.themeEntries
+    val storeVersion: StateFlow<Int> get() = settings.storeVersion
     val runtimeSwitch: StateFlow<RuntimeSwitchState> get() = engineRuntime.runtimeSwitch
 }

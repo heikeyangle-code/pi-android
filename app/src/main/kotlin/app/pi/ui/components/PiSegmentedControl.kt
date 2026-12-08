@@ -19,7 +19,8 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -83,17 +84,18 @@ fun PiSegmentedControl(
         val density = LocalDensity.current
         val stepPx = with(density) { (slotWidth + gap).toPx() }
         val thumbOffset = remember(count) { Animatable(if (selectedIdx >= 0) selectedIdx * stepPx else 0f) }
-        var ready by remember(count) { mutableStateOf(false) }
+        var lastSelectedIdx by remember(count) { mutableIntStateOf(-1) }
 
         LaunchedEffect(selectedIdx, stepPx) {
             if (selectedIdx < 0) return@LaunchedEffect
             val targetPx = selectedIdx * stepPx
-            if (!ready) {
+            if (lastSelectedIdx < 0 || lastSelectedIdx == selectedIdx) {
+                // First layout or container width resize: snap cleanly without artificial sliding.
                 thumbOffset.snapTo(targetPx)
-                ready = true
             } else {
                 thumbOffset.animateTo(targetPx, PiMotion.snap())
             }
+            lastSelectedIdx = selectedIdx
         }
 
         if (selectedIdx >= 0) {
@@ -116,6 +118,7 @@ fun PiSegmentedControl(
             horizontalArrangement = Arrangement.spacedBy(gap),
         ) {
             options.forEach { (wire, label) ->
+                key(wire) {
                 val active = wire == selected
                 val interaction = remember { MutableInteractionSource() }
                 Box(
@@ -150,6 +153,7 @@ fun PiSegmentedControl(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
+                }
                 }
             }
         }

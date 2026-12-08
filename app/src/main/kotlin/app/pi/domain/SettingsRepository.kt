@@ -32,6 +32,9 @@ class SettingsRepository(private val app: Application) {
     internal val _themeEntries = MutableStateFlow<List<PiThemeEntry>>(emptyList())
     val themeEntries: StateFlow<List<PiThemeEntry>> = _themeEntries.asStateFlow()
 
+    private val _storeVersion = MutableStateFlow(0)
+    val storeVersion: StateFlow<Int> = _storeVersion.asStateFlow()
+
     fun settingsStore(agentDir: File, workspace: File): PiSettingsStore =
         settingsStoreCache ?: PiSettingsFileStore.forWorkspace(
             agentDir = agentDir,
@@ -45,6 +48,7 @@ class SettingsRepository(private val app: Application) {
 
     fun invalidateCache() {
         settingsStoreCache = null
+        _storeVersion.value = _storeVersion.value + 1
     }
 
     private companion object {

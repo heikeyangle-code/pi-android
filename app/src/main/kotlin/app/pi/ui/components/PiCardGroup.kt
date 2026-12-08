@@ -136,6 +136,7 @@ fun PiCardGroup(
     itemGap: Dp = PiCardGroupMetrics.itemGap,
     outerRadius: Dp = PiCardGroupMetrics.outerRadius,
     innerRadius: Dp = PiCardGroupMetrics.innerRadius,
+    animateSize: Boolean = false,
     content: PiCardGroupScope.() -> Unit,
 ) {
     val scope = PiCardGroupScope().apply(content)
@@ -145,7 +146,9 @@ fun PiCardGroup(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .animateContentSize(animationSpec = PiMotion.gentle()),
+            .then(
+                if (animateSize) Modifier.animateContentSize(animationSpec = PiMotion.gentle()) else Modifier,
+            ),
         verticalArrangement = Arrangement.spacedBy(itemGap),
     ) {
         items.forEachIndexed { index, entry ->
@@ -198,7 +201,7 @@ fun PiCardGroupRow(
 
     if (onClick != null) {
         val interaction = remember { MutableInteractionSource() }
-        val shape = if (lightweight) {
+        val shape = if (lightweight || position == PiCardGroupPosition.Only) {
             piGroupItemShape(position = position, outerRadius = outerRadius, innerRadius = innerRadius)
         } else {
             val pressed by interaction.collectIsPressedAsState()

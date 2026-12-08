@@ -56,11 +56,9 @@ import app.pi.ui.chat.ChatAction
 import app.pi.ui.chat.activity.ActivityDisplayMode
 import app.pi.ui.components.PiDepth
 import app.pi.ui.components.PiGlassSurfaceBackdrop
+import app.pi.ui.components.piFloatingCapsuleShadow
 import app.pi.ui.components.LocalPiSheetDismiss
 import app.pi.ui.components.LocalPiBackdrop
-import androidx.compose.ui.unit.DpOffset
-import androidx.compose.ui.graphics.shadow.Shadow
-import androidx.compose.ui.draw.dropShadow
 import app.pi.ui.components.PiHaptic
 import app.pi.ui.components.PiIcon
 import app.pi.ui.components.PiIconSize
@@ -349,17 +347,12 @@ private fun FloatingTopCapsule(
     val isDark = PiTheme.isDark
     val backdrop = LocalPiBackdrop.current
     val capsuleShape = RoundedCornerShape(21.dp)
-    val shadowRadius = if (isDark) (if (scrolled) 14.dp else 9.dp) else (if (scrolled) 9.dp else 5.dp)
-    val shadowAlpha = if (isDark) (if (scrolled) 0.38f else 0.24f) else (if (scrolled) 0.065f else 0.038f)
+    val shadowIntensity = if (isDark) (if (scrolled) 0.78f else 0.48f) else (if (scrolled) 0.62f else 0.38f)
     Box(
-        modifier = modifier.dropShadow(
+        modifier = modifier.piFloatingCapsuleShadow(
             shape = capsuleShape,
-            shadow = Shadow(
-                radius = shadowRadius,
-                color = Color.Black.copy(alpha = shadowAlpha),
-                spread = 0.dp,
-                offset = DpOffset(0.dp, 1.5.dp),
-            ),
+            isDark = isDark,
+            intensity = shadowIntensity,
         ),
     ) {
         PiGlassSurfaceBackdrop(

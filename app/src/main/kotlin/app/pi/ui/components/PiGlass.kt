@@ -48,6 +48,8 @@ class PiBackdropState internal constructor(
     internal val layer: GraphicsLayer,
 ) {
     internal var sourcePositionInRoot by mutableStateOf(Offset.Zero)
+    @Volatile
+    internal var hasRecorded: Boolean = false
 }
 
 val LocalPiBackdrop = compositionLocalOf<PiBackdropState?> { null }
@@ -68,13 +70,23 @@ fun Modifier.piBackdropSource(state: PiBackdropState): Modifier =
     } else {
         this
             .onGloballyPositioned { coords ->
-                state.sourcePositionInRoot = coords.positionInRoot()
+                if (coords.isAttached) {
+                    val pos = coords.positionInRoot()
+                    if (state.sourcePositionInRoot != pos) {
+                        state.sourcePositionInRoot = pos
+                    }
+                }
             }
             .drawWithContent {
-                state.layer.record {
-                    this@drawWithContent.drawContent()
+                if (size.width > 0f && size.height > 0f && !state.layer.isReleased) {
+                    state.layer.record {
+                        this@drawWithContent.drawContent()
+                    }
+                    state.hasRecorded = true
+                    drawLayer(state.layer)
+                } else {
+                    drawContent()
                 }
-                drawLayer(state.layer)
             }
     }
 
@@ -97,15 +109,19 @@ fun PiGlassSurfaceBackdrop(
 ) {
     var myPosInRoot by remember { mutableStateOf(Offset.Zero) }
     val hasHardwareBlur = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
-    val runLocalBlur = blurBackdrop && hasHardwareBlur && state != null
-    val resolvedTintAlpha = if (hasHardwareBlur) glassAlpha else (glassAlpha + 0.26f).coerceAtMost(0.94f)
+    val backdropActive = hasHardwareBlur && state != null
+    val runLocalBlur = blurBackdrop && backdropActive
+    val resolvedTintAlpha = if (backdropActive) glassAlpha else (glassAlpha + 0.26f).coerceAtMost(0.94f)
 
     Box(
         modifier = modifier
             .then(
                 if (runLocalBlur) {
                     Modifier.onGloballyPositioned { coords ->
-                        myPosInRoot = coords.positionInRoot()
+                        if (coords.isAttached) {
+                            val pos = coords.positionInRoot()
+                            if (myPosInRoot != pos) myPosInRoot = pos
+                        }
                     }
                 } else {
                     Modifier
@@ -122,6 +138,7 @@ fun PiGlassSurfaceBackdrop(
                         edgeTreatment = BlurredEdgeTreatment.Rectangle,
                     )
                     .drawBehind {
+                        if (!state.hasRecorded || state.layer.isReleased) return@drawBehind
                         val offset = myPosInRoot - state.sourcePositionInRoot
                         clipRect {
                             translate(left = -offset.x, top = -offset.y) {
@@ -185,7 +202,10 @@ fun PiGlassEdgeScrim(
     Box(
         modifier = modifier
             .onGloballyPositioned { coords ->
-                myPosInRoot = coords.positionInRoot()
+                if (coords.isAttached) {
+                    val pos = coords.positionInRoot()
+                    if (myPosInRoot != pos) myPosInRoot = pos
+                }
             }
             .graphicsLayer {
                 compositingStrategy = CompositingStrategy.Offscreen
@@ -227,6 +247,7 @@ fun PiGlassEdgeScrim(
                         edgeTreatment = BlurredEdgeTreatment.Rectangle,
                     )
                     .drawBehind {
+                        if (!state.hasRecorded || state.layer.isReleased) return@drawBehind
                         val offset = myPosInRoot - state.sourcePositionInRoot
                         clipRect {
                             translate(left = -offset.x, top = -offset.y) {

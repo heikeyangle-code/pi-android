@@ -847,6 +847,7 @@ fun PiRoot() {
                         val settingsVm: SettingsRouteViewModel = viewModel()
                         val scopedTheme by settingsVm.theme.collectAsStateWithLifecycle()
                         val scopedThemeEntries by settingsVm.themeEntries.collectAsStateWithLifecycle()
+                        val scopedStoreVersion by settingsVm.storeVersion.collectAsStateWithLifecycle()
                         val scopedRuntimeSwitch by settingsVm.runtimeSwitch.collectAsStateWithLifecycle()
                         Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
                         val liveCompaction by remember(session) {
@@ -863,7 +864,7 @@ fun PiRoot() {
                             contentPadding = padding,
                             onBack = openChat,
                             extensionsAccess = session::extensionsAccess,
-                            store = remember(session) { session.settingsStoreForSettingsUi() },
+                            store = remember(session, scopedStoreVersion) { session.settingsStoreForSettingsUi() },
                             knownThemes = scopedThemeEntries,
                             themeNotes = scopedTheme.notes,
                             themeError = scopedTheme.error,

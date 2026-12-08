@@ -579,12 +579,18 @@ internal fun WsCardSlice(
     content: @Composable () -> Unit,
 ) {
     val position = PiCardGroupPosition.of(index, lastIndex + 1)
+    val bg = if (LocalInsideWsSheet.current) {
+        PiSheetChromeMetrics.sheetCardBg
+    } else {
+        MaterialTheme.colorScheme.surfaceContainerLow
+    }
     PiCardGroupRow(
         position = position,
         modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = PiSettingsMetrics.pageHorizontal)
             .padding(top = if (index > 0) PiCardGroupMetrics.itemGap else 0.dp),
+        containerColor = bg,
         lightweight = true,
         contentPadding = PaddingValues(0.dp),
     ) {
