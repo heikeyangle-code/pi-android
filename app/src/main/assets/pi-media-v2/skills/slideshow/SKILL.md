@@ -1,6 +1,6 @@
 ---
 name: slideshow
-description: Build a HyperFrames slideshow to present live - slides, fragment reveals, branching hotspots and presenter mode with speaker notes, served by `hyperframes present` - or turn an existing page into one. Use when the person wants a deck or presentation rather than a rendered video.
+description: Build a HyperFrames slideshow to present live - slides, fragment reveals, branching hotspots and presenter mode with speaker notes, served by `pimedia render still` - or turn an existing page into one. Use when the person wants a deck or presentation rather than a rendered video.
 ---
 
 **Pi Android Native Runtime:** Author the slideshow HTML composition directly using this contract. Preview/capture slides with `pimedia render still` / `render(action="preview")` or open the HTML in `web_browser` / export MP4 via `render(action="video")`. Do NOT run telemetry/events commands.

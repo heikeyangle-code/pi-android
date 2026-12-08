@@ -105,14 +105,14 @@ cookbook for one request.
 When source intent is unclear, inspect the concise capability overview:
 
 ```bash
-hyperframes media-treatment --capabilities --json
+pimedia media-treatment --capabilities --json
 ```
 
 It lists the complete surface by family with one-line descriptions. Then load
 only the family, effect, preset, or palette relevant to the inspected source:
 
 ```bash
-hyperframes media-treatment --capability <id> --json
+pimedia media-treatment --capability <id> --json
 ```
 
 The focused result provides legal controls, recommended apply values, render
@@ -138,7 +138,7 @@ drops frames. Do not impose or claim a universal hard cap from one machine.
    one labeled sheet and read that one image:
 
    ```bash
-   hyperframes snapshot <project> --frames 3 --no-end \
+   pimedia snapshot <project> --frames 3 --no-end \
      --output snapshots/treatment-before
    ```
 
@@ -154,12 +154,12 @@ drops frames. Do not impose or claim a universal hard cap from one machine.
    resolver first; it adds irrelevant candidates and may download an unused
    LUT. Use `media-treatment --selector "#hero" --analyze --json` only when
    correction needs measured signal evidence.
-4. Persist pixel settings with `hyperframes media-treatment`; it validates and
+4. Persist pixel settings with `pimedia media-treatment`; it validates and
    merges a patch into the existing nested `data-color-grading` contract. Use registered
    GSAP only for supported animated values and Registry overlay blocks only
    for authored dressing.
    ```bash
-   hyperframes media-treatment --selector "<selector>" \
+   pimedia media-treatment --selector "<selector>" \
      --grading '<nested JSON patch>' --apply --json
    ```
    A selector that matches several images or videos patches every match, each
@@ -182,7 +182,7 @@ drops frames. Do not impose or claim a universal hard cap from one machine.
    A frame with no `<img>` or `<video>` (type, an SVG chart, a code-drawn scene)
    has nothing to bind a treatment to. To give it the grain and vignette of the
    footage beside it, render that scene's time window to a clip before the
-   treatment pass (`hyperframes render --start <s> --end <e> -o assets/<scene>.mp4`).
+   treatment pass (`pimedia render --start <s> --end <e> -o assets/<scene>.mp4`).
    The clip holds everything visible in that window, captions and overlays
    included, so remove the scene and every layer the clip baked in, and put the
    clip in their place as a `muted` `<video>`: it carries the film's sound for
@@ -191,7 +191,7 @@ drops frames. Do not impose or claim a universal hard cap from one machine.
    that pass is not worth it may CSS draw the vignette or grain for that frame;
    it will not match the shader's look exactly, so say so when reporting.
 5. When the treatment calls for an overlay, install that named block with
-   `hyperframes add <name> --dir <project> --no-clipboard --json`, inspect its
+   `pimedia add <name> --dir <project> --no-clipboard --json`, inspect its
    returned `data-composition-src` host, and place it once using the block's
    timing contract. Check for the installed file and host element
    ID before insertion; never duplicate an existing overlay block. This is one

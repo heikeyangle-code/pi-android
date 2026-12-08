@@ -9,7 +9,7 @@ User has an existing HyperFrames project and wants to add an animated chart alon
 ### 1. Install the block
 
 ```bash
-hyperframes add data-chart
+pimedia add data-chart
 ```
 
 ### 2. Wire into index.html
@@ -42,7 +42,7 @@ hyperframes add data-chart
 ### 3. Lint and preview
 
 ```bash
-hyperframes lint
+pimedia check
 hyperframes preview --background
 ```
 

@@ -42,4 +42,4 @@ To install blocks into a `scenes/` directory instead of `compositions/`:
 }
 ```
 
-Then `hyperframes add data-chart` writes to `scenes/data-chart.html` instead of `compositions/data-chart.html`. The snippet output reflects the remapped path.
+Then `pimedia add data-chart` writes to `scenes/data-chart.html` instead of `compositions/data-chart.html`. The snippet output reflects the remapped path.

@@ -75,6 +75,8 @@ object HyperFramesCompiler {
         val compositionId: String,
         val width: Int,
         val height: Int,
+        val authoredWidth: Int,
+        val authoredHeight: Int,
         val fps: Int,
         val durationMs: Long,
         val renderPath: RenderPath,
@@ -219,11 +221,17 @@ object HyperFramesCompiler {
             ?: doc.body()
 
         val compositionId = root?.attr("data-composition-id")?.trim().orEmpty().ifEmpty { "root" }
+        val authoredWidth = alignEven(
+            (parseIntAttr(root, "data-width") ?: 1080).coerceIn(64, 4096),
+        )
+        val authoredHeight = alignEven(
+            (parseIntAttr(root, "data-height") ?: 1920).coerceIn(64, 4096),
+        )
         val width = alignEven(
-            (overrideWidth ?: parseIntAttr(root, "data-width") ?: 1080).coerceIn(64, 4096),
+            (overrideWidth ?: authoredWidth).coerceIn(64, 4096),
         )
         val height = alignEven(
-            (overrideHeight ?: parseIntAttr(root, "data-height") ?: 1920).coerceIn(64, 4096),
+            (overrideHeight ?: authoredHeight).coerceIn(64, 4096),
         )
         val fps = (overrideFps ?: parseIntAttr(root, "data-fps") ?: 30).coerceIn(1, 120)
         val rootDurationSec = parseDoubleAttr(root, "data-duration")
@@ -405,8 +413,9 @@ object HyperFramesCompiler {
             )
         }
 
-        val hasHtmlGraphics = detectHtmlGraphics(doc)
-        val hasComplexVideo = videoClips.any { it.hasComplexCss }
+        val hasColorGrading = doc.select("[data-color-grading]").isNotEmpty()
+        val hasHtmlGraphics = detectHtmlGraphics(doc) || hasColorGrading
+        val hasComplexVideo = videoClips.any { it.hasComplexCss } || (hasColorGrading && videoClips.isNotEmpty())
         val hasAudioTransforms = (videoClips + audioClips).any {
             it.playbackRate != 1f || it.volume != 1f || it.fadeInMs > 0L || it.fadeOutMs > 0L
         }
@@ -423,6 +432,8 @@ object HyperFramesCompiler {
             compositionId = compositionId,
             width = width,
             height = height,
+            authoredWidth = authoredWidth,
+            authoredHeight = authoredHeight,
             fps = fps,
             durationMs = durationMs,
             renderPath = renderPath,

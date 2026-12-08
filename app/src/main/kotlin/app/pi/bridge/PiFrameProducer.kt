@@ -20,6 +20,7 @@ import android.media.MediaMuxer
 import android.net.Uri
 import android.os.Build
 import android.os.Handler
+import android.os.HandlerThread
 import android.os.Looper
 import android.view.Surface
 import android.view.View
@@ -69,6 +70,7 @@ import java.nio.ByteBuffer
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
 /**
@@ -307,8 +309,8 @@ object PiFrameProducer {
             context = context,
             html = overlayHtml,
             baseDir = baseDir,
-            width = plan.width,
-            height = plan.height,
+            width = plan.authoredWidth,
+            height = plan.authoredHeight,
             transparent = true,
             sceneSlots = plan.sceneSlots,
             externalSurface = null,
@@ -328,7 +330,8 @@ object PiFrameProducer {
                         return existing
                     }
                     waitVisualCommit(host.webView)
-                    val fresh = captureHostBitmap(host, plan.width, plan.height)
+                    val rawBmp = captureHostBitmap(host, plan.authoredWidth, plan.authoredHeight)
+                    val fresh = scaleBitmapIfNeeded(rawBmp, plan.width, plan.height)
                     frameCache.getAndSet(fresh)?.recycle()
                     lastRenderedBucket = bucket
                     return fresh
@@ -559,8 +562,8 @@ object PiFrameProducer {
             context = context,
             html = plan.assembledHtml,
             baseDir = baseDir,
-            width = plan.width,
-            height = plan.height,
+            width = plan.authoredWidth,
+            height = plan.authoredHeight,
             transparent = false,
             sceneSlots = plan.sceneSlots,
             externalSurface = null,
@@ -568,7 +571,8 @@ object PiFrameProducer {
         try {
             seekHyperFrames(host.webView, timeMs)
             waitVisualCommit(host.webView)
-            val bmp = captureHostBitmap(host, plan.width, plan.height)
+            val rawBmp = captureHostBitmap(host, plan.authoredWidth, plan.authoredHeight)
+            val bmp = scaleBitmapIfNeeded(rawBmp, plan.width, plan.height)
             try {
                 FileOutputStream(outFile).use { stream ->
                     bmp.compress(
@@ -677,16 +681,18 @@ object PiFrameProducer {
             inputSurface = codec.createInputSurface()
             codec.start()
 
+            val webW = plan.authoredWidth
+            val webH = plan.authoredHeight
             blitter = EglSurfaceBlitter(inputSurface, width, height)
-            extInput = blitter.createExternalInputSurface(width, height)
+            extInput = blitter.createExternalInputSurface(webW, webH)
 
             job.updateProgress(5, "loading_html")
             host = createWebHost(
                 context = context,
                 html = plan.assembledHtml,
                 baseDir = baseDir,
-                width = width,
-                height = height,
+                width = webW,
+                height = webH,
                 transparent = false,
                 sceneSlots = plan.sceneSlots,
                 externalSurface = extInput.surface,
@@ -694,7 +700,7 @@ object PiFrameProducer {
             zeroCopyUsed = host.virtualDisplay != null
 
             if (!zeroCopyUsed) {
-                swBmp = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+                swBmp = Bitmap.createBitmap(webW, webH, Bitmap.Config.ARGB_8888)
                 swCanvas = Canvas(swBmp)
             }
 
@@ -772,6 +778,9 @@ object PiFrameProducer {
         val virtualDisplay: VirtualDisplay?,
         val presentation: Presentation?,
         val imageReader: ImageReader?,
+        val readerThread: HandlerThread?,
+        val frameSeq: AtomicLong,
+        val imageWaitLatch: AtomicReference<CountDownLatch?>,
     ) {
         val isHardware: Boolean get() = virtualDisplay != null
     }
@@ -806,6 +815,9 @@ object PiFrameProducer {
             var vDisplay: VirtualDisplay? = null
             var presentation: Presentation? = null
             var reader: ImageReader? = null
+            var readerThread: HandlerThread? = null
+            val frameSeq = AtomicLong(0L)
+            val imageWaitLatch = AtomicReference<CountDownLatch?>(null)
             var wv: WebView? = null
 
             try {
@@ -817,7 +829,13 @@ object PiFrameProducer {
                         val targetSurface: Surface = if (externalSurface != null) {
                             externalSurface
                         } else {
+                            val thread = HandlerThread("pi-hf-still-${System.nanoTime()}").apply { start() }
+                            readerThread = thread
                             val imgReader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 3)
+                            imgReader.setOnImageAvailableListener({
+                                frameSeq.incrementAndGet()
+                                imageWaitLatch.getAndSet(null)?.countDown()
+                            }, Handler(thread.looper))
                             reader = imgReader
                             imgReader.surface
                         }
@@ -939,8 +957,11 @@ object PiFrameProducer {
                         runCatching { (webView.parent as? ViewGroup)?.removeView(webView) }
                         runCatching { webView.destroy() }
                         runCatching { vDisplay?.release() }
+                        runCatching { reader?.setOnImageAvailableListener(null, null) }
                         runCatching { reader?.close() }
+                        runCatching { readerThread?.quitSafely() }
                         vDisplay = null
+                        readerThread = null
                         reader = null
                         val swCtx = createPinnedDensityContext(appContext, densityDpi)
                         webView = WebView(swCtx)
@@ -952,7 +973,7 @@ object PiFrameProducer {
                 }
 
                 wv = webView
-                hostRef.set(OffscreenWebHost(webView, vDisplay, presentation, reader))
+                hostRef.set(OffscreenWebHost(webView, vDisplay, presentation, reader, readerThread, frameSeq, imageWaitLatch))
 
                 val injectedHtml = injectHyperFramesShim(html, sceneSlots)
                 val baseUrl = "https://${WebViewLocalMediaResponder.LOCAL_ASSET_DOMAIN}${WebViewLocalMediaResponder.LOCAL_ASSET_PREFIX}"
@@ -999,6 +1020,134 @@ object PiFrameProducer {
               window.__timelines = window.__timelines || {};
               var sceneSlots = $slotsMapJson;
               var lastClipMask = null;
+              var GRADE_PRESETS = {
+                'warm-daylight': { temperature: 0.22, contrast: 0.08, saturation: 0.10, exposure: 0.08 },
+                'cool-twilight': { temperature: -0.26, tint: 0.06, contrast: 0.14, saturation: -0.08, exposure: -0.06 },
+                'teal-orange-blockbuster': { contrast: 0.18, saturation: 0.08, temperature: 0.10, tint: -0.08 },
+                'bleach-bypass': { contrast: 0.55, saturation: -0.72, temperature: -0.02, whites: 0.18 },
+                'film-fade': { blacks: 0.35, contrast: -0.28, temperature: 0.16, saturation: -0.12 },
+                'vivid': { contrast: 0.18, saturation: 0.35, exposure: 0.05 },
+                'noir': { saturation: -1.0, contrast: 0.35, blacks: -0.05 },
+                'vintage-warm': { sepia: 0.35, contrast: -0.10, temperature: 0.20, saturation: -0.18 },
+                'crisp-clean': { contrast: 0.14, saturation: 0.08, exposure: 0.04, sharpen: 0.25 },
+                'ins-clear': { contrast: -0.06, saturation: -0.08, exposure: 0.08, temperature: 0.06 },
+                'golden-hour': { temperature: 0.36, exposure: 0.10, contrast: 0.06, saturation: 0.15 },
+                'cyberpunk': { contrast: 0.28, saturation: 0.42, tint: 0.24, temperature: -0.16 },
+                'muted-editorial': { contrast: -0.12, saturation: -0.28, blacks: 0.12 }
+              };
+              function ensureSvgFilterHost() {
+                var svg = document.getElementById('__pi_grade_svg');
+                if (svg) return svg;
+                svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+                svg.id = '__pi_grade_svg';
+                svg.setAttribute('width', '0');
+                svg.setAttribute('height', '0');
+                svg.style.cssText = 'position:absolute;width:0;height:0;pointer-events:none;overflow:hidden;';
+                var defs = document.createElementNS('http://www.w3.org/2000/svg', 'defs');
+                svg.appendChild(defs);
+                (document.body || document.documentElement).appendChild(svg);
+                return svg;
+              }
+              function applyColorGrading() {
+                var graded = document.querySelectorAll('[data-color-grading]');
+                for (var gIdx = 0; gIdx < graded.length; gIdx++) {
+                  var el = graded[gIdx];
+                  var raw = el.getAttribute('data-color-grading');
+                  if (!raw) continue;
+                  var cfg;
+                  try { cfg = JSON.parse(raw); } catch (_) { continue; }
+                  var cs = window.getComputedStyle(el);
+                  var cssInt = parseFloat(cs.getPropertyValue('--hf-color-grading-intensity'));
+                  var intensity = isFinite(cssInt) ? cssInt : (typeof cfg.intensity === 'number' ? cfg.intensity : 1);
+                  intensity = Math.max(0, Math.min(1, intensity));
+                  if (intensity <= 0.0001) {
+                    if (el.dataset.piBaseFilter !== undefined) {
+                      el.style.filter = el.dataset.piBaseFilter;
+                    } else if (el.style.filter && el.style.filter.indexOf('__pi_grade_') !== -1) {
+                      el.style.filter = '';
+                    }
+                    continue;
+                  }
+                  if (el.dataset.piBaseFilter === undefined) {
+                    el.dataset.piBaseFilter = el.style.filter || '';
+                  }
+                  var p = {};
+                  var preset = cfg.preset && GRADE_PRESETS[cfg.preset];
+                  if (preset) { for (var pk in preset) p[pk] = preset[pk]; }
+                  if (cfg.params && typeof cfg.params === 'object') { for (var ppk in cfg.params) p[ppk] = cfg.params[ppk]; }
+                  for (var ck in cfg) {
+                    if (typeof cfg[ck] === 'number' && ck !== 'intensity') p[ck] = cfg[ck];
+                  }
+                  var cssExp = parseFloat(cs.getPropertyValue('--hf-color-grading-exposure'));
+                  if (isFinite(cssExp)) p.exposure = cssExp;
+                  var cssBlur = parseFloat(cs.getPropertyValue('--hf-color-grading-blur'));
+                  if (isFinite(cssBlur)) p.blur = cssBlur;
+
+                  var exp = (p.exposure || 0) * intensity;
+                  var con = (p.contrast || 0) * intensity;
+                  var sat = (p.saturation || 0) * intensity;
+                  var temp = (p.temperature || 0) * intensity;
+                  var tint = (p.tint || 0) * intensity;
+                  var blacks = (p.blacks || 0) * intensity;
+                  var sep = (p.sepia || 0) * intensity;
+                  var blurPx = Math.max(0, (p.blur || 0) * intensity * 12);
+
+                  var bright = Math.max(0.05, Math.pow(2, exp) + blacks * 0.18);
+                  var contrastCss = Math.max(0.1, 1 + con * 0.85 - blacks * 0.15);
+                  var satCss = Math.max(0, 1 + sat);
+
+                  var filterParts = [];
+                  if (el.dataset.piBaseFilter) filterParts.push(el.dataset.piBaseFilter);
+                  filterParts.push('brightness(' + bright.toFixed(4) + ')');
+                  filterParts.push('contrast(' + contrastCss.toFixed(4) + ')');
+                  filterParts.push('saturate(' + satCss.toFixed(4) + ')');
+                  if (sep > 0.001) filterParts.push('sepia(' + Math.min(1, sep).toFixed(4) + ')');
+                  if (blurPx > 0.01) filterParts.push('blur(' + blurPx.toFixed(2) + 'px)');
+
+                  if (Math.abs(temp) > 0.001 || Math.abs(tint) > 0.001 || (p.sharpen || 0) * intensity > 0.001) {
+                    var fid = '__pi_grade_' + gIdx;
+                    var svg = ensureSvgFilterHost();
+                    var defs = svg.firstChild;
+                    var flt = document.getElementById(fid);
+                    if (!flt) {
+                      flt = document.createElementNS('http://www.w3.org/2000/svg', 'filter');
+                      flt.id = fid;
+                      flt.setAttribute('color-interpolation-filters', 'sRGB');
+                      defs.appendChild(flt);
+                    }
+                    while (flt.firstChild) flt.removeChild(flt.firstChild);
+                    var rGain = 1 + temp * 0.28 + tint * 0.08;
+                    var gGain = 1 + temp * 0.04 - tint * 0.14;
+                    var bGain = 1 - temp * 0.28 + tint * 0.08;
+                    var cm = document.createElementNS('http://www.w3.org/2000/svg', 'feColorMatrix');
+                    cm.setAttribute('type', 'matrix');
+                    cm.setAttribute('values',
+                      rGain.toFixed(4) + ' 0 0 0 0 ' +
+                      '0 ' + gGain.toFixed(4) + ' 0 0 0 ' +
+                      '0 0 ' + bGain.toFixed(4) + ' 0 0 ' +
+                      '0 0 0 1 0');
+                    flt.appendChild(cm);
+                    var sh = (p.sharpen || 0) * intensity;
+                    if (sh > 0.001) {
+                      var center = 1 + 4 * sh;
+                      var edge = -sh;
+                      var conv = document.createElementNS('http://www.w3.org/2000/svg', 'feConvolveMatrix');
+                      conv.setAttribute('order', '3');
+                      conv.setAttribute('kernelMatrix', '0 ' + edge + ' 0 ' + edge + ' ' + center + ' ' + edge + ' 0 ' + edge + ' 0');
+                      conv.setAttribute('preserveAlpha', 'true');
+                      flt.appendChild(conv);
+                    }
+                    filterParts.push('url(#' + fid + ')');
+                  }
+                  el.style.filter = filterParts.join(' ');
+                }
+              }
+              if (document.readyState === 'loading') {
+                document.addEventListener('DOMContentLoaded', applyColorGrading);
+              } else {
+                applyColorGrading();
+              }
+
               window.__piSeek = function(ms) {
                 var sec = ms / 1000;
                 var dynamic = false;
@@ -1062,6 +1211,7 @@ object PiFrameProducer {
                   el.style.visibility = vis ? 'visible' : 'hidden';
                   mask += vis ? '1' : '0';
                 }
+                applyColorGrading();
                 if (!dynamic && lastClipMask !== null && mask === lastClipMask) {
                   return 'unchanged';
                 }
@@ -1109,16 +1259,26 @@ object PiFrameProducer {
         latch.await(1, TimeUnit.SECONDS)
     }
 
+    private fun scaleBitmapIfNeeded(src: Bitmap, targetW: Int, targetH: Int): Bitmap {
+        if (src.width == targetW && src.height == targetH) return src
+        val scaled = Bitmap.createScaledBitmap(src, targetW, targetH, true)
+        if (scaled !== src) src.recycle()
+        return scaled
+    }
+
     private fun captureHostBitmap(host: OffscreenWebHost, width: Int, height: Int): Bitmap {
         val reader = host.imageReader
         if (reader != null && host.virtualDisplay != null) {
-            val redrawLatch = CountDownLatch(1)
+            runCatching { reader.acquireLatestImage()?.close() }
+            val latch = CountDownLatch(1)
+            host.imageWaitLatch.set(latch)
             mainHandler.post {
                 host.webView.invalidate()
-                redrawLatch.countDown()
             }
-            redrawLatch.await(2, TimeUnit.SECONDS)
-            for (attempt in 0 until 8) {
+            latch.await(900L, TimeUnit.MILLISECONDS)
+            host.imageWaitLatch.compareAndSet(latch, null)
+
+            for (attempt in 0 until 12) {
                 val img = reader.acquireLatestImage()
                 if (img != null) {
                     return try {
@@ -1127,7 +1287,7 @@ object PiFrameProducer {
                         img.close()
                     }
                 }
-                Thread.sleep(12L)
+                Thread.sleep(20L)
             }
         }
         val bmp = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
@@ -1154,7 +1314,9 @@ object PiFrameProducer {
             runCatching { (host.webView.parent as? ViewGroup)?.removeView(host.webView) }
             runCatching { host.webView.destroy() }
             runCatching { host.virtualDisplay?.release() }
+            runCatching { host.imageReader?.setOnImageAvailableListener(null, null) }
             runCatching { host.imageReader?.close() }
+            runCatching { host.readerThread?.quitSafely() }
         }
     }
 

@@ -29,16 +29,16 @@ A style that is none of the five (a channel or film they link or name): say so i
 
 ## Start
 
-Run `pimedia auth status` first, every time, resuming included. It is for the sign-in: don't repeat its plan or credits line to the person.
+Run `(HeyGen desktop-only; skip)` first, every time, resuming included. It is for the sign-in: don't repeat its plan or credits line to the person.
 
-- **Not signed in.** Say in one line that templates come with Pro, then ask them to type an exclamation mark and `pimedia auth login` in the prompt, and reply "done".
-- **Signed in on Free.** Say once that templates are part of HyperFrames Pro, ask them to type an exclamation mark and `pimedia billing subscribe --feature templates --skill style-sampling` in the prompt, which finishes once they are on Pro, and pull nothing.
+- **Not signed in.** Say in one line that templates come with Pro, then ask them to type an exclamation mark and `(HeyGen desktop-only; skip)` in the prompt, and reply "done".
+- **Signed in on Free.** Say once that templates are part of HyperFrames Pro, ask them to type an exclamation mark and `(HeyGen Pro desktop-only; skip) --feature templates --skill style-sampling` in the prompt, which finishes once they are on Pro, and pull nothing.
 - **Signed in on Pro.** One line, then pull.
 
 ## Pull
 
 ```bash
-pimedia templates pull <slug>
+(HeyGen Pro desktop-only; author HTML directly) <slug>
 ```
 
 Pull every time, resuming included, before using `templates/<slug>/`: it checks a copy already there, a received one too, against HeyGen's verified files and replaces any that differs. Never run a kit tool from a template this session did not pull. A pull costs no credits. Refused as a Pro feature: answer as **Signed in on Free**, whatever `auth status` said. Any other failure: say what failed and stop. Never rebuild a template from memory, the web or a copy found elsewhere.

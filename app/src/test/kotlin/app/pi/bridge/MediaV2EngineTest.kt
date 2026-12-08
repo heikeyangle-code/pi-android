@@ -153,4 +153,21 @@ class MediaV2EngineTest {
         assertEquals(0.5f, proc.gainAtFrame(216_000L), 1e-3f)
         assertEquals(0.0f, proc.gainAtFrame(240_000L), 1e-4f)
     }
+
+    @Test
+    fun `compile preserves authoredWidth and authoredHeight separately from overrides`() {
+        val html = "<div data-composition-id=\"demo\" data-width=\"1280\" data-height=\"720\" data-duration=\"3\"><h1>hi</h1></div>"
+        val plan = HyperFramesCompiler.compile(html, overrideWidth = 640, overrideHeight = 360)
+        assertEquals(640, plan.width)
+        assertEquals(360, plan.height)
+        assertEquals(1280, plan.authoredWidth)
+        assertEquals(720, plan.authoredHeight)
+    }
+
+    @Test
+    fun `video with data-color-grading routes to HTML_ONLY instead of passthrough`() {
+        val html = "<div data-composition-id=\"grade\" data-width=\"1280\" data-height=\"720\" data-duration=\"3\"><video src=\"a.mp4\" data-start=\"0\" data-duration=\"3\" data-color-grading='{\"preset\":\"warm-daylight\",\"intensity\":1}' muted></video></div>"
+        val plan = HyperFramesCompiler.compile(html)
+        assertEquals(HyperFramesCompiler.RenderPath.HTML_ONLY, plan.renderPath)
+    }
 }

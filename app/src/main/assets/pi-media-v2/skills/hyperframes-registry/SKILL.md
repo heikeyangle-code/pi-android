@@ -1,6 +1,6 @@
 ---
 name: hyperframes-registry
-description: About 450 ready-made HyperFrames blocks and components installed as editable source - transitions, overlays, titles, kinetic type, captions, charts, map overlays, 3D, camera moves. Use it before hand-building any named visual (CRT scanlines, glitch, film grain, a chart); also for hyperframes add and catalog.
+description: About 450 ready-made HyperFrames blocks and components installed as editable source - transitions, overlays, titles, kinetic type, captions, charts, map overlays, 3D, camera moves. Use it before hand-building any named visual (CRT scanlines, glitch, film grain, a chart); also for pimedia add and catalog.
 ---
 
 **Pi Android Native Runtime:** Search the bundled 456-item offline index with `pimedia registry search "<query>"` (or `pimedia catalog --query "<query>"`) and download any component/block source into your project with `pimedia registry add <name> [dir]` (or `pimedia add <name>`). Do NOT run telemetry/events commands.
@@ -11,7 +11,7 @@ Starting from an item is faster and usually better than writing the effect yours
 
 ## Find and install
 
-There is no `hyperframes registry` command; searching is `catalog`, installing is `add`.
+There is no `pimedia registry` command; searching is `catalog`, installing is `add`.
 
 ```bash
 pimedia catalog --query "<what the beat should do, in English>" --json

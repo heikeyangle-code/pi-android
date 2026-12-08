@@ -1,6 +1,6 @@
 # Searching the catalog
 
-How `hyperframes catalog` ranks, what its `--json` envelope means, offline behaviour, and reporting a miss.
+How `pimedia catalog` ranks, what its `--json` envelope means, offline behaviour, and reporting a miss.
 
 Use the CLI as the primary discovery surface. **Search by intent before browsing:** the registry holds more items than you can scan by eye, so listing them and matching on names or tags is the slow path, and it fails whenever the author's wording differs from yours.
 
@@ -27,7 +27,7 @@ pimedia catalog --json
 pimedia catalog --human-friendly
 ```
 
-The normal table and `--json` modes only list matches; install a selected name with `hyperframes add <name>`. `--human-friendly` opens an interactive picker and installs the selected item immediately. In CI or agent workflows, prefer `--json` followed by an explicit `add`.
+The normal table and `--json` modes only list matches; install a selected name with `pimedia add <name>`. `--human-friendly` opens an interactive picker and installs the selected item immediately. In CI or agent workflows, prefer `--json` followed by an explicit `add`.
 
 ### Report what the catalog does not have
 

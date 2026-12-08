@@ -283,7 +283,7 @@ object DeviceBridgeController {
         // 2. Recursively stage all built-in skills (HyperFrames full suite, registry,
         //    frame presets, 20 offline SFX MP3s, slideshow, reverse-any-video, style-sampling,
         //    and android-media) into every layout's agentDir/.builtin-skills/ with a fast stamp check.
-        val skillsStamp = "pi-media-v2-skills-20261208-full"
+        val skillsStamp = "pi-media-v2-skills-20261208-v2"
         val agentDirs = buildList {
             add(paths.agentDir)
             for (layout in paths.allLayouts()) {
