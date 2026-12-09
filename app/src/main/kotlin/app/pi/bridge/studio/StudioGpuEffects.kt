@@ -43,7 +43,7 @@ import androidx.media3.effect.BaseGlShaderProgram
 import androidx.media3.effect.GlEffect
 import androidx.media3.effect.GlShaderProgram
 import app.pi.bridge.MediaPathResolver
-import app.pi.bridge.PiActivityTracker
+import app.pi.PiActivityTracker
 import app.pi.bridge.WebViewLocalMediaResponder
 import app.pi.ui.render.rich.svg.PiWebViewBootstrap
 import java.io.File
