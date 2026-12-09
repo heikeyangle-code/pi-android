@@ -62,7 +62,7 @@ tl.fromTo(
 
 ```bash
 pimedia check
-hyperframes preview --background
+pimedia preview --background
 ```
 
 ### 5. Customize

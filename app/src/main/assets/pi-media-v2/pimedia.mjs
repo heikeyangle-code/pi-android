@@ -1,14 +1,15 @@
 #!/usr/bin/env node
 /**
  * pimedia — Zero-dependency dual-system (PRoot Ubuntu + native Termux) CLI
- * for Pi Android native MediaStore, HyperFrames hardware renderer,
- * official 456-component HyperFrames registry index, color-grading resolver,
- * HTML media-treatment writer, and 20 bundled offline SFX.
+ * for Pi Android native MediaStore, 4-Tier Media3/HyperFrames hardware Studio,
+ * 100% offline 456-item HyperFrames registry (catalog-index.json + registry-bundle.json.br),
+ * 3 official CSS themes, color-grading resolver, and 19 bundled offline SFX MP3s.
  */
 import { existsSync } from "node:fs";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
+import { brotliDecompressSync } from "node:zlib";
 
 async function loadBridgeConfig() {
 	const candidates = [
@@ -69,6 +70,9 @@ async function waitJob(jobId) {
 async function findSkillAsset(relPath) {
 	const cfg = await loadBridgeConfig().catch(() => null);
 	const skillDirs = [];
+	if (process.env.PIMEDIA_SKILLS_DIR) {
+		skillDirs.push(process.env.PIMEDIA_SKILLS_DIR);
+	}
 	if (typeof cfg?.skillsDir === "string" && cfg.skillsDir.length > 0) {
 		skillDirs.push(cfg.skillsDir);
 	}
@@ -89,16 +93,94 @@ async function findSkillAsset(relPath) {
 	return null;
 }
 
-async function loadRegistryIndex() {
-	const p = await findSkillAsset(join("hyperframes", "registry.json"));
-	if (!p) throw new Error("Bundled hyperframes registry.json not found.");
-	return JSON.parse(await readFile(p, "utf8"));
+async function loadCatalogItems() {
+	const regPath = await findSkillAsset(join("hyperframes", "registry.json"));
+	const catPath = await findSkillAsset(join("hyperframes", "catalog-index.json"));
+	const reg = regPath ? JSON.parse(await readFile(regPath, "utf8")) : { items: [] };
+	const cat = catPath ? JSON.parse(await readFile(catPath, "utf8")) : [];
+	const catMap = new Map();
+	if (Array.isArray(cat)) {
+		for (const entry of cat) {
+			if (entry && entry.name) catMap.set(entry.name, entry);
+		}
+	}
+	const merged = [];
+	const seen = new Set();
+	for (const it of Array.isArray(reg.items) ? reg.items : []) {
+		if (!it?.name) continue;
+		seen.add(it.name);
+		const rich = catMap.get(it.name);
+		merged.push({
+			name: it.name,
+			type: rich?.type || String(it.type || "component").replace(/^hyperframes:/, ""),
+			rawType: it.type || "hyperframes:component",
+			title: rich?.title || it.name,
+			description: rich?.description || "",
+			tags: Array.isArray(rich?.tags) ? rich.tags : [],
+		});
+	}
+	for (const entry of Array.isArray(cat) ? cat : []) {
+		if (!entry?.name || seen.has(entry.name)) continue;
+		merged.push({
+			name: entry.name,
+			type: entry.type || "component",
+			rawType: `hyperframes:${entry.type || "component"}`,
+			title: entry.title || entry.name,
+			description: entry.description || "",
+			tags: Array.isArray(entry.tags) ? entry.tags : [],
+		});
+	}
+	if (merged.length === 0) {
+		throw new Error("Bundled hyperframes catalog/registry index not found.");
+	}
+	return merged;
+}
+
+async function loadOfflineRegistryBundle() {
+	const p = await findSkillAsset(join("hyperframes", "registry-bundle.json.br"));
+	if (!p) return null;
+	const compressed = await readFile(p);
+	const raw = brotliDecompressSync(compressed).toString("utf8");
+	return JSON.parse(raw);
 }
 
 function registryFolderForType(type) {
 	if (String(type).includes("example")) return "examples";
 	if (String(type).includes("block")) return "blocks";
 	return "components";
+}
+
+function scoreCatalogHit(item, tokens) {
+	if (tokens.length === 0) return 1;
+	const nameL = item.name.toLowerCase();
+	const titleL = (item.title || "").toLowerCase();
+	const tagsL = (item.tags || []).join(" ").toLowerCase();
+	const descL = (item.description || "").toLowerCase();
+	let score = 0;
+	for (const tk of tokens) {
+		let matched = false;
+		if (nameL === tk) {
+			score += 20;
+			matched = true;
+		} else if (nameL.includes(tk)) {
+			score += 10;
+			matched = true;
+		}
+		if (tagsL.includes(tk)) {
+			score += 8;
+			matched = true;
+		}
+		if (titleL.includes(tk)) {
+			score += 6;
+			matched = true;
+		}
+		if (descL.includes(tk)) {
+			score += 3;
+			matched = true;
+		}
+		if (!matched) return 0;
+	}
+	return score;
 }
 
 function parseFlags(argv) {
@@ -131,36 +213,23 @@ function resolveMaybeLocal(raw) {
 }
 
 const CORE_GRADE_PRESETS = {
-	"warm-daylight": { preset: "warm-daylight", intensity: 1 },
-	"cool-twilight": { preset: "cool-twilight", intensity: 1 },
-	"teal-orange-blockbuster": { preset: "teal-orange-blockbuster", intensity: 0.85 },
-	"bleach-bypass": { preset: "bleach-bypass", intensity: 0.8 },
-	"film-fade": { preset: "film-fade", intensity: 0.75 },
-	vivid: { preset: "vivid", intensity: 1 },
-	noir: { preset: "noir", intensity: 1 },
-	"vintage-warm": { preset: "vintage-warm", intensity: 0.9 },
-	"crisp-clean": { preset: "crisp-clean", intensity: 1 },
-	"ins-clear": { preset: "ins-clear", intensity: 1 },
-	"golden-hour": { preset: "golden-hour", intensity: 0.95 },
-	cyberpunk: { preset: "cyberpunk", intensity: 0.9 },
-	"muted-editorial": { preset: "muted-editorial", intensity: 0.85 },
+	cinema: { preset: "cinema", exposure: 0.05, contrast: 1.12, saturation: 1.08, warmth: 0.08, vignette: 0.28 },
+	warm: { preset: "warm", exposure: 0.06, contrast: 1.05, saturation: 1.12, warmth: 0.24, vignette: 0.14 },
+	cool: { preset: "cool", exposure: -0.02, contrast: 1.1, saturation: 1.05, warmth: -0.22, vignette: 0.22 },
+	vivid: { preset: "vivid", exposure: 0.04, contrast: 1.14, saturation: 1.28, warmth: 0.04, vignette: 0.08 },
+	noir: { preset: "noir", exposure: 0.0, contrast: 1.25, saturation: 0.0, warmth: 0.0, vignette: 0.35 },
+	vintage: { preset: "vintage", exposure: -0.04, contrast: 0.94, saturation: 0.84, warmth: 0.18, vignette: 0.3 },
 };
 
 function matchGradeIntent(intentRaw) {
 	const q = String(intentRaw || "").toLowerCase();
-	if (!q) return CORE_GRADE_PRESETS["warm-daylight"];
-	if (q.includes("ins")) return CORE_GRADE_PRESETS["ins-clear"];
-	if (q.includes("teal") || q.includes("orange") || q.includes("blockbuster")) return CORE_GRADE_PRESETS["teal-orange-blockbuster"];
-	if (q.includes("bleach")) return CORE_GRADE_PRESETS["bleach-bypass"];
-	if (q.includes("fade") || q.includes("washed") || q.includes("vintage")) return CORE_GRADE_PRESETS["film-fade"];
-	if (q.includes("cool") || q.includes("twilight") || q.includes("blue") || q.includes("night")) return CORE_GRADE_PRESETS["cool-twilight"];
-	if (q.includes("noir") || q.includes("bw") || q.includes("black and white") || q.includes("mono")) return CORE_GRADE_PRESETS.noir;
-	if (q.includes("cyber")) return CORE_GRADE_PRESETS.cyberpunk;
-	if (q.includes("golden") || q.includes("sunset")) return CORE_GRADE_PRESETS["golden-hour"];
-	if (q.includes("crisp") || q.includes("clean") || q.includes("sharp")) return CORE_GRADE_PRESETS["crisp-clean"];
-	if (q.includes("vivid") || q.includes("pop") || q.includes("punch")) return CORE_GRADE_PRESETS.vivid;
-	if (q.includes("muted") || q.includes("editorial")) return CORE_GRADE_PRESETS["muted-editorial"];
-	return CORE_GRADE_PRESETS["warm-daylight"];
+	if (!q) return CORE_GRADE_PRESETS.cinema;
+	if (q.includes("noir") || q.includes("bw") || q.includes("mono") || q.includes("black and white")) return CORE_GRADE_PRESETS.noir;
+	if (q.includes("vintage") || q.includes("film") || q.includes("fade") || q.includes("retro")) return CORE_GRADE_PRESETS.vintage;
+	if (q.includes("cool") || q.includes("nordic") || q.includes("cyber") || q.includes("night") || q.includes("blue")) return CORE_GRADE_PRESETS.cool;
+	if (q.includes("warm") || q.includes("golden") || q.includes("sunset") || q.includes("daylight")) return CORE_GRADE_PRESETS.warm;
+	if (q.includes("vivid") || q.includes("pop") || q.includes("punch") || q.includes("crisp")) return CORE_GRADE_PRESETS.vivid;
+	return CORE_GRADE_PRESETS.cinema;
 }
 
 function escapeHtmlAttrSingle(str) {
@@ -209,9 +278,9 @@ function parseHtmlTimeline(html) {
 			tag: cm[1].toLowerCase(),
 			id: attr(full, "id"),
 			src: attr(full, "src"),
-			start: attr(full, "data-start") !== null ? Number(attr(full, "data-start")) : 0,
-			duration: attr(full, "data-duration") !== null ? Number(attr(full, "data-duration")) : null,
-			colorGrading: attr(full, "data-color-grading"),
+			start: attr(full, "data-start") !== null ? attr(full, "data-start") : "0",
+			duration: attr(full, "data-duration"),
+			grade: attr(full, "data-grade") || attr(full, "data-color-grading"),
 		});
 	}
 	return {
@@ -219,7 +288,7 @@ function parseHtmlTimeline(html) {
 		width: Number(attr(rootTag, "data-width") || 1080),
 		height: Number(attr(rootTag, "data-height") || 1920),
 		fps: Number(attr(rootTag, "data-fps") || 30),
-		duration: Number(attr(rootTag, "data-duration") || 3),
+		duration: attr(rootTag, "data-duration") || "3s",
 		clips,
 	};
 }
@@ -230,19 +299,15 @@ async function main() {
 	if (!group || group === "-h" || group === "--help") {
 		console.log(
 			[
-				"pimedia — Pi Android native media, HyperFrames & registry CLI",
+				"pimedia — Pi Android V4 Native Media, 4-Tier Studio & Offline HyperFrames CLI",
 				"  pimedia health",
-				"  pimedia media <find|probe|frames|contact_sheet|image|import|save> [args...]",
-				"  pimedia render <check|still|preview|video> <projectOrHtml> [args...]",
-				"  pimedia snapshot <projectOrHtml> [--at <sec>] [--range <a,b>] [-o <out>]",
-				"  pimedia timeline <projectOrHtml> [--json]",
-				"  pimedia sfx [query]",
-				"  pimedia media-use resolve --type <grade|lut|sfx> [--intent <text>] [--params <json>] [--json]",
-				"  pimedia media-treatment [--capabilities] [--project <dir>] [--file index.html] --selector <css> [--grading <json|file>] [--apply|--clear|--dry-run]",
-				"  pimedia registry search [query] [--type component|block|example] [--limit 30]",
-				"  pimedia registry add <name> [destDir]",
-				"  pimedia catalog [--query <q>] [--type component|block|example] [--limit 30]",
-				"  pimedia add <name> [destDir]",
+				"  pimedia catalog [--query <q>] [--tag <tag>] [--type component|block|example] [--limit 30] [--json]",
+				"  pimedia add <name> [destDir] [--vars '{...}'] [--remote] [--json]   (456 items 100% offline!)",
+				"  pimedia themes | pimedia theme <bold|editorial|neutral> [destDir]",
+				"  pimedia sfx [list | path <name> | <query>]                           (19 bundled offline MP3s)",
+				"  pimedia check|still|preview|render|pdf|cache-clear <projectOrHtmlOrJson> [flags...]",
+				"  pimedia media <list|albums|probe|frames|strip|contact-sheet|scene-cuts|scan|analyze-audio|exif|import|save> [args...]",
+				"  pimedia timeline <projectOrHtml>",
 			].join("\n"),
 		);
 		return;
@@ -253,7 +318,7 @@ async function main() {
 		return;
 	}
 
-	// Official HyperFrames skill aliases
+	// Top-level convenience aliases
 	if (group === "catalog") {
 		rest = rawArgs.slice(1);
 		group = "registry";
@@ -262,22 +327,70 @@ async function main() {
 		rest = rawArgs.slice(1);
 		group = "registry";
 		sub = "add";
-	} else if (group === "check") {
+	} else if (["check", "still", "preview", "pdf", "cache-clear", "cache_clear"].includes(group)) {
+		sub = group;
 		rest = rawArgs.slice(1);
-		group = "render";
-		sub = "check";
+		group = "studio";
+	} else if (group === "render" && !["check", "still", "preview", "video", "render", "pdf", "cache-clear", "cache_clear"].includes(sub)) {
+		rest = rawArgs.slice(1);
+		group = "studio";
+		sub = "render";
+	} else if (group === "snapshot") {
+		rest = rawArgs.slice(1);
+		group = "studio";
+		sub = "still";
 	}
 
 	const { pos, flags } = parseFlags(rest);
 
+	if (group === "themes" || group === "theme") {
+		const themesDir = await findSkillAsset(join("hyperframes", "themes"));
+		if (!themesDir) throw new Error("Bundled hyperframes themes directory not found.");
+		const files = (await readdir(themesDir)).filter((f) => f.endsWith(".css")).sort();
+		const targetName = group === "theme" ? (sub && !sub.startsWith("-") ? sub : pos[0]) : null;
+		if (!targetName || targetName === "list") {
+			console.log(
+				JSON.stringify(
+					{
+						themesDir,
+						themes: files.map((f) => ({ name: f.replace(/\.css$/, ""), path: join(themesDir, f) })),
+					},
+					null,
+					2,
+				),
+			);
+			return;
+		}
+		const cleanName = targetName.replace(/\.css$/, "");
+		const srcFile = join(themesDir, `${cleanName}.css`);
+		if (!existsSync(srcFile)) throw new Error(`Theme not found: ${cleanName}. Available: ${files.map((f) => f.replace(/\.css$/, "")).join(", ")}`);
+		const destDir = resolve(pos[group === "theme" && sub && !sub.startsWith("-") ? 0 : 1] || process.cwd());
+		await mkdir(destDir, { recursive: true });
+		const outPath = join(destDir, `${cleanName}.css`);
+		await copyFile(srcFile, outPath);
+		console.log(JSON.stringify({ ok: true, theme: cleanName, path: outPath }, null, 2));
+		return;
+	}
+
 	if (group === "sfx") {
 		const manifestPath = await findSkillAsset(join("media-audio-sfx", "assets", "sfx", "manifest.json"));
 		if (!manifestPath) throw new Error("Bundled SFX manifest.json not found.");
+		const sfxDir = dirname(manifestPath);
 		const manifest = JSON.parse(await readFile(manifestPath, "utf8"));
-		const items = Array.isArray(manifest.items) ? manifest.items : Object.entries(manifest).map(([k, v]) => ({ name: k, ...(typeof v === "object" ? v : { description: v }) }));
-		const q = String(flags.query || pos[0] || sub || "").toLowerCase();
-		const hits = q && q !== "list" ? items.filter((it) => JSON.stringify(it).toLowerCase().includes(q)) : items;
-		console.log(JSON.stringify({ sfxDir: dirname(manifestPath), count: hits.length, items: hits }, null, 2));
+		const items = Array.isArray(manifest.items)
+			? manifest.items
+			: Object.entries(manifest).map(([k, v]) => ({ name: k, ...(typeof v === "object" ? v : { description: v }) }));
+		if (sub === "path") {
+			const name = String(pos[0] || "").replace(/\.mp3$/i, "");
+			if (!name) throw new Error("Usage: pimedia sfx path <name>");
+			const full = join(sfxDir, `${name}.mp3`);
+			if (!existsSync(full)) throw new Error(`SFX not found: ${name}`);
+			console.log(full);
+			return;
+		}
+		const q = String(flags.query || pos[0] || (sub && sub !== "list" ? sub : "") || "").toLowerCase();
+		const hits = q ? items.filter((it) => JSON.stringify(it).toLowerCase().includes(q)) : items;
+		console.log(JSON.stringify({ sfxDir, count: hits.length, items: hits }, null, 2));
 		return;
 	}
 
@@ -289,31 +402,6 @@ async function main() {
 		return;
 	}
 
-	if (group === "snapshot") {
-		const project = resolveMaybeLocal(sub && !sub.startsWith("-") ? sub : pos[0] || ".");
-		const atSec = flags.at !== undefined ? Number(flags.at) : 0;
-		const timeMs = Number.isFinite(atSec) ? Math.max(0, Math.round(atSec * 1000)) : 0;
-		if (flags.range) {
-			const started = await call("/app/render/preview", {
-				project,
-				outputPath: flags.out ? resolve(flags.out) : undefined,
-				verifyFrames: 6,
-			});
-			const done = await waitJob(started.jobId);
-			console.log(JSON.stringify(done, null, 2));
-			return;
-		}
-		const started = await call("/app/render/still", {
-			project,
-			timeMs,
-			outputPath: flags.out ? resolve(flags.out) : undefined,
-			format: flags.format || "png",
-		});
-		const done = await waitJob(started.jobId);
-		console.log(JSON.stringify(done, null, 2));
-		return;
-	}
-
 	if (group === "media-use" && sub === "resolve") {
 		const type = String(flags.type || "grade").toLowerCase();
 		if (type === "sfx") {
@@ -322,13 +410,7 @@ async function main() {
 			console.log(JSON.stringify({ type: "sfx", sfxDir: manifestPath ? dirname(manifestPath) : null, intent: flags.intent || "", manifest }, null, 2));
 			return;
 		}
-		let payload;
-		if (flags.params) {
-			const params = JSON.parse(String(flags.params));
-			payload = { intensity: 1, params };
-		} else {
-			payload = matchGradeIntent(flags.intent);
-		}
+		const payload = flags.params ? { intensity: 1, params: JSON.parse(String(flags.params)) } : matchGradeIntent(flags.intent);
 		console.log(JSON.stringify(payload, null, 2));
 		return;
 	}
@@ -339,21 +421,9 @@ async function main() {
 			console.log(
 				JSON.stringify(
 					{
-						runtime: "pi-android-webview-native",
+						runtime: "pi-android-studio-v4",
 						presets: Object.keys(CORE_GRADE_PRESETS),
-						controls: {
-							intensity: [0, 1],
-							exposure: [-2, 2],
-							contrast: [-1, 1],
-							saturation: [-1, 1],
-							temperature: [-1, 1],
-							tint: [-1, 1],
-							blacks: [-1, 1],
-							sepia: [0, 1],
-							blur: [0, 1],
-							sharpen: [0, 1],
-						},
-						cssProperties: ["--hf-color-grading-intensity", "--hf-color-grading-exposure", "--hf-color-grading-blur"],
+						controls: { exposure: [-2, 2], contrast: [0, 3], saturation: [0, 3], warmth: [-1, 1], vignette: [0, 1] },
 					},
 					null,
 					2,
@@ -371,7 +441,6 @@ async function main() {
 			const rawG = String(allFlags.grading || "");
 			if (!rawG) throw new Error("Missing --grading <json|file> or --clear");
 			const textG = rawG.trim().startsWith("{") ? rawG : await readFile(resolve(projDir, rawG), "utf8");
-			JSON.parse(textG);
 			gradingStr = JSON.stringify(JSON.parse(textG));
 		}
 		const res = applyAttrToHtmlSelector(original, selector, "data-color-grading", gradingStr);
@@ -384,47 +453,78 @@ async function main() {
 	}
 
 	if (group === "registry") {
-		const reg = await loadRegistryIndex();
-		const items = Array.isArray(reg.items) ? reg.items : [];
+		const items = await loadCatalogItems();
 		if (sub === "search" || sub === "list") {
-			const q = String(flags.query || pos[0] || "").toLowerCase();
+			const q = String(flags.query || pos[0] || "").toLowerCase().trim();
 			const typeFilter = flags.type ? String(flags.type).toLowerCase() : "";
 			const tagFilter = flags.tag ? String(flags.tag).toLowerCase() : "";
 			const limit = flags.limit ? Number(flags.limit) : 30;
 			const tokens = q.split(/\s+/).filter(Boolean);
-			const hits = items
-				.filter((it) => {
-					const hay = `${it.name || ""} ${(it.tags || []).join(" ")}`.toLowerCase();
-					const matchQ = tokens.length === 0 || tokens.every((tk) => hay.includes(tk));
-					const matchType = !typeFilter || String(it.type).toLowerCase().includes(typeFilter);
-					const matchTag = !tagFilter || hay.includes(tagFilter);
-					return matchQ && matchType && matchTag;
-				})
-				.slice(0, limit);
-			console.log(JSON.stringify({ total: items.length, count: hits.length, items: hits }, null, 2));
+			const ranked = [];
+			for (const it of items) {
+				if (typeFilter && !it.type.toLowerCase().includes(typeFilter) && !it.rawType.toLowerCase().includes(typeFilter)) continue;
+				if (tagFilter && !(it.tags || []).some((t) => String(t).toLowerCase().includes(tagFilter)) && !it.name.toLowerCase().includes(tagFilter)) continue;
+				const score = scoreCatalogHit(it, tokens);
+				if (score > 0) ranked.push({ score, item: it });
+			}
+			ranked.sort((a, b) => b.score - a.score || a.item.name.localeCompare(b.item.name));
+			const hits = ranked.slice(0, limit).map((r) => ({
+				name: r.item.name,
+				type: r.item.type,
+				title: r.item.title,
+				description: r.item.description,
+				tags: r.item.tags,
+			}));
+			console.log(JSON.stringify({ source: "bundled-offline", total: items.length, count: hits.length, items: hits }, null, 2));
 			return;
 		}
 		if (sub === "add") {
 			const name = pos[0];
-			if (!name) throw new Error("Usage: pimedia registry add <name> [destDir]");
+			if (!name) throw new Error("Usage: pimedia add <name> [destDir] [--vars '{...}'] [--remote]");
 			const entry = items.find((it) => it.name === name);
 			if (!entry) throw new Error(`Registry item not found: ${name}`);
-			const folder = registryFolderForType(entry.type);
-			const apiUrl = `https://api.github.com/repos/heygen-com/hyperframes/contents/registry/${folder}/${name}`;
-			const res = await fetch(apiUrl, { headers: { "User-Agent": "pi-android-pimedia" } });
-			if (!res.ok) throw new Error(`GitHub API ${res.status} fetching ${apiUrl}`);
-			const files = await res.json();
-			const destBase = resolve(pos[1] || join(process.cwd(), "compositions", name));
+			const folder = registryFolderForType(entry.rawType);
+			const defaultSubdir = entry.type === "component" ? join("compositions", "components", name) : join("compositions", name);
+			const destBase = resolve(pos[1] || join(process.cwd(), defaultSubdir));
+			const varsObj = flags.vars ? JSON.parse(String(flags.vars)) : null;
+
 			const written = [];
-			for (const f of Array.isArray(files) ? files : []) {
-				if (f.type !== "file" || !f.download_url) continue;
-				const content = await (await fetch(f.download_url, { headers: { "User-Agent": "pi-android-pimedia" } })).text();
-				const outPath = join(destBase, f.name);
-				await mkdir(dirname(outPath), { recursive: true });
-				await writeFile(outPath, content, "utf8");
-				written.push(outPath);
+			let sourceUsed = "bundled-offline";
+			if (!flags.remote) {
+				const bundle = await loadOfflineRegistryBundle();
+				const bundledItem = bundle?.[name];
+				if (bundledItem && bundledItem.files && Object.keys(bundledItem.files).length > 0) {
+					for (const [relFile, rawContent] of Object.entries(bundledItem.files)) {
+						let content = String(rawContent);
+						if (varsObj && typeof varsObj === "object") {
+							for (const [k, v] of Object.entries(varsObj)) {
+								content = content.replaceAll(`{{${k}}}`, String(v));
+							}
+						}
+						const outPath = join(destBase, relFile);
+						await mkdir(dirname(outPath), { recursive: true });
+						await writeFile(outPath, content, "utf8");
+						written.push(outPath);
+					}
+				}
 			}
-			console.log(JSON.stringify({ name, type: entry.type, destDir: destBase, files: written }, null, 2));
+
+			if (written.length === 0) {
+				sourceUsed = "github-remote";
+				const apiUrl = `https://api.github.com/repos/heygen-com/hyperframes/contents/registry/${folder}/${name}`;
+				const res = await fetch(apiUrl, { headers: { "User-Agent": "pi-android-pimedia" } });
+				if (!res.ok) throw new Error(`GitHub API ${res.status} fetching ${apiUrl}`);
+				const files = await res.json();
+				for (const f of Array.isArray(files) ? files : []) {
+					if (f.type !== "file" || !f.download_url) continue;
+					const content = await (await fetch(f.download_url, { headers: { "User-Agent": "pi-android-pimedia" } })).text();
+					const outPath = join(destBase, f.name);
+					await mkdir(dirname(outPath), { recursive: true });
+					await writeFile(outPath, content, "utf8");
+					written.push(outPath);
+				}
+			}
+			console.log(JSON.stringify({ ok: true, source: sourceUsed, name, type: entry.type, destDir: destBase, fileCount: written.length, files: written }, null, 2));
 			return;
 		}
 	}
@@ -553,6 +653,8 @@ async function main() {
 			return;
 		}
 		const target = pos[0] ? resolveMaybeLocal(pos[0]) : undefined;
+		const atRaw = flags.at !== undefined ? Number(flags.at) : 0;
+		const timeMs = Number.isFinite(atRaw) ? (atRaw > 0 && atRaw < 100 && !String(flags.at).endsWith("ms") ? Math.round(atRaw * 1000) : Math.round(atRaw)) : 0;
 		const body = {
 			htmlPath: target && !target.endsWith(".json") ? target : undefined,
 			projectDir: target && !target.endsWith(".html") && !target.endsWith(".json") ? target : undefined,
@@ -560,10 +662,11 @@ async function main() {
 			height: flags.height ? Number(flags.height) : undefined,
 			fps: flags.fps ? Number(flags.fps) : undefined,
 			durationMs: flags.duration ? Number(flags.duration) : undefined,
-			timeMs: flags.at ? Number(flags.at) : 0,
+			timeMs,
 			outputPath: flags.out ? resolve(flags.out) : undefined,
 			videoMime: flags.codec === "hevc" || flags.codec === "h265" ? "video/hevc" : (flags.codec === "avc" || flags.codec === "h264" ? "video/avc" : undefined),
 			bitrate: flags.bitrate ? Number(flags.bitrate) : undefined,
+			quality: flags.quality ? String(flags.quality) : undefined,
 			format: flags.format,
 			verifyFrames: flags.verify !== undefined ? Number(flags.verify) : undefined,
 			draft: Boolean(flags.draft),

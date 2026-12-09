@@ -33,4 +33,4 @@ Never wait with `scheduler.yield()`: its continuations run ahead of timers, so a
 
 ## Check it
 
-Snapshot a time, an earlier time, then the first again in one run: `pimedia snapshot --at 4,0,4 --no-end`. The two stills at 4 s must be byte-identical. Then render a short clip and look at the frames themselves, not just the exit code. The example's `source/verify-render.mjs` in the HyperFrames repository does both in raster and path mode, renders path mode on two workers and checks that a new page load draws the same still.
+Snapshot a time, an earlier time, then the first again in one run: `pimedia still --at 4,0,4 --no-end`. The two stills at 4 s must be byte-identical. Then render a short clip and look at the frames themselves, not just the exit code. The example's `source/verify-render.mjs` in the HyperFrames repository does both in raster and path mode, renders path mode on two workers and checks that a new page load draws the same still.

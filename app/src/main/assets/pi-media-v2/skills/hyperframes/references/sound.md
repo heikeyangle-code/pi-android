@@ -12,7 +12,7 @@ Sound is half of how a film feels, and the viewer notices a silent one before an
 ## 2. The clock
 
 - **Narrated**: the voice is the clock. Time each beat's start to its anchor word; text lands on the word that says it.
-- **Music only**: the music is the clock. Land the payoff and the mark on its strong beats (`pimedia beats`, then `film.md` "On music"); cuts follow the motion, not the drums.
+- **Music only**: the music is the clock. Land the payoff and the mark on its strong beats (`pimedia media analyze-audio`, then `film.md` "On music"); cuts follow the motion, not the drums.
 - Let the sound act out the story when it fits: the old way sits near silence, the music opens when the product appears; the music holds back until the payoff.
 
 ## 3. Music
@@ -33,7 +33,7 @@ Few and exact: every effect has a cause on screen, and too many read as a templa
 | pop               | a badge, chip or number landing                |
 | riser into impact | the payoff or the mark, once in the film       |
 
-- Place a clip so its peak lands one frame after its picture (light arrives before sound; a sound early feels wrong sooner than one late): `pimedia audio <file> --json` reports where it hits, and most files peak after their start.
+- Place a clip so its peak lands one frame after its picture (light arrives before sound; a sound early feels wrong sooner than one late): `pimedia media analyze-audio <file> --json` reports where it hits, and most files peak after their start.
 - Each hit sits 3-6 dB over the bed; a bed with most of its energy under 150 Hz plays as nothing on a phone speaker.
 - Put every effect on one lane (`format.md` Lanes).
 - Rotate two or three takes of a repeated sound; the same whoosh on every cut is the most common tell.
@@ -41,4 +41,4 @@ Few and exact: every effect has a cause on screen, and too many read as a templa
 
 ## 5. Levels
 
-Music under a voice sits around 0.14 volume; nothing clips (AI audio often does). Keep each file's true peak at −1 dBTP or lower and the mix around −16 to −14 LUFS for social, `ffmpeg (if installed) or <audio data-volume>` to match levels (`/media-use`). Check the rendered file with `pimedia audio <video> --json`: sound present, hits where the picture hits, loudness in range. Say in the delivery note that it was measured, not heard (`review.md` §4).
+Music under a voice sits around 0.14 volume; nothing clips (AI audio often does). Keep each file's true peak at −1 dBTP or lower and the mix around −16 to −14 LUFS for social, `pimedia normalize-audio` to match levels (`/media-use`). Check the rendered file with `pimedia media analyze-audio <video> --json`: sound present, hits where the picture hits, loudness in range. Say in the delivery note that it was measured, not heard (`review.md` §4).

@@ -4,7 +4,7 @@ These are optional tested seeds, not the complete capability surface. Read the
 shared policy and choose one relevant section through `media-treatments.md`.
 Agents may modify or combine a seed with compatible canonical controls after
 inspecting the media, or assemble a bespoke payload from
-`pimedia media-treatment --capabilities --json` when no seed fits.
+`hyperframes media-treatment --capabilities --json` when no seed fits.
 
 ## Natural Portrait
 
@@ -824,7 +824,7 @@ Extract the exact deterministic source frame first, then remove its background:
 
 ```bash
 ffmpeg -ss <seconds> -i <source-video> -frames:v 1 -y .media/generated/freeze-source.png
-(not bundled locally; use HTML mask/chroma or CSS) .media/generated/freeze-source.png \
+pimedia remove-background .media/generated/freeze-source.png \
   -o .media/generated/freeze-cutout.png --json
 pimedia add freeze-frame-dressing --no-clipboard
 ```

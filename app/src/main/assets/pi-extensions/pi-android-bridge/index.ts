@@ -7,7 +7,7 @@
  *  - `android_shizuku`  [direct]   Full Android shell via official Shizuku UserService (ADB/root, packages, props)
  *  - `web_browser`      [deferred] Persistent hardware WebView sessions (open, eval, click, type, scroll, extract, screenshot, pdf, network, cookies, close)
  *
- * Also exposes the 7 bundled media skills via `resources_discover` (zero recursive PRoot crawl)
+ * Also exposes the 5 bundled media skills via `resources_discover` (zero recursive PRoot crawl)
  * ONLY when at least one media/studio capability is active.
  */
 import {
@@ -76,7 +76,7 @@ const MEDIA_NAMESPACE = {
 	description: "On-device Android MediaStore gallery, 4-tier Media3/HyperFrames hardware Studio engine, headless browser, and Shizuku tools.",
 	instructions: [
 		"Paths: workspace-relative (resolved against current cwd), ~/..., absolute guest/phone (/sdcard/..., /system/fonts/...) paths, and MediaStore content:// URIs all work (leading @ stripped).",
-		"For HyperFrames projects, registry lookup (456 components), SFX lookup (20 bundled MP3s), and CLI scripting, `pimedia` is available directly on PATH in both Ubuntu and Termux.",
+		"For HyperFrames projects, offline registry search/install (456 bundled components/blocks/examples via `pimedia catalog` & `pimedia add`), bundled themes (`pimedia themes`), and 19 bundled offline SFX MP3s (`pimedia sfx`), `pimedia` is available directly on PATH in both Ubuntu and Termux.",
 		"Call tool_search first before invoking deferred tool: web_browser.",
 	].join("\n"),
 };

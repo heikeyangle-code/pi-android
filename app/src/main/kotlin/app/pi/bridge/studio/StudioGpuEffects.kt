@@ -801,6 +801,8 @@ body{$scaleCss}
 <script data-pi-studio-shim="1">
 (function(){
   window.__piStudioTimeMs = 0;
+  window.__hf = window.__hf || { buildReady: {} };
+  if (!window.__hf.buildReady) window.__hf.buildReady = {};
   window.__piStudioSeek = function(ms){
     window.__piStudioTimeMs = ms;
     var sec = ms / 1000.0;
@@ -818,9 +820,32 @@ body{$scaleCss}
         }
       }
     } catch(e){}
-    try { if (typeof window.__piSeek === 'function') window.__piSeek(ms); } catch(e){}
-    try { if (typeof window.__hfSeek === 'function') window.__hfSeek(ms); } catch(e){}
-    try { if (window.__hf && typeof window.__hf.seek === 'function') window.__hf.seek(ms); } catch(e){}
+    try {
+      if (Array.isArray(window.__hfLottie)) {
+        for (var li = 0; li < window.__hfLottie.length; li++) {
+          var lp = window.__hfLottie[li];
+          if (!lp) continue;
+          if (typeof lp.goToAndStop === 'function') {
+            lp.goToAndStop(ms, false);
+          } else if (typeof lp.setFrame === 'function') {
+            var total = Number(lp.totalFrames || 0);
+            var dur = Number(lp.duration || 0);
+            if (total > 0 && dur > 0) {
+              var frac = lp.loop ? ((sec % dur) / dur) : Math.min(1, Math.max(0, sec / dur));
+              lp.setFrame(frac * (total - 1));
+            }
+          }
+        }
+      }
+    } catch(e){}
+    try {
+      if (Array.isArray(window.__hfAnime)) {
+        for (var ai = 0; ai < window.__hfAnime.length; ai++) {
+          var an = window.__hfAnime[ai];
+          if (an && typeof an.seek === 'function') an.seek(ms);
+        }
+      }
+    } catch(e){}
     try {
       if (window.__timelines && typeof window.__timelines === 'object') {
         var keys = Object.keys(window.__timelines);
@@ -832,6 +857,14 @@ body{$scaleCss}
         }
       }
     } catch(e){}
+    try {
+      window.dispatchEvent(new CustomEvent('hf-seek', {
+        detail: { time: sec, ms: ms, waitUntil: function(_p) {} }
+      }));
+    } catch(e){}
+    try { if (typeof window.__piSeek === 'function') window.__piSeek(ms); } catch(e){}
+    try { if (typeof window.__hfSeek === 'function') window.__hfSeek(ms); } catch(e){}
+    try { if (window.__hf && typeof window.__hf.seek === 'function') window.__hf.seek(ms); } catch(e){}
     try { if (typeof window.__hyperframesSeek === 'function') window.__hyperframesSeek(ms); } catch(e){}
     try { if (typeof window.seekTo === 'function') window.seekTo(sec); } catch(e){}
     try {

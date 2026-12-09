@@ -43,7 +43,7 @@ pimedia add data-chart
 
 ```bash
 pimedia check
-hyperframes preview --background
+pimedia preview --background
 ```
 
 ### 4. Customize (optional)

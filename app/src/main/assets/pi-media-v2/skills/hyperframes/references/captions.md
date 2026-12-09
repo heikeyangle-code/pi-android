@@ -40,7 +40,7 @@ tl.set(group, { opacity: 0, visibility: "hidden" }, end);
 
 ## Text behind the speaker
 
-- Stack the video, then the captions, then a cutout of the person from `(not bundled locally; use HTML mask/chroma or CSS)` (`/media-use`), ordered by `z-index`. Shake or punch in the video and the cutout together in one wrapper.
+- Stack the video, then the captions, then a cutout of the person from `pimedia remove-background` (`/media-use`), ordered by `z-index`. Shake or punch in the video and the cutout together in one wrapper.
 - `check` treats a `<video>` as opaque across its whole box, so a WebM cutout fails every caption behind it with `text_occluded`: put `data-layout-allow-occlusion` on the cutout and judge from `snapshot`.
 - A big word behind the head reads best 30–55% covered: under about 15% it floats, over about 65% it is eaten. Re-lay out when a content word is 80% covered, or two adjacent words 50% each. Measure the rendered word boxes against the matte over each caption's own time window (heads move: one clip went from y=224 to y=96 in 8 s); estimates from character widths were wrong both ways.
 - The matte model drops mic arms, lets large rigs near the body leak in, and flickers on held objects. Its first run downloads 168 MB, and it runs at about 2 fps at 1080p on CPU.

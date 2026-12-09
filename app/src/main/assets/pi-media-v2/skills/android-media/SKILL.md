@@ -1,46 +1,50 @@
 ---
 name: android-media
-description: Dual-system (PRoot Ubuntu + native Termux) reference for Pi Android v4 zero-dependency gallery/analyzer tools, 4-tier hardware Studio engine, and pimedia CLI.
+description: Pi Android native MediaStore gallery inspection, frame/strip/scene/audio analysis, EXIF/XMP editing, and 4-Tier zero-copy Media3 + HyperFrames hardware video Studio (`media_library`, `studio`, and `pimedia` CLI).
 ---
 
-# Pi Android Media v4 & `pimedia` CLI Reference
+# Pi Android Native Media & Studio (V4)
 
-Both PRoot Ubuntu (`/usr/local/bin/pimedia`) and native Termux (`$PREFIX/bin/pimedia`) share the same Android hardware bridge (`127.0.0.1`). All gallery, frame extraction, timeline strip, scene cut, video scan, and audio analysis tools run **100% offline with zero external model dependencies**.
+You have two native hardware-accelerated tools plus the `pimedia` CLI (installed on `PATH` in both Ubuntu PRoot and Termux):
 
-## Gallery & Analysis CLI (`pimedia media ...`)
+## 1. `media_library` — Zero-Dependency Gallery, Inspection & Analysis
+All actions work on MediaStore `content://` URIs, `/sdcard/...`, `~/...`, and workspace-relative paths:
+- `list` — Query photos/videos/audio with SQL filters (`kind`, `album`, `query`, `minDurationMs`, `maxDurationMs`, `minWidth`, `afterSec`, `beforeSec`, `sortBy`, `limit`). Pass `limit: 0` for all matches.
+- `albums` — List gallery folders with item counts.
+- `inspect` (alias `probe`) — Exact resolution, fps, codec, bitrate, duration, rotation, color transfer, audio sample rate, and EXIF/XMP metadata (single or batch `sources`).
+- `frames` — Extract exact or keyframe still PNG/JPEG frames from videos **or** static images (`timestampsMs`, `count`, `exact: true`).
+- `strip` — Generate a balanced timestamped timeline contact strip (`buckets`, `columns`, `beatAligned`, `outputDir`).
+- `contact_sheet` — Build a multi-source visual overview sheet (`sources`, `framesPerSource`, `columns`).
+- `scene_cuts` — HSV Bhattacharyya shot boundary & flash-rejected cut detection with optional contact sheet.
+- `scan` — Hardware GPU brightness/motion/sharpness curve over a video (optional `region: { x, y, w, h }` in either normalized `[0..1]` or pixel coordinates).
+- `analyze_audio` — ITU-R BS.1770-5 LUFS loudness, 4x True-Peak, VAD silence/speech intervals, waveform peaks, and Spectral-Flux BPM/beats.
+- `exif` — Read, update (with full UTF-8/CJK/Emoji XMP support on JPEG/PNG/WebP), or strip metadata.
+- `import` / `save` — Copy gallery items into workspace or export finished renders back into Android Gallery (`album`).
 
-```bash
-pimedia health
-pimedia media list --type video --limit 20 --min-duration 3000
-pimedia media albums --type all
-pimedia media probe clip.mp4
-pimedia media frames clip.mp4 --interval 1000 --out ./frames
-pimedia media strip clip.mp4 --buckets 8 -o strip.jpg
-pimedia media contact-sheet clip.mp4 --cols 4 --rows 3 -o sheet.jpg
-pimedia media scene-cuts clip.mp4 --sheet -o cuts.jpg
-pimedia media scan clip.mp4 --step 100 --max-samples 180
-pimedia media analyze-audio clip.mp4
-pimedia media exif photo.jpg --strip -o clean.jpg
-pimedia media import content://media/external/video/media/123 -o assets/
-pimedia media save out.mp4 --album Pi
-```
+## 2. `studio` — 4-Tier Zero-Copy Hardware Video Engine
+Unified engine for **both** HyperFrames HTML/CSS/SVG/WebGL projects **and** declarative Timeline JSON:
+- `check` — Lint & plan a project: validates assets/schema, runs 4-check passthrough probe, reports chosen render tier (`tier0_passthrough` / `tier1_gpu_matrix` / `tier2_render_node` / `tier3_zero_copy_webview`) and cache status.
+- `still` — Capture a crisp PNG/JPEG frame at any `timeMs` (e.g. visual verification without full encode).
+- `preview` — Render a fast draft MP4 or create a live `.pi-studio.json` CompositionPlayer draft.
+- `render` — Full hardware-accelerated MP4/WebM/fMP4/M4A/WAV export with optional `verifyFrames` (in-pipeline frame capture) and `saveToGallery: true`.
+  - **Tier 0 (`tier0_passthrough`)**: Lossless stream copy / smart GOP trim when codecs, resolution, rotation, and HDR match.
+  - **Tier 1 (`tier1_gpu_matrix`)**: Hardware Media3 transcode + single-pass GL color grading / transitions / Lottie + static-HTML GPU texture promotion.
+  - **Tier 2 (`tier2_render_node`)**: VSYNC-free HardwareRenderer/RenderNode subtitles & karaoke overlays.
+  - **Tier 3 (`tier3_zero_copy_webview`)**: Deterministic zero-copy OES WebView overlay supporting GSAP, CSS animations, WAAPI, `hf-seek`, `window.__hfLottie`, `window.__hfAnime`, Three.js, Canvas & WebGL.
+- `pdf` — Export an HTML page or multi-slide deck cleanly to PDF.
+- `cache_clear` — Clear the 180 MB content-addressed segment cache.
 
-## 4-Tier Hardware Studio Engine (`pimedia studio ...` / `pimedia render ...`)
+## 3. `pimedia` CLI (Ubuntu & Termux)
+Run directly from bash for scripting, offline HyperFrames registry lookup, and asset installation:
+- `pimedia catalog --query "<intent>" [--tag <tag>] [--type component|block|example] --json`
+- `pimedia add <name> [destDir] --json` — Installs any of the **456 bundled offline** components/blocks/examples in ~25 ms (no internet required).
+- `pimedia themes` / `pimedia theme <bold|editorial|neutral> [destDir]`
+- `pimedia sfx list` / `pimedia sfx path <name>` — 19 bundled offline MP3 sound effects.
+- `pimedia check|still|preview|render|pdf <projectDir|index.html|timeline.json>`
+- `pimedia media list|albums|probe|frames|strip|contact-sheet|scene-cuts|scan|analyze-audio|exif|import|save`
 
-```bash
-pimedia studio check ./my-video
-pimedia studio still ./my-video --at 1500 -o thumb.png
-pimedia studio preview ./my-video -o preview.mp4 --verify 4
-pimedia studio render ./my-video -o final.mp4 --codec hevc --verify 3 --save
-pimedia studio pdf ./report.html -o report.pdf
-pimedia studio cache-clear
-```
-
-## Notes
-- `studio` automatically routes every job to the fastest safe hardware tier:
-  - **Tier 0**: Smart GOP Passthrough (`MediaExtractor` 4-check probe + Media3 trim optimization) — 0.1–0.5s.
-  - **Tier 1**: Static-HTML single-paint GPU texture + single-pass GL color grading / transitions + official Media3 `LottieOverlay`.
-  - **Tier 2**: VSYNC-free API 29+ `HardwareRenderer` + `RenderNode` OES subtitles & karaoke.
-  - **Tier 3**: True zero-copy `VirtualDisplay -> SurfaceTexture (OES) -> BaseGlShaderProgram` WebView compositor + multi-instance parallel segment encoding.
-- Both pure HTML + `<audio>` AND mixed `<video>` + HTML flow through Media3 `Transformer` + `DefaultAudioMixer`, preserving all audio tracks cleanly.
-- Use `--verify 3` (or `verifyFrames: 3`) to capture downscaled self-check JPEGs *during* render without re-decoding the output MP4.
+## Related Skills
+- `/hyperframes` — Authoring deterministic HTML/CSS/GSAP/Canvas/WebGL videos, craft & review guides, frame presets, themes, runtimes.
+- `/hyperframes-registry` — Searching & wiring the 456 bundled offline HyperFrames blocks, components, and examples.
+- `/media-audio-sfx` — 19 bundled offline SFX, BGM/mixing/ducking, color grading, and media treatment recipes.
+- `/reverse-any-video` — Frame-by-frame analysis and recreation of reference videos using `media_library` + `studio`.

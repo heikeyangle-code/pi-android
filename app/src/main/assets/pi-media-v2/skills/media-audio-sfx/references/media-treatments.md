@@ -105,14 +105,14 @@ cookbook for one request.
 When source intent is unclear, inspect the concise capability overview:
 
 ```bash
-pimedia media-treatment --capabilities --json
+hyperframes media-treatment --capabilities --json
 ```
 
 It lists the complete surface by family with one-line descriptions. Then load
 only the family, effect, preset, or palette relevant to the inspected source:
 
 ```bash
-pimedia media-treatment --capability <id> --json
+hyperframes media-treatment --capability <id> --json
 ```
 
 The focused result provides legal controls, recommended apply values, render
@@ -138,7 +138,7 @@ drops frames. Do not impose or claim a universal hard cap from one machine.
    one labeled sheet and read that one image:
 
    ```bash
-   pimedia snapshot <project> --frames 3 --no-end \
+   pimedia still <project> --frames 3 --no-end \
      --output snapshots/treatment-before
    ```
 
@@ -154,12 +154,12 @@ drops frames. Do not impose or claim a universal hard cap from one machine.
    resolver first; it adds irrelevant candidates and may download an unused
    LUT. Use `media-treatment --selector "#hero" --analyze --json` only when
    correction needs measured signal evidence.
-4. Persist pixel settings with `pimedia media-treatment`; it validates and
+4. Persist pixel settings with `hyperframes media-treatment`; it validates and
    merges a patch into the existing nested `data-color-grading` contract. Use registered
    GSAP only for supported animated values and Registry overlay blocks only
    for authored dressing.
    ```bash
-   pimedia media-treatment --selector "<selector>" \
+   hyperframes media-treatment --selector "<selector>" \
      --grading '<nested JSON patch>' --apply --json
    ```
    A selector that matches several images or videos patches every match, each

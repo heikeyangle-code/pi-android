@@ -31,7 +31,7 @@ object DeviceBridgeController {
 
     private const val MEDIA_ASSETS_ROOT = "pi-media-v2"
     private const val MEDIA_V4_STAMP_NAME = ".pi-media-v4.stamp"
-    private const val MEDIA_V4_STAMP_VALUE = "v4.0.0"
+    private const val MEDIA_V4_STAMP_VALUE = "v4.1.0"
 
     private val CORE_MEDIA_SKILLS: List<String> = listOf(
         "android-media",
@@ -39,6 +39,9 @@ object DeviceBridgeController {
         "hyperframes-registry",
         "media-audio-sfx",
         "reverse-any-video",
+    )
+
+    private val RETIRED_MEDIA_SKILLS: List<String> = listOf(
         "slideshow",
         "style-sampling",
     )
@@ -287,7 +290,7 @@ object DeviceBridgeController {
                 }
             }
 
-            // 2. Synchronously stage the 7 SKILL.md entry files (<3ms) so discovery never misses them
+            // 2. Synchronously stage the 5 SKILL.md entry files (<3ms) so discovery never misses them
             for (skill in CORE_MEDIA_SKILLS) {
                 val dst = File(skillsRoot, "$skill/SKILL.md")
                 if (!stampMatches || !dst.isFile) {
@@ -305,6 +308,9 @@ object DeviceBridgeController {
                 for (layout in pendingHeavyLayouts) {
                     runCatching {
                         val skillsRoot = File(layout.hostAgentDir, ".builtin-skills")
+                        for (retired in RETIRED_MEDIA_SKILLS) {
+                            File(skillsRoot, retired).deleteRecursively()
+                        }
                         copyAssetTree(assets, "$MEDIA_ASSETS_ROOT/skills", skillsRoot)
                         File(skillsRoot, MEDIA_V4_STAMP_NAME).writeText(MEDIA_V4_STAMP_VALUE, Charsets.UTF_8)
                     }

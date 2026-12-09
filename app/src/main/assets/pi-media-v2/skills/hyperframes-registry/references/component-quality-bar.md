@@ -47,7 +47,7 @@ shell like this or the audit invents defects.
    whose ink defaults to `#18181b` is a 16:1 headline on its own `#f7f7f8` and an invisible 1.5:1
    smudge on a dark stage. The stage is not evidence.
 3. **Load GSAP and register a paused root timeline**, then snapshot with
-   `pimedia snapshot . --at 0.05,1.2,2.5,4.0 --no-end` and read the contact sheet.
+   `pimedia still . --at 0.05,1.2,2.5,4.0 --no-end` and read the contact sheet.
 
 An item whose own `data-duration` is shorter than the shell's will be blank in the last frames.
 That is arithmetic, not a defect.

@@ -1,34 +1,45 @@
 ---
 name: media-audio-sfx
-description: Offline sound effects library (20 bundled royalty-free MP3 SFX) plus HyperFrames audio mixing, ducking, fade envelopes, BGM, caption authoring, and visual grading/treatment recipes for Android.
+description: Local sound effects (19 bundled offline MP3s), BGM & voiceover mixing, auto-ducking, loudness analysis (ITU-R BS.1770-5 LUFS / BPM / beats), color grading, and media treatment recipes on Pi Android.
 ---
 
-# Media Audio, SFX & Visual Grading (Pi Android)
+# Audio, SFX, Mixing & Visual Grading (Local On-Device)
 
-Use this skill whenever a video needs sound design (whooshes, clicks, impacts, risers, chimes, glitches), BGM mixing with voiceover ducking, word-level caption styling, or CSS/canvas color grading and media treatments.
+Everything here runs **100% locally on Android** via `media_library`, `studio`, and `pimedia` — no cloud login, no credits, no paid API required.
 
-## 1. 20 Bundled Offline SFX (Ready to Use Immediately)
+## 1. 19 Bundled Offline Sound Effects (SFX)
 
-All 20 royalty-free MP3 files are stored locally right beside this skill under `assets/sfx/` (see `assets/sfx/manifest.json` for descriptions and durations):
+List all bundled MP3s or resolve their exact filesystem path on either Ubuntu PRoot or Termux:
 
-- **Transitions / Movement:** `whoosh.mp3`, `whoosh-short.mp3`, `whoosh-cinematic.mp3`, `riser.mp3`
-- **Impacts / Accents:** `impact-bass-1.mp3`, `impact-bass-2.mp3`, `pop.mp3`, `chime.mp3`, `sparkle.mp3`
-- **UI / Tech:** `click.mp3`, `click-soft.mp3`, `key-press.mp3`, `typing.mp3`, `ping.mp3`, `notification.mp3`, `error.mp3`
-- **Glitch:** `glitch-1.mp3`, `glitch-2.mp3`, `glitch-3.mp3`
-
-Copy needed MP3s into your project's `assets/` folder (or reference them directly by relative path) and mount them as standard HyperFrames `<audio>` elements:
-
-```html
-<audio src="assets/whoosh-short.mp3" data-start="1.8" data-duration="0.6" data-volume="0.65"></audio>
-<audio src="assets/bgm.mp3" data-start="0" data-duration="15" data-volume="0.22" data-fade-in="1.2" data-fade-out="2.0"></audio>
+```bash
+pimedia sfx list
+pimedia sfx path whoosh-cinematic
 ```
 
-Our native Media3 audio mixer renders `data-start`, `data-duration`, `data-media-start`, `data-volume`, `data-fade-in`, and `data-fade-out` natively in hardware-accelerated PCM-16.
+Included effects (`assets/sfx/manifest.json`):
+- **Transitions & Impacts**: `whoosh`, `whoosh-short`, `whoosh-cinematic`, `impact-bass-1`, `impact-bass-2`, `riser`
+- **UI & Micro-interactions**: `click`, `click-soft`, `key-press`, `typing`, `pop`, `ping`, `chime`, `notification`, `sparkle`, `error`
+- **Glitch**: `glitch-1`, `glitch-2`, `glitch-3`
 
-## 2. Reference Guides (Read On Demand)
+Place directly inside HyperFrames HTML (`<audio src="<resolved-path>" data-start="1.2s" data-volume="0.6">`) or Timeline JSON `audioTracks`.
 
-- `audio/references/sfx.md` — When and how to place SFX beats without cluttering speech.
-- `audio/references/bgm.md` — Music pacing, volume levels, and fade-in/out curves.
-- `references/mixing.md` — Voiceover vs. BGM vs. SFX gain staging and ducking targets.
-- `audio/references/captions/authoring.md`, `motion.md`, `transcript-handling.md` — Word-by-word caption timing, line breaks, and highlight motion.
-- `references/grading.md`, `references/media-treatments.md`, `references/media-treatment-recipes.md`, `luts/index.json` — Color grading, film grain, halation, vignette, and CSS/SVG visual treatments.
+## 2. Audio Analysis (Loudness, Beats, Speech/Silence)
+
+Use `media_library` `action: "analyze_audio"` (or `pimedia media analyze-audio <path>`):
+- Measures ITU-R BS.1770-5 integrated LUFS, LRA, 4x oversampled True-Peak (dBTP), speech/silence intervals (music-aware VAD), waveform peaks, and Spectral-Flux BPM + beat timestamps.
+- Feed detected `beats` into cut timing or beat-synced HyperFrames blocks, and use `autoDuck: true` on BGM tracks in `studio` to automatically dip music under dialogue.
+
+## 3. Color Grading & Media Treatments
+
+- Built-in hardware GL single-pass grading presets in `studio` (`colorGrade` or HTML `data-grade`):
+  `cinema`, `warm`, `cool`, `vivid`, `noir`, `vintage`, or custom `{ exposure, contrast, saturation, warmth, vignette, lutPath }`.
+- For creative looks (duotone, film grain, halftone, CRT, soft glow, masks, reveals), consult the bundled craft references below and apply via CSS/SVG/WebGL inside HyperFrames or hardware `studio` grading.
+
+## Bundled Craft References
+
+- `audio/references/sfx.md` — SFX spotting, timing, and layering levels
+- `audio/references/bgm.md` — Music pacing, looping, and fade curves
+- `audio/references/captions/authoring.md`, `motion.md`, `transcript-handling.md` — Caption design & timing
+- `references/audio.md` / `references/mixing.md` — Gain staging, ducking, and multi-track balance
+- `references/grading.md` / `references/media-treatments.md` / `references/media-treatment-recipes.md` — Visual grading & treatment recipes
+- `luts/index.json` — LUT reference catalog
