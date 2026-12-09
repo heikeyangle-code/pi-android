@@ -434,13 +434,13 @@ class StudioV4EngineTest {
         // SRT subtitle file loaded and yPercent applied
         assertEquals(1, ir.subtitleTracks.size)
         assertEquals(2, ir.subtitleTracks[0].cues.size)
-        assertEquals(0.8f, ir.subtitleTracks[0].positionY, 1e-4f)
+        assertEquals(0.8f, ir.subtitleTracks[0].yFraction, 1e-4f)
         // Lottie overlay parsed
         assertEquals(1, ir.lottieLayers.size)
         assertEquals("/w/badge.json", ir.lottieLayers[0].src)
-        assertEquals(0.8f, ir.lottieLayers[0].scale, 1e-4f)
+        assertEquals(0.8f, ir.lottieLayers[0].rect.w, 1e-4f)
         // Invalid colorGrade produces a warning
-        assertTrue(ir.lintIssues.any { it.code == "unknown-color-grade" })
+        assertTrue(ir.issues.any { it.rule == "unknown-color-grade" })
         assertFalse(ir.hasBlockingErrors())
 
         // Contradictory startMs >= endMs produces blocking invalid-trim-range error
@@ -452,7 +452,7 @@ class StudioV4EngineTest {
         )
         val badIr = StudioTimelineIr.parseTimelineJson(badRange)
         assertTrue(badIr.hasBlockingErrors())
-        assertTrue(badIr.lintIssues.any { it.code == "invalid-trim-range" })
+        assertTrue(badIr.issues.any { it.rule == "invalid-trim-range" })
     }
 
     @Test
@@ -485,7 +485,7 @@ class StudioV4EngineTest {
         assertFalse(ir.htmlIsStaticPromotable)
         assertTrue(
             "Dimension mismatch 1080x1920 -> 270x480 must emit warning",
-            ir.lintIssues.any { it.code == "dimension-mismatch" },
+            ir.issues.any { it.rule == "dimension-mismatch" },
         )
 
         val shimmed = StudioGpuEffects.injectDeterministicClockShim(
