@@ -1,0 +1,414 @@
+package app.pi.bridge.studio
+
+import android.content.Context
+import android.media.MediaCodecList
+import android.media.MediaExtractor
+import android.media.MediaFormat
+import android.net.Uri
+import android.os.Build
+import app.pi.bridge.MediaPathResolver
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.security.MessageDigest
+import kotlin.math.abs
+import kotlin.math.roundToInt
+
+/**
+ * Pi Media Architecture v4 — Smart Tier Router, 4-Check Passthrough Probe,
+ * Multi-Instance Codec Probe, and Content-Addressed Segment Cache ([StudioSegmentCache]).
+ */
+object StudioSmartPlanner {
+
+    data class StreamProbe(
+        val hasVideo: Boolean = false,
+        val videoMime: String? = null,
+        val width: Int = 0,
+        val height: Int = 0,
+        val rotation: Int = 0,
+        val colorTransfer: Int = -1,
+        val hasAudio: Boolean = false,
+        val audioMime: String? = null,
+        val sampleRate: Int = 0,
+        val channelCount: Int = 0,
+        val durationMs: Long = 0L,
+        val valid: Boolean = false,
+    )
+
+    data class PassthroughDecision(
+        val canTransmuxVideo: Boolean,
+        val canTransmuxAudio: Boolean,
+        val canSmartTrim: Boolean,
+        val reason: String,
+    )
+
+    data class ExecutionPlan(
+        val tier: StudioTimelineIr.RenderTier,
+        val passthrough: PassthroughDecision,
+        val parallelWorkers: Int,
+        val estimatedCacheHit: Boolean,
+        val segmentFingerprint: String,
+        val clipProbes: List<StreamProbe>,
+        val warnings: List<String>,
+    ) {
+        fun toJson(): JSONObject = JSONObject()
+            .put("tier", tier.id)
+            .put("canTransmuxVideo", passthrough.canTransmuxVideo)
+            .put("canTransmuxAudio", passthrough.canTransmuxAudio)
+            .put("canSmartTrim", passthrough.canSmartTrim)
+            .put("passthroughReason", passthrough.reason)
+            .put("parallelWorkers", parallelWorkers)
+            .put("estimatedCacheHit", estimatedCacheHit)
+            .put("segmentFingerprint", segmentFingerprint)
+            .put("warnings", JSONArray(warnings))
+    }
+
+    /** Fast (<2ms) header-only MediaExtractor probe for passthrough compatibility checks. */
+    fun probeUri(context: Context, uri: Uri): StreamProbe {
+        val extractor = MediaExtractor()
+        return try {
+            if (uri.scheme == "file" && !uri.path.isNullOrBlank()) {
+                extractor.setDataSource(uri.path!!)
+            } else {
+                extractor.setDataSource(context, uri, null)
+            }
+            var hasVideo = false
+            var videoMime: String? = null
+            var width = 0
+            var height = 0
+            var rotation = 0
+            var colorTransfer = -1
+            var hasAudio = false
+            var audioMime: String? = null
+            var sampleRate = 0
+            var channels = 0
+            var durationMs = 0L
+
+            for (i in 0 until extractor.trackCount) {
+                val fmt = extractor.getTrackFormat(i)
+                val mime = fmt.getString(MediaFormat.KEY_MIME).orEmpty()
+                if (fmt.containsKey(MediaFormat.KEY_DURATION)) {
+                    val d = fmt.getLong(MediaFormat.KEY_DURATION) / 1000L
+                    if (d > durationMs) durationMs = d
+                }
+                if (mime.startsWith("video/") && !hasVideo) {
+                    hasVideo = true
+                    videoMime = mime
+                    width = if (fmt.containsKey(MediaFormat.KEY_WIDTH)) fmt.getInteger(MediaFormat.KEY_WIDTH) else 0
+                    height = if (fmt.containsKey(MediaFormat.KEY_HEIGHT)) fmt.getInteger(MediaFormat.KEY_HEIGHT) else 0
+                    rotation = if (fmt.containsKey(MediaFormat.KEY_ROTATION)) fmt.getInteger(MediaFormat.KEY_ROTATION) else 0
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && fmt.containsKey(MediaFormat.KEY_COLOR_TRANSFER)) {
+                        colorTransfer = fmt.getInteger(MediaFormat.KEY_COLOR_TRANSFER)
+                    }
+                } else if (mime.startsWith("audio/") && !hasAudio) {
+                    hasAudio = true
+                    audioMime = mime
+                    sampleRate = if (fmt.containsKey(MediaFormat.KEY_SAMPLE_RATE)) fmt.getInteger(MediaFormat.KEY_SAMPLE_RATE) else 0
+                    channels = if (fmt.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) fmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT) else 0
+                }
+            }
+            StreamProbe(
+                hasVideo = hasVideo,
+                videoMime = videoMime,
+                width = width,
+                height = height,
+                rotation = rotation,
+                colorTransfer = colorTransfer,
+                hasAudio = hasAudio,
+                audioMime = audioMime,
+                sampleRate = sampleRate,
+                channelCount = channels,
+                durationMs = durationMs,
+                valid = hasVideo || hasAudio,
+            )
+        } catch (_: Throwable) {
+            StreamProbe(valid = false)
+        } finally {
+            runCatching { extractor.release() }
+        }
+    }
+
+    /**
+     * Pure, JVM unit-testable 4-check passthrough compatibility evaluator.
+     * Never allows blind Media3 stream-copy across mismatched codecs/resolutions/rotations/HDR.
+     */
+    fun evaluatePassthrough(
+        ir: StudioTimelineIr.TimelineIr,
+        probes: List<StreamProbe>,
+        explicitResize: Boolean = false,
+    ): PassthroughDecision {
+        if (ir.hasHtmlGraphics || ir.subtitleTracks.isNotEmpty() || ir.lottieLayers.isNotEmpty()) {
+            return PassthroughDecision(false, false, false, "has_overlays_or_html")
+        }
+        if (ir.globalColorGrade != null && !ir.globalColorGrade.isIdentity()) {
+            return PassthroughDecision(false, false, false, "has_global_color_grade")
+        }
+        if (ir.videoClips.isEmpty()) {
+            return PassthroughDecision(false, false, false, "no_video_clips")
+        }
+        if (ir.videoClips.any { it.isImage }) {
+            return PassthroughDecision(false, false, false, "contains_image_clip")
+        }
+        if (ir.videoClips.any { c ->
+                abs(c.speed - 1f) > 0.01f ||
+                    c.transition != null ||
+                    (c.rect != null && !c.rect.isFullFrame()) ||
+                    abs(c.opacity - 1f) > 0.005f ||
+                    c.cornerRadiusPx > 0.5f ||
+                    (c.colorGrade != null && !c.colorGrade.isIdentity()) ||
+                    c.fadeInMs > 0L ||
+                    c.fadeOutMs > 0L
+            }
+        ) {
+            return PassthroughDecision(false, false, false, "clip_has_video_effects")
+        }
+        if (explicitResize) {
+            return PassthroughDecision(false, false, false, "explicit_resize_requested")
+        }
+        if (probes.size != ir.videoClips.size || probes.any { !it.valid || !it.hasVideo }) {
+            return PassthroughDecision(false, false, false, "probe_unavailable_or_non_video")
+        }
+        if (!ir.videoMime.isNullOrBlank()) {
+            val firstMime = probes.firstOrNull()?.videoMime
+            if (firstMime != null && !firstMime.equals(ir.videoMime, ignoreCase = true)) {
+                return PassthroughDecision(false, false, false, "requested_video_codec_change")
+            }
+        }
+        // Check 1–4: codec MIME, dimensions, rotation, and color transfer must all match identically!
+        val ref = probes.first()
+        val allVideoMatch = probes.all { p ->
+            p.videoMime == ref.videoMime &&
+                p.width == ref.width &&
+                p.height == ref.height &&
+                p.rotation == ref.rotation &&
+                p.colorTransfer == ref.colorTransfer
+        }
+        if (!allVideoMatch) {
+            return PassthroughDecision(false, false, false, "stream_format_mismatch")
+        }
+
+        // Check contiguous sequential clips (no overlaps or gaps)
+        val sorted = ir.videoClips.sortedBy { it.timelineStartMs }
+        for (i in 1 until sorted.size) {
+            val prev = sorted[i - 1]
+            val prevDur = prev.durationMs ?: probes.getOrNull(i - 1)?.durationMs ?: 0L
+            if (abs(sorted[i].timelineStartMs - (prev.timelineStartMs + prevDur)) > 40L) {
+                return PassthroughDecision(false, false, false, "non_contiguous_timeline")
+            }
+        }
+
+        val hasAudioEdits = ir.audioTracks.isNotEmpty() || ir.videoClips.any {
+            !it.hasAudio || abs(it.volume - 1f) > 0.01f
+        }
+        val allAudioMatch = !hasAudioEdits && probes.all { p ->
+            p.hasAudio == ref.hasAudio &&
+                p.audioMime == ref.audioMime &&
+                p.sampleRate == ref.sampleRate &&
+                p.channelCount == ref.channelCount
+        }
+
+        val hasTrim = ir.videoClips.any { it.inMs > 0L || it.outMs != null }
+        val isSingleClipMp4 = ir.videoClips.size == 1 && ir.container == "mp4"
+        val canSmartTrim = hasTrim && isSingleClipMp4
+        return PassthroughDecision(
+            canTransmuxVideo = true,
+            canTransmuxAudio = allAudioMatch,
+            canSmartTrim = canSmartTrim,
+            reason = if (canSmartTrim) "smart_gop_trim" else "compatible_lossless_transmux",
+        )
+    }
+
+    /** Pure tier selector based on IR capabilities + passthrough eligibility. */
+    fun selectTier(
+        ir: StudioTimelineIr.TimelineIr,
+        passthrough: PassthroughDecision,
+    ): StudioTimelineIr.RenderTier {
+        if (passthrough.canTransmuxVideo) return StudioTimelineIr.RenderTier.TIER_0_PASSTHROUGH
+        if (ir.hasHtmlGraphics && !ir.htmlIsStaticPromotable) {
+            return StudioTimelineIr.RenderTier.TIER_3_ZERO_COPY_WEBVIEW
+        }
+        if (ir.subtitleTracks.isNotEmpty()) {
+            return StudioTimelineIr.RenderTier.TIER_2_RENDER_NODE
+        }
+        return StudioTimelineIr.RenderTier.TIER_1_GPU_MATRIX
+    }
+
+    /** Probes hardware encoder max concurrent instances to safely scale parallel Tier-3 workers. */
+    fun recommendParallelWorkers(
+        videoMime: String,
+        width: Int,
+        height: Int,
+        durationMs: Long,
+        tier: StudioTimelineIr.RenderTier,
+    ): Int {
+        if (tier != StudioTimelineIr.RenderTier.TIER_3_ZERO_COPY_WEBVIEW || durationMs < 8_000L) return 1
+        val pixels = width.toLong() * height.toLong()
+        if (pixels > 3840L * 2160L) return 1
+        val maxSupported = runCatching {
+            val list = MediaCodecList(MediaCodecList.REGULAR_CODECS)
+            list.codecInfos
+                .filter { it.isEncoder && !it.name.startsWith("OMX.google.") && !it.name.startsWith("c2.android.") }
+                .filter { it.supportedTypes.any { t -> t.equals(videoMime, ignoreCase = true) } }
+                .maxOfOrNull { info ->
+                    val caps = info.getCapabilitiesForType(videoMime)
+                    caps.maxSupportedInstances
+                } ?: 1
+        }.getOrDefault(1)
+        return when {
+            maxSupported >= 6 && pixels <= 1920L * 1080L -> 3
+            maxSupported >= 4 -> 2
+            else -> 1
+        }
+    }
+
+    fun plan(
+        context: Context,
+        ir: StudioTimelineIr.TimelineIr,
+        baseDir: File?,
+        explicitResize: Boolean = false,
+    ): ExecutionPlan {
+        val warnings = ArrayList<String>()
+        val probes = ir.videoClips.map { clip ->
+            if (clip.isImage) {
+                StreamProbe(valid = false)
+            } else {
+                val uri = resolveMediaUri(context, baseDir, clip.src)
+                probeUri(context, uri)
+            }
+        }
+        val passthrough = evaluatePassthrough(ir, probes, explicitResize)
+        val tier = selectTier(ir, passthrough)
+        val fingerprint = computeInputFingerprint(context, ir, baseDir)
+        val cacheHit = StudioSegmentCache.lookup(context, fingerprint) != null
+        val targetMime = ir.videoMime ?: "video/avc"
+        val workers = recommendParallelWorkers(targetMime, ir.width, ir.height, ir.durationMs, tier)
+        if (tier == StudioTimelineIr.RenderTier.TIER_1_GPU_MATRIX && ir.htmlIsStaticPromotable) {
+            warnings.add("已自动提升静态 HTML 为 Tier-1 GPU 常驻纹理（零逐帧 WebView 重绘）。")
+        }
+        return ExecutionPlan(
+            tier = tier,
+            passthrough = passthrough,
+            parallelWorkers = workers,
+            estimatedCacheHit = cacheHit,
+            segmentFingerprint = fingerprint,
+            clipProbes = probes,
+            warnings = warnings,
+        )
+    }
+
+    fun resolveMediaUri(context: Context, baseDir: File?, src: String): Uri {
+        val clean = src.trim()
+        if (baseDir != null && !clean.startsWith("/") && !clean.startsWith("content://") && !clean.startsWith("file://")) {
+            val local = File(baseDir, clean)
+            if (local.isFile) return Uri.fromFile(local)
+        }
+        return MediaPathResolver.resolveInputUri(context, clean)
+    }
+
+    fun computeInputFingerprint(context: Context, ir: StudioTimelineIr.TimelineIr, baseDir: File?): String {
+        val md = MessageDigest.getInstance("SHA-256")
+        md.update(ir.contentFingerprint().toByteArray(Charsets.UTF_8))
+        for (c in ir.videoClips) {
+            val uri = runCatching { resolveMediaUri(context, baseDir, c.src) }.getOrNull()
+            if (uri?.scheme == "file" && uri.path != null) {
+                val f = File(uri.path!!)
+                md.update("F:${f.length()}:${f.lastModified()}|".toByteArray(Charsets.UTF_8))
+            }
+        }
+        for (a in ir.audioTracks) {
+            val uri = runCatching { resolveMediaUri(context, baseDir, a.src) }.getOrNull()
+            if (uri?.scheme == "file" && uri.path != null) {
+                val f = File(uri.path!!)
+                md.update("AF:${f.length()}:${f.lastModified()}|".toByteArray(Charsets.UTF_8))
+            }
+        }
+        return md.digest().joinToString("") { "%02x".format(it) }.take(28)
+    }
+
+    fun resolveTargetBitrate(
+        width: Int,
+        height: Int,
+        fps: Int,
+        quality: String,
+        explicitBitrate: Int = 0,
+        targetSizeMb: Double? = null,
+        durationMs: Long = 0L,
+        audioBitrate: Int = 192_000,
+    ): Int {
+        if (explicitBitrate > 0) return explicitBitrate.coerceIn(300_000, 80_000_000)
+        if (targetSizeMb != null && targetSizeMb > 0.0 && durationMs > 0L) {
+            val totalBps = ((targetSizeMb * 8_000_000.0) / (durationMs / 1000.0)).roundToInt()
+            val effAudio = if (audioBitrate > 0) audioBitrate else 128_000
+            return (totalBps - effAudio).coerceIn(300_000, 80_000_000)
+        }
+        val pixelsPerSec = width.toDouble() * height.toDouble() * fps.coerceAtLeast(15).toDouble()
+        val bpp = when (quality.lowercase()) {
+            "fast", "draft", "preview" -> 0.075
+            "high", "studio", "master" -> 0.165
+            else -> 0.115
+        }
+        return (pixelsPerSec * bpp).roundToInt().coerceIn(800_000, 50_000_000)
+    }
+}
+
+/**
+ * 180MB LRU content-addressed MP4 segment cache hooked into [app.pi.ui.PiMemoryTrimmer].
+ */
+object StudioSegmentCache {
+    const val CACHE_DIR_NAME = "pi_studio_seg_cache"
+    private const val MAX_CACHE_BYTES = 180L * 1024L * 1024L
+
+    fun cacheDir(context: Context): File =
+        File(context.applicationContext.cacheDir, CACHE_DIR_NAME).apply { mkdirs() }
+
+    fun lookup(context: Context, fingerprint: String): File? {
+        if (fingerprint.isBlank()) return null
+        val file = File(cacheDir(context), "$fingerprint.mp4")
+        if (!file.isFile || file.length() < 1024L) return null
+        file.setLastModified(System.currentTimeMillis())
+        return file
+    }
+
+    fun store(context: Context, fingerprint: String, renderedFile: File) {
+        if (fingerprint.isBlank() || !renderedFile.isFile || renderedFile.length() > MAX_CACHE_BYTES / 2) return
+        runCatching {
+            val dir = cacheDir(context)
+            val tmp = File(dir, "$fingerprint.tmp")
+            val dst = File(dir, "$fingerprint.mp4")
+            renderedFile.copyTo(tmp, overwrite = true)
+            if (dst.exists()) dst.delete()
+            tmp.renameTo(dst)
+            evictToLimit(dir, MAX_CACHE_BYTES)
+        }
+    }
+
+    fun clear(context: Context, aggressive: Boolean = true): Long {
+        val dir = File(context.applicationContext.cacheDir, CACHE_DIR_NAME)
+        if (!dir.isDirectory) return 0L
+        return if (aggressive) {
+            var freed = 0L
+            for (f in dir.listFiles().orEmpty()) {
+                val len = f.length()
+                if (f.delete()) freed += len
+            }
+            freed
+        } else {
+            evictToLimit(dir, MAX_CACHE_BYTES / 3L)
+        }
+    }
+
+    private fun evictToLimit(dir: File, limitBytes: Long): Long {
+        val files = dir.listFiles()?.filter { it.isFile }?.sortedBy { it.lastModified() }.orEmpty()
+        var total = files.sumOf { it.length() }
+        var freed = 0L
+        for (f in files) {
+            if (total <= limitBytes) break
+            val len = f.length()
+            if (f.delete()) {
+                total -= len
+                freed += len
+            }
+        }
+        return freed
+    }
+}

@@ -140,8 +140,10 @@ object PiMuxerFactory {
      * Creates the official Media3 [Muxer.Factory] for any Transformer-backed container (all except `wav`).
      */
     fun createTransformerMuxerFactory(container: OutputContainer): Muxer.Factory = when (container) {
-        OutputContainer.MP4, OutputContainer.M4A ->
+        OutputContainer.MP4 ->
             InAppMp4Muxer.Factory().setAttemptStreamableOutputEnabled(true)
+        OutputContainer.M4A ->
+            InAppMp4Muxer.Factory().setAttemptStreamableOutputEnabled(false)
         OutputContainer.FMP4 ->
             InAppFragmentedMp4Muxer.Factory()
         OutputContainer.AAC -> AacMuxerFactory()

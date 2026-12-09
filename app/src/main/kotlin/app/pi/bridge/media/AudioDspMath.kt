@@ -772,6 +772,10 @@ object AudioDspMath {
             }
             val meanNovel = novel.average()
             val stdNovel = sqrt(novel.map { (it - meanNovel) * (it - meanNovel) }.average())
+            // Reject constant unmodulated tones / pure silence with near-zero spectral flux
+            if (stdNovel < 1e-3 && meanNovel < 1e-3) {
+                return BeatAnalysisResult(0.0, 0.0, emptyList(), emptyList())
+            }
             val thresh = meanNovel + 1.15 * stdNovel
 
             // Peak picking with minimum 110ms separation between onsets
@@ -1067,12 +1071,14 @@ object AudioDspMath {
 
                     // Reject segments dominated by non-voice spectrum (heavy bass/treble music or broadband noise)
                     val poorVoiceSpectrum = segVoiceRatio < 0.50
+                    // Reject flat unmodulated test tones / sine waves even for shorter clips (>= 1.5s)
+                    val flatTestTone = seg.durationMs >= 1_500L && segStdDb < 1.8 && segDipFrac < 0.03
                     // Reject long continuous unmodulated spans (typical sustained BGM / ambient drone)
                     val sustainedNonSpeech = seg.durationMs >= 6_000L && (
                         (segDipFrac < 0.08 && segStdDb < 4.8) ||
                             (activeDurationRatio > 0.88 && durMs >= 8_000L && segVoiceRatio < 0.78 && segDipFrac < 0.14)
                         )
-                    if (poorVoiceSpectrum || sustainedNonSpeech) {
+                    if (poorVoiceSpectrum || sustainedNonSpeech || flatTestTone) {
                         musicSegments++
                     } else {
                         speech.add(seg)
