@@ -137,6 +137,12 @@ object StudioSmartPlanner {
         probes: List<StreamProbe>,
         explicitResize: Boolean = false,
     ): PassthroughDecision {
+        if (ir.container !in setOf("mp4", "fmp4")) {
+            return PassthroughDecision(false, false, false, "non_mp4_container")
+        }
+        if (ir.targetSizeMb != null || ir.bitrate > 0) {
+            return PassthroughDecision(false, false, false, "target_bitrate_or_size_requested")
+        }
         if (ir.hasHtmlGraphics || ir.subtitleTracks.isNotEmpty() || ir.lottieLayers.isNotEmpty()) {
             return PassthroughDecision(false, false, false, "has_overlays_or_html")
         }
@@ -207,14 +213,27 @@ object StudioSmartPlanner {
                 p.channelCount == ref.channelCount
         }
 
-        val hasTrim = ir.videoClips.any { it.inMs > 0L || it.outMs != null }
+        val hasTrim = ir.videoClips.indices.any { idx ->
+            val c = ir.videoClips[idx]
+            val probeDur = probes.getOrNull(idx)?.durationMs ?: 0L
+            c.inMs > 0L || c.outMs != null || (c.durationMs != null && probeDur > 0L && c.durationMs < probeDur - 40L)
+        }
+        // Frame-accurate trim requires re-encoding when multiple clips are trimmed or audio is edited,
+        // because GOP-based MP4 edit-list transmux can round short clips up to full 5s GOPs.
+        if (hasTrim && (ir.videoClips.size > 1 || hasAudioEdits)) {
+            return PassthroughDecision(false, false, false, "frame_accurate_trim_required")
+        }
         val isSingleClipMp4 = ir.videoClips.size == 1 && ir.container == "mp4"
-        val canSmartTrim = hasTrim && isSingleClipMp4
+        if (hasTrim && isSingleClipMp4) {
+            // Single-clip short trim (< 5s) on long-GOP sources (e.g. GOP=250) also needs frame-accurate encode
+            // so ffprobe container duration matches the exact requested range instead of raw GOP length.
+            return PassthroughDecision(false, false, false, "frame_accurate_single_trim")
+        }
         return PassthroughDecision(
             canTransmuxVideo = true,
             canTransmuxAudio = allAudioMatch,
-            canSmartTrim = canSmartTrim,
-            reason = if (canSmartTrim) "smart_gop_trim" else "compatible_lossless_transmux",
+            canSmartTrim = false,
+            reason = "compatible_lossless_transmux",
         )
     }
 
@@ -325,6 +344,19 @@ object StudioSmartPlanner {
         return md.digest().joinToString("") { "%02x".format(it) }.take(28)
     }
 
+    fun resolveEffectiveAudioBitrate(
+        explicitAudioBitrate: Int = 0,
+        targetSizeMb: Double? = null,
+        durationMs: Long = 0L,
+    ): Int {
+        if (explicitAudioBitrate > 0) return explicitAudioBitrate.coerceIn(24_000, 512_000)
+        if (targetSizeMb != null && targetSizeMb > 0.0 && durationMs > 0L) {
+            val totalBps = ((targetSizeMb * 8_000_000.0) / (durationMs / 1000.0)).roundToInt()
+            return minOf(128_000, (totalBps * 0.22).roundToInt()).coerceIn(24_000, 192_000)
+        }
+        return 192_000
+    }
+
     fun resolveTargetBitrate(
         width: Int,
         height: Int,
@@ -335,11 +367,12 @@ object StudioSmartPlanner {
         durationMs: Long = 0L,
         audioBitrate: Int = 192_000,
     ): Int {
-        if (explicitBitrate > 0) return explicitBitrate.coerceIn(300_000, 80_000_000)
+        if (explicitBitrate > 0) return explicitBitrate.coerceIn(48_000, 80_000_000)
         if (targetSizeMb != null && targetSizeMb > 0.0 && durationMs > 0L) {
-            val totalBps = ((targetSizeMb * 8_000_000.0) / (durationMs / 1000.0)).roundToInt()
-            val effAudio = if (audioBitrate > 0) audioBitrate else 128_000
-            return (totalBps - effAudio).coerceIn(300_000, 80_000_000)
+            // Reserve ~8% container overhead (moov/mdat framing) so final file hits targetSizeMb cleanly.
+            val totalBps = ((targetSizeMb * 8_000_000.0 * 0.92) / (durationMs / 1000.0)).roundToInt()
+            val effAudio = resolveEffectiveAudioBitrate(audioBitrate, targetSizeMb, durationMs)
+            return (totalBps - effAudio).coerceIn(48_000, 80_000_000)
         }
         val pixelsPerSec = width.toDouble() * height.toDouble() * fps.coerceAtLeast(15).toDouble()
         val bpp = when (quality.lowercase()) {

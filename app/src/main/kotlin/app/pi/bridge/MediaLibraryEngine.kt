@@ -123,6 +123,16 @@ object MediaLibraryEngine {
         val kind = type.trim().lowercase().ifEmpty { "all" }
         val skip = offset.coerceAtLeast(0)
         val normSortBy = normalizeListSortBy(sortBy)
+        if (minDurationMs != null && maxDurationMs != null && minDurationMs > maxDurationMs) {
+            throw DeviceActionException(
+                DeviceDenial(DeviceDenial.BAD_REQUEST, "时间筛选区间无效：minDurationMs($minDurationMs) > maxDurationMs($maxDurationMs)。"),
+            )
+        }
+        if (afterSec != null && beforeSec != null && afterSec > beforeSec) {
+            throw DeviceActionException(
+                DeviceDenial(DeviceDenial.BAD_REQUEST, "日期筛选区间无效：after($afterSec) > before($beforeSec)。"),
+            )
+        }
         val ascending = when (sortOrder.trim().lowercase().ifEmpty { "desc" }) {
             "asc", "ascending" -> true
             "desc", "descending" -> false
@@ -1033,26 +1043,36 @@ object MediaLibraryEngine {
         stripAll: Boolean,
         tags: JSONObject?,
         outputPath: String?,
+        inPlace: Boolean = false,
     ): JSONObject {
         val uri = MediaPathResolver.resolveInputUri(context, source)
         val fallbackName = queryDisplayName(context, uri)
             ?: uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
             ?: "exif_${System.currentTimeMillis()}.jpg"
         val srcFile = if (uri.scheme == "file") File(requireNotNull(uri.path)) else null
-        val isNoOp = !stripAll && (tags == null || tags.length() == 0)
-        if (isNoOp && outputPath.isNullOrBlank()) {
+        val isReadOnly = !stripAll && (tags == null || tags.length() == 0)
+        if (isReadOnly && outputPath.isNullOrBlank()) {
             val guestSrc = srcFile?.let { MediaPathResolver.toGuestPath(context, it) } ?: source
+            val (rotation, exifObj) = readImageExif(context, uri)
             return JSONObject().apply {
                 put("path", guestSrc)
+                if (srcFile != null) put("hostPath", srcFile.absolutePath)
+                put("readOnly", true)
                 put("modified", false)
+                put("rotation", rotation)
                 put("strippedCount", 0)
                 put("updatedTags", JSONArray())
-                put("warnings", JSONArray(listOf("未提供 stripAll 或任何写入标签，未修改文件。")))
+                put("exif", exifObj)
             }
         }
-        val outFile = MediaPathResolver.resolveOutputFile(context, outputPath, "exif_${AppFileExport.sanitizeName(fallbackName)}")
+        val outFile = if (inPlace && outputPath.isNullOrBlank() && srcFile != null && srcFile.canWrite()) {
+            srcFile
+        } else {
+            MediaPathResolver.resolveOutputFile(context, outputPath, "exif_${AppFileExport.sanitizeName(fallbackName)}")
+        }
+        val copiedToNewFile = srcFile == null || srcFile.canonicalFile != outFile.canonicalFile
         try {
-            if (srcFile == null || srcFile.canonicalFile != outFile.canonicalFile) {
+            if (copiedToNewFile) {
                 openStream(context, uri).use { input ->
                     FileOutputStream(outFile).use { output ->
                         input.copyTo(output, COPY_BUFFER_BYTES)
@@ -1074,8 +1094,9 @@ object MediaLibraryEngine {
                         strippedCount++
                     }
                 }
-                if (app.pi.bridge.media.MediaExifUtf8.readXmpTags(outFile).isNotEmpty()) {
-                    strippedCount += app.pi.bridge.media.MediaExifUtf8.readXmpTags(outFile).size
+                val oldXmp = app.pi.bridge.media.MediaExifUtf8.readXmpTags(outFile)
+                if (oldXmp.isNotEmpty()) {
+                    strippedCount += oldXmp.size
                 }
             }
 
@@ -1100,10 +1121,11 @@ object MediaLibraryEngine {
                     put("notes", "userComment")
                     put("note", "userComment")
                     put("备注", "userComment")
-                    put("title", "imageDescription")
-                    put("description", "imageDescription")
-                    put("标题", "imageDescription")
-                    put("描述", "imageDescription")
+                    put("title", "description")
+                    put("imagedescription", "description")
+                    put("description", "description")
+                    put("标题", "description")
+                    put("描述", "description")
                     put("author", "artist")
                     put("creator", "artist")
                     put("作者", "artist")
@@ -1159,6 +1181,11 @@ object MediaLibraryEngine {
                 }
             }
             exif.saveAttributes()
+            if (stripAll) {
+                if (app.pi.bridge.media.MediaExifUtf8.stripJpegComments(outFile)) {
+                    strippedCount++
+                }
+            }
             if (xmpDirty) {
                 val xmpOk = app.pi.bridge.media.MediaExifUtf8.writeXmpTags(outFile, existingXmp)
                 if (!xmpOk && existingXmp.isNotEmpty()) {
@@ -1170,6 +1197,9 @@ object MediaLibraryEngine {
             return JSONObject().apply {
                 put("path", MediaPathResolver.toGuestPath(context, outFile))
                 put("hostPath", outFile.absolutePath)
+                if (srcFile != null) put("sourcePath", MediaPathResolver.toGuestPath(context, srcFile))
+                put("inPlace", !copiedToNewFile)
+                put("modified", true)
                 put("bytes", outFile.length())
                 put("strippedCount", strippedCount)
                 put("updatedTags", updatedTags)
@@ -1965,7 +1995,8 @@ object MediaLibraryEngine {
             )
         }
         return JSONObject().apply {
-            put("uri", uri.toString())
+            put("uri", Uri.fromFile(destFile).toString())
+            put("sourceUri", uri.toString())
             put("path", MediaPathResolver.toGuestPath(context, destFile))
             put("hostPath", destFile.absolutePath)
             put("bytes", destFile.length())
@@ -2043,20 +2074,28 @@ object MediaLibraryEngine {
                 if (error is DeviceActionException) throw error
                 throw DeviceActionException(DeviceDenial(DeviceDenial.ERROR, "写入系统相册失败：${error.message}"))
             }
-            // Query back actual DISPLAY_NAME because MediaStore auto-renames collisions (e.g. "clip (1).mp4").
-            val actualDisplayName = runCatching {
+            // Query back actual DISPLAY_NAME & DATA path because MediaStore auto-renames collisions (e.g. "clip (1).mp4").
+            var actualDisplayName = safeName
+            var resolvedMediaPath: String? = null
+            runCatching {
+                @Suppress("DEPRECATION")
                 resolver.query(
                     uri,
-                    arrayOf(MediaStore.MediaColumns.DISPLAY_NAME),
+                    arrayOf(MediaStore.MediaColumns.DISPLAY_NAME, MediaStore.MediaColumns.DATA),
                     null,
                     null,
                     null,
                 )?.use { cursor ->
-                    if (cursor.moveToFirst()) cursor.getString(0)?.takeIf { it.isNotBlank() } else null
+                    if (cursor.moveToFirst()) {
+                        cursor.getString(0)?.takeIf { it.isNotBlank() }?.let { actualDisplayName = it }
+                        cursor.getString(1)?.takeIf { it.isNotBlank() }?.let { resolvedMediaPath = it }
+                    }
                 }
-            }.getOrNull() ?: safeName
+            }
+            val galleryPath = resolvedMediaPath ?: "/storage/emulated/0/$baseDir/$albumName/$actualDisplayName"
             return JSONObject().apply {
                 put("uri", uri.toString())
+                put("path", galleryPath)
                 put("displayName", actualDisplayName)
                 put("requestedDisplayName", safeName)
                 put("mimeType", mime)

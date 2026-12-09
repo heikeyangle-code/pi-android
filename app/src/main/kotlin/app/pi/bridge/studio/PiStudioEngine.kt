@@ -5,6 +5,11 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.PixelFormat
+import android.hardware.display.DisplayManager
+import android.hardware.display.VirtualDisplay
+import android.media.ImageReader
+import android.media.MediaCodecInfo
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
@@ -20,8 +25,11 @@ import androidx.annotation.OptIn
 import androidx.media3.common.C
 import androidx.media3.common.Effect
 import androidx.media3.common.MediaItem
+import androidx.media3.common.OverlaySettings
+import androidx.media3.common.VideoCompositorSettings
 import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.common.audio.SonicAudioProcessor
+import androidx.media3.common.util.Size
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.effect.OverlayEffect
 import androidx.media3.effect.Presentation
@@ -45,10 +53,13 @@ import app.pi.bridge.DeviceActionException
 import app.pi.bridge.DeviceDenial
 import app.pi.bridge.MediaJobManager
 import app.pi.bridge.MediaPathResolver
+import app.pi.bridge.PiActivityTracker
 import app.pi.bridge.WebViewLocalMediaResponder
 import app.pi.bridge.WebViewPdfExporter
 import app.pi.bridge.media.CompositionDraftStore
+import app.pi.bridge.media.MediaAnalyzerEngine
 import app.pi.bridge.media.PiMuxerFactory
+import app.pi.ui.render.rich.svg.PiWebViewBootstrap
 import com.airbnb.lottie.LottieComposition
 import com.airbnb.lottie.LottieCompositionFactory
 import org.json.JSONArray
@@ -59,6 +70,7 @@ import java.util.Locale
 import java.util.concurrent.Callable
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
+import java.util.concurrent.Semaphore
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
@@ -66,6 +78,7 @@ import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
+import kotlin.math.roundToLong
 
 /**
  * Pi Media Architecture v4 — Unified Hardware Studio Engine.
@@ -75,15 +88,38 @@ object PiStudioEngine {
 
     const val STUDIO_CACHE_DIR = StudioSegmentCache.CACHE_DIR_NAME
 
-    private val renderExecutor = Executors.newCachedThreadPool { r ->
+    // Bounded render pool prevents unbounded MediaCodec/EGL/WebView thread storms and OOM crashes.
+    private val renderExecutor = Executors.newFixedThreadPool(2) { r ->
         Thread(r, "PiStudioRender").apply { isDaemon = true }
     }
+
+    // Serialize offscreen Chromium WebView captures (still / pdf) so parallel calls never exhaust RAM.
+    private val webViewSemaphore = Semaphore(1, true)
 
     private data class CompiledStudioJob(
         val ir: StudioTimelineIr.TimelineIr,
         val plan: StudioSmartPlanner.ExecutionPlan,
         val baseDir: File?,
     )
+
+    private fun resolveHtmlEntryInDirectory(dir: File): File? {
+        val indexFile = File(dir, "index.html")
+        if (indexFile.isFile) return indexFile
+        val htmlFiles = dir.listFiles()?.filter {
+            it.isFile && (it.name.endsWith(".html", ignoreCase = true) || it.name.endsWith(".htm", ignoreCase = true))
+        }.orEmpty()
+        return if (htmlFiles.size == 1) htmlFiles.first() else null
+    }
+
+    private fun readSubtitleText(context: Context, baseDir: File?, source: String): String? = runCatching {
+        val uri = StudioSmartPlanner.resolveMediaUri(context, baseDir, source)
+        if (uri.scheme == "file" && uri.path != null) {
+            val f = File(uri.path!!)
+            if (f.isFile) f.readText(Charsets.UTF_8) else null
+        } else {
+            context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
+        }
+    }.getOrNull()
 
     private fun compileAndPlan(
         context: Context,
@@ -110,7 +146,7 @@ object PiStudioEngine {
                     rawHtmlPath.isNotEmpty() -> {
                         val maybeDir = MediaPathResolver.resolveExistingDirectory(context, rawHtmlPath)
                         val entryFile = if (maybeDir != null && maybeDir.isDirectory) {
-                            File(maybeDir, "index.html")
+                            resolveHtmlEntryInDirectory(maybeDir) ?: File(maybeDir, "index.html")
                         } else {
                             MediaPathResolver.resolveExistingFile(context, rawHtmlPath)
                         }
@@ -127,26 +163,30 @@ object PiStudioEngine {
                             ?: throw DeviceActionException(
                                 DeviceDenial(DeviceDenial.NOT_FOUND, "项目目录不存在：$rawProjectDir", stage = "validation"),
                             )
-                        val entryFile = File(dir, "index.html")
-                        if (!entryFile.isFile) {
-                            throw DeviceActionException(
+                        val entryFile = resolveHtmlEntryInDirectory(dir)
+                            ?: throw DeviceActionException(
                                 DeviceDenial(DeviceDenial.NOT_FOUND, "项目目录中缺少 index.html：$rawProjectDir", stage = "validation"),
                             )
-                        }
                         baseDir = dir
                         htmlContent = entryFile.readText(Charsets.UTF_8)
                     }
                 }
+                val resolvedBaseDir = baseDir
                 StudioTimelineIr.compileHyperFramesHtml(
                     html = htmlContent,
-                    baseDir = baseDir,
+                    baseDir = resolvedBaseDir,
                     overrides = spec,
+                    subtitleTextLoader = { src -> readSubtitleText(context, resolvedBaseDir, src) },
                 )
             }
-            else -> StudioTimelineIr.parseTimelineJson(spec)
+            else -> StudioTimelineIr.parseTimelineJson(
+                spec = spec,
+                baseDir = null,
+                subtitleTextLoader = { src -> readSubtitleText(context, null, src) },
+            )
         }
 
-        val finalIr = if (previewMode) {
+        val scaledIr = if (previewMode) {
             val scale = min(1.0, 720.0 / max(ir.width, ir.height).coerceAtLeast(1).toDouble())
             ir.copy(
                 width = StudioTimelineIr.alignEven((ir.width * scale).roundToInt().coerceAtLeast(360)),
@@ -162,11 +202,44 @@ object PiStudioEngine {
             spec.optJSONObject("output")?.let { it.has("width") || it.has("height") } == true
         val plan = StudioSmartPlanner.plan(
             context = context,
-            ir = finalIr,
+            ir = scaledIr,
             baseDir = baseDir,
             explicitResize = explicitResize || previewMode,
         )
-        return CompiledStudioJob(finalIr, plan, baseDir)
+
+        // Reconcile actual probed clip durations when clip.durationMs was omitted so reported durationMs
+        // and audio clamping match actual media lengths.
+        val reconciledIr = if (scaledIr.sourceKind == "timeline" && scaledIr.videoClips.isNotEmpty()) {
+            val hasExplicitTopDur = (spec.optJSONObject("output")?.optLong("durationMs", 0L) ?: 0L) > 0L ||
+                spec.optLong("durationMs", 0L) > 0L
+            var cursor = 0L
+            val updatedClips = scaledIr.videoClips.mapIndexed { idx, clip ->
+                val probeDur = plan.clipProbes.getOrNull(idx)?.durationMs ?: 0L
+                val effectiveDur = clip.durationMs
+                    ?: if (probeDur > 0L) ((probeDur - clip.inMs).coerceAtLeast(100L) / clip.speed).roundToLong() else 3000L
+                val isOverlap = idx > 0 && clip.transition?.type in setOf("crossfade", "dissolve", "fade")
+                val prevDur = if (idx > 0) {
+                    val prev = scaledIr.videoClips[idx - 1]
+                    prev.durationMs ?: plan.clipProbes.getOrNull(idx - 1)?.durationMs ?: 3000L
+                } else {
+                    0L
+                }
+                val overlap = if (isOverlap && clip.transition != null) {
+                    minOf(clip.transition.durationMs, prevDur / 2L, effectiveDur / 2L).coerceAtLeast(0L)
+                } else {
+                    0L
+                }
+                val startMs = if (idx == 0) clip.timelineStartMs else max(0L, cursor - overlap)
+                cursor = max(cursor, startMs + effectiveDur)
+                clip.copy(timelineStartMs = startMs, durationMs = effectiveDur)
+            }
+            val finalDur = if (hasExplicitTopDur) scaledIr.durationMs else cursor.coerceAtLeast(100L)
+            scaledIr.copy(videoClips = updatedClips, durationMs = finalDur)
+        } else {
+            scaledIr
+        }
+
+        return CompiledStudioJob(reconciledIr, plan, baseDir)
     }
 
     fun check(context: Context, spec: JSONObject): JSONObject {
@@ -274,68 +347,202 @@ object PiStudioEngine {
         outH: Int,
         timeMs: Long,
     ): Bitmap {
+        PiWebViewBootstrap.ensureWholeDocumentDraw()
+        if (!webViewSemaphore.tryAcquire(20, TimeUnit.SECONDS)) {
+            throw DeviceActionException(DeviceDenial(DeviceDenial.ERROR, "静帧渲染队列繁忙，请稍后重试。", stage = "still"))
+        }
         val mainHandler = Handler(Looper.getMainLooper())
         val capturedCwd = MediaPathResolver.currentRequestCwd()
         val latch = CountDownLatch(1)
         val bmpRef = AtomicReference<Bitmap?>(null)
         val errRef = AtomicReference<Throwable?>(null)
+        val wvRef = AtomicReference<WebView?>(null)
+        val presRef = AtomicReference<android.app.Presentation?>(null)
+        val vdRef = AtomicReference<VirtualDisplay?>(null)
+        val readerRef = AtomicReference<ImageReader?>(null)
+        val captureTriggered = AtomicBoolean(false)
         val prepared = StudioGpuEffects.injectDeterministicClockShim(html, authoredW, authoredH, outW, outH, transparentBg = false)
         val baseUrl = "https://${WebViewLocalMediaResponder.LOCAL_ASSET_DOMAIN}${WebViewLocalMediaResponder.LOCAL_ASSET_PREFIX}index.html"
 
-        mainHandler.post {
-            try {
-                val wv = WebView(context).apply {
-                    setBackgroundColor(Color.BLACK)
-                    settings.javaScriptEnabled = true
-                    settings.domStorageEnabled = true
-                    settings.allowFileAccess = false
-                    settings.allowContentAccess = false
-                    settings.useWideViewPort = true
-                    settings.cacheMode = WebSettings.LOAD_NO_CACHE
-                    setLayerType(View.LAYER_TYPE_SOFTWARE, null)
+        fun readBitmapFromReaderOrView(wv: WebView, reader: ImageReader?): Bitmap {
+            if (reader != null) {
+                val img = runCatching { reader.acquireLatestImage() }.getOrNull()
+                if (img != null) {
+                    try {
+                        val plane = img.planes[0]
+                        val buf = plane.buffer
+                        val pixelStride = plane.pixelStride
+                        val rowStride = plane.rowStride
+                        val rowPadding = rowStride - pixelStride * outW
+                        val padded = Bitmap.createBitmap(
+                            outW + rowPadding / pixelStride.coerceAtLeast(1),
+                            outH,
+                            Bitmap.Config.ARGB_8888,
+                        )
+                        padded.copyPixelsFromBuffer(buf)
+                        return if (padded.width == outW && padded.height == outH) {
+                            padded
+                        } else {
+                            val cropped = Bitmap.createBitmap(padded, 0, 0, outW, outH)
+                            padded.recycle()
+                            cropped
+                        }
+                    } finally {
+                        runCatching { img.close() }
+                    }
                 }
-                val wSpec = View.MeasureSpec.makeMeasureSpec(outW, View.MeasureSpec.EXACTLY)
-                val hSpec = View.MeasureSpec.makeMeasureSpec(outH, View.MeasureSpec.EXACTLY)
-                wv.measure(wSpec, hSpec)
-                wv.layout(0, 0, outW, outH)
-                wv.webViewClient = object : WebViewClient() {
-                    override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
-                        val req = request ?: return null
-                        return WebViewLocalMediaResponder.intercept(context, req, baseDir, allowLocalMedia = true, requestCwd = capturedCwd)
+            }
+            val bmp = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(bmp)
+            wv.draw(canvas)
+            return bmp
+        }
+
+        try {
+            mainHandler.post {
+                try {
+                    val activity = PiActivityTracker.currentActivity()
+                    val dm = context.getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager
+                    var usePresentation = false
+                    var hostContext: Context = context
+                    var reader: ImageReader? = null
+                    var vd: VirtualDisplay? = null
+
+                    if (activity != null && !activity.isFinishing && !activity.isDestroyed && dm != null) {
+                        val r = ImageReader.newInstance(outW, outH, PixelFormat.RGBA_8888, 2)
+                        val createdVd = dm.createVirtualDisplay(
+                            "PiStudioStill_${System.nanoTime()}",
+                            outW,
+                            outH,
+                            160,
+                            r.surface,
+                            DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY,
+                        )
+                        if (createdVd != null) {
+                            reader = r
+                            vd = createdVd
+                            readerRef.set(r)
+                            vdRef.set(createdVd)
+                            hostContext = activity.createDisplayContext(createdVd.display)
+                            usePresentation = true
+                        } else {
+                            runCatching { r.close() }
+                        }
                     }
 
-                    override fun onPageFinished(view: WebView?, url: String?) {
+                    val wv = WebView(hostContext).apply {
+                        setBackgroundColor(Color.BLACK)
+                        settings.javaScriptEnabled = true
+                        settings.domStorageEnabled = true
+                        settings.allowFileAccess = false
+                        settings.allowContentAccess = false
+                        settings.useWideViewPort = true
+                        settings.loadWithOverviewMode = false
+                        settings.cacheMode = WebSettings.LOAD_NO_CACHE
+                        settings.textZoom = 100
+                        settings.offscreenPreRaster = true
+                        setLayerType(
+                            if (usePresentation) View.LAYER_TYPE_HARDWARE else View.LAYER_TYPE_SOFTWARE,
+                            null,
+                        )
+                    }
+                    wvRef.set(wv)
+
+                    fun triggerCapture() {
+                        if (!captureTriggered.compareAndSet(false, true)) return
                         wv.evaluateJavascript("window.__piStudioSeek && window.__piStudioSeek($timeMs);") {
+                            wv.invalidate()
                             wv.postDelayed({
                                 try {
-                                    val bmp = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
-                                    val canvas = Canvas(bmp)
-                                    wv.draw(canvas)
-                                    bmpRef.set(bmp)
+                                    bmpRef.set(readBitmapFromReaderOrView(wv, readerRef.get()))
                                 } catch (t: Throwable) {
                                     errRef.set(t)
                                 } finally {
-                                    runCatching { wv.stopLoading(); wv.destroy() }
                                     latch.countDown()
                                 }
-                            }, 80L)
+                            }, 120L)
                         }
                     }
+
+                    wv.webViewClient = object : WebViewClient() {
+                        override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
+                            val req = request ?: return null
+                            return WebViewLocalMediaResponder.intercept(context, req, baseDir, allowLocalMedia = true, requestCwd = capturedCwd)
+                        }
+
+                        override fun onPageCommitVisible(view: WebView?, url: String?) {
+                            // Safety fallback if an external subresource stalls onPageFinished
+                            view?.postDelayed({ triggerCapture() }, 900L)
+                        }
+
+                        override fun onPageFinished(view: WebView?, url: String?) {
+                            triggerCapture()
+                        }
+                    }
+
+                    if (usePresentation && vd != null && activity != null) {
+                        val pres = object : android.app.Presentation(activity, vd.display) {
+                            override fun onCreate(savedInstanceState: android.os.Bundle?) {
+                                super.onCreate(savedInstanceState)
+                                setContentView(wv, android.view.ViewGroup.LayoutParams(outW, outH))
+                            }
+                        }
+                        presRef.set(pres)
+                        try {
+                            pres.show()
+                        } catch (_: Throwable) {
+                            runCatching { pres.dismiss() }
+                            presRef.set(null)
+                            runCatching { vdRef.getAndSet(null)?.release() }
+                            runCatching { readerRef.getAndSet(null)?.close() }
+                            wv.setLayerType(View.LAYER_TYPE_SOFTWARE, null)
+                            wv.measure(
+                                View.MeasureSpec.makeMeasureSpec(outW, View.MeasureSpec.EXACTLY),
+                                View.MeasureSpec.makeMeasureSpec(outH, View.MeasureSpec.EXACTLY),
+                            )
+                            wv.layout(0, 0, outW, outH)
+                        }
+                    } else {
+                        wv.measure(
+                            View.MeasureSpec.makeMeasureSpec(outW, View.MeasureSpec.EXACTLY),
+                            View.MeasureSpec.makeMeasureSpec(outH, View.MeasureSpec.EXACTLY),
+                        )
+                        wv.layout(0, 0, outW, outH)
+                    }
+
+                    wv.loadDataWithBaseURL(baseUrl, prepared, "text/html", "UTF-8", null)
+                } catch (t: Throwable) {
+                    errRef.set(t)
+                    latch.countDown()
                 }
-                wv.loadDataWithBaseURL(baseUrl, prepared, "text/html", "UTF-8", null)
-            } catch (t: Throwable) {
-                errRef.set(t)
-                latch.countDown()
             }
+
+            if (!latch.await(15, TimeUnit.SECONDS)) {
+                throw DeviceActionException(DeviceDenial(DeviceDenial.ERROR, "静帧渲染超时（15s）。", stage = "still"))
+            }
+            errRef.get()?.let {
+                throw DeviceActionException(DeviceDenial(DeviceDenial.ERROR, "静帧渲染失败：${it.message}", stage = "still"))
+            }
+            return bmpRef.get()
+                ?: throw DeviceActionException(DeviceDenial(DeviceDenial.ERROR, "静帧渲染未生成图像。", stage = "still"))
+        } finally {
+            val cleanLatch = CountDownLatch(1)
+            mainHandler.post {
+                runCatching { presRef.getAndSet(null)?.dismiss() }
+                runCatching {
+                    wvRef.getAndSet(null)?.let { wv ->
+                        wv.stopLoading()
+                        wv.onPause()
+                        wv.destroy()
+                    }
+                }
+                runCatching { vdRef.getAndSet(null)?.release() }
+                runCatching { readerRef.getAndSet(null)?.close() }
+                cleanLatch.countDown()
+            }
+            cleanLatch.await(1500, TimeUnit.MILLISECONDS)
+            webViewSemaphore.release()
         }
-        if (!latch.await(15, TimeUnit.SECONDS)) {
-            throw DeviceActionException(DeviceDenial(DeviceDenial.ERROR, "静帧渲染超时（15s）。", stage = "still"))
-        }
-        errRef.get()?.let {
-            throw DeviceActionException(DeviceDenial(DeviceDenial.ERROR, "静帧渲染失败：${it.message}", stage = "still"))
-        }
-        return bmpRef.get()
-            ?: throw DeviceActionException(DeviceDenial(DeviceDenial.ERROR, "静帧渲染未生成图像。", stage = "still"))
     }
 
     private fun captureVideoClipStillBitmap(
@@ -377,18 +584,40 @@ object PiStudioEngine {
     }
 
     fun pdf(context: Context, spec: JSONObject): JSONObject {
+        PiWebViewBootstrap.ensureWholeDocumentDraw()
         val rawHtml = spec.optString("html", "").trim()
-        val rawPath = spec.optString("htmlPath", "").ifBlank { spec.optString("entry", "") }.trim()
+        val rawPath = spec.optString("htmlPath", "").ifBlank {
+            spec.optString("projectPath", "").ifBlank { spec.optString("entry", "") }
+        }.trim()
+        val rawProjectDir = spec.optString("projectDir", "").trim()
         var baseDir: File? = null
         val htmlContent = when {
             rawHtml.isNotEmpty() -> {
-                val proj = spec.optString("projectDir", "").trim()
-                if (proj.isNotEmpty()) baseDir = MediaPathResolver.resolveExistingDirectory(context, proj)
+                if (rawProjectDir.isNotEmpty()) baseDir = MediaPathResolver.resolveExistingDirectory(context, rawProjectDir)
                 rawHtml
             }
             rawPath.isNotEmpty() -> {
-                val f = MediaPathResolver.resolveExistingFile(context, rawPath)
+                val maybeDir = MediaPathResolver.resolveExistingDirectory(context, rawPath)
+                val f = if (maybeDir != null && maybeDir.isDirectory) {
+                    resolveHtmlEntryInDirectory(maybeDir) ?: throw DeviceActionException(
+                        DeviceDenial(DeviceDenial.NOT_FOUND, "目录中未找到 index.html：$rawPath", stage = "validation"),
+                    )
+                } else {
+                    MediaPathResolver.resolveExistingFile(context, rawPath)
+                }
                 baseDir = f.parentFile
+                f.readText(Charsets.UTF_8)
+            }
+            rawProjectDir.isNotEmpty() -> {
+                val dir = MediaPathResolver.resolveExistingDirectory(context, rawProjectDir)
+                    ?: throw DeviceActionException(
+                        DeviceDenial(DeviceDenial.NOT_FOUND, "项目目录不存在：$rawProjectDir", stage = "validation"),
+                    )
+                val f = resolveHtmlEntryInDirectory(dir)
+                    ?: throw DeviceActionException(
+                        DeviceDenial(DeviceDenial.NOT_FOUND, "项目目录中缺少 index.html：$rawProjectDir", stage = "validation"),
+                    )
+                baseDir = dir
                 f.readText(Charsets.UTF_8)
             }
             else -> throw DeviceActionException(
@@ -402,6 +631,10 @@ object PiStudioEngine {
         )
         outFile.parentFile?.mkdirs()
 
+        if (!webViewSemaphore.tryAcquire(20, TimeUnit.SECONDS)) {
+            throw DeviceActionException(DeviceDenial(DeviceDenial.ERROR, "PDF 渲染队列繁忙，请稍后重试。", stage = "pdf"))
+        }
+
         val options = WebViewPdfExporter.parseOptions(spec)
         val viewportW = spec.optInt("viewportWidth", 1080).coerceIn(320, 2400)
         val capturedCwd = MediaPathResolver.currentRequestCwd()
@@ -409,35 +642,62 @@ object PiStudioEngine {
         val mainHandler = Handler(Looper.getMainLooper())
         val readyLatch = CountDownLatch(1)
         val wvRef = AtomicReference<WebView?>(null)
+        val presRef = AtomicReference<android.app.Presentation?>(null)
+        val vdRef = AtomicReference<VirtualDisplay?>(null)
+        val readerRef = AtomicReference<ImageReader?>(null)
+        val readyTriggered = AtomicBoolean(false)
         val docHeightRef = AtomicReference(1400)
         val errRef = AtomicReference<Throwable?>(null)
         val baseUrl = "https://${WebViewLocalMediaResponder.LOCAL_ASSET_DOMAIN}${WebViewLocalMediaResponder.LOCAL_ASSET_PREFIX}index.html"
 
-        mainHandler.post {
-            try {
-                val wv = WebView(appContext).apply {
-                    setBackgroundColor(options.backgroundColor)
-                    settings.javaScriptEnabled = true
-                    settings.domStorageEnabled = true
-                    settings.allowFileAccess = false
-                    settings.allowContentAccess = false
-                    settings.useWideViewPort = true
-                    settings.cacheMode = WebSettings.LOAD_NO_CACHE
-                    setLayerType(View.LAYER_TYPE_SOFTWARE, null)
-                }
-                wv.measure(
-                    View.MeasureSpec.makeMeasureSpec(viewportW, View.MeasureSpec.EXACTLY),
-                    View.MeasureSpec.makeMeasureSpec(1600, View.MeasureSpec.EXACTLY),
-                )
-                wv.layout(0, 0, viewportW, 1600)
-                wv.webViewClient = object : WebViewClient() {
-                    override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
-                        val req = request ?: return null
-                        return WebViewLocalMediaResponder.intercept(appContext, req, baseDir, allowLocalMedia = true, requestCwd = capturedCwd)
+        try {
+            mainHandler.post {
+                try {
+                    val activity = PiActivityTracker.currentActivity()
+                    val dm = appContext.getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager
+                    var usePresentation = false
+                    var hostContext: Context = appContext
+                    var vd: VirtualDisplay? = null
+
+                    if (activity != null && !activity.isFinishing && !activity.isDestroyed && dm != null) {
+                        val r = ImageReader.newInstance(viewportW, 1600, PixelFormat.RGBA_8888, 2)
+                        val createdVd = dm.createVirtualDisplay(
+                            "PiStudioPdf_${System.nanoTime()}",
+                            viewportW,
+                            1600,
+                            160,
+                            r.surface,
+                            DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY,
+                        )
+                        if (createdVd != null) {
+                            vd = createdVd
+                            readerRef.set(r)
+                            vdRef.set(createdVd)
+                            hostContext = activity.createDisplayContext(createdVd.display)
+                            usePresentation = true
+                        } else {
+                            runCatching { r.close() }
+                        }
                     }
 
-                    override fun onPageFinished(view: WebView?, url: String?) {
-                        wv.evaluateJavascript("Math.max(document.body.scrollHeight, document.documentElement.scrollHeight, 600)") { raw ->
+                    val wv = WebView(hostContext).apply {
+                        setBackgroundColor(options.backgroundColor)
+                        settings.javaScriptEnabled = true
+                        settings.domStorageEnabled = true
+                        settings.allowFileAccess = false
+                        settings.allowContentAccess = false
+                        settings.useWideViewPort = true
+                        settings.loadWithOverviewMode = false
+                        settings.cacheMode = WebSettings.LOAD_NO_CACHE
+                        settings.textZoom = 100
+                        settings.offscreenPreRaster = true
+                        setLayerType(View.LAYER_TYPE_SOFTWARE, null)
+                    }
+                    wvRef.set(wv)
+
+                    fun triggerMeasure() {
+                        if (!readyTriggered.compareAndSet(false, true)) return
+                        wv.evaluateJavascript("Math.max(document.body ? document.body.scrollHeight : 0, document.documentElement ? document.documentElement.scrollHeight : 0, 600)") { raw ->
                             val h = raw?.trim()?.toDoubleOrNull()?.roundToInt()?.coerceIn(400, 32000) ?: 1600
                             docHeightRef.set(h)
                             wv.measure(
@@ -445,18 +705,61 @@ object PiStudioEngine {
                                 View.MeasureSpec.makeMeasureSpec(h, View.MeasureSpec.EXACTLY),
                             )
                             wv.layout(0, 0, viewportW, h)
-                            wv.postDelayed({ readyLatch.countDown() }, 60L)
+                            wv.postDelayed({ readyLatch.countDown() }, 80L)
                         }
                     }
+
+                    wv.webViewClient = object : WebViewClient() {
+                        override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
+                            val req = request ?: return null
+                            return WebViewLocalMediaResponder.intercept(appContext, req, baseDir, allowLocalMedia = true, requestCwd = capturedCwd)
+                        }
+
+                        override fun onPageCommitVisible(view: WebView?, url: String?) {
+                            view?.postDelayed({ triggerMeasure() }, 900L)
+                        }
+
+                        override fun onPageFinished(view: WebView?, url: String?) {
+                            triggerMeasure()
+                        }
+                    }
+
+                    if (usePresentation && vd != null && activity != null) {
+                        val pres = object : android.app.Presentation(activity, vd.display) {
+                            override fun onCreate(savedInstanceState: android.os.Bundle?) {
+                                super.onCreate(savedInstanceState)
+                                setContentView(wv, android.view.ViewGroup.LayoutParams(viewportW, 1600))
+                            }
+                        }
+                        presRef.set(pres)
+                        try {
+                            pres.show()
+                        } catch (_: Throwable) {
+                            runCatching { pres.dismiss() }
+                            presRef.set(null)
+                            runCatching { vdRef.getAndSet(null)?.release() }
+                            runCatching { readerRef.getAndSet(null)?.close() }
+                            wv.measure(
+                                View.MeasureSpec.makeMeasureSpec(viewportW, View.MeasureSpec.EXACTLY),
+                                View.MeasureSpec.makeMeasureSpec(1600, View.MeasureSpec.EXACTLY),
+                            )
+                            wv.layout(0, 0, viewportW, 1600)
+                        }
+                    } else {
+                        wv.measure(
+                            View.MeasureSpec.makeMeasureSpec(viewportW, View.MeasureSpec.EXACTLY),
+                            View.MeasureSpec.makeMeasureSpec(1600, View.MeasureSpec.EXACTLY),
+                        )
+                        wv.layout(0, 0, viewportW, 1600)
+                    }
+
+                    wv.loadDataWithBaseURL(baseUrl, htmlContent, "text/html", "UTF-8", null)
+                } catch (t: Throwable) {
+                    errRef.set(t)
+                    readyLatch.countDown()
                 }
-                wvRef.set(wv)
-                wv.loadDataWithBaseURL(baseUrl, htmlContent, "text/html", "UTF-8", null)
-            } catch (t: Throwable) {
-                errRef.set(t)
-                readyLatch.countDown()
             }
-        }
-        try {
+
             if (!readyLatch.await(15, TimeUnit.SECONDS)) {
                 throw DeviceActionException(DeviceDenial(DeviceDenial.ERROR, "PDF 页面加载超时（15s）。", stage = "pdf"))
             }
@@ -481,9 +784,22 @@ object PiStudioEngine {
             result.put("sizeBytes", outFile.length())
             return result
         } finally {
+            val cleanLatch = CountDownLatch(1)
             mainHandler.post {
-                runCatching { wvRef.getAndSet(null)?.let { it.stopLoading(); it.destroy() } }
+                runCatching { presRef.getAndSet(null)?.dismiss() }
+                runCatching {
+                    wvRef.getAndSet(null)?.let { wv ->
+                        wv.stopLoading()
+                        wv.onPause()
+                        wv.destroy()
+                    }
+                }
+                runCatching { vdRef.getAndSet(null)?.release() }
+                runCatching { readerRef.getAndSet(null)?.close() }
+                cleanLatch.countDown()
             }
+            cleanLatch.await(1500, TimeUnit.MILLISECONDS)
+            webViewSemaphore.release()
         }
     }
 
@@ -515,9 +831,20 @@ object PiStudioEngine {
             rawOutPath.lowercase(Locale.US).endsWith(".pi-studio.json")
 
         if (isDraft) {
+            val normalizedDraftPath = rawOutPath.takeIf { it.isNotBlank() }?.let { raw ->
+                val low = raw.lowercase(Locale.US)
+                if (low.endsWith(CompositionDraftStore.DRAFT_SUFFIX) || low.endsWith(".pi-studio.json")) {
+                    raw
+                } else {
+                    val dot = raw.lastIndexOf('.')
+                    val slash = raw.lastIndexOf('/')
+                    val base = if (dot > slash) raw.substring(0, dot) else raw
+                    "$base${CompositionDraftStore.DRAFT_SUFFIX}"
+                }
+            }
             val draftFile = MediaPathResolver.resolveOutputFile(
                 context = appContext,
-                raw = rawOutPath.ifBlank { null },
+                raw = normalizedDraftPath,
                 defaultName = "studio_preview_${System.currentTimeMillis()}${CompositionDraftStore.DRAFT_SUFFIX}",
             )
             CompositionDraftStore.writeDraft(draftFile, spec)
@@ -688,8 +1015,62 @@ object PiStudioEngine {
         segmentOffsetMs: Long = 0L,
         segmentDurationMs: Long = ir.durationMs,
     ): List<StudioGpuEffects.InPipelineFrameTapEffect.CapturedFrame> {
+        if (container == PiMuxerFactory.OutputContainer.WAV) {
+            val audioSeqs = ArrayList<EditedMediaItemSequence>()
+            if (ir.videoClips.isNotEmpty()) {
+                val clipSeq = EditedMediaItemSequence.Builder(setOf(C.TRACK_TYPE_AUDIO))
+                for (clip in ir.videoClips.sortedBy { it.timelineStartMs }) {
+                    if (!clip.hasAudio || clip.isImage) continue
+                    val uri = StudioSmartPlanner.resolveMediaUri(context, baseDir, clip.src)
+                    val mBuilder = MediaItem.Builder().setUri(uri)
+                    val effOutMs = clip.outMs ?: clip.durationMs?.let { clip.inMs + (it * clip.speed).roundToLong() }
+                    if (clip.inMs > 0L || effOutMs != null) {
+                        val cfg = MediaItem.ClippingConfiguration.Builder().setStartPositionMs(clip.inMs.coerceAtLeast(0L))
+                        if (effOutMs != null && effOutMs > clip.inMs) cfg.setEndPositionMs(effOutMs)
+                        mBuilder.setClippingConfiguration(cfg.build())
+                    }
+                    val procs = ArrayList<AudioProcessor>()
+                    if (abs(clip.speed - 1f) > 0.01f) {
+                        procs.add(SonicAudioProcessor().apply { setSpeed(clip.speed.coerceIn(0.25f, 8f)) })
+                    }
+                    val clipDur = clip.durationMs ?: effOutMs?.let { (it - clip.inMs).coerceAtLeast(0L) } ?: 0L
+                    val gainProc = StudioGpuEffects.StudioAudioGainFadeProcessor(
+                        volume = clip.volume,
+                        fadeInMs = clip.fadeInMs,
+                        fadeOutMs = clip.fadeOutMs,
+                        durationMs = clipDur,
+                    )
+                    if (!gainProc.isNoOp()) procs.add(gainProc)
+                    clipSeq.addItem(
+                        EditedMediaItem.Builder(mBuilder.build())
+                            .setRemoveVideo(true)
+                            .apply { if (procs.isNotEmpty()) setEffects(Effects(procs, emptyList())) }
+                            .build(),
+                    )
+                }
+                val built = runCatching { clipSeq.build() }.getOrNull()
+                if (built != null && built.editedMediaItems.isNotEmpty()) audioSeqs.add(built)
+            }
+            appendAudioTrackSequences(context, ir, baseDir, audioSeqs)
+            if (audioSeqs.isEmpty()) {
+                throw DeviceActionException(
+                    DeviceDenial(DeviceDenial.BAD_REQUEST, "WAV 导出需要至少一条包含音频的片段或 audioTracks。", stage = "render"),
+                )
+            }
+            MediaAnalyzerEngine.exportCompositionToWav(
+                context = context,
+                sequences = audioSeqs,
+                compositionAudioProcessors = emptyList(),
+                outputFile = outFile,
+                job = job,
+            )
+            return emptyList()
+        }
+
         val frameTap: StudioGpuEffects.InPipelineFrameTapEffect? = if (verifyTimesMs.isNotEmpty() && !container.isAudioOnly) {
-            val tapDir = File(context.cacheDir, "studio_verify/${job.id}")
+            // Place verify frames in a guest-accessible directory (inside outFile.parentFile) so PRoot/Termux
+            // tools can read them directly instead of hitting unmapped /mnt/external/... paths.
+            val tapDir = File(outFile.parentFile ?: context.cacheDir, ".pi_verify_${job.id}").apply { mkdirs() }
             StudioGpuEffects.InPipelineFrameTapEffect(verifyTimesMs, tapDir, maxWidth = 480)
         } else {
             null
@@ -818,100 +1199,239 @@ object PiStudioEngine {
     ): Composition {
         val sequences = ArrayList<EditedMediaItemSequence>()
         val isPassthrough = plan.tier == StudioTimelineIr.RenderTier.TIER_0_PASSTHROUGH && frameTap == null
+        val applyAudioEffects = !plan.passthrough.canTransmuxAudio || !isPassthrough
+        var compositorSettings: VideoCompositorSettings? = null
+
+        fun buildEditedVideoClip(
+            clip: StudioTimelineIr.VideoClipIr,
+            skipTransitionShader: Boolean,
+        ): EditedMediaItem {
+            val uri = StudioSmartPlanner.resolveMediaUri(context, baseDir, clip.src)
+            val mediaItemBuilder = MediaItem.Builder().setUri(uri)
+            val effOutMs = clip.outMs ?: if (!clip.isImage && clip.durationMs != null) {
+                clip.inMs + (clip.durationMs * clip.speed).roundToLong().coerceAtLeast(1L)
+            } else {
+                null
+            }
+            if (!clip.isImage && (clip.inMs > 0L || effOutMs != null)) {
+                val clipCfg = MediaItem.ClippingConfiguration.Builder()
+                    .setStartPositionMs(clip.inMs.coerceAtLeast(0L))
+                if (effOutMs != null && effOutMs > clip.inMs) {
+                    clipCfg.setEndPositionMs(effOutMs)
+                }
+                mediaItemBuilder.setClippingConfiguration(clipCfg.build())
+            }
+
+            val clipVideoEffects = ArrayList<Effect>()
+            val clipAudioProcs = ArrayList<AudioProcessor>()
+            val clipDur = clip.durationMs
+                ?: effOutMs?.let { ((it - clip.inMs) / clip.speed).roundToLong().coerceAtLeast(0L) }
+                ?: 0L
+
+            if (!isPassthrough) {
+                val unifiedFx = StudioGpuEffects.PiUnifiedGlEffect(
+                    grade = clip.colorGrade ?: StudioTimelineIr.ColorGradeIr(),
+                    opacity = clip.opacity,
+                    cornerRadiusPx = clip.cornerRadiusPx,
+                    fadeInMs = clip.fadeInMs,
+                    fadeOutMs = clip.fadeOutMs,
+                    durationMs = clipDur,
+                    transition = if (skipTransitionShader) null else clip.transition,
+                )
+                if (!unifiedFx.isNoOp()) clipVideoEffects.add(unifiedFx)
+            }
+
+            if (abs(clip.speed - 1f) > 0.01f && !clip.isImage) {
+                val sonic = SonicAudioProcessor().apply {
+                    setSpeed(clip.speed.coerceIn(0.25f, 8f))
+                }
+                clipAudioProcs.add(sonic)
+            }
+
+            if (clip.hasAudio && !clip.isImage && applyAudioEffects) {
+                val gainProc = StudioGpuEffects.StudioAudioGainFadeProcessor(
+                    volume = clip.volume,
+                    fadeInMs = clip.fadeInMs,
+                    fadeOutMs = clip.fadeOutMs,
+                    durationMs = clipDur,
+                )
+                if (!gainProc.isNoOp()) clipAudioProcs.add(gainProc)
+            }
+
+            if (clip.isImage) {
+                mediaItemBuilder.setImageDurationMs((clip.durationMs ?: 3000L).coerceAtLeast(100L))
+            }
+            val editedBuilder = EditedMediaItem.Builder(mediaItemBuilder.build())
+                .setRemoveAudio(!clip.hasAudio || clip.isImage)
+            if (clip.isImage) {
+                editedBuilder.setFrameRate(ir.fps)
+            }
+            if (clipVideoEffects.isNotEmpty() || clipAudioProcs.isNotEmpty()) {
+                editedBuilder.setEffects(Effects(clipAudioProcs, clipVideoEffects))
+            }
+            return editedBuilder.build()
+        }
 
         if (!container.isAudioOnly) {
             if (ir.videoClips.isNotEmpty()) {
-                val primaryTrackTypes = if (ir.videoClips.any { it.hasAudio && !it.isImage }) {
-                    setOf(C.TRACK_TYPE_VIDEO, C.TRACK_TYPE_AUDIO)
-                } else {
-                    setOf(C.TRACK_TYPE_VIDEO)
-                }
-                val videoSeq = EditedMediaItemSequence.Builder(primaryTrackTypes)
                 val sortedClips = ir.videoClips.sortedBy { it.timelineStartMs }
-                var cursorMs = 0L
-
-                for (clip in sortedClips) {
-                    val gapMs = clip.timelineStartMs - cursorMs
-                    if (gapMs > 16L && !isPassthrough) {
-                        val blankPng = ensureSolidCanvasPng(context, ir.backgroundColorArgb)
-                        val gapMediaItem = MediaItem.Builder()
-                            .setUri(Uri.fromFile(blankPng))
-                            .setImageDurationMs(gapMs.coerceAtLeast(1L))
-                            .build()
-                        videoSeq.addItem(
-                            EditedMediaItem.Builder(gapMediaItem)
-                                .setFrameRate(ir.fps)
-                                .setRemoveAudio(true)
-                                .build(),
-                        )
-                        cursorMs += gapMs
-                    }
-
-                    val uri = StudioSmartPlanner.resolveMediaUri(context, baseDir, clip.src)
-                    val mediaItemBuilder = MediaItem.Builder().setUri(uri)
-                    if (!clip.isImage && (clip.inMs > 0L || clip.outMs != null)) {
-                        val clipCfg = MediaItem.ClippingConfiguration.Builder()
-                            .setStartPositionMs(clip.inMs.coerceAtLeast(0L))
-                        if (clip.outMs != null && clip.outMs > clip.inMs) {
-                            clipCfg.setEndPositionMs(clip.outMs)
-                        }
-                        mediaItemBuilder.setClippingConfiguration(clipCfg.build())
-                    }
-
-                    val clipVideoEffects = ArrayList<Effect>()
-                    val clipAudioProcs = ArrayList<AudioProcessor>()
-
-                    if (!isPassthrough) {
-                        val clipDur = clip.durationMs
-                            ?: clip.outMs?.let { (it - clip.inMs).coerceAtLeast(0L) }
-                            ?: 0L
-                        val unifiedFx = StudioGpuEffects.PiUnifiedGlEffect(
-                            grade = clip.colorGrade ?: StudioTimelineIr.ColorGradeIr(),
-                            opacity = clip.opacity,
-                            cornerRadiusPx = clip.cornerRadiusPx,
-                            fadeInMs = clip.fadeInMs,
-                            fadeOutMs = clip.fadeOutMs,
-                            durationMs = clipDur,
-                            transition = clip.transition,
-                        )
-                        if (!unifiedFx.isNoOp()) clipVideoEffects.add(unifiedFx)
-                    }
-
-                    if (abs(clip.speed - 1f) > 0.01f && !clip.isImage) {
-                        val sonic = SonicAudioProcessor().apply {
-                            setSpeed(clip.speed.coerceIn(0.25f, 8f))
-                        }
-                        clipAudioProcs.add(sonic)
-                    }
-
-                    if (clip.hasAudio && !clip.isImage && !isPassthrough) {
-                        val clipDur = clip.durationMs
-                            ?: clip.outMs?.let { (it - clip.inMs).coerceAtLeast(0L) }
-                            ?: 0L
-                        val gainProc = StudioGpuEffects.StudioAudioGainFadeProcessor(
-                            volume = clip.volume,
-                            fadeInMs = clip.fadeInMs,
-                            fadeOutMs = clip.fadeOutMs,
-                            durationMs = clipDur,
-                        )
-                        if (!gainProc.isNoOp()) clipAudioProcs.add(gainProc)
-                    }
-
-                    if (clip.isImage) {
-                        mediaItemBuilder.setImageDurationMs((clip.durationMs ?: 3000L).coerceAtLeast(100L))
-                    }
-                    val editedBuilder = EditedMediaItem.Builder(mediaItemBuilder.build())
-                        .setRemoveAudio(!clip.hasAudio || clip.isImage)
-                    if (clip.isImage) {
-                        editedBuilder.setFrameRate(ir.fps)
-                    }
-                    if (clipVideoEffects.isNotEmpty() || clipAudioProcs.isNotEmpty()) {
-                        editedBuilder.setEffects(Effects(clipAudioProcs, clipVideoEffects))
-                    }
-                    videoSeq.addItem(editedBuilder.build())
-                    cursorMs += clip.durationMs ?: 3000L
+                val hasCrossfade = !isPassthrough && sortedClips.size >= 2 && sortedClips.drop(1).any {
+                    it.transition?.type in setOf("crossfade", "dissolve", "fade")
                 }
-                sequences.add(videoSeq.build())
+
+                if (hasCrossfade) {
+                    // True 2-lane overlapping GPU crossfade via Media3 VideoCompositorSettings!
+                    // Even clips (0, 2, ...) go on Lane 0 (bottom), odd clips (1, 3, ...) go on Lane 1 (top)
+                    // with smoothstep alpha ramp across each overlap window.
+                    val lane0Types = if (sortedClips.filterIndexed { i, _ -> i % 2 == 0 }.any { it.hasAudio && !it.isImage }) {
+                        setOf(C.TRACK_TYPE_VIDEO, C.TRACK_TYPE_AUDIO)
+                    } else {
+                        setOf(C.TRACK_TYPE_VIDEO)
+                    }
+                    val lane1Types = if (sortedClips.filterIndexed { i, _ -> i % 2 == 1 }.any { it.hasAudio && !it.isImage }) {
+                        setOf(C.TRACK_TYPE_VIDEO, C.TRACK_TYPE_AUDIO)
+                    } else {
+                        setOf(C.TRACK_TYPE_VIDEO)
+                    }
+                    val lane0Seq = EditedMediaItemSequence.Builder(lane0Types)
+                    val lane1Seq = EditedMediaItemSequence.Builder(lane1Types)
+                    val blankPng = ensureSolidCanvasPng(context, ir.backgroundColorArgb)
+                    val clearPng = ensureSolidCanvasPng(context, 0x00000000)
+
+                    fun spacerItem(png: File, durMs: Long): EditedMediaItem {
+                        val mi = MediaItem.Builder()
+                            .setUri(Uri.fromFile(png))
+                            .setImageDurationMs(durMs.coerceAtLeast(1L))
+                            .build()
+                        return EditedMediaItem.Builder(mi)
+                            .setFrameRate(ir.fps)
+                            .setRemoveAudio(true)
+                            .build()
+                    }
+
+                    data class Lane1Window(
+                        val startUs: Long,
+                        val endUs: Long,
+                        val fadeInUs: Long,
+                        val fadeOutUs: Long,
+                    )
+                    val lane1Windows = ArrayList<Lane1Window>()
+                    var lane0CursorMs = 0L
+                    var lane1CursorMs = 0L
+
+                    for (i in sortedClips.indices) {
+                        val clip = sortedClips[i]
+                        val durMs = (clip.durationMs ?: 3000L).coerceAtLeast(100L)
+                        val clipStartMs = clip.timelineStartMs.coerceAtLeast(0L)
+                        val clipEndMs = clipStartMs + durMs
+                        val isTopLane = (i % 2 == 1)
+                        val nextClip = sortedClips.getOrNull(i + 1)
+                        val inOverlapMs = if (i > 0 && clip.transition?.type in setOf("crossfade", "dissolve", "fade")) {
+                            val prevEnd = sortedClips[i - 1].timelineStartMs + (sortedClips[i - 1].durationMs ?: 3000L)
+                            (prevEnd - clipStartMs).coerceAtLeast(0L)
+                        } else {
+                            0L
+                        }
+                        val outOverlapMs = if (nextClip != null && nextClip.transition?.type in setOf("crossfade", "dissolve", "fade")) {
+                            (clipEndMs - nextClip.timelineStartMs).coerceAtLeast(0L)
+                        } else {
+                            0L
+                        }
+
+                        if (!isTopLane) {
+                            val gap = clipStartMs - lane0CursorMs
+                            if (gap > 0L) {
+                                lane0Seq.addItem(spacerItem(blankPng, gap))
+                                lane0CursorMs += gap
+                            }
+                            lane0Seq.addItem(buildEditedVideoClip(clip, skipTransitionShader = true))
+                            lane0CursorMs += durMs
+                        } else {
+                            val gap = clipStartMs - lane1CursorMs
+                            if (gap > 0L) {
+                                lane1Seq.addItem(spacerItem(clearPng, gap))
+                                lane1CursorMs += gap
+                            }
+                            lane1Seq.addItem(buildEditedVideoClip(clip, skipTransitionShader = true))
+                            lane1CursorMs += durMs
+                            lane1Windows.add(
+                                Lane1Window(
+                                    startUs = clipStartMs * 1000L,
+                                    endUs = clipEndMs * 1000L,
+                                    fadeInUs = inOverlapMs * 1000L,
+                                    fadeOutUs = outOverlapMs * 1000L,
+                                ),
+                            )
+                        }
+                    }
+
+                    val totalEndMs = max(lane0CursorMs, lane1CursorMs)
+                    if (lane0CursorMs < totalEndMs) {
+                        lane0Seq.addItem(spacerItem(blankPng, totalEndMs - lane0CursorMs))
+                    }
+                    if (lane1CursorMs < totalEndMs) {
+                        lane1Seq.addItem(spacerItem(clearPng, totalEndMs - lane1CursorMs))
+                    }
+
+                    sequences.add(lane0Seq.build())
+                    sequences.add(lane1Seq.build())
+
+                    compositorSettings = object : VideoCompositorSettings {
+                        override fun getOutputSize(inputSizes: List<Size>): Size =
+                            Size(ir.width, ir.height)
+
+                        override fun getOverlaySettings(inputId: Int, presentationTimeUs: Long): OverlaySettings {
+                            if (inputId == 0) {
+                                return StaticOverlaySettings.Builder().setAlphaScale(1f).build()
+                            }
+                            var alpha = 0f
+                            for (win in lane1Windows) {
+                                if (presentationTimeUs in win.startUs..win.endUs) {
+                                    alpha = 1f
+                                    if (win.fadeInUs > 0L && presentationTimeUs < win.startUs + win.fadeInUs) {
+                                        val p = ((presentationTimeUs - win.startUs).toFloat() / win.fadeInUs.toFloat()).coerceIn(0f, 1f)
+                                        alpha *= p * p * (3f - 2f * p)
+                                    }
+                                    if (win.fadeOutUs > 0L && presentationTimeUs > win.endUs - win.fadeOutUs) {
+                                        val p = ((win.endUs - presentationTimeUs).toFloat() / win.fadeOutUs.toFloat()).coerceIn(0f, 1f)
+                                        alpha *= p * p * (3f - 2f * p)
+                                    }
+                                    break
+                                }
+                            }
+                            return StaticOverlaySettings.Builder().setAlphaScale(alpha.coerceIn(0f, 1f)).build()
+                        }
+                    }
+                } else {
+                    val primaryTrackTypes = if (ir.videoClips.any { it.hasAudio && !it.isImage }) {
+                        setOf(C.TRACK_TYPE_VIDEO, C.TRACK_TYPE_AUDIO)
+                    } else {
+                        setOf(C.TRACK_TYPE_VIDEO)
+                    }
+                    val videoSeq = EditedMediaItemSequence.Builder(primaryTrackTypes)
+                    var cursorMs = 0L
+
+                    for (clip in sortedClips) {
+                        val gapMs = clip.timelineStartMs - cursorMs
+                        if (gapMs > 16L && !isPassthrough) {
+                            val blankPng = ensureSolidCanvasPng(context, ir.backgroundColorArgb)
+                            val gapMediaItem = MediaItem.Builder()
+                                .setUri(Uri.fromFile(blankPng))
+                                .setImageDurationMs(gapMs.coerceAtLeast(1L))
+                                .build()
+                            videoSeq.addItem(
+                                EditedMediaItem.Builder(gapMediaItem)
+                                    .setFrameRate(ir.fps)
+                                    .setRemoveAudio(true)
+                                    .build(),
+                            )
+                            cursorMs += gapMs
+                        }
+                        videoSeq.addItem(buildEditedVideoClip(clip, skipTransitionShader = false))
+                        cursorMs += clip.durationMs ?: 3000L
+                    }
+                    sequences.add(videoSeq.build())
+                }
             } else {
                 val blankPng = ensureSolidCanvasPng(context, ir.backgroundColorArgb)
                 val baseMediaItem = MediaItem.Builder()
@@ -933,6 +1453,9 @@ object PiStudioEngine {
         appendAudioTrackSequences(context, ir, baseDir, sequences)
 
         val compBuilder = Composition.Builder(sequences)
+        if (compositorSettings != null) {
+            compBuilder.setVideoCompositorSettings(compositorSettings)
+        }
 
         if (!container.isAudioOnly && !isPassthrough) {
             val globalVideoEffects = ArrayList<Effect>()
@@ -996,18 +1519,36 @@ object PiStudioEngine {
             if (track.timelineStartMs > 0L) {
                 seqBuilder.addGap(track.timelineStartMs * 1000L)
             }
+            val remainingCompMs = (ir.durationMs - track.timelineStartMs).coerceAtLeast(100L)
+            val maxAllowedDurMs = if (ir.videoClips.isNotEmpty() || ir.hasHtmlGraphics) {
+                min(track.durationMs ?: remainingCompMs, remainingCompMs)
+            } else {
+                track.durationMs ?: remainingCompMs
+            }
+            val effectiveOutMs: Long? = when {
+                track.outMs != null && track.outMs > track.inMs -> {
+                    val requestedLen = track.outMs - track.inMs
+                    if ((ir.videoClips.isNotEmpty() || ir.hasHtmlGraphics) && requestedLen > remainingCompMs) {
+                        track.inMs + remainingCompMs
+                    } else {
+                        track.outMs
+                    }
+                }
+                !track.loop && (ir.videoClips.isNotEmpty() || ir.hasHtmlGraphics || track.durationMs != null) ->
+                    track.inMs + maxAllowedDurMs
+                else -> null
+            }
             val mediaBuilder = MediaItem.Builder().setUri(uri)
-            if (track.inMs > 0L || track.outMs != null) {
+            if (track.inMs > 0L || effectiveOutMs != null) {
                 val clipCfg = MediaItem.ClippingConfiguration.Builder()
                     .setStartPositionMs(track.inMs.coerceAtLeast(0L))
-                if (track.outMs != null && track.outMs > track.inMs) {
-                    clipCfg.setEndPositionMs(track.outMs)
+                if (effectiveOutMs != null && effectiveOutMs > track.inMs) {
+                    clipCfg.setEndPositionMs(effectiveOutMs)
                 }
                 mediaBuilder.setClippingConfiguration(clipCfg.build())
             }
-            val trackDur = track.durationMs
-                ?: track.outMs?.let { (it - track.inMs).coerceAtLeast(0L) }
-                ?: ir.durationMs
+            val trackDur = effectiveOutMs?.let { (it - track.inMs).coerceAtLeast(100L) }
+                ?: maxAllowedDurMs
             val duckGain = Math.pow(10.0, track.duckDb.coerceIn(-36.0, 0.0) / 20.0).toFloat()
             val gainProc = StudioGpuEffects.StudioAudioGainFadeProcessor(
                 volume = track.volume,
@@ -1043,12 +1584,27 @@ object PiStudioEngine {
         for (layer in layers) {
             val uri = StudioSmartPlanner.resolveMediaUri(context, baseDir, layer.src)
             val jsonText = if (uri.scheme == "file" && uri.path != null) {
-                File(uri.path!!).readText(Charsets.UTF_8)
+                val f = File(uri.path!!)
+                if (!f.isFile) {
+                    throw DeviceActionException(
+                        DeviceDenial(DeviceDenial.NOT_FOUND, "Lottie 动画文件不存在：${layer.src}", stage = "validation"),
+                    )
+                }
+                f.readText(Charsets.UTF_8)
             } else {
                 context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
-                    ?: continue
+                    ?: throw DeviceActionException(
+                        DeviceDenial(DeviceDenial.NOT_FOUND, "无法读取 Lottie 动画：${layer.src}", stage = "validation"),
+                    )
             }
-            val comp: LottieComposition = LottieCompositionFactory.fromJsonStringSync(jsonText, null).value ?: continue
+            val parsed = LottieCompositionFactory.fromJsonStringSync(jsonText, null)
+            val comp: LottieComposition = parsed.value ?: throw DeviceActionException(
+                DeviceDenial(
+                    DeviceDenial.BAD_REQUEST,
+                    "Lottie JSON 解析失败（${layer.src}）：${parsed.exception?.message ?: "格式无效"}",
+                    stage = "validation",
+                ),
+            )
             val cx = (layer.rect.x + layer.rect.w * 0.5f) * 2f - 1f
             val cy = 1f - (layer.rect.y + layer.rect.h * 0.5f) * 2f
             val settings = StaticOverlaySettings.Builder()
@@ -1152,6 +1708,11 @@ object PiStudioEngine {
                     val encBuilder = DefaultEncoderFactory.Builder(context)
                         .setEnableFallback(true)
                         .setEnableCodecDbLite(true)
+                    val aBps = StudioSmartPlanner.resolveEffectiveAudioBitrate(
+                        explicitAudioBitrate = ir.audioBitrate,
+                        targetSizeMb = ir.targetSizeMb,
+                        durationMs = ir.durationMs,
+                    )
                     if (!container.isAudioOnly) {
                         val targetBps = StudioSmartPlanner.resolveTargetBitrate(
                             width = ir.width,
@@ -1161,15 +1722,16 @@ object PiStudioEngine {
                             explicitBitrate = ir.bitrate,
                             targetSizeMb = ir.targetSizeMb,
                             durationMs = ir.durationMs,
-                            audioBitrate = ir.audioBitrate,
+                            audioBitrate = aBps,
                         )
-                        val vSettings = VideoEncoderSettings.Builder()
+                        val vSettingsBuilder = VideoEncoderSettings.Builder()
                             .setBitrate(targetBps)
                             .setiFrameIntervalSeconds(2.0f)
-                            .build()
-                        encBuilder.setRequestedVideoEncoderSettings(vSettings)
+                        if (ir.targetSizeMb != null) {
+                            vSettingsBuilder.setBitrateMode(MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR)
+                        }
+                        encBuilder.setRequestedVideoEncoderSettings(vSettingsBuilder.build())
                     }
-                    val aBps = if (ir.audioBitrate > 0) ir.audioBitrate.coerceIn(32_000, 512_000) else 192_000
                     encBuilder.setRequestedAudioEncoderSettings(
                         AudioEncoderSettings.Builder().setBitrate(aBps).build(),
                     )

@@ -43,7 +43,9 @@ import androidx.media3.effect.BaseGlShaderProgram
 import androidx.media3.effect.GlEffect
 import androidx.media3.effect.GlShaderProgram
 import app.pi.bridge.MediaPathResolver
+import app.pi.bridge.PiActivityTracker
 import app.pi.bridge.WebViewLocalMediaResponder
+import app.pi.ui.render.rich.svg.PiWebViewBootstrap
 import java.io.File
 import java.io.FileOutputStream
 import java.nio.ByteBuffer
@@ -207,6 +209,7 @@ void main() {
                 }
                 private var w = 1
                 private var h = 1
+                private var firstFrameUs: Long = Long.MIN_VALUE
 
                 override fun configure(inputWidth: Int, inputHeight: Int): Size {
                     w = inputWidth.coerceAtLeast(1)
@@ -215,11 +218,15 @@ void main() {
                 }
 
                 override fun drawFrame(inputTexId: Int, presentationTimeUs: Long) {
+                    if (firstFrameUs == Long.MIN_VALUE) {
+                        firstFrameUs = presentationTimeUs
+                    }
+                    val localSec = ((presentationTimeUs - firstFrameUs).coerceAtLeast(0L)) / 1_000_000f
                     try {
                         program.use()
                         program.setSamplerTexIdUniform("uTexSampler", inputTexId, 0)
                         program.setFloatsUniform("uResolution", floatArrayOf(w.toFloat(), h.toFloat()))
-                        program.setFloatUniform("uTime", presentationTimeUs / 1_000_000f)
+                        program.setFloatUniform("uTime", localSec)
                         program.setFloatUniform("uExposure", grade.exposure)
                         program.setFloatUniform("uContrast", grade.contrast)
                         program.setFloatUniform("uSaturation", grade.saturation)
@@ -573,6 +580,7 @@ void main() {
                 }
 
                 private fun initOffscreenWebView(ctx: Context, w: Int, h: Int) {
+                    PiWebViewBootstrap.ensureWholeDocumentDraw()
                     val readyLatch = CountDownLatch(1)
                     val loadError = AtomicReference<Throwable?>(null)
                     val baseUrl = "https://${WebViewLocalMediaResponder.LOCAL_ASSET_DOMAIN}${WebViewLocalMediaResponder.LOCAL_ASSET_PREFIX}index.html"
@@ -589,10 +597,17 @@ void main() {
                                 surface,
                                 DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY,
                             )
-                            val hostContext: Context = if (vd != null) {
+                            val activity = PiActivityTracker.currentActivity()
+                            val presContext: Context? = when {
+                                vd == null -> null
+                                activity != null && !activity.isFinishing && !activity.isDestroyed -> activity
+                                else -> null
+                            }
+                            val hostContext: Context = if (vd != null && presContext != null) {
                                 virtualDisplayRef.set(vd)
-                                ctx.createDisplayContext(vd.display)
+                                presContext.createDisplayContext(vd.display)
                             } else {
+                                vd?.release()
                                 useSoftwareCanvasFallback = true
                                 ctx
                             }
@@ -608,6 +623,7 @@ void main() {
                                 settings.loadWithOverviewMode = false
                                 settings.cacheMode = WebSettings.LOAD_NO_CACHE
                                 settings.textZoom = 100
+                                settings.offscreenPreRaster = true
                                 setLayerType(
                                     if (useSoftwareCanvasFallback) View.LAYER_TYPE_SOFTWARE else View.LAYER_TYPE_HARDWARE,
                                     null,
@@ -628,8 +644,8 @@ void main() {
                             }
                             webViewRef.set(wv)
 
-                            if (vd != null && !useSoftwareCanvasFallback) {
-                                val pres = object : android.app.Presentation(ctx, vd.display) {
+                            if (vd != null && presContext != null && !useSoftwareCanvasFallback) {
+                                val pres = object : android.app.Presentation(presContext, vd.display) {
                                     override fun onCreate(savedInstanceState: android.os.Bundle?) {
                                         super.onCreate(savedInstanceState)
                                         window?.setBackgroundDrawableResource(android.R.color.transparent)
@@ -643,6 +659,7 @@ void main() {
                                     useSoftwareCanvasFallback = true
                                     runCatching { pres.dismiss() }
                                     presentationRef.set(null)
+                                    runCatching { virtualDisplayRef.getAndSet(null)?.release() }
                                     wv.setLayerType(View.LAYER_TYPE_SOFTWARE, null)
                                     layoutSoftwareWebView(wv, w, h)
                                 }
@@ -657,11 +674,33 @@ void main() {
                         }
                     }
 
-                    readyLatch.await(12, TimeUnit.SECONDS)
+                    val loaded = readyLatch.await(12, TimeUnit.SECONDS)
+                    if (!loaded) {
+                        releaseWebViewOnMain()
+                        throw VideoFrameProcessingException("WebViewOesCompositeEffect init timed out (12s)")
+                    }
                     loadError.get()?.let { err ->
+                        releaseWebViewOnMain()
                         throw VideoFrameProcessingException("WebViewOesCompositeEffect init failed: ${err.message}", err)
                     }
                     waitJsFrame(0L)
+                }
+
+                private fun releaseWebViewOnMain() {
+                    val releaseLatch = CountDownLatch(1)
+                    mainHandler.post {
+                        runCatching { presentationRef.getAndSet(null)?.dismiss() }
+                        runCatching {
+                            webViewRef.getAndSet(null)?.let { wv ->
+                                wv.stopLoading()
+                                wv.onPause()
+                                wv.destroy()
+                            }
+                        }
+                        runCatching { virtualDisplayRef.getAndSet(null)?.release() }
+                        releaseLatch.countDown()
+                    }
+                    releaseLatch.await(1500, TimeUnit.MILLISECONDS)
                 }
 
                 private fun layoutSoftwareWebView(wv: WebView, w: Int, h: Int) {
@@ -682,14 +721,17 @@ void main() {
                         wv.evaluateJavascript(js) {
                             wv.invalidate()
                             if (useSoftwareCanvasFallback) {
-                                drawWebViewToSurfaceFallback(wv)
-                                jsLatch.countDown()
+                                // Yield via postDelayed(4ms) so Compose/UI input events are never starved.
+                                wv.postDelayed({
+                                    drawWebViewToSurfaceFallback(wv)
+                                    jsLatch.countDown()
+                                }, 4L)
                             } else {
                                 wv.postOnAnimation { jsLatch.countDown() }
                             }
                         }
                     }
-                    jsLatch.await(250, TimeUnit.MILLISECONDS)
+                    jsLatch.await(300, TimeUnit.MILLISECONDS)
                     if (!useSoftwareCanvasFallback) {
                         synchronized(frameLock) {
                             if (!frameAvailable.get()) {
@@ -755,19 +797,7 @@ void main() {
 
                 override fun release() {
                     super.release()
-                    val releaseLatch = CountDownLatch(1)
-                    mainHandler.post {
-                        runCatching { presentationRef.getAndSet(null)?.dismiss() }
-                        runCatching {
-                            webViewRef.getAndSet(null)?.let { wv ->
-                                wv.stopLoading()
-                                wv.destroy()
-                            }
-                        }
-                        runCatching { virtualDisplayRef.getAndSet(null)?.release() }
-                        releaseLatch.countDown()
-                    }
-                    releaseLatch.await(1500, TimeUnit.MILLISECONDS)
+                    releaseWebViewOnMain()
                     runCatching { surface.release() }
                     runCatching { surfaceTexture.release() }
                     runCatching { GLES20.glDeleteTextures(1, intArrayOf(oesTexId), 0) }
@@ -795,17 +825,66 @@ void main() {
         }
         val shim = """
 <style data-pi-studio-shim="1">
-html,body{margin:0;padding:0;width:${authoredW}px;height:${authoredH}px;overflow:hidden;$bgCss}
-body{$scaleCss}
+html{margin:0;padding:0;width:${renderW}px;height:${renderH}px;overflow:hidden;$bgCss}
+body{margin:0;padding:0;width:${authoredW}px;height:${authoredH}px;overflow:hidden;$bgCss$scaleCss}
+.pi-hf-clip-hidden{display:none!important;visibility:hidden!important;opacity:0!important;pointer-events:none!important;}
 </style>
 <script data-pi-studio-shim="1">
 (function(){
   window.__piStudioTimeMs = 0;
   window.__hf = window.__hf || { buildReady: {} };
   if (!window.__hf.buildReady) window.__hf.buildReady = {};
+  function parseSec(raw){
+    if (raw == null) return null;
+    var s = String(raw).trim().toLowerCase();
+    if (!s) return null;
+    if (s.endsWith('ms')) { var mv = parseFloat(s.slice(0, -2)); return isNaN(mv) ? null : mv / 1000.0; }
+    if (s.endsWith('s')) { var sv = parseFloat(s.slice(0, -1)); return isNaN(sv) ? null : sv; }
+    var v = parseFloat(s);
+    return isNaN(v) ? null : v;
+  }
+  function syncTimedClips(sec){
+    try {
+      var nodes = document.querySelectorAll('.clip[data-start], [data-clip-id][data-start], [data-scene-id][data-start], [data-start][data-duration]');
+      if (!nodes || nodes.length === 0) return;
+      var root = document.querySelector('[data-composition-id]');
+      var totalDur = root ? parseSec(root.getAttribute('data-duration')) : null;
+      var activeCount = 0;
+      var entries = [];
+      for (var i = 0; i < nodes.length; i++) {
+        var el = nodes[i];
+        if (el === root || el.hasAttribute('data-composition-id')) continue;
+        var startSec = parseSec(el.getAttribute('data-start'));
+        if (startSec === null) startSec = 0;
+        var durSec = parseSec(el.getAttribute('data-duration'));
+        var endSec = parseSec(el.getAttribute('data-end'));
+        if (endSec === null && durSec !== null) endSec = startSec + durSec;
+        var active = (sec >= startSec - 0.0005) && (endSec === null || sec < endSec - 0.0005);
+        if (active) activeCount++;
+        entries.push({ el: el, startSec: startSec, endSec: endSec, active: active });
+      }
+      if (activeCount === 0 && entries.length > 0 && totalDur !== null && sec >= totalDur - 0.05) {
+        for (var j = 0; j < entries.length; j++) {
+          var e = entries[j];
+          if (e.endSec !== null && Math.abs(e.endSec - totalDur) < 0.05) {
+            e.active = true;
+          }
+        }
+      }
+      for (var k = 0; k < entries.length; k++) {
+        var item = entries[k];
+        if (item.active) {
+          item.el.classList.remove('pi-hf-clip-hidden');
+        } else {
+          item.el.classList.add('pi-hf-clip-hidden');
+        }
+      }
+    } catch(e){}
+  }
   window.__piStudioSeek = function(ms){
     window.__piStudioTimeMs = ms;
     var sec = ms / 1000.0;
+    syncTimedClips(sec);
     try {
       if (window.gsap && window.gsap.globalTimeline) {
         window.gsap.globalTimeline.pause();
@@ -816,7 +895,20 @@ body{$scaleCss}
       if (document.getAnimations) {
         var anims = document.getAnimations();
         for (var i = 0; i < anims.length; i++) {
-          try { anims[i].pause(); anims[i].currentTime = ms; } catch(e){}
+          try {
+            var a = anims[i];
+            var localMs = ms;
+            var tgt = a.effect && a.effect.target;
+            if (tgt && tgt.closest) {
+              var clipEl = tgt.closest('.clip[data-start], [data-clip-id][data-start], [data-scene-id][data-start]');
+              if (clipEl && !clipEl.hasAttribute('data-composition-id')) {
+                var cs = parseSec(clipEl.getAttribute('data-start'));
+                if (cs !== null && cs > 0) localMs = Math.max(0, ms - cs * 1000.0);
+              }
+            }
+            a.pause();
+            a.currentTime = localMs;
+          } catch(e){}
         }
       }
     } catch(e){}
@@ -875,6 +967,7 @@ body{$scaleCss}
     } catch(e){}
     return 1;
   };
+  document.addEventListener('DOMContentLoaded', function(){ syncTimedClips(window.__piStudioTimeMs / 1000.0); });
 })();
 </script>
 """.trimIndent()

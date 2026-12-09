@@ -772,8 +772,25 @@ object AudioDspMath {
             }
             val meanNovel = novel.average()
             val stdNovel = sqrt(novel.map { (it - meanNovel) * (it - meanNovel) }.average())
-            // Reject constant unmodulated tones / pure silence with near-zero spectral flux
-            if (stdNovel < 1e-3 && meanNovel < 1e-3) {
+            // Inspect steady-state novelty (skipping the first 2 frames' turn-on transient) so pure
+            // unmodulated sine waves / constant drones don't trigger false BPM from FFT window leakage.
+            val steadyStart = min(2, n - 1)
+            var steadyMax = 0.0
+            var steadySum = 0.0
+            val steadyLen = (n - steadyStart).coerceAtLeast(1)
+            for (i in steadyStart until n) {
+                val v = novel[i]
+                if (v > steadyMax) steadyMax = v
+                steadySum += v
+            }
+            val steadyMean = steadySum / steadyLen
+            var steadyVar = 0.0
+            for (i in steadyStart until n) {
+                val d = novel[i] - steadyMean
+                steadyVar += d * d
+            }
+            val steadyStd = sqrt(steadyVar / steadyLen)
+            if ((stdNovel < 1e-3 && meanNovel < 1e-3) || steadyMax < 0.25 || steadyStd < 0.04) {
                 return BeatAnalysisResult(0.0, 0.0, emptyList(), emptyList())
             }
             val thresh = meanNovel + 1.15 * stdNovel
@@ -790,6 +807,9 @@ object AudioDspMath {
                         if (onsets.size >= maxOnsets) break
                     }
                 }
+            }
+            if (onsets.size < 2) {
+                return BeatAnalysisResult(0.0, 0.0, onsets, onsets)
             }
 
             // Autocorrelation tempo estimation in [60..180] BPM

@@ -141,16 +141,69 @@ object PiMuxerFactory {
      */
     fun createTransformerMuxerFactory(container: OutputContainer): Muxer.Factory = when (container) {
         OutputContainer.MP4 ->
-            InAppMp4Muxer.Factory().setAttemptStreamableOutputEnabled(true)
+            FormatSanitizingMuxerFactory(
+                delegate = InAppMp4Muxer.Factory().setAttemptStreamableOutputEnabled(true),
+                formatSanitizer = ::sanitizeMp4TrackFormat,
+            )
         OutputContainer.M4A ->
             InAppMp4Muxer.Factory().setAttemptStreamableOutputEnabled(false)
         OutputContainer.FMP4 ->
-            InAppFragmentedMp4Muxer.Factory()
+            FormatSanitizingMuxerFactory(
+                delegate = InAppFragmentedMp4Muxer.Factory(),
+                formatSanitizer = ::sanitizeMp4TrackFormat,
+            )
         OutputContainer.AAC -> AacMuxerFactory()
         OutputContainer.OGG -> OggMuxerFactory()
         OutputContainer.WEBM -> WebmMuxerFactory()
         OutputContainer.WAV ->
             throw IllegalStateException("WAV export uses ExperimentalAnalyzerModeFactory + WavSinkAudioProcessor")
+    }
+
+    /**
+     * Ensures SDR MP4 video tracks always write explicit BT.709 / Limited / SDR `colr` atom
+     * metadata so decoders never misinterpret RGB-to-YUV matrices as BT.601 (which shifts pure
+     * `#FF0000` red toward orange `RGB(255,24,0)`).
+     */
+    internal fun sanitizeMp4TrackFormat(format: Format): Format {
+        val mime = format.sampleMimeType ?: return format
+        if (!mime.startsWith("video/")) return format
+        val ci = format.colorInfo
+        if (ci != null &&
+            ci.colorSpace != Format.NO_VALUE &&
+            ci.colorRange != Format.NO_VALUE &&
+            ci.colorTransfer != Format.NO_VALUE
+        ) {
+            return format
+        }
+        val safeColor = androidx.media3.common.ColorInfo.Builder()
+            .setColorSpace(if (ci == null || ci.colorSpace == Format.NO_VALUE) C.COLOR_SPACE_BT709 else ci.colorSpace)
+            .setColorRange(if (ci == null || ci.colorRange == Format.NO_VALUE) C.COLOR_RANGE_LIMITED else ci.colorRange)
+            .setColorTransfer(if (ci == null || ci.colorTransfer == Format.NO_VALUE) C.COLOR_TRANSFER_SDR else ci.colorTransfer)
+            .setHdrStaticInfo(ci?.hdrStaticInfo)
+            .setLumaBitdepth(ci?.lumaBitdepth ?: 8)
+            .setChromaBitdepth(ci?.chromaBitdepth ?: 8)
+            .build()
+        return format.buildUpon().setColorInfo(safeColor).build()
+    }
+
+    private class FormatSanitizingMuxerFactory(
+        private val delegate: Muxer.Factory,
+        private val formatSanitizer: (Format) -> Format,
+    ) : Muxer.Factory {
+        override fun create(path: String): Muxer {
+            val raw = delegate.create(path)
+            return object : Muxer {
+                override fun addTrack(format: Format): Int = raw.addTrack(formatSanitizer(format))
+                override fun writeSampleData(trackId: Int, data: ByteBuffer, bufferInfo: BufferInfo) =
+                    raw.writeSampleData(trackId, data, bufferInfo)
+                override fun addMetadataEntry(metadataEntry: Metadata.Entry) =
+                    raw.addMetadataEntry(metadataEntry)
+                override fun close() = raw.close()
+            }
+        }
+
+        override fun getSupportedSampleMimeTypes(trackType: Int): ImmutableList<String> =
+            delegate.getSupportedSampleMimeTypes(trackType)
     }
 
     /** Wraps [AacMuxer] and ignores metadata entries (official AacMuxer throws UnsupportedOperationException). */

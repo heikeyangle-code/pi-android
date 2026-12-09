@@ -364,10 +364,11 @@ object MediaAnalyzerEngine {
         endMs: Long = -1L,
         timestampsMs: List<Long> = emptyList(),
         showTimestamps: Boolean = true,
-        exact: Boolean = false,
+        exact: Boolean = true,
         format: String = "jpg",
         quality: Int = 86,
         outputPath: String? = null,
+        frameCount: Int = 0,
     ): JSONObject {
         val appContext = context.applicationContext
         val uri = MediaPathResolver.resolveInputUri(appContext, source)
@@ -390,7 +391,7 @@ object MediaAnalyzerEngine {
         val targetTimes = if (timestampsMs.isNotEmpty()) {
             timestampsMs.take(safeCols * safeRows)
         } else {
-            val count = safeCols * safeRows
+            val count = if (frameCount > 0) frameCount.coerceIn(1, 64) else (safeCols * safeRows)
             val span = (effectiveEnd - effectiveStart).coerceAtLeast(0L)
             if (count <= 1 || span <= 0L) {
                 listOf(effectiveStart)
@@ -444,7 +445,8 @@ object MediaAnalyzerEngine {
 
         val tilesJson = JSONArray()
         try {
-            val decodedCount = forEachDecodedFrame(
+            val decodedActualTimes = ArrayList<Long>(clampedTimes.size)
+            var decodedCount = forEachDecodedFrame(
                 appContext = appContext,
                 uri = uri,
                 timestampsMs = clampedTimes,
@@ -452,6 +454,7 @@ object MediaAnalyzerEngine {
                 dstH = safeTileH,
                 exact = exact,
             ) { idx, actualMs, bmp ->
+                decodedActualTimes.add(actualMs)
                 val col = idx % safeCols
                 val row = idx / safeCols
                 val left = gapPx + col * (safeTileW + gapPx)
@@ -463,24 +466,67 @@ object MediaAnalyzerEngine {
                     val labelText = formatShortClock(actualMs)
                     val tw = badgeTextPaint.measureText(labelText)
                     val fm = badgeTextPaint.fontMetrics
-                    val th = fm.descent - fm.ascent
-                    val padH = 4f
-                    val padV = 2f
-                    val bx = left + 4f
-                    val by = top + safeTileH - th - padV * 2f - 4f
-                    val pill = RectF(bx, by, bx + tw + padH * 2f, by + th + padV * 2f)
-                    canvas.drawRoundRect(pill, 4f, 4f, badgeBgPaint)
-                    canvas.drawText(labelText, bx + padH, by + padV - fm.ascent, badgeTextPaint)
+                    val padX = 5f
+                    val padY = 2.5f
+                    val bx = left + 5f
+                    val by = top + 5f
+                    val bw = tw + padX * 2f
+                    val bh = (fm.descent - fm.ascent) + padY * 2f
+                    canvas.drawRoundRect(RectF(bx, by, bx + bw, by + bh), 4f, 4f, badgeBgPaint)
+                    canvas.drawText(labelText, bx + padX, by + padY - fm.ascent, badgeTextPaint)
                 }
-
                 tilesJson.put(
                     JSONObject()
                         .put("index", idx)
-                        .put("requestedMs", targetTimes.getOrElse(idx) { actualMs })
+                        .put("requestedMs", clampedTimes.getOrNull(idx) ?: actualMs)
                         .put("timestampMs", actualMs)
                         .put("col", col)
                         .put("row", row),
                 )
+            }
+
+            // If caller asked for exact=false on a long-GOP video (e.g. 1 keyframe at t=0),
+            // every tile collapses to the exact same sync frame. Auto-retry with exact=true!
+            if (!exact && decodedActualTimes.size >= 2 && decodedActualTimes.distinct().size <= 1 && clampedTimes.distinct().size >= 2) {
+                canvas.drawColor(Color.rgb(16, 17, 20))
+                while (tilesJson.length() > 0) tilesJson.remove(tilesJson.length() - 1)
+                decodedCount = forEachDecodedFrame(
+                    appContext = appContext,
+                    uri = uri,
+                    timestampsMs = clampedTimes,
+                    dstW = safeTileW,
+                    dstH = safeTileH,
+                    exact = true,
+                ) { idx, actualMs, bmp ->
+                    val col = idx % safeCols
+                    val row = idx / safeCols
+                    val left = gapPx + col * (safeTileW + gapPx)
+                    val top = gapPx + row * (safeTileH + gapPx)
+                    val dstRect = RectF(left.toFloat(), top.toFloat(), (left + safeTileW).toFloat(), (top + safeTileH).toFloat())
+                    canvas.drawBitmap(bmp, null, dstRect, tilePaint)
+
+                    if (showTimestamps) {
+                        val labelText = formatShortClock(actualMs)
+                        val tw = badgeTextPaint.measureText(labelText)
+                        val fm = badgeTextPaint.fontMetrics
+                        val padX = 5f
+                        val padY = 2.5f
+                        val bx = left + 5f
+                        val by = top + 5f
+                        val bw = tw + padX * 2f
+                        val bh = (fm.descent - fm.ascent) + padY * 2f
+                        canvas.drawRoundRect(RectF(bx, by, bx + bw, by + bh), 4f, 4f, badgeBgPaint)
+                        canvas.drawText(labelText, bx + padX, by + padY - fm.ascent, badgeTextPaint)
+                    }
+                    tilesJson.put(
+                        JSONObject()
+                            .put("index", idx)
+                            .put("requestedMs", clampedTimes.getOrNull(idx) ?: actualMs)
+                            .put("timestampMs", actualMs)
+                            .put("col", col)
+                            .put("row", row),
+                    )
+                }
             }
             if (decodedCount <= 0) {
                 throw DeviceActionException(DeviceDenial(DeviceDenial.ERROR, "未能从该视频中解码出任何有效画面帧。"))
@@ -813,8 +859,11 @@ object MediaAnalyzerEngine {
             put("columns", safeCols)
             put("rows", actualRows)
             put("framesPerSource", safeFps)
+            put("sourceCount", effectiveSources.size)
+            put("tileCount", decodedTiles)
             put("count", effectiveSources.size)
             put("decodedCount", decodedTiles)
+            put("decodedSourceCount", effectiveSources.size - failedSources)
             put("failedCount", failedSources)
             if (cleaned.size > effectiveSources.size) {
                 put("truncatedFrom", cleaned.size)

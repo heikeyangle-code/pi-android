@@ -318,6 +318,53 @@ async function main() {
 		return;
 	}
 
+	// Universal --help / -h support on ANY subcommand (e.g. `pimedia render --help`, `pimedia media exif --help`)
+	if (rawArgs.slice(1).some((a) => a === "--help" || a === "-h")) {
+		const helpMap = {
+			media: [
+				"pimedia media <subcommand> [source] [flags]",
+				"  list|find [--type all|image|video|audio] [--query q] [--album a] [--limit 40]",
+				"  albums [--type all|image|video|audio]",
+				"  probe|inspect <source>",
+				"  frames <source> [--times 0,1000,2000] [--interval 1000] [--exact] [--width 720] [--out dir]",
+				"  strip <source> [--buckets 12] [--beat-aligned] [--cols 4] [--width 240] [--out file]",
+				"  contact-sheet <source> [--cols 4] [--rows 3] [--frames-per-source 6] [--width 320] [--out file]",
+				"  scene-cuts <source> [--sheet] [--out file]",
+				"  scan <source> [--step 100] [--max-samples 180]",
+				"  analyze-audio <source> [--no-beats]",
+				"  exif <source> [--strip] [--in-place] [--out file]   (omit --strip to read EXIF)",
+				"  import <uri> [--out path]",
+				"  save <file> [--name filename] [--album name]",
+			].join("\n"),
+			render: [
+				"pimedia render|studio <check|still|preview|render|pdf|cache-clear> <project|html|spec.json> [flags]",
+				"  pimedia render <project|html|spec.json> --out out.mp4 [--width W] [--height H] [--fps 30] [--duration ms] [--codec h264|h265] [--verify 3]",
+				"  pimedia render still <project|html|spec.json> --at 1.5 --out frame.png",
+				"  pimedia render pdf <project|html> --out doc.pdf",
+				"  pimedia render check <project|html|spec.json>",
+				"  pimedia render preview <project|html|spec.json> [--draft] [--out out.mp4]",
+				"  pimedia render cache-clear",
+			].join("\n"),
+			studio: [
+				"pimedia studio <check|still|preview|render|pdf|cache-clear> <project|html|spec.json> [flags]",
+				"  check       Validate HTML or timeline spec without encoding",
+				"  still       Render a single frame (--at <sec|ms> --out frame.png)",
+				"  preview     Fast 720p preview or --draft (.pi-comp.json)",
+				"  render      Full hardware render (--out out.mp4 --codec h264|h265 --verify 3)",
+				"  pdf         Export HTML document to paginated PDF (--out doc.pdf)",
+				"  cache-clear Clear Studio segment cache",
+			].join("\n"),
+			registry: "pimedia catalog [--query q] [--tag t] [--type component|block|example] [--limit 30]\npimedia add <name> [destDir] [--vars '{...}'] [--remote]",
+			catalog: "pimedia catalog [--query q] [--tag t] [--type component|block|example] [--limit 30]",
+			add: "pimedia add <name> [destDir] [--vars '{...}'] [--remote]",
+			sfx: "pimedia sfx [list | path <name> | <query>]",
+			theme: "pimedia themes | pimedia theme <bold|editorial|neutral> [destDir]",
+			themes: "pimedia themes | pimedia theme <bold|editorial|neutral> [destDir]",
+		};
+		console.log(helpMap[group] || `Usage: pimedia ${group} [args...] (run 'pimedia --help' for all commands)`);
+		return;
+	}
+
 	// Top-level convenience aliases
 	if (group === "catalog") {
 		rest = rawArgs.slice(1);
@@ -524,7 +571,8 @@ async function main() {
 					written.push(outPath);
 				}
 			}
-			console.log(JSON.stringify({ ok: true, source: sourceUsed, name, type: entry.type, destDir: destBase, fileCount: written.length, files: written }, null, 2));
+			const entryHtml = written.find((p) => p.endsWith("/index.html")) || written.find((p) => /\.html?$/i.test(p)) || null;
+			console.log(JSON.stringify({ ok: true, source: sourceUsed, name, type: entry.type, destDir: destBase, entryHtml, fileCount: written.length, files: written }, null, 2));
 			return;
 		}
 	}
@@ -554,7 +602,7 @@ async function main() {
 			console.log(JSON.stringify(await call("/app/media/inspect", { source: resolveMaybeLocal(pos[0]) }), null, 2));
 			return;
 		}
-		if (sub === "frames") {
+		if (sub === "frames" || sub === "image") {
 			const timestampsMs = flags.times ? String(flags.times).split(",").map(Number).filter(Number.isFinite) : [];
 			const out = await call("/app/media/frames", {
 				source: resolveMaybeLocal(pos[0]),
@@ -564,6 +612,7 @@ async function main() {
 				maxWidth: flags.width ? Number(flags.width) : 720,
 				outputDir: flags.out ? resolve(flags.out) : undefined,
 				format: flags.format || "jpg",
+				quality: flags.quality ? Number(flags.quality) : 90,
 			});
 			console.log(JSON.stringify(out, null, 2));
 			return;
@@ -585,8 +634,9 @@ async function main() {
 		if (sub === "contact_sheet" || sub === "contact-sheet") {
 			const out = await call("/app/media/contact_sheet", {
 				source: resolveMaybeLocal(pos[0]),
-				columns: flags.cols || flags.columns ? Number(flags.cols || flags.columns) : 4,
-				rows: flags.rows ? Number(flags.rows) : 3,
+				columns: flags.cols || flags.columns ? Number(flags.cols || flags.columns) : undefined,
+				rows: flags.rows ? Number(flags.rows) : undefined,
+				framesPerSource: flags["frames-per-source"] || flags.framesPerSource ? Number(flags["frames-per-source"] || flags.framesPerSource) : undefined,
 				tileWidth: flags.width ? Number(flags.width) : 320,
 				outputPath: flags.out ? resolve(flags.out) : undefined,
 			});
@@ -623,6 +673,7 @@ async function main() {
 			const out = await call("/app/media/exif", {
 				source: resolveMaybeLocal(pos[0]),
 				stripAll: Boolean(flags.strip || flags.stripAll),
+				inPlace: Boolean(flags["in-place"] || flags.inPlace),
 				outputPath: flags.out ? resolve(flags.out) : undefined,
 			});
 			console.log(JSON.stringify(out, null, 2));

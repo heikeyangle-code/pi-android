@@ -272,6 +272,68 @@ object MediaExifUtf8 {
         return out.toByteArray()
     }
 
+    /** Removes all JPEG COM (`0xFFFE`) comment segments (e.g. `Lavc60.31.102`) in place. */
+    fun stripJpegComments(file: File): Boolean {
+        val original = runCatching { file.readBytes() }.getOrNull() ?: return false
+        if (!isJpeg(original)) return false
+        val stripped = stripJpegCommentsBytes(original) ?: return false
+        if (stripped.size == original.size) return false
+        val tmp = File(file.parentFile, "${file.name}.com.tmp")
+        return try {
+            tmp.writeBytes(stripped)
+            if (!tmp.renameTo(file)) {
+                tmp.copyTo(file, overwrite = true)
+                tmp.delete()
+            }
+            true
+        } finally {
+            if (tmp.exists() && tmp != file) runCatching { tmp.delete() }
+        }
+    }
+
+    internal fun stripJpegCommentsBytes(b: ByteArray): ByteArray? {
+        if (!isJpeg(b)) return null
+        val out = ByteArrayOutputStream(b.size)
+        out.write(0xFF)
+        out.write(0xD8)
+        var pos = 2
+        while (pos < b.size) {
+            if (b[pos] != 0xFF.toByte()) {
+                out.write(b, pos, b.size - pos)
+                break
+            }
+            val markerStart = pos
+            while (pos < b.size && b[pos] == 0xFF.toByte()) pos++
+            if (pos >= b.size) {
+                out.write(b, markerStart, b.size - markerStart)
+                break
+            }
+            val marker = b[pos++].toInt() and 0xFF
+            if (marker == 0xDA || marker == 0xD9) {
+                out.write(b, markerStart, b.size - markerStart)
+                break
+            }
+            if (marker == 0x01 || marker in 0xD0..0xD7) {
+                out.write(b, markerStart, pos - markerStart)
+                continue
+            }
+            if (pos + 2 > b.size) {
+                out.write(b, markerStart, b.size - markerStart)
+                break
+            }
+            val segLen = ((b[pos].toInt() and 0xFF) shl 8) or (b[pos + 1].toInt() and 0xFF)
+            if (segLen < 2 || pos + segLen > b.size) {
+                out.write(b, markerStart, b.size - markerStart)
+                break
+            }
+            if (marker != 0xFE) {
+                out.write(b, markerStart, (pos + segLen) - markerStart)
+            }
+            pos += segLen
+        }
+        return out.toByteArray()
+    }
+
     // --------------------------------------------------------------- PNG ----
 
     private fun isPng(b: ByteArray): Boolean =

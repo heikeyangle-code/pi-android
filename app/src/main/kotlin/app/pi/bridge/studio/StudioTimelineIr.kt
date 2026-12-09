@@ -223,22 +223,55 @@ object StudioTimelineIr {
         return if (c % 2 == 0) c else c + 1
     }
 
+    fun normalizeVideoMime(raw: String?): String? {
+        val clean = raw?.trim()?.lowercase(Locale.US).orEmpty()
+        if (clean.isEmpty() || clean == "auto" || clean == "default") return null
+        return when (clean) {
+            "h264", "h.264", "avc", "x264", "mp4v" -> "video/avc"
+            "h265", "h.265", "hevc", "x265" -> "video/hevc"
+            "vp8" -> "video/x-vnd.on2.vp8"
+            "vp9" -> "video/x-vnd.on2.vp9"
+            "av1", "av01" -> "video/av01"
+            else -> if (clean.startsWith("video/")) clean else null
+        }
+    }
+
+    fun normalizeAudioMime(raw: String?): String? {
+        val clean = raw?.trim()?.lowercase(Locale.US).orEmpty()
+        if (clean.isEmpty() || clean == "auto" || clean == "default") return null
+        return when (clean) {
+            "aac", "mp4a", "m4a" -> "audio/mp4a-latm"
+            "opus" -> "audio/opus"
+            "vorbis", "ogg" -> "audio/vorbis"
+            "flac" -> "audio/flac"
+            "mp3" -> "audio/mpeg"
+            else -> if (clean.startsWith("audio/")) clean else null
+        }
+    }
+
     fun resolveColorGradingPreset(name: String?): ColorGradeIr? {
-        return when (name?.trim()?.lowercase(Locale.US)) {
-            "cinema", "cinematic", "teal_orange" -> ColorGradeIr(exposure = 0.05f, contrast = 1.12f, saturation = 1.08f, warmth = 0.08f, vignette = 0.28f)
-            "warm", "golden" -> ColorGradeIr(exposure = 0.06f, contrast = 1.05f, saturation = 1.12f, warmth = 0.24f, vignette = 0.14f)
-            "cool", "nordic", "cyber" -> ColorGradeIr(exposure = -0.02f, contrast = 1.10f, saturation = 1.05f, warmth = -0.22f, vignette = 0.22f)
-            "vivid", "pop" -> ColorGradeIr(exposure = 0.04f, contrast = 1.14f, saturation = 1.28f, warmth = 0.04f, vignette = 0.08f)
-            "noir", "bw", "monochrome" -> ColorGradeIr(exposure = 0.0f, contrast = 1.25f, saturation = 0.0f, warmth = 0.0f, vignette = 0.35f)
-            "vintage", "film" -> ColorGradeIr(exposure = -0.04f, contrast = 0.94f, saturation = 0.84f, warmth = 0.18f, vignette = 0.30f)
+        return when (name?.trim()?.lowercase(Locale.US)?.replace(' ', '-')) {
+            "none", "neutral", "default", "identity" -> ColorGradeIr()
+            "cinema", "cinematic", "teal_orange", "teal-orange", "teal-orange-blockbuster" ->
+                ColorGradeIr(exposure = 0.05f, contrast = 1.12f, saturation = 1.08f, warmth = 0.08f, vignette = 0.28f)
+            "warm", "golden", "warm-daylight", "warm_daylight" ->
+                ColorGradeIr(exposure = 0.06f, contrast = 1.05f, saturation = 1.12f, warmth = 0.24f, vignette = 0.14f)
+            "cool", "nordic", "cyber", "cool-twilight", "cool_twilight" ->
+                ColorGradeIr(exposure = -0.02f, contrast = 1.10f, saturation = 1.05f, warmth = -0.22f, vignette = 0.22f)
+            "vivid", "pop" ->
+                ColorGradeIr(exposure = 0.04f, contrast = 1.14f, saturation = 1.28f, warmth = 0.04f, vignette = 0.08f)
+            "noir", "bw", "monochrome" ->
+                ColorGradeIr(exposure = 0.0f, contrast = 1.25f, saturation = 0.0f, warmth = 0.0f, vignette = 0.35f)
+            "vintage", "film", "film-fade", "film_fade" ->
+                ColorGradeIr(exposure = -0.04f, contrast = 0.94f, saturation = 0.84f, warmth = 0.18f, vignette = 0.30f)
             else -> null
         }
     }
 
     /**
      * Heuristic detector for Tier-1 Static-HTML GPU Promotion:
-     * returns true when an HTML overlay contains NO animation/script motion and can therefore
-     * be painted ONCE into the resident OES texture and composited at 400+ fps!
+     * returns true when an HTML overlay contains NO animation/script motion and NO timed clips
+     * (`data-start`), so it can be painted ONCE into the resident OES texture and composited at 400+ fps.
      */
     fun isHtmlStaticPromotable(html: String): Boolean {
         val low = html.lowercase(Locale.US)
@@ -257,6 +290,9 @@ object StudioTimelineIr {
             "<canvas",
             "<animate",
             "transition:",
+            "data-start=",
+            "data-clip-id=",
+            "data-scene-id=",
         )
         return dynamicSignals.none { low.contains(it) }
     }
@@ -273,6 +309,7 @@ object StudioTimelineIr {
         html: String,
         baseDir: File? = null,
         overrides: JSONObject? = null,
+        subtitleTextLoader: ((String) -> String?)? = null,
     ): TimelineIr {
         val doc: Document = Jsoup.parse(html)
         val issues = ArrayList<LintIssue>()
@@ -287,27 +324,49 @@ object StudioTimelineIr {
             injectVariablesIntoHead(doc, vars)
         }
 
+        val outObjEarly = overrides?.optJSONObject("output")
         val compRoot = doc.selectFirst("[data-composition-id]") ?: doc.body()
         val compId = compRoot?.attr("data-composition-id")?.ifBlank { "root" } ?: "root"
         val authoredW = parsePositiveInt(compRoot?.attr("data-width"))
             ?: parsePositiveInt(overrides?.optString("width")) ?: 1080
         val authoredH = parsePositiveInt(compRoot?.attr("data-height"))
             ?: parsePositiveInt(overrides?.optString("height")) ?: 1920
-        val outW = alignEven(overrides?.optInt("width", authoredW)?.takeIf { it > 0 } ?: authoredW)
-        val outH = alignEven(overrides?.optInt("height", authoredH)?.takeIf { it > 0 } ?: authoredH)
-        val fps = (overrides?.optInt("fps", 0)?.takeIf { it > 0 }
+        val outW = alignEven(
+            outObjEarly?.optInt("width", 0)?.takeIf { it > 0 }
+                ?: overrides?.optInt("width", 0)?.takeIf { it > 0 }
+                ?: authoredW,
+        )
+        val outH = alignEven(
+            outObjEarly?.optInt("height", 0)?.takeIf { it > 0 }
+                ?: overrides?.optInt("height", 0)?.takeIf { it > 0 }
+                ?: authoredH,
+        )
+        if (authoredW != outW || authoredH != outH) {
+            issues.add(
+                LintIssue(
+                    severity = "warning",
+                    rule = "dimension-mismatch",
+                    message = "HTML 设计尺寸 ${authoredW}x${authoredH} 与输出尺寸 ${outW}x${outH} 不一致（渲染时将自动缩放适配）。",
+                    fix = "建议将输出 width/height 与 data-width/data-height 保持一致或同比例缩放。",
+                ),
+            )
+        }
+        val fps = (outObjEarly?.optInt("fps", 0)?.takeIf { it > 0 }
+            ?: overrides?.optInt("fps", 0)?.takeIf { it > 0 }
             ?: parsePositiveInt(compRoot?.attr("data-fps"))
             ?: 30).coerceIn(1, 120)
 
-        var declaredDurMs = parseDurationMs(compRoot?.attr("data-duration"))
-            ?: overrides?.optLong("durationMs", 0L)?.takeIf { it > 0L }
-            ?: 0L
+        var declaredDurMs = parseDurationMs(compRoot?.attr("data-duration")) ?: 0L
 
-        // Scene slots
+        // Scene / clip slots
         val sceneSlots = ArrayList<SceneSlotIr>()
         var sceneCursor = 0L
-        for (el in doc.select("[data-scene-id],[data-clip-id]")) {
-            val sid = el.attr("data-scene-id").ifBlank { el.attr("data-clip-id") }.ifBlank { "scene_${sceneSlots.size}" }
+        for (el in doc.select("[data-scene-id],[data-clip-id],.clip[data-start]")) {
+            if (el == compRoot) continue
+            val sid = el.attr("data-scene-id")
+                .ifBlank { el.attr("data-clip-id") }
+                .ifBlank { el.id() }
+                .ifBlank { "scene_${sceneSlots.size}" }
             val startMs = parseDurationMs(el.attr("data-start")) ?: sceneCursor
             val durMs = parseDurationMs(el.attr("data-duration")) ?: 3000L
             sceneSlots.add(SceneSlotIr(sid, startMs, durMs))
@@ -390,10 +449,15 @@ object StudioTimelineIr {
 
         // Extract optional overrides audioTracks / subtitles / lottie
         overrides?.optJSONArray("audioTracks")?.let { arr ->
-            audioTracks.addAll(parseAudioTracksJson(arr))
+            audioTracks.addAll(parseAudioTracksJson(arr, issues))
         }
-        val subtitleTracks = parseSubtitlesJson(overrides?.opt("subtitles"))
-        val lottieLayers = parseLottieJson(overrides?.optJSONArray("lottie"))
+        val subtitleTracks = parseSubtitlesJson(overrides?.opt("subtitles"), baseDir, subtitleTextLoader, issues)
+        val lottieLayers = parseLottieJson(
+            overrides?.optJSONArray("lottieOverlays")
+                ?: overrides?.optJSONArray("lottie")
+                ?: overrides?.optJSONArray("lottieLayers"),
+            issues,
+        )
 
         // Determine if there are real HTML graphics beyond bare <video>/<audio> tags
         val clone = doc.body()?.clone()
@@ -405,16 +469,33 @@ object StudioTimelineIr {
         val assembled = doc.outerHtml()
         val staticPromotable = hasHtmlGraphics && isHtmlStaticPromotable(assembled)
 
-        val finalDurationMs = max(declaredDurMs, max(sceneCursor, overrides?.optLong("durationMs", 0L) ?: 0L))
-            .let { if (it <= 0L) 5000L else it }
-
         val outObj = overrides?.optJSONObject("output")
+        val explicitOverrideDurMs = (outObj?.optLong("durationMs", 0L)?.takeIf { it > 0L }
+            ?: overrides?.optLong("durationMs", 0L)?.takeIf { it > 0L })
+        val finalDurationMs = explicitOverrideDurMs
+            ?: max(declaredDurMs, sceneCursor).let { if (it <= 0L) 5000L else it }
+
         val container = (outObj?.optString("container", "") ?: overrides?.optString("container", "")).orEmpty()
             .ifBlank { "mp4" }.lowercase(Locale.US)
         val quality = (outObj?.optString("quality", "") ?: overrides?.optString("quality", "")).orEmpty()
             .ifBlank { "balanced" }.lowercase(Locale.US)
-        val globalGrade = parseColorGradeJson(overrides?.opt("colorGrade"))
-            ?: resolveColorGradingPreset(compRoot?.attr("data-grade"))
+        val rawVideoMime = (outObj?.optString("videoMime", "") ?: overrides?.optString("videoMime", "")).orEmpty().trim()
+        val normVideoMime = normalizeVideoMime(rawVideoMime)
+        if (rawVideoMime.isNotEmpty() && !rawVideoMime.equals("auto", ignoreCase = true) && normVideoMime == null) {
+            issues.add(LintIssue("error", "unsupported-video-mime", "不支持的视频编码 videoMime：'$rawVideoMime'（支持 auto / h264 / h265 / hevc / vp8 / vp9 / av1）。"))
+        }
+        val rawAudioMime = (outObj?.optString("audioMime", "") ?: overrides?.optString("audioMime", "")).orEmpty().trim()
+        val normAudioMime = normalizeAudioMime(rawAudioMime)
+        if (rawAudioMime.isNotEmpty() && !rawAudioMime.equals("auto", ignoreCase = true) && normAudioMime == null) {
+            issues.add(LintIssue("error", "unsupported-audio-mime", "不支持的音频编码 audioMime：'$rawAudioMime'（支持 auto / aac / opus / vorbis）。"))
+        }
+
+        val globalGrade = parseColorGradeJson(overrides?.opt("colorGrade"), issues)
+            ?: compRoot?.attr("data-grade")?.trim()?.takeIf { it.isNotEmpty() }?.let { raw ->
+                resolveColorGradingPreset(raw).also {
+                    if (it == null) issues.add(LintIssue("warning", "unknown-color-grade", "未知的调色预设：'$raw'，已忽略。"))
+                }
+            }
 
         return TimelineIr(
             compositionId = compId,
@@ -425,8 +506,8 @@ object StudioTimelineIr {
             fps = fps,
             durationMs = finalDurationMs,
             container = container,
-            videoMime = (outObj?.optString("videoMime", "") ?: overrides?.optString("videoMime", "")).orEmpty().ifBlank { null },
-            audioMime = (outObj?.optString("audioMime", "") ?: overrides?.optString("audioMime", "")).orEmpty().ifBlank { null },
+            videoMime = normVideoMime,
+            audioMime = normAudioMime,
             quality = quality,
             bitrate = outObj?.optInt("bitrate", 0) ?: overrides?.optInt("bitrate", 0) ?: 0,
             audioBitrate = outObj?.optInt("audioBitrate", 0) ?: overrides?.optInt("audioBitrate", 0) ?: 0,
@@ -452,7 +533,11 @@ object StudioTimelineIr {
 
     // ----------------------------------------- Declarative Timeline JSON Parser ----
 
-    fun parseTimelineJson(spec: JSONObject): TimelineIr {
+    fun parseTimelineJson(
+        spec: JSONObject,
+        baseDir: File? = null,
+        subtitleTextLoader: ((String) -> String?)? = null,
+    ): TimelineIr {
         val issues = ArrayList<LintIssue>()
         val outObj = spec.optJSONObject("output")
         val width = alignEven(
@@ -479,45 +564,100 @@ object StudioTimelineIr {
                 val obj = clipsArr.optJSONObject(i) ?: continue
                 val src = obj.optString("src", "").ifBlank { obj.optString("path", "").ifBlank { obj.optString("source", "") } }.trim()
                 if (src.isEmpty()) {
-                    issues.add(LintIssue("error", "missing-clip-src", "clips[$i] 缺少 src/path。"))
+                    issues.add(LintIssue("error", "missing-clip-src", "clips[$i] 缺少 src/path/source。"))
                     continue
                 }
                 val isImage = obj.optBoolean("isImage", false) || isImagePath(src)
-                val startMs = if (obj.has("timelineStartMs")) obj.optLong("timelineStartMs", cursorMs)
-                else if (obj.has("startMs")) obj.optLong("startMs", cursorMs)
-                else cursorMs
-                val inMs = obj.optLong("inMs", obj.optLong("trimStartMs", 0L)).coerceAtLeast(0L)
-                val outMs = when {
-                    obj.has("outMs") && !obj.isNull("outMs") -> obj.optLong("outMs", -1L).takeIf { it > inMs }
-                    obj.has("trimEndMs") && !obj.isNull("trimEndMs") -> obj.optLong("trimEndMs", -1L).takeIf { it > inMs }
+                val speed = obj.optDouble("speed", 1.0).toFloat().coerceIn(0.25f, 8f)
+
+                // Trim aliases: inMs / trimStartMs / startMs (schema documents inMs/startMs and outMs/endMs as trim bounds).
+                // Explicit timeline placement uses timelineStartMs (or offsetMs).
+                val inMs = when {
+                    obj.has("inMs") && !obj.isNull("inMs") -> obj.optLong("inMs", 0L)
+                    obj.has("trimStartMs") && !obj.isNull("trimStartMs") -> obj.optLong("trimStartMs", 0L)
+                    obj.has("startMs") && !obj.isNull("startMs") -> obj.optLong("startMs", 0L)
+                    else -> 0L
+                }.coerceAtLeast(0L)
+
+                val rawOutMs: Long? = when {
+                    obj.has("outMs") && !obj.isNull("outMs") -> obj.optLong("outMs", -1L)
+                    obj.has("trimEndMs") && !obj.isNull("trimEndMs") -> obj.optLong("trimEndMs", -1L)
+                    obj.has("endMs") && !obj.isNull("endMs") -> obj.optLong("endMs", -1L)
                     else -> null
                 }
-                val durMs = when {
-                    obj.has("durationMs") && !obj.isNull("durationMs") -> obj.optLong("durationMs", 0L).takeIf { it > 0L }
-                    outMs != null -> (outMs - inMs).coerceAtLeast(1L)
+                if (rawOutMs != null && rawOutMs <= inMs) {
+                    issues.add(
+                        LintIssue(
+                            severity = "error",
+                            rule = "invalid-trim-range",
+                            message = "clips[$i] 的裁切区间无效：startMs/inMs($inMs) >= endMs/outMs($rawOutMs)。",
+                        ),
+                    )
+                }
+                val explicitDurMs = if (obj.has("durationMs") && !obj.isNull("durationMs")) {
+                    obj.optLong("durationMs", 0L).takeIf { it > 0L }
+                } else {
+                    null
+                }
+                val outMs: Long? = when {
+                    rawOutMs != null && rawOutMs > inMs -> rawOutMs
+                    !isImage && explicitDurMs != null -> inMs + (explicitDurMs * speed).roundToLong().coerceAtLeast(1L)
+                    else -> null
+                }
+                val durMs: Long? = when {
+                    explicitDurMs != null -> explicitDurMs
+                    outMs != null -> ((outMs - inMs) / speed).roundToLong().coerceAtLeast(1L)
                     isImage -> 3000L
                     else -> null
                 }
+
                 val transObj = obj.optJSONObject("transition")
                 val transition = if (transObj != null) {
                     TransitionIr(
-                        type = transObj.optString("type", "fade"),
-                        durationMs = transObj.optLong("durationMs", 400L).coerceIn(50L, 4000L),
+                        type = transObj.optString("type", "fade").trim().lowercase(Locale.US),
+                        durationMs = transObj.optLong("durationMs", 500L).coerceIn(50L, 4000L),
                     )
                 } else {
-                    obj.optString("transition", "").trim().takeIf { it.isNotEmpty() }?.let { TransitionIr(type = it) }
+                    obj.optString("transition", "").trim().takeIf { it.isNotEmpty() }?.let { rawTrans ->
+                        val transDur = obj.optLong("transitionDurationMs", 500L).coerceIn(50L, 4000L)
+                        TransitionIr(type = rawTrans.lowercase(Locale.US), durationMs = transDur)
+                    }
                 }
+
+                val isOverlapTransition = transition != null &&
+                    videoClips.isNotEmpty() &&
+                    transition.type in setOf("crossfade", "dissolve", "fade")
+                val overlapMs = if (isOverlapTransition && transition != null) {
+                    val prevDur = videoClips.last().durationMs ?: 3000L
+                    val curDur = durMs ?: 3000L
+                    minOf(transition.durationMs, prevDur / 2L, curDur / 2L).coerceAtLeast(0L)
+                } else {
+                    0L
+                }
+
+                val timelineStartMs = when {
+                    obj.has("timelineStartMs") && !obj.isNull("timelineStartMs") -> obj.optLong("timelineStartMs", cursorMs)
+                    obj.has("offsetMs") && !obj.isNull("offsetMs") -> obj.optLong("offsetMs", cursorMs)
+                    else -> (cursorMs - overlapMs).coerceAtLeast(0L)
+                }.coerceAtLeast(0L)
+
+                val vol = when {
+                    obj.has("gain") && !obj.isNull("gain") -> obj.optDouble("gain", 1.0)
+                    else -> obj.optDouble("volume", 1.0)
+                }.toFloat().coerceIn(0f, 4f)
+                val muted = obj.optBoolean("muted", false) || obj.optBoolean("muteAudio", false)
+
                 val clip = VideoClipIr(
                     id = obj.optString("id", "clip_$i"),
                     src = src,
                     isImage = isImage,
-                    timelineStartMs = startMs.coerceAtLeast(0L),
+                    timelineStartMs = timelineStartMs,
                     inMs = inMs,
                     outMs = outMs,
                     durationMs = durMs,
-                    speed = obj.optDouble("speed", 1.0).toFloat().coerceIn(0.25f, 8f),
-                    hasAudio = !obj.optBoolean("muted", false) && obj.optBoolean("hasAudio", !isImage),
-                    volume = obj.optDouble("volume", 1.0).toFloat().coerceIn(0f, 4f),
+                    speed = speed,
+                    hasAudio = !muted && obj.optBoolean("hasAudio", !isImage),
+                    volume = vol,
                     fadeInMs = obj.optLong("fadeInMs", 0L).coerceAtLeast(0L),
                     fadeOutMs = obj.optLong("fadeOutMs", 0L).coerceAtLeast(0L),
                     transition = transition,
@@ -525,22 +665,32 @@ object StudioTimelineIr {
                     zIndex = obj.optInt("zIndex", 0),
                     opacity = obj.optDouble("opacity", 1.0).toFloat().coerceIn(0f, 1f),
                     cornerRadiusPx = obj.optDouble("cornerRadiusPx", 0.0).toFloat().coerceAtLeast(0f),
-                    colorGrade = parseColorGradeJson(obj.opt("colorGrade")),
+                    colorGrade = parseColorGradeJson(obj.opt("colorGrade"), issues),
                 )
                 videoClips.add(clip)
                 cursorMs = max(cursorMs, clip.timelineStartMs + (durMs ?: 3000L))
             }
         }
 
-        val audioTracks = parseAudioTracksJson(spec.optJSONArray("audioTracks") ?: spec.optJSONArray("audio"))
-        val subtitleTracks = parseSubtitlesJson(spec.opt("subtitles"))
-        val lottieLayers = parseLottieJson(spec.optJSONArray("lottie") ?: spec.optJSONArray("lottieLayers"))
-        val globalGrade = parseColorGradeJson(spec.opt("colorGrade") ?: spec.opt("globalColorGrade"))
+        val audioTracks = parseAudioTracksJson(spec.optJSONArray("audioTracks") ?: spec.optJSONArray("audio"), issues)
+        val subtitleTracks = parseSubtitlesJson(spec.opt("subtitles"), baseDir, subtitleTextLoader, issues)
+        val lottieLayers = parseLottieJson(
+            spec.optJSONArray("lottieOverlays")
+                ?: spec.optJSONArray("lottie")
+                ?: spec.optJSONArray("lottieLayers"),
+            issues,
+        )
+        val globalGrade = parseColorGradeJson(spec.opt("colorGrade") ?: spec.opt("globalColorGrade"), issues)
 
-        val explicitDur = spec.optLong("durationMs", 0L)
+        val explicitDur = (outObj?.optLong("durationMs", 0L)?.takeIf { it > 0L }
+            ?: spec.optLong("durationMs", 0L).takeIf { it > 0L })
         val audioEnd = audioTracks.maxOfOrNull { it.timelineStartMs + (it.durationMs ?: 0L) } ?: 0L
         val subEnd = subtitleTracks.flatMap { it.cues }.maxOfOrNull { it.endMs } ?: 0L
-        val finalDur = max(explicitDur, max(cursorMs, max(audioEnd, subEnd))).let { if (it <= 0L) 3000L else it }
+        val finalDur = when {
+            explicitDur != null -> explicitDur
+            videoClips.isNotEmpty() -> cursorMs.coerceAtLeast(100L)
+            else -> max(audioEnd, subEnd).let { if (it <= 0L) 3000L else it }
+        }
 
         if (videoClips.isEmpty() && audioTracks.isEmpty() && subtitleTracks.isEmpty() && lottieLayers.isEmpty()) {
             issues.add(LintIssue("error", "empty-timeline", "时间线至少需要一个视频片段、音频轨、字幕或 HTML 工程。"))
@@ -550,6 +700,16 @@ object StudioTimelineIr {
             .ifBlank { "mp4" }.lowercase(Locale.US)
         val quality = (outObj?.optString("quality", "") ?: spec.optString("quality", "")).orEmpty()
             .ifBlank { "balanced" }.lowercase(Locale.US)
+        val rawVideoMime = (outObj?.optString("videoMime", "") ?: spec.optString("videoMime", "")).orEmpty().trim()
+        val normVideoMime = normalizeVideoMime(rawVideoMime)
+        if (rawVideoMime.isNotEmpty() && !rawVideoMime.equals("auto", ignoreCase = true) && normVideoMime == null) {
+            issues.add(LintIssue("error", "unsupported-video-mime", "不支持的视频编码 videoMime：'$rawVideoMime'（支持 auto / h264 / h265 / hevc / vp8 / vp9 / av1）。"))
+        }
+        val rawAudioMime = (outObj?.optString("audioMime", "") ?: spec.optString("audioMime", "")).orEmpty().trim()
+        val normAudioMime = normalizeAudioMime(rawAudioMime)
+        if (rawAudioMime.isNotEmpty() && !rawAudioMime.equals("auto", ignoreCase = true) && normAudioMime == null) {
+            issues.add(LintIssue("error", "unsupported-audio-mime", "不支持的音频编码 audioMime：'$rawAudioMime'（支持 auto / aac / opus / vorbis）。"))
+        }
 
         return TimelineIr(
             compositionId = spec.optString("compositionId", "timeline"),
@@ -560,8 +720,8 @@ object StudioTimelineIr {
             fps = fps,
             durationMs = finalDur,
             container = container,
-            videoMime = (outObj?.optString("videoMime", "") ?: spec.optString("videoMime", "")).orEmpty().ifBlank { null },
-            audioMime = (outObj?.optString("audioMime", "") ?: spec.optString("audioMime", "")).orEmpty().ifBlank { null },
+            videoMime = normVideoMime,
+            audioMime = normAudioMime,
             quality = quality,
             bitrate = outObj?.optInt("bitrate", 0) ?: spec.optInt("bitrate", 0),
             audioBitrate = outObj?.optInt("audioBitrate", 0) ?: spec.optInt("audioBitrate", 0),
@@ -583,25 +743,63 @@ object StudioTimelineIr {
 
     // ----------------------------------------- Internal Parsing Helpers ----
 
-    private fun parseAudioTracksJson(arr: JSONArray?): List<AudioTrackIr> {
+    private fun parseAudioTracksJson(arr: JSONArray?, issues: MutableList<LintIssue>): List<AudioTrackIr> {
         if (arr == null) return emptyList()
         val out = ArrayList<AudioTrackIr>(arr.length())
         for (i in 0 until arr.length()) {
             val obj = arr.optJSONObject(i) ?: continue
             val src = obj.optString("src", "").ifBlank { obj.optString("path", "").ifBlank { obj.optString("source", "") } }.trim()
             if (src.isEmpty()) continue
-            val inMs = obj.optLong("inMs", obj.optLong("trimStartMs", 0L)).coerceAtLeast(0L)
-            val outMs = obj.optLong("outMs", obj.optLong("trimEndMs", -1L)).takeIf { it > inMs }
-            val durMs = obj.optLong("durationMs", -1L).takeIf { it > 0L } ?: outMs?.let { it - inMs }
+            val hasExplicitTimelineStart = obj.has("timelineStartMs") && !obj.isNull("timelineStartMs")
+            val hasEnd = (obj.has("endMs") && !obj.isNull("endMs")) ||
+                (obj.has("outMs") && !obj.isNull("outMs")) ||
+                (obj.has("trimEndMs") && !obj.isNull("trimEndMs"))
+            val inMs = when {
+                obj.has("inMs") && !obj.isNull("inMs") -> obj.optLong("inMs", 0L)
+                obj.has("trimStartMs") && !obj.isNull("trimStartMs") -> obj.optLong("trimStartMs", 0L)
+                (hasExplicitTimelineStart || hasEnd) && obj.has("startMs") && !obj.isNull("startMs") -> obj.optLong("startMs", 0L)
+                else -> 0L
+            }.coerceAtLeast(0L)
+            val rawOutMs: Long? = when {
+                obj.has("outMs") && !obj.isNull("outMs") -> obj.optLong("outMs", -1L)
+                obj.has("trimEndMs") && !obj.isNull("trimEndMs") -> obj.optLong("trimEndMs", -1L)
+                obj.has("endMs") && !obj.isNull("endMs") -> obj.optLong("endMs", -1L)
+                else -> null
+            }
+            if (rawOutMs != null && rawOutMs <= inMs) {
+                issues.add(
+                    LintIssue(
+                        severity = "error",
+                        rule = "invalid-audio-trim-range",
+                        message = "audioTracks[$i] 的区间无效：inMs/startMs($inMs) >= outMs/endMs($rawOutMs)。",
+                    ),
+                )
+            }
+            val explicitDur = obj.optLong("durationMs", -1L).takeIf { it > 0L }
+            val outMs = when {
+                rawOutMs != null && rawOutMs > inMs -> rawOutMs
+                explicitDur != null -> inMs + explicitDur
+                else -> null
+            }
+            val durMs = explicitDur ?: outMs?.let { (it - inMs).coerceAtLeast(1L) }
+            val timelineStartMs = when {
+                hasExplicitTimelineStart -> obj.optLong("timelineStartMs", 0L)
+                !hasEnd && obj.has("startMs") && !obj.isNull("startMs") -> obj.optLong("startMs", 0L)
+                else -> 0L
+            }.coerceAtLeast(0L)
+            val vol = when {
+                obj.has("gain") && !obj.isNull("gain") -> obj.optDouble("gain", 1.0)
+                else -> obj.optDouble("volume", 1.0)
+            }.toFloat().coerceIn(0f, 4f)
             out.add(
                 AudioTrackIr(
                     id = obj.optString("id", "audio_$i"),
                     src = src,
-                    timelineStartMs = obj.optLong("timelineStartMs", obj.optLong("startMs", 0L)).coerceAtLeast(0L),
+                    timelineStartMs = timelineStartMs,
                     inMs = inMs,
                     outMs = outMs,
                     durationMs = durMs,
-                    volume = obj.optDouble("volume", 1.0).toFloat().coerceIn(0f, 4f),
+                    volume = vol,
                     fadeInMs = obj.optLong("fadeInMs", 0L).coerceAtLeast(0L),
                     fadeOutMs = obj.optLong("fadeOutMs", 0L).coerceAtLeast(0L),
                     loop = obj.optBoolean("loop", false),
@@ -613,22 +811,104 @@ object StudioTimelineIr {
         return out
     }
 
-    private fun parseSubtitlesJson(raw: Any?): List<SubtitleTrackIr> {
+    /** Parses standard SubRip (`.srt`) and WebVTT (`.vtt`) subtitle files into [SubtitleCueIr]s. */
+    fun parseSrtOrVtt(rawText: String): List<SubtitleCueIr> {
+        val text = rawText.removePrefix("\uFEFF").replace("\r\n", "\n").replace('\r', '\n')
+        val blocks = text.split(Regex("\n\\s*\n"))
+        val tsRegex = Regex(
+            """(?:(\d{1,2}):)?(\d{2}):(\d{2})[.,](\d{1,3})\s*-->\s*(?:(\d{1,2}):)?(\d{2}):(\d{2})[.,](\d{1,3})""",
+        )
+        val out = ArrayList<SubtitleCueIr>()
+        for (block in blocks) {
+            val lines = block.split('\n').map { it.trimEnd() }.filter { it.isNotBlank() }
+            if (lines.isEmpty()) continue
+            val tsIdx = lines.indexOfFirst { tsRegex.containsMatchIn(it) }
+            if (tsIdx < 0) continue
+            val match = tsRegex.find(lines[tsIdx]) ?: continue
+            fun toMs(h: String, m: String, s: String, ms: String): Long {
+                val hv = h.toLongOrNull() ?: 0L
+                val mv = m.toLongOrNull() ?: 0L
+                val sv = s.toLongOrNull() ?: 0L
+                val msv = ms.padEnd(3, '0').take(3).toLongOrNull() ?: 0L
+                return ((hv * 3600L + mv * 60L + sv) * 1000L) + msv
+            }
+            val startMs = toMs(match.groupValues[1], match.groupValues[2], match.groupValues[3], match.groupValues[4])
+            val endMs = toMs(match.groupValues[5], match.groupValues[6], match.groupValues[7], match.groupValues[8])
+            if (endMs <= startMs) continue
+            val body = lines.drop(tsIdx + 1)
+                .joinToString("\n")
+                .replace(Regex("<[^>]+>"), "")
+                .trim()
+            if (body.isNotEmpty()) {
+                out.add(SubtitleCueIr(startMs = startMs, endMs = endMs, text = body))
+            }
+        }
+        return out
+    }
+
+    private fun loadSubtitleCuesFromSource(
+        source: String,
+        baseDir: File?,
+        subtitleTextLoader: ((String) -> String?)?,
+        issues: MutableList<LintIssue>,
+    ): List<SubtitleCueIr> {
+        val text: String? = if (subtitleTextLoader != null) {
+            subtitleTextLoader(source)
+        } else {
+            val f = if (baseDir != null && !source.startsWith("/")) File(baseDir, source) else File(source)
+            if (f.isFile) runCatching { f.readText(Charsets.UTF_8) }.getOrNull() else null
+        }
+        if (text == null) {
+            issues.add(LintIssue("error", "subtitle-file-not-found", "无法读取字幕文件：$source"))
+            return emptyList()
+        }
+        val cues = parseSrtOrVtt(text)
+        if (cues.isEmpty()) {
+            issues.add(LintIssue("warning", "subtitle-file-empty", "字幕文件未解析出有效条目：$source"))
+        }
+        return cues
+    }
+
+    private fun parseSubtitlesJson(
+        raw: Any?,
+        baseDir: File?,
+        subtitleTextLoader: ((String) -> String?)?,
+        issues: MutableList<LintIssue>,
+    ): List<SubtitleTrackIr> {
         if (raw == null) return emptyList()
         val out = ArrayList<SubtitleTrackIr>()
-        when (raw) {
-            is JSONObject -> {
-                val cues = parseCuesArray(raw.optJSONArray("cues") ?: raw.optJSONArray("items"))
-                if (cues.isNotEmpty()) out.add(buildSubtitleTrack(raw, cues))
+        fun parseTrackObj(obj: JSONObject) {
+            val inlineCues = parseCuesArray(obj.optJSONArray("cues") ?: obj.optJSONArray("items"))
+            val src = obj.optString("source", "").ifBlank {
+                obj.optString("src", "").ifBlank {
+                    obj.optString("path", "").ifBlank { obj.optString("file", "") }
+                }
+            }.trim()
+            val fileCues = if (src.isNotEmpty()) {
+                loadSubtitleCuesFromSource(src, baseDir, subtitleTextLoader, issues)
+            } else {
+                emptyList()
             }
+            val merged = if (inlineCues.isNotEmpty() && fileCues.isNotEmpty()) fileCues + inlineCues
+            else if (fileCues.isNotEmpty()) fileCues
+            else inlineCues
+            if (merged.isNotEmpty()) out.add(buildSubtitleTrack(obj, merged))
+        }
+        when (raw) {
+            is String -> {
+                val src = raw.trim()
+                if (src.isNotEmpty()) {
+                    val cues = loadSubtitleCuesFromSource(src, baseDir, subtitleTextLoader, issues)
+                    if (cues.isNotEmpty()) out.add(SubtitleTrackIr(cues = cues))
+                }
+            }
+            is JSONObject -> parseTrackObj(raw)
             is JSONArray -> {
-                // Either array of SubtitleTrack objects OR flat array of cue objects
                 val first = raw.optJSONObject(0)
-                if (first != null && (first.has("cues") || first.has("items"))) {
+                if (first != null && (first.has("cues") || first.has("items") || first.has("source") || first.has("src") || first.has("path") || first.has("file"))) {
                     for (i in 0 until raw.length()) {
                         val obj = raw.optJSONObject(i) ?: continue
-                        val cues = parseCuesArray(obj.optJSONArray("cues") ?: obj.optJSONArray("items"))
-                        if (cues.isNotEmpty()) out.add(buildSubtitleTrack(obj, cues))
+                        parseTrackObj(obj)
                     }
                 } else {
                     val cues = parseCuesArray(raw)
@@ -639,18 +919,25 @@ object StudioTimelineIr {
         return out
     }
 
-    private fun buildSubtitleTrack(obj: JSONObject, cues: List<SubtitleCueIr>): SubtitleTrackIr = SubtitleTrackIr(
-        cues = cues,
-        fontSizePx = obj.optDouble("fontSizePx", obj.optDouble("fontSize", 44.0)).toFloat().coerceIn(16f, 180f),
-        colorArgb = parseColorArgb(obj.optString("color", ""), 0xFFFFFFFF.toInt()),
-        strokeColorArgb = parseColorArgb(obj.optString("strokeColor", ""), 0xD2000000.toInt()),
-        strokeWidthPx = obj.optDouble("strokeWidthPx", 5.0).toFloat().coerceIn(0f, 24f),
-        bgColorArgb = parseColorArgb(obj.optString("bgColor", ""), 0x9B000000.toInt()),
-        highlightColorArgb = parseColorArgb(obj.optString("highlightColor", ""), 0xFFFFE047.toInt()),
-        yFraction = obj.optDouble("yFraction", 0.86).toFloat().coerceIn(0.08f, 0.96f),
-        bold = obj.optBoolean("bold", true),
-        karaoke = obj.optBoolean("karaoke", false) || cues.any { it.words.isNotEmpty() },
-    )
+    private fun buildSubtitleTrack(obj: JSONObject, cues: List<SubtitleCueIr>): SubtitleTrackIr {
+        val yFrac = when {
+            obj.has("yFraction") && !obj.isNull("yFraction") -> obj.optDouble("yFraction", 0.86)
+            obj.has("yPercent") && !obj.isNull("yPercent") -> obj.optDouble("yPercent", 86.0) / 100.0
+            else -> 0.86
+        }.toFloat().coerceIn(0.08f, 0.96f)
+        return SubtitleTrackIr(
+            cues = cues,
+            fontSizePx = obj.optDouble("fontSizePx", obj.optDouble("fontSize", 44.0)).toFloat().coerceIn(16f, 180f),
+            colorArgb = parseColorArgb(obj.optString("color", ""), 0xFFFFFFFF.toInt()),
+            strokeColorArgb = parseColorArgb(obj.optString("strokeColor", ""), 0xD2000000.toInt()),
+            strokeWidthPx = obj.optDouble("strokeWidthPx", 5.0).toFloat().coerceIn(0f, 24f),
+            bgColorArgb = parseColorArgb(obj.optString("bgColor", ""), 0x9B000000.toInt()),
+            highlightColorArgb = parseColorArgb(obj.optString("highlightColor", ""), 0xFFFFE047.toInt()),
+            yFraction = yFrac,
+            bold = obj.optBoolean("bold", true),
+            karaoke = obj.optBoolean("karaoke", false) || cues.any { it.words.isNotEmpty() },
+        )
+    }
 
     private fun parseCuesArray(arr: JSONArray?): List<SubtitleCueIr> {
         if (arr == null) return emptyList()
@@ -680,20 +967,39 @@ object StudioTimelineIr {
         return out
     }
 
-    private fun parseLottieJson(arr: JSONArray?): List<LottieLayerIr> {
+    private fun parseLottieJson(arr: JSONArray?, issues: MutableList<LintIssue>): List<LottieLayerIr> {
         if (arr == null) return emptyList()
         val out = ArrayList<LottieLayerIr>(arr.length())
         for (i in 0 until arr.length()) {
             val obj = arr.optJSONObject(i) ?: continue
-            val src = obj.optString("src", "").ifBlank { obj.optString("path", "") }.trim()
-            if (src.isEmpty()) continue
+            val src = obj.optString("src", "").ifBlank {
+                obj.optString("path", "").ifBlank { obj.optString("source", "") }
+            }.trim()
+            if (src.isEmpty()) {
+                issues.add(LintIssue("error", "missing-lottie-src", "lottieOverlays[$i] 缺少 source/src/path。"))
+                continue
+            }
+            val rect = parseRectJson(obj.optJSONObject("rect")) ?: run {
+                val scale = obj.optDouble("scale", 1.0).toFloat().coerceIn(0.05f, 4f)
+                val w = obj.optDouble("w", obj.optDouble("width", scale.toDouble())).toFloat().coerceIn(0.05f, 4f)
+                val h = obj.optDouble("h", obj.optDouble("height", scale.toDouble())).toFloat().coerceIn(0.05f, 4f)
+                val hasXY = obj.has("x") || obj.has("y")
+                if (hasXY) {
+                    // Schema documents x,y in 0..1 as anchor/center position
+                    val cx = obj.optDouble("x", 0.5).toFloat().coerceIn(0f, 1f)
+                    val cy = obj.optDouble("y", 0.5).toFloat().coerceIn(0f, 1f)
+                    NormalizedRect(x = (cx - w * 0.5f).coerceIn(0f, 1f), y = (cy - h * 0.5f).coerceIn(0f, 1f), w = w, h = h)
+                } else {
+                    NormalizedRect(x = (0.5f - w * 0.5f).coerceIn(0f, 1f), y = (0.5f - h * 0.5f).coerceIn(0f, 1f), w = w, h = h)
+                }
+            }
             out.add(
                 LottieLayerIr(
                     src = src,
                     startMs = obj.optLong("startMs", 0L).coerceAtLeast(0L),
                     endMs = obj.optLong("endMs", -1L).takeIf { it > 0L },
                     speed = obj.optDouble("speed", 1.0).toFloat().coerceIn(0.1f, 16f),
-                    rect = parseRectJson(obj.optJSONObject("rect")) ?: NormalizedRect(),
+                    rect = rect,
                     opacity = obj.optDouble("opacity", 1.0).toFloat().coerceIn(0f, 1f),
                 ),
             )
@@ -701,11 +1007,39 @@ object StudioTimelineIr {
         return out
     }
 
-    private fun parseColorGradeJson(raw: Any?): ColorGradeIr? {
+    private fun parseColorGradeJson(raw: Any?, issues: MutableList<LintIssue>): ColorGradeIr? {
         return when (raw) {
-            is String -> resolveColorGradingPreset(raw)
+            is String -> {
+                val trimmed = raw.trim()
+                if (trimmed.isEmpty()) return null
+                resolveColorGradingPreset(trimmed).also {
+                    if (it == null) {
+                        issues.add(
+                            LintIssue(
+                                severity = "warning",
+                                rule = "unknown-color-grade",
+                                message = "未知的调色预设：'$trimmed'（支持 cinema / warm / warm-daylight / cool / cool-twilight / teal-orange / vivid / noir / vintage / film-fade），已忽略。",
+                            ),
+                        )
+                    }
+                }
+            }
             is JSONObject -> {
-                val preset = resolveColorGradingPreset(raw.optString("preset", "")) ?: ColorGradeIr()
+                val presetName = raw.optString("preset", "").trim()
+                val preset = if (presetName.isNotEmpty()) {
+                    resolveColorGradingPreset(presetName) ?: run {
+                        issues.add(
+                            LintIssue(
+                                severity = "warning",
+                                rule = "unknown-color-grade",
+                                message = "未知的调色预设：'$presetName'，已回退默认参数。",
+                            ),
+                        )
+                        ColorGradeIr()
+                    }
+                } else {
+                    ColorGradeIr()
+                }
                 ColorGradeIr(
                     exposure = if (raw.has("exposure")) raw.optDouble("exposure", preset.exposure.toDouble()).toFloat() else preset.exposure,
                     contrast = if (raw.has("contrast")) raw.optDouble("contrast", preset.contrast.toDouble()).toFloat() else preset.contrast,
@@ -724,8 +1058,8 @@ object StudioTimelineIr {
         return NormalizedRect(
             x = obj.optDouble("x", 0.0).toFloat().coerceIn(0f, 1f),
             y = obj.optDouble("y", 0.0).toFloat().coerceIn(0f, 1f),
-            w = obj.optDouble("w", obj.optDouble("width", 1.0)).toFloat().coerceIn(0.01f, 1f),
-            h = obj.optDouble("h", obj.optDouble("height", 1.0)).toFloat().coerceIn(0.01f, 1f),
+            w = obj.optDouble("w", obj.optDouble("width", 1.0)).toFloat().coerceIn(0.01f, 4f),
+            h = obj.optDouble("h", obj.optDouble("height", 1.0)).toFloat().coerceIn(0.01f, 4f),
         )
     }
 

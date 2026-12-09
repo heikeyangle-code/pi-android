@@ -179,6 +179,50 @@ class MediaBridgeAuditFixesTest {
         assertTrue("Unknown sortBy must be rejected with clear error", rejectedUnknown)
     }
 
+    @Test
+    fun `PiMuxerFactory sanitizeMp4TrackFormat populates SDR BT709 ColorInfo when unspecified`() {
+        val rawAvc = Format.Builder()
+            .setSampleMimeType(MimeTypes.VIDEO_H264)
+            .setWidth(1280)
+            .setHeight(720)
+            .build()
+        val fixedAvc = PiMuxerFactory.sanitizeMp4TrackFormat(rawAvc)
+        assertNotNull("MP4 video track must have explicit ColorInfo to avoid BT.601 color shift", fixedAvc.colorInfo)
+        assertEquals(C.COLOR_SPACE_BT709, fixedAvc.colorInfo!!.colorSpace)
+        assertEquals(C.COLOR_RANGE_LIMITED, fixedAvc.colorInfo!!.colorRange)
+        assertEquals(C.COLOR_TRANSFER_SDR, fixedAvc.colorInfo!!.colorTransfer)
+    }
+
+    @Test
+    fun `SpectralFluxBeatDetector returns 0 BPM on pure steady sine wave and strips JPEG COM segment`() {
+        val sr = 48_000
+        val det = AudioDspMath.SpectralFluxBeatDetector(sampleRate = sr)
+        for (i in 0 until sr * 4) {
+            val t = i.toDouble() / sr
+            det.pushMonoSample(0.4 * sin(2.0 * PI * 440.0 * t))
+        }
+        val res = det.finish()
+        assertEquals("Steady 440Hz sine wave must not produce a hallucinated BPM", 0.0, res.bpm, 1e-6)
+        assertEquals(0.0, res.confidence, 1e-6)
+
+        // JPEG with COM (0xFFFE) "Lavc60.31.102" segment
+        val comPayload = "Lavc60.31.102".toByteArray(Charsets.US_ASCII)
+        val comLen = comPayload.size + 2
+        val jpegWithCom = ByteArrayOutputStream().apply {
+            write(byteArrayOf(0xFF.toByte(), 0xD8.toByte()))
+            write(byteArrayOf(0xFF.toByte(), 0xFE.toByte(), (comLen shr 8).toByte(), (comLen and 0xFF).toByte()))
+            write(comPayload)
+            write(byteArrayOf(0xFF.toByte(), 0xDA.toByte(), 0x00, 0x02, 0x00, 0xFF.toByte(), 0xD9.toByte()))
+        }.toByteArray()
+        val stripped = MediaExifUtf8.stripJpegCommentsBytes(jpegWithCom)
+        assertNotNull("stripJpegCommentsBytes must remove COM segment", stripped)
+        assertTrue(!String(stripped!!, Charsets.ISO_8859_1).contains("Lavc60.31.102"))
+        assertEquals(0xFF.toByte(), stripped[0])
+        assertEquals(0xD8.toByte(), stripped[1])
+        assertEquals(0xFF.toByte(), stripped[stripped.size - 2])
+        assertEquals(0xD9.toByte(), stripped[stripped.size - 1])
+    }
+
     private fun buildMinimalPng(): ByteArray {
         val out = ByteArrayOutputStream()
         out.write(byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A))

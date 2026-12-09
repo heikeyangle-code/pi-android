@@ -2,6 +2,7 @@ package app.pi.bridge
 
 import app.pi.bridge.media.CompositionDraftStore
 import app.pi.bridge.media.MediaAnalyzerEngine
+import app.pi.bridge.studio.StudioGpuEffects
 import app.pi.bridge.studio.StudioSmartPlanner
 import app.pi.bridge.studio.StudioTimelineIr
 import org.json.JSONArray
@@ -220,7 +221,7 @@ class StudioV4EngineTest {
         assertEquals("compatible_lossless_transmux", pConcat.reason)
         assertEquals(StudioTimelineIr.RenderTier.TIER_0_PASSTHROUGH, StudioSmartPlanner.selectTier(concatIr, pConcat))
 
-        // 2. Single trimmed MP4 -> Tier 0 smart_gop_trim
+        // 2. Single trimmed MP4 -> requires frame-accurate encode so long-GOP sources never round 1s up to 5s
         val trimIr = StudioTimelineIr.TimelineIr(
             container = "mp4",
             videoClips = listOf(
@@ -228,9 +229,18 @@ class StudioV4EngineTest {
             ),
         )
         val pTrim = StudioSmartPlanner.evaluatePassthrough(trimIr, listOf(probe1080p()))
-        assertTrue(pTrim.canTransmuxVideo)
-        assertTrue(pTrim.canSmartTrim)
-        assertEquals("smart_gop_trim", pTrim.reason)
+        assertFalse(pTrim.canTransmuxVideo)
+        assertEquals("frame_accurate_single_trim", pTrim.reason)
+
+        // 2b. targetSizeMb or non-mp4 container (wav) must also reject passthrough
+        assertEquals(
+            "target_bitrate_or_size_requested",
+            StudioSmartPlanner.evaluatePassthrough(concatIr.copy(targetSizeMb = 0.5), listOf(probe1080p(), probe1080p())).reason,
+        )
+        assertEquals(
+            "non_mp4_container",
+            StudioSmartPlanner.evaluatePassthrough(concatIr.copy(container = "wav"), listOf(probe1080p(), probe1080p())).reason,
+        )
 
         // 3. Mismatched codec / width / rotation / HDR -> MUST reject passthrough cleanly!
         assertEquals(
@@ -293,7 +303,7 @@ class StudioV4EngineTest {
         val brHigh = StudioSmartPlanner.resolveTargetBitrate(1080, 1920, 30, "high")
         assertTrue("Expected fast < balanced < high ($brFast < $brBalanced < $brHigh)", brFast < brBalanced && brBalanced < brHigh)
 
-        // Explicit targetSizeMb calculation: 10 MB over 10s = 8_000_000 bps total - 192_000 audio = 7_808_000 bps
+        // Explicit targetSizeMb calculation (with 8% container overhead budget)
         val brTarget = StudioSmartPlanner.resolveTargetBitrate(
             width = 1080,
             height = 1920,
@@ -303,7 +313,192 @@ class StudioV4EngineTest {
             durationMs = 10_000L,
             audioBitrate = 192_000,
         )
-        assertEquals(7_808_000, brTarget)
+        assertEquals(7_168_000, brTarget)
+
+        // Small targetSizeMb (0.05 MB over 5s = 80 kbps total) must scale both audio & video down cleanly
+        val smallAudio = StudioSmartPlanner.resolveEffectiveAudioBitrate(
+            explicitAudioBitrate = 0,
+            targetSizeMb = 0.05,
+            durationMs = 5_000L,
+        )
+        val smallVideo = StudioSmartPlanner.resolveTargetBitrate(
+            width = 640,
+            height = 360,
+            fps = 24,
+            quality = "fast",
+            targetSizeMb = 0.05,
+            durationMs = 5_000L,
+            audioBitrate = smallAudio,
+        )
+        assertEquals(24_000, smallAudio)
+        assertTrue("Expected low video bitrate for 0.05MB target, got $smallVideo", smallVideo in 48_000..60_000)
+    }
+
+    @Test
+    fun `parseTimelineJson honors startMs endMs durationMs gain crossfade lottieOverlays SRT and MIME aliases`() {
+        val srtText = """
+            1
+            00:00:00,200 --> 00:00:01,500
+            第一行字幕
+            第二行字幕
+
+            2
+            00:00:01,800 --> 00:00:02,900
+            Second cue
+        """.trimIndent()
+        val parsedCues = StudioTimelineIr.parseSrtOrVtt(srtText)
+        assertEquals(2, parsedCues.size)
+        assertEquals(200L, parsedCues[0].startMs)
+        assertEquals(1500L, parsedCues[0].endMs)
+        assertEquals("第一行字幕\n第二行字幕", parsedCues[0].text)
+        assertEquals(1800L, parsedCues[1].startMs)
+
+        // Video & audio MIME aliases
+        assertEquals("video/hevc", StudioTimelineIr.normalizeVideoMime("h265"))
+        assertEquals("video/hevc", StudioTimelineIr.normalizeVideoMime("hevc"))
+        assertEquals("video/avc", StudioTimelineIr.normalizeVideoMime("h264"))
+        assertEquals("video/av01", StudioTimelineIr.normalizeVideoMime("av1"))
+        assertNull(StudioTimelineIr.normalizeVideoMime("auto"))
+        assertNull(StudioTimelineIr.normalizeVideoMime("invalid_codec"))
+        assertEquals("audio/mp4a-latm", StudioTimelineIr.normalizeAudioMime("aac"))
+
+        val spec = JSONObject()
+            .put("width", 1280)
+            .put("height", 720)
+            .put("videoMime", "hevc")
+            .put("colorGrade", "bogus-preset")
+            .put(
+                "clips",
+                JSONArray()
+                    .put(
+                        JSONObject()
+                            .put("source", "/w/red.mp4")
+                            .put("startMs", 1000)
+                            .put("endMs", 2500)
+                            .put("gain", 0.25),
+                    )
+                    .put(
+                        JSONObject()
+                            .put("source", "/w/blue.mp4")
+                            .put("durationMs", 1500)
+                            .put("transition", "crossfade")
+                            .put("transitionDurationMs", 500),
+                    ),
+            )
+            .put(
+                "audioTracks",
+                JSONArray().put(
+                    JSONObject()
+                        .put("source", "/w/long_bgm.wav")
+                        .put("gain", 0.3),
+                ),
+            )
+            .put(
+                "subtitles",
+                JSONArray().put(
+                    JSONObject()
+                        .put("source", "/w/sub.srt")
+                        .put("yPercent", 0.8),
+                ),
+            )
+            .put(
+                "lottieOverlays",
+                JSONArray().put(
+                    JSONObject()
+                        .put("source", "/w/badge.json")
+                        .put("startMs", 0)
+                        .put("endMs", 2000)
+                        .put("x", 0.5)
+                        .put("y", 0.5)
+                        .put("scale", 0.8),
+                ),
+            )
+
+        val ir = StudioTimelineIr.parseTimelineJson(spec, subtitleTextLoader = { srtText })
+        assertEquals("video/hevc", ir.videoMime)
+        assertEquals(2, ir.videoClips.size)
+        // Clip 1: startMs=1000, endMs=2500 -> duration=1500ms, gain=0.25
+        assertEquals(1000L, ir.videoClips[0].inMs)
+        assertEquals(2500L, ir.videoClips[0].outMs)
+        assertEquals(1500L, ir.videoClips[0].durationMs)
+        assertEquals(0.25f, ir.videoClips[0].volume, 1e-4f)
+        // Clip 2: durationMs=1500, crossfade 500ms -> starts at 1000ms, total duration = 2500ms!
+        assertEquals(1000L, ir.videoClips[1].timelineStartMs)
+        assertEquals(1500L, ir.videoClips[1].outMs)
+        assertEquals("crossfade", ir.videoClips[1].transition?.type)
+        assertEquals(500L, ir.videoClips[1].transition?.durationMs)
+        assertEquals(2500L, ir.durationMs)
+        // Audio track gain parsed and does NOT stretch timeline duration
+        assertEquals(1, ir.audioTracks.size)
+        assertEquals(0.3f, ir.audioTracks[0].volume, 1e-4f)
+        // SRT subtitle file loaded and yPercent applied
+        assertEquals(1, ir.subtitleTracks.size)
+        assertEquals(2, ir.subtitleTracks[0].cues.size)
+        assertEquals(0.8f, ir.subtitleTracks[0].positionY, 1e-4f)
+        // Lottie overlay parsed
+        assertEquals(1, ir.lottieLayers.size)
+        assertEquals("/w/badge.json", ir.lottieLayers[0].src)
+        assertEquals(0.8f, ir.lottieLayers[0].scale, 1e-4f)
+        // Invalid colorGrade produces a warning
+        assertTrue(ir.lintIssues.any { it.code == "unknown-color-grade" })
+        assertFalse(ir.hasBlockingErrors())
+
+        // Contradictory startMs >= endMs produces blocking invalid-trim-range error
+        val badRange = JSONObject().put(
+            "clips",
+            JSONArray().put(
+                JSONObject().put("source", "/w/a.mp4").put("startMs", 3000).put("endMs", 1000),
+            ),
+        )
+        val badIr = StudioTimelineIr.parseTimelineJson(badRange)
+        assertTrue(badIr.hasBlockingErrors())
+        assertTrue(badIr.lintIssues.any { it.code == "invalid-trim-range" })
+    }
+
+    @Test
+    fun `HyperFrames timed clips disable static promotion, honor durationMs override, warn dimension mismatch, and inject clip visibility shim`() {
+        val html = """
+            <!doctype html>
+            <html><body>
+              <div id="root" data-composition-id="repro" data-width="1080" data-height="1920" data-fps="30" data-duration="9.6">
+                <div id="c1" class="clip" data-start="0" data-duration="4.8">SHOT ONE</div>
+                <div id="c2" class="clip" data-start="4.8" data-duration="4.8">SHOT TWO</div>
+              </div>
+            </body></html>
+        """.trimIndent()
+
+        assertFalse(
+            "HTML with timed .clip[data-start] must NOT be promoted to single-frame static Tier-1",
+            StudioTimelineIr.isHtmlStaticPromotable(html),
+        )
+
+        val overrides = JSONObject()
+            .put("width", 270)
+            .put("height", 480)
+            .put("durationMs", 2500)
+        val ir = StudioTimelineIr.compileHyperFramesHtml(html, baseDir = null, overrides = overrides)
+        assertEquals(270, ir.width)
+        assertEquals(480, ir.height)
+        assertEquals(1080, ir.authoredWidth)
+        assertEquals(1920, ir.authoredHeight)
+        assertEquals(2500L, ir.durationMs)
+        assertFalse(ir.htmlIsStaticPromotable)
+        assertTrue(
+            "Dimension mismatch 1080x1920 -> 270x480 must emit warning",
+            ir.lintIssues.any { it.code == "dimension-mismatch" },
+        )
+
+        val shimmed = StudioGpuEffects.injectDeterministicClockShim(
+            html = html,
+            authoredW = 1080,
+            authoredH = 1920,
+            renderW = 270,
+            renderH = 480,
+            transparentBg = false,
+        )
+        assertTrue(shimmed.contains(".pi-hf-clip-hidden"))
+        assertTrue(shimmed.contains("syncTimedClips"))
+        assertTrue(shimmed.contains("transform:scale(0.25,0.25)"))
     }
 
     // ------------------------- 3. MediaAnalyzerEngine v4 Helpers ----

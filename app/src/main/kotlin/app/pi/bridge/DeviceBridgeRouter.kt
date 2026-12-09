@@ -99,6 +99,7 @@ class DeviceBridgeRouter(
                     stripAll = params.optBoolean("stripAll", false),
                     tags = params.optJSONObject("tags"),
                     outputPath = optNullableString(params, "outputPath") ?: optNullableString(params, "destPath"),
+                    inPlace = params.optBoolean("inPlace", false),
                 )
             }
             "/app/media/frames" -> withCapability(DeviceCapability.MediaLibrary) {
@@ -316,7 +317,7 @@ class DeviceBridgeRouter(
                     }
                 }
                 val src = resolveMediaSourceParam(params)
-                if (params.optBoolean("async", false)) {
+                val res = if (params.optBoolean("async", false)) {
                     MediaLibraryEngine.startSaveToGalleryJob(
                         context = context,
                         sourcePath = src,
@@ -331,6 +332,14 @@ class DeviceBridgeRouter(
                         album = explicitAlbum,
                     )
                 }
+                if (!rawDest.isNullOrBlank() && rawDest.startsWith("/")) {
+                    val warnings = res.optJSONArray("warnings") ?: JSONArray()
+                    warnings.put(
+                        "Android 相册保存受 Scoped Storage 限制，已忽略绝对路径 destPath='$rawDest'，实际写入系统相册（location=${res.optString("location", "")}，path=${res.optString("path", "")}）。",
+                    )
+                    res.put("warnings", warnings)
+                }
+                res
             }
             "/app/media/analyze_audio" -> withCapability(DeviceCapability.MediaLibrary) {
                 val source = resolveMediaSourceParam(params)
@@ -483,20 +492,34 @@ class DeviceBridgeRouter(
                     if (tsArr != null) {
                         for (i in 0 until tsArr.length()) tsList.add(tsArr.optLong(i, 0L))
                     }
+                    val requestedFrames = params.optInt("framesPerSource", 0).coerceAtLeast(0)
+                    val hasExplicitCols = params.has("columns") && !params.isNull("columns")
+                    val hasExplicitRows = params.has("rows") && !params.isNull("rows")
+                    val cols = when {
+                        hasExplicitCols -> params.optInt("columns", 4)
+                        requestedFrames > 0 -> app.pi.bridge.media.MediaAnalyzerEngine.computeBalancedStripColumns(requestedFrames)
+                        else -> 4
+                    }
+                    val rows = when {
+                        hasExplicitRows -> params.optInt("rows", 4)
+                        requestedFrames > 0 -> kotlin.math.ceil(requestedFrames.toDouble() / cols.coerceAtLeast(1).toDouble()).toInt().coerceAtLeast(1)
+                        else -> 4
+                    }
                     app.pi.bridge.media.MediaAnalyzerEngine.generateContactSheet(
                         context = context,
                         source = resolveMediaSourceParam(params),
-                        columns = params.optInt("columns", 4),
-                        rows = params.optInt("rows", 4),
+                        columns = cols,
+                        rows = rows,
                         tileWidth = params.optInt("tileWidth", 320),
                         startMs = params.optLong("startMs", 0L),
                         endMs = params.optLong("endMs", -1L),
                         timestampsMs = tsList,
                         showTimestamps = showTimestamps,
-                        exact = if (params.has("exact") && !params.isNull("exact")) params.optBoolean("exact", false) else tsList.isNotEmpty(),
+                        exact = if (params.has("exact") && !params.isNull("exact")) params.optBoolean("exact", true) else true,
                         format = optNullableString(params, "format") ?: "jpg",
                         quality = params.optInt("quality", 86),
                         outputPath = optNullableString(params, "outputPath"),
+                        frameCount = requestedFrames,
                     )
                 }
             }

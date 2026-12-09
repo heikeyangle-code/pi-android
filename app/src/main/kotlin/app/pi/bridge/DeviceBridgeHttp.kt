@@ -129,10 +129,10 @@ class DeviceBridgeHttpServer(
 ) {
     private var serverSocket: ServerSocket? = null
     private val running = AtomicBoolean(false)
-    private val controlPool = Executors.newFixedThreadPool(4) { runnable ->
+    private val controlPool = Executors.newFixedThreadPool(8) { runnable ->
         Thread(runnable, "pi-device-bridge-ctrl").apply { isDaemon = true }
     }
-    private val pool = Executors.newFixedThreadPool(8) { runnable ->
+    private val pool = Executors.newFixedThreadPool(12) { runnable ->
         Thread(runnable, "pi-device-bridge").apply { isDaemon = true }
     }
     private val requestCounter = AtomicInteger(0)
@@ -144,7 +144,7 @@ class DeviceBridgeHttpServer(
         socket.reuseAddress = true
         // Loopback only. Binding to the wildcard address would expose the phone's
         // clipboard, screen and notifications to the whole LAN.
-        socket.bind(java.net.InetSocketAddress(InetAddress.getByName("127.0.0.1"), port), 16)
+        socket.bind(java.net.InetSocketAddress(InetAddress.getByName("127.0.0.1"), port), 64)
         serverSocket = socket
         val thread = Thread({ acceptLoop(socket) }, "pi-device-bridge-accept")
         thread.isDaemon = true
