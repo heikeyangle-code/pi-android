@@ -326,9 +326,9 @@ object StudioTimelineIr {
             val inMs = parseDurationMs(el.attr("data-in")) ?: parseDurationMs(el.attr("data-trim-start")) ?: 0L
             val outMs = parseDurationMs(el.attr("data-out")) ?: parseDurationMs(el.attr("data-trim-end"))
             val durMs = parseDurationMs(el.attr("data-duration")) ?: outMs?.let { (it - inMs).coerceAtLeast(0L) }
-            val muted = el.hasAttr("muted") || el.attr("data-muted") == "true"
+            val muted = el.hasAttr("muted") || el.attr("data-muted") == "true" || el.attr("data-has-audio") == "false"
             val vol = el.attr("data-volume").toFloatOrNull()?.coerceIn(0f, 4f) ?: 1f
-            val speed = el.attr("data-speed").toFloatOrNull()?.coerceIn(0.25f, 8f) ?: 1f
+            val speed = (el.attr("data-speed").ifBlank { el.attr("data-playback-rate") }).toFloatOrNull()?.coerceIn(0.25f, 8f) ?: 1f
             val fadeIn = parseDurationMs(el.attr("data-fade-in")) ?: 0L
             val fadeOut = parseDurationMs(el.attr("data-fade-out")) ?: 0L
             val rect = parseElementRect(el, authoredW, authoredH)

@@ -32,6 +32,7 @@ import androidx.annotation.OptIn
 import androidx.media3.common.C
 import androidx.media3.common.VideoFrameProcessingException
 import androidx.media3.common.audio.AudioProcessor.AudioFormat
+import androidx.media3.common.audio.AudioProcessor.StreamMetadata
 import androidx.media3.common.audio.AudioProcessor.UnhandledAudioFormatException
 import androidx.media3.common.audio.BaseAudioProcessor
 import androidx.media3.common.util.GlProgram
@@ -819,6 +820,18 @@ body{$scaleCss}
     } catch(e){}
     try { if (typeof window.__piSeek === 'function') window.__piSeek(ms); } catch(e){}
     try { if (typeof window.__hfSeek === 'function') window.__hfSeek(ms); } catch(e){}
+    try { if (window.__hf && typeof window.__hf.seek === 'function') window.__hf.seek(ms); } catch(e){}
+    try {
+      if (window.__timelines && typeof window.__timelines === 'object') {
+        var keys = Object.keys(window.__timelines);
+        for (var k = 0; k < keys.length; k++) {
+          var tl = window.__timelines[keys[k]];
+          if (tl && typeof tl.pause === 'function' && typeof tl.time === 'function') {
+            tl.pause(); tl.time(sec, false);
+          }
+        }
+      }
+    } catch(e){}
     try { if (typeof window.__hyperframesSeek === 'function') window.__hyperframesSeek(ms); } catch(e){}
     try { if (typeof window.seekTo === 'function') window.seekTo(sec); } catch(e){}
     try {

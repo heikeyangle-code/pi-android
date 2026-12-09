@@ -108,8 +108,12 @@ object PiStudioEngine {
                         }
                     }
                     rawHtmlPath.isNotEmpty() -> {
-                        val file = MediaPathResolver.resolveExistingFile(context, rawHtmlPath)
-                        val entryFile = if (file.isDirectory) File(file, "index.html") else file
+                        val maybeDir = MediaPathResolver.resolveExistingDirectory(context, rawHtmlPath)
+                        val entryFile = if (maybeDir != null && maybeDir.isDirectory) {
+                            File(maybeDir, "index.html")
+                        } else {
+                            MediaPathResolver.resolveExistingFile(context, rawHtmlPath)
+                        }
                         if (!entryFile.isFile) {
                             throw DeviceActionException(
                                 DeviceDenial(DeviceDenial.NOT_FOUND, "未找到 HTML 入口文件：${entryFile.name}", stage = "validation"),
@@ -246,9 +250,14 @@ object PiStudioEngine {
             runCatching { if (!bmp.isRecycled) bmp.recycle() }
         }
 
+        val guestOut = MediaPathResolver.toGuestPath(context, outFile)
+        val fileLen = outFile.length()
         return JSONObject()
-            .put("outputPath", MediaPathResolver.toGuestPath(context, outFile))
-            .put("sizeBytes", outFile.length())
+            .put("path", guestOut)
+            .put("outputPath", guestOut)
+            .put("hostPath", outFile.absolutePath)
+            .put("bytes", fileLen)
+            .put("sizeBytes", fileLen)
             .put("width", ir.width)
             .put("height", ir.height)
             .put("timeMs", timeMs)
@@ -320,13 +329,13 @@ object PiStudioEngine {
             }
         }
         if (!latch.await(15, TimeUnit.SECONDS)) {
-            throw DeviceActionException(DeviceDenial(DeviceDenial.TIMEOUT, "静帧渲染超时（15s）。", stage = "still"))
+            throw DeviceActionException(DeviceDenial(DeviceDenial.ERROR, "静帧渲染超时（15s）。", stage = "still"))
         }
         errRef.get()?.let {
-            throw DeviceActionException(DeviceDenial(DeviceDenial.INTERNAL_ERROR, "静帧渲染失败：${it.message}", stage = "still"))
+            throw DeviceActionException(DeviceDenial(DeviceDenial.ERROR, "静帧渲染失败：${it.message}", stage = "still"))
         }
         return bmpRef.get()
-            ?: throw DeviceActionException(DeviceDenial(DeviceDenial.INTERNAL_ERROR, "静帧渲染未生成图像。", stage = "still"))
+            ?: throw DeviceActionException(DeviceDenial(DeviceDenial.ERROR, "静帧渲染未生成图像。", stage = "still"))
     }
 
     private fun captureVideoClipStillBitmap(
@@ -359,7 +368,7 @@ object PiStudioEngine {
             }
         }
         val src = rawBmp ?: throw DeviceActionException(
-            DeviceDenial(DeviceDenial.INTERNAL_ERROR, "无法从素材抽取帧：${clip.src}", stage = "still"),
+            DeviceDenial(DeviceDenial.ERROR, "无法从素材抽取帧：${clip.src}", stage = "still"),
         )
         if (src.width == outW && src.height == outH) return src
         val scaled = Bitmap.createScaledBitmap(src, outW, outH, true)
@@ -449,13 +458,13 @@ object PiStudioEngine {
         }
         try {
             if (!readyLatch.await(15, TimeUnit.SECONDS)) {
-                throw DeviceActionException(DeviceDenial(DeviceDenial.TIMEOUT, "PDF 页面加载超时（15s）。", stage = "pdf"))
+                throw DeviceActionException(DeviceDenial(DeviceDenial.ERROR, "PDF 页面加载超时（15s）。", stage = "pdf"))
             }
             errRef.get()?.let {
-                throw DeviceActionException(DeviceDenial(DeviceDenial.INTERNAL_ERROR, "PDF 页面加载失败：${it.message}", stage = "pdf"))
+                throw DeviceActionException(DeviceDenial(DeviceDenial.ERROR, "PDF 页面加载失败：${it.message}", stage = "pdf"))
             }
             val wv = wvRef.get() ?: throw DeviceActionException(
-                DeviceDenial(DeviceDenial.INTERNAL_ERROR, "PDF WebView 初始化失败。", stage = "pdf"),
+                DeviceDenial(DeviceDenial.ERROR, "PDF WebView 初始化失败。", stage = "pdf"),
             )
             val result = WebViewPdfExporter.export(
                 webView = wv,
@@ -464,7 +473,12 @@ object PiStudioEngine {
                 outFile = outFile,
                 options = options,
             )
-            result.put("outputPath", MediaPathResolver.toGuestPath(context, outFile))
+            val guestPdf = MediaPathResolver.toGuestPath(context, outFile)
+            result.put("path", guestPdf)
+            result.put("outputPath", guestPdf)
+            result.put("hostPath", outFile.absolutePath)
+            result.put("bytes", outFile.length())
+            result.put("sizeBytes", outFile.length())
             return result
         } finally {
             mainHandler.post {
@@ -507,10 +521,13 @@ object PiStudioEngine {
                 defaultName = "studio_preview_${System.currentTimeMillis()}${CompositionDraftStore.DRAFT_SUFFIX}",
             )
             CompositionDraftStore.writeDraft(draftFile, spec)
+            val guestDraft = MediaPathResolver.toGuestPath(appContext, draftFile)
             return JSONObject()
                 .put("status", "completed")
                 .put("draft", true)
-                .put("outputPath", MediaPathResolver.toGuestPath(appContext, draftFile))
+                .put("path", guestDraft)
+                .put("outputPath", guestDraft)
+                .put("hostPath", draftFile.absolutePath)
                 .put("tier", plan.tier.id)
                 .put("durationMs", ir.durationMs)
                 .put("width", ir.width)
@@ -601,19 +618,41 @@ object PiStudioEngine {
                         StudioSegmentCache.store(appContext, plan.segmentFingerprint, outFile)
                     }
 
+                    val saveToGallery = spec.optBoolean("saveToGallery", false) ||
+                        spec.optJSONObject("output")?.optBoolean("saveToGallery", false) == true
+                    val galleryAlbum = spec.optString("album", "").ifBlank {
+                        spec.optJSONObject("output")?.optString("album", "").orEmpty()
+                    }.ifBlank { null }
+
                     val elapsed = System.currentTimeMillis() - startWallMs
-                    job.complete(
-                        buildResultJson(
-                            context = appContext,
-                            outFile = outFile,
-                            ir = ir,
-                            plan = plan,
-                            elapsedMs = elapsed,
-                            cacheHit = false,
-                            verifyFrames = capturedVerify,
-                            parallelUsed = workersUsed,
-                        ),
+                    val resultJson = buildResultJson(
+                        context = appContext,
+                        outFile = outFile,
+                        ir = ir,
+                        plan = plan,
+                        elapsedMs = elapsed,
+                        cacheHit = false,
+                        verifyFrames = capturedVerify,
+                        parallelUsed = workersUsed,
                     )
+                    if (saveToGallery && outFile.isFile) {
+                        job.updateProgress(96, "saving_to_gallery")
+                        runCatching {
+                            app.pi.bridge.MediaLibraryEngine.saveToGallery(
+                                context = appContext,
+                                sourcePath = outFile.absolutePath,
+                                displayName = null,
+                                album = galleryAlbum,
+                            )
+                        }.onSuccess { saved ->
+                            resultJson.put("gallery", saved)
+                        }.onFailure { err ->
+                            val warns = resultJson.optJSONArray("warnings") ?: JSONArray()
+                            warns.put("写入相册失败（成片已保留在工作区）：${err.message}")
+                            resultJson.put("warnings", warns)
+                        }
+                    }
+                    job.complete(resultJson)
                 }
             } catch (t: Throwable) {
                 job.fail(t.message ?: t.javaClass.simpleName)
@@ -795,9 +834,12 @@ object PiStudioEngine {
                     val gapMs = clip.timelineStartMs - cursorMs
                     if (gapMs > 16L && !isPassthrough) {
                         val blankPng = ensureSolidCanvasPng(context, ir.backgroundColorArgb)
+                        val gapMediaItem = MediaItem.Builder()
+                            .setUri(Uri.fromFile(blankPng))
+                            .setImageDurationMs(gapMs.coerceAtLeast(1L))
+                            .build()
                         videoSeq.addItem(
-                            EditedMediaItem.Builder(MediaItem.fromUri(Uri.fromFile(blankPng)))
-                                .setImageDurationMs(gapMs)
+                            EditedMediaItem.Builder(gapMediaItem)
                                 .setFrameRate(ir.fps)
                                 .setRemoveAudio(true)
                                 .build(),
@@ -855,10 +897,12 @@ object PiStudioEngine {
                         if (!gainProc.isNoOp()) clipAudioProcs.add(gainProc)
                     }
 
+                    if (clip.isImage) {
+                        mediaItemBuilder.setImageDurationMs((clip.durationMs ?: 3000L).coerceAtLeast(100L))
+                    }
                     val editedBuilder = EditedMediaItem.Builder(mediaItemBuilder.build())
                         .setRemoveAudio(!clip.hasAudio || clip.isImage)
                     if (clip.isImage) {
-                        editedBuilder.setImageDurationMs((clip.durationMs ?: 3000L).coerceAtLeast(100L))
                         editedBuilder.setFrameRate(ir.fps)
                     }
                     if (clipVideoEffects.isNotEmpty() || clipAudioProcs.isNotEmpty()) {
@@ -870,10 +914,13 @@ object PiStudioEngine {
                 sequences.add(videoSeq.build())
             } else {
                 val blankPng = ensureSolidCanvasPng(context, ir.backgroundColorArgb)
+                val baseMediaItem = MediaItem.Builder()
+                    .setUri(Uri.fromFile(blankPng))
+                    .setImageDurationMs(segmentDurationMs.coerceAtLeast(100L))
+                    .build()
                 val baseSeq = EditedMediaItemSequence.Builder(setOf(C.TRACK_TYPE_VIDEO))
                     .addItem(
-                        EditedMediaItem.Builder(MediaItem.fromUri(Uri.fromFile(blankPng)))
-                            .setImageDurationMs(segmentDurationMs.coerceAtLeast(100L))
+                        EditedMediaItem.Builder(baseMediaItem)
                             .setFrameRate(ir.fps)
                             .setRemoveAudio(true)
                             .build(),
@@ -1165,14 +1212,14 @@ object PiStudioEngine {
 
         if (!doneLatch.await(15, TimeUnit.MINUTES)) {
             mainHandler.post { runCatching { transformerRef.get()?.cancel() } }
-            throw DeviceActionException(DeviceDenial(DeviceDenial.TIMEOUT, "视频渲染超时。", stage = "render"))
+            throw DeviceActionException(DeviceDenial(DeviceDenial.ERROR, "视频渲染超时。", stage = "render"))
         }
         if (cancelled.get()) {
             throw DeviceActionException(DeviceDenial(DeviceDenial.BAD_REQUEST, "渲染任务已取消。", stage = "render"))
         }
         errorRef.get()?.let { err ->
             throw DeviceActionException(
-                DeviceDenial(DeviceDenial.INTERNAL_ERROR, "渲染失败：${err.message}", stage = "render"),
+                DeviceDenial(DeviceDenial.ERROR, "渲染失败：${err.message}", stage = "render"),
             )
         }
     }
@@ -1270,9 +1317,14 @@ object PiStudioEngine {
                     .put("height", vf.height),
             )
         }
+        val guestOut = MediaPathResolver.toGuestPath(context, outFile)
+        val fileLen = outFile.length()
         return JSONObject()
-            .put("outputPath", MediaPathResolver.toGuestPath(context, outFile))
-            .put("sizeBytes", outFile.length())
+            .put("path", guestOut)
+            .put("outputPath", guestOut)
+            .put("hostPath", outFile.absolutePath)
+            .put("bytes", fileLen)
+            .put("sizeBytes", fileLen)
             .put("width", ir.width)
             .put("height", ir.height)
             .put("fps", ir.fps)

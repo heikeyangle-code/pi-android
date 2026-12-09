@@ -392,6 +392,9 @@ object HeadlessBrowserEngine {
                 ?.takeIf { it.isNotEmpty() } ?: session.currentUrl
             if (finalUrl.isNotEmpty()) session.currentUrl = finalUrl
             session.touch()
+            if (!res.optBoolean("clicked", false)) {
+                res.put("ok", false)
+            }
             res.put("sessionId", session.id).put("url", finalUrl)
         }
     }
@@ -444,6 +447,9 @@ object HeadlessBrowserEngine {
                 ?.takeIf { it.isNotEmpty() } ?: session.currentUrl
             if (finalUrl.isNotEmpty()) session.currentUrl = finalUrl
             session.touch()
+            if (!res.optBoolean("typed", false)) {
+                res.put("ok", false)
+            }
             res.put("sessionId", session.id).put("url", finalUrl)
         }
     }
@@ -1048,7 +1054,7 @@ object HeadlessBrowserEngine {
             var createdProfileName: String? = null
             var createdProfile: Profile? = null
             var initScriptAppliedFlag = false
-            val densityDpi = AgslHelper.computeWebRenderDensityDpi(1.0)
+            val densityDpi = 160
             val msgBridge = MsgBridge(UUID.randomUUID().toString().replace("-", ""))
             val supportsWebMsg = WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)
             val activeActivity = PiActivityTracker.currentActivity()
@@ -1923,7 +1929,7 @@ object HeadlessBrowserEngine {
             return evalJsSync(session, script, timeoutMs)
         }
         val (token, latch, valueRef) = session.msgBridge.register()
-        val wrapped = GpuRenderEngine.buildAsyncEvalWrapper(
+        val wrapped = buildAsyncEvalWrapper(
             bridgeName = WEB_MSG_BRIDGE_NAME,
             secret = session.msgBridge.secret,
             token = token,
@@ -2029,5 +2035,78 @@ object HeadlessBrowserEngine {
                 destroySession(s.id)
             }
         }
+    }
+
+    private fun buildAsyncEvalWrapper(
+        bridgeName: String,
+        secret: String,
+        token: String,
+        script: String,
+    ): String {
+        val secretJson = JSONObject.quote(secret)
+        val tokenJson = JSONObject.quote(token)
+        val scriptJson = JSONObject.quote(script)
+        return """
+            (async () => {
+              const __send = (payload) => {
+                if (window.$bridgeName && typeof window.$bridgeName.postMessage === 'function') {
+                  window.$bridgeName.postMessage(JSON.stringify({ secret: $secretJson, token: $tokenJson, payload }));
+                }
+              };
+              const __serialize = (v) => {
+                if (v === undefined) return 'null';
+                try {
+                  const s = JSON.stringify(v);
+                  return s === undefined ? 'null' : s;
+                } catch (_) {
+                  return JSON.stringify(String(v));
+                }
+              };
+              const __src = $scriptJson;
+              const __AF = Object.getPrototypeOf(async function () {}).constructor;
+              let __fn = null;
+              let __useBlockEval = false;
+              try {
+                __fn = new __AF('return (\n' + __src + '\n);');
+              } catch (__syntaxErr) {
+                const __trimmedExpr = __src.replace(/;\s*$/, '');
+                if (__trimmedExpr !== __src && __trimmedExpr.trim().length > 0) {
+                  try {
+                    __fn = new __AF('return (\n' + __trimmedExpr + '\n);');
+                  } catch (_) {}
+                }
+                if (!__fn) {
+                  try {
+                    __fn = new __AF(__src);
+                    if (!/\b(return|await)\b/.test(__src)) {
+                      __useBlockEval = true;
+                    }
+                  } catch (__syntaxErr2) {
+                    __send(JSON.stringify({ error: 'SyntaxError: ' + String(__syntaxErr2 && __syntaxErr2.message ? __syntaxErr2.message : __syntaxErr2) }));
+                    return;
+                  }
+                }
+              }
+              try {
+                let __v;
+                if (__useBlockEval) {
+                  try {
+                    __v = await (0, eval)('{\n' + __src + '\n}');
+                  } catch (__evalErr) {
+                    if (__evalErr instanceof SyntaxError) {
+                      __v = await __fn();
+                    } else {
+                      throw __evalErr;
+                    }
+                  }
+                } else {
+                  __v = await __fn();
+                }
+                __send(__serialize(__v));
+              } catch (__runErr) {
+                __send(JSON.stringify({ error: String(__runErr && __runErr.message ? __runErr.message : __runErr) }));
+              }
+            })();
+        """.trimIndent()
     }
 }

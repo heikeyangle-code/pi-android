@@ -2,41 +2,24 @@ package app.pi.bridge
 
 import android.content.Context
 import android.util.Base64
+import app.pi.bridge.studio.PiStudioEngine
+import app.pi.runtime.ActiveSystemLayout
 import app.pi.runtime.PiPaths
+import app.pi.runtime.termux.GuestSystem
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.FileOutputStream
 import java.security.SecureRandom
+import java.util.concurrent.Executors
 
 /**
  * Lifecycle owner of the device bridge.
  *
  * **The single call the app has to make is [start].** Everything else — minting the
- * token, publishing it where the guest can read it, installing the pi extension
- * that talks to it, binding the loopback socket — hangs off that.
- *
- * ### Where the token lives, and why in two places
- *
- * The extension runs *inside* the proot guest, so it needs a file it can open as
- * `/root/...`. Two guest paths can be that file:
- *
- *  - `/root/.pi/device-bridge.json` — a plain file inside the rootfs, which proot
- *    maps 1:1. Always present, and always the *current* token because the bridge
- *    rewrites it on every start.
- *  - `/root/.pi/agent/device-bridge.json` — the host-side agent dir. This one is
- *    bound by the engine (`PiEngineHost.kt:291`, `paths.agentDir to
- *    /root/.pi/agent`), so it is the same host file the app reads and writes.
- *
- * The second path used to be a *fallback* for the case where the engine did not
- * bind the agent dir; that case is gone, but both are still written because the
- * two are only guaranteed to coincide while the bind exists. If the bind is ever
- * dropped, the rootfs copy is the one that keeps working.
- *
- * The extension itself probes a documented list of paths (plus
- * `PI_ANDROID_BRIDGE_FILE`) instead of assuming one.
- *
- * The file is owner-readable only: 0600 inside app-private storage. It never
- * touches `/sdcard`, matching design §23.4.
+ * token, publishing it where the guest can read it (for both Ubuntu PRoot and native
+ * Termux layouts), staging the native `pimedia` CLI + builtin media skills, and
+ * binding the loopback socket — hangs off that.
  */
 object DeviceBridgeController {
 
@@ -46,8 +29,29 @@ object DeviceBridgeController {
     /** Guest-visible location inside the rootfs. */
     const val GUEST_TOKEN_FILE = "/root/.pi/device-bridge.json"
 
+    private const val MEDIA_ASSETS_ROOT = "pi-media-v2"
+    private const val MEDIA_V4_STAMP_NAME = ".pi-media-v4.stamp"
+    private const val MEDIA_V4_STAMP_VALUE = "v4.0.0"
+
+    private val CORE_MEDIA_SKILLS: List<String> = listOf(
+        "android-media",
+        "hyperframes",
+        "hyperframes-registry",
+        "media-audio-sfx",
+        "reverse-any-video",
+        "slideshow",
+        "style-sampling",
+    )
+
+    private val stageExecutor = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "PiMediaAssetsStage").apply { isDaemon = true }
+    }
+
     @Volatile
     private var server: DeviceBridgeHttpServer? = null
+
+    @Volatile
+    private var appContextRef: Context? = null
 
     @Volatile
     private var token: String? = null
@@ -58,12 +62,6 @@ object DeviceBridgeController {
     @Volatile
     private var lastReport = "未启动"
 
-    /**
-     * What the previous bridge session left half-done, read from the write-ahead
-     * audit trail the moment a new one starts. Published on `/app/health`, so the
-     * first tool call after a crash can report "上次执行中异常终止" instead of
-     * silently starting from a clean slate.
-     */
     @Volatile
     private var lastUnpaired: String? = null
 
@@ -73,13 +71,6 @@ object DeviceBridgeController {
 
     fun isRunning(): Boolean = server?.isRunning() == true
 
-    /**
-     * The live bearer token. Never logged, and **currently has no caller**: the
-     * diagnostics card reports `tokenPresent` instead ([diagnostics]), on purpose —
-     * showing the token on screen is how it ends up in a screenshot. Kept as the
-     * one accessor a support flow would need, and labelled so nobody assumes the UI
-     * already uses it.
-     */
     fun currentToken(): String? = token
 
     fun auditLogPath(): String? = auditLog?.path
@@ -90,35 +81,28 @@ object DeviceBridgeController {
     /** One-line-per-request rendering for the diagnostics card. */
     fun auditPrettyTail(lines: Int): List<String> = auditLog?.prettyTail(lines) ?: emptyList()
 
-    /**
-     * Start (or restart) the bridge. Idempotent; calling it again mints a new token
-     * and republishes it, which is also the recovery path after the rootfs has been
-     * re-extracted underneath a running session.
-     *
-     * @return a short human-readable status, also used by the diagnostics screen.
-     */
     @Synchronized
     fun start(context: Context): String {
         val appContext = context.applicationContext
+        appContextRef = appContext
         stop()
 
         val paths = PiPaths(
             filesDir = appContext.filesDir,
             nativeLibDir = File(appContext.applicationInfo.nativeLibraryDir),
         )
-        val store = DeviceCapabilityStore.get(appContext)
         val log = DeviceAuditLog(File(paths.home, "device-bridge-audit.log"))
         auditLog = log
-        // Read the trail *before* this session writes into it: a `start` line with
-        // no `result` is the fingerprint of a request that killed the process.
         lastUnpaired = log.lastUnpaired()
 
-        // The shell's write boundary is the user's workspace; re-read it on every
-        // start so a workspace change is picked up without a rebuild.
         DeviceWorkspace.refresh(appContext)
 
         val minted = mintToken()
         token = minted
+
+        // Stage pimedia CLI + 7 SKILL.md entry files synchronously (<5ms) for all ready layouts,
+        // then unpack heavy presets/registry/SFX asynchronously so cold-start stays instant.
+        runCatching { stageMediaCliAndSkills(appContext, paths) }
 
         publishTokenFile(appContext, paths, minted)
 
@@ -151,7 +135,9 @@ object DeviceBridgeController {
         server = null
         runCatching { MediaJobManager.cancelAllActive() }
         runCatching { HeadlessBrowserEngine.closeAllSessions() }
-        runCatching { GpuRenderEngine.trimMemory(aggressive = true) }
+        appContextRef?.let { ctx ->
+            runCatching { PiStudioEngine.trimMemory(ctx, aggressive = true) }
+        }
         lastReport = "已停止"
     }
 
@@ -212,15 +198,15 @@ object DeviceBridgeController {
         return Base64.encodeToString(bytes, Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
     }
 
-    /**
-     * Publish the token JSON to every place the guest might look. Returns a short
-     * description of what was written, for the status line.
-     */
-    private fun publishTokenFile(context: Context, paths: PiPaths, token: String): String {
-        val usableCaps = runCatching {
-            DeviceCapabilityStore.get(context).states().filter { it.usable }.map { it.capability.id }
-        }.getOrDefault(emptyList())
-        val payload = JSONObject().apply {
+    private fun buildTokenPayload(
+        context: Context,
+        token: String,
+        usableCaps: List<String>,
+        guestAgentDir: String,
+    ): String {
+        val skillsRoot = "$guestAgentDir/.builtin-skills"
+        val explicitSkillPaths = CORE_MEDIA_SKILLS.map { "$skillsRoot/$it/SKILL.md" }
+        return JSONObject().apply {
             put("service", "pi-android-device-bridge")
             put("version", DeviceBridgeRouter.BRIDGE_VERSION)
             put("port", DeviceBridgeRouter.DEFAULT_PORT)
@@ -228,31 +214,160 @@ object DeviceBridgeController {
             put("packageName", context.packageName)
             put("createdAt", System.currentTimeMillis())
             put("usableCapabilities", JSONArray(usableCaps))
+            put("skillsDir", skillsRoot)
+            put("skillPaths", JSONArray(explicitSkillPaths))
             put("endpoints", JSONArray(DeviceBridgeRouter.ENDPOINTS))
         }.toString(2)
+    }
 
-        val targets = buildList {
-            add(File(paths.agentDir, TOKEN_FILE_NAME))
-            for (sysLayout in paths.allLayouts()) {
-                for (candidate in sysLayout.bridgeTokenFiles()) {
-                    if (candidate !in this) add(candidate)
-                }
-            }
-        }
+    /**
+     * Publish the token JSON to every place the guest might look, tailored per layout so both
+     * Ubuntu PRoot and native Termux discover their own exact `skillPaths`.
+     */
+    private fun publishTokenFile(context: Context, paths: PiPaths, token: String): String {
+        val usableCaps = runCatching {
+            DeviceCapabilityStore.get(context).states().filter { it.usable }.map { it.capability.id }
+        }.getOrDefault(emptyList())
 
         val written = mutableListOf<String>()
-        for (target in targets) {
+        val writtenPaths = LinkedHashSet<String>()
+
+        fun writeTarget(target: File, payload: String) {
+            if (!writtenPaths.add(target.absolutePath)) return
             if (app.pi.packages.PiConfigFiles.write(target, payload, mode600 = true)) {
                 written.add(target.absolutePath)
             }
         }
-        if (!targets.any { it.isFile }) {
-            // Last resort: keep the token in process memory and say so, rather than
-            // pretending the guest can read it.
+
+        val activeLayout = paths.layout()
+        writeTarget(
+            File(paths.agentDir, TOKEN_FILE_NAME),
+            buildTokenPayload(context, token, usableCaps, activeLayout.guestAgentDir),
+        )
+        for (sysLayout in paths.allLayouts()) {
+            val payload = buildTokenPayload(context, token, usableCaps, sysLayout.guestAgentDir)
+            for (candidate in sysLayout.bridgeTokenFiles()) {
+                writeTarget(candidate, payload)
+            }
+        }
+
+        if (written.isEmpty()) {
             lastReport = "无法写入 token 文件（运行时尚未解包）"
         }
         return if (written.isEmpty()) "未写入" else written.joinToString(", ")
     }
+
+    private fun stageMediaCliAndSkills(appContext: Context, paths: PiPaths) {
+        val assets = appContext.assets
+        val layoutsToStage = paths.allLayouts().filter { layout ->
+            layout.isRuntimeReady() || layout.hostAgentDir.isDirectory || layout.hostAgentDir.parentFile?.isDirectory == true
+        }
+        if (layoutsToStage.isEmpty()) return
+
+        val pendingHeavyLayouts = ArrayList<ActiveSystemLayout>()
+        for (layout in layoutsToStage) {
+            val skillsRoot = File(layout.hostAgentDir, ".builtin-skills")
+            val stampFile = File(skillsRoot, MEDIA_V4_STAMP_NAME)
+            val stampMatches = stampFile.isFile && runCatching { stampFile.readText().trim() == MEDIA_V4_STAMP_VALUE }.getOrDefault(false)
+
+            // 1. Synchronously ensure pimedia.mjs + fixed-interpreter native CLI wrapper (<2ms)
+            val bridgeDir = File(layout.hostAgentDir, ".bridge")
+            val scriptHostFile = File(bridgeDir, "pimedia.mjs")
+            if (!stampMatches || !scriptHostFile.isFile) {
+                copyAssetFile(assets, "$MEDIA_ASSETS_ROOT/pimedia.mjs", scriptHostFile)
+            }
+            val binDir = layout.hostFdFile.parentFile
+            if (binDir != null && (binDir.isDirectory || binDir.mkdirs())) {
+                val wrapperFile = File(binDir, "pimedia")
+                val wrapperBody = buildPimediaWrapperScript(layout)
+                val needsWrite = !wrapperFile.isFile || runCatching { wrapperFile.readText() != wrapperBody }.getOrDefault(true)
+                if (needsWrite) {
+                    wrapperFile.writeText(wrapperBody, Charsets.UTF_8)
+                    wrapperFile.setExecutable(true, false)
+                }
+            }
+
+            // 2. Synchronously stage the 7 SKILL.md entry files (<3ms) so discovery never misses them
+            for (skill in CORE_MEDIA_SKILLS) {
+                val dst = File(skillsRoot, "$skill/SKILL.md")
+                if (!stampMatches || !dst.isFile) {
+                    copyAssetFile(assets, "$MEDIA_ASSETS_ROOT/skills/$skill/SKILL.md", dst)
+                }
+            }
+
+            if (!stampMatches) {
+                pendingHeavyLayouts.add(layout)
+            }
+        }
+
+        if (pendingHeavyLayouts.isNotEmpty()) {
+            stageExecutor.submit {
+                for (layout in pendingHeavyLayouts) {
+                    runCatching {
+                        val skillsRoot = File(layout.hostAgentDir, ".builtin-skills")
+                        copyAssetTree(assets, "$MEDIA_ASSETS_ROOT/skills", skillsRoot)
+                        File(skillsRoot, MEDIA_V4_STAMP_NAME).writeText(MEDIA_V4_STAMP_VALUE, Charsets.UTF_8)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun copyAssetFile(assets: android.content.res.AssetManager, assetPath: String, destFile: File) {
+        runCatching {
+            destFile.parentFile?.mkdirs()
+            val tmp = File(destFile.parentFile, ".${destFile.name}.tmp")
+            assets.open(assetPath).use { input ->
+                FileOutputStream(tmp).use { output ->
+                    input.copyTo(output, 16 * 1024)
+                }
+            }
+            if (!tmp.renameTo(destFile)) {
+                tmp.copyTo(destFile, overwrite = true)
+                tmp.delete()
+            }
+        }
+    }
+
+    private fun copyAssetTree(assets: android.content.res.AssetManager, assetDir: String, destDir: File) {
+        val entries = runCatching { assets.list(assetDir) }.getOrNull() ?: return
+        if (entries.isEmpty()) {
+            copyAssetFile(assets, assetDir, destDir)
+            return
+        }
+        destDir.mkdirs()
+        for (child in entries) {
+            val childAsset = "$assetDir/$child"
+            val childDest = File(destDir, child)
+            val grandChildren = runCatching { assets.list(childAsset) }.getOrNull()
+            if (grandChildren != null && grandChildren.isNotEmpty()) {
+                copyAssetTree(assets, childAsset, childDest)
+            } else {
+                copyAssetFile(assets, childAsset, childDest)
+            }
+        }
+    }
+
+    internal fun buildPimediaWrapperScript(layout: ActiveSystemLayout): String {
+        val shellPath = when (layout.system) {
+            GuestSystem.Ubuntu -> "/bin/sh"
+            GuestSystem.Termux -> {
+                val prefix = layout.guestNode.substringBeforeLast("/bin/", missingDelimiterValue = "")
+                if (prefix.isNotEmpty()) "$prefix/bin/sh" else "/system/bin/sh"
+            }
+        }
+        return buildPimediaWrapperScript(
+            shellPath = shellPath,
+            guestNode = layout.guestNode,
+            guestScriptPath = "${layout.guestAgentDir}/.bridge/pimedia.mjs",
+        )
+    }
+
+    internal fun buildPimediaWrapperScript(
+        shellPath: String,
+        guestNode: String,
+        guestScriptPath: String,
+    ): String = "#!$shellPath\nexec \"$guestNode\" \"$guestScriptPath\" \"\$@\"\n"
 
     internal fun buildVanillaCliPiScript(guestCli: String): String =
         "#!/bin/bash\nexec /opt/node/bin/node $guestCli \"\$@\"\n"

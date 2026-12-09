@@ -556,6 +556,8 @@ class PiEngineService : Service() {
         fun isWakeLockHeld(): Boolean = instance?.wakeLock?.isHeld == true
 
         internal fun formatMediaKindTitle(kind: String, isZh: Boolean = PiLocale.isZh): String = when (kind) {
+            "studio_render" -> if (isZh) "视频渲染" else "Studio Render"
+            "studio_preview" -> if (isZh) "预览渲染" else "Studio Preview"
             "video_compose" -> if (isZh) "视频合成" else "Video Compose"
             "web_render", "gpu_web_video" -> if (isZh) "网页渲染" else "Web Render"
             "shader_render", "gpu_agsl_video" -> if (isZh) "着色器渲染" else "Shader Render"
@@ -577,9 +579,18 @@ class PiEngineService : Service() {
                 val frac = trimmed.removePrefix("extracting_")
                 return if (isZh) "抽帧 $frac" else "Extracting $frac"
             }
+            if (trimmed.startsWith("parallel_encode_x")) {
+                val n = trimmed.removePrefix("parallel_encode_x")
+                return if (isZh) "并行硬编 ×$n" else "Parallel ×$n"
+            }
             return when (trimmed) {
                 "queued" -> if (isZh) "排队中" else "Queued"
                 "preparing" -> if (isZh) "准备中" else "Preparing"
+                "cache_hit" -> if (isZh) "缓存命中" else "Cache hit"
+                "tier0_passthrough" -> if (isZh) "无损直通" else "Passthrough"
+                "tier1_gpu_gl" -> if (isZh) "GPU 硬编" else "GPU Render"
+                "tier2_rendernode" -> if (isZh) "字幕硬编" else "Subtitle Render"
+                "tier3_zero_copy_webview" -> if (isZh) "零拷贝网页硬编" else "Zero-Copy Web Render"
                 "analyzing_audio" -> if (isZh) "分析音频" else "Analyzing audio"
                 "encoding" -> if (isZh) "编码中" else "Encoding"
                 "muxing_audio" -> if (isZh) "合入音轨" else "Muxing audio"

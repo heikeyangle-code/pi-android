@@ -1888,9 +1888,10 @@ try {
       expect(
         "bundle 从 device-bridge.json 快照零 HTTP 激活对应媒体工具（deferred 工具不常驻）",
         activeTools.includes("media_library") &&
-          activeTools.includes("video_compose") &&
+          activeTools.includes("studio") &&
           !activeTools.includes("android_shizuku") &&
           !activeTools.includes("web_browser") &&
+          !activeTools.includes("video_compose") &&
           !activeTools.includes("web_render") &&
           !activeTools.includes("shader_render"),
         JSON.stringify(activeTools),

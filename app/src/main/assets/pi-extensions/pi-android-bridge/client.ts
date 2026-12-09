@@ -12,6 +12,8 @@ export interface BridgeConfig {
 	port: number;
 	token: string;
 	usableCapabilities?: string[];
+	skillsDir?: string;
+	skillPaths?: string[];
 }
 
 export interface BridgeCapability {
@@ -102,6 +104,10 @@ export async function readBridgeConfig(forceRefresh = false): Promise<BridgeConf
 					usableCapabilities: Array.isArray(parsed.usableCapabilities)
 						? parsed.usableCapabilities.map(String)
 						: undefined,
+					skillsDir: typeof parsed.skillsDir === "string" ? parsed.skillsDir : undefined,
+					skillPaths: Array.isArray(parsed.skillPaths)
+						? parsed.skillPaths.map(String).filter((s) => s.length > 0)
+						: undefined,
 				};
 				return cachedConfig;
 			}
@@ -117,6 +123,11 @@ export async function loadInitialUsableCapabilities(): Promise<Set<string> | und
 	const cfg = await readBridgeConfig(true);
 	if (!cfg || !Array.isArray(cfg.usableCapabilities)) return undefined;
 	return new Set(cfg.usableCapabilities);
+}
+
+export async function loadInitialSkillPaths(): Promise<string[]> {
+	const cfg = await readBridgeConfig(false);
+	return Array.isArray(cfg?.skillPaths) ? cfg.skillPaths : [];
 }
 
 const IMAGE_MIME_MAP: Record<string, string> = {

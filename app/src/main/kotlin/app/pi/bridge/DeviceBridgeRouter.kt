@@ -50,7 +50,7 @@ class DeviceBridgeRouter(
             "/app/audit" -> BridgeHttpResponse.okRaw(audit(params.optInt("lines", 100)))
 
             // --- MediaLibrary (MediaStore + Media3 Inspector + FrameExtractor + ExifInterface + XMP) ---
-            "/app/media/list" -> withCapability(DeviceCapability.MediaLibrary) {
+            "/app/media/list", "/app/media/find" -> withCapability(DeviceCapability.MediaLibrary) {
                 MediaLibraryEngine.list(
                     context = context,
                     type = optNullableString(params, "type") ?: "all",
@@ -60,6 +60,11 @@ class DeviceBridgeRouter(
                     offset = params.optInt("offset", 0),
                     sortBy = optNullableString(params, "sortBy") ?: "dateModified",
                     sortOrder = optNullableString(params, "sortOrder") ?: "desc",
+                    minDurationMs = optNullableLong(params, "minDurationMs"),
+                    maxDurationMs = optNullableLong(params, "maxDurationMs"),
+                    minWidth = optNullableInt(params, "minWidth"),
+                    afterSec = optNullableLong(params, "afterSec"),
+                    beforeSec = optNullableLong(params, "beforeSec"),
                 )
             }
             "/app/media/albums" -> withCapability(DeviceCapability.MediaLibrary) {
@@ -68,7 +73,7 @@ class DeviceBridgeRouter(
                     type = optNullableString(params, "type") ?: "all",
                 )
             }
-            "/app/media/inspect" -> withCapability(DeviceCapability.MediaLibrary) {
+            "/app/media/inspect", "/app/media/probe" -> withCapability(DeviceCapability.MediaLibrary) {
                 val project = optNullableString(params, "project")
                 val sourcesArr = params.optJSONArray("sources")
                 val sourcesList = ArrayList<String>()
@@ -93,7 +98,7 @@ class DeviceBridgeRouter(
                     source = resolveMediaSourceParam(params),
                     stripAll = params.optBoolean("stripAll", false),
                     tags = params.optJSONObject("tags"),
-                    outputPath = optNullableString(params, "outputPath"),
+                    outputPath = optNullableString(params, "outputPath") ?: optNullableString(params, "destPath"),
                 )
             }
             "/app/media/frames" -> withCapability(DeviceCapability.MediaLibrary) {
@@ -268,7 +273,7 @@ class DeviceBridgeRouter(
                     params.has("luma") && !params.isNull("luma") -> params.optBoolean("luma", false)
                     else -> false
                 }
-                app.pi.bridge.media.StudioWorkflowTools.generateTimelineStrip(
+                app.pi.bridge.media.MediaAnalyzerEngine.generateTimelineStrip(
                     context = context,
                     source = resolveMediaSourceParam(params),
                     buckets = params.optInt("buckets", 12),
@@ -282,6 +287,7 @@ class DeviceBridgeRouter(
                     format = optNullableString(params, "format") ?: "jpg",
                     quality = params.optInt("quality", 88),
                     outputPath = optNullableString(params, "outputPath"),
+                    outputDir = optNullableString(params, "outputDir"),
                 )
             }
             "/app/media/import" -> withCapability(DeviceCapability.MediaLibrary) {
@@ -364,12 +370,14 @@ class DeviceBridgeRouter(
                 } else {
                     !summary
                 }
+                val startMs = if (params.has("startMs") && !params.isNull("startMs")) params.optLong("startMs", -1L) else -1L
+                val endMs = if (params.has("endMs") && !params.isNull("endMs")) params.optLong("endMs", -1L) else -1L
                 val speechDetectionMode = optNullableString(params, "speechDetectionMode") ?: "auto"
                 val report = app.pi.bridge.media.MediaAnalyzerEngine.analyzeAudio(
                     context = context,
                     source = source,
-                    startMs = if (params.has("startMs") && !params.isNull("startMs")) params.optLong("startMs", -1L) else -1L,
-                    endMs = if (params.has("endMs") && !params.isNull("endMs")) params.optLong("endMs", -1L) else -1L,
+                    startMs = startMs,
+                    endMs = endMs,
                     silenceThresholdDb = params.optDouble("silenceThresholdDb", -38.0),
                     minSilenceMs = params.optLong("minSilenceMs", 350L),
                     paddingMs = params.optLong("paddingMs", 60L),
@@ -389,17 +397,11 @@ class DeviceBridgeRouter(
                     includeWaveform = includeWaveform,
                     includeTimeline = includeTimeline,
                 ).put("source", source)
-                if (project != null) {
-                    val fullPayload = report.toJson(summary = false)
-                    val savedFile = app.pi.bridge.media.CompositionProjectStore.upsertPiDocAsset(
-                        context = context,
-                        projectPath = project,
-                        assetKey = source,
-                        assetInfo = fullPayload,
-                        section = "audioAnalysis",
-                    )
-                    out.put("projectSaved", MediaPathResolver.toGuestPath(context, savedFile))
+                if (startMs >= 0L) {
+                    out.put("startMs", startMs)
+                    out.put("windowOffsetMs", startMs)
                 }
+                if (endMs > 0L) out.put("endMs", endMs)
                 out
             }
             "/app/media/scan" -> withCapability(DeviceCapability.MediaLibrary) {
@@ -443,6 +445,7 @@ class DeviceBridgeRouter(
                     minFreezeMs = params.optLong("minFreezeMs", 400L),
                     sceneDiffThreshold = params.optDouble("sceneDiffThreshold", 18.0),
                     minShotMs = params.optLong("minShotMs", 500L),
+                    maxSamples = params.optInt("maxSamples", 180),
                 )
             }
             "/app/media/contact_sheet" -> withCapability(DeviceCapability.MediaLibrary) {
@@ -510,7 +513,7 @@ class DeviceBridgeRouter(
                     threshold = params.optDouble("threshold", 0.36),
                     minShotDurationMs = params.optLong("minShotDurationMs", 800L),
                     maxSamples = params.optInt("maxSamples", 180),
-                    generateSheet = params.optBoolean("contactSheet", false),
+                    generateSheet = params.optBoolean("contactSheet", false) || params.optBoolean("generateContactSheet", false),
                     showTimestamps = showTimestamps,
                     exact = if (params.has("exact") && !params.isNull("exact")) params.optBoolean("exact", false) else null,
                     columns = if (params.has("columns") && !params.isNull("columns")) params.optInt("columns", 0) else 0,
@@ -521,17 +524,24 @@ class DeviceBridgeRouter(
                 )
             }
 
-            // --- VideoEngine (Media3 Transformer + GLSL GlEffect) ---
-            "/app/video/compose" -> withCapability(DeviceCapability.VideoEngine) {
-                VideoComposeEngine.startCompose(context, params)
+            // --- Studio v4 Engine (4-Tier Media3 Transformer + GPU GL + RenderNode + Zero-Copy WebView) ---
+            "/app/studio/check", "/app/render/check" -> withStudioCapability {
+                app.pi.bridge.studio.PiStudioEngine.check(context, params)
             }
-
-            // --- GpuRenderer (WebView + EGL/MediaCodec & AGSL RuntimeShader) ---
-            "/app/render/web" -> withCapability(DeviceCapability.GpuRenderer) {
-                GpuRenderEngine.startWebRender(context, params)
+            "/app/studio/still", "/app/render/still" -> withStudioCapability {
+                app.pi.bridge.studio.PiStudioEngine.still(context, params)
             }
-            "/app/render/shader" -> withCapability(DeviceCapability.GpuRenderer) {
-                GpuRenderEngine.startShaderRender(context, params)
+            "/app/studio/preview", "/app/render/preview" -> withStudioCapability {
+                app.pi.bridge.studio.PiStudioEngine.startRender(context, params, previewMode = true)
+            }
+            "/app/studio/render", "/app/render/video", "/app/video/compose" -> withStudioCapability {
+                app.pi.bridge.studio.PiStudioEngine.startRender(context, params, previewMode = false)
+            }
+            "/app/studio/pdf" -> withStudioCapability {
+                app.pi.bridge.studio.PiStudioEngine.pdf(context, params)
+            }
+            "/app/studio/cache_clear" -> withStudioCapability {
+                app.pi.bridge.studio.PiStudioEngine.clearCache(context)
             }
 
                 // --- Headless Browser Sessions (WebView + ProfileStore + WebMessageListener) ---
@@ -650,6 +660,14 @@ class DeviceBridgeRouter(
         return BridgeHttpResponse.okRaw(block())
     }
 
+    private fun withStudioCapability(block: () -> JSONObject): BridgeHttpResponse {
+        val videoDenial = store.check(DeviceCapability.VideoEngine)
+        if (videoDenial == null) return BridgeHttpResponse.okRaw(block())
+        val gpuDenial = store.check(DeviceCapability.GpuRenderer)
+        if (gpuDenial == null) return BridgeHttpResponse.okRaw(block())
+        return BridgeHttpResponse.denial(videoDenial, DeviceCapability.VideoEngine)
+    }
+
     private fun health(): JSONObject = JSONObject().apply {
         val activeTokenFile = runCatching {
             app.pi.runtime.PiPaths(
@@ -699,15 +717,17 @@ class DeviceBridgeRouter(
 
     companion object {
         const val DEFAULT_PORT = 3175
-        const val BRIDGE_VERSION = 3
+        const val BRIDGE_VERSION = 4
 
         val ENDPOINTS: List<String> = listOf(
             "/app/health",
             "/app/capabilities",
             "/app/audit",
             "/app/media/list",
+            "/app/media/find",
             "/app/media/albums",
             "/app/media/inspect",
+            "/app/media/probe",
             "/app/media/exif",
             "/app/media/frames",
             "/app/media/strip",
@@ -717,9 +737,17 @@ class DeviceBridgeRouter(
             "/app/media/scan",
             "/app/media/import",
             "/app/media/save",
+            "/app/studio/check",
+            "/app/studio/still",
+            "/app/studio/preview",
+            "/app/studio/render",
+            "/app/studio/pdf",
+            "/app/studio/cache_clear",
+            "/app/render/check",
+            "/app/render/still",
+            "/app/render/preview",
+            "/app/render/video",
             "/app/video/compose",
-            "/app/render/web",
-            "/app/render/shader",
             "/app/browser/open",
             "/app/browser/eval",
             "/app/browser/click",
@@ -746,6 +774,26 @@ class DeviceBridgeRouter(
         internal fun optNullableString(obj: JSONObject, key: String): String? {
             if (!obj.has(key) || obj.isNull(key)) return null
             return obj.optString(key, "").trim().takeIf { it.isNotEmpty() }
+        }
+
+        internal fun optNullableLong(obj: JSONObject, key: String): Long? {
+            if (!obj.has(key) || obj.isNull(key)) return null
+            val v = obj.opt(key)
+            return when (v) {
+                is Number -> v.toLong()
+                is String -> v.trim().toLongOrNull()
+                else -> null
+            }
+        }
+
+        internal fun optNullableInt(obj: JSONObject, key: String): Int? {
+            if (!obj.has(key) || obj.isNull(key)) return null
+            val v = obj.opt(key)
+            return when (v) {
+                is Number -> v.toInt()
+                is String -> v.trim().toIntOrNull()
+                else -> null
+            }
         }
 
         /**

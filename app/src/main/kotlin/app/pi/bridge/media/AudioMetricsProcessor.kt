@@ -1,0 +1,566 @@
+package app.pi.bridge.media
+
+import androidx.annotation.OptIn
+import androidx.media3.common.C
+import androidx.media3.common.Format
+import androidx.media3.common.MimeTypes
+import androidx.media3.common.audio.AudioProcessor.AudioFormat
+import androidx.media3.common.audio.AudioProcessor.StreamMetadata
+import androidx.media3.common.audio.AudioProcessor.UnhandledAudioFormatException
+import androidx.media3.common.audio.BaseAudioProcessor
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.muxer.BufferInfo
+import androidx.media3.muxer.FileOutputStreamSeekableMuxerOutput
+import androidx.media3.muxer.WavMuxer
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.io.FileOutputStream
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import kotlin.math.abs
+import kotlin.math.roundToInt
+import kotlin.math.sqrt
+
+/**
+ * Official Media3 `BaseAudioProcessor` analyzers & lossless WAV sink powered by
+ * [AudioDspMath]:
+ *  - [AudioMetricsAnalyzerProcessor]: BS.1770-5 LUFS, LRA, 4x True-Peak, VAD silence/speech, waveform, FFT BPM/beats
+ *  - [WavSinkAudioProcessor]: streams mixed PCM directly into official `androidx.media3.muxer.WavMuxer`
+ */
+@OptIn(UnstableApi::class)
+abstract class BasePcmAudioProcessor : BaseAudioProcessor() {
+
+    protected var sampleRateHz: Int = 48_000
+    protected var channels: Int = 2
+    protected var isFloatPcm: Boolean = false
+    protected var processedFrames: Long = 0L
+
+    override fun onConfigure(inputAudioFormat: AudioFormat): AudioFormat {
+        if (inputAudioFormat.encoding != C.ENCODING_PCM_16BIT &&
+            inputAudioFormat.encoding != C.ENCODING_PCM_FLOAT
+        ) {
+            throw UnhandledAudioFormatException(inputAudioFormat)
+        }
+        sampleRateHz = inputAudioFormat.sampleRate.coerceAtLeast(8_000)
+        channels = inputAudioFormat.channelCount.coerceAtLeast(1)
+        isFloatPcm = inputAudioFormat.encoding == C.ENCODING_PCM_FLOAT
+        onPcmConfigured(sampleRateHz, channels)
+        return inputAudioFormat
+    }
+
+    protected open fun onPcmConfigured(sampleRate: Int, channelCount: Int) = Unit
+
+    override fun onFlush(streamMetadata: StreamMetadata) {
+        val offsetUs = streamMetadata.positionOffsetUs
+        if (offsetUs != C.TIME_UNSET && offsetUs >= 0L) {
+            processedFrames = (offsetUs * sampleRateHz.toLong()) / 1_000_000L
+        }
+        onPcmFlush()
+    }
+
+    protected open fun onPcmFlush() = Unit
+
+    override fun onReset() {
+        processedFrames = 0L
+        onPcmReset()
+    }
+
+    protected open fun onPcmReset() = Unit
+
+    protected fun readNormalizedSample(buf: ByteBuffer): Double =
+        if (isFloatPcm) {
+            val f = buf.float.toDouble()
+            if (f.isNaN() || f.isInfinite()) 0.0 else f.coerceIn(-16.0, 16.0)
+        } else {
+            buf.short.toDouble() / 32768.0
+        }
+
+    protected fun writeNormalizedSample(buf: ByteBuffer, sample: Double) {
+        val safe = if (sample.isNaN() || sample.isInfinite()) 0.0 else sample
+        if (isFloatPcm) {
+            buf.putFloat(safe.toFloat().coerceIn(-16.0f, 16.0f))
+        } else {
+            val scaled = (safe * 32767.0).roundToInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
+            buf.putShort(scaled.toShort())
+        }
+    }
+
+    protected fun bytesPerSample(): Int = if (isFloatPcm) 4 else 2
+}
+
+// ------------------------------------------------ Audio Metrics Analyzer ----
+
+data class AudioAnalysisReport(
+    val sampleRate: Int,
+    val channelCount: Int,
+    val durationMs: Long,
+    val integratedLufs: Double,
+    val maxMomentaryLufs: Double,
+    val maxShortTermLufs: Double,
+    val loudnessRangeLu: Double,
+    val truePeakDbtp: Double,
+    val samplePeakDbfs: Double,
+    val rmsDbfs: Double,
+    val bpm: Double,
+    val bpmConfidence: Double,
+    val beatsMs: List<Long>,
+    val onsetsMs: List<Long>,
+    val silenceRanges: List<AudioDspMath.TimeIntervalMs>,
+    val speechRanges: List<AudioDspMath.TimeIntervalMs>,
+    val waveformPeaks: List<Float>,
+    val activeRanges: List<AudioDspMath.TimeIntervalMs> = speechRanges,
+    val speechRatio: Double = 0.0,
+    val isLikelyMusic: Boolean = false,
+    val timelineCurve: List<DoubleArray> = emptyList(),
+    val audioAnomalies: List<JSONObject> = emptyList(),
+) {
+    fun toJson(
+        summary: Boolean = false,
+        maxBeats: Int? = null,
+        maxOnsets: Int? = null,
+        includeBeats: Boolean = !summary,
+        includeOnsets: Boolean = !summary,
+        includeWaveform: Boolean = !summary,
+        includeTimeline: Boolean = false,
+    ): JSONObject = JSONObject().apply {
+        put("sampleRate", sampleRate)
+        put("channelCount", channelCount)
+        put("durationMs", durationMs)
+        put("integratedLufs", round2(integratedLufs))
+        put("maxMomentaryLufs", round2(maxMomentaryLufs))
+        put("maxShortTermLufs", round2(maxShortTermLufs))
+        put("loudnessRangeLu", round2(loudnessRangeLu))
+        put("truePeakDbtp", round2(truePeakDbtp))
+        put("samplePeakDbfs", round2(samplePeakDbfs))
+        put("rmsDbfs", round2(rmsDbfs))
+        put("bpm", bpm)
+        put("bpmConfidence", bpmConfidence)
+        put("beatCount", beatsMs.size)
+        put("onsetCount", onsetsMs.size)
+        put("speechRatio", speechRatio)
+        put("isLikelyMusic", isLikelyMusic)
+
+        if (summary) {
+            put("summary", true)
+            if (beatsMs.isNotEmpty()) {
+                put("firstBeatsMs", JSONArray().apply { beatsMs.take(16).forEach { put(it) } })
+            }
+        }
+        if (includeBeats) {
+            val cappedBeats = maxBeats?.coerceAtLeast(0)?.let { beatsMs.take(it) } ?: beatsMs
+            put("beatsMs", JSONArray().apply { cappedBeats.forEach { put(it) } })
+            if (cappedBeats.size < beatsMs.size) put("beatsTruncated", true)
+        }
+        if (includeOnsets) {
+            val cappedOnsets = maxOnsets?.coerceAtLeast(0)?.let { onsetsMs.take(it) } ?: onsetsMs
+            put("onsetsMs", JSONArray().apply { cappedOnsets.forEach { put(it) } })
+            if (cappedOnsets.size < onsetsMs.size) put("onsetsTruncated", true)
+        }
+
+        val maxRangeEntries = if (summary) 40 else Int.MAX_VALUE
+        put(
+            "silenceRanges",
+            JSONArray().apply {
+                silenceRanges.take(maxRangeEntries).forEach { r ->
+                    put(JSONObject().put("startMs", r.startMs).put("endMs", r.endMs).put("durationMs", r.durationMs))
+                }
+            },
+        )
+        put(
+            "speechRanges",
+            JSONArray().apply {
+                speechRanges.take(maxRangeEntries).forEach { r ->
+                    put(JSONObject().put("startMs", r.startMs).put("endMs", r.endMs).put("durationMs", r.durationMs))
+                }
+            },
+        )
+        if (activeRanges != speechRanges) {
+            put(
+                "activeRanges",
+                JSONArray().apply {
+                    activeRanges.take(maxRangeEntries).forEach { r ->
+                        put(JSONObject().put("startMs", r.startMs).put("endMs", r.endMs).put("durationMs", r.durationMs))
+                    }
+                },
+            )
+        }
+        if (includeWaveform) {
+            put("waveform", JSONArray().apply { waveformPeaks.forEach { put(it.toDouble()) } })
+        }
+        if (includeTimeline && timelineCurve.isNotEmpty()) {
+            put("curveColumns", JSONArray(listOf("tMs", "shortTermLufs", "peakDbfs", "clippingPct", "dcOffset")))
+            val curveArr = JSONArray()
+            for (row in timelineCurve) {
+                val r = JSONArray()
+                r.put(row[0].toLong())
+                r.put(round2(row[1]))
+                r.put(round2(row[2]))
+                r.put(round2(row[3]))
+                r.put((row[4] * 10000.0).roundToInt() / 10000.0)
+                curveArr.put(r)
+            }
+            put("curve", curveArr)
+            val anomArr = JSONArray()
+            for (a in audioAnomalies) anomArr.put(a)
+            put("anomalies", anomArr)
+        }
+    }
+
+    private fun round2(v: Double): Double =
+        if (v.isNaN() || v.isInfinite()) AudioDspMath.MIN_DB else (v * 100.0).roundToInt() / 100.0
+}
+
+/**
+ * Pass-through Media3 [BaseAudioProcessor] that computes BS.1770-5 LUFS, LRA, 4x True-Peak,
+ * silence/speech intervals, peak waveform, and FFT Spectral Flux BPM/beats in one streaming pass.
+ */
+@OptIn(UnstableApi::class)
+class AudioMetricsAnalyzerProcessor(
+    private val silenceThresholdDb: Double = -38.0,
+    private val minSilenceMs: Long = 350L,
+    private val paddingMs: Long = 60L,
+    private val waveformBuckets: Int = 96,
+    private val computeBeats: Boolean = true,
+    private val speechDetectionMode: String = "auto",
+) : BasePcmAudioProcessor() {
+
+    private var loudnessMeter: AudioDspMath.ItuBs1770LoudnessMeter? = null
+    private var truePeaks: Array<AudioDspMath.TruePeakOversampler4x> = emptyArray()
+    private var silenceDetector: AudioDspMath.SilenceSpeechDetector? = null
+    private var beatDetector: AudioDspMath.SpectralFluxBeatDetector? = null
+    private var frameScratch = DoubleArray(2)
+
+    private var totalFrames = 0L
+    private var maxSamplePeak = 0.0
+    private var maxTruePeak = 0.0
+    private var totalSumSq = 0.0
+    private var totalSamples = 0L
+    private var hopSizeFrames = 4800
+    private var curHopFrames = 0
+    private var curHopPeak = 0.0
+    private var curHopClipped = 0
+    private var curHopSamples = 0
+    private var curHopSumSq = 0.0
+    private var curHopDcSum = 0.0
+    private val hopTimelineRows = ArrayList<DoubleArray>(256)
+
+    override fun onPcmConfigured(sampleRate: Int, channelCount: Int) {
+        loudnessMeter = AudioDspMath.ItuBs1770LoudnessMeter(sampleRate, channelCount)
+        truePeaks = Array(channelCount) { AudioDspMath.TruePeakOversampler4x() }
+        silenceDetector = AudioDspMath.SilenceSpeechDetector(
+            sampleRate = sampleRate,
+            thresholdDb = silenceThresholdDb,
+            minSilenceMs = minSilenceMs,
+            paddingMs = paddingMs,
+            waveformBuckets = waveformBuckets,
+            speechDetectionMode = speechDetectionMode,
+        )
+        beatDetector = if (computeBeats) AudioDspMath.SpectralFluxBeatDetector(sampleRate) else null
+        frameScratch = DoubleArray(channelCount)
+        hopSizeFrames = (sampleRate / 10).coerceAtLeast(1)
+        curHopFrames = 0
+        curHopPeak = 0.0
+        curHopClipped = 0
+        curHopSamples = 0
+        curHopSumSq = 0.0
+        curHopDcSum = 0.0
+        hopTimelineRows.clear()
+    }
+
+    override fun queueInput(inputBuffer: ByteBuffer) {
+        val remaining = inputBuffer.remaining()
+        if (remaining <= 0) return
+        val frameBytes = channels * bytesPerSample()
+        val frames = remaining / frameBytes
+        if (frames <= 0) return
+
+        val out = replaceOutputBuffer(frames * frameBytes)
+        val lMeter = loudnessMeter
+        val sDet = silenceDetector
+        val bDet = beatDetector
+
+        for (f in 0 until frames) {
+            var monoSum = 0.0
+            for (ch in 0 until channels) {
+                val s = readNormalizedSample(inputBuffer)
+                writeNormalizedSample(out, s)
+                frameScratch[ch] = s
+                val a = abs(s)
+                if (a > maxSamplePeak) maxSamplePeak = a
+                val tp = truePeaks[ch].processSamplePeak(s)
+                if (tp > maxTruePeak) maxTruePeak = tp
+                val sq = s * s
+                totalSumSq += sq
+                totalSamples++
+                curHopSumSq += sq
+                curHopDcSum += s
+                if (a > curHopPeak) curHopPeak = a
+                if (a >= 0.999) curHopClipped++
+                curHopSamples++
+                monoSum += s
+            }
+            val mono = monoSum / channels.toDouble()
+            lMeter?.pushFrame(frameScratch)
+            sDet?.pushMonoSample(mono)
+            bDet?.pushMonoSample(mono)
+            totalFrames++
+            curHopFrames++
+            if (curHopFrames >= hopSizeFrames) {
+                flushTimelineHop()
+            }
+        }
+        processedFrames += frames
+        out.flip()
+    }
+
+    private fun flushTimelineHop() {
+        if (curHopFrames <= 0 || curHopSamples <= 0) return
+        val tMs = if (sampleRateHz > 0) ((totalFrames - curHopFrames).coerceAtLeast(0L) * 1000.0) / sampleRateHz.toDouble() else 0.0
+        val meanSq = curHopSumSq / curHopSamples.toDouble()
+        val rmsDb = if (meanSq > 1e-12) 10.0 * kotlin.math.log10(meanSq) else AudioDspMath.MIN_DB
+        val peakDb = if (curHopPeak > 1e-12) 20.0 * kotlin.math.log10(curHopPeak) else AudioDspMath.MIN_DB
+        val clipPct = (curHopClipped * 100.0) / curHopSamples.toDouble()
+        val dcOffset = curHopDcSum / curHopSamples.toDouble()
+        if (hopTimelineRows.size < 36_000) {
+            hopTimelineRows.add(doubleArrayOf(tMs, rmsDb, peakDb, clipPct, dcOffset, meanSq))
+        }
+        curHopFrames = 0
+        curHopPeak = 0.0
+        curHopClipped = 0
+        curHopSamples = 0
+        curHopSumSq = 0.0
+        curHopDcSum = 0.0
+    }
+
+    override fun onPcmFlush() {
+        if (loudnessMeter == null && sampleRateHz > 0 && channels > 0) {
+            loudnessMeter = AudioDspMath.ItuBs1770LoudnessMeter(sampleRateHz, channels)
+            truePeaks = Array(channels) { AudioDspMath.TruePeakOversampler4x() }
+            silenceDetector = AudioDspMath.SilenceSpeechDetector(
+                sampleRate = sampleRateHz,
+                thresholdDb = silenceThresholdDb,
+                minSilenceMs = minSilenceMs,
+                paddingMs = paddingMs,
+                waveformBuckets = waveformBuckets,
+                speechDetectionMode = speechDetectionMode,
+            )
+            beatDetector = if (computeBeats) AudioDspMath.SpectralFluxBeatDetector(sampleRateHz) else null
+        }
+    }
+
+    override fun onPcmReset() {
+        // Keep accumulated report intact across AudioGraph.release() -> pipeline.reset().
+    }
+
+    fun buildReport(): AudioAnalysisReport {
+        if (curHopFrames >= hopSizeFrames / 2) flushTimelineHop()
+        val durMs = if (sampleRateHz > 0) (totalFrames * 1000L) / sampleRateHz.toLong() else 0L
+        val loudness = loudnessMeter?.finish()
+            ?: AudioDspMath.LoudnessResult(AudioDspMath.MIN_DB, AudioDspMath.MIN_DB, AudioDspMath.MIN_DB, 0.0)
+        val vad = silenceDetector?.finish(durMs)
+            ?: AudioDspMath.SilenceSpeechResult(emptyList(), emptyList(), emptyList())
+        val beats = beatDetector?.finish()
+            ?: AudioDspMath.BeatAnalysisResult(0.0, 0.0, emptyList(), emptyList())
+        val rms = if (totalSamples > 0L) sqrt(totalSumSq / totalSamples.toDouble()) else 0.0
+
+        val energyOnly = speechDetectionMode.trim().lowercase() == "energy"
+        val beatConfirmsContinuousMusic = !energyOnly &&
+            computeBeats &&
+            durMs >= 8_000L &&
+            beats.confidence >= 0.35 &&
+            vad.activeDurationRatio >= 0.85 &&
+            vad.avgVoiceBandRatio < 0.78 &&
+            vad.avgDipFraction < 0.16
+        val finalSpeechRanges = if (beatConfirmsContinuousMusic) emptyList() else vad.speechRanges
+        val finalSpeechRatio = if (beatConfirmsContinuousMusic) 0.0 else vad.speechRatio
+        val finalLikelyMusic = vad.isLikelyMusic || beatConfirmsContinuousMusic
+
+        return AudioAnalysisReport(
+            sampleRate = sampleRateHz,
+            channelCount = channels,
+            durationMs = durMs,
+            integratedLufs = loudness.integratedLufs,
+            maxMomentaryLufs = loudness.maxMomentaryLufs,
+            maxShortTermLufs = loudness.maxShortTermLufs,
+            loudnessRangeLu = loudness.loudnessRangeLu,
+            truePeakDbtp = AudioDspMath.linearToDb(maxTruePeak),
+            samplePeakDbfs = AudioDspMath.linearToDb(maxSamplePeak),
+            rmsDbfs = AudioDspMath.linearToDb(rms),
+            bpm = beats.bpm,
+            bpmConfidence = beats.confidence,
+            beatsMs = beats.beatsMs,
+            onsetsMs = beats.onsetsMs,
+            silenceRanges = vad.silenceRanges,
+            speechRanges = finalSpeechRanges,
+            waveformPeaks = vad.waveformPeaks,
+            activeRanges = vad.activeRanges,
+            speechRatio = finalSpeechRatio,
+            isLikelyMusic = finalLikelyMusic,
+            timelineCurve = buildAudioTimelineCurve(),
+            audioAnomalies = detectAudioAnomalies(),
+        )
+    }
+
+    private fun buildAudioTimelineCurve(): List<DoubleArray> {
+        if (hopTimelineRows.isEmpty()) return emptyList()
+        val winSize = minOf(30, hopTimelineRows.size)
+        val out = ArrayList<DoubleArray>(hopTimelineRows.size)
+        var runningPower = 0.0
+        for (i in hopTimelineRows.indices) {
+            runningPower += hopTimelineRows[i][5]
+            if (i >= winSize) runningPower -= hopTimelineRows[i - winSize][5]
+            val count = minOf(i + 1, winSize)
+            val avgPow = (runningPower / count.toDouble()).coerceAtLeast(0.0)
+            val shortTermLufs = if (avgPow > 1e-12) (-0.691 + 10.0 * kotlin.math.log10(avgPow)).coerceAtLeast(AudioDspMath.MIN_DB) else AudioDspMath.MIN_DB
+            val row = hopTimelineRows[i]
+            out.add(doubleArrayOf(row[0], shortTermLufs, row[2], row[3], row[4]))
+        }
+        return out
+    }
+
+    private fun detectAudioAnomalies(): List<JSONObject> {
+        val curve = buildAudioTimelineCurve()
+        if (curve.isEmpty()) return emptyList()
+        val anomalies = ArrayList<JSONObject>()
+        for (i in curve.indices) {
+            val row = curve[i]
+            val tMs = row[0].toLong()
+            val lufs = row[1]
+            val peakDb = row[2]
+            val clipPct = row[3]
+            val dc = row[4]
+            if (clipPct >= 0.1 || peakDb >= -0.05) {
+                if (anomalies.isEmpty() || anomalies.last().optString("type") != "clipping" || (tMs - anomalies.last().optLong("tMs", 0L)) >= 500L) {
+                    anomalies.add(
+                        JSONObject().apply {
+                            put("tMs", tMs)
+                            put("type", "clipping")
+                            put("value", (clipPct * 100.0).roundToInt() / 100.0)
+                            put("peakDbfs", (peakDb * 100.0).roundToInt() / 100.0)
+                        },
+                    )
+                }
+            }
+            if (abs(dc) >= 0.01) {
+                if (anomalies.isEmpty() || anomalies.last().optString("type") != "dc_offset" || (tMs - anomalies.last().optLong("tMs", 0L)) >= 1000L) {
+                    anomalies.add(
+                        JSONObject().apply {
+                            put("tMs", tMs)
+                            put("type", "dc_offset")
+                            put("value", (dc * 10000.0).roundToInt() / 10000.0)
+                        },
+                    )
+                }
+            }
+            if (i >= 10 && i % 5 == 0) {
+                val baseLufs = curve[i - 10][1]
+                if (baseLufs > -55.0 && lufs > -55.0 && abs(lufs - baseLufs) >= 6.0) {
+                    if (anomalies.isEmpty() || anomalies.last().optString("type") != "loudness_jump" || (tMs - anomalies.last().optLong("tMs", 0L)) >= 1000L) {
+                        anomalies.add(
+                            JSONObject().apply {
+                                put("tMs", tMs)
+                                put("type", "loudness_jump")
+                                put("deltaDb", ((lufs - baseLufs) * 100.0).roundToInt() / 100.0)
+                                put("value", (lufs * 100.0).roundToInt() / 100.0)
+                            },
+                        )
+                    }
+                }
+            }
+            if (anomalies.size >= 64) break
+        }
+        return anomalies
+    }
+}
+
+// ------------------------------------------------------ Official WavMuxer Sink ----
+
+/**
+ * Terminal Media3 [BaseAudioProcessor] used under `ExperimentalAnalyzerModeFactory` to stream
+ * mixed PCM audio directly into Google's official [WavMuxer].
+ */
+@OptIn(UnstableApi::class)
+class WavSinkAudioProcessor(
+    private val outputFile: File,
+) : BasePcmAudioProcessor() {
+
+    private var fos: FileOutputStream? = null
+    private var muxer: WavMuxer? = null
+    private var trackId: Int = -1
+    private var totalWrittenFrames: Long = 0L
+    private var closed = false
+    private var pcmScratch: ByteBuffer = ByteBuffer.allocate(0).order(ByteOrder.LITTLE_ENDIAN)
+
+    val durationMs: Long
+        get() = if (sampleRateHz > 0) (totalWrittenFrames * 1000L) / sampleRateHz.toLong() else 0L
+
+    override fun onPcmConfigured(sampleRate: Int, channelCount: Int) {
+        if (muxer != null) return
+        outputFile.parentFile?.mkdirs()
+        val stream = FileOutputStream(outputFile)
+        try {
+            val wav = WavMuxer(FileOutputStreamSeekableMuxerOutput(stream))
+            val format = Format.Builder()
+                .setSampleMimeType(MimeTypes.AUDIO_RAW)
+                .setPcmEncoding(C.ENCODING_PCM_16BIT)
+                .setSampleRate(sampleRate)
+                .setChannelCount(channelCount)
+                .build()
+            trackId = wav.addTrack(format)
+            fos = stream
+            muxer = wav
+            closed = false
+        } catch (err: Throwable) {
+            runCatching { stream.close() }
+            throw err
+        }
+    }
+
+    override fun queueInput(inputBuffer: ByteBuffer) {
+        val remaining = inputBuffer.remaining()
+        if (remaining <= 0) return
+        val frameBytes = channels * bytesPerSample()
+        val frames = remaining / frameBytes
+        if (frames <= 0) return
+
+        val pcm16Bytes = frames * channels * 2
+        if (pcmScratch.capacity() < pcm16Bytes) {
+            pcmScratch = ByteBuffer.allocate(pcm16Bytes).order(ByteOrder.LITTLE_ENDIAN)
+        }
+        pcmScratch.clear()
+        val out = replaceOutputBuffer(frames * frameBytes)
+
+        for (i in 0 until frames * channels) {
+            val s = readNormalizedSample(inputBuffer)
+            writeNormalizedSample(out, s)
+            val pcm16 = (s.coerceIn(-1.0, 1.0) * 32767.0).roundToInt()
+                .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
+                .toShort()
+            pcmScratch.putShort(pcm16)
+        }
+        pcmScratch.flip()
+        val ptsUs = (totalWrittenFrames * 1_000_000L) / sampleRateHz.coerceAtLeast(1).toLong()
+        muxer?.writeSampleData(trackId, pcmScratch, BufferInfo(ptsUs, pcm16Bytes, 0))
+        totalWrittenFrames += frames
+        processedFrames += frames
+        out.flip()
+    }
+
+    override fun onQueueEndOfStream() {
+        closeQuietly()
+    }
+
+    override fun onPcmReset() {
+        closeQuietly()
+    }
+
+    fun closeQuietly() {
+        if (closed) return
+        closed = true
+        runCatching { muxer?.close() }
+        runCatching { fos?.close() }
+        muxer = null
+        fos = null
+    }
+}

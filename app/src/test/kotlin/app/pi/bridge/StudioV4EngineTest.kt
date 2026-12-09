@@ -1,0 +1,370 @@
+package app.pi.bridge
+
+import app.pi.bridge.media.CompositionDraftStore
+import app.pi.bridge.media.MediaAnalyzerEngine
+import app.pi.bridge.studio.StudioSmartPlanner
+import app.pi.bridge.studio.StudioTimelineIr
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/**
+ * Pure-JVM unit tests for Pi Media Architecture v4:
+ * - StudioTimelineIr (HyperFrames HTML compilation, Timeline JSON parsing, Tier-1 static HTML promotion, color presets, fingerprinting)
+ * - StudioSmartPlanner (4-check passthrough safety, smart GOP trim, 4-tier routing, bitrate ladder & targetSizeMb)
+ * - MediaAnalyzerEngine v4 helpers (balanced timeline strip columns, pixel & normalized scan regions)
+ * - Dual-system pimedia CLI wrapper generation (Ubuntu PRoot + Native Termux, zero env shebang)
+ * - CompositionDraftStore v4 draft file recognition
+ */
+class StudioV4EngineTest {
+
+    // ------------------------- 1. StudioTimelineIr: HyperFrames HTML Compiler ----
+
+    @Test
+    fun `compileHyperFramesHtml preserves video audio attributes, playback rate, audio tracks, and variable substitution`() {
+        val html = """
+            <!doctype html>
+            <html>
+            <head><title>Promo</title></head>
+            <body>
+              <div data-composition-id="launch" data-width="1080" data-height="1920" data-fps="60" data-duration="6s" data-grade="cinema">
+                <section data-scene-id="intro" data-start="0s" data-duration="3s">
+                  <h1>{{headline}}</h1>
+                  <video id="hero" src="/workspace/clip1.mp4" data-start="0s" data-in="1s" data-out="4s" data-playback-rate="1.5" data-has-audio="false" data-volume="0.8"></video>
+                </section>
+                <section data-scene-id="outro" data-start="3s" data-duration="3s">
+                  <p data-var-text="tagline">Placeholder</p>
+                </section>
+                <audio id="bgm" src="/workspace/bgm.m4a" data-start="0s" data-duration="6s" data-volume="0.6" data-fade-in="500ms" data-fade-out="800ms" data-auto-duck="true" loop></audio>
+              </div>
+            </body>
+            </html>
+        """.trimIndent()
+
+        val overrides = JSONObject().put(
+            "variables",
+            JSONObject()
+                .put("headline", "Pi Studio V4")
+                .put("tagline", "Zero-Copy Hardware Engine"),
+        )
+        val ir = StudioTimelineIr.compileHyperFramesHtml(html, baseDir = null, overrides = overrides)
+
+        assertEquals("launch", ir.compositionId)
+        assertEquals(1080, ir.width)
+        assertEquals(1920, ir.height)
+        assertEquals(60, ir.fps)
+        assertEquals(6000L, ir.durationMs)
+        assertEquals(2, ir.sceneSlots.size)
+        assertEquals("intro", ir.sceneSlots[0].id)
+        assertEquals(3000L, ir.sceneSlots[1].startMs)
+
+        // Video attributes: data-playback-rate & data-has-audio="false"
+        assertEquals(1, ir.videoClips.size)
+        val clip = ir.videoClips[0]
+        assertEquals("hero", clip.id)
+        assertEquals(1000L, clip.inMs)
+        assertEquals(4000L, clip.outMs)
+        assertEquals(1.5f, clip.speed, 1e-4f)
+        assertFalse("data-has-audio=false must mute video clip", clip.hasAudio)
+
+        // Audio track MUST always be preserved even when HTML graphics exist!
+        assertEquals(1, ir.audioTracks.size)
+        val bgm = ir.audioTracks[0]
+        assertEquals("bgm", bgm.id)
+        assertEquals(0.6f, bgm.volume, 1e-4f)
+        assertEquals(500L, bgm.fadeInMs)
+        assertEquals(800L, bgm.fadeOutMs)
+        assertTrue(bgm.loop)
+        assertTrue(bgm.autoDuck)
+
+        // Variable substitution applied in assembled HTML
+        assertNotNull(ir.assembledHtml)
+        assertTrue(ir.assembledHtml!!.contains("Pi Studio V4"))
+        assertTrue(ir.assembledHtml!!.contains("Zero-Copy Hardware Engine"))
+        assertNotNull(ir.globalColorGrade)
+        assertFalse(ir.globalColorGrade!!.isIdentity())
+        assertTrue(ir.hasHtmlGraphics)
+        // Because injectVariablesIntoHead appends a <script>, note static promotion check:
+        assertFalse(ir.hasBlockingErrors())
+    }
+
+    @Test
+    fun `isHtmlStaticPromotable promotes pure static HTML overlays and rejects dynamic scripts or animations`() {
+        val staticBanner = """
+            <html><body>
+              <div style="position:fixed;bottom:48px;left:48px;color:#fff;font-size:48px;">
+                Chapter 01 · Sunrise
+              </div>
+            </body></html>
+        """.trimIndent()
+        assertTrue("Static HTML title card must be promoted to Tier-1", StudioTimelineIr.isHtmlStaticPromotable(staticBanner))
+
+        val cssAnimated = """
+            <html><head><style>@keyframes pop { from { opacity: 0 } to { opacity: 1 } } .t { animation: pop 1s; }</style></head>
+            <body><div class="t">Animated</div></body></html>
+        """.trimIndent()
+        assertFalse("CSS @keyframes must stay on Tier-3 WebView", StudioTimelineIr.isHtmlStaticPromotable(cssAnimated))
+
+        val jsSeek = """
+            <html><body><div id="c">0</div><script>window.__hf = { seek(ms) { c.textContent = ms; } };</script></body></html>
+        """.trimIndent()
+        assertFalse("Scripted seek HTML must stay on Tier-3 WebView", StudioTimelineIr.isHtmlStaticPromotable(jsSeek))
+
+        val forcedStatic = """<div data-static="true"><script>console.log('init')</script></div>"""
+        assertTrue("Explicit data-static=true must force Tier-1 promotion", StudioTimelineIr.isHtmlStaticPromotable(forcedStatic))
+
+        val forcedDynamic = """<div data-dynamic="true">Static text</div>"""
+        assertFalse("Explicit data-dynamic=true must opt out of Tier-1 promotion", StudioTimelineIr.isHtmlStaticPromotable(forcedDynamic))
+    }
+
+    @Test
+    fun `parseTimelineJson parses clips, audio, subtitles, color grading presets, and stable contentFingerprint`() {
+        val spec = JSONObject()
+            .put("width", 1081) // odd -> must align even to 1082
+            .put("height", 1920)
+            .put("fps", 30)
+            .put("colorGrade", "vivid")
+            .put(
+                "clips",
+                JSONArray().put(
+                    JSONObject()
+                        .put("src", "/workspace/a.mp4")
+                        .put("inMs", 500)
+                        .put("outMs", 3500)
+                        .put("speed", 1.0),
+                ),
+            )
+            .put(
+                "subtitles",
+                JSONArray().put(
+                    JSONObject()
+                        .put("startMs", 200)
+                        .put("endMs", 2400)
+                        .put("text", "Hello V4"),
+                ),
+            )
+
+        val ir1 = StudioTimelineIr.parseTimelineJson(spec)
+        val ir2 = StudioTimelineIr.parseTimelineJson(spec)
+        assertEquals(1082, ir1.width)
+        assertEquals(1920, ir1.height)
+        assertEquals(3000L, ir1.durationMs)
+        assertEquals(1, ir1.videoClips.size)
+        assertEquals(1, ir1.subtitleTracks.size)
+        assertEquals("Hello V4", ir1.subtitleTracks[0].cues[0].text)
+        assertNotNull(ir1.globalColorGrade)
+        assertEquals(1.28f, ir1.globalColorGrade!!.saturation, 1e-4f)
+        assertFalse(ir1.hasBlockingErrors())
+        assertEquals(ir1.contentFingerprint(), ir2.contentFingerprint())
+
+        // Mutating duration or color changes fingerprint deterministically
+        spec.put("colorGrade", "noir")
+        val ir3 = StudioTimelineIr.parseTimelineJson(spec)
+        assertNotEquals(ir1.contentFingerprint(), ir3.contentFingerprint())
+
+        // Empty timeline produces a blocking lint error
+        val emptyIr = StudioTimelineIr.parseTimelineJson(JSONObject())
+        assertTrue(emptyIr.hasBlockingErrors())
+
+        // Color grading presets
+        assertNull(StudioTimelineIr.resolveColorGradingPreset("nonexistent"))
+        assertEquals(0.0f, StudioTimelineIr.resolveColorGradingPreset("noir")!!.saturation, 1e-4f)
+    }
+
+    // ------------------------- 2. StudioSmartPlanner: 4-Check Passthrough & 4-Tier Routing ----
+
+    private fun probe1080p(
+        mime: String = "video/avc",
+        w: Int = 1920,
+        h: Int = 1080,
+        rot: Int = 0,
+        colorTransfer: Int = 3,
+        durationMs: Long = 5000L,
+        audioMime: String = "audio/mp4a-latm",
+        sampleRate: Int = 48000,
+        channels: Int = 2,
+    ) = StudioSmartPlanner.StreamProbe(
+        hasVideo = true,
+        videoMime = mime,
+        width = w,
+        height = h,
+        rotation = rot,
+        colorTransfer = colorTransfer,
+        hasAudio = true,
+        audioMime = audioMime,
+        sampleRate = sampleRate,
+        channelCount = channels,
+        durationMs = durationMs,
+        valid = true,
+    )
+
+    @Test
+    fun `evaluatePassthrough enables lossless transmux and smart GOP trim only when all 4 stream invariants match`() {
+        // 1. Two identical contiguous clips -> Tier 0 compatible_lossless_transmux
+        val concatIr = StudioTimelineIr.TimelineIr(
+            videoClips = listOf(
+                StudioTimelineIr.VideoClipIr("c1", "/w/1.mp4", timelineStartMs = 0L, durationMs = 5000L),
+                StudioTimelineIr.VideoClipIr("c2", "/w/2.mp4", timelineStartMs = 5000L, durationMs = 5000L),
+            ),
+        )
+        val pConcat = StudioSmartPlanner.evaluatePassthrough(concatIr, listOf(probe1080p(), probe1080p()))
+        assertTrue(pConcat.canTransmuxVideo)
+        assertTrue(pConcat.canTransmuxAudio)
+        assertFalse(pConcat.canSmartTrim)
+        assertEquals("compatible_lossless_transmux", pConcat.reason)
+        assertEquals(StudioTimelineIr.RenderTier.TIER_0_PASSTHROUGH, StudioSmartPlanner.selectTier(concatIr, pConcat))
+
+        // 2. Single trimmed MP4 -> Tier 0 smart_gop_trim
+        val trimIr = StudioTimelineIr.TimelineIr(
+            container = "mp4",
+            videoClips = listOf(
+                StudioTimelineIr.VideoClipIr("c1", "/w/1.mp4", inMs = 1200L, outMs = 4200L, durationMs = 3000L),
+            ),
+        )
+        val pTrim = StudioSmartPlanner.evaluatePassthrough(trimIr, listOf(probe1080p()))
+        assertTrue(pTrim.canTransmuxVideo)
+        assertTrue(pTrim.canSmartTrim)
+        assertEquals("smart_gop_trim", pTrim.reason)
+
+        // 3. Mismatched codec / width / rotation / HDR -> MUST reject passthrough cleanly!
+        assertEquals(
+            "stream_format_mismatch",
+            StudioSmartPlanner.evaluatePassthrough(concatIr, listOf(probe1080p(mime = "video/avc"), probe1080p(mime = "video/hevc"))).reason,
+        )
+        assertEquals(
+            "stream_format_mismatch",
+            StudioSmartPlanner.evaluatePassthrough(concatIr, listOf(probe1080p(w = 1920), probe1080p(w = 1280))).reason,
+        )
+        assertEquals(
+            "stream_format_mismatch",
+            StudioSmartPlanner.evaluatePassthrough(concatIr, listOf(probe1080p(rot = 0), probe1080p(rot = 90))).reason,
+        )
+        assertEquals(
+            "stream_format_mismatch",
+            StudioSmartPlanner.evaluatePassthrough(concatIr, listOf(probe1080p(colorTransfer = 3), probe1080p(colorTransfer = 6))).reason,
+        )
+
+        // 4. Overlays / HTML / subtitles reject passthrough
+        val htmlIr = concatIr.copy(hasHtmlGraphics = true, htmlIsStaticPromotable = false)
+        val pHtml = StudioSmartPlanner.evaluatePassthrough(htmlIr, listOf(probe1080p(), probe1080p()))
+        assertFalse(pHtml.canTransmuxVideo)
+        assertEquals("has_overlays_or_html", pHtml.reason)
+    }
+
+    @Test
+    fun `selectTier routes accurately across all 4 hardware tiers and resolveTargetBitrate honors ladder and targetSizeMb`() {
+        val noPass = StudioSmartPlanner.PassthroughDecision(false, false, false, "test")
+        val yesPass = StudioSmartPlanner.PassthroughDecision(true, true, false, "compatible_lossless_transmux")
+
+        val baseIr = StudioTimelineIr.TimelineIr()
+        assertEquals(StudioTimelineIr.RenderTier.TIER_0_PASSTHROUGH, StudioSmartPlanner.selectTier(baseIr, yesPass))
+        assertEquals(StudioTimelineIr.RenderTier.TIER_1_GPU_MATRIX, StudioSmartPlanner.selectTier(baseIr, noPass))
+        assertEquals(
+            StudioTimelineIr.RenderTier.TIER_1_GPU_MATRIX,
+            StudioSmartPlanner.selectTier(baseIr.copy(hasHtmlGraphics = true, htmlIsStaticPromotable = true), noPass),
+        )
+        assertEquals(
+            StudioTimelineIr.RenderTier.TIER_2_RENDER_NODE,
+            StudioSmartPlanner.selectTier(
+                baseIr.copy(
+                    subtitleTracks = listOf(
+                        StudioTimelineIr.SubtitleTrackIr(
+                            cues = listOf(StudioTimelineIr.SubtitleCueIr(0L, 1000L, "Sub")),
+                        ),
+                    ),
+                ),
+                noPass,
+            ),
+        )
+        assertEquals(
+            StudioTimelineIr.RenderTier.TIER_3_ZERO_COPY_WEBVIEW,
+            StudioSmartPlanner.selectTier(baseIr.copy(hasHtmlGraphics = true, htmlIsStaticPromotable = false), noPass),
+        )
+
+        // Bitrate ladder: fast < balanced < high
+        val brFast = StudioSmartPlanner.resolveTargetBitrate(1080, 1920, 30, "fast")
+        val brBalanced = StudioSmartPlanner.resolveTargetBitrate(1080, 1920, 30, "balanced")
+        val brHigh = StudioSmartPlanner.resolveTargetBitrate(1080, 1920, 30, "high")
+        assertTrue("Expected fast < balanced < high ($brFast < $brBalanced < $brHigh)", brFast < brBalanced && brBalanced < brHigh)
+
+        // Explicit targetSizeMb calculation: 10 MB over 10s = 8_000_000 bps total - 192_000 audio = 7_808_000 bps
+        val brTarget = StudioSmartPlanner.resolveTargetBitrate(
+            width = 1080,
+            height = 1920,
+            fps = 30,
+            quality = "balanced",
+            targetSizeMb = 10.0,
+            durationMs = 10_000L,
+            audioBitrate = 192_000,
+        )
+        assertEquals(7_808_000, brTarget)
+    }
+
+    // ------------------------- 3. MediaAnalyzerEngine v4 Helpers ----
+
+    @Test
+    fun `MediaAnalyzerEngine computeBalancedStripColumns and parseScanRegionNormalized handle pixel and fractional coords`() {
+        assertEquals(1, MediaAnalyzerEngine.computeBalancedStripColumns(1))
+        assertEquals(4, MediaAnalyzerEngine.computeBalancedStripColumns(4))
+        assertEquals(4, MediaAnalyzerEngine.computeBalancedStripColumns(8))
+        assertEquals(3, MediaAnalyzerEngine.computeBalancedStripColumns(9))
+        assertEquals(5, MediaAnalyzerEngine.computeBalancedStripColumns(10))
+        assertEquals(6, MediaAnalyzerEngine.computeBalancedStripColumns(12))
+        assertEquals(2, MediaAnalyzerEngine.computeBalancedStripColumns(12, requestedColumns = 2))
+
+        // Normalized [0..1] region
+        val norm = MediaAnalyzerEngine.parseScanRegionNormalized(
+            JSONObject().put("x", 0.25).put("y", 0.5).put("w", 0.5).put("h", 0.25),
+            inputWidth = 1000,
+            inputHeight = 2000,
+        )
+        assertEquals(0.25, norm.x, 1e-6)
+        assertEquals(0.50, norm.y, 1e-6)
+        assertEquals(0.50, norm.w, 1e-6)
+        assertEquals(0.25, norm.h, 1e-6)
+
+        // Pixel-space region {x: 200, y: 400, width: 500, height: 1000} on 1000x2000 frame
+        val pix = MediaAnalyzerEngine.parseScanRegionNormalized(
+            JSONObject().put("x", 200).put("y", 400).put("width", 500).put("height", 1000),
+            inputWidth = 1000,
+            inputHeight = 2000,
+        )
+        assertEquals(0.20, pix.x, 1e-6)
+        assertEquals(0.20, pix.y, 1e-6)
+        assertEquals(0.50, pix.w, 1e-6)
+        assertEquals(0.50, pix.h, 1e-6)
+    }
+
+    // ------------------------- 4. Dual-System pimedia CLI Wrapper & Drafts ----
+
+    @Test
+    fun `DeviceBridgeController buildPimediaWrapperScript emits fixed native interpreters for Ubuntu and Termux without env shebang`() {
+        val ubuntuScript = DeviceBridgeController.buildPimediaWrapperScript(
+            shellPath = "/bin/sh",
+            guestNode = "/opt/node/bin/node",
+            guestScriptPath = "/root/.pi/agent/.bridge/pimedia.mjs",
+        )
+        assertTrue(ubuntuScript.startsWith("#!/bin/sh\n"))
+        assertTrue(ubuntuScript.contains("exec \"/opt/node/bin/node\" \"/root/.pi/agent/.bridge/pimedia.mjs\" \"\$@\""))
+        assertFalse("Must never rely on #!/usr/bin/env", ubuntuScript.contains("/usr/bin/env"))
+
+        val termuxScript = DeviceBridgeController.buildPimediaWrapperScript(
+            shellPath = "/data/data/app.pi/files/termux/usr/bin/sh",
+            guestNode = "/data/data/app.pi/files/termux/usr/bin/node",
+            guestScriptPath = "/data/data/app.pi/files/termux/home/.pi/agent/.bridge/pimedia.mjs",
+        )
+        assertTrue(termuxScript.startsWith("#!/data/data/app.pi/files/termux/usr/bin/sh\n"))
+        assertTrue(termuxScript.contains("/termux/usr/bin/node"))
+        assertFalse("Termux wrapper must never hardcode /root/", termuxScript.contains("/root/"))
+        assertFalse("Must never rely on #!/usr/bin/env", termuxScript.contains("/usr/bin/env"))
+
+        assertTrue(CompositionDraftStore.isCompositionDraftFile("cut.pi-comp.json"))
+        assertTrue(CompositionDraftStore.isCompositionDraftFile("cut.pi-studio.json"))
+    }
+}

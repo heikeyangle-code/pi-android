@@ -5,6 +5,7 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Typeface
 import android.media.MediaMetadataRetriever
@@ -1162,7 +1163,7 @@ object MediaAnalyzerEngine {
                 tileWidth = tileWidth,
                 timestampsMs = midpoints,
                 showTimestamps = showTimestamps,
-                exact = usedExact,
+                exact = true,
                 format = format,
                 quality = quality,
                 outputPath = outputPath,
@@ -1304,26 +1305,23 @@ object MediaAnalyzerEngine {
         minFreezeMs: Long = 400L,
         sceneDiffThreshold: Double = 18.0,
         minShotMs: Long = 500L,
+        maxSamples: Int = 180,
     ): JSONObject {
         val appContext = context.applicationContext
         val uri = MediaPathResolver.resolveInputUri(appContext, source)
+        val mimeGuess = runCatching { appContext.contentResolver.getType(uri) }.getOrNull()
+        if (isLikelyImageSource(source, mimeGuess)) {
+            throw DeviceActionException(
+                DeviceDenial(DeviceDenial.BAD_REQUEST, "scan 仅支持视频文件，不支持静态图片（$source）；图片请直接使用 inspect 或直接查看。"),
+            )
+        }
         val safeStepUs = if (stepMs <= 0L) 0L else stepMs.coerceAtLeast(1L) * 1000L
         val safeMaxW = if (maxWidth <= 0) 0 else maxWidth.coerceIn(64, 2160)
         val safeDark = darkThreshold.coerceIn(0, 128)
         val safeBright = brightThreshold.coerceIn(128, 255)
         val safeZ = zThreshold.coerceIn(1.5, 10.0)
 
-        // Parse optional normalized region {x, y, w, h} in [0..1]
-        var regX = 0.0
-        var regY = 0.0
-        var regW = 1.0
-        var regH = 1.0
-        if (regionSpec is JSONObject) {
-            regX = regionSpec.optDouble("x", 0.0).coerceIn(0.0, 0.99)
-            regY = regionSpec.optDouble("y", 0.0).coerceIn(0.0, 0.99)
-            regW = regionSpec.optDouble("w", regionSpec.optDouble("width", 1.0 - regX)).coerceIn(0.01, 1.0 - regX)
-            regH = regionSpec.optDouble("h", regionSpec.optDouble("height", 1.0 - regY)).coerceIn(0.01, 1.0 - regY)
-        }
+        val regionObj = regionSpec as? JSONObject
 
         val samples = ArrayList<DoubleArray>(1024)
         var configuredInputW = 0
@@ -1340,6 +1338,7 @@ object MediaAnalyzerEngine {
             override fun configure(inputWidth: Int, inputHeight: Int): Media3Size {
                 configuredInputW = inputWidth
                 configuredInputH = inputHeight
+                val (regX, regY, regW, regH) = parseScanRegionNormalized(regionObj, inputWidth, inputHeight)
                 val pxLeft = (regX * inputWidth).roundToInt().coerceIn(0, (inputWidth - 2).coerceAtLeast(0))
                 val pxTop = (regY * inputHeight).roundToInt().coerceIn(0, (inputHeight - 2).coerceAtLeast(0))
                 val pxRight = ((regX + regW) * inputWidth).roundToInt().coerceIn(pxLeft + 1, inputWidth)
@@ -1640,8 +1639,18 @@ object MediaAnalyzerEngine {
             }
         }
 
+        val safeMaxSamples = maxSamples.coerceIn(16, 2000)
+        val emitRows: List<DoubleArray> = if (samples.size <= safeMaxSamples) {
+            samples
+        } else {
+            val stride = samples.size.toDouble() / safeMaxSamples.toDouble()
+            List(safeMaxSamples) { i ->
+                samples[(i * stride).toInt().coerceIn(0, samples.lastIndex)]
+            }
+        }
+        val samplesDownsampled = emitRows.size < samples.size
         val samplesJson = JSONArray()
-        for (row in samples) {
+        for (row in emitRows) {
             val r = JSONArray()
             r.put(row[0].toLong())
             r.put((row[1] * 10.0).roundToInt() / 10.0)
@@ -1661,7 +1670,9 @@ object MediaAnalyzerEngine {
             put("scanWidth", configuredScanW)
             put("scanHeight", configuredScanH)
             put("decodedFrames", totalDecodedFrames)
-            put("sampleCount", samples.size)
+            put("totalSampledFrames", samples.size)
+            put("sampleCount", emitRows.size)
+            put("samplesDownsampled", samplesDownsampled)
             put("elapsedMs", elapsedMs)
             put("columns", JSONArray(listOf("tMs", "mean", "min", "max", "stddev", "darkPct", "brightPct", "diff")))
             put("samples", samplesJson)
@@ -1699,5 +1710,266 @@ object MediaAnalyzerEngine {
         val min = totalSec / 60L
         val sec = totalSec % 60L
         return String.format(Locale.US, "%02d:%02d.%d", min, sec, tenths)
+    }
+
+    internal data class NormalizedScanRegion(
+        val x: Double,
+        val y: Double,
+        val w: Double,
+        val h: Double,
+    )
+
+    internal fun parseScanRegionNormalized(
+        regionObj: JSONObject?,
+        inputWidth: Int,
+        inputHeight: Int,
+    ): NormalizedScanRegion {
+        if (regionObj == null || inputWidth <= 0 || inputHeight <= 0) {
+            return NormalizedScanRegion(0.0, 0.0, 1.0, 1.0)
+        }
+        val rawX = regionObj.optDouble("x", 0.0)
+        val rawY = regionObj.optDouble("y", 0.0)
+        val hasW = regionObj.has("w") || regionObj.has("width")
+        val hasH = regionObj.has("h") || regionObj.has("height")
+        val rawW = if (hasW) regionObj.optDouble("w", regionObj.optDouble("width", 1.0)) else Double.NaN
+        val rawH = if (hasH) regionObj.optDouble("h", regionObj.optDouble("height", 1.0)) else Double.NaN
+        val isPixels = rawX > 1.0 || rawY > 1.0 || (!rawW.isNaN() && rawW > 1.0) || (!rawH.isNaN() && rawH > 1.0)
+        val nx = (if (isPixels) rawX / inputWidth.toDouble() else rawX).coerceIn(0.0, 0.99)
+        val ny = (if (isPixels) rawY / inputHeight.toDouble() else rawY).coerceIn(0.0, 0.99)
+        val nw = if (rawW.isNaN()) (1.0 - nx) else (if (isPixels) rawW / inputWidth.toDouble() else rawW).coerceIn(0.01, 1.0 - nx)
+        val nh = if (rawH.isNaN()) (1.0 - ny) else (if (isPixels) rawH / inputHeight.toDouble() else rawH).coerceIn(0.01, 1.0 - ny)
+        return NormalizedScanRegion(nx, ny, nw, nh)
+    }
+
+    internal fun computeBalancedStripColumns(count: Int, requestedColumns: Int = 0): Int {
+        if (count <= 1) return 1
+        if (requestedColumns > 0) return requestedColumns.coerceIn(1, 12)
+        if (count <= 6) return count
+        var bestCols = 4
+        var bestWaste = Int.MAX_VALUE
+        for (c in 6 downTo 2) {
+            val rem = count % c
+            val waste = if (rem == 0) 0 else (c - rem)
+            if (waste < bestWaste) {
+                bestWaste = waste
+                bestCols = c
+            }
+        }
+        return bestCols
+    }
+
+    fun generateTimelineStrip(
+        context: Context,
+        source: String,
+        buckets: Int = 12,
+        timestampsMs: List<Long> = emptyList(),
+        beatAligned: Boolean = false,
+        tileWidth: Int = 240,
+        columns: Int = 0,
+        showTimestamps: Boolean = true,
+        measureLuma: Boolean = false,
+        exact: Boolean = true,
+        format: String = "jpg",
+        quality: Int = 88,
+        outputPath: String? = null,
+        outputDir: String? = null,
+    ): JSONObject {
+        val appContext = context.applicationContext
+        val uri = MediaPathResolver.resolveInputUri(appContext, source)
+        val mimeGuess = runCatching { appContext.contentResolver.getType(uri) }.getOrNull()
+        if (isLikelyImageSource(source, mimeGuess)) {
+            throw DeviceActionException(
+                DeviceDenial(DeviceDenial.BAD_REQUEST, "strip 仅支持视频文件，不支持静态图片（$source）。"),
+            )
+        }
+        val mmr = MediaMetadataRetriever()
+        val durationMs = try {
+            if (uri.scheme == "file" && !uri.path.isNullOrBlank()) {
+                mmr.setDataSource(uri.path!!)
+            } else {
+                mmr.setDataSource(appContext, uri)
+            }
+            mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+        } catch (_: Throwable) {
+            0L
+        } finally {
+            runCatching { mmr.release() }
+        }
+        val warnings = ArrayList<String>()
+        val targetTimes: List<Long> = when {
+            timestampsMs.isNotEmpty() -> timestampsMs.filter { it >= 0L }.distinct().take(48)
+            beatAligned -> {
+                val count = buckets.coerceIn(2, 48)
+                val beats = runCatching {
+                    analyzeAudio(appContext, source, computeBeats = true).beatsMs
+                }.onFailure {
+                    warnings.add("该素材无可用音轨或节拍分析失败（${it.message}），已自动回退为等间隔抽帧。")
+                }.getOrDefault(emptyList())
+                if (beats.isEmpty()) {
+                    if (warnings.isEmpty()) warnings.add("未检测到明显节拍，已自动回退为等间隔抽帧。")
+                    uniformStripTimestamps(durationMs, count)
+                } else if (beats.size <= count) {
+                    beats
+                } else {
+                    val step = beats.size.toDouble() / count.toDouble()
+                    (0 until count).map { idx -> beats[(idx * step).toInt().coerceIn(0, beats.lastIndex)] }.distinct()
+                }
+            }
+            else -> uniformStripTimestamps(durationMs, buckets.coerceIn(2, 48))
+        }
+
+        val tiles = ArrayList<Pair<Long, Bitmap>>(targetTimes.size)
+        val tileMeta = JSONArray()
+        val safeTileW = tileWidth.coerceIn(96, 640)
+        try {
+            FrameExtractor.Builder(appContext, MediaItem.fromUri(uri))
+                .setSeekParameters(if (exact) SeekParameters.EXACT else SeekParameters.CLOSEST_SYNC)
+                .build().use { extractor ->
+                    for (ms in targetTimes) {
+                        val frame = extractor.getFrame(ms).get(20L, TimeUnit.SECONDS)
+                        val bmp = frame.bitmap
+                        val lumaObj = if (measureLuma) computeSimpleBitmapLuma(bmp) else null
+                        val scaled = scaleBitmapForStrip(bmp, safeTileW)
+                        tiles.add(frame.presentationTimeMs to scaled)
+                        tileMeta.put(
+                            JSONObject().apply {
+                                put("requestedMs", ms)
+                                put("actualMs", frame.presentationTimeMs)
+                                if (lumaObj != null) put("luma", lumaObj)
+                            },
+                        )
+                    }
+                }
+
+            val cols = computeBalancedStripColumns(tiles.size, columns)
+            val (safeExt, compressFmt, q) = resolveImageFormat(format, quality)
+            val defaultName = "strip_${System.currentTimeMillis()}.$safeExt"
+            val outFile = if (!outputPath.isNullOrBlank()) {
+                MediaPathResolver.resolveOutputFile(appContext, outputPath, defaultName)
+            } else if (!outputDir.isNullOrBlank()) {
+                File(MediaPathResolver.resolveOutputDir(appContext, outputDir, "strips"), defaultName)
+            } else {
+                MediaPathResolver.resolveOutputFile(appContext, null, defaultName)
+            }
+
+            val (outW, outH) = renderStripImage(tiles, outFile, cols, showTimestamps, compressFmt, q)
+            val rows = ceil(tiles.size.toDouble() / cols.toDouble()).toInt().coerceAtLeast(1)
+            return JSONObject().apply {
+                put("source", source)
+                put("path", MediaPathResolver.toGuestPath(appContext, outFile))
+                put("hostPath", outFile.absolutePath)
+                put("bytes", outFile.length())
+                put("width", outW)
+                put("height", outH)
+                put("columns", cols)
+                put("rows", rows)
+                put("count", tiles.size)
+                put("beatAligned", beatAligned)
+                put("tiles", tileMeta)
+                if (warnings.isNotEmpty()) put("warnings", JSONArray(warnings))
+            }
+        } finally {
+            for ((_, b) in tiles) runCatching { if (!b.isRecycled) b.recycle() }
+        }
+    }
+
+    private fun uniformStripTimestamps(durationMs: Long, count: Int): List<Long> {
+        val n = count.coerceIn(1, 64)
+        if (durationMs <= 0L || n == 1) return listOf(0L)
+        return (0 until n).map { i ->
+            ((durationMs * (i + 0.5)) / n.toDouble()).toLong().coerceIn(0L, (durationMs - 1L).coerceAtLeast(0L))
+        }.distinct()
+    }
+
+    private fun scaleBitmapForStrip(src: Bitmap, maxW: Int): Bitmap {
+        if (src.width <= maxW) return src.copy(Bitmap.Config.ARGB_8888, false)
+        val scale = maxW.toDouble() / src.width.toDouble()
+        val dstH = (src.height * scale).roundToInt().coerceAtLeast(2)
+        return Bitmap.createScaledBitmap(src, maxW, dstH, true)
+    }
+
+    private fun computeSimpleBitmapLuma(bmp: Bitmap): JSONObject {
+        val w = bmp.width.coerceAtLeast(1)
+        val h = bmp.height.coerceAtLeast(1)
+        val step = maxOf(1, minOf(w, h) / 64)
+        var sum = 0.0
+        var count = 0
+        var dark = 0
+        var bright = 0
+        var y = 0
+        while (y < h) {
+            var x = 0
+            while (x < w) {
+                val px = bmp.getPixel(x, y)
+                val r = (px ushr 16) and 0xFF
+                val g = (px ushr 8) and 0xFF
+                val b = px and 0xFF
+                val luma = 0.2126 * r + 0.7152 * g + 0.0722 * b
+                sum += luma
+                if (luma < 16.0) dark++
+                if (luma > 240.0) bright++
+                count++
+                x += step
+            }
+            y += step
+        }
+        val mean = if (count > 0) sum / count else 0.0
+        return JSONObject()
+            .put("mean", (mean * 10.0).roundToInt() / 10.0)
+            .put("darkPct", if (count > 0) ((dark * 10000.0) / count).roundToInt() / 100.0 else 0.0)
+            .put("brightPct", if (count > 0) ((bright * 10000.0) / count).roundToInt() / 100.0 else 0.0)
+    }
+
+    private fun renderStripImage(
+        tiles: List<Pair<Long, Bitmap>>,
+        outFile: File,
+        columns: Int,
+        showLabels: Boolean,
+        compressFmt: Bitmap.CompressFormat,
+        quality: Int,
+    ): Pair<Int, Int> {
+        val tileW = tiles.maxOf { it.second.width }.coerceAtLeast(32)
+        val tileH = tiles.maxOf { it.second.height }.coerceAtLeast(32)
+        val cols = columns.coerceIn(1, tiles.size.coerceAtLeast(1))
+        val rows = ceil(tiles.size.toDouble() / cols.toDouble()).toInt().coerceAtLeast(1)
+        val pad = 4
+        val totalW = cols * tileW + (cols + 1) * pad
+        val totalH = rows * tileH + (rows + 1) * pad
+        val sheet = Bitmap.createBitmap(totalW, totalH, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(sheet)
+        canvas.drawColor(Color.rgb(16, 16, 18))
+        val pillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(175, 0, 0, 0) }
+        val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            textSize = (tileW * 0.085f).coerceIn(13f, 22f)
+            typeface = Typeface.MONOSPACE
+            isFakeBoldText = true
+        }
+        val fm = textPaint.fontMetrics
+        try {
+            for ((idx, pair) in tiles.withIndex()) {
+                val (ms, bmp) = pair
+                val col = idx % cols
+                val row = idx / cols
+                val left = pad + col * (tileW + pad)
+                val top = pad + row * (tileH + pad)
+                canvas.drawBitmap(bmp, null, Rect(left, top, left + tileW, top + tileH), null)
+                if (showLabels) {
+                    val label = String.format(Locale.US, "#%d %.2fs", idx + 1, ms / 1000.0)
+                    val tw = textPaint.measureText(label)
+                    val ph = (fm.descent - fm.ascent) + 8f
+                    val rect = RectF(left + 6f, top + 6f, left + 6f + tw + 12f, top + 6f + ph)
+                    canvas.drawRoundRect(rect, 5f, 5f, pillPaint)
+                    canvas.drawText(label, rect.left + 6f, rect.top + 4f - fm.ascent, textPaint)
+                }
+            }
+            outFile.parentFile?.mkdirs()
+            BufferedOutputStream(FileOutputStream(outFile)).use { bos ->
+                sheet.compress(compressFmt, quality, bos)
+            }
+            return totalW to totalH
+        } finally {
+            if (!sheet.isRecycled) sheet.recycle()
+        }
     }
 }

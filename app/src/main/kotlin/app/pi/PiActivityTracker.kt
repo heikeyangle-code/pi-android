@@ -9,7 +9,7 @@ import java.lang.ref.WeakReference
  * Tracks the current foreground [Activity] via official [Application.ActivityLifecycleCallbacks]
  * using a [WeakReference] so Activity instances are never leaked.
  *
- * Used by offscreen hardware-accelerated renderers ([app.pi.bridge.GpuRenderEngine],
+ * Used by offscreen hardware-accelerated renderers ([app.pi.bridge.studio.PiStudioEngine],
  * [app.pi.bridge.HeadlessBrowserEngine]) that need a window-capable context to host a
  * [android.app.Presentation] on a [android.hardware.display.VirtualDisplay].
  */

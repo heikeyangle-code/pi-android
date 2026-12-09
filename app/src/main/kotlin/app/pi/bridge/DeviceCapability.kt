@@ -16,21 +16,21 @@ enum class DeviceCapability(
     MediaLibrary(
         id = "media_library",
         title = "相册与素材库",
-        summary = "MediaStore 检索相册图片/视频/音频、轨道元数据探测、抽关键帧与写入相册",
+        summary = "MediaStore 筛选检索相册、轨道探测、EXIF 编辑、抽帧/接触表/时间轴条、分镜/异常扫描、BS.1770-5 音频分析与写入相册",
         defaultEnabled = false,
     ),
 
     VideoEngine(
         id = "video_engine",
-        title = "硬件视频剪辑",
-        summary = "Media3 Transformer 硬件裁剪拼接、静图转视频、叠字/贴纸、多轨混音淡入淡出与 GPU 滤镜",
+        title = "硬件视频引擎（Studio）",
+        summary = "Media3 1.11 四级零拷贝硬件引擎：智能无损直通、单遍 GPU 调色/转场、RenderNode 字幕、Lottie 与 HyperFrames 合成",
         defaultEnabled = false,
     ),
 
     GpuRenderer(
         id = "gpu_renderer",
-        title = "GPU 与网页渲染",
-        summary = "持久化硬件 WebView 浏览器、HTML/SVG/WebGL 逐帧出图录视频与 AGSL 着色器渲染",
+        title = "无头浏览器与网页引擎",
+        summary = "持久化硬件 WebView 无头浏览器（Cookie/网络抓包/长截图/PDF）与 HTML/CSS/SVG/WebGL 硬件合成",
         defaultEnabled = false,
     ),
 

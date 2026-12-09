@@ -3,10 +3,10 @@ package app.pi.ui
 import android.content.ComponentCallbacks2
 import app.pi.PiApplication
 import app.pi.bridge.DeviceShizuku
-import app.pi.bridge.GpuRenderEngine
 import app.pi.bridge.HeadlessBrowserEngine
 import app.pi.bridge.PiAnimatedImages
 import app.pi.bridge.PiGuestImageTransformer
+import app.pi.bridge.studio.PiStudioEngine
 import app.pi.ui.blocks.ParseCaches
 import app.pi.ui.blocks.PiImageCache
 import app.pi.ui.render.PiRichBlockHeightCache
@@ -52,7 +52,7 @@ internal object PiMemoryTrimmer {
             clearPiMarkdownDocCache()
             clearPiCodeHighlightCache()
             runCatching { HeadlessBrowserEngine.trimMemory(aggressive = false) }
-            runCatching { GpuRenderEngine.trimMemory(aggressive = false) }
+            runCatching { PiStudioEngine.trimMemory(PiApplication.context, aggressive = false) }
         }
         if (
             level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND ||
@@ -70,8 +70,7 @@ internal object PiMemoryTrimmer {
             PiRichBlockHeightCache.clear()
             app.pi.update.AppUpdater.clearCache()
             runCatching { HeadlessBrowserEngine.trimMemory(aggressive = true) }
-            runCatching { GpuRenderEngine.trimMemory(aggressive = true) }
-            runCatching { app.pi.bridge.media.StudioWorkflowTools.trimPreparedAssetCache(PiApplication.context, aggressive = true) }
+            runCatching { PiStudioEngine.trimMemory(PiApplication.context, aggressive = true) }
             runCatching { DeviceShizuku.unbindIfBound(PiApplication.context) }
         }
     }

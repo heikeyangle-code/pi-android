@@ -322,14 +322,14 @@ fun DeviceCapabilityScreen(
                 CapabilityGroupCard(
                     modifier = Modifier.piStagger(index = 2, key = "cap-video-engine", played = played),
                     icon = PiIcons.Clapperboard,
-                    title = tr("硬件视频剪辑", "Hardware Video Engine"),
+                    title = tr("硬件视频引擎（Studio）", "Hardware Studio Engine"),
                     summary = tr(
-                        "Jetpack Media3 Transformer 硬件裁剪拼接、静图转视频、叠字/贴纸、多轨混音与 GLSL GPU 滤镜。",
-                        "Jetpack Media3 Transformer hardware trim/concat, still-to-video, overlays, audio mix, and custom GLSL filters.",
+                        "Jetpack Media3 1.11 四级零拷贝硬编：智能无损直通、GPU 调色/转场、RenderNode 字幕、Lottie 与 HyperFrames 合成。",
+                        "Jetpack Media3 1.11 4-tier zero-copy engine: smart passthrough, GPU grading/transitions, RenderNode captions, Lottie & HyperFrames.",
                     ),
-                    tools = listOf("video_compose"),
+                    tools = listOf("studio", "pimedia CLI"),
                     state = snapshot.videoEngine,
-                    badge = tr("Media3 1.11 · 芯片硬编", "Media3 1.11 · HW Codec"),
+                    badge = tr("Media3 1.11 · 四级零拷贝", "Media3 1.11 · 4-Tier Zero-Copy"),
                     badgeOk = true,
                     onToggle = { enabled ->
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -347,19 +347,15 @@ fun DeviceCapabilityScreen(
                 CapabilityGroupCard(
                     modifier = Modifier.piStagger(index = 3, key = "cap-gpu-renderer", played = played),
                     icon = PiIcons.Sparkles,
-                    title = tr("GPU 与网页渲染", "GPU & Web Renderer"),
+                    title = tr("无头浏览器与网页引擎", "Headless Browser & Web Engine"),
                     summary = tr(
-                        "持久化硬件 WebView 浏览器（支持 Cookie/网络抓包/长截图）、HTML/WebGL 逐帧录视频与 Android 13+ AGSL 着色器。",
-                        "Persistent hardware WebView browser (cookies/network/full-page), HTML/WebGL video render, and Android 13+ AGSL shaders.",
+                        "持久化硬件 WebView 无头浏览器（支持 Cookie/网络抓包/长截图/PDF）与 HyperFrames HTML/SVG/WebGL 硬件合成。",
+                        "Persistent hardware WebView browser (cookies/network/full-page/PDF) and HyperFrames HTML/SVG/WebGL hardware rendering.",
                     ),
-                    tools = listOf("web_browser (deferred)", "web_render (deferred)", "shader_render (deferred)"),
+                    tools = listOf("web_browser (deferred)"),
                     state = snapshot.gpuRenderer,
-                    badge = if (snapshot.agslSupported) {
-                        tr("WebView + AGSL (API ${Build.VERSION.SDK_INT})", "WebView + AGSL (API ${Build.VERSION.SDK_INT})")
-                    } else {
-                        tr("仅 WebView（AGSL 需 Android 13+）", "WebView only (AGSL needs Android 13+)")
-                    },
-                    badgeOk = snapshot.agslSupported,
+                    badge = tr("WebView 硬件加速 (API ${Build.VERSION.SDK_INT})", "Hardware WebView (API ${Build.VERSION.SDK_INT})"),
+                    badgeOk = true,
                     onToggle = { enabled ->
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         store.setEnabled(DeviceCapability.GpuRenderer, enabled)
