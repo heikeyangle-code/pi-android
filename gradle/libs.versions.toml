@@ -7,6 +7,7 @@ kotlin = "2.4.21"
 coroutines = "1.11.0"
 serializationJson = "1.13.0"
 junit = "4.13.2"
+orgJson = "20240303"
 composeBom = "2026.12.00"
 coreKtx = "1.19.1"
 activityCompose = "1.13.0"
@@ -42,6 +43,7 @@ termuxTerminal = "v0.118.1"
 kotlinx-serialization-json = { module = "org.jetbrains.kotlinx:kotlinx-serialization-json", version.ref = "serializationJson" }
 kotlinx-coroutines-core = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-core", version.ref = "coroutines" }
 junit = { module = "junit:junit", version.ref = "junit" }
+org-json = { module = "org.json:json", version.ref = "orgJson" }
 
 # --- android & compose ---
 compose-bom = { module = "androidx.compose:compose-bom", version.ref = "composeBom" }
