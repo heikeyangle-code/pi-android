@@ -2,6 +2,7 @@ package app.pi.bridge
 
 import app.pi.bridge.media.CompositionDraftStore
 import app.pi.bridge.media.MediaAnalyzerEngine
+import app.pi.bridge.studio.PiStudioEngine
 import app.pi.bridge.studio.StudioGpuEffects
 import app.pi.bridge.studio.StudioSmartPlanner
 import app.pi.bridge.studio.StudioTimelineIr
@@ -303,7 +304,7 @@ class StudioV4EngineTest {
         val brHigh = StudioSmartPlanner.resolveTargetBitrate(1080, 1920, 30, "high")
         assertTrue("Expected fast < balanced < high ($brFast < $brBalanced < $brHigh)", brFast < brBalanced && brBalanced < brHigh)
 
-        // Explicit targetSizeMb calculation (with 8% container overhead budget)
+        // Explicit targetSizeMb calculation (with 28% hardware encoder/muxer overhead budget)
         val brTarget = StudioSmartPlanner.resolveTargetBitrate(
             width = 1080,
             height = 1920,
@@ -313,7 +314,7 @@ class StudioV4EngineTest {
             durationMs = 10_000L,
             audioBitrate = 192_000,
         )
-        assertEquals(7_168_000, brTarget)
+        assertEquals(5_568_000, brTarget)
 
         // Small targetSizeMb (0.05 MB over 5s = 80 kbps total) must scale both audio & video down cleanly
         val smallAudio = StudioSmartPlanner.resolveEffectiveAudioBitrate(
@@ -561,5 +562,154 @@ class StudioV4EngineTest {
 
         assertTrue(CompositionDraftStore.isCompositionDraftFile("cut.pi-comp.json"))
         assertTrue(CompositionDraftStore.isCompositionDraftFile("cut.pi-studio.json"))
+    }
+
+    // ------------------------- 5. v4.3.0 QA Regression Coverage ----
+
+    @Test
+    fun `startMs on subsequent clips sets timelineStartMs, outgoing transitions propagate, and all 22 transition types resolve`() {
+        // QA P0 #1 repro: clip2 specifies startMs=1400 + transition fade_black 600ms without endMs/outMs
+        val spec = JSONObject().put(
+            "clips",
+            JSONArray()
+                .put(
+                    JSONObject()
+                        .put("source", "/w/clipB.mp4")
+                        .put("durationMs", 2000),
+                )
+                .put(
+                    JSONObject()
+                        .put("source", "/w/clipBlack.mp4")
+                        .put("startMs", 1400)
+                        .put("durationMs", 2000)
+                        .put("transition", "fade_black")
+                        .put("transitionDurationMs", 600),
+                ),
+        )
+        val ir = StudioTimelineIr.parseTimelineJson(spec)
+        assertFalse("Omitted width/height must mark hasExplicitSize=false", ir.hasExplicitSize)
+        assertEquals(0L, ir.videoClips[1].inMs)
+        assertEquals(1400L, ir.videoClips[1].timelineStartMs)
+        assertTrue(ir.videoClips[1].hasExplicitTimelineStart)
+        assertEquals(3400L, ir.durationMs)
+        assertEquals("fade_black", ir.videoClips[1].transition?.type)
+        assertEquals(600L, ir.videoClips[1].transition?.durationMs)
+
+        // Placing transition on clip[0] must propagate cleanly to clip[1]
+        val outgoingSpec = JSONObject().put(
+            "clips",
+            JSONArray()
+                .put(
+                    JSONObject()
+                        .put("source", "/w/a.mp4")
+                        .put("durationMs", 2000)
+                        .put("transition", "wipe_left")
+                        .put("transitionDurationMs", 500),
+                )
+                .put(
+                    JSONObject()
+                        .put("source", "/w/b.mp4")
+                        .put("durationMs", 2000),
+                ),
+        )
+        val outIr = StudioTimelineIr.parseTimelineJson(outgoingSpec)
+        assertNull("clip[0] outgoing transition should move to clip[1]", outIr.videoClips[0].transition)
+        assertEquals("wipe_left", outIr.videoClips[1].transition?.type)
+        assertEquals(500L, outIr.videoClips[1].transition?.durationMs)
+        assertEquals(1500L, outIr.videoClips[1].timelineStartMs)
+        assertEquals(3500L, outIr.durationMs)
+
+        // All 22 advertised transition types must map to a non-zero shader code & two-lane compositing
+        val all22 = listOf(
+            "fade", "crossfade", "dissolve", "fade_black", "dip_to_black",
+            "fade_white", "dip_to_white", "flash",
+            "wipe_left", "wipe_right", "wipe_up", "wipe_down",
+            "slide_left", "slide_right", "slide_up", "slide_down",
+            "zoom_in", "zoom_out", "circle_open", "circle_close",
+            "blur", "pixelize", "luma_fade",
+        )
+        for (t in all22) {
+            assertTrue("Transition '$t' must have shader code > 0", StudioGpuEffects.transitionCodeFor(t) > 0)
+            assertTrue("Transition '$t' must enable 2-lane compositing", StudioTimelineIr.isTwoLaneTransition(t))
+        }
+    }
+
+    @Test
+    fun `Lottie NDC coordinates preserve center and negatives, yPercent handles both 0-1 and 0-100, and HTML video inherits data-in`() {
+        val spec = JSONObject()
+            .put("width", 1280)
+            .put("height", 720)
+            .put(
+                "clips",
+                JSONArray().put(JSONObject().put("source", "/w/a.mp4").put("durationMs", 3000)),
+            )
+            .put(
+                "subtitles",
+                JSONArray().put(
+                    JSONObject()
+                        .put("yPercent", 80)
+                        .put("cues", JSONArray().put(JSONObject().put("startMs", 0).put("endMs", 1000).put("text", "Hi"))),
+                ),
+            )
+            .put(
+                "lottieOverlays",
+                JSONArray()
+                    .put(JSONObject().put("source", "/w/center.json").put("x", 0.0).put("y", 0.0).put("scale", 0.5))
+                    .put(JSONObject().put("source", "/w/corner.json").put("x", -0.7).put("y", 0.7).put("scale", 0.4)),
+            )
+        val ir = StudioTimelineIr.parseTimelineJson(spec)
+        assertTrue(ir.hasExplicitSize)
+        assertEquals(0.8f, ir.subtitleTracks[0].yFraction, 1e-4f)
+        assertEquals(2, ir.lottieLayers.size)
+        assertEquals(0.0f, ir.lottieLayers[0].anchorX, 1e-4f)
+        assertEquals(0.0f, ir.lottieLayers[0].anchorY, 1e-4f)
+        assertEquals(0.5f, ir.lottieLayers[0].scale, 1e-4f)
+        assertEquals(-0.7f, ir.lottieLayers[1].anchorX, 1e-4f)
+        assertEquals(0.7f, ir.lottieLayers[1].anchorY, 1e-4f)
+
+        // HTML <video> inside a timed .clip inherits parent data-start/data-duration and honors data-in
+        val html = """
+            <!doctype html>
+            <html><body>
+              <div data-composition-id="v" data-width="640" data-height="360" data-duration="3s">
+                <div class="clip" data-start="1s" data-duration="2s">
+                  <video src="/w/src.mp4" data-in="4.5s"></video>
+                </div>
+              </div>
+            </body></html>
+        """.trimIndent()
+        val htmlIr = StudioTimelineIr.compileHyperFramesHtml(html, baseDir = null)
+        assertEquals(1, htmlIr.videoClips.size)
+        assertEquals(1000L, htmlIr.videoClips[0].timelineStartMs)
+        assertEquals(2000L, htmlIr.videoClips[0].durationMs)
+        assertEquals(4500L, htmlIr.videoClips[0].inMs)
+        assertEquals(6500L, htmlIr.videoClips[0].outMs)
+    }
+
+    @Test
+    fun `WebViewPdfExporter parses CSS @page size and margin while allowing explicit spec overrides, and parseVerifyFrameTimes deduplicates`() {
+        val html = """
+            <html><head><style>
+              @page { size: A5 landscape; margin: 15mm; }
+            </style></head><body><h1>Hello</h1></body></html>
+        """.trimIndent()
+        val fromCss = WebViewPdfExporter.parseOptions(JSONObject(), html)
+        assertEquals(595, fromCss.pageWidthPt)
+        assertEquals(420, fromCss.pageHeightPt)
+        assertEquals(43, fromCss.marginPt)
+
+        val overridden = WebViewPdfExporter.parseOptions(
+            JSONObject().put("pageSize", "letter").put("landscape", false).put("marginMm", 5.0),
+            html,
+        )
+        assertEquals(612, overridden.pageWidthPt)
+        assertEquals(792, overridden.pageHeightPt)
+        assertEquals(14, overridden.marginPt)
+
+        val times = PiStudioEngine.parseVerifyFrameTimes(
+            JSONObject().put("verifyFrames", JSONArray().put(500).put(1250).put(1250).put(3000)),
+            durationMs = 3000L,
+        )
+        assertEquals(listOf(500L, 1250L, 2920L), times)
     }
 }

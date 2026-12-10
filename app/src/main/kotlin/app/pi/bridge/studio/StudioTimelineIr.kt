@@ -72,11 +72,33 @@ object StudioTimelineIr {
         val durationMs: Long = 400L,
     )
 
+    val OVERLAP_TRANSITIONS: Set<String> = setOf(
+        "crossfade", "dissolve", "fade", "luma_fade",
+        "wipe", "wipe_left", "wipe_right", "wipe_up", "wipe_down",
+        "slide", "slide_left", "slide_right", "slide_up", "slide_down",
+        "push_left", "push_right", "push_up", "push_down",
+        "zoom", "zoom_in", "zoom_out",
+        "circle_open", "circle_close",
+        "blur", "pixelize",
+    )
+
+    val DIP_TRANSITIONS: Set<String> = setOf(
+        "fade_black", "dip_to_black", "fade_to_black",
+        "fade_white", "dip_to_white", "fade_to_white",
+        "flash",
+    )
+
+    fun isTwoLaneTransition(type: String?): Boolean {
+        val clean = type?.trim()?.lowercase(Locale.US) ?: return false
+        return clean in OVERLAP_TRANSITIONS || clean in DIP_TRANSITIONS
+    }
+
     data class VideoClipIr(
         val id: String,
         val src: String,
         val isImage: Boolean = false,
         val timelineStartMs: Long = 0L,
+        val hasExplicitTimelineStart: Boolean = false,
         val inMs: Long = 0L,
         val outMs: Long? = null,
         val durationMs: Long? = null,
@@ -141,6 +163,9 @@ object StudioTimelineIr {
         val endMs: Long? = null,
         val speed: Float = 1f,
         val rect: NormalizedRect = NormalizedRect(),
+        val anchorX: Float? = null,
+        val anchorY: Float? = null,
+        val scale: Float = 1f,
         val opacity: Float = 1f,
     )
 
@@ -193,6 +218,7 @@ object StudioTimelineIr {
         val variables: Map<String, String> = emptyMap(),
         val issues: List<LintIssue> = emptyList(),
         val sourceKind: String = "timeline",
+        val hasExplicitSize: Boolean = false,
     ) {
         fun hasBlockingErrors(): Boolean = issues.any { it.severity == "error" }
 
@@ -210,7 +236,7 @@ object StudioTimelineIr {
                 feed("S:${s.fontSizePx}:${s.colorArgb}:${s.yFraction}:${s.cues.size}:${s.cues.hashCode()}|")
             }
             for (l in lottieLayers) {
-                feed("L:${l.src}:${l.startMs}:${l.endMs}:${l.speed}:${l.rect}:${l.opacity}|")
+                feed("L:${l.src}:${l.startMs}:${l.endMs}:${l.speed}:${l.rect}:${l.anchorX}:${l.anchorY}:${l.scale}:${l.opacity}|")
             }
             globalColorGrade?.let { feed("G:$it|") }
             assembledHtml?.let { feed("H:${it.length}:${it.hashCode()}|") }
@@ -373,7 +399,7 @@ object StudioTimelineIr {
             sceneCursor = max(sceneCursor, startMs + durMs)
         }
 
-        // Extract <video> elements
+        // Extract <video> elements (supports data-in/in/data-trim-start/data-source-start and parent .clip inheritance)
         val videoClips = ArrayList<VideoClipIr>()
         for ((idx, el) in doc.select("video").withIndex()) {
             val src = el.attr("src").ifBlank { el.selectFirst("source")?.attr("src").orEmpty() }.trim()
@@ -381,10 +407,27 @@ object StudioTimelineIr {
                 issues.add(LintIssue("warning", "empty-video-src", "第 ${idx + 1} 个 <video> 缺少 src 属性。"))
                 continue
             }
-            val startMs = parseDurationMs(el.attr("data-start")) ?: 0L
-            val inMs = parseDurationMs(el.attr("data-in")) ?: parseDurationMs(el.attr("data-trim-start")) ?: 0L
-            val outMs = parseDurationMs(el.attr("data-out")) ?: parseDurationMs(el.attr("data-trim-end"))
-            val durMs = parseDurationMs(el.attr("data-duration")) ?: outMs?.let { (it - inMs).coerceAtLeast(0L) }
+            val parentClip = el.parents().firstOrNull { p ->
+                p != compRoot && (p.hasClass("clip") || p.hasAttr("data-clip-id") || p.hasAttr("data-scene-id"))
+            }
+            fun attrOrParent(vararg names: String): String? {
+                for (name in names) {
+                    val v = el.attr(name).trim()
+                    if (v.isNotEmpty()) return v
+                }
+                if (parentClip != null) {
+                    for (name in names) {
+                        val v = parentClip.attr(name).trim()
+                        if (v.isNotEmpty()) return v
+                    }
+                }
+                return null
+            }
+            val rawStart = attrOrParent("data-start")
+            val startMs = parseDurationMs(rawStart) ?: 0L
+            val inMs = parseDurationMs(attrOrParent("data-in", "in", "data-trim-start", "data-source-start", "data-src-start")) ?: 0L
+            val outMs = parseDurationMs(attrOrParent("data-out", "out", "data-trim-end", "data-source-end", "data-src-end"))
+            val durMs = parseDurationMs(attrOrParent("data-duration")) ?: outMs?.let { (it - inMs).coerceAtLeast(0L) }
             val muted = el.hasAttr("muted") || el.attr("data-muted") == "true" || el.attr("data-has-audio") == "false"
             val vol = el.attr("data-volume").toFloatOrNull()?.coerceIn(0f, 4f) ?: 1f
             val speed = (el.attr("data-speed").ifBlank { el.attr("data-playback-rate") }).toFloatOrNull()?.coerceIn(0.25f, 8f) ?: 1f
@@ -399,6 +442,7 @@ object StudioTimelineIr {
                     src = src,
                     isImage = false,
                     timelineStartMs = startMs,
+                    hasExplicitTimelineStart = rawStart != null,
                     inMs = inMs,
                     outMs = outMs,
                     durationMs = durMs,
@@ -528,6 +572,7 @@ object StudioTimelineIr {
             variables = vars,
             issues = issues,
             sourceKind = "hyperframes_html",
+            hasExplicitSize = true,
         )
     }
 
@@ -540,6 +585,10 @@ object StudioTimelineIr {
     ): TimelineIr {
         val issues = ArrayList<LintIssue>()
         val outObj = spec.optJSONObject("output")
+        val hasExplicitSize = (outObj?.optInt("width", 0)?.let { it > 0 } == true) ||
+            (outObj?.optInt("height", 0)?.let { it > 0 } == true) ||
+            (spec.optInt("width", 0) > 0) ||
+            (spec.optInt("height", 0) > 0)
         val width = alignEven(
             (outObj?.optInt("width", 0)?.takeIf { it > 0 }
                 ?: spec.optInt("width", 0).takeIf { it > 0 }
@@ -570,12 +619,25 @@ object StudioTimelineIr {
                 val isImage = obj.optBoolean("isImage", false) || isImagePath(src)
                 val speed = obj.optDouble("speed", 1.0).toFloat().coerceIn(0.25f, 8f)
 
-                // Trim aliases: inMs / trimStartMs / startMs (schema documents inMs/startMs and outMs/endMs as trim bounds).
-                // Explicit timeline placement uses timelineStartMs (or offsetMs).
+                val hasExplicitTimelineKey = (obj.has("timelineStartMs") && !obj.isNull("timelineStartMs")) ||
+                    (obj.has("offsetMs") && !obj.isNull("offsetMs"))
+                val hasExplicitInKey = (obj.has("inMs") && !obj.isNull("inMs")) ||
+                    (obj.has("trimStartMs") && !obj.isNull("trimStartMs"))
+                val hasTrimEndKey = (obj.has("outMs") && !obj.isNull("outMs")) ||
+                    (obj.has("trimEndMs") && !obj.isNull("trimEndMs")) ||
+                    (obj.has("endMs") && !obj.isNull("endMs"))
+                val hasStartMs = obj.has("startMs") && !obj.isNull("startMs")
+
+                // Disambiguate `startMs`:
+                // - When passed on clip i > 0 WITHOUT endMs/outMs/trimEndMs and WITHOUT timelineStartMs/offsetMs/inMs,
+                //   treat `startMs` as explicit timeline placement (e.g. overlap startMs:1400 on 2nd clip).
+                // - Otherwise (e.g. clip 0 or paired with endMs/outMs), treat `startMs` as source trim inMs.
+                val startMsIsTimelinePlacement = hasStartMs && i > 0 && !hasTrimEndKey && !hasExplicitTimelineKey && !hasExplicitInKey
+
                 val inMs = when {
                     obj.has("inMs") && !obj.isNull("inMs") -> obj.optLong("inMs", 0L)
                     obj.has("trimStartMs") && !obj.isNull("trimStartMs") -> obj.optLong("trimStartMs", 0L)
-                    obj.has("startMs") && !obj.isNull("startMs") -> obj.optLong("startMs", 0L)
+                    hasStartMs && !startMsIsTimelinePlacement -> obj.optLong("startMs", 0L)
                     else -> 0L
                 }.coerceAtLeast(0L)
 
@@ -626,7 +688,7 @@ object StudioTimelineIr {
 
                 val isOverlapTransition = transition != null &&
                     videoClips.isNotEmpty() &&
-                    transition.type in setOf("crossfade", "dissolve", "fade")
+                    isTwoLaneTransition(transition.type)
                 val overlapMs = if (isOverlapTransition && transition != null) {
                     val prevDur = videoClips.last().durationMs ?: 3000L
                     val curDur = durMs ?: 3000L
@@ -635,9 +697,11 @@ object StudioTimelineIr {
                     0L
                 }
 
+                val hasExplicitTimelineStart = hasExplicitTimelineKey || startMsIsTimelinePlacement
                 val timelineStartMs = when {
                     obj.has("timelineStartMs") && !obj.isNull("timelineStartMs") -> obj.optLong("timelineStartMs", cursorMs)
                     obj.has("offsetMs") && !obj.isNull("offsetMs") -> obj.optLong("offsetMs", cursorMs)
+                    startMsIsTimelinePlacement -> obj.optLong("startMs", cursorMs)
                     else -> (cursorMs - overlapMs).coerceAtLeast(0L)
                 }.coerceAtLeast(0L)
 
@@ -652,6 +716,7 @@ object StudioTimelineIr {
                     src = src,
                     isImage = isImage,
                     timelineStartMs = timelineStartMs,
+                    hasExplicitTimelineStart = hasExplicitTimelineStart,
                     inMs = inMs,
                     outMs = outMs,
                     durationMs = durMs,
@@ -669,6 +734,44 @@ object StudioTimelineIr {
                 )
                 videoClips.add(clip)
                 cursorMs = max(cursorMs, clip.timelineStartMs + (durMs ?: 3000L))
+            }
+
+            // Support placing `transition` on the outgoing clip (e.g. clip 0) by propagating it
+            // onto the incoming clip (clip i+1) whenever clip i+1 does not already declare one.
+            if (videoClips.size >= 2) {
+                var propagated = false
+                for (k in 0 until videoClips.size - 1) {
+                    val cur = videoClips[k]
+                    val next = videoClips[k + 1]
+                    if (cur.transition != null && next.transition == null) {
+                        videoClips[k + 1] = next.copy(transition = cur.transition)
+                        if (k == 0) {
+                            videoClips[0] = cur.copy(transition = null)
+                        }
+                        propagated = true
+                    }
+                }
+                if (propagated) {
+                    var recomputedCursor = 0L
+                    for (k in videoClips.indices) {
+                        val c = videoClips[k]
+                        val dur = c.durationMs ?: 3000L
+                        val start = if (k == 0 || c.hasExplicitTimelineStart) {
+                            c.timelineStartMs
+                        } else {
+                            val prevDur = videoClips[k - 1].durationMs ?: 3000L
+                            val ov = if (c.transition != null && isTwoLaneTransition(c.transition.type)) {
+                                minOf(c.transition.durationMs, prevDur / 2L, dur / 2L).coerceAtLeast(0L)
+                            } else {
+                                0L
+                            }
+                            (recomputedCursor - ov).coerceAtLeast(0L)
+                        }
+                        videoClips[k] = c.copy(timelineStartMs = start)
+                        recomputedCursor = max(recomputedCursor, start + dur)
+                    }
+                    cursorMs = recomputedCursor
+                }
             }
         }
 
@@ -738,6 +841,7 @@ object StudioTimelineIr {
             htmlIsStaticPromotable = false,
             issues = issues,
             sourceKind = "timeline",
+            hasExplicitSize = hasExplicitSize,
         )
     }
 
@@ -922,7 +1026,10 @@ object StudioTimelineIr {
     private fun buildSubtitleTrack(obj: JSONObject, cues: List<SubtitleCueIr>): SubtitleTrackIr {
         val yFrac = when {
             obj.has("yFraction") && !obj.isNull("yFraction") -> obj.optDouble("yFraction", 0.86)
-            obj.has("yPercent") && !obj.isNull("yPercent") -> obj.optDouble("yPercent", 86.0) / 100.0
+            obj.has("yPercent") && !obj.isNull("yPercent") -> {
+                val raw = obj.optDouble("yPercent", 86.0)
+                if (raw <= 1.0) raw else raw / 100.0
+            }
             else -> 0.86
         }.toFloat().coerceIn(0.08f, 0.96f)
         return SubtitleTrackIr(
@@ -979,19 +1086,30 @@ object StudioTimelineIr {
                 issues.add(LintIssue("error", "missing-lottie-src", "lottieOverlays[$i] 缺少 source/src/path。"))
                 continue
             }
-            val rect = parseRectJson(obj.optJSONObject("rect")) ?: run {
-                val scale = obj.optDouble("scale", 1.0).toFloat().coerceIn(0.05f, 4f)
+            val explicitRect = parseRectJson(obj.optJSONObject("rect"))
+            val scale = obj.optDouble("scale", 1.0).toFloat().coerceIn(0.05f, 4f)
+            val anchorX: Float?
+            val anchorY: Float?
+            val rect: NormalizedRect
+            if (explicitRect != null) {
+                anchorX = null
+                anchorY = null
+                rect = explicitRect
+            } else {
+                // Media3 NDC anchor coordinates: x in [-1, 1] (0 = center, -1 = left, +1 = right),
+                // y in [-1, 1] (0 = center, -1 = bottom, +1 = top).
+                val ax = obj.optDouble("x", 0.0).toFloat().coerceIn(-1f, 1f)
+                val ay = obj.optDouble("y", 0.0).toFloat().coerceIn(-1f, 1f)
                 val w = obj.optDouble("w", obj.optDouble("width", scale.toDouble())).toFloat().coerceIn(0.05f, 4f)
                 val h = obj.optDouble("h", obj.optDouble("height", scale.toDouble())).toFloat().coerceIn(0.05f, 4f)
-                val hasXY = obj.has("x") || obj.has("y")
-                if (hasXY) {
-                    // Schema documents x,y in 0..1 as anchor/center position
-                    val cx = obj.optDouble("x", 0.5).toFloat().coerceIn(0f, 1f)
-                    val cy = obj.optDouble("y", 0.5).toFloat().coerceIn(0f, 1f)
-                    NormalizedRect(x = (cx - w * 0.5f).coerceIn(0f, 1f), y = (cy - h * 0.5f).coerceIn(0f, 1f), w = w, h = h)
-                } else {
-                    NormalizedRect(x = (0.5f - w * 0.5f).coerceIn(0f, 1f), y = (0.5f - h * 0.5f).coerceIn(0f, 1f), w = w, h = h)
-                }
+                anchorX = ax
+                anchorY = ay
+                rect = NormalizedRect(
+                    x = ((ax + 1f) * 0.5f - w * 0.5f).coerceIn(0f, 1f),
+                    y = ((1f - ay) * 0.5f - h * 0.5f).coerceIn(0f, 1f),
+                    w = w,
+                    h = h,
+                )
             }
             out.add(
                 LottieLayerIr(
@@ -1000,6 +1118,9 @@ object StudioTimelineIr {
                     endMs = obj.optLong("endMs", -1L).takeIf { it > 0L },
                     speed = obj.optDouble("speed", 1.0).toFloat().coerceIn(0.1f, 16f),
                     rect = rect,
+                    anchorX = anchorX,
+                    anchorY = anchorY,
+                    scale = scale,
                     opacity = obj.optDouble("opacity", 1.0).toFloat().coerceIn(0f, 1f),
                 ),
             )

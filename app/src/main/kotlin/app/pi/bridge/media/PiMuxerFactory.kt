@@ -138,13 +138,21 @@ object PiMuxerFactory {
 
     /**
      * Creates the official Media3 [Muxer.Factory] for any Transformer-backed container (all except `wav`).
+     * On lossless MP4 passthrough, return [InAppMp4Muxer.Factory] directly because transmux preserves
+     * source `colr` atoms verbatim and Media3 requires `InAppMp4Muxer.Factory` for edit-list trim checks.
      */
-    fun createTransformerMuxerFactory(container: OutputContainer): Muxer.Factory = when (container) {
-        OutputContainer.MP4 ->
+    fun createTransformerMuxerFactory(
+        container: OutputContainer,
+        isPassthrough: Boolean = false,
+    ): Muxer.Factory = when (container) {
+        OutputContainer.MP4 -> if (isPassthrough) {
+            InAppMp4Muxer.Factory().setAttemptStreamableOutputEnabled(true)
+        } else {
             FormatSanitizingMuxerFactory(
                 delegate = InAppMp4Muxer.Factory().setAttemptStreamableOutputEnabled(true),
                 formatSanitizer = ::sanitizeMp4TrackFormat,
             )
+        }
         OutputContainer.M4A ->
             InAppMp4Muxer.Factory().setAttemptStreamableOutputEnabled(false)
         OutputContainer.FMP4 ->

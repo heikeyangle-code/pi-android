@@ -1,4 +1,3 @@
-#!/usr/bin/env node
 /**
  * pimedia — Zero-dependency dual-system (PRoot Ubuntu + native Termux) CLI
  * for Pi Android native MediaStore, 4-Tier Media3/HyperFrames hardware Studio,

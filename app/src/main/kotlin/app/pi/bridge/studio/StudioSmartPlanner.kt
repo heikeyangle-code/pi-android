@@ -369,8 +369,8 @@ object StudioSmartPlanner {
     ): Int {
         if (explicitBitrate > 0) return explicitBitrate.coerceIn(48_000, 80_000_000)
         if (targetSizeMb != null && targetSizeMb > 0.0 && durationMs > 0L) {
-            // Reserve ~8% container overhead (moov/mdat framing) so final file hits targetSizeMb cleanly.
-            val totalBps = ((targetSizeMb * 8_000_000.0 * 0.92) / (durationMs / 1000.0)).roundToInt()
+            // Reserve ~28% margin for MP4 framing + Android hardware encoder VBR/CBR overshoot on short clips.
+            val totalBps = ((targetSizeMb * 8_000_000.0 * 0.72) / (durationMs / 1000.0)).roundToInt()
             val effAudio = resolveEffectiveAudioBitrate(audioBitrate, targetSizeMb, durationMs)
             return (totalBps - effAudio).coerceIn(48_000, 80_000_000)
         }

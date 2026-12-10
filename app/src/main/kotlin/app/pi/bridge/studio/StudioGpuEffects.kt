@@ -55,6 +55,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicBooleanArray
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.abs
 import kotlin.math.max
@@ -95,7 +96,12 @@ uniform float uFadeInSec;
 uniform float uFadeOutSec;
 uniform float uDurationSec;
 uniform int uTransitionType;
+uniform float uTransitionDelaySec;
 uniform float uTransitionSec;
+uniform int uOutDipType;
+uniform float uOutDipStartSec;
+uniform float uOutDipEndSec;
+uniform int uPremultiplyAlpha;
 varying vec2 vTexSamplingCoord;
 
 float roundedBoxSdf(vec2 p, vec2 halfSize, float radius) {
@@ -106,25 +112,74 @@ float roundedBoxSdf(vec2 p, vec2 halfSize, float radius) {
 void main() {
     vec2 uv = vTexSamplingCoord;
     float alpha = uOpacity;
+    float inDipMix = 0.0;
+    vec3 inDipColor = vec3(0.0);
+    float blurRadius = 0.0;
+    float lumaFadeEase = -1.0;
 
-    if (uTransitionSec > 0.001 && uTime < uTransitionSec) {
-        float p = clamp(uTime / uTransitionSec, 0.0, 1.0);
-        float ease = p * p * (3.0 - 2.0 * p);
-        if (uTransitionType == 1) {
-            alpha *= ease;
-        } else if (uTransitionType == 2) {
-            float edge = smoothstep(ease - 0.03, ease + 0.03, uv.x);
-            alpha *= (1.0 - edge);
-        } else if (uTransitionType == 3) {
-            float edge = smoothstep(1.0 - ease - 0.03, 1.0 - ease + 0.03, uv.x);
-            alpha *= edge;
-        } else if (uTransitionType == 4) {
-            uv.x = uv.x + (1.0 - ease) * 0.25;
-            alpha *= ease;
-        } else if (uTransitionType == 5) {
-            float scale = mix(1.12, 1.0, ease);
-            uv = (uv - 0.5) * scale + 0.5;
-            alpha *= ease;
+    if (uTransitionType > 0 && uTransitionSec > 0.001) {
+        float tLocal = uTime - uTransitionDelaySec;
+        if (tLocal < uTransitionSec) {
+            float p = clamp(tLocal / uTransitionSec, 0.0, 1.0);
+            float ease = p * p * (3.0 - 2.0 * p);
+            if (uTransitionType == 1) {
+                alpha *= ease;
+            } else if (uTransitionType == 2) {
+                float edge = smoothstep(ease - 0.03, ease + 0.03, uv.x);
+                alpha *= (1.0 - edge);
+            } else if (uTransitionType == 3) {
+                float edge = smoothstep(1.0 - ease - 0.03, 1.0 - ease + 0.03, uv.x);
+                alpha *= edge;
+            } else if (uTransitionType == 4) {
+                float edge = smoothstep(ease - 0.03, ease + 0.03, uv.y);
+                alpha *= (1.0 - edge);
+            } else if (uTransitionType == 5) {
+                float edge = smoothstep(1.0 - ease - 0.03, 1.0 - ease + 0.03, uv.y);
+                alpha *= edge;
+            } else if (uTransitionType == 6) {
+                float sx = uv.x - (1.0 - ease);
+                if (sx < 0.0) { alpha = 0.0; } else { uv.x = sx; }
+            } else if (uTransitionType == 7) {
+                float sx = uv.x + (1.0 - ease);
+                if (sx > 1.0) { alpha = 0.0; } else { uv.x = sx; }
+            } else if (uTransitionType == 8) {
+                float sy = uv.y + (1.0 - ease);
+                if (sy > 1.0) { alpha = 0.0; } else { uv.y = sy; }
+            } else if (uTransitionType == 9) {
+                float sy = uv.y - (1.0 - ease);
+                if (sy < 0.0) { alpha = 0.0; } else { uv.y = sy; }
+            } else if (uTransitionType == 10) {
+                float scale = mix(1.35, 1.0, ease);
+                uv = (uv - 0.5) * scale + 0.5;
+                alpha *= ease;
+            } else if (uTransitionType == 11) {
+                float scale = mix(0.70, 1.0, ease);
+                uv = (uv - 0.5) * scale + 0.5;
+                alpha *= ease;
+            } else if (uTransitionType == 12) {
+                float dist = length(uv - 0.5);
+                float rad = ease * 0.78;
+                alpha *= (1.0 - smoothstep(rad - 0.03, rad + 0.03, dist));
+            } else if (uTransitionType == 13) {
+                float dist = length(uv - 0.5);
+                float rad = (1.0 - ease) * 0.78;
+                alpha *= smoothstep(rad - 0.03, rad + 0.03, dist);
+            } else if (uTransitionType == 14) {
+                blurRadius = (1.0 - ease) * 0.018;
+                alpha *= ease;
+            } else if (uTransitionType == 15) {
+                float cells = mix(14.0, 220.0, ease * ease);
+                uv = (floor(uv * cells) + 0.5) / cells;
+                alpha *= ease;
+            } else if (uTransitionType == 16) {
+                lumaFadeEase = ease;
+            } else if (uTransitionType == 17) {
+                inDipMix = 1.0 - ease;
+                inDipColor = vec3(0.0);
+            } else if (uTransitionType == 18) {
+                inDipMix = 1.0 - ease;
+                inDipColor = vec3(1.0);
+            }
         }
     }
 
@@ -135,8 +190,22 @@ void main() {
         alpha *= clamp((uDurationSec - uTime) / uFadeOutSec, 0.0, 1.0);
     }
 
-    vec4 tex = texture2D(uTexSampler, clamp(uv, 0.0, 1.0));
+    vec2 clampedUv = clamp(uv, 0.0, 1.0);
+    vec4 tex = texture2D(uTexSampler, clampedUv);
     vec3 col = tex.rgb;
+    if (blurRadius > 0.0005) {
+        vec3 acc = col * 0.36;
+        acc += texture2D(uTexSampler, clamp(clampedUv + vec2(blurRadius, 0.0), 0.0, 1.0)).rgb * 0.16;
+        acc += texture2D(uTexSampler, clamp(clampedUv - vec2(blurRadius, 0.0), 0.0, 1.0)).rgb * 0.16;
+        acc += texture2D(uTexSampler, clamp(clampedUv + vec2(0.0, blurRadius), 0.0, 1.0)).rgb * 0.16;
+        acc += texture2D(uTexSampler, clamp(clampedUv - vec2(0.0, blurRadius), 0.0, 1.0)).rgb * 0.16;
+        col = acc;
+    }
+
+    if (lumaFadeEase >= 0.0) {
+        float l = dot(col, vec3(0.2126, 0.7152, 0.0722));
+        alpha *= smoothstep(0.0, 0.25, lumaFadeEase * 1.25 - (1.0 - l));
+    }
 
     if (abs(uExposure) > 0.001) {
         col *= exp2(uExposure);
@@ -159,6 +228,15 @@ void main() {
         float vig = clamp(1.0 - distSq * uVignette * 0.45, 0.0, 1.0);
         col *= vig;
     }
+    if (inDipMix > 0.001) {
+        col = mix(col, inDipColor, clamp(inDipMix, 0.0, 1.0));
+    }
+    if (uOutDipType > 0 && uOutDipEndSec > uOutDipStartSec && uTime >= uOutDipStartSec) {
+        float dp = clamp((uTime - uOutDipStartSec) / (uOutDipEndSec - uOutDipStartSec), 0.0, 1.0);
+        float dease = dp * dp * (3.0 - 2.0 * dp);
+        vec3 dipCol = (uOutDipType == 2) ? vec3(1.0) : vec3(0.0);
+        col = mix(col, dipCol, dease);
+    }
     if (uCornerRadiusPx > 0.5) {
         vec2 px = (uv - 0.5) * uResolution;
         float sdf = roundedBoxSdf(px, uResolution * 0.5, uCornerRadiusPx);
@@ -166,10 +244,36 @@ void main() {
         alpha *= mask;
     }
 
-    col = clamp(col, 0.0, 1.0) * clamp(alpha, 0.0, 1.0);
-    gl_FragColor = vec4(col, tex.a * clamp(alpha, 0.0, 1.0));
+    float finalAlpha = clamp(alpha, 0.0, 1.0);
+    vec3 finalRgb = clamp(col, 0.0, 1.0);
+    if (uPremultiplyAlpha == 1) {
+        finalRgb *= finalAlpha;
+    }
+    gl_FragColor = vec4(finalRgb, tex.a * finalAlpha);
 }
 """
+
+    internal fun transitionCodeFor(type: String?): Int = when (type?.trim()?.lowercase()) {
+        "fade", "crossfade", "dissolve" -> 1
+        "wipe_left", "wipe" -> 2
+        "wipe_right" -> 3
+        "wipe_up" -> 4
+        "wipe_down" -> 5
+        "slide_left", "slide", "push_left" -> 6
+        "slide_right", "push_right" -> 7
+        "slide_up", "push_up" -> 8
+        "slide_down", "push_down" -> 9
+        "zoom", "zoom_in" -> 10
+        "zoom_out" -> 11
+        "circle_open" -> 12
+        "circle_close" -> 13
+        "blur" -> 14
+        "pixelize" -> 15
+        "luma_fade" -> 16
+        "fade_black", "dip_to_black", "fade_to_black" -> 17
+        "fade_white", "dip_to_white", "fade_to_white", "flash" -> 18
+        else -> 0
+    }
 
     class PiUnifiedGlEffect(
         private val grade: StudioTimelineIr.ColorGradeIr = StudioTimelineIr.ColorGradeIr(),
@@ -179,6 +283,11 @@ void main() {
         private val fadeOutMs: Long = 0L,
         private val durationMs: Long = 0L,
         private val transition: StudioTimelineIr.TransitionIr? = null,
+        private val transitionDelayMs: Long = 0L,
+        private val outDipType: Int = 0,
+        private val outDipStartMs: Long = 0L,
+        private val outDipEndMs: Long = 0L,
+        private val premultiplyAlpha: Boolean = true,
     ) : GlEffect {
 
         fun isNoOp(): Boolean =
@@ -187,18 +296,16 @@ void main() {
                 cornerRadiusPx <= 0.5f &&
                 fadeInMs <= 0L &&
                 fadeOutMs <= 0L &&
-                transition == null
+                transitionCodeFor(transition?.type) == 0 &&
+                outDipType == 0
 
         override fun toGlShaderProgram(context: Context, useHdr: Boolean): GlShaderProgram {
-            val transCode = when (transition?.type?.lowercase()) {
-                "fade", "crossfade", "dissolve" -> 1
-                "wipe_left", "wipe" -> 2
-                "wipe_right" -> 3
-                "slide_left", "slide" -> 4
-                "zoom", "zoom_in" -> 5
-                else -> 0
-            }
+            val transCode = transitionCodeFor(transition?.type)
             val transSec = ((transition?.durationMs ?: 0L).coerceAtLeast(0L)) / 1000f
+            val transDelaySec = transitionDelayMs.coerceAtLeast(0L) / 1000f
+            val dipStartSec = outDipStartMs.coerceAtLeast(0L) / 1000f
+            val dipEndSec = outDipEndMs.coerceAtLeast(0L) / 1000f
+            val premulInt = if (premultiplyAlpha) 1 else 0
             return object : BaseGlShaderProgram(useHdr, 2) {
                 private val program = GlProgram(VERTEX_SHADER, UNIFIED_FRAG_SHADER).apply {
                     setBufferAttribute(
@@ -238,7 +345,12 @@ void main() {
                         program.setFloatUniform("uFadeOutSec", fadeOutMs / 1000f)
                         program.setFloatUniform("uDurationSec", durationMs / 1000f)
                         program.setIntUniform("uTransitionType", transCode)
+                        program.setFloatUniform("uTransitionDelaySec", transDelaySec)
                         program.setFloatUniform("uTransitionSec", transSec)
+                        program.setIntUniform("uOutDipType", outDipType)
+                        program.setFloatUniform("uOutDipStartSec", dipStartSec)
+                        program.setFloatUniform("uOutDipEndSec", dipEndSec)
+                        program.setIntUniform("uPremultiplyAlpha", premulInt)
                         program.bindAttributesAndUniforms()
                         GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
                         GlUtil.checkGlError()
@@ -992,9 +1104,13 @@ void main() {
 """
 
     class InPipelineFrameTapEffect(
-        private val targetTimesMs: List<Long>,
+        targetTimesMs: List<Long>,
         private val outputDir: File,
         private val maxWidth: Int = 480,
+        private val preserveResolution: Boolean = false,
+        private val compressFormat: Bitmap.CompressFormat = Bitmap.CompressFormat.JPEG,
+        private val compressQuality: Int = 82,
+        private val explicitOutputFile: File? = null,
     ) : GlEffect {
 
         data class CapturedFrame(
@@ -1005,19 +1121,23 @@ void main() {
             val height: Int,
         )
 
+        val sortedTargets: List<Long> = targetTimesMs.distinct().sorted()
+        private val capturedFlags = AtomicBooleanArray(sortedTargets.size)
         val capturedFrames = CopyOnWriteArrayList<CapturedFrame>()
 
         private val encodeExecutor = Executors.newSingleThreadExecutor { r ->
-            Thread(r, "PiStudioFrameTap").apply { isDaemon = true }
+            Thread({
+                runCatching { android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND) }
+                r.run()
+            }, "PiStudioFrameTap").apply { isDaemon = true }
         }
 
-        fun awaitPendingEncodes(timeoutMs: Long = 3_000L) {
+        fun awaitPendingEncodes(timeoutMs: Long = 5_000L) {
             encodeExecutor.shutdown()
             runCatching { encodeExecutor.awaitTermination(timeoutMs, TimeUnit.MILLISECONDS) }
         }
 
         override fun toGlShaderProgram(context: Context, useHdr: Boolean): GlShaderProgram {
-            val sortedTargets = targetTimesMs.sorted()
             return object : BaseGlShaderProgram(useHdr, 1) {
                 private val program = GlProgram(VERTEX_SHADER, PASSTHROUGH_FRAG_SHADER).apply {
                     setBufferAttribute(
@@ -1028,7 +1148,6 @@ void main() {
                 }
                 private var w = 1
                 private var h = 1
-                private var nextIndex = 0
 
                 override fun configure(inputWidth: Int, inputHeight: Int): Size {
                     w = inputWidth.coerceAtLeast(1)
@@ -1045,29 +1164,34 @@ void main() {
                         GlUtil.checkGlError()
 
                         val nowMs = presentationTimeUs / 1000L
-                        if (nextIndex < sortedTargets.size && nowMs >= sortedTargets[nextIndex]) {
-                            val reqMs = sortedTargets[nextIndex]
-                            nextIndex++
-                            captureCurrentFramebufferAsync(reqMs, nowMs, w, h)
+                        // Share capturedFlags across GL reconfigures so each requested timestamp is captured AT MOST once!
+                        for (i in sortedTargets.indices) {
+                            if (nowMs < sortedTargets[i]) break
+                            if (!capturedFlags.get(i) && capturedFlags.compareAndSet(i, false, true)) {
+                                captureCurrentFramebufferAsync(i, sortedTargets[i], nowMs, w, h)
+                            }
                         }
                     } catch (err: Exception) {
                         throw VideoFrameProcessingException("InPipelineFrameTapEffect draw failed: ${err.message}", err)
                     }
                 }
 
-                private fun captureCurrentFramebufferAsync(reqMs: Long, actualMs: Long, width: Int, height: Int) {
+                private fun captureCurrentFramebufferAsync(targetIdx: Int, reqMs: Long, actualMs: Long, width: Int, height: Int) {
                     val buf = ByteBuffer.allocateDirect(width * height * 4).order(ByteOrder.LITTLE_ENDIAN)
                     GLES20.glReadPixels(0, 0, width, height, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, buf)
                     buf.rewind()
-                    val idx = capturedFrames.size
                     runCatching {
                         encodeExecutor.submit {
                             runCatching {
                                 outputDir.mkdirs()
                                 val rawBmp = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
                                 rawBmp.copyPixelsFromBuffer(buf)
-                                val targetW = min(width, maxWidth).coerceAtLeast(64)
-                                val targetH = ((height.toDouble() * targetW) / width.toDouble()).roundToInt().coerceAtLeast(64)
+                                val targetW = if (preserveResolution) width else min(width, maxWidth).coerceAtLeast(64)
+                                val targetH = if (preserveResolution) {
+                                    height
+                                } else {
+                                    ((height.toDouble() * targetW) / width.toDouble()).roundToInt().coerceAtLeast(64)
+                                }
                                 val matrix = android.graphics.Matrix().apply {
                                     postScale(targetW.toFloat() / width.toFloat(), -targetH.toFloat() / height.toFloat())
                                     postTranslate(0f, targetH.toFloat())
@@ -1076,9 +1200,13 @@ void main() {
                                 Canvas(scaled).drawBitmap(rawBmp, matrix, Paint(Paint.FILTER_BITMAP_FLAG))
                                 rawBmp.recycle()
 
-                                val outFile = File(outputDir, "verify_${idx}_${actualMs}ms.jpg")
+                                val outFile = if (explicitOutputFile != null && sortedTargets.size == 1) {
+                                    explicitOutputFile.also { it.parentFile?.mkdirs() }
+                                } else {
+                                    File(outputDir, "verify_${targetIdx}_${actualMs}ms.jpg")
+                                }
                                 FileOutputStream(outFile).use { fos ->
-                                    scaled.compress(Bitmap.CompressFormat.JPEG, 82, fos)
+                                    scaled.compress(compressFormat, compressQuality, fos)
                                 }
                                 scaled.recycle()
                                 capturedFrames.add(CapturedFrame(reqMs, actualMs, outFile, targetW, targetH))

@@ -753,31 +753,41 @@ internal fun PiMediaPlayerSurface(
     var audioWaveform by remember(file.absolutePath) { mutableStateOf<List<Float>>(emptyList()) }
     var draftHandle by remember(file.absolutePath) { mutableStateOf<CompositionDraftStore.PreviewCompositionHandle?>(null) }
 
-    val player: Player = remember(file.absolutePath) {
-        val audioAttrs = AudioAttributes.Builder()
-            .setUsage(C.USAGE_MEDIA)
-            .setContentType(if (isAudioOnly) C.AUDIO_CONTENT_TYPE_MUSIC else C.AUDIO_CONTENT_TYPE_MOVIE)
-            .build()
-        if (isDraft) {
-            CompositionPlayer.Builder(context.applicationContext)
-                .setAudioAttributes(audioAttrs, true)
+    val playerResult = remember(file.absolutePath) {
+        runCatching<Player> {
+            val audioAttrs = AudioAttributes.Builder()
+                .setUsage(C.USAGE_MEDIA)
+                .setContentType(if (isAudioOnly) C.AUDIO_CONTENT_TYPE_MUSIC else C.AUDIO_CONTENT_TYPE_MOVIE)
                 .build()
-                .apply {
-                    setScrubbingModeEnabled(true)
-                    repeatMode = Player.REPEAT_MODE_OFF
-                    playWhenReady = autoPlay
-                }
-        } else {
-            ExoPlayer.Builder(context.applicationContext)
-                .setAudioAttributes(audioAttrs, true)
-                .setHandleAudioBecomingNoisy(true)
-                .build()
-                .apply {
-                    setMediaItem(MediaItem.fromUri(Uri.fromFile(file)))
-                    repeatMode = Player.REPEAT_MODE_OFF
-                    playWhenReady = autoPlay
-                    prepare()
-                }
+            if (isDraft) {
+                CompositionPlayer.Builder(context.applicationContext)
+                    .setAudioAttributes(audioAttrs, true)
+                    .build()
+                    .apply {
+                        runCatching { setScrubbingModeEnabled(true) }
+                        repeatMode = Player.REPEAT_MODE_OFF
+                        playWhenReady = autoPlay
+                    }
+            } else {
+                ExoPlayer.Builder(context.applicationContext)
+                    .setAudioAttributes(audioAttrs, true)
+                    .setHandleAudioBecomingNoisy(true)
+                    .build()
+                    .apply {
+                        setMediaItem(MediaItem.fromUri(Uri.fromFile(file)))
+                        repeatMode = Player.REPEAT_MODE_OFF
+                        playWhenReady = autoPlay
+                        prepare()
+                    }
+            }
+        }
+    }
+    val player: Player? = playerResult.getOrNull()
+
+    LaunchedEffect(file.absolutePath, playerResult) {
+        playerResult.exceptionOrNull()?.let { err ->
+            isBuffering = false
+            errorMessage = err.message ?: tr("无法初始化媒体播放器", "Unable to initialize media player")
         }
     }
 
@@ -807,10 +817,15 @@ internal fun PiMediaPlayerSurface(
                 if (handle.width > 0 && handle.height > 0) {
                     videoAspect = (handle.width.toFloat() / handle.height.toFloat()).coerceIn(0.4f, 2.5f)
                 }
-                compPlayer.setComposition(handle.composition)
-                compPlayer.prepare()
-                if (autoPlay) compPlayer.play()
+                val attachResult = runCatching {
+                    compPlayer.setComposition(handle.composition)
+                    compPlayer.prepare()
+                    if (autoPlay) compPlayer.play()
+                }
                 isBuffering = false
+                attachResult.onFailure { err ->
+                    errorMessage = err.message ?: tr("无法加载实时合成草稿", "Unable to load live composition draft")
+                }
             }.onFailure { err ->
                 isBuffering = false
                 errorMessage = err.message ?: tr("无法加载实时合成草稿", "Unable to load live composition draft")
@@ -823,6 +838,7 @@ internal fun PiMediaPlayerSurface(
 
     // Load sidecar subtitle for regular video files
     LaunchedEffect(file.absolutePath, player, isAudioOnly, isDraft) {
+        val activePlayer = player ?: return@LaunchedEffect
         if (isAudioOnly || isDraft) return@LaunchedEffect
         val sidecar = withContext(Dispatchers.IO) { findSidecarSubtitle(file) } ?: return@LaunchedEffect
         val subConfig = MediaItem.SubtitleConfiguration.Builder(Uri.fromFile(sidecar.first))
@@ -833,12 +849,14 @@ internal fun PiMediaPlayerSurface(
             .setUri(Uri.fromFile(file))
             .setSubtitleConfigurations(listOf(subConfig))
             .build()
-        val resumePos = player.currentPosition.coerceAtLeast(0L)
-        val wasPlaying = player.playWhenReady
-        player.setMediaItem(itemWithSub, resumePos)
-        player.playWhenReady = wasPlaying
-        player.prepare()
-        hasSubtitles = true
+        runCatching {
+            val resumePos = activePlayer.currentPosition.coerceAtLeast(0L)
+            val wasPlaying = activePlayer.playWhenReady
+            activePlayer.setMediaItem(itemWithSub, resumePos)
+            activePlayer.playWhenReady = wasPlaying
+            activePlayer.prepare()
+            hasSubtitles = true
+        }
     }
 
     // Lazy background waveform extraction for audio-only playback cards (capped at 25 MB & cancellable)
@@ -874,6 +892,13 @@ internal fun PiMediaPlayerSurface(
     }
 
     DisposableEffect(player) {
+        val activePlayer = player
+        if (activePlayer == null) {
+            return@DisposableEffect onDispose {
+                draftHandle?.releaseBitmaps()
+                draftHandle = null
+            }
+        }
         val listener = object : Player.Listener {
             override fun onIsPlayingChanged(playing: Boolean) {
                 isPlaying = playing
@@ -881,7 +906,7 @@ internal fun PiMediaPlayerSurface(
             }
 
             override fun onPlaybackStateChanged(playbackState: Int) {
-                val dur = player.duration
+                val dur = runCatching { activePlayer.duration }.getOrDefault(0L)
                 if (dur > 0L) durationMs = dur
                 isBuffering = playbackState == Player.STATE_BUFFERING
                 isEnded = playbackState == Player.STATE_ENDED
@@ -933,10 +958,10 @@ internal fun PiMediaPlayerSurface(
                 errorMessage = error.message ?: tr("无法播放此媒体文件", "Unable to play this media file")
             }
         }
-        player.addListener(listener)
+        runCatching { activePlayer.addListener(listener) }
         onDispose {
-            player.removeListener(listener)
-            runCatching { player.release() }
+            runCatching { activePlayer.removeListener(listener) }
+            runCatching { activePlayer.release() }
             draftHandle?.releaseBitmaps()
             draftHandle = null
         }
@@ -945,7 +970,7 @@ internal fun PiMediaPlayerSurface(
     DisposableEffect(lifecycleOwner, player) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_PAUSE) {
-                runCatching { player.pause() }
+                runCatching { player?.pause() }
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -953,16 +978,17 @@ internal fun PiMediaPlayerSurface(
     }
 
     LaunchedEffect(player, isPlaying, loopAMs, loopBMs) {
+        val activePlayer = player ?: return@LaunchedEffect
         while (true) {
             if (!isScrubbing) {
-                val cur = player.currentPosition.coerceAtLeast(0L)
-                val dur = player.duration.coerceAtLeast(0L)
+                val cur = runCatching { activePlayer.currentPosition }.getOrDefault(0L).coerceAtLeast(0L)
+                val dur = runCatching { activePlayer.duration }.getOrDefault(0L).coerceAtLeast(0L)
                 positionMs = cur
                 if (dur > 0L) durationMs = dur
                 val a = loopAMs
                 val b = loopBMs
                 if (isPlaying && a != null && b != null && b > a + 100L && cur >= b) {
-                    player.seekTo(a)
+                    runCatching { activePlayer.seekTo(a) }
                     positionMs = a
                 }
             }
@@ -971,37 +997,49 @@ internal fun PiMediaPlayerSurface(
     }
 
     fun togglePlayback() {
+        val activePlayer = player ?: return
         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-        if (player.isPlaying) {
-            player.pause()
-        } else {
-            if (player.playbackState == Player.STATE_ENDED) player.seekTo(0L)
-            player.play()
+        runCatching {
+            if (activePlayer.isPlaying) {
+                activePlayer.pause()
+            } else {
+                if (activePlayer.playbackState == Player.STATE_ENDED) activePlayer.seekTo(0L)
+                activePlayer.play()
+            }
+        }.onFailure { err ->
+            errorMessage = err.message ?: tr("播放控制失败", "Playback control failed")
         }
     }
 
     fun seekBy(deltaMs: Long) {
+        val activePlayer = player ?: return
         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-        val dur = player.duration.coerceAtLeast(durationMs).coerceAtLeast(0L)
-        val target = (player.currentPosition + deltaMs).coerceIn(0L, if (dur > 0L) dur else Long.MAX_VALUE)
-        player.seekTo(target)
-        positionMs = target
-        if (isEnded && target < dur) isEnded = false
+        runCatching {
+            val dur = activePlayer.duration.coerceAtLeast(durationMs).coerceAtLeast(0L)
+            val target = (activePlayer.currentPosition + deltaMs).coerceIn(0L, if (dur > 0L) dur else Long.MAX_VALUE)
+            activePlayer.seekTo(target)
+            positionMs = target
+            if (isEnded && target < dur) isEnded = false
+        }
     }
 
     fun stepFrame(direction: Int) {
+        val activePlayer = player ?: return
         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-        if (player.isPlaying) player.pause()
-        val dur = player.duration.coerceAtLeast(durationMs).coerceAtLeast(0L)
-        val target = (player.currentPosition + direction * frameStepMs).coerceIn(0L, if (dur > 0L) dur else Long.MAX_VALUE)
-        player.seekTo(target)
-        positionMs = target
-        isEnded = false
+        runCatching {
+            if (activePlayer.isPlaying) activePlayer.pause()
+            val dur = activePlayer.duration.coerceAtLeast(durationMs).coerceAtLeast(0L)
+            val target = (activePlayer.currentPosition + direction * frameStepMs).coerceIn(0L, if (dur > 0L) dur else Long.MAX_VALUE)
+            activePlayer.seekTo(target)
+            positionMs = target
+            isEnded = false
+        }
     }
 
     fun cycleAbLoop() {
+        val activePlayer = player ?: return
         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-        val cur = player.currentPosition.coerceAtLeast(0L)
+        val cur = runCatching { activePlayer.currentPosition }.getOrDefault(positionMs).coerceAtLeast(0L)
         when {
             loopAMs == null -> {
                 loopAMs = cur
@@ -1011,7 +1049,7 @@ internal fun PiMediaPlayerSurface(
                 val a = loopAMs!!
                 if (cur > a + 150L) {
                     loopBMs = cur
-                    player.seekTo(a)
+                    runCatching { activePlayer.seekTo(a) }
                     positionMs = a
                 } else {
                     loopAMs = null
@@ -1186,12 +1224,15 @@ internal fun PiMediaPlayerSurface(
                                     ViewGroup.LayoutParams.MATCH_PARENT,
                                     ViewGroup.LayoutParams.MATCH_PARENT,
                                 )
-                                if (player is CompositionPlayer) {
+                                val activePlayer = player
+                                if (activePlayer is CompositionPlayer) {
                                     val surfaceRef = AtomicReference<Surface?>(null)
                                     fun attachSurface(st: SurfaceTexture, w: Int, h: Int) {
                                         val s = Surface(st)
                                         surfaceRef.getAndSet(s)?.let { old -> runCatching { old.release() } }
-                                        player.setVideoSurface(s, Media3Size(w.coerceAtLeast(1), h.coerceAtLeast(1)))
+                                        runCatching {
+                                            activePlayer.setVideoSurface(s, Media3Size(w.coerceAtLeast(1), h.coerceAtLeast(1)))
+                                        }
                                     }
                                     surfaceTextureListener = object : TextureView.SurfaceTextureListener {
                                         override fun onSurfaceTextureAvailable(st: SurfaceTexture, w: Int, h: Int) {
@@ -1199,11 +1240,13 @@ internal fun PiMediaPlayerSurface(
                                         }
                                         override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, w: Int, h: Int) {
                                             surfaceRef.get()?.let { s ->
-                                                player.setVideoSurface(s, Media3Size(w.coerceAtLeast(1), h.coerceAtLeast(1)))
+                                                runCatching {
+                                                    activePlayer.setVideoSurface(s, Media3Size(w.coerceAtLeast(1), h.coerceAtLeast(1)))
+                                                }
                                             }
                                         }
                                         override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
-                                            runCatching { player.clearVideoSurface() }
+                                            runCatching { activePlayer.clearVideoSurface() }
                                             surfaceRef.getAndSet(null)?.let { old -> runCatching { old.release() } }
                                             return true
                                         }
@@ -1213,30 +1256,32 @@ internal fun PiMediaPlayerSurface(
                                         surfaceTexture?.let { st -> attachSurface(st, width, height) }
                                     }
                                     tag = surfaceRef
-                                } else {
-                                    tag = player
-                                    player.setVideoTextureView(this)
+                                } else if (activePlayer != null) {
+                                    tag = activePlayer
+                                    runCatching { activePlayer.setVideoTextureView(this) }
                                 }
                             }
                         },
                         update = { tv ->
-                            if (player !is CompositionPlayer && tv.tag !== player) {
-                                tv.tag = player
-                                player.setVideoTextureView(tv)
+                            val activePlayer = player
+                            if (activePlayer != null && activePlayer !is CompositionPlayer && tv.tag !== activePlayer) {
+                                tv.tag = activePlayer
+                                runCatching { activePlayer.setVideoTextureView(tv) }
                             }
                         },
                         onRelease = { tv ->
                             val prevTag = tv.tag
                             tv.tag = null
-                            if (player is CompositionPlayer) {
+                            val activePlayer = player
+                            if (activePlayer is CompositionPlayer) {
                                 tv.surfaceTextureListener = null
-                                runCatching { player.clearVideoSurface() }
+                                runCatching { activePlayer.clearVideoSurface() }
                                 @Suppress("UNCHECKED_CAST")
                                 (prevTag as? AtomicReference<Surface?>)?.getAndSet(null)?.let { s ->
                                     runCatching { s.release() }
                                 }
-                            } else {
-                                runCatching { player.clearVideoTextureView(tv) }
+                            } else if (activePlayer != null) {
+                                runCatching { activePlayer.clearVideoTextureView(tv) }
                             }
                         },
                         modifier = Modifier.fillMaxSize(),
@@ -1351,7 +1396,7 @@ internal fun PiMediaPlayerSurface(
                     },
                     onValueChangeFinished = {
                         val target = (scrubFraction * safeDur).toLong().coerceIn(0L, safeDur)
-                        player.seekTo(target)
+                        runCatching { player?.seekTo(target) }
                         positionMs = target
                         isScrubbing = false
                     },
@@ -1397,7 +1442,7 @@ internal fun PiMediaPlayerSurface(
                             .clickable(interactionSource = speedInteraction, indication = null) {
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 speedIndex = (speedIndex + 1) % SPEED_STEPS.size
-                                player.setPlaybackSpeed(SPEED_STEPS[speedIndex])
+                                runCatching { player?.setPlaybackSpeed(SPEED_STEPS[speedIndex]) }
                             },
                     ) {
                         Text(
@@ -1488,10 +1533,14 @@ internal fun PiMediaPlayerSurface(
                                     val next = !ccEnabled
                                     ccEnabled = next
                                     if (!next) activeSubtitleText = ""
-                                    player.trackSelectionParameters = player.trackSelectionParameters
-                                        .buildUpon()
-                                        .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, !next)
-                                        .build()
+                                    runCatching {
+                                        player?.let { p ->
+                                            p.trackSelectionParameters = p.trackSelectionParameters
+                                                .buildUpon()
+                                                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, !next)
+                                                .build()
+                                        }
+                                    }
                                 },
                             )
                         }
@@ -1502,7 +1551,7 @@ internal fun PiMediaPlayerSurface(
                             onClick = {
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 muted = !muted
-                                player.volume = if (muted) 0f else 1f
+                                runCatching { player?.volume = if (muted) 0f else 1f }
                             },
                         )
                         if (onExport != null) {

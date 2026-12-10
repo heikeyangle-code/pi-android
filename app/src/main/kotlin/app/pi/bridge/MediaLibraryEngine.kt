@@ -64,8 +64,14 @@ object MediaLibraryEngine {
     private const val INSPECTOR_TIMEOUT_SEC = 10L
     private const val FRAME_TIMEOUT_SEC = 15L
 
-    private val framePool = Executors.newFixedThreadPool(6) { runnable ->
-        Thread(runnable, "pi-media-frames").apply { isDaemon = true }
+    private val framePool = Executors.newFixedThreadPool(3) { runnable ->
+        Thread(
+            {
+                runCatching { android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND) }
+                runnable.run()
+            },
+            "pi-media-frames",
+        ).apply { isDaemon = true }
     }
 
     private val SENSITIVE_EXIF_TAGS = listOf(

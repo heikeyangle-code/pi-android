@@ -21,7 +21,7 @@ import kotlin.math.roundToInt
  */
 internal object WebViewPdfExporter {
 
-    private val mainHandler = Handler(Looper.getMainLooper())
+    private val mainHandler by lazy { Handler(Looper.getMainLooper()) }
 
     data class PdfOptions(
         val pageWidthPt: Int = 595,   // A4 width at 72 dpi
@@ -31,19 +31,80 @@ internal object WebViewPdfExporter {
         val backgroundColor: Int = Color.WHITE,
     )
 
-    fun parseOptions(spec: JSONObject): PdfOptions {
-        val paper = spec.optString("pageSize", "a4").trim().lowercase()
-        val (baseW, baseH) = when (paper) {
-            "letter" -> 612 to 792
-            "legal" -> 612 to 1008
-            "a3" -> 842 to 1191
-            "a5" -> 420 to 595
+    private val CSS_PAGE_BLOCK_REGEX = Regex("""@page\s*\{([^}]*)\}""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+    private val CSS_SIZE_PROP_REGEX = Regex("""\bsize\s*:\s*([^;]+);?""", RegexOption.IGNORE_CASE)
+    private val CSS_MARGIN_PROP_REGEX = Regex("""\bmargin\s*:\s*([0-9.]+)\s*(mm|cm|in|pt|px)\b""", RegexOption.IGNORE_CASE)
+
+    fun parseOptions(spec: JSONObject, htmlContent: String? = null): PdfOptions {
+        var cssPaper: String? = null
+        var cssLandscape: Boolean? = null
+        var cssWidthPt: Int? = null
+        var cssHeightPt: Int? = null
+        var cssMarginMm: Double? = null
+
+        if (!htmlContent.isNullOrBlank()) {
+            val pageMatch = CSS_PAGE_BLOCK_REGEX.find(htmlContent)
+            val body = pageMatch?.groupValues?.getOrNull(1)
+            if (body != null) {
+                CSS_SIZE_PROP_REGEX.find(body)?.groupValues?.getOrNull(1)?.trim()?.lowercase()?.let { rawSize ->
+                    val tokens = rawSize.split(Regex("\\s+")).filter { it.isNotEmpty() }
+                    if (tokens.contains("landscape")) cssLandscape = true
+                    else if (tokens.contains("portrait")) cssLandscape = false
+                    val named = tokens.firstOrNull { it in setOf("a3", "a4", "a5", "letter", "legal") }
+                    if (named != null) {
+                        cssPaper = named
+                    } else if (tokens.size >= 2) {
+                        val wPt = parseCssLengthPt(tokens[0])
+                        val hPt = parseCssLengthPt(tokens[1])
+                        if (wPt != null && hPt != null) {
+                            cssWidthPt = wPt
+                            cssHeightPt = hPt
+                        }
+                    }
+                }
+                CSS_MARGIN_PROP_REGEX.find(body)?.let { m ->
+                    val v = m.groupValues[1].toDoubleOrNull()
+                    val u = m.groupValues[2].lowercase()
+                    if (v != null) {
+                        cssMarginMm = when (u) {
+                            "mm" -> v
+                            "cm" -> v * 10.0
+                            "in" -> v * 25.4
+                            "pt" -> v * 25.4 / 72.0
+                            "px" -> v * 25.4 / 96.0
+                            else -> v
+                        }
+                    }
+                }
+            }
+        }
+
+        val hasExplicitPaper = spec.has("pageSize") && spec.optString("pageSize", "").isNotBlank()
+        val hasExplicitLandscape = spec.has("landscape")
+        val hasExplicitMargin = spec.has("marginMm")
+
+        val paper = if (hasExplicitPaper) {
+            spec.optString("pageSize", "a4").trim().lowercase()
+        } else {
+            cssPaper ?: "a4"
+        }
+        val (baseW, baseH) = when {
+            !hasExplicitPaper && cssWidthPt != null && cssHeightPt != null -> cssWidthPt!! to cssHeightPt!!
+            paper == "letter" -> 612 to 792
+            paper == "legal" -> 612 to 1008
+            paper == "a3" -> 842 to 1191
+            paper == "a5" -> 420 to 595
             else -> 595 to 842
         }
-        val landscape = spec.optBoolean("landscape", false)
-        val rawW = spec.optInt("pageWidthPt", if (landscape) baseH else baseW).coerceIn(144, 2400)
-        val rawH = spec.optInt("pageHeightPt", if (landscape) baseW else baseH).coerceIn(144, 3400)
-        val marginMm = spec.optDouble("marginMm", 10.0).coerceIn(0.0, 50.0)
+        val landscape = if (hasExplicitLandscape) {
+            spec.optBoolean("landscape", false)
+        } else {
+            cssLandscape ?: false
+        }
+        val useSwap = landscape && baseW < baseH
+        val rawW = spec.optInt("pageWidthPt", if (useSwap) baseH else baseW).coerceIn(144, 2400)
+        val rawH = spec.optInt("pageHeightPt", if (useSwap) baseW else baseH).coerceIn(144, 3400)
+        val marginMm = (if (hasExplicitMargin) spec.optDouble("marginMm", 10.0) else (cssMarginMm ?: 10.0)).coerceIn(0.0, 50.0)
         val marginPt = (marginMm * 72.0 / 25.4).roundToInt().coerceIn(0, minOf(rawW, rawH) / 4)
         val maxPages = spec.optInt("maxPages", 30).coerceIn(1, 100)
         return PdfOptions(
@@ -52,6 +113,20 @@ internal object WebViewPdfExporter {
             marginPt = marginPt,
             maxPages = maxPages,
         )
+    }
+
+    private fun parseCssLengthPt(token: String): Int? {
+        val m = Regex("""^([0-9.]+)(mm|cm|in|pt|px)$""").find(token.trim().lowercase()) ?: return null
+        val v = m.groupValues[1].toDoubleOrNull() ?: return null
+        val pt = when (m.groupValues[2]) {
+            "mm" -> v * 72.0 / 25.4
+            "cm" -> v * 720.0 / 25.4
+            "in" -> v * 72.0
+            "pt" -> v
+            "px" -> v * 72.0 / 96.0
+            else -> return null
+        }
+        return pt.roundToInt().takeIf { it in 144..3400 }
     }
 
     /**

@@ -31,7 +31,7 @@ object DeviceBridgeController {
 
     private const val MEDIA_ASSETS_ROOT = "pi-media-v2"
     private const val MEDIA_V4_STAMP_NAME = ".pi-media-v4.stamp"
-    private const val MEDIA_V4_STAMP_VALUE = "v4.2.0"
+    private const val MEDIA_V4_STAMP_VALUE = "v4.3.0"
 
     private val CORE_MEDIA_SKILLS: List<String> = listOf(
         "android-media",
@@ -47,7 +47,13 @@ object DeviceBridgeController {
     )
 
     private val stageExecutor = Executors.newSingleThreadExecutor { r ->
-        Thread(r, "PiMediaAssetsStage").apply { isDaemon = true }
+        Thread(
+            {
+                runCatching { android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND) }
+                r.run()
+            },
+            "PiMediaAssetsStage",
+        ).apply { isDaemon = true }
     }
 
     @Volatile
@@ -283,8 +289,15 @@ object DeviceBridgeController {
             if (binDir != null && (binDir.isDirectory || binDir.mkdirs())) {
                 val wrapperFile = File(binDir, "pimedia")
                 val wrapperBody = buildPimediaWrapperScript(layout)
-                val needsWrite = !wrapperFile.isFile || runCatching { wrapperFile.readText() != wrapperBody }.getOrDefault(true)
+                val isSymlink = runCatching {
+                    wrapperFile.canonicalFile != File(binDir.canonicalFile, wrapperFile.name)
+                }.getOrDefault(false)
+                val needsWrite = isSymlink ||
+                    !wrapperFile.isFile ||
+                    runCatching { wrapperFile.readText() != wrapperBody }.getOrDefault(true)
                 if (needsWrite) {
+                    // Unlink first so stale symlinks from older releases are replaced instead of followed.
+                    runCatching { wrapperFile.delete() }
                     wrapperFile.writeText(wrapperBody, Charsets.UTF_8)
                     wrapperFile.setExecutable(true, false)
                 }
@@ -359,7 +372,8 @@ object DeviceBridgeController {
             GuestSystem.Ubuntu -> "/bin/sh"
             GuestSystem.Termux -> {
                 val prefix = layout.guestNode.substringBeforeLast("/bin/", missingDelimiterValue = "")
-                if (prefix.isNotEmpty()) "$prefix/bin/sh" else "/system/bin/sh"
+                val termuxSh = if (prefix.isNotEmpty()) "$prefix/bin/sh" else ""
+                if (termuxSh.isNotEmpty() && File(termuxSh).isFile) termuxSh else "/system/bin/sh"
             }
         }
         return buildPimediaWrapperScript(

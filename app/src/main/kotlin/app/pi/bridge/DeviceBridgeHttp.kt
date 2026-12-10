@@ -129,11 +129,17 @@ class DeviceBridgeHttpServer(
 ) {
     private var serverSocket: ServerSocket? = null
     private val running = AtomicBoolean(false)
-    private val controlPool = Executors.newFixedThreadPool(8) { runnable ->
+    private val controlPool = Executors.newFixedThreadPool(4) { runnable ->
         Thread(runnable, "pi-device-bridge-ctrl").apply { isDaemon = true }
     }
-    private val pool = Executors.newFixedThreadPool(12) { runnable ->
-        Thread(runnable, "pi-device-bridge").apply { isDaemon = true }
+    private val pool = Executors.newFixedThreadPool(6) { runnable ->
+        Thread(
+            {
+                runCatching { android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND) }
+                runnable.run()
+            },
+            "pi-device-bridge",
+        ).apply { isDaemon = true }
     }
     private val requestCounter = AtomicInteger(0)
     private var acceptThread: Thread? = null
