@@ -55,7 +55,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicBooleanArray
+import java.util.concurrent.atomic.AtomicIntegerArray
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.abs
 import kotlin.math.max
@@ -1122,7 +1122,7 @@ void main() {
         )
 
         val sortedTargets: List<Long> = targetTimesMs.distinct().sorted()
-        private val capturedFlags = AtomicBooleanArray(sortedTargets.size)
+        private val capturedFlags = AtomicIntegerArray(sortedTargets.size)
         val capturedFrames = CopyOnWriteArrayList<CapturedFrame>()
 
         private val encodeExecutor = Executors.newSingleThreadExecutor { r ->
@@ -1167,7 +1167,7 @@ void main() {
                         // Share capturedFlags across GL reconfigures so each requested timestamp is captured AT MOST once!
                         for (i in sortedTargets.indices) {
                             if (nowMs < sortedTargets[i]) break
-                            if (!capturedFlags.get(i) && capturedFlags.compareAndSet(i, false, true)) {
+                            if (capturedFlags.get(i) == 0 && capturedFlags.compareAndSet(i, 0, 1)) {
                                 captureCurrentFramebufferAsync(i, sortedTargets[i], nowMs, w, h)
                             }
                         }
