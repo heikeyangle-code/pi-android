@@ -661,11 +661,11 @@ class StudioV4EngineTest {
         assertTrue(ir.hasExplicitSize)
         assertEquals(0.8f, ir.subtitleTracks[0].yFraction, 1e-4f)
         assertEquals(2, ir.lottieLayers.size)
-        assertEquals(0.0f, ir.lottieLayers[0].anchorX, 1e-4f)
-        assertEquals(0.0f, ir.lottieLayers[0].anchorY, 1e-4f)
+        assertEquals(0.0f, ir.lottieLayers[0].anchorX!!, 1e-4f)
+        assertEquals(0.0f, ir.lottieLayers[0].anchorY!!, 1e-4f)
         assertEquals(0.5f, ir.lottieLayers[0].scale, 1e-4f)
-        assertEquals(-0.7f, ir.lottieLayers[1].anchorX, 1e-4f)
-        assertEquals(0.7f, ir.lottieLayers[1].anchorY, 1e-4f)
+        assertEquals(-0.7f, ir.lottieLayers[1].anchorX!!, 1e-4f)
+        assertEquals(0.7f, ir.lottieLayers[1].anchorY!!, 1e-4f)
 
         // HTML <video> inside a timed .clip inherits parent data-start/data-duration and honors data-in
         val html = """
