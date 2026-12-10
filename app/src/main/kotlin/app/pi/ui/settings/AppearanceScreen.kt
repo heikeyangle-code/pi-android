@@ -1740,7 +1740,7 @@ private fun InlineSegmentRow(
 ) {
     val isDark = PiTheme.isDark
     val trackBg = if (isDark) MaterialTheme.colorScheme.surfaceContainerLow else MaterialTheme.colorScheme.surfaceContainer
-    val activeBg = if (isDark) MaterialTheme.colorScheme.surfaceContainerHighest else Color.White
+    val activeBg = if (isDark) MaterialTheme.colorScheme.surfaceContainerHighest else MaterialTheme.colorScheme.surfaceContainerLowest
     val trackBorder = MaterialTheme.colorScheme.outlineVariant.copy(alpha = if (isDark) 0.55f else 0.72f)
     val activeBorder = MaterialTheme.colorScheme.outlineVariant.copy(alpha = if (isDark) 0.75f else 0.90f)
     Column(

@@ -1,30 +1,89 @@
 package app.pi.ui.theme
 
 import androidx.compose.ui.graphics.Color
+import kotlin.math.PI
+import kotlin.math.atan2
+import kotlin.math.hypot
 
 /**
- * WCAG contrast maths, used only to derive the corrected text tokens in
- * [PiPalette]'s body.
+ * Perceptual OKLab / OKLCH color operations and WCAG 2.x contrast mathematics.
  *
- * **Why a correction exists at all.** pi's theme files are the single source of
- * truth for colour (`docs/pi-android-ui-spec.md` §2.1, `:70-72`), and this app
- * keeps every one of their 56 tokens verbatim — `PiPalette`'s values are pi's
- * `dark.json` / `light.json` byte for byte. But a terminal prints one glyph per
- * cell on a background it does not own, while a phone paints 13–15 sp body text
- * on a surface the palette *does* choose, and §9 (`:831`) states the floor
- * outright: “正文 ≥4.5:1，元信息 ≥3:1”. §2.1 (`:98`) adds the one case it expects
- * the app to fix by hand: “`muted` 在浅色主题下需微调（pi 的 light 主题这项偏弱，App
- * 要给一个修正档）”.
- *
- * The resolution is the spec's own wording — *保真 + 一个修正档*: the token stays
- * pi's, and a derived variant is used **only** where that token is painted as
- * text on a surface, lifting it just far enough to clear the floor. Nothing here
- * runs in a loop over a palette; each derived value is computed once per
- * `PiPalette` instance (see the body of that class) and is excluded from
- * `equals`/`copy`, so an imported theme is not rewritten and no call site pays a
- * per-frame cost.
+ * All surface elevation, tinting, and contrast-lifting in Pi Android runs through
+ * Björn Ottosson's OKLab space ([PiOkhsl]) rather than raw sRGB `lerp`, so:
+ *  - dark colored canvases (Solarized teal, Rosé Pine plum, Nord glacier, Claude warm ink)
+ *    lift smoothly along their own hue instead of turning muddy grey;
+ *  - warm paper light canvases (Flexoki, Solarized Light, Gruvbox, Kanagawa Lotus) preserve
+ *    their paper warmth instead of bleaching into cold `#FFFFFF`;
+ *  - contrast lifting ([PiContrast.ensure]) adjusts perceptual lightness at constant hue
+ *    instead of twisting reds into pink or blues into purple.
  */
 internal object PiContrast {
+
+    /** Convert an opaque Compose [Color] into 8-bit [Rgb]. */
+    fun toRgb(color: Color): Rgb = Rgb(
+        r = Math.round(color.red.coerceIn(0f, 1f) * 255f),
+        g = Math.round(color.green.coerceIn(0f, 1f) * 255f),
+        b = Math.round(color.blue.coerceIn(0f, 1f) * 255f),
+    )
+
+    /** Convert 8-bit [Rgb] into a Compose [Color] with optional [alpha]. */
+    fun toColor(rgb: Rgb, alpha: Float = 1f): Color = Color(
+        red = rgb.r / 255f,
+        green = rgb.g / 255f,
+        blue = rgb.b / 255f,
+        alpha = alpha.coerceIn(0f, 1f),
+    )
+
+    /**
+     * Perceptually uniform blend between [from] and [to] in OKLab space.
+     * Avoids muddy desaturated intermediates and hue drift that sRGB `lerp` produces.
+     */
+    fun mixOklab(from: Color, to: Color, fraction: Float): Color {
+        val t = fraction.coerceIn(0f, 1f).toDouble()
+        if (t <= 0.0) return from
+        if (t >= 1.0) return to
+        val a = rgbToOklab(toRgb(from))
+        val b = rgbToOklab(toRgb(to))
+        val mixed = OkLab(
+            l = a.l + (b.l - a.l) * t,
+            a = a.a + (b.a - a.a) * t,
+            b = a.b + (b.b - a.b) * t,
+        )
+        val outAlpha = from.alpha + (to.alpha - from.alpha) * fraction.coerceIn(0f, 1f)
+        val c = hypot(mixed.a, mixed.b)
+        val rgb = if (c < 1e-6) {
+            linearSrgbToRgb(oklabToLinearSrgb(OkLab(mixed.l.coerceIn(0.0, 1.0), 0.0, 0.0)))
+        } else {
+            val hue = (atan2(mixed.b, mixed.a) * 180.0 / PI + 360.0) % 360.0
+            oklchToRgb(mixed.l.coerceIn(0.0, 1.0), c, hue)
+        }
+        return toColor(rgb, outAlpha)
+    }
+
+    /**
+     * Shift the perceptual OKLab lightness of [color] by [deltaL] (positive = brighter,
+     * negative = deeper) while scaling chroma by [chromaScale] and gamut-mapping cleanly
+     * at constant hue via [oklchToRgb].
+     */
+    fun shiftOklabLightness(
+        color: Color,
+        deltaL: Double,
+        chromaScale: Double = 1.0,
+    ): Color {
+        val lab = rgbToOklab(toRgb(color))
+        val targetL = (lab.l + deltaL).coerceIn(0.0, 1.0)
+        val chroma = hypot(lab.a, lab.b) * chromaScale.coerceAtLeast(0.0)
+        val rgb = if (chroma < 1e-6 || targetL <= 0.0 || targetL >= 1.0) {
+            linearSrgbToRgb(oklabToLinearSrgb(OkLab(targetL, 0.0, 0.0)))
+        } else {
+            val hue = (atan2(lab.b, lab.a) * 180.0 / PI + 360.0) % 360.0
+            oklchToRgb(targetL, chroma, hue)
+        }
+        return toColor(rgb, color.alpha)
+    }
+
+    /** Perceptual OKLab lightness `0.0 .. 1.0` of [color]. */
+    fun oklabLightness(color: Color): Double = rgbToOklab(toRgb(color)).l
 
     /** WCAG 2.x relative luminance of [color]. */
     fun luminance(color: Color): Double {
@@ -44,25 +103,52 @@ internal object PiContrast {
     }
 
     /**
-     * [foreground] moved toward the end of the luminance range that the
-     * [background] is *not* on, until [minimum] is met — 1 % of the way at a
-     * time, at most 100 steps, so the result is deterministic and the untouched
-     * token is returned whenever it already passes.
+     * Lift [foreground] in OKLCH space at constant hue until WCAG contrast against [background]
+     * reaches [minimum].
      *
-     * Blending toward white on a dark surface (and toward black on a light one)
-     * is what keeps the hue recognisable: pi's greys stay grey, and a semantic
-     * colour that needs lifting stays the same colour family. A token that cannot
-     * reach [minimum] at all (a mid-grey on a mid-grey) returns the strongest
-     * value the loop reached rather than an arbitrary one.
+     * Returns [foreground] byte-for-byte untouched whenever it already satisfies [minimum].
+     * When lifting is required, binary-searches OKLab lightness toward light (on dark surfaces)
+     * or dark (on light surfaces) via gamut-safe [oklchToRgb] so semantic and warm-ink hues
+     * stay faithful without desaturating or drifting in hue.
      */
     fun ensure(foreground: Color, background: Color, minimum: Double): Color {
         if (ratio(foreground, background) >= minimum) return foreground
-        val target = if (luminance(background) < 0.5) Color.White else Color.Black
-        var best = foreground
-        for (step in 1..100) {
-            val candidate = lerpColor(foreground, target, step / 100f)
-            best = candidate
-            if (ratio(candidate, background) >= minimum) return candidate
+
+        val goLighter = ratio(Color.White, background) >= ratio(Color.Black, background)
+        val lab = rgbToOklab(toRgb(foreground))
+        val chroma = hypot(lab.a, lab.b)
+        val hue = if (chroma < 1e-6) 0.0 else (atan2(lab.b, lab.a) * 180.0 / PI + 360.0) % 360.0
+
+        fun sample(lightness: Double): Color {
+            val l = lightness.coerceIn(0.0, 1.0)
+            val rgb = if (chroma < 1e-6 || l <= 0.0 || l >= 1.0) {
+                linearSrgbToRgb(oklabToLinearSrgb(OkLab(l, 0.0, 0.0)))
+            } else {
+                oklchToRgb(l, chroma, hue)
+            }
+            return toColor(rgb, 1f)
+        }
+
+        // First check whether the extreme endpoint at this hue reaches the floor.
+        val extremeL = if (goLighter) 1.0 else 0.0
+        val extreme = sample(extremeL)
+        if (ratio(extreme, background) < minimum) {
+            return extreme
+        }
+
+        // Binary search the minimal OKLab lightness move that meets [minimum].
+        var lo = if (goLighter) lab.l else 0.0
+        var hi = if (goLighter) 1.0 else lab.l
+        var best = extreme
+        for (step in 0 until 18) {
+            val mid = (lo + hi) * 0.5
+            val candidate = sample(mid)
+            if (ratio(candidate, background) >= minimum) {
+                best = candidate
+                if (goLighter) hi = mid else lo = mid
+            } else {
+                if (goLighter) lo = mid else hi = mid
+            }
         }
         return best
     }
@@ -79,11 +165,4 @@ internal object PiContrast {
         }
         return result
     }
-
-    private fun lerpColor(from: Color, to: Color, fraction: Float): Color = Color(
-        red = from.red + (to.red - from.red) * fraction,
-        green = from.green + (to.green - from.green) * fraction,
-        blue = from.blue + (to.blue - from.blue) * fraction,
-        alpha = 1f,
-    )
 }

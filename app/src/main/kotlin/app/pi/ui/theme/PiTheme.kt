@@ -20,7 +20,6 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.text.ExperimentalTextApi
 import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.TextStyle
@@ -542,23 +541,106 @@ object PiTheme {
         @Composable @ReadOnlyComposable get() = PiContrast.luminance(palette.pageBg) < 0.5
 }
 
-/** Blend helper for the surface ladder below. */
-private fun Color.elevate(toward: Color, amount: Float): Color = lerp(this, toward, amount)
+/**
+ * Exact WCAG dual-sided foreground ink selector for any solid theme token background
+ * (`accent`, `error`, `bashMode`, etc.).
+ *
+ * Uses subtle theme-temperature-matched near-white and deep-ink candidates rather than
+ * harsh pure black/white, and picks whichever yields the strictly higher WCAG contrast
+ * ratio (eliminating the legacy `luminance < 0.34` threshold bug on warm amber/terracotta/
+ * mint/gold accents in the `0.18..0.34` luminance band).
+ */
+internal fun PiPalette.contrastOn(background: Color): Color {
+    val darkTheme = PiContrast.luminance(pageBg) < 0.5
+    val lightInk = PiContrast.mixOklab(Color.White, if (darkTheme) text else pageBg, 0.12f)
+    val darkInk = PiContrast.mixOklab(Color(0xFF0E1014), if (darkTheme) pageBg else text, 0.24f)
+    return if (PiContrast.ratio(lightInk, background) >= PiContrast.ratio(darkInk, background)) {
+        lightInk
+    } else {
+        darkInk
+    }
+}
 
 /**
- * WCAG-aware foreground ink on any solid theme token background (`accent`, `error`, `bashMode`, etc.).
- * Guarantees 100% readability across every official Pi JSON theme, including pastel dark/light themes.
+ * Derive Material 3 [androidx.compose.material3.ColorScheme] directly from [PiPalette] in
+ * perceptually uniform OKLab space.
+ *
+ * Design invariants:
+ *  1. **Zero destructive canvas dimming**: `background == surface == pageBg` verbatim in both
+ *     dark and light themes, matching every official Pi JSON theme, `PiMathView`, `PiIllustration`,
+ *     `TerminalPalette`, and Theme Studio previews with zero rectangular seams.
+ *  2. **Dark optical elevation**: strictly monotonic OKLab lightness lift (`Lowest < pageBg <
+ *     Low <= Container < High < Highest < Bright`) that preserves the canvas's exact hue and
+ *     temperature (Solarized teal stays teal; Rosé Pine plum stays plum; Claude ink stays warm).
+ *  3. **Light paper fidelity**: preserves authored `cardBg` and warm paper chroma (Flexoki,
+ *     Solarized Light, Gruvbox, Kanagawa Lotus) without cold `#FFFFFF` bleaching, while giving
+ *     recessed controls (`surfaceContainer`, `surfaceDim`, `surfaceContainerHighest`) crisp
+ *     tonal separation in the same paper hue.
  */
-internal fun PiPalette.contrastOn(background: Color): Color =
-    if (PiContrast.luminance(background) < 0.34) Color.White else Color(0xFF111318)
-
-private fun PiPalette.colorScheme(): androidx.compose.material3.ColorScheme {
+internal fun PiPalette.toColorScheme(): androidx.compose.material3.ColorScheme {
     val isDark = PiContrast.luminance(pageBg) < 0.5
     val scheme = if (isDark) darkColorScheme() else lightColorScheme()
     val onAccent = contrastOn(accent)
     val onSecondary = contrastOn(borderAccent)
     val onTertiary = contrastOn(customMessageLabel)
     val onErr = contrastOn(error)
+
+    val pageL = PiContrast.oklabLightness(pageBg)
+    val cardL = PiContrast.oklabLightness(cardBg)
+
+    val surfLowest: Color
+    val surfLow: Color
+    val surfMid: Color
+    val surfHigh: Color
+    val surfHighest: Color
+    val surfBright: Color
+    val surfDim: Color
+
+    if (isDark) {
+        // Respect authored cardBg whenever it clearly separates from pageBg; otherwise lift
+        // cleanly along pageBg's own OKLab hue so flat external themes never lose card contrast.
+        val baseCard = if (cardL - pageL >= 0.024) {
+            cardBg
+        } else {
+            PiContrast.shiftOklabLightness(pageBg, deltaL = 0.038, chromaScale = 1.0)
+        }
+        surfLowest = PiContrast.shiftOklabLightness(pageBg, deltaL = -0.022, chromaScale = 0.96)
+        surfDim = PiContrast.shiftOklabLightness(pageBg, deltaL = -0.016, chromaScale = 0.98)
+        surfLow = baseCard
+        surfMid = PiContrast.shiftOklabLightness(baseCard, deltaL = 0.028, chromaScale = 0.98)
+        surfHigh = PiContrast.shiftOklabLightness(baseCard, deltaL = 0.056, chromaScale = 0.96)
+        surfHighest = PiContrast.shiftOklabLightness(baseCard, deltaL = 0.088, chromaScale = 0.94)
+        surfBright = PiContrast.shiftOklabLightness(baseCard, deltaL = 0.116, chromaScale = 0.92)
+    } else {
+        // Two canonical light-theme topologies:
+        //  (A) Bright-card paper (e.g. Carbon Light, Claude Light, Catppuccin Latte, Kanagawa Lotus):
+        //      cardBg is naturally lighter than pageBg -> preserve cardBg verbatim.
+        //  (B) Bright-page parchment (e.g. Flexoki Light, Solarized Light, Gruvbox Light) or flat
+        //      white themes: cardBg sits at or gently below pageBg -> preserve cardBg if distinct,
+        //      and lift floating chrome delicately in the same warm paper hue.
+        val cardBrighterThanPage = cardL > pageL + 0.008
+        surfLow = when {
+            cardBrighterThanPage -> cardBg
+            pageL - cardL >= 0.012 -> cardBg
+            else -> PiContrast.shiftOklabLightness(pageBg, deltaL = -0.020, chromaScale = 1.04)
+        }
+        surfHigh = if (cardBrighterThanPage) {
+            PiContrast.shiftOklabLightness(cardBg, deltaL = 0.010, chromaScale = 0.88)
+        } else {
+            PiContrast.shiftOklabLightness(pageBg, deltaL = 0.014, chromaScale = 0.88)
+        }
+        surfLowest = if (cardBrighterThanPage) {
+            PiContrast.shiftOklabLightness(cardBg, deltaL = 0.016, chromaScale = 0.78)
+        } else {
+            PiContrast.shiftOklabLightness(pageBg, deltaL = 0.020, chromaScale = 0.82)
+        }
+        surfBright = surfLowest
+        // Recessed tactile plane for nested sheet cards, segmented tracks, switch troughs & skeletons.
+        surfMid = PiContrast.shiftOklabLightness(pageBg, deltaL = -0.030, chromaScale = 1.06)
+        surfDim = PiContrast.shiftOklabLightness(pageBg, deltaL = -0.044, chromaScale = 1.08)
+        surfHighest = PiContrast.shiftOklabLightness(pageBg, deltaL = -0.066, chromaScale = 1.10)
+    }
+
     return scheme.copy(
         primary = accent,
         onPrimary = onAccent,
@@ -576,28 +658,25 @@ private fun PiPalette.colorScheme(): androidx.compose.material3.ColorScheme {
         tertiaryContainer = customMessageBg,
         onTertiaryContainer = customMessageText,
 
-        background = if (isDark) pageBg.elevate(Color.Black, 0.14f) else if (PiContrast.luminance(pageBg) > 0.94) pageBg.elevate(text, 0.024f) else pageBg,
+        background = pageBg,
         onBackground = text,
-        surface = if (isDark) pageBg.elevate(Color.Black, 0.14f) else if (PiContrast.luminance(pageBg) > 0.94) pageBg.elevate(text, 0.024f) else pageBg,
+        surface = pageBg,
         onSurface = text,
-        surfaceVariant = if (isDark) cardBg.elevate(text, 0.034f) else cardBg.elevate(Color.White, 0.56f),
+        surfaceVariant = surfLow,
         onSurfaceVariant = muted,
-        // Disable M3 tonal tint wash so elevated surfaces stay pure neutral grayscale.
+        // Disable M3 tonal tint wash so elevated surfaces obey the theme's authored hue.
         surfaceTint = Color.Transparent,
 
-        // Studio optical surface ladder (dynamically adapts to all 24+ presets & external JSON themes):
-        //  - Dark: sink canvas deeper while lifting cards half a step so specular catchlights pop.
-        //  - Light: ground ultra-bright canvases gently while keeping cards luminous porcelain.
-        surfaceContainerLowest = if (isDark) pageBg.elevate(Color.Black, 0.20f) else Color.White,
-        surfaceContainerLow = if (isDark) cardBg.elevate(text, 0.034f) else cardBg.elevate(Color.White, 0.56f),
-        surfaceContainer = if (isDark) cardBg.elevate(text, 0.058f) else pageBg.elevate(text, 0.032f),
-        surfaceContainerHigh = if (isDark) cardBg.elevate(text, 0.090f) else cardBg.elevate(Color.White, 0.76f),
-        surfaceContainerHighest = if (isDark) cardBg.elevate(text, 0.132f) else pageBg.elevate(text, 0.062f),
-        surfaceBright = if (isDark) cardBg.elevate(text, 0.16f) else Color.White,
-        surfaceDim = if (isDark) pageBg.elevate(Color.Black, 0.22f) else pageBg.elevate(text, 0.048f),
+        surfaceContainerLowest = surfLowest,
+        surfaceContainerLow = surfLow,
+        surfaceContainer = surfMid,
+        surfaceContainerHigh = surfHigh,
+        surfaceContainerHighest = surfHighest,
+        surfaceBright = surfBright,
+        surfaceDim = surfDim,
 
         outline = borderMuted,
-        outlineVariant = borderMuted.copy(alpha = if (isDark) 0.65f else 0.72f),
+        outlineVariant = borderMuted.copy(alpha = if (isDark) 0.58f else 0.74f),
 
         error = error,
         onError = onErr,
@@ -609,6 +688,8 @@ private fun PiPalette.colorScheme(): androidx.compose.material3.ColorScheme {
         inverseOnSurface = pageBg,
     )
 }
+
+private fun PiPalette.colorScheme(): androidx.compose.material3.ColorScheme = toColorScheme()
 
 /**
  * All 15 M3 Typography slots aligned to Pi's active Studio UI font family, OpenType features,

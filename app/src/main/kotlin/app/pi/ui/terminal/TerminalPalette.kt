@@ -1,8 +1,8 @@
 package app.pi.ui.terminal
 
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.toArgb
+import app.pi.ui.theme.PiContrast
 import app.pi.ui.theme.PiPalette
 import com.termux.terminal.TerminalColors
 import com.termux.terminal.TerminalEmulator
@@ -11,7 +11,7 @@ import kotlin.math.pow
 
 /**
  * 终端色彩方案：直接跟随 Pi 当前主题（含自定义 `.pi/agent/themes/` 主题文件与 Material You），
- * 并提供高对比、符合语义的 16 色 ANSI 调色板（红/绿/黄/蓝/品红/青始终保持可读性与语义准确）。
+ * 100% 忠实于主题原始画布底色，并在 OKLab 空间衍生高对比、符合语义的 16 色 ANSI 调色板。
  */
 data class TerminalPalette(
     val foreground: Color,
@@ -21,9 +21,13 @@ data class TerminalPalette(
     val isDark: Boolean,
     val ansi16: IntArray,
 ) {
-    /** 顶栏与辅助键条的微抬升表面色。 */
+    /** 顶栏与辅助键条的微抬升表面色（保持画布色温）。 */
     val chromeBg: Color
-        get() = if (isDark) lerp(background, Color.White, 0.045f) else lerp(background, Color.Black, 0.03f)
+        get() = if (isDark) {
+            PiContrast.shiftOklabLightness(background, deltaL = 0.036, chromaScale = 0.98)
+        } else {
+            PiContrast.shiftOklabLightness(background, deltaL = -0.026, chromaScale = 1.04)
+        }
 
     /** 辅助键默认底色。 */
     val chip: Color
@@ -82,31 +86,32 @@ data class TerminalPalette(
     }
 
     companion object {
-        private const val DARK_PAGE_DIM = 0.28f
-
         /**
          * Derive a readable, theme-faithful 16-color ANSI table directly from [palette]'s
          * semantic tokens so custom themes (Dracula / Catppuccin / Solarized / Nord / Light)
          * style the built-in terminal cohesively while preserving contrast on [bg].
          */
         private fun deriveAnsi16(palette: PiPalette, bg: Color, dark: Boolean): IntArray {
-            fun readable(color: Color): Color =
-                app.pi.ui.theme.PiContrast.ensure(color, bg, 3.6)
+            fun readable(color: Color): Color = PiContrast.ensure(color, bg, 3.8)
 
             fun bright(color: Color): Color = if (dark) {
-                lerp(color, Color.White, 0.22f)
+                PiContrast.shiftOklabLightness(color, deltaL = 0.095, chromaScale = 1.04)
             } else {
-                lerp(color, Color.Black, 0.18f)
+                PiContrast.shiftOklabLightness(color, deltaL = -0.075, chromaScale = 1.06)
             }
 
-            val black = if (dark) lerp(bg, Color.White, 0.08f) else lerp(palette.text, bg, 0.10f)
+            val black = if (dark) {
+                PiContrast.shiftOklabLightness(bg, deltaL = 0.065, chromaScale = 0.95)
+            } else {
+                PiContrast.mixOklab(palette.text, bg, 0.10f)
+            }
             val red = readable(palette.error)
             val green = readable(palette.success)
             val yellow = readable(palette.warning)
             val blue = readable(palette.mdLink)
             val magenta = readable(palette.thinkingHigh)
             val cyan = readable(palette.syntaxVariable)
-            val white = if (dark) lerp(palette.text, bg, 0.12f) else readable(palette.muted)
+            val white = if (dark) PiContrast.mixOklab(palette.text, bg, 0.12f) else readable(palette.muted)
 
             val brightBlack = readable(palette.dim)
             val brightRed = bright(red)
@@ -115,7 +120,11 @@ data class TerminalPalette(
             val brightBlue = bright(readable(palette.accent))
             val brightMagenta = bright(readable(palette.thinkingXhigh))
             val brightCyan = bright(cyan)
-            val brightWhite = if (dark) lerp(palette.text, Color.White, 0.25f) else palette.text
+            val brightWhite = if (dark) {
+                PiContrast.shiftOklabLightness(palette.text, deltaL = 0.07, chromaScale = 0.90)
+            } else {
+                palette.text
+            }
 
             return intArrayOf(
                 black.toArgb(),         // 0 Black
@@ -139,7 +148,7 @@ data class TerminalPalette(
 
         fun of(palette: PiPalette): TerminalPalette {
             val dark = palette.pageBg.isDarkSurface()
-            val bg = if (dark) lerp(palette.pageBg, Color.Black, DARK_PAGE_DIM) else palette.pageBg
+            val bg = palette.pageBg
             return TerminalPalette(
                 foreground = palette.text,
                 background = bg,

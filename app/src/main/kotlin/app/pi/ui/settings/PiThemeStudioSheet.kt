@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -68,6 +69,7 @@ import app.pi.ui.theme.PiThemeMasterPreset
 import app.pi.ui.theme.PiThemeMood
 import app.pi.ui.theme.PiThemeStudio
 import app.pi.ui.theme.contrastOn
+import app.pi.ui.theme.toColorScheme
 import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -77,10 +79,10 @@ import app.pi.ui.components.PiChip
 
 /**
  * 现代主题工坊弹层（Theme Studio）：
- * - 顶部 12 套国际顶级大师双极预设一键套用（Claude 暖陶 / Vesper 暮光 / Flexoki 墨纸 /
- *   Kanagawa 浮世绘 / Nord 极地冰 / Ayu 暖金 / Rosé Pine 暮松 / Catppuccin / Tokyo Night /
- *   Gruvbox 复古 / Everforest 暮林 / 极简石墨），自动随深浅模式切对应明暗版本（共 24 款）；
- * - 下方支持画布质感、8 枚精选强调色、0°–360° OKHSL 自由色相滑杆与 3 档色彩调性任意微调；
+ * - 顶部 12 套国际顶级大师双极预设一键套用（Claude 暖陶 / Solarized 青石 / Vesper 薄荷黑 /
+ *   Kanagawa 浮世绘 / Everforest 暮林 / Rosé Pine 暮松 / Catppuccin 丝绒 / Tokyo Night /
+ *   Nord 极地冰 / Gruvbox 复古 / Flexoki 宣纸 / 极简石墨），自动随深浅模式切对应明暗版本（共 24 款）；
+ * - 下方支持全部 13 深 / 12 浅画布质感、8 枚精选强调色、0°–360° OKHSL 自由色相滑杆与 3 档色彩调性任意微调；
  * - 支持单套保存或「浅+深双版一键配对」，写出 100% 官方 Pi 1.6.0 Schema 主题文件到
  *   `~/.pi/agent/themes/<slug>.json`，与桌面端 Pi CLI/TUI 完全互通。
  */
@@ -150,7 +152,7 @@ internal fun PiThemeStudioSheet(
         PiThemeStudio.hueTrackColors(dark = isDark, mood = mood)
     }
 
-    val canvases = if (isDark) PiThemeStudio.darkCanvases else PiThemeStudio.lightCanvases
+    val canvases = if (isDark) PiThemeStudio.allDarkCanvases else PiThemeStudio.allLightCanvases
     val canSave = themeName.trim().isNotEmpty() && !saving
 
     PiSheet(onDismiss = onDismiss) {
@@ -218,7 +220,7 @@ internal fun PiThemeStudioSheet(
                                         if (p != null) {
                                             applyMasterPreset(p, dark = true)
                                         } else {
-                                            val next = PiThemeStudio.darkCanvases.first()
+                                            val next = PiThemeStudio.counterpartCanvas(selectedCanvas)
                                             selectedCanvas = next
                                             syncAutoName(next, selectedAccent, accentHue)
                                         }
@@ -235,7 +237,7 @@ internal fun PiThemeStudioSheet(
                                         if (p != null) {
                                             applyMasterPreset(p, dark = false)
                                         } else {
-                                            val next = PiThemeStudio.lightCanvases.first()
+                                            val next = PiThemeStudio.counterpartCanvas(selectedCanvas)
                                             selectedCanvas = next
                                             syncAutoName(next, selectedAccent, accentHue)
                                         }
@@ -315,14 +317,16 @@ internal fun PiThemeStudioSheet(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         canvases.forEach { canvas ->
                             val active = canvas.id == selectedCanvas.id
                             Column(
                                 modifier = Modifier
-                                    .weight(1f)
+                                    .width(74.dp)
                                     .piInteractiveSurface(
                                         depth = if (active) PiDepth.Raised else PiDepth.Flat,
                                         shape = RoundedCornerShape(10.dp),
@@ -336,7 +340,6 @@ internal fun PiThemeStudioSheet(
                                             selectedCanvas = canvas
                                             syncAutoName(canvas, selectedAccent, accentHue)
                                         },
-                                    
                                     )
                                     .padding(horizontal = 6.dp, vertical = 8.dp),
                                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -682,12 +685,13 @@ private fun StudioPreviewCard(
     palette: PiPalette,
     title: String,
 ) {
+    val previewScheme = remember(palette) { palette.toColorScheme() }
     Box(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(12.dp))
-            .background(palette.pageBg)
-            .border(PiSpacing.hairlineThin, palette.borderMuted, RoundedCornerShape(12.dp))
+            .background(previewScheme.background)
+            .border(PiSpacing.hairlineThin, previewScheme.outlineVariant, RoundedCornerShape(12.dp))
             .padding(horizontal = 12.dp, vertical = 10.dp),
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
@@ -699,12 +703,13 @@ private fun StudioPreviewCard(
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.weight(1f, fill = false),
                 ) {
                     Box(
                         Modifier
                             .size(8.dp)
                             .clip(CircleShape)
-                            .background(palette.accent),
+                            .background(previewScheme.primary),
                     )
                     Text(
                         text = title,
@@ -714,14 +719,35 @@ private fun StudioPreviewCard(
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    listOf(palette.accent, palette.success, palette.warning, palette.error).forEach { swatch ->
-                        Box(
-                            Modifier
-                                .size(7.dp)
-                                .clip(CircleShape)
-                                .background(swatch),
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(previewScheme.primary)
+                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                    ) {
+                        Text(
+                            text = "AA+",
+                            style = PiTheme.text.monoSmall.copy(
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            ),
+                            color = previewScheme.onPrimary,
+                            maxLines = 1,
                         )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        listOf(palette.success, palette.warning, palette.error, palette.thinkingHigh).forEach { swatch ->
+                            Box(
+                                Modifier
+                                    .size(7.dp)
+                                    .clip(CircleShape)
+                                    .background(swatch),
+                            )
+                        }
                     }
                 }
             }
@@ -747,7 +773,7 @@ private fun StudioPreviewCard(
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(8.dp))
                     .background(palette.toolSuccessBg)
-                    .border(PiSpacing.hairlineThin, palette.borderMuted.copy(alpha = 0.7f), RoundedCornerShape(8.dp))
+                    .border(PiSpacing.hairlineThin, previewScheme.outlineVariant, RoundedCornerShape(8.dp))
                     .padding(horizontal = 9.dp, vertical = 5.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
@@ -763,12 +789,12 @@ private fun StudioPreviewCard(
                 }
             }
 
-            // Code block sample (syntax + plain ink)
+            // Code block sample resting on real surfaceContainerLow (WYSIWYG card plane)
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(8.dp))
-                    .background(palette.cardBg)
+                    .background(previewScheme.surfaceContainerLow)
                     .border(PiSpacing.hairlineThin, palette.mdCodeBlockBorder, RoundedCornerShape(8.dp))
                     .padding(horizontal = 9.dp, vertical = 6.dp),
             ) {
@@ -788,7 +814,7 @@ private fun StudioPreviewCard(
                         overflow = TextOverflow.Ellipsis,
                     )
                     Text(
-                        text = "// plain code · AA+ contrast",
+                        text = "// plain code · OKLab surfaces",
                         style = PiTheme.text.monoSmall,
                         color = palette.mdCodeBlock,
                         maxLines = 1,

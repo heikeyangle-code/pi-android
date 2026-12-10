@@ -31,7 +31,6 @@ import androidx.compose.ui.draw.innerShadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
-import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.shadow.Shadow
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalView
@@ -42,6 +41,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.pi.ui.theme.PiContrast
 import app.pi.ui.theme.PiMotion
 import app.pi.ui.theme.PiShapes
 import app.pi.ui.theme.PiSpacing
@@ -109,27 +109,27 @@ fun piMaterialSpec(depth: PiDepth): PiMaterialSpec {
     val isDark = PiTheme.isDark
     return if (isDark) {
         when (depth) {
-            PiDepth.Flat -> PiMaterialSpec(0.dp, 0.dp, 0f, 0.dp, 0.dp, 0f, 0.016f, 0.075f, 0.58f)
-            PiDepth.Card -> PiMaterialSpec(5.dp, 2.dp, 0.26f, 1.dp, 0.5.dp, 0.16f, 0.028f, 0.090f, 0.62f)
-            PiDepth.Raised -> PiMaterialSpec(12.dp, 4.dp, 0.38f, 2.dp, 1.dp, 0.22f, 0.048f, 0.115f, 0.58f)
-            PiDepth.Floating -> PiMaterialSpec(20.dp, 8.dp, 0.50f, 3.dp, 1.5.dp, 0.28f, 0.070f, 0.145f, 0.52f)
-            PiDepth.Overlay -> PiMaterialSpec(30.dp, 12.dp, 0.58f, 4.dp, 2.dp, 0.32f, 0.050f, 0.125f, 0.54f)
+            PiDepth.Flat -> PiMaterialSpec(0.dp, 0.dp, 0f, 0.dp, 0.dp, 0f, 0.010f, 0.060f, 0.50f)
+            PiDepth.Card -> PiMaterialSpec(5.dp, 2.dp, 0.22f, 1.dp, 0.5.dp, 0.14f, 0.018f, 0.078f, 0.56f)
+            PiDepth.Raised -> PiMaterialSpec(12.dp, 4.dp, 0.34f, 2.dp, 1.dp, 0.19f, 0.028f, 0.100f, 0.54f)
+            PiDepth.Floating -> PiMaterialSpec(20.dp, 8.dp, 0.44f, 3.dp, 1.5.dp, 0.24f, 0.042f, 0.125f, 0.48f)
+            PiDepth.Overlay -> PiMaterialSpec(28.dp, 12.dp, 0.50f, 4.dp, 2.dp, 0.28f, 0.032f, 0.110f, 0.50f)
         }
     } else {
         when (depth) {
-            PiDepth.Flat -> PiMaterialSpec(0.dp, 0.dp, 0f, 0.dp, 0.dp, 0f, 0.018f, 0.42f, 0.62f)
-            PiDepth.Card -> PiMaterialSpec(7.dp, 2.dp, 0.055f, 1.5.dp, 0.5.dp, 0.038f, 0.025f, 0.52f, 0.60f)
-            PiDepth.Raised -> PiMaterialSpec(14.dp, 4.dp, 0.085f, 2.dp, 1.dp, 0.054f, 0.060f, 0.62f, 0.56f)
-            PiDepth.Floating -> PiMaterialSpec(22.dp, 8.dp, 0.118f, 3.dp, 1.5.dp, 0.068f, 0.24f, 0.72f, 0.50f)
-            PiDepth.Overlay -> PiMaterialSpec(32.dp, 12.dp, 0.155f, 4.dp, 2.dp, 0.085f, 0.18f, 0.66f, 0.52f)
+            PiDepth.Flat -> PiMaterialSpec(0.dp, 0.dp, 0f, 0.dp, 0.dp, 0f, 0.012f, 0.32f, 0.58f)
+            PiDepth.Card -> PiMaterialSpec(7.dp, 2.dp, 0.048f, 1.5.dp, 0.5.dp, 0.032f, 0.018f, 0.40f, 0.56f)
+            PiDepth.Raised -> PiMaterialSpec(14.dp, 4.dp, 0.074f, 2.dp, 1.dp, 0.046f, 0.028f, 0.48f, 0.54f)
+            PiDepth.Floating -> PiMaterialSpec(22.dp, 8.dp, 0.105f, 3.dp, 1.5.dp, 0.060f, 0.045f, 0.56f, 0.48f)
+            PiDepth.Overlay -> PiMaterialSpec(30.dp, 12.dp, 0.135f, 4.dp, 2.dp, 0.072f, 0.038f, 0.50f, 0.50f)
         }
     }
 }
 
 /**
  * Give a surface the app's physical material: dual-layer GPU drop shadow,
- * vertical micro-gradient, inner top catchlight on opaque surfaces, and a
- * complete hairline border.
+ * vertical OKLab micro-gradient, canvas-harmonized inner top catchlight on
+ * opaque surfaces, and a complete hairline border.
  */
 @Composable
 fun Modifier.piSurface(
@@ -152,19 +152,37 @@ fun Modifier.piSurface(
     val resolvedShadowAlpha = shadowAlpha ?: spec.shadowAlpha
     val resolvedInnerHighlight = rimTopAlpha ?: spec.rimTopAlpha
     val resolvedAlpha = (containerColor.alpha * surfaceAlpha).coerceIn(0f, 1f)
-    val bloomTint = (shadowColor ?: Color.Black).copy(alpha = resolvedShadowAlpha)
 
-    val surfaceBrush = remember(containerColor, spec.lift, resolvedAlpha) {
+    // Harmonize specular catchlight and contact shadow to the active theme's ink/paper temperature
+    // so warm parchment themes never bleach cold white and dark colored canvases keep optical depth.
+    val catchlightTint = remember(isDark, palette.text, palette.pageBg) {
+        if (isDark) {
+            PiContrast.mixOklab(Color.White, palette.text, 0.22f)
+        } else {
+            PiContrast.mixOklab(Color.White, palette.pageBg, 0.30f)
+        }
+    }
+    val shadowBase = remember(isDark, palette.text) {
+        if (isDark) {
+            Color.Black
+        } else {
+            PiContrast.mixOklab(Color.Black, palette.text, 0.35f)
+        }
+    }
+    val bloomTint = (shadowColor ?: shadowBase).copy(alpha = resolvedShadowAlpha)
+
+    val surfaceBrush = remember(containerColor, catchlightTint, spec.lift, resolvedAlpha) {
         val base = containerColor.copy(alpha = 1f)
+        val top = PiContrast.mixOklab(base, catchlightTint, spec.lift)
         Brush.verticalGradient(
             colors = listOf(
-                lerp(base, Color.White, spec.lift).copy(alpha = resolvedAlpha),
+                top.copy(alpha = resolvedAlpha),
                 base.copy(alpha = resolvedAlpha),
             ),
         )
     }
 
-    val rimBrush = remember(palette.borderMuted, borderColor, isDark, spec.rimBottomAlpha) {
+    val rimBrush = remember(palette.borderMuted, borderColor, catchlightTint, isDark, spec.rimBottomAlpha) {
         if (borderColor != null) {
             // Explicit semantic borders (accent, error, warning) stay crisp and
             // uniform around the entire perimeter instead of fading to white.
@@ -172,7 +190,7 @@ fun Modifier.piSurface(
         } else {
             val baseBorder = palette.borderMuted.copy(alpha = spec.rimBottomAlpha)
             if (isDark) {
-                val topEdge = lerp(baseBorder, Color.White, 0.14f)
+                val topEdge = PiContrast.mixOklab(baseBorder, catchlightTint, 0.16f)
                 Brush.verticalGradient(colors = listOf(topEdge, baseBorder))
             } else {
                 Brush.verticalGradient(colors = listOf(baseBorder, baseBorder))
@@ -197,7 +215,7 @@ fun Modifier.piSurface(
                         shape = shape,
                         shadow = Shadow(
                             radius = spec.contactRadius,
-                            color = Color.Black.copy(alpha = spec.contactAlpha),
+                            color = shadowBase.copy(alpha = spec.contactAlpha),
                             spread = 0.dp,
                             offset = DpOffset(0.dp, spec.contactOffsetY),
                         ),
@@ -217,7 +235,7 @@ fun Modifier.piSurface(
                     shape = shape,
                     shadow = Shadow(
                         radius = if (isDark) 1.5.dp else 2.dp,
-                        color = Color.White.copy(alpha = resolvedInnerHighlight),
+                        color = catchlightTint.copy(alpha = resolvedInnerHighlight),
                         spread = 0.dp,
                         offset = DpOffset(0.dp, 1.dp),
                     ),
@@ -650,48 +668,59 @@ fun Modifier.piCeramicSurface(
     val palette = PiTheme.palette
     val isDark = PiTheme.isDark
     val pageBg = palette.pageBg
-    val bodyBrush = remember(containerColor, pageBg, isDark, surfaceAlpha) {
+    val catchlightTint = remember(isDark, palette.text, pageBg) {
+        if (isDark) {
+            PiContrast.mixOklab(Color.White, palette.text, 0.22f)
+        } else {
+            PiContrast.mixOklab(Color.White, pageBg, 0.30f)
+        }
+    }
+    val bodyBrush = remember(containerColor, catchlightTint, pageBg, isDark, surfaceAlpha) {
         val base = containerColor.copy(alpha = 1f)
         val a = surfaceAlpha.coerceIn(0f, 1f)
         if (isDark) {
             Brush.verticalGradient(
-                0.00f to lerp(base, Color.White, 0.070f).copy(alpha = a),
-                0.42f to base.copy(alpha = a),
-                1.00f to lerp(base, Color.Black, 0.11f).copy(alpha = a),
+                0.00f to PiContrast.mixOklab(base, catchlightTint, 0.052f).copy(alpha = a),
+                0.44f to base.copy(alpha = a),
+                1.00f to PiContrast.shiftOklabLightness(base, deltaL = -0.022, chromaScale = 0.96).copy(alpha = a),
             )
         } else {
             Brush.verticalGradient(
-                0.00f to lerp(base, Color.White, 0.78f).copy(alpha = a),
-                0.44f to lerp(base, Color.White, 0.36f).copy(alpha = a),
-                1.00f to lerp(base, pageBg, 0.14f).copy(alpha = a),
+                0.00f to PiContrast.mixOklab(base, catchlightTint, 0.22f).copy(alpha = a),
+                0.46f to base.copy(alpha = a),
+                1.00f to PiContrast.mixOklab(base, pageBg, 0.08f).copy(alpha = a),
             )
         }
     }
-    val innerCrownAlpha = topHighlightAlpha ?: if (isDark) 0.20f else 0.94f
-    val rimBrush = remember(borderColor, palette.borderMuted, isDark, drawBorder) {
+    val innerCrownAlpha = topHighlightAlpha ?: if (isDark) 0.16f else 0.56f
+    val rimBrush = remember(borderColor, palette.borderMuted, catchlightTint, isDark, drawBorder) {
         if (!drawBorder) {
             null
         } else if (borderColor != null) {
-            val topEdge = lerp(borderColor, Color.White, if (isDark) 0.24f else 0.42f)
-            val bottomEdge = lerp(borderColor, Color.Black, if (isDark) 0.16f else 0.10f)
+            val topEdge = PiContrast.mixOklab(borderColor, catchlightTint, if (isDark) 0.20f else 0.30f)
+            val bottomEdge = PiContrast.shiftOklabLightness(
+                borderColor,
+                deltaL = if (isDark) -0.05 else -0.04,
+                chromaScale = 0.96,
+            )
             Brush.verticalGradient(
                 0.00f to topEdge,
                 0.45f to borderColor,
                 1.00f to bottomEdge,
             )
         } else if (isDark) {
-            val mid = palette.borderMuted.copy(alpha = 0.54f)
+            val mid = palette.borderMuted.copy(alpha = 0.50f)
             Brush.verticalGradient(
-                0.00f to Color.White.copy(alpha = 0.23f),
+                0.00f to catchlightTint.copy(alpha = 0.19f),
                 0.36f to mid,
-                1.00f to lerp(mid, Color.Black, 0.28f),
+                1.00f to PiContrast.shiftOklabLightness(mid, deltaL = -0.05, chromaScale = 0.92),
             )
         } else {
-            val mid = palette.borderMuted.copy(alpha = 0.62f)
+            val mid = palette.borderMuted.copy(alpha = 0.58f)
             Brush.verticalGradient(
-                0.00f to Color.White.copy(alpha = 0.96f),
-                0.32f to mid,
-                1.00f to lerp(mid, Color.Black, 0.14f),
+                0.00f to catchlightTint.copy(alpha = 0.72f),
+                0.34f to mid,
+                1.00f to PiContrast.shiftOklabLightness(mid, deltaL = -0.04, chromaScale = 1.04),
             )
         }
     }
@@ -702,7 +731,7 @@ fun Modifier.piCeramicSurface(
             shape = shape,
             shadow = Shadow(
                 radius = if (isDark) 1.5.dp else 2.dp,
-                color = Color.White.copy(alpha = innerCrownAlpha),
+                color = catchlightTint.copy(alpha = innerCrownAlpha),
                 spread = 0.dp,
                 offset = DpOffset(0.dp, 1.dp),
             ),

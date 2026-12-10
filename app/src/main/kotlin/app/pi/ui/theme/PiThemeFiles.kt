@@ -787,35 +787,30 @@ object PiThemeLoader {
     }
 
     /**
-     * `deriveExportColors` from pi's HTML exporter (`export-html/index.ts:81-105`):
-     * light themes keep `userMessageBg` as the card and dim it for the page; dark
-     * themes dim it for both and nudge the info surface toward yellow.
+     * Derive `export.pageBg` / `cardBg` / `infoBg` when an external Pi theme omits its
+     * `export` block. Uses perceptually uniform OKLab lightness shifts rather than crude sRGB
+     * channel scaling so tinted themes (Solarized, Rosé Pine, Nord, Gruvbox) preserve their
+     * exact hue without collapsing dark surfaces into crushed black.
      */
     private fun deriveExportSurfaces(userMessageBg: Color): Map<String, Color> {
         val isLight = !userMessageBg.isDarkSurface()
-        val page = if (isLight) userMessageBg.scaleRgb(0.96f) else userMessageBg.scaleRgb(0.70f)
-        val card = if (isLight) userMessageBg else userMessageBg.scaleRgb(0.85f)
-        val info = if (isLight) {
-            Color(
-                red = ((userMessageBg.red * 255f) + 10f).coerceAtMost(255f) / 255f,
-                green = ((userMessageBg.green * 255f) + 5f).coerceAtMost(255f) / 255f,
-                blue = ((userMessageBg.blue * 255f) - 20f).coerceAtLeast(0f) / 255f,
-            )
+        val page = if (isLight) {
+            PiContrast.shiftOklabLightness(userMessageBg, deltaL = 0.032, chromaScale = 0.88)
         } else {
-            Color(
-                red = ((userMessageBg.red * 255f) + 20f).coerceAtMost(255f) / 255f,
-                green = ((userMessageBg.green * 255f) + 15f).coerceAtMost(255f) / 255f,
-                blue = userMessageBg.blue,
-            )
+            PiContrast.shiftOklabLightness(userMessageBg, deltaL = -0.068, chromaScale = 0.92)
+        }
+        val card = if (isLight) {
+            userMessageBg
+        } else {
+            PiContrast.shiftOklabLightness(userMessageBg, deltaL = -0.030, chromaScale = 0.96)
+        }
+        val info = if (isLight) {
+            PiContrast.mixOklab(page, Color(0xFFE0A43B), 0.11f)
+        } else {
+            PiContrast.mixOklab(page, Color(0xFFD99B3A), 0.13f)
         }
         return mapOf("pageBg" to page, "cardBg" to card, "infoBg" to info)
     }
-
-    private fun Color.scaleRgb(factor: Float): Color = Color(
-        red = (red * factor).coerceIn(0f, 1f),
-        green = (green * factor).coerceIn(0f, 1f),
-        blue = (blue * factor).coerceIn(0f, 1f),
-    )
 
     /**
      * Relative luminance, the same test pi's exporter uses (`getLuminance`,

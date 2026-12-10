@@ -1,7 +1,6 @@
 package app.pi.ui.theme
 
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.lerp
 import app.pi.i18n.tr
 
 /**
@@ -558,7 +557,7 @@ object PiThemeStudio {
         codeBlockInk = Color(0xFF1E3238),
     )
 
-    /** Primary 4 dark & 4 light studio canvases shown in the canvas selector strip. */
+    /** Primary 4 dark & 4 light studio canvases (kept for backward compatibility). */
     val darkCanvases: List<PiThemeCanvas> = listOf(carbonDark, oledDark, claudeInkDark, midnightDark)
     val lightCanvases: List<PiThemeCanvas> = listOf(paperLight, claudeCreamLight, flexokiLight, porcelainLight)
     val allCanvases: List<PiThemeCanvas> = listOf(
@@ -567,6 +566,9 @@ object PiThemeStudio {
         paperLight, claudeCreamLight, flexokiLight, rosePineDawnLight, latteLight, porcelainLight,
         gruvboxLight, everforestLight, vesperLight, kanagawaLight, nordLight, solarizedLight,
     )
+    /** Complete dark (13) & light (12) canvas strips matching every Master Preset. */
+    val allDarkCanvases: List<PiThemeCanvas> = allCanvases.filter { it.dark }
+    val allLightCanvases: List<PiThemeCanvas> = allCanvases.filter { !it.dark }
 
     /** Returns the natural opposite-mode counterpart canvas (dark <-> light) for dual-mode pair export. */
     fun counterpartCanvas(canvas: PiThemeCanvas): PiThemeCanvas = when (canvas.id) {
@@ -798,6 +800,96 @@ object PiThemeStudio {
     }
 
     /**
+     * Temperature-harmonized OKHSL syntax & semantic hue signature per canvas family so
+     * every Master Preset (Solarized, Kanagawa, Everforest, Rosé Pine, Gruvbox, Nord,
+     * Catppuccin, Tokyo Night, Flexoki, Vesper, Claude) retains its authentic color identity.
+     */
+    private data class PiThemeHarmony(
+        val keywordHue: Double,
+        val functionHue: Double,
+        val variableHue: Double,
+        val stringHue: Double,
+        val numberHue: Double,
+        val typeHue: Double,
+        val successHue: Double,
+        val errorHue: Double,
+        val warningHue: Double,
+        val satScale: Double = 1.0,
+    )
+
+    private val defaultHarmony = PiThemeHarmony(
+        keywordHue = 292.0,
+        functionHue = 256.0,
+        variableHue = 198.0,
+        stringHue = 148.0,
+        numberHue = 54.0,
+        typeHue = 78.0,
+        successHue = 152.0,
+        errorHue = 14.0,
+        warningHue = 74.0,
+        satScale = 1.0,
+    )
+
+    private fun harmonyFor(canvas: PiThemeCanvas): PiThemeHarmony = when (canvas.id) {
+        claudeInkDark.id, claudeCreamLight.id -> PiThemeHarmony(
+            keywordHue = 312.0, functionHue = 32.0, variableHue = 212.0,
+            stringHue = 142.0, numberHue = 62.0, typeHue = 84.0,
+            successHue = 145.0, errorHue = 22.0, warningHue = 68.0, satScale = 0.94,
+        )
+        solarizedDark.id, solarizedLight.id -> PiThemeHarmony(
+            keywordHue = 128.0, functionHue = 224.0, variableHue = 188.0,
+            stringHue = 184.0, numberHue = 338.0, typeHue = 78.0,
+            successHue = 128.0, errorHue = 24.0, warningHue = 78.0, satScale = 1.02,
+        )
+        vesperDark.id, vesperLight.id -> PiThemeHarmony(
+            keywordHue = 46.0, functionHue = 166.0, variableHue = 215.0,
+            stringHue = 166.0, numberHue = 46.0, typeHue = 182.0,
+            successHue = 164.0, errorHue = 18.0, warningHue = 56.0, satScale = 0.86,
+        )
+        kanagawaDark.id, kanagawaLight.id -> PiThemeHarmony(
+            keywordHue = 296.0, functionHue = 248.0, variableHue = 206.0,
+            stringHue = 136.0, numberHue = 342.0, typeHue = 72.0,
+            successHue = 136.0, errorHue = 16.0, warningHue = 64.0, satScale = 0.96,
+        )
+        everforestDark.id, everforestLight.id -> PiThemeHarmony(
+            keywordHue = 12.0, functionHue = 132.0, variableHue = 172.0,
+            stringHue = 154.0, numberHue = 326.0, typeHue = 76.0,
+            successHue = 132.0, errorHue = 14.0, warningHue = 68.0, satScale = 0.88,
+        )
+        rosePineDark.id, rosePineDawnLight.id -> PiThemeHarmony(
+            keywordHue = 220.0, functionHue = 356.0, variableHue = 192.0,
+            stringHue = 76.0, numberHue = 286.0, typeHue = 194.0,
+            successHue = 188.0, errorHue = 352.0, warningHue = 76.0, satScale = 0.90,
+        )
+        mochaDark.id, latteLight.id -> PiThemeHarmony(
+            keywordHue = 292.0, functionHue = 254.0, variableHue = 188.0,
+            stringHue = 142.0, numberHue = 48.0, typeHue = 82.0,
+            successHue = 142.0, errorHue = 8.0, warningHue = 78.0, satScale = 1.00,
+        )
+        midnightDark.id, porcelainLight.id -> PiThemeHarmony(
+            keywordHue = 294.0, functionHue = 258.0, variableHue = 204.0,
+            stringHue = 128.0, numberHue = 52.0, typeHue = 192.0,
+            successHue = 138.0, errorHue = 10.0, warningHue = 76.0, satScale = 1.08,
+        )
+        nordDark.id, nordLight.id -> PiThemeHarmony(
+            keywordHue = 244.0, functionHue = 204.0, variableHue = 188.0,
+            stringHue = 134.0, numberHue = 326.0, typeHue = 76.0,
+            successHue = 134.0, errorHue = 18.0, warningHue = 74.0, satScale = 0.84,
+        )
+        gruvboxDark.id, gruvboxLight.id -> PiThemeHarmony(
+            keywordHue = 18.0, functionHue = 118.0, variableHue = 162.0,
+            stringHue = 112.0, numberHue = 332.0, typeHue = 74.0,
+            successHue = 120.0, errorHue = 18.0, warningHue = 68.0, satScale = 1.02,
+        )
+        flexokiDark.id, flexokiLight.id -> PiThemeHarmony(
+            keywordHue = 132.0, functionHue = 52.0, variableHue = 186.0,
+            stringHue = 186.0, numberHue = 298.0, typeHue = 78.0,
+            successHue = 132.0, errorHue = 22.0, warningHue = 74.0, satScale = 0.96,
+        )
+        else -> defaultHarmony
+    }
+
+    /**
      * Synthesize a complete, WCAG AA+ verified 59-token [PiPalette] from [canvas],
      * [accentHue] (`0..360` in OKHSL), [monochrome], and [mood].
      */
@@ -809,6 +901,7 @@ object PiThemeStudio {
     ): PiPalette {
         val dark = canvas.dark
         val base = if (dark) PiPalette.Dark else PiPalette.Light
+        val harmony = harmonyFor(canvas)
         val h = ((accentHue % 360.0) + 360.0) % 360.0
 
         val accentSat = when {
@@ -817,11 +910,12 @@ object PiThemeStudio {
             mood == PiThemeMood.Balanced -> if (dark) 0.74 else 0.76
             else -> if (dark) 0.90 else 0.90
         }
-        val syntaxSatScale = when (mood) {
+        val moodSatScale = when (mood) {
             PiThemeMood.Minimal -> 0.76
             PiThemeMood.Balanced -> 1.0
             PiThemeMood.Vibrant -> 1.18
         }
+        val syntaxSatScale = moodSatScale * harmony.satScale
 
         val rawAccent = if (monochrome) {
             if (dark) Color(0xFFD8DCE6) else Color(0xFF23262E)
@@ -831,7 +925,11 @@ object PiThemeStudio {
         val accent = PiContrast.ensureAgainstAll(rawAccent, listOf(canvas.pageBg, canvas.cardBg), 4.8)
 
         val borderAccent = PiContrast.ensure(
-            if (monochrome) lerp(accent, canvas.muted, 0.25f) else okColor(h, (accentSat * 0.92).coerceAtMost(1.0), if (dark) 0.67 else 0.47),
+            if (monochrome) {
+                PiContrast.mixOklab(accent, canvas.muted, 0.25f)
+            } else {
+                okColor(h, (accentSat * 0.92).coerceAtMost(1.0), if (dark) 0.67 else 0.47)
+            },
             canvas.pageBg,
             4.5,
         )
@@ -841,7 +939,7 @@ object PiThemeStudio {
             4.2,
         )
 
-        val linkHue = if (monochrome) 254.0 else h
+        val linkHue = if (monochrome) harmony.functionHue else h
         val mdLink = PiContrast.ensureAgainstAll(
             if (monochrome) {
                 if (dark) Color(0xFF9FB8EC) else Color(0xFF2D4F9E)
@@ -862,38 +960,38 @@ object PiThemeStudio {
         )
 
         val surfaceTintStrength = when {
-            monochrome -> 0.04f
-            mood == PiThemeMood.Minimal -> 0.055f
-            mood == PiThemeMood.Balanced -> 0.085f
-            else -> 0.12f
+            monochrome -> 0.045f
+            mood == PiThemeMood.Minimal -> 0.06f
+            mood == PiThemeMood.Balanced -> 0.09f
+            else -> 0.125f
         }
-        val selectedBg = lerp(canvas.cardBg, accent, if (dark) surfaceTintStrength else surfaceTintStrength * 1.15f)
-        val customMessageBg = lerp(canvas.cardBg, accent, if (dark) surfaceTintStrength * 0.75f else surfaceTintStrength * 0.85f)
+        val selectedBg = PiContrast.mixOklab(canvas.cardBg, accent, if (dark) surfaceTintStrength else surfaceTintStrength * 1.15f)
+        val customMessageBg = PiContrast.mixOklab(canvas.cardBg, accent, if (dark) surfaceTintStrength * 0.75f else surfaceTintStrength * 0.85f)
 
-        // Semantic status & tool surfaces harmonized with the chosen canvas
+        // Semantic status & tool surfaces harmonized with the chosen canvas family in OKLab
         val success = PiContrast.ensureAgainstAll(
-            okColor(152.0, (0.64 * syntaxSatScale).coerceIn(0.38, 0.86), if (dark) 0.71 else 0.41),
+            okColor(harmony.successHue, (0.64 * syntaxSatScale).coerceIn(0.38, 0.88), if (dark) 0.71 else 0.41),
             listOf(canvas.pageBg, canvas.cardBg, canvas.toolPendingBg),
             4.8,
         )
         val error = PiContrast.ensureAgainstAll(
-            okColor(14.0, (0.76 * syntaxSatScale).coerceIn(0.48, 0.92), if (dark) 0.67 else 0.45),
+            okColor(harmony.errorHue, (0.76 * syntaxSatScale).coerceIn(0.46, 0.92), if (dark) 0.67 else 0.45),
             listOf(canvas.pageBg, canvas.cardBg, canvas.toolPendingBg),
             4.8,
         )
         val warning = PiContrast.ensureAgainstAll(
-            okColor(74.0, (0.74 * syntaxSatScale).coerceIn(0.48, 0.90), if (dark) 0.75 else 0.44),
+            okColor(harmony.warningHue, (0.74 * syntaxSatScale).coerceIn(0.46, 0.90), if (dark) 0.75 else 0.44),
             listOf(canvas.pageBg, canvas.cardBg, canvas.toolPendingBg),
             4.6,
         )
-        val toolSuccessBg = lerp(canvas.toolPendingBg, success, if (dark) 0.11f else 0.09f)
-        val toolErrorBg = lerp(canvas.toolPendingBg, error, if (dark) 0.13f else 0.09f)
-        val infoBg = lerp(canvas.pageBg, warning, if (dark) 0.13f else 0.11f)
+        val toolSuccessBg = PiContrast.mixOklab(canvas.toolPendingBg, success, if (dark) 0.11f else 0.09f)
+        val toolErrorBg = PiContrast.mixOklab(canvas.toolPendingBg, error, if (dark) 0.13f else 0.09f)
+        val infoBg = PiContrast.mixOklab(canvas.pageBg, warning, if (dark) 0.13f else 0.11f)
 
         val searchMatchBg = if (dark) {
-            lerp(canvas.cardBg, Color(0xFFB87A14), 0.28f)
+            PiContrast.mixOklab(canvas.cardBg, okColor(harmony.warningHue, 0.82, 0.56), 0.28f)
         } else {
-            lerp(canvas.cardBg, Color(0xFFF6C358), 0.34f)
+            PiContrast.mixOklab(canvas.cardBg, okColor(harmony.warningHue, 0.88, 0.76), 0.34f)
         }
         val searchMatchText = PiContrast.ensure(
             if (dark) Color(0xFFF6CB7B) else Color(0xFF744500),
@@ -901,7 +999,7 @@ object PiThemeStudio {
             6.0,
         )
 
-        // Multi-hue syntax palette tuned to mood & WCAG AA+ on cardBg
+        // Multi-hue syntax palette tuned to family harmony, mood & WCAG AA+ on cardBg
         fun syn(hue: Double, sat: Double, lDark: Double, lLight: Double): Color =
             PiContrast.ensure(
                 okColor(hue, (sat * syntaxSatScale).coerceIn(0.28, 0.90), if (dark) lDark else lLight),
@@ -910,12 +1008,54 @@ object PiThemeStudio {
             )
 
         val syntaxComment = PiContrast.ensure(canvas.dim, canvas.cardBg, 4.3)
-        val syntaxKeyword = syn(292.0, 0.70, 0.73, 0.43)
-        val syntaxFunction = syn(254.0, 0.76, 0.74, 0.44)
-        val syntaxVariable = syn(196.0, 0.56, 0.74, 0.42)
-        val syntaxString = syn(148.0, 0.56, 0.76, 0.41)
-        val syntaxNumber = syn(56.0, 0.68, 0.76, 0.44)
-        val syntaxType = syn(76.0, 0.62, 0.77, 0.43)
+        val syntaxKeyword = syn(harmony.keywordHue, 0.70, 0.73, 0.43)
+        val syntaxFunction = syn(harmony.functionHue, 0.76, 0.74, 0.44)
+        val syntaxVariable = syn(harmony.variableHue, 0.58, 0.74, 0.42)
+        val syntaxString = syn(harmony.stringHue, 0.58, 0.76, 0.41)
+        val syntaxNumber = syn(harmony.numberHue, 0.68, 0.76, 0.44)
+        val syntaxType = syn(harmony.typeHue, 0.64, 0.77, 0.43)
+
+        // Cohesive 7-level thinking border progression tuned to family harmony
+        val thinkSat = if (monochrome) 0.30 else syntaxSatScale
+        val thinkingOff = canvas.borderMuted
+        val thinkingMinimal = PiContrast.ensure(canvas.dim, canvas.pageBg, 3.2)
+        val thinkingLow = PiContrast.ensure(
+            if (monochrome) {
+                PiContrast.mixOklab(canvas.muted, accent, 0.35f)
+            } else {
+                okColor(harmony.functionHue, (0.58 * thinkSat).coerceIn(0.26, 0.86), if (dark) 0.68 else 0.45)
+            },
+            canvas.pageBg,
+            4.2,
+        )
+        val thinkingMedium = PiContrast.ensure(
+            if (monochrome) {
+                PiContrast.mixOklab(canvas.muted, accent, 0.62f)
+            } else {
+                okColor(harmony.variableHue, (0.64 * thinkSat).coerceIn(0.28, 0.88), if (dark) 0.70 else 0.43)
+            },
+            canvas.pageBg,
+            4.2,
+        )
+        val thinkingHigh = PiContrast.ensure(
+            okColor(harmony.keywordHue, (0.68 * thinkSat).coerceIn(0.28, 0.90), if (dark) 0.72 else 0.44),
+            canvas.pageBg,
+            4.2,
+        )
+        val thinkingXhigh = PiContrast.ensure(
+            okColor((harmony.keywordHue + 34.0) % 360.0, (0.74 * thinkSat).coerceIn(0.30, 0.92), if (dark) 0.72 else 0.45),
+            canvas.pageBg,
+            4.5,
+        )
+        val thinkingMax = PiContrast.ensure(
+            if (monochrome) {
+                accent
+            } else {
+                okColor(harmony.warningHue, (0.76 * thinkSat).coerceIn(0.36, 0.92), if (dark) 0.74 else 0.44)
+            },
+            canvas.pageBg,
+            4.5,
+        )
 
         val toolOutput = PiContrast.ensureAgainstAll(
             canvas.muted,
@@ -923,7 +1063,7 @@ object PiThemeStudio {
             4.8,
         )
         val customMessageText = PiContrast.ensure(
-            lerp(canvas.text, canvas.muted, 0.24f),
+            PiContrast.mixOklab(canvas.text, canvas.muted, 0.24f),
             customMessageBg,
             6.5,
         )
@@ -938,10 +1078,10 @@ object PiThemeStudio {
             warning = warning,
             muted = canvas.muted,
             dim = canvas.dim,
-            text = PiContrast.ensure(canvas.text, canvas.pageBg, 10.2),
+            text = PiContrast.ensure(canvas.text, canvas.pageBg, 10.05),
             thinkingText = canvas.muted,
             selectedBg = selectedBg,
-            scrollbarTrack = lerp(canvas.pageBg, canvas.borderMuted, 0.65f),
+            scrollbarTrack = PiContrast.mixOklab(canvas.pageBg, canvas.borderMuted, 0.65f),
             scrollbarThumb = canvas.dim,
             searchMatchBg = searchMatchBg,
             searchMatchText = searchMatchText,
@@ -959,12 +1099,12 @@ object PiThemeStudio {
             mdLink = mdLink,
             mdLinkUrl = canvas.muted,
             mdCode = mdCode,
-            mdCodeBlock = PiContrast.ensure(canvas.codeBlockInk, canvas.cardBg, 9.2),
-            mdCodeBlockBorder = lerp(canvas.borderMuted, canvas.dim, 0.22f),
-            mdQuote = lerp(canvas.text, canvas.muted, 0.55f),
-            mdQuoteBorder = lerp(canvas.borderMuted, canvas.muted, 0.55f),
-            mdHr = lerp(canvas.borderMuted, canvas.dim, 0.25f),
-            mdListBullet = lerp(canvas.muted, canvas.dim, 0.45f),
+            mdCodeBlock = PiContrast.ensure(canvas.codeBlockInk, canvas.cardBg, 9.05),
+            mdCodeBlockBorder = PiContrast.mixOklab(canvas.borderMuted, canvas.dim, 0.22f),
+            mdQuote = PiContrast.mixOklab(canvas.text, canvas.muted, 0.55f),
+            mdQuoteBorder = PiContrast.mixOklab(canvas.borderMuted, canvas.muted, 0.55f),
+            mdHr = PiContrast.mixOklab(canvas.borderMuted, canvas.dim, 0.25f),
+            mdListBullet = PiContrast.mixOklab(canvas.muted, canvas.dim, 0.45f),
             toolDiffAdded = success,
             toolDiffRemoved = error,
             toolDiffContext = canvas.muted,
@@ -977,6 +1117,13 @@ object PiThemeStudio {
             syntaxType = syntaxType,
             syntaxOperator = canvas.muted,
             syntaxPunctuation = canvas.muted,
+            thinkingOff = thinkingOff,
+            thinkingMinimal = thinkingMinimal,
+            thinkingLow = thinkingLow,
+            thinkingMedium = thinkingMedium,
+            thinkingHigh = thinkingHigh,
+            thinkingXhigh = thinkingXhigh,
+            thinkingMax = thinkingMax,
             bashMode = success,
             pageBg = canvas.pageBg,
             cardBg = canvas.cardBg,

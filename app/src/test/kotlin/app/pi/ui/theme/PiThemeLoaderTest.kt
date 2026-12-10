@@ -304,4 +304,132 @@ class PiThemeLoaderTest {
             dir.deleteRecursively()
         }
     }
+
+    @Test
+    fun `dark themes preserve authored pageBg verbatim with strictly monotonic OKLab surface ladder`() {
+        val palettes = listOf(
+            "PiPalette.Dark" to PiPalette.Dark,
+            "Solarized Dark" to PiThemeStudio.masterPresets.first { it.id == "solarized" }.let {
+                PiThemeStudio.synthesize(it.darkCanvas, it.accentHue, it.monochrome, it.mood)
+            },
+            "Claude Dark" to PiThemeStudio.masterPresets.first { it.id == "claude" }.let {
+                PiThemeStudio.synthesize(it.darkCanvas, it.accentHue, it.monochrome, it.mood)
+            },
+            "OLED Mono" to PiThemeStudio.masterPresets.first { it.id == "mono" }.let {
+                PiThemeStudio.synthesize(it.darkCanvas, it.accentHue, it.monochrome, it.mood)
+            },
+        )
+        for ((name, palette) in palettes) {
+            val scheme = palette.toColorScheme()
+            assertEquals("$name background must equal authored pageBg without dark dimming", palette.pageBg, scheme.background)
+            assertEquals("$name surface must equal authored pageBg", palette.pageBg, scheme.surface)
+
+            val term = app.pi.ui.terminal.TerminalPalette.of(palette)
+            assertEquals("$name terminal background must equal authored pageBg", palette.pageBg, term.background)
+
+            val lLowest = PiContrast.oklabLightness(scheme.surfaceContainerLowest)
+            val lPage = PiContrast.oklabLightness(scheme.background)
+            val lLow = PiContrast.oklabLightness(scheme.surfaceContainerLow)
+            val lMid = PiContrast.oklabLightness(scheme.surfaceContainer)
+            val lHigh = PiContrast.oklabLightness(scheme.surfaceContainerHigh)
+            val lHighest = PiContrast.oklabLightness(scheme.surfaceContainerHighest)
+            val lBright = PiContrast.oklabLightness(scheme.surfaceBright)
+
+            assertTrue("$name Lowest <= pageBg", lLowest <= lPage + 1e-4)
+            assertTrue("$name pageBg < Low", lPage < lLow)
+            assertTrue("$name Low < Container", lLow < lMid)
+            assertTrue("$name Container < High", lMid < lHigh)
+            assertTrue("$name High < Highest", lHigh < lHighest)
+            assertTrue("$name Highest < Bright", lHighest < lBright)
+        }
+    }
+
+    @Test
+    fun `light warm paper themes preserve pageBg cardBg and warm chroma without white bleaching`() {
+        val warmIds = listOf("flexoki", "solarized", "gruvbox", "kanagawa", "claude")
+        for (id in warmIds) {
+            val preset = PiThemeStudio.masterPresets.first { it.id == id }
+            val palette = PiThemeStudio.synthesize(preset.lightCanvas, preset.accentHue, preset.monochrome, preset.mood)
+            val scheme = palette.toColorScheme()
+
+            assertEquals("$id light background == pageBg", palette.pageBg, scheme.background)
+            assertEquals("$id light surface == pageBg", palette.pageBg, scheme.surface)
+            assertEquals("$id light surfaceContainerLow == cardBg", palette.cardBg, scheme.surfaceContainerLow)
+
+            // Recessed tactile slots must step cleanly deeper than pageBg for switches/tracks/skeletons
+            val lPage = PiContrast.oklabLightness(scheme.background)
+            val lMid = PiContrast.oklabLightness(scheme.surfaceContainer)
+            val lDim = PiContrast.oklabLightness(scheme.surfaceDim)
+            val lHighest = PiContrast.oklabLightness(scheme.surfaceContainerHighest)
+            assertTrue("$id light surfaceContainer < pageBg", lMid < lPage)
+            assertTrue("$id light surfaceDim < surfaceContainer", lDim < lMid)
+            assertTrue("$id light surfaceContainerHighest < surfaceDim", lHighest < lDim)
+        }
+
+        // Strongly warm parchment (Gruvbox Light / Kanagawa Lotus) must not bleach surfaceContainerHigh to cold #FFFFFF
+        val gruvbox = PiThemeStudio.masterPresets.first { it.id == "gruvbox" }
+        val gruvScheme = PiThemeStudio.synthesize(gruvbox.lightCanvas, gruvbox.accentHue, false, gruvbox.mood).toColorScheme()
+        assertFalse(
+            "Gruvbox Light surfaceContainerHigh should keep warm ivory tone rather than pure white",
+            gruvScheme.surfaceContainerHigh == androidx.compose.ui.graphics.Color.White,
+        )
+    }
+
+    @Test
+    fun `contrastOn picks mathematically higher WCAG ink on tricky mid-luminance accents`() {
+        val trickyAccents = listOf(
+            androidx.compose.ui.graphics.Color(0xFFFABD2F), // Gruvbox gold
+            androidx.compose.ui.graphics.Color(0xFF99FFE4), // Vesper mint
+            androidx.compose.ui.graphics.Color(0xFFD97757), // Claude terracotta
+            androidx.compose.ui.graphics.Color(0xFF268BD2), // Solarized blue
+            androidx.compose.ui.graphics.Color(0xFF88C0D0), // Nord frost
+        )
+        for (palette in listOf(PiPalette.Dark, PiPalette.Light)) {
+            for (bg in trickyAccents) {
+                val ink = palette.contrastOn(bg)
+                val ratio = PiContrast.ratio(ink, bg)
+                assertTrue("contrastOn($bg) must achieve >= 4.5:1 (was $ratio)", ratio >= 4.5)
+            }
+        }
+    }
+
+    @Test
+    fun `master presets produce distinct family-harmonized syntax and thinking palettes`() {
+        fun synth(id: String): PiPalette {
+            val preset = PiThemeStudio.masterPresets.first { it.id == id }
+            return PiThemeStudio.synthesize(preset.darkCanvas, preset.accentHue, preset.monochrome, preset.mood)
+        }
+        val solarized = synth("solarized")
+        val rosePine = synth("rose-pine")
+        val gruvbox = synth("gruvbox")
+        val tokyo = synth("tokyo-night")
+
+        assertTrue(
+            "Solarized, Rosé Pine, Gruvbox, and Tokyo Night must have distinct syntaxKeyword colors",
+            setOf(solarized.syntaxKeyword, rosePine.syntaxKeyword, gruvbox.syntaxKeyword, tokyo.syntaxKeyword).size == 4,
+        )
+        assertTrue(
+            "Solarized, Rosé Pine, Gruvbox, and Tokyo Night must have distinct syntaxString colors",
+            setOf(solarized.syntaxString, rosePine.syntaxString, gruvbox.syntaxString, tokyo.syntaxString).size == 4,
+        )
+        assertTrue(
+            "Master presets must synthesize family-specific thinking tokens instead of copying PiPalette.Dark",
+            solarized.thinkingHigh != PiPalette.Dark.thinkingHigh &&
+                gruvbox.thinkingHigh != PiPalette.Dark.thinkingHigh &&
+                solarized.thinkingHigh != gruvbox.thinkingHigh,
+        )
+    }
+
+    @Test
+    fun `oklch contrast ensure preserves already-compliant colors and lifts non-compliant at constant hue`() {
+        val bg = androidx.compose.ui.graphics.Color(0xFF141413)
+        val alreadyGood = androidx.compose.ui.graphics.Color(0xFFD97757)
+        assertTrue(PiContrast.ratio(alreadyGood, bg) >= 4.5)
+        assertEquals("Already-compliant color must be returned untouched", alreadyGood, PiContrast.ensure(alreadyGood, bg, 4.5))
+
+        val tooDarkCoral = androidx.compose.ui.graphics.Color(0xFF6E2E1D)
+        val lifted = PiContrast.ensure(tooDarkCoral, bg, 5.0)
+        assertTrue("Lifted color must satisfy WCAG target", PiContrast.ratio(lifted, bg) >= 5.0)
+        assertTrue("Lifted coral must retain warm red dominance (not grey)", lifted.red > lifted.blue + 0.15f)
+    }
 }
