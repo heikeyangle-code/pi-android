@@ -425,12 +425,14 @@ object StudioTimelineIr {
             }
             val rawStart = attrOrParent("data-start")
             val startMs = parseDurationMs(rawStart) ?: 0L
+            val speed = (el.attr("data-speed").ifBlank { el.attr("data-playback-rate") }).toFloatOrNull()?.coerceIn(0.25f, 8f) ?: 1f
             val inMs = parseDurationMs(attrOrParent("data-in", "in", "data-trim-start", "data-source-start", "data-src-start")) ?: 0L
-            val outMs = parseDurationMs(attrOrParent("data-out", "out", "data-trim-end", "data-source-end", "data-src-end"))
-            val durMs = parseDurationMs(attrOrParent("data-duration")) ?: outMs?.let { (it - inMs).coerceAtLeast(0L) }
+            val rawOutMs = parseDurationMs(attrOrParent("data-out", "out", "data-trim-end", "data-source-end", "data-src-end"))
+            val rawDurMs = parseDurationMs(attrOrParent("data-duration"))
+            val outMs = rawOutMs ?: rawDurMs?.let { inMs + (it * speed.toDouble()).roundToLong().coerceAtLeast(1L) }
+            val durMs = rawDurMs ?: rawOutMs?.let { ((it - inMs).coerceAtLeast(0L) / speed.toDouble()).roundToLong() }
             val muted = el.hasAttr("muted") || el.attr("data-muted") == "true" || el.attr("data-has-audio") == "false"
             val vol = el.attr("data-volume").toFloatOrNull()?.coerceIn(0f, 4f) ?: 1f
-            val speed = (el.attr("data-speed").ifBlank { el.attr("data-playback-rate") }).toFloatOrNull()?.coerceIn(0.25f, 8f) ?: 1f
             val fadeIn = parseDurationMs(el.attr("data-fade-in")) ?: 0L
             val fadeOut = parseDurationMs(el.attr("data-fade-out")) ?: 0L
             val rect = parseElementRect(el, authoredW, authoredH)
@@ -466,8 +468,10 @@ object StudioTimelineIr {
             if (src.isEmpty()) continue
             val startMs = parseDurationMs(el.attr("data-start")) ?: 0L
             val inMs = parseDurationMs(el.attr("data-in")) ?: 0L
-            val outMs = parseDurationMs(el.attr("data-out"))
-            val durMs = parseDurationMs(el.attr("data-duration")) ?: outMs?.let { (it - inMs).coerceAtLeast(0L) }
+            val rawOutMs = parseDurationMs(el.attr("data-out"))
+            val rawDurMs = parseDurationMs(el.attr("data-duration"))
+            val outMs = rawOutMs ?: rawDurMs?.let { inMs + it }
+            val durMs = rawDurMs ?: rawOutMs?.let { (it - inMs).coerceAtLeast(0L) }
             val vol = el.attr("data-volume").toFloatOrNull()?.coerceIn(0f, 4f) ?: 1f
             val fadeIn = parseDurationMs(el.attr("data-fade-in")) ?: 0L
             val fadeOut = parseDurationMs(el.attr("data-fade-out")) ?: 0L

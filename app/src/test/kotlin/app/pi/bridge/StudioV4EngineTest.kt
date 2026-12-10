@@ -87,8 +87,9 @@ class StudioV4EngineTest {
 
         // Variable substitution applied in assembled HTML
         assertNotNull(ir.assembledHtml)
-        assertTrue(ir.assembledHtml!!.contains("Pi Studio V4"))
-        assertTrue(ir.assembledHtml!!.contains("Zero-Copy Hardware Engine"))
+        val assembledHtml = ir.assembledHtml!!
+        assertTrue(assembledHtml.contains("Pi Studio V4"))
+        assertTrue(assembledHtml.contains("Zero-Copy Hardware Engine"))
         assertNotNull(ir.globalColorGrade)
         assertFalse(ir.globalColorGrade!!.isIdentity())
         assertTrue(ir.hasHtmlGraphics)

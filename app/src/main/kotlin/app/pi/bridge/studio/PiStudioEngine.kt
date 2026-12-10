@@ -2355,7 +2355,7 @@ object PiStudioEngine {
                 val out = ArrayList<Long>()
                 for (i in 0 until min(raw.length(), 6)) {
                     val v = raw.optDouble(i, -1.0)
-                    if (v >= 0.0) out.add(v.toLong().coerceIn(0L, max(0L, durationMs)))
+                    if (v >= 0.0) out.add(v.toLong().coerceIn(0L, maxSafeMs))
                 }
                 out.distinct().sorted()
             }
