@@ -321,8 +321,25 @@ const UBUNTU_PORTS = "https://ports.ubuntu.com/ubuntu-ports";
  *  5. **契约与许可证核查**：`settings-manager`、`theme/{dark,light}.json`、`slash-commands.js`、`cli/args.js` 逐字节未变；
  *     v1.8.0 根 `LICENSE` 与 v1.7.0 逐字节相同（sha256 `4780a6e9…`）；`standardwebhooks` 已自带 `LICENSE` 文件并从无许可表移除，
  *     3 个 `@aws-sdk/*` 版本同步至 `3.972.90 / 3.972.95 / 3.998.6`。
+ *
+ * ## 1.8.0 → 1.9.0 升级审计结论（2026-12-10）
+ *  1. **模型列表 `label` / `rank` 与模糊排序（#12926）**：`BaseModel` 新增可选 `label` 与 `rank` 字段；
+ *     - `sdk-host/state.mjs` `serializeModel()` 同步透传 `label` 与 `rank`；
+ *     - `protocol` `PiResponses.ModelInfo`、`ModelsPresentation.kt`、`ModelsKit.kt`、`ModelsSheets.kt` 与 `ChatSheets.kt`
+ *       全链路解析 `label` / `rank`：模型搜索匹配 `label`、列表与分组按 `rank` 稳定升序（同 rank 保留目录原序），并在模型卡片展示 `label` 微标。
+ *  2. **新协议 `google-interactions` 与 OAuth `signedInLabel`**：
+ *     - `ModelsPresentation.kt` `COMMON_APIS` 补齐 `google-interactions`（Gemini Interactions）；
+ *     - `commands/auth.mjs`、`HostAuth.kt` 与 `ProviderConnectSheet.kt` 透传并展示 OAuth `signedInLabel`（对齐官方 `interactive-mode.js`）。
+ *  3. **`KeybindingsManager.getLoadError()` 加载校验警告（#12735）**：
+ *     - `sdk-host/controller.mjs` `ensureKeybindings()` 在检测到损坏 `keybindings.json` 时通过 `host.log` + `ui.notify` 上报警告。
+ *  4. **MCP / Codemode / Package Update 继承**：
+ *     - `pi-mcp` 导出 `isMcpInputSchemaDeclarable` 自动将不可声明参数名的 `direct` 工具降级至 `codemode`、`pi update` 对
+ *       `autoload: false` 项目包的修复、`AgentSession.getAllTools()` 附带 `outputSchema` 均由 1.9.0 原生继承。
+ *  5. **契约与许可证核查**：`settings-schema.js`、`theme/{dark,light}.json`、`slash-commands.js`、`cli/args.js`、
+ *     内置工具/渲染器与项目信任均逐字节未变；`tools/sdk-host/contract.mjs` 100% 通过；
+ *     v1.9.0 根 `LICENSE` 与 v1.8.0 逐字节相同（sha256 `4780a6e9…`），3 个 `@aws-sdk/*` 无许可包版本同步至 `3.972.91 / 3.972.96 / 3.998.7`。
  */
-const PI_VERSION = "1.8.0";
+const PI_VERSION = "1.9.0";
 
 /**
  * proroot — the optional second container runtime, and the only artifact here whose

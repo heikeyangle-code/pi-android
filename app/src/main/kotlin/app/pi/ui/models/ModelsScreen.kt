@@ -1128,6 +1128,8 @@ internal fun PiResponses.ModelInfo.facts() = ModelFacts(
     contextWindow = contextWindow,
     inputCost = inputCost,
     outputCost = outputCost,
+    label = label,
+    rank = rank,
 )
 
 @Composable

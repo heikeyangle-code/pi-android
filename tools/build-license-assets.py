@@ -351,9 +351,9 @@ PI_ENGINE_NO_LICENCE_TEXT = [
       )),
     ("data-uri-to-buffer", "4.0.1", "MIT"),
     ("proxy-agent-negotiate", "1.1.0", "MIT"),
-    ("@aws-sdk/credential-provider-http", "3.972.90", "Apache-2.0"),
-    ("@aws-sdk/credential-provider-login", "3.972.95", "Apache-2.0"),
-    ("@aws-sdk/nested-clients", "3.998.6", "Apache-2.0"),
+    ("@aws-sdk/credential-provider-http", "3.972.91", "Apache-2.0"),
+    ("@aws-sdk/credential-provider-login", "3.972.96", "Apache-2.0"),
+    ("@aws-sdk/nested-clients", "3.998.7", "Apache-2.0"),
 ]
 
 # Where the notice for each of those packages can actually be found, and what was

@@ -36,7 +36,7 @@ const FALLBACK_KEY_MAP = {
 };
 
 /**
- * 与官方 Pi 1.8.0 `KeybindingsManager.create()` 在无自定义 `keybindings.json` 时完全一致的默认键位表，
+ * 与官方 Pi 1.9.0 `KeybindingsManager.create()` 在无自定义 `keybindings.json` 时完全一致的默认键位表，
  * 让 `catalog.commands` / `catalog.shortcuts` 无需加载未打包的 `dist/core/keybindings.js`（739 个文件）
  * 就能执行与官方 100% 等价的保留快捷键冲突检测。
  */

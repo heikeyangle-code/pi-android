@@ -197,6 +197,11 @@ export class Controller {
           const kb = kbMod.KeybindingsManager.create(this.cfg.agentDir);
           this.keybindings = kb;
           this.ui.setKeybindings(kb);
+          const loadError = typeof kb.getLoadError === "function" ? kb.getLoadError() : undefined;
+          if (typeof loadError === "string" && loadError.trim()) {
+            this.hub.emit("host.log", { level: "warn", message: loadError });
+            this.hub.emit("ui.notify", { message: loadError, tone: "warning" });
+          }
           try {
             const tuiMod = await import("@earendil-works/pi-tui");
             tuiMod.setKeybindings?.(kb);

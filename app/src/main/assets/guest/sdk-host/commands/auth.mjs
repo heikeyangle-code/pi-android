@@ -30,6 +30,7 @@ function describeProvider(runtime, provider) {
       name: provider.auth.oauth.name,
       isSubscription: provider.auth.oauth.isSubscription === true,
       loginLabel: provider.auth.oauth.loginLabel,
+      signedInLabel: provider.auth.oauth.signedInLabel,
     });
   }
   const builtin =

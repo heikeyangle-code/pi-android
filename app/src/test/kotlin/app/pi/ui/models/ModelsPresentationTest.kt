@@ -118,4 +118,29 @@ class ModelsPresentationTest {
         assertTrue(view.visible.map { it.id }.containsAll(oauthAndConnected.map { it.id }))
         assertEquals(8, view.hiddenCount)
     }
+
+    @Test
+    fun modelsSearchMatchesLabelAndSortsByRankStably() {
+        val draft = ModelFacts("llama.cpp", "qwen3-draft", "Qwen 3", false, false, 32768, null, null, label = "draft for preset", rank = 2)
+        val firstDefault = ModelFacts("llama.cpp", "qwen3-a", "Qwen 3 A", false, false, 32768, null, null, label = "models-dir", rank = 0)
+        val secondDefault = ModelFacts("llama.cpp", "qwen3-b", "Qwen 3 B", false, false, 32768, null, null, label = "hf cache", rank = 0)
+        val preset = ModelFacts("llama.cpp", "qwen3-preset", "Qwen 3 Preset", false, false, 32768, null, null, label = "preset", rank = -1)
+
+        val all = listOf(draft, firstDefault, secondDefault, preset)
+        assertEquals(
+            listOf("qwen3-preset", "qwen3-a", "qwen3-b", "qwen3-draft"),
+            searchModels(all, emptyMap(), "qwen3").map { it.id },
+        )
+        assertEquals(
+            listOf("qwen3-b"),
+            searchModels(all, emptyMap(), "hf cache").map { it.id },
+        )
+        val grouped = groupModels(all, mapOf("llama.cpp" to "llama.cpp"), currentProvider = null)
+        assertEquals(1, grouped.size)
+        assertEquals(
+            listOf("qwen3-preset", "qwen3-a", "qwen3-b", "qwen3-draft"),
+            grouped[0].models.map { it.id },
+        )
+        assertTrue(COMMON_APIS.any { it.api == "google-interactions" })
+    }
 }

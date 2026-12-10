@@ -81,14 +81,15 @@ fun ModelPickerSheet(
     }
     val query = filter.trim().lowercase()
     val shown = remember(tokens, models) {
-        if (tokens.isEmpty()) {
+        val matched = if (tokens.isEmpty()) {
             models
         } else {
             models.filter { m ->
-                val hay = "${m.provider.orEmpty()} ${m.id} ${m.name}".lowercase()
+                val hay = "${m.provider.orEmpty()} ${m.id} ${m.name} ${m.label.orEmpty()}".lowercase()
                 tokens.all { tok -> hay.contains(tok) }
             }
         }
+        matched.sortedBy { it.rank }
     }
     PiSheet(onDismiss = onDismiss) {
         Column(
@@ -406,6 +407,7 @@ private fun ModelRow(model: PiResponses.ModelInfo, selected: Boolean, onClick: (
                     horizontalArrangement = Arrangement.spacedBy(5.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
+                    model.label?.takeIf { it.isNotBlank() }?.let { NeutralMetaBadge(text = it) }
                     model.contextWindow?.let { NeutralMetaBadge(text = formatTokens(it)) }
                     if (model.reasoning) NeutralMetaBadge(text = tr("推理", "Reasoning"))
                     if (model.acceptsImages) NeutralMetaBadge(text = tr("视觉", "Vision"))

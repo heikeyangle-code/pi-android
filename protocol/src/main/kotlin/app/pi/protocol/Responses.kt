@@ -247,6 +247,10 @@ object PiResponses {
         val cacheWriteCost: Double?,
         /** 该模型真实支持的思考等级列表（来自 `@earendil-works/pi-ai` `getSupportedThinkingLevels`）。 */
         val supportedThinkingLevels: List<String> = emptyList(),
+        /** Pi 1.9.0 模型列表短标签（如 `preset`、`models-dir`、`hf cache`、`draft for …`）。 */
+        val label: String? = null,
+        /** Pi 1.9.0 同类模型排序权重：数值越小排越前，未设置时为 0。 */
+        val rank: Int = 0,
     )
 
     /**
@@ -659,6 +663,8 @@ object PiResponses {
             supportedThinkingLevels = (obj["supportedThinkingLevels"] as? JsonArray)
                 ?.mapNotNull { (it as? JsonPrimitive)?.takeIf { p -> p.isString }?.content }
                 ?: emptyList(),
+            label = obj.str("label")?.takeIf { it.isNotBlank() },
+            rank = obj.int("rank") ?: 0,
         )
     }
 

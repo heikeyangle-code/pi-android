@@ -259,6 +259,10 @@ data class ModelFacts(
     /** 美元 / 百万 token。 */
     val inputCost: Double?,
     val outputCost: Double?,
+    /** Pi 1.9.0 模型列表短标签（如 `preset`、`models-dir`、`draft for …`）。 */
+    val label: String? = null,
+    /** Pi 1.9.0 同类模型排序权重：数值越小排越前，未设置时为 0。 */
+    val rank: Int = 0,
 ) {
     val title: String get() = name.ifBlank { id }
     fun sameAs(provider: String?, id: String?): Boolean = provider == this.provider && id == this.id
@@ -295,14 +299,16 @@ fun capabilityTags(m: ModelFacts): List<String> = listOfNotNull(
 )
 
 fun searchModels(models: List<ModelFacts>, providerNames: Map<String, String>, query: String): List<ModelFacts> =
-    models.filter { matches(query, it.title, it.id, providerNames[it.provider] ?: it.provider) }
+    models
+        .filter { matches(query, it.title, it.id, it.label.orEmpty(), providerNames[it.provider] ?: it.provider) }
+        .sortedBy { it.rank }
 
 @Immutable
 data class ModelGroup(val providerId: String, val providerName: String, val models: List<ModelFacts>)
 
 /**
- * 按供应商分组。当前模型所在的供应商排第一，其余按名字；组内保持目录原顺序（SDK 的目录顺序
- * 本来就有意义：新的在前），不重排。
+ * 按供应商分组。当前模型所在的供应商排第一，其余按名字；组内按 Pi 1.9.0 `rank` 稳定升序排列
+ * （同 rank 保持 SDK 目录原顺序）。
  */
 fun groupModels(
     models: List<ModelFacts>,
@@ -311,7 +317,7 @@ fun groupModels(
 ): List<ModelGroup> {
     fun nameOf(id: String) = providerNames[id]?.takeIf { it.isNotBlank() } ?: id
     return models.groupBy { it.provider }
-        .map { (id, list) -> ModelGroup(id, nameOf(id), list) }
+        .map { (id, list) -> ModelGroup(id, nameOf(id), list.sortedBy { it.rank }) }
         .sortedWith(
             compareByDescending<ModelGroup> { it.providerId == currentProvider }
                 .thenBy(String.CASE_INSENSITIVE_ORDER) { it.providerName }
@@ -399,6 +405,7 @@ val COMMON_APIS: List<ApiChoice>
         ApiChoice("openai-responses", "OpenAI Responses"),
         ApiChoice("anthropic-messages", "Anthropic"),
         ApiChoice("google-generative-ai", "Gemini"),
+        ApiChoice("google-interactions", "Gemini Interactions"),
         ApiChoice("azure-openai-responses", "Azure Responses"),
         ApiChoice("bedrock-converse-stream", "Bedrock"),
     )

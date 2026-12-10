@@ -28,6 +28,8 @@ class HostAuth(private val commands: HostCommands) {
         val loginLabel: String?,
         /** `api_key` 方式是否真的支持交互式保存 Key（某些供应商仅支持环境变量/隐式凭据）。 */
         val interactive: Boolean = true,
+        /** Pi 1.9.0 OAuth 连接后的自定义文案（例如 `"Google AI Ultra plan connected"`）。 */
+        val signedInLabel: String? = null,
     ) {
         val isOauth get() = type == "oauth"
         val isApiKey get() = type == "api_key"
@@ -211,6 +213,7 @@ class HostAuth(private val commands: HostCommands) {
                 isSubscription = (it["isSubscription"] as? JsonPrimitive)?.content == "true",
                 loginLabel = str(it["loginLabel"]),
                 interactive = (it["interactive"] as? JsonPrimitive)?.content?.toBooleanStrictOrNull() ?: true,
+                signedInLabel = str(it["signedInLabel"]),
             )
         },
         configured = (o["configured"] as? JsonPrimitive)?.content == "true",

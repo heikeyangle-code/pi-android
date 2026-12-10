@@ -371,7 +371,9 @@ internal fun ModelRow(
                 )
                 if (current) TagPill(tr("当前", "Active"), tone = palette.accent)
             }
-            val tags = capabilityTags(model) + listOfNotNull(priceLabel(model.inputCost, model.outputCost)?.let { "$it /M" })
+            val tags = listOfNotNull(model.label?.takeIf { it.isNotBlank() }) +
+                capabilityTags(model) +
+                listOfNotNull(priceLabel(model.inputCost, model.outputCost)?.let { "$it /M" })
             if (tags.isNotEmpty() || showProvider != null) {
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(5.dp),

@@ -736,4 +736,25 @@ class ResponsesTypedTest {
         assertEquals(0, page.tree[0].children[0].children.size)
     }
 
+    @Test
+    fun `availableModels parses Pi 1_9_0 label and rank with clean defaults`() {
+        val models = PiResponses.availableModels(
+            response(
+                "get_available_models",
+                """{"models":[
+                    {"id":"qwen3-draft","name":"Qwen 3 Draft","provider":"llama.cpp","label":"draft for qwen3","rank":2},
+                    {"id":"qwen3-preset","name":"Qwen 3 Preset","provider":"llama.cpp","label":"preset","rank":-1},
+                    {"id":"plain-model","name":"Plain","provider":"openai"}
+                ]}""".trimIndent(),
+            ),
+        )
+        assertEquals(3, models.size)
+        assertEquals("draft for qwen3", models[0].label)
+        assertEquals(2, models[0].rank)
+        assertEquals("preset", models[1].label)
+        assertEquals(-1, models[1].rank)
+        assertNull(models[2].label)
+        assertEquals(0, models[2].rank)
+    }
+
 }

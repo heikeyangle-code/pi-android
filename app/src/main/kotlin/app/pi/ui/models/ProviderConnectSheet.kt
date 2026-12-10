@@ -200,7 +200,8 @@ internal fun ProviderSheet(
             try {
                 h.auth.login(provider.id, "oauth", id)
                 login = null
-                note = tr("登录成功，凭据已保存到 auth.json。", "Signed in. Credentials saved to auth.json.")
+                note = provider.oauth?.signedInLabel?.takeIf { it.isNotBlank() }
+                    ?: tr("登录成功，凭据已保存到 auth.json。", "Signed in. Credentials saved to auth.json.")
                 noteWarning = false
                 onChanged()
             } catch (e: CancellationException) {
@@ -351,7 +352,8 @@ internal fun ProviderSheet(
                                     }
                                     Text(
                                         if (provider.usingOAuth) {
-                                            tr("当前已通过账号授权连接，令牌由 Pi SDK 自动刷新", "Connected via account authorization; tokens refresh automatically")
+                                            oauth.signedInLabel?.takeIf { it.isNotBlank() }
+                                                ?: tr("当前已通过账号授权连接，令牌由 Pi SDK 自动刷新", "Connected via account authorization; tokens refresh automatically")
                                         } else {
                                             tr("在浏览器中授权登录，无需手动复制密钥", "Authorize in your browser — no manual API key needed")
                                         },

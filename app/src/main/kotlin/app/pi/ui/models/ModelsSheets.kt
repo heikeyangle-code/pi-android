@@ -663,12 +663,13 @@ internal fun ModelThinkingLevelsSheet(
         } else {
             pool.filter { m ->
                 val pName = providerNames[m.provider.orEmpty()].orEmpty()
-                matches(q, m.name, m.id, m.provider.orEmpty(), pName)
+                matches(q, m.name, m.id, m.label.orEmpty(), m.provider.orEmpty(), pName)
             }
         }
         hit.sortedWith(
             compareByDescending<app.pi.protocol.PiResponses.ModelInfo> { "${it.provider.orEmpty()}/${it.id}" in liveOverrides }
                 .thenBy { (providerNames[it.provider.orEmpty()] ?: it.provider.orEmpty()).lowercase() }
+                .thenBy { it.rank }
                 .thenBy { it.name.lowercase() },
         )
     }

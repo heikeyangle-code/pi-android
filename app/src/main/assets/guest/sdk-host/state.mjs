@@ -61,6 +61,8 @@ function serializeModel(m) {
     cost: m.cost ?? null,
     contextWindow: typeof m.contextWindow === "number" ? m.contextWindow : null,
     maxTokens: typeof m.maxTokens === "number" ? m.maxTokens : null,
+    label: typeof m.label === "string" ? m.label : null,
+    rank: typeof m.rank === "number" ? m.rank : null,
   };
 }
 
