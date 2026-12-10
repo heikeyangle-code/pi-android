@@ -3,7 +3,7 @@
  *
  * 4 focused native Android tools across 4 opt-in capability groups:
  *  - `media_library`    [direct]   MediaStore list (with duration/width/date SQL filters)/albums, batch inspect, EXIF/XMP edit/strip, frames (video+image), timeline strip, contact_sheet, scene_cuts, GPU scan, BS.1770-5 analyze_audio, import, save
- *  - `studio`           [direct]   4-Tier Media3 1.11 zero-copy hardware engine (check / still / preview / render / pdf / cache_clear): HyperFrames HTML/CSS/SVG/WebGL + Timeline JSON, smart GOP passthrough, GPU grading/transitions, RenderNode captions, Lottie, in-pipeline verifyFrames, live CompositionPlayer drafts
+ *  - `studio`           [direct]   4-Tier Media3 1.11 zero-copy hardware engine (check / still / preview / render / pdf / cache_clear): HyperFrames HTML/CSS/SVG/WebGL + Timeline JSON, smart GOP passthrough, GPU grading/transitions, RenderNode captions, Lottie, in-pipeline verifyFrames
  *  - `android_shizuku`  [direct]   Full Android shell via official Shizuku UserService (ADB/root, packages, props)
  *  - `web_browser`      [deferred] Persistent hardware WebView sessions (open, eval, click, type, scroll, extract, screenshot, pdf, network, cookies, close)
  *
@@ -267,7 +267,6 @@ const StudioParams = Type.Object(
 		bitrate: Type.Optional(Type.Number({ description: "Target video bitrate bps" })),
 		container: Type.Optional(StringEnum(["mp4", "fmp4", "m4a", "aac", "ogg", "webm", "wav"] as const)),
 		format: Type.Optional(StringEnum(["png", "jpg", "webp", "pdf"] as const)),
-		draft: Type.Optional(Type.Boolean({ description: "Write instant .pi-comp.json draft playable live in CompositionPlayer" })),
 		verifyFrames: Type.Optional(Type.Any({ description: "In-pipeline self-check frames: count (1..6), true, or [ms,...]" })),
 		useCache: Type.Optional(Type.Boolean({ description: "Reuse 180MB segment LRU cache (def true)" })),
 		inlineImage: Type.Optional(Type.Boolean({ description: "Attach still or verifyFrames inline as ImageContent" })),
@@ -701,11 +700,10 @@ export default async function (pi: ExtensionAPI) {
 	pi.registerTool({
 		name: "studio",
 		label: "Media Studio v4",
-		description: "Unified 4-tier Media3 1.11 zero-copy hardware video/audio & HyperFrames HTML studio (check, still, preview, render, pdf, cache_clear): smart GOP passthrough, single-pass GPU grading/transitions, RenderNode captions/karaoke, Lottie overlays, zero-copy WebView OES compositing, in-pipeline verifyFrames, and live CompositionPlayer drafts.",
+		description: "Unified 4-tier Media3 1.11 zero-copy hardware video/audio & HyperFrames HTML studio (check, still, preview, render, pdf, cache_clear): smart GOP passthrough, single-pass GPU grading/transitions, RenderNode captions/karaoke, Lottie overlays, zero-copy WebView OES compositing, and in-pipeline verifyFrames.",
 		promptSnippet: "Validate, snapshot, preview, or hardware-render HyperFrames HTML and video/audio timelines with smart passthrough, GPU grading, captions, and Lottie",
 		promptGuidelines: [
 			"Use studio(action=\"check\") to verify HTML or timeline specs and inspect the auto-selected hardware tier; use action=\"still\" or preview/render with verifyFrames=3 + inlineImage=true to self-check output frames.",
-			"For quick editing without waiting on encode, pass draft=true to emit a .pi-comp.json playable live inside PiMediaPlayer.",
 		],
 		namespace: MEDIA_NAMESPACE,
 		exposure: "direct",

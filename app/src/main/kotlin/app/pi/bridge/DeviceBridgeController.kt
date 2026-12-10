@@ -31,7 +31,7 @@ object DeviceBridgeController {
 
     private const val MEDIA_ASSETS_ROOT = "pi-media-v2"
     private const val MEDIA_V4_STAMP_NAME = ".pi-media-v4.stamp"
-    private const val MEDIA_V4_STAMP_VALUE = "v4.3.0"
+    private const val MEDIA_V4_STAMP_VALUE = "v4.3.1"
 
     private val CORE_MEDIA_SKILLS: List<String> = listOf(
         "android-media",

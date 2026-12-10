@@ -25,7 +25,7 @@ All actions work on MediaStore `content://` URIs, `/sdcard/...`, `~/...`, and wo
 Unified engine for **both** HyperFrames HTML/CSS/SVG/WebGL projects **and** declarative Timeline JSON:
 - `check` — Lint & plan a project: validates assets/schema, runs 4-check passthrough probe, reports chosen render tier (`tier0_passthrough` / `tier1_gpu_matrix` / `tier2_render_node` / `tier3_zero_copy_webview`) and cache status.
 - `still` — Capture a crisp PNG/JPEG frame at any `timeMs` (e.g. visual verification without full encode).
-- `preview` — Render a fast draft MP4 or create a live `.pi-studio.json` CompositionPlayer draft.
+- `preview` — Render a fast 720p hardware MP4 preview.
 - `render` — Full hardware-accelerated MP4/WebM/fMP4/M4A/WAV export with optional `verifyFrames` (in-pipeline frame capture) and `saveToGallery: true`.
   - **Tier 0 (`tier0_passthrough`)**: Lossless stream copy / smart GOP trim when codecs, resolution, rotation, and HDR match.
   - **Tier 1 (`tier1_gpu_matrix`)**: Hardware Media3 transcode + single-pass GL color grading / transitions / Lottie + static-HTML GPU texture promotion.

@@ -56,7 +56,6 @@ import app.pi.bridge.MediaPathResolver
 import app.pi.PiActivityTracker
 import app.pi.bridge.WebViewLocalMediaResponder
 import app.pi.bridge.WebViewPdfExporter
-import app.pi.bridge.media.CompositionDraftStore
 import app.pi.bridge.media.MediaAnalyzerEngine
 import app.pi.bridge.media.PiMuxerFactory
 import app.pi.ui.render.rich.svg.PiWebViewBootstrap
@@ -1057,42 +1056,6 @@ object PiStudioEngine {
             spec.optJSONObject("output")?.optString("path", "").orEmpty()
         }.ifBlank { spec.optString("output", "") }.trim()
 
-        val isDraft = spec.optBoolean("draft", false) ||
-            spec.optJSONObject("output")?.optBoolean("previewOnly", false) == true ||
-            rawOutPath.lowercase(Locale.US).endsWith(CompositionDraftStore.DRAFT_SUFFIX) ||
-            rawOutPath.lowercase(Locale.US).endsWith(".pi-studio.json")
-
-        if (isDraft) {
-            val normalizedDraftPath = rawOutPath.takeIf { it.isNotBlank() }?.let { raw ->
-                val low = raw.lowercase(Locale.US)
-                if (low.endsWith(CompositionDraftStore.DRAFT_SUFFIX) || low.endsWith(".pi-studio.json")) {
-                    raw
-                } else {
-                    val dot = raw.lastIndexOf('.')
-                    val slash = raw.lastIndexOf('/')
-                    val base = if (dot > slash) raw.substring(0, dot) else raw
-                    "$base${CompositionDraftStore.DRAFT_SUFFIX}"
-                }
-            }
-            val draftFile = MediaPathResolver.resolveOutputFile(
-                context = appContext,
-                raw = normalizedDraftPath,
-                defaultName = "studio_preview_${System.currentTimeMillis()}${CompositionDraftStore.DRAFT_SUFFIX}",
-            )
-            CompositionDraftStore.writeDraft(draftFile, spec)
-            val guestDraft = MediaPathResolver.toGuestPath(appContext, draftFile)
-            return JSONObject()
-                .put("status", "completed")
-                .put("draft", true)
-                .put("path", guestDraft)
-                .put("outputPath", guestDraft)
-                .put("hostPath", draftFile.absolutePath)
-                .put("tier", plan.tier.id)
-                .put("durationMs", ir.durationMs)
-                .put("width", ir.width)
-                .put("height", ir.height)
-        }
-
         val container = PiMuxerFactory.resolveContainer(ir.container, rawOutPath.ifBlank { null })
         val outFile = MediaPathResolver.resolveOutputFile(
             context = appContext,
@@ -1520,11 +1483,9 @@ object PiStudioEngine {
         segmentOffsetMs: Long = 0L,
         segmentDurationMs: Long = ir.durationMs,
         forceNoPassthrough: Boolean = false,
-        forLivePlayer: Boolean = false,
     ): Composition {
         val sequences = ArrayList<EditedMediaItemSequence>()
         val isPassthrough = !forceNoPassthrough &&
-            !forLivePlayer &&
             plan.tier == StudioTimelineIr.RenderTier.TIER_0_PASSTHROUGH &&
             frameTap == null
         val applyAudioEffects = !plan.passthrough.canTransmuxAudio || !isPassthrough
@@ -1671,7 +1632,7 @@ object PiStudioEngine {
         } else {
             if (ir.videoClips.isNotEmpty()) {
                 val sortedClips = ir.videoClips.sortedBy { it.timelineStartMs }
-                val hasOverlapOrTwoLane = !forLivePlayer && !isPassthrough && sortedClips.size >= 2 && (
+                val hasOverlapOrTwoLane = !isPassthrough && sortedClips.size >= 2 && (
                     sortedClips.drop(1).any { StudioTimelineIr.isTwoLaneTransition(it.transition?.type) } ||
                         (1 until sortedClips.size).any { i ->
                             val prevEnd = sortedClips[i - 1].timelineStartMs + (sortedClips[i - 1].durationMs ?: 3000L)
@@ -1983,7 +1944,7 @@ object PiStudioEngine {
                 globalVideoEffects.add(StudioGpuEffects.RenderNodeSubtitleEffect(ir.subtitleTracks))
             }
 
-            if (!forLivePlayer && ir.hasHtmlGraphics && ir.assembledHtml != null) {
+            if (ir.hasHtmlGraphics && ir.assembledHtml != null) {
                 globalVideoEffects.add(
                     StudioGpuEffects.WebViewOesCompositeEffect(
                         html = ir.assembledHtml,
@@ -2290,36 +2251,6 @@ object PiStudioEngine {
                 DeviceDenial(DeviceDenial.ERROR, "渲染失败：${err.message}", stage = "render"),
             )
         }
-    }
-
-    fun buildLivePreviewComposition(
-        context: Context,
-        spec: JSONObject,
-        tempFiles: MutableList<File>,
-    ): CompositionDraftStore.PreviewCompositionHandle {
-        val compiled = compileAndPlan(context, spec, previewMode = true)
-        val ir = compiled.ir
-        val plan = compiled.plan
-        val composition = buildMedia3Composition(
-            context = context,
-            ir = ir,
-            plan = plan,
-            baseDir = compiled.baseDir,
-            container = PiMuxerFactory.OutputContainer.MP4,
-            tempFiles = tempFiles,
-            frameTap = null,
-            forceNoPassthrough = true,
-            forLivePlayer = true,
-        )
-        return CompositionDraftStore.PreviewCompositionHandle(
-            composition = composition,
-            spec = spec,
-            estimatedDurationMs = ir.durationMs,
-            width = ir.width,
-            height = ir.height,
-            overlayBitmaps = emptyList(),
-            tempFiles = tempFiles.toList(),
-        )
     }
 
     private fun ensureSolidCanvasPng(context: Context, colorArgb: Int): File {

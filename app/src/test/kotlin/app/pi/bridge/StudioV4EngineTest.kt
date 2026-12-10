@@ -1,6 +1,5 @@
 package app.pi.bridge
 
-import app.pi.bridge.media.CompositionDraftStore
 import app.pi.bridge.media.MediaAnalyzerEngine
 import app.pi.bridge.studio.PiStudioEngine
 import app.pi.bridge.studio.StudioGpuEffects
@@ -22,7 +21,6 @@ import org.junit.Test
  * - StudioSmartPlanner (4-check passthrough safety, smart GOP trim, 4-tier routing, bitrate ladder & targetSizeMb)
  * - MediaAnalyzerEngine v4 helpers (balanced timeline strip columns, pixel & normalized scan regions)
  * - Dual-system pimedia CLI wrapper generation (Ubuntu PRoot + Native Termux, zero env shebang)
- * - CompositionDraftStore v4 draft file recognition
  */
 class StudioV4EngineTest {
 
@@ -560,9 +558,6 @@ class StudioV4EngineTest {
         assertTrue(termuxScript.contains("/termux/usr/bin/node"))
         assertFalse("Termux wrapper must never hardcode /root/", termuxScript.contains("/root/"))
         assertFalse("Must never rely on #!/usr/bin/env", termuxScript.contains("/usr/bin/env"))
-
-        assertTrue(CompositionDraftStore.isCompositionDraftFile("cut.pi-comp.json"))
-        assertTrue(CompositionDraftStore.isCompositionDraftFile("cut.pi-studio.json"))
     }
 
     // ------------------------- 5. v4.3.0 QA Regression Coverage ----

@@ -7,12 +7,8 @@ import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.common.util.UnstableApi
 import app.pi.bridge.media.AudioDspMath
 import app.pi.bridge.media.AudioMetricsAnalyzerProcessor
-import app.pi.bridge.media.CompositionDraftStore
 import app.pi.bridge.media.MediaAnalyzerEngine
 import app.pi.bridge.media.PiMuxerFactory
-import app.pi.ui.blocks.isPlayableMediaPath
-import app.pi.ui.screens.WorkspaceEntryKind
-import app.pi.ui.screens.WorkspaceFiles
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -356,17 +352,7 @@ class ProMediaEngineTest {
         assertTrue(PiMuxerFactory.OutputContainer.OGG.isAudioOnly)
     }
 
-    // ---------- 7. Live Composition Draft Routing & Batch Contact Sheet -------
-
-    @Test
-    fun `CompositionDraftStore and WorkspaceFiles route pi-comp and pi-studio drafts as playable media`() {
-        assertTrue(CompositionDraftStore.isCompositionDraftFile("trailer.pi-comp.json"))
-        assertTrue(CompositionDraftStore.isCompositionDraftFile("promo.pi-studio.json"))
-        assertFalse(CompositionDraftStore.isCompositionDraftFile("config.json"))
-        assertTrue(isPlayableMediaPath("/root/work/trailer.pi-comp.json"))
-        assertTrue(isPlayableMediaPath("/root/work/promo.pi-studio.json"))
-        assertEquals(WorkspaceEntryKind.Media, WorkspaceFiles.kindOf(java.io.File("trailer.pi-comp.json"), sniffContent = false))
-    }
+    // ---------- 7. Batch Contact Sheet ---------------------------------------
 
     @Test
     fun `MediaAnalyzerEngine batch contact sheet layout, sampling, and badge formatting are deterministic`() {

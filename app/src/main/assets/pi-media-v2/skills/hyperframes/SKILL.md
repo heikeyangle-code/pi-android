@@ -35,7 +35,7 @@ HyperFrames turns a single deterministic `index.html` composition into a frame-a
 
 1. **Check**: `studio` with `action: "check"` (or `pimedia check <projectDir>`) — validates HTML, assets, duration, passthrough eligibility, and render tier.
 2. **Visual still verification**: `studio` with `action: "still"` at key `timeMs` timestamps (or `pimedia still <projectDir> --at 1000 -o frame.png`) — inspect the rendered PNGs before encoding the full video.
-3. **Fast preview**: `studio` with `action: "preview"` (or `pimedia preview <projectDir>`) for quick draft MP4 or live `.pi-studio.json` playback.
+3. **Fast preview**: `studio` with `action: "preview"` (or `pimedia preview <projectDir>`) for a fast 720p hardware MP4 preview.
 4. **Final hardware render**: `studio` with `action: "render"` (or `pimedia render <projectDir> -o out.mp4`) — supports `quality: "fast"|"balanced"|"high"`, `targetSizeMb`, `verifyFrames: [500, 3000, 7000]`, and `saveToGallery: true`.
 5. **PDF decks / posters**: `studio` with `action: "pdf"` (or `pimedia pdf <htmlPath> -o deck.pdf`).
 
