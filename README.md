@@ -2,203 +2,255 @@
 
 <div align="center">
 <h1>Pi for Android</h1>
-<p>An AI agent on your phone — clean offline chat, local Linux coding, and hardware-accelerated media &amp; GPU creation</p>
-<p><sub>A third-party Android client built on the official Pi SDK (<code>@earendil-works/pi-coding-agent</code> 1.8.0). Not affiliated with the official Pi team.</sub></p>
+<p><strong>A pocket AI workstation</strong> — zero-blur 120Hz offline reading, Dual-System Ubuntu + Native Termux, and a 4-tier zero-copy hardware video &amp; HyperFrames studio</p>
+<p><sub>A third-party Android client built directly on the official Pi SDK (<code>@earendil-works/pi-coding-agent</code> 1.9.0). Not affiliated with the official Pi team.</sub></p>
 <p>
 <a href="https://github.com/heikeyangle-code/pi-android/releases/latest"><img src="https://img.shields.io/github/v/release/heikeyangle-code/pi-android?label=Release&style=flat-square" alt="Latest Release" /></a>
 <a href="https://github.com/heikeyangle-code/pi-android/releases"><img src="https://img.shields.io/github/downloads/heikeyangle-code/pi-android/total?label=Downloads&style=flat-square" alt="Total Downloads" /></a>
 <a href="https://github.com/heikeyangle-code/pi-android/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/heikeyangle-code/pi-android/ci.yml?branch=main&label=CI&style=flat-square" alt="CI Status" /></a>
 <a href="https://github.com/heikeyangle-code/pi-android/stargazers"><img src="https://img.shields.io/github/stars/heikeyangle-code/pi-android?label=Stars&style=flat-square" alt="GitHub Stars" /></a>
 <a href="LICENSE"><img src="https://img.shields.io/github/license/heikeyangle-code/pi-android?label=License&style=flat-square" alt="MIT License" /></a>
+<img src="https://img.shields.io/badge/Pi%20SDK-1.9.0-6366F1?style=flat-square" alt="Pi SDK 1.9.0" />
 <img src="https://img.shields.io/badge/Android-8.0%2B%20%7C%20arm64-4B5563?style=flat-square" alt="Android 8.0+ arm64" />
 </p>
-<p><a href="https://github.com/heikeyangle-code/pi-android/releases/latest"><strong>Download Latest APK</strong></a> · <a href="#installation">Install</a> · <a href="#native-android-media-gpu--browser-engine">Native Media &amp; GPU Engine</a> · <a href="#frequently-asked-questions">FAQ</a></p>
+<p>
+<a href="https://github.com/heikeyangle-code/pi-android/releases/latest"><strong>Download Latest APK</strong></a> ·
+<a href="#dual-system-architecture-ubuntu-2404--native-zero-overhead-termux">Dual-System Linux</a> ·
+<a href="#4-tier-zero-copy-hardware-media-engine-pimedia--456-offline-hyperframes">Hardware Video &amp; HyperFrames</a> ·
+<a href="#installation--choosing-the-right-apk">Install &amp; Variants</a> ·
+<a href="#frequently-asked-questions">FAQ</a>
+</p>
 </div>
 
 <picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/hero-en-dark.webp" /><source media="(prefers-color-scheme: light)" srcset="docs/assets/hero-en-light.webp" /><img src="docs/assets/hero-en-light.webp" alt="Pi for Android chat interface rendering Markdown tables, MathJax equations, Mermaid diagrams, and highlighted code" width="100%" /></picture>
 
 <p align="center"><img src="docs/assets/demo-chat-en.gif" alt="16-second demo of Pi for Android streaming a Markdown table, MathJax formula, code block, and queued follow-up" width="460" /><br /><sub>16-second demo: streaming layout, offline math, and message queueing (<a href="docs/assets/demo-chat-en.mp4">MP4 video</a>).</sub></p>
 
-<p align="center"><a href="#clean-offline-reading">Just Chat</a> · <a href="#hands-on-when-needed">Make It Build</a> · <a href="#native-android-media-gpu--browser-engine">Create Media &amp; Video</a> · <a href="#for-developers">Under the Hood</a></p>
+<p align="center">
+<a href="#clean-offline-reading-your-models--native-workspace">Chat &amp; Code</a> ·
+<a href="#dual-system-architecture-ubuntu-2404--native-zero-overhead-termux">Ubuntu + Termux Dual-System</a> ·
+<a href="#4-tier-zero-copy-hardware-media-engine-pimedia--456-offline-hyperframes">Create Video &amp; Animations</a> ·
+<a href="#oklab-perceptual-theme-studio--zero-blur-120hz-sculpted-ui">OKLab Themes</a> ·
+<a href="#for-developers">Under the Hood</a>
+</p>
 
-## What It Is
+---
 
-- **For everyday chat**: A clean, vendor-neutral mobile chat app with your own model accounts or API keys, offline Markdown/math/diagram rendering, **Android System Share Target** (share photos, videos, audio, PDFs, or text straight from any app into chat), and local JSONL history.
-- **When you need code & files**: A bundled Ubuntu 24.04 ARM64 Linux environment with a multi-tab PTY terminal and a full-format native workspace (word-level diffs, O(1) directory browsing, smart UTF-8/UTF-16/GB18030 detection, and built-in **PDF / SVG / ZIP / HTML / ExoPlayer media viewers**).
-- **When you want AI to edit videos, render code animations, or drive a real browser**: An opt-in **Android-Native Media, GPU & Hardware Browser Engine** powered directly by your phone's SoC hardware codecs (**Jetpack Media3 1.11**), **System GPU WebView + VirtualDisplay**, **Android 13+ AGSL GPU shaders**, **MediaStore**, and **official Shizuku UserService** — off by default with **0 prompt tokens**.
-- **Pi's minimalist philosophy, full upstream compatibility**: Runs the official `@earendil-works/pi-coding-agent` 1.8.0 SDK directly — deliberately **does not bundle** opinionated workflows like sub-agents or built-in web search. Full compatibility with upstream Pi extensions, skills, themes, MCP, and `~/.pi` layouts: whenever you need extra capabilities, install a community package or simply ask the AI to install or build one for you.
+## Why Pi for Android?
 
-## Clean, Offline Reading
+Most mobile AI tools force a compromise: either a thin cloud-chat wrapper with no local power, or a cramped terminal setup choking on slow CPU-only `ffmpeg` and fragile headless browsers.
 
-You get offline rendering for Markdown, tables, MathJax 4 equations, Mermaid 12 diagrams, and syntax-highlighted code, with steady streaming that avoids scroll jitter. Long replies open into a dedicated Copy Studio for free text selection or block-by-block copying, and rendered video/audio outputs open right inside an in-app **ExoPlayer** preview.
+**Pi for Android fuses native mobile craft, a Dual-System Linux engine, and Android's SoC hardware media pipeline into a single app:**
+
+- **Dual-System Architecture (Ubuntu 24.04 + Native Zero-Overhead Termux)**: Ships out of the box with a complete **Ubuntu 24.04 ARM64** environment (`PRoot` / `Proroot` / `TAWCROOT` / Root `Chroot`) **and** an optional one-tap **Built-in Native Bionic Termux Second System** that executes directly on the Android kernel with zero container translation overhead. Strictly isolated homes and package managers, unified `/sdcard` and Android Hardware Bridge access. *(Note: the built-in Termux Second System is only available on `sideload28` / `targetSdk <= 28` builds — see below.)*
+- **4-Tier Zero-Copy Hardware Media Engine + 456 Offline HyperFrames**: Powered by **Jetpack Media3 1.11** and **Zero-Copy WebView OES** (`studio` + `pimedia` CLI), routing seamlessly from lossless GOP passthrough and single-pass GPU grading/transitions to RenderNode subtitles/Lottie and HTML/CSS/SVG/Three.js/WebGL code-to-video — bundled with **456 offline components/blocks/examples and 19 offline SFX MP3s**, hardware-encoded on your SoC, and **0 prompt tokens when disabled**.
+- **OKLab Perceptual Theme Studio & Zero-Blur 120Hz Ceramic UI**: Rebuilt luminance ladders in OKHSL / OKLab with automatic WCAG AA+ contrast guarantees across **12 curated dual-mode master presets (= 24 themes)** and 100% desktop Pi Theme JSON compatibility — paired with zero-blur 120Hz chrome and **AndroidX Navigation 3** dual-page Predictive Back gestures.
+- **Official Pi 1.9.0 Minimalist Core**: Runs `@earendil-works/pi-coding-agent` 1.9.0 directly without opinionated bloat (no forced sub-agents or hardcoded web search), staying 100% compatible with upstream extensions, skills, themes, MCP servers, and `~/.pi` layouts.
+
+---
+
+## Dual-System Architecture: Ubuntu 24.04 + Native Zero-Overhead Termux
+
+One app, two complete Linux philosophies — switchable with a tap and cleanly isolated:
+
+| Dimension | Ubuntu 24.04 Container (Bundled Default) | Built-in Termux Second System (Optional One-Tap Install) |
+| :--- | :--- | :--- |
+| **Execution Layer** | `ubuntu-base 24.04.3 arm64` (`glibc`), launched via container backend | Native Android **Bionic** binaries, relocated byte-for-byte in-place (`com.termux/files` → `app.pi/files/tmx`, exact 16-byte match) and executed directly by the Android kernel |
+| **Runtime Engine** | 4 selectable engines: `PRoot` (default), `Proroot`, open-source single-process seccomp `TAWCROOT`, and Root `Chroot` | **Zero container translation & zero `ptrace` overhead** — near bare-metal native speed |
+| **Package Ecosystem** | Standard Ubuntu `apt` / `glibc` (broadest compatibility for Linux binaries, Python wheels, Node tooling) | Termux `pkg` / `apt` with automatic ELF relocation hook and fast dual-channel prebuilt bundle + mirror deployment |
+| **Isolation & Sharing** | Isolated `$HOME/.pi/agent` & `$HOME/projects` | Isolated `$HOME/.pi/agent` & `$HOME/projects`; shares `/sdcard`, `pimedia` CLI, and the entire Android Native Hardware Bridge |
+| **Supported APK Build** | Both **`sideload28`** and **`modern36`** | **⚠️ `sideload28` (`targetSdk = 28`) ONLY** |
+
+> [!IMPORTANT]
+> **SDK / APK Variant Requirement for Dual-System**
+>
+> Starting with Android 10 (API 29), SELinux W^X policy blocks `untrusted_app` processes targeting `targetSdk >= 29` from calling `execve()` on binaries inside app-private storage (`files/`). Because of this OS restriction, **the Built-in Native Termux Second System is ONLY supported on `sideload28` (`targetSdk = 28`) `arm64-v8a` builds** (matching upstream Termux).
+>
+> The `modern36` (`targetSdk = 36`) build still runs Ubuntu 24.04 containers and every native media/GPU/browser capability, **but cannot enable the built-in Termux Second System**. To use Dual-System, install **`pi-android-*-sideload28-arm64.apk`**.
+
+---
+
+## 4-Tier Zero-Copy Hardware Media Engine, `pimedia` & 456 Offline HyperFrames
+
+Traditional mobile Linux setups (`PRoot` + CPU `ffmpeg` + software headless Chromium) choke on software video encoding, thermal throttling, broken GPU sandboxes, and zero gallery access. **Pi for Android pairs Linux scripting with Android's native SoC hardware pipelines:**
+
+```mermaid
+flowchart LR
+    U["Linux / Termux Scripts & Assets\n(Python · Node · pimedia CLI · 456 Offline HyperFrames)"]
+    B["Local Hardware Bridge\n127.0.0.1 · 256-bit Bearer · Audit Log"]
+    T0["Tier 0 · Smart GOP Passthrough\nZero-Reencode Lossless Transmux"]
+    T1["Tier 1 · Single-Pass GPU Matrix\nMedia3 Grading / 3D LUT / Transitions / Static HTML Texture Promotion"]
+    T2["Tier 2 · VSYNC-Free RenderNode\nCrisp Canvas Subtitles / Typography / Lottie"]
+    T3["Tier 3 · Zero-Copy WebView OES\nHTML/CSS/SVG/Three.js/WebGL Multi-Worker Hardware Render"]
+    OUT["SoC Hardware H.264 / HEVC MP4\n+ In-Chat ExoPlayer Preview + Gallery Export"]
+
+    U <--> B
+    B --> T0 & T1 & T2 & T3 --> OUT
+```
+
+### 4 Focused Native Tools Across 4 Opt-In Capability Groups
+
+| Capability Group | Tool | What It Does in Practice |
+| :--- | :--- | :--- |
+| **Media Library** | `media_library`<br>*(direct)* | Query & sort system `MediaStore` albums with SQL duration/width/date filters; batch inspect tracks, HDR, and EXIF/XMP; edit full UTF-8/CJK EXIF+XMP or strip GPS privacy tags; extract smart thumbnails, keyframes, contact sheets, and timeline strips (`Media3 FrameExtractor`, optional `inlineImage` attachment for vision models); detect scene cuts, run GPU anomaly scans, perform **BS.1770-5** loudness/BPM/beat/VAD audio analysis, and export finished media straight to Gallery. |
+| **Hardware Studio** | `studio`<br>*(direct)* | **4-Tier Zero-Copy Media3 1.11 Hardware Engine** (`check` / `still` / `preview` / `render` / `pdf` / `cache_clear`): smart lossless GOP passthrough, single-pass GPU grading/3D LUT/transitions (automatically promotes static HTML to a resident GPU texture with zero per-frame WebView redraw), VSYNC-free RenderNode captions & Lottie, and Zero-Copy WebView OES **HyperFrames** composition (HTML/CSS/SVG/Canvas2D/Three.js/WebGL/ECharts) with multi-instance hardware encoder scaling, content-addressed segment caching, and in-pipeline `verifyFrames` visual verification. |
+| **Hardware Web Browser** | `web_browser`<br>*(deferred)* | Persistent GPU-accelerated Chromium WebView sessions with isolated `ProfileStore` cookies: async JS `eval`, click/type/scroll, DOM extraction, network capture, full-page stitched screenshots (`inlineImage`), and native vector PDF export (`PdfDocument`). |
+| **Shizuku Device Shell** | `android_shizuku`<br>*(direct)* | Official **Shizuku AIDL `UserService`** (Sui-compatible) for ADB (`uid=2000`) or Root shell commands over OS pipes (up to 4 MiB streaming output), privileged package queries, and `getprop` inspection. |
+
+### Built-In `pimedia` CLI & Offline Creative Library (Both Ubuntu & Termux)
+
+Whenever media capabilities are enabled, `pimedia` is available directly on `PATH` in **both Ubuntu and Termux**:
+- **`pimedia catalog` / `pimedia add`**: Search and install from **456 bundled offline HyperFrames components, motion blocks, and examples** (packed in a compact 1.1 MB Brotli bundle).
+- **`pimedia themes`**: Apply curated motion typography and color themes out of the box.
+- **`pimedia sfx`**: Browse and wire **19 bundled offline SFX MP3s** directly into timelines.
+- **5 Bundled Media Skills**: Exposed automatically via `resources_discover` only when media/studio is active (0 context overhead when off).
+
+> **Zero-token & background-safe by design**: All four capability groups are **disabled by default (0 prompt tokens)** and can be paused per session. Long hardware renders automatically run inside a foreground service + WakeLock with live progress notifications (including **Android 16 `Notification.ProgressStyle`**) and one-tap **Cancel**, and finished renders play right inside Chat via **ExoPlayer**.
+
+---
+
+## OKLab Perceptual Theme Studio & Zero-Blur 120Hz Sculpted UI
+
+- **OKHSL / OKLab Perceptual Color Engine**: Surface ladders are synthesized in perceptual lightness space so dark themes stay crisp and faithful to their author palette without muddy over-darkening, while guaranteeing **WCAG AA+ contrast** across every canvas, hue (`0°–360°`), and mood (`Minimal` / `Balanced` / `Vibrant`).
+- **12 Dual-Mode Curated Master Presets (= 24 Themes)**: *Claude Warm, Solarized, Vesper Mint, Kanagawa, Everforest, Rosé Pine, Catppuccin, Tokyo Night, Nord, Gruvbox, Flexoki,* and *Pure Mono (OLED)* — plus full 100% compatibility with desktop **Pi Theme JSON** import/export.
+- **Zero-Blur 120Hz Ceramic Chrome & Navigation 3**: Heavy real-time GPU blur is completely gone in favor of 7-stop smoothstep edge scrims, a unified monoblock floating composer, hierarchical Steer / Follow-up queue tray, and **AndroidX Navigation 3** dual-page Predictive Back transitions.
+
+---
+
+## Clean Offline Reading, Your Models & Native Workspace
+
+### Clean, Offline Reading
+Offline rendering for Markdown, tables, **MathJax 4** equations, **Mermaid 12** diagrams, and syntax-highlighted code with jitter-free streaming. Registers as an **Android System Share Target** (`ACTION_SEND` / `ACTION_SEND_MULTIPLE`) for sharing photos, videos, audio, PDFs, or text straight from any app, and opens long replies in a dedicated **Copy Studio** for effortless selection.
 
 <picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/f1-reading-en-dark.webp" /><source media="(prefers-color-scheme: light)" srcset="docs/assets/f1-reading-en-light.webp" /><img src="docs/assets/f1-reading-en-light.webp" alt="Offline MathJax equations, Mermaid diagrams, syntax-highlighted code, and full-screen Copy Studio" width="100%" /></picture>
 
-## Your Models, Your History
-
-Sign in directly with OAuth subscription accounts, enter your own API keys, or point to any self-hosted OpenAI/Anthropic/Gemini-compatible gateway. One-tap **Fetch Models** automatically preserves upstream `reasoning_levels` / `thinkingLevelMap` (supporting the full 7-tier `off` through `xhigh` / `max` range), with a visual per-model thinking-tier editor, `/tree` session branching, and local file storage.
+### Your Models, Your History (Powered by Pi SDK 1.9.0)
+Sign in with OAuth subscription accounts (showing `signedInLabel` account badges), API keys, or any OpenAI / Anthropic / Gemini (including **`google-interactions`**) gateway. One-tap **Fetch Models** preserves upstream `reasoning_levels` / `thinkingLevelMap` across all 7 thinking tiers (`off` → `xhigh`/`max`), now with **Pi 1.9.0 `label` / `rank` search & stable rank sorting**, `/tree` session branching, and local JSONL storage.
 
 <picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/f2-models-en-dark.webp" /><source media="(prefers-color-scheme: light)" srcset="docs/assets/f2-models-en-light.webp" /><img src="docs/assets/f2-models-en-light.webp" alt="Model and provider picker, thinking depth and context ring controls, and /tree session branching" width="100%" /></picture>
 
-## Hands-On When Needed
-
-A ready-to-use local Linux environment (Ubuntu 24.04 ARM64, Node.js, Git, ripgrep, fd) is bundled inside the app. Pick any workspace folder so the agent can inspect files, edit code with word-level diffs, and run commands while you jump into the built-in multi-tab PTY terminal anytime.
-
-The modernized **Workspace & File Viewer** includes:
-- Fast O(1) directory listing, automatic UTF-8 / UTF-16 / GB18030 encoding detection, chunked streaming for large files, read-only Find, word-wrap toggle, and line-jump highlighting.
-- Built-in native previews for **PDF** (`PdfRenderer`), **SVG** (`AndroidSVG` zoom + light/dark canvas), **ZIP / JAR / APK** (tree inspection + one-tap extract), **HTML** (same-origin `WebViewAssetLoader` + Source/Preview toggle), and **Video / Audio** (in-app `ExoPlayer`).
-- On-demand **Session Changes** bottom sheet with expandable inline diffs — never cluttering directory navigation.
+### Hands-On Workspace & Native Multi-Format Viewers
+Pick any folder so the agent can inspect files, edit code with word-level inline diffs, and run commands while you jump into the built-in **multi-tab PTY terminal** (Ubuntu or Termux). Includes O(1) directory browsing, automatic UTF-8 / UTF-16 / GB18030 detection, chunked streaming for large files, native **PDF / SVG / ZIP·JAR·APK / HTML / ExoPlayer** previews, and an on-demand **Session Changes** sheet.
 
 <picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/f3-coding-en-dark.webp" /><source media="(prefers-color-scheme: light)" srcset="docs/assets/f3-coding-en-light.webp" /><img src="docs/assets/f3-coding-en-light.webp" alt="Tool cards with word-level inline diffs, workspace file explorer, and built-in multi-tab PTY terminal" width="100%" /></picture>
 
-## Native Android Media, GPU & Browser Engine
+---
 
-Most mobile AI coding setups run everything inside a Linux container (`PRoot` + CPU `ffmpeg` + software headless Chromium). On a phone, that means slow software video encoding, thermal throttling, broken GPU sandboxes, huge Chromium downloads, and zero access to the system gallery.
+## Minimalist Core, Full Pi Ecosystem & Virtual TUI
 
-**Pi for Android flips the architecture**: the Linux container handles code, data, scripts, and CLI tools, while a secure loopback bridge (`builtin:pi-android-bridge`) hands heavy media, graphics, and web tasks straight to **Android's native hardware pipelines**.
-
-### What You Can Build & Create
-
-| Capability Group | Tools | What It Does in Practice |
-| :--- | :--- | :--- |
-| **Media Library** | `media_library` | Browse & sort system `MediaStore` albums, single or `sources[]` batch inspect (optional `.pi-doc.json` manifest caching) with EXIF/XMP/HDR, extract smart thumbnails or frame-exact keyframes, contact sheets & timeline/beat-aligned `strip` (`Media3 FrameExtractor`, optionally attached to vision via `inlineImage`), detect scene cuts, analyze LUFS/BPM/beats/music-aware VAD, read/write full UTF-8/CJK EXIF+XMP or strip GPS tags, and save exports to Gallery. |
-| **Hardware Video Engine** | `video_compose` | **Jetpack Media3 1.11 Transformer** hardware Studio editor: `.pi-doc.json` / project JSON + RFC 7396/6902 `patch` + `@file.json` refs, `dryRun`/`validate` + exact timeline readback (`atMs` & `attachToClip`), instant `snapshot` & post-render `sampleFrames`/`verifyFrames`, semantic `quality` ladder (`draft` 540p) + `targetSizeMb`, `prepareAssets` normalization cache, `beatSync` cut snapping, 22 dual-lane transitions (`fade_color`, `durationFromMotion`), per-clip `fit`/`ramp`/`fade`/`shaderPreset`, piecewise `speedSegments`, multi-track PiP, pixel `anchor`+`safeArea`+multi-span `runs[]`+vertical CJK/karaoke subtitles, `.cube` 3D LUT / ACES / custom GLSL, BGM mixing with 2-pass LUFS, `ambienceDuck` & companion `exportAudio`, and **SoC hardware H.264 / HEVC encoding** (auto portrait & HDR→SDR, or fast remux). |
-| **GPU & Web Renderer** | `web_browser`, `web_render`, `shader_render` *(Pi 1.7.0 deferred)* | **Persistent GPU WebView Browser**: multi-session, 1:1 CSS viewport, isolated `ProfileStore` cookies, async JS `eval`, click/type/scroll, network capture, ad/media blocking, full-page stitched screenshots (`inlineImage`), and native vector PDF export (`PdfDocument`).<br>**Code-to-Video (`web_render`)**: mobile Remotion / Manim workflow — custom HTML/CSS/SVG/Canvas2D/Three.js/ECharts (`dpr=1.0`, warm WebView pool + `items[]` batch & `frames[]` multi-frame + `sampleFrames`), rendered deterministically on a GPU `VirtualDisplay` to CFR MP4.<br>**GPU Shaders (`shader_render`)**: 8 built-in cinema presets (`grain`, `light_leak`, `vignette`, `bokeh`, `film_halation`, `bloom`, `chromatic_aberration`, `duotone`) × 8 blend modes, hardware Media3 `inputVideo` pass (API 28+) or Android 13+ **AGSL `RuntimeShader`** with `uInput`/`inputImages`, GPU Canvas `overlays[]`, `ImageDecoder` (HEIF/AVIF/HDR), and zero-copy **EGL → `MediaCodec`** export. |
-| **Shizuku Device Shell** | `android_shizuku` | Official **Shizuku AIDL `UserService`** (Sui-compatible) for ADB (`uid=2000`) or Root shell commands over OS pipes (up to 4 MiB streaming stdout/stderr), plus privileged package listing and `getprop` queries. |
-
-> **Zero-token & background-safe by design**: All four groups are **disabled by default (0 prompt tokens)** and request no permissions until you opt in. GPU & browser tools use Pi 1.7.0 deferred schemas so they stay out of context until needed. Long hardware renders automatically run under a foreground service + WakeLock with live progress notifications (including **Android 16 `Notification.ProgressStyle`**) and one-tap **Cancel**, and finished videos play directly inside Chat via **ExoPlayer**.
-
-### Why Native Android Bridge Beats PRoot + Headless Chromium + FFmpeg
-
-| Dimension | Traditional PRoot + Headless Chromium + FFmpeg | Pi for Android Native Bridge + Linux Hybrid |
-| :--- | :--- | :--- |
-| **Video encoding & filters** | CPU-only software `libx264`/`libx265` under `ptrace` syscall overhead — slow, hot, heavy battery drain | **SoC hardware `MediaCodec`** via Media3 Transformer: hardware decode → OpenGL ES GPU filters/LUT/overlays → hardware H.264/HEVC encode with zero CPU pixel copy |
-| **Code-to-video & WebGL** | Requires installing 300–600 MB Chromium in PRoot with `--no-sandbox --disable-gpu --disable-dev-shm-usage`; WebGL falls back to CPU SwiftShader | Reuses **Android System WebView** on an Activity-hosted **GPU `VirtualDisplay`** — real WebGL2/Canvas2D hardware acceleration, system CJK/Emoji fonts, zero extra binary download |
-| **Procedural graphics & shaders** | CPU pixel loops (Python/Pillow/ImageMagick) | **Android 13+ AGSL `RuntimeShader`** directly on mobile GPU + **EGL Surface Blitter** feeding hardware `MediaCodec` |
-| **Gallery, vision & playback** | Blind sandboxed container; manual file copying; no native EXIF/MediaStore or inline player | Direct `MediaStore` + `ExifInterface` + Media3 `FrameExtractor` (auto-attaches keyframes to vision models) + in-app **ExoPlayer** preview |
-| **Background stability** | Background PRoot jobs easily throttled or killed by Android LMK; lingering Chromium zombie processes | Foreground Service + WakeLock + live progress notification (**Android 16 `ProgressStyle`**) + clean job cancellation and memory trimming |
-| **Best of both worlds** | Linux only — trapped inside container limits | **Linux + Native Android together**: run Python/Node/Git in Linux to generate data, scripts, subtitles, or Three.js scenes, then hand off to Android hardware for fast GPU/codec rendering |
-
-## Minimalist Core, Full Pi Ecosystem
-
-Following Pi's minimalist design philosophy, the app keeps its core lean and **does not bundle sub-agents, built-in web search, or rigid default workflows**. Because it runs the official Pi SDK directly, it stays 100% compatible with upstream extensions, skills, prompt templates, MCP servers, and Code Mode — whenever you want sub-agents, web search, or any custom workflow, install an upstream package or simply ask the AI to install or build one for you.
+Running the official `@earendil-works/pi-coding-agent` 1.9.0 SDK directly keeps the core lean (no bundled sub-agents or rigid web-search workflows) while staying 100% compatible with upstream extensions, skills, prompt templates, keybindings, MCP servers, and Code Mode. Desktop terminal extensions render cleanly on phones via the **Virtual TUI** (80-column desktop floor with smooth horizontal scroll, edge fade, clickable links, and extracted quick-action chips).
 
 <picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/f4-ecosystem-en-dark.webp" /><source media="(prefers-color-scheme: light)" srcset="docs/assets/f4-ecosystem-en-light.webp" /><img src="docs/assets/f4-ecosystem-en-light.webp" alt="Extensions and skills management alongside MCP servers and Code Mode orchestration" width="100%" /></picture>
 
-## Desktop TUI Extensions on Mobile
-
-Many desktop Pi extensions draw text-based panels, progress bars, or status widgets inside a terminal. Pi for Android maps them onto your phone through a Virtual TUI with an 80-column desktop floor (smooth horizontal scroll with edge fade on narrow screens), touch scrolling, clickable links, and extracted quick actions.
-
 <picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/f6-virtual-tui-en-dark.webp" /><source media="(prefers-color-scheme: light)" srcset="docs/assets/f6-virtual-tui-en-light.webp" /><img src="docs/assets/f6-virtual-tui-en-light.webp" alt="Mobile Virtual TUI cell grid panel and floating extension widget above the composer" width="100%" /></picture>
+
+---
 
 ## Comparison
 
 | Aspect | Cloud Chat Wrappers | Termux + CLI pi | Pi for Android |
 | :--- | :--- | :--- | :--- |
-| Reading & formatting | Native UI; math/diagram support varies by vendor | Plain terminal text on a narrow screen | Native UI with offline MathJax 4, Mermaid 12, and code |
-| Local files & shell | Typically file uploads only; no local runtime | Full local environment; manual setup required | Bundled Linux runtime, native PDF/SVG/ZIP/HTML/media viewer & PTY terminal |
-| Models & history | Accounts and chat logs usually cloud-hosted | Local storage and bring-your-own models | Local storage; OAuth, API keys, `/models` discovery & 7-tier thinking map |
-| Video, GPU & browser | Cloud-only or unsupported | Slow CPU FFmpeg & fragile PRoot Chromium | Native **Media3 1.11**, **GPU WebView**, **AGSL shaders**, **MediaStore** & **Shizuku** |
-| Desktop Pi TUI extensions | Not compatible with Pi extensions | Native terminal display; awkward with soft keyboards | Virtual TUI projection with 80-col floor, touch scroll & action chips |
+| **Reading & Craft** | Vendor-dependent UI & limited themes | Plain terminal text on narrow screens | Zero-blur 120Hz ceramic UI, 24 OKLab master themes, offline MathJax 4 & Mermaid 12 |
+| **Local Linux Runtime** | File uploads only; no local runtime | Bionic Termux only; manual setup | **Dual-System Ubuntu 24.04 (4 engines) + Native Termux**, PTY terminal & native multi-format viewers |
+| **Models & Data Control** | Usually cloud-hosted accounts & logs | Local storage & bring-your-own models | Local JSONL; OAuth, API keys, Fetch Models, 7-tier thinking map & `/tree` branching |
+| **Video, Motion & GPU** | Cloud-only or unsupported | Slow CPU FFmpeg & fragile PRoot Chrome | **4-Tier Zero-Copy Media3 1.11**, **456 Offline HyperFrames**, **`pimedia` CLI**, **GPU WebView** & **Shizuku** |
+| **Desktop Pi TUI Extensions** | Incompatible | Native terminal; awkward on touchscreens | Virtual TUI projection (80-col floor, smooth horizontal scroll & action chips) |
 
-## Installation
+---
 
-Requirements: Android 8.0 (API 26) or newer on an `arm64-v8a` device (Android 13+ recommended for AGSL GPU shaders). No Root and no Termux required.
+## Installation & Choosing the Right APK
 
-1. Download `pi-android-*-sideload28-arm64.apk` from [GitHub Releases](https://github.com/heikeyangle-code/pi-android/releases/latest) and install it.
+**Requirements**: Android 8.0 (API 26) or newer on an `arm64-v8a` device. **No Root and no separate Termux installation required.**
+
+### Which APK Variant Should I Download?
+
+| APK Variant | `targetSdk` | Ubuntu 24.04 Container | Built-in Native Termux Second System (Dual-System) | Hardware Studio / Media / Browser | Recommended For |
+| :--- | :---: | :---: | :---: | :---: | :--- |
+| **`pi-android-*-sideload28-arm64.apk`** | **28** | ✅ Supported | **✅ Fully Supported (Zero-Overhead Native Exec)** | ✅ Supported | **🌟 Recommended for almost everyone & all Dual-System users** |
+| **`pi-android-*-modern36-arm64.apk`** | 36 | ✅ Supported | ❌ **Unavailable** (Android 10+ W^X restriction) | ✅ Supported | Testing `targetSdk 36` behavior without needing built-in Termux |
+
+### Quick Start
+
+1. Download **`pi-android-*-sideload28-arm64.apk`** from [GitHub Releases](https://github.com/heikeyangle-code/pi-android/releases/latest) and install it.
 2. Open the app and wait briefly while the first launch unpacks the bundled runtime.
-3. Open **Settings → Models & Providers**, sign in via OAuth, enter an API key, or fetch models from your custom gateway, and start chatting.
-4. *(Optional)* Enable any native media/GPU/Shizuku group you need in **Settings → Device Capabilities**, or pick a project folder from the top bar menu when you want the agent to work on code.
+3. Open **Settings → Models & Providers** to sign in via OAuth, enter an API key, or fetch models from your gateway.
+4. *(Optional)*
+   - Deploy or switch to the **Built-in Termux Second System** in **Settings → Runtime & Dual-System** (requires `sideload28`).
+   - Enable **Media Library**, **Hardware Studio**, **Web Browser**, or **Shizuku** in **Settings → Device Capabilities**.
+   - Future updates install in place via **Settings → App Updates** without wiping your conversations, themes, or installed packages.
 
-Choosing a build: pick **`sideload28`** for everyday use (it pins `targetSdk 28` so Android 10+ allows executing the unpacked runtime reliably); `modern36` is provided for testing `targetSdk 36` behavior. Future updates install in place via **Settings → App Updates** without wiping your conversations or tools.
+---
 
 ## Frequently Asked Questions
 
 <details>
-<summary>1. Do I need Root or Linux knowledge?</summary>
+<summary>1. Why does the app say the Built-in Termux Second System is unavailable on my install?</summary>
 
-No. If you only want to chat, share media, or use the video/GPU engine, you never touch a terminal or Linux commands. Picking a project folder is only needed when you ask the agent to read or modify code files.
-
-</details>
-
-<details>
-<summary>2. Can I share photos, videos, or files from other apps directly to Pi?</summary>
-
-Yes. Pi registers as an Android System Share Target (`ACTION_SEND` / `ACTION_SEND_MULTIPLE`) and uses Android's `PickVisualMedia` photo & video picker. Images are attached cleanly to vision prompts, while videos, audio, PDFs, and documents are staged into the active workspace so the agent (or the native media engine) can inspect or process them right away.
+Check whether you installed the `modern36` (`targetSdk = 36`) APK. On Android 10+, SELinux W^X blocks `execve()` inside app-private `files/` for apps targeting API 29+. **The Built-in Native Termux Second System requires the `sideload28` (`targetSdk = 28`) `arm64-v8a` build.** Install `sideload28` from GitHub Releases to unlock full Dual-System support.
 
 </details>
 
 <details>
-<summary>3. Why aren't web search or sub-agents built in?</summary>
+<summary>2. Do I need Root or Linux knowledge?</summary>
 
-Pi for Android follows Pi's minimalist design philosophy: it deliberately **does not bundle** sub-agents, built-in web search, or bloated default workflows, keeping the core lean with zero wasted context. Because it is 100% compatible with the upstream Pi ecosystem, whenever you need web search, sub-agents, or any custom capability, simply install an upstream Pi extension / skill / MCP — or **ask the AI right inside chat to find, install, or write one for you** (and if you need to inspect live JS-heavy web pages, you can also enable the opt-in `web_browser` hardware WebView).
-
-</details>
-
-<details>
-<summary>4. Where are chats stored, and are they uploaded anywhere?</summary>
-
-Sessions (JSONL files), settings, and credentials stay inside the app's local storage (`~/.pi/agent/`). There is no developer-hosted backend server; prompts go directly from your phone to the model providers or MCP servers you configure.
+No. Everyday chat, system-shared media, and even hardware video editing or HyperFrames motion graphics via `studio` work entirely through natural language without touching a terminal.
 
 </details>
 
 <details>
-<summary>5. How much storage space does it need?</summary>
+<summary>3. Do the Ubuntu and Termux systems overwrite each other's files?</summary>
 
-The APK is around 150 MB (bundling Ubuntu 24.04 ARM64 base, Node.js, Git, ripgrep, fd, and offline math/diagram engines). After first-launch extraction, plan for roughly 1 GB of free space to leave room for unpacked tools, package caches, and rendered media outputs.
-
-</details>
-
-<details>
-<summary>6. How do I upgrade without losing data?</summary>
-
-Use **Settings → App Updates** inside the app or install a newer APK of the same build variant (such as `sideload28`) over the existing installation. Releases share a fixed sideload signing key and only replace changed runtime bundles by checksum, preserving your sessions, settings, workspaces, and installed container packages.
+No. Both systems maintain strictly separate roots, environment variables, package managers (`apt`/glibc vs `pkg`/Bionic), and user directories (`~/.pi/agent` and `~/projects`), while seamlessly sharing `/sdcard`, `pimedia`, and the Android Native Hardware Bridge.
 
 </details>
 
 <details>
-<summary>7. Is it compatible with desktop Pi configurations?</summary>
+<summary>4. Why aren't web search or sub-agents built in?</summary>
 
-Yes. Because it runs the official `@earendil-works/pi-coding-agent` 1.8.0 SDK directly, `~/.pi/agent/`, project `.pi/` folders, `models.json` (including `thinkingLevelMap`), theme JSON files, JSONL sessions, skills, and extensions follow desktop conventions.
-
-</details>
-
-<details>
-<summary>8. How should I choose between PRoot, Proroot, and TAWCROOT?</summary>
-
-Stick with the default **PRoot** for broad device compatibility. Proroot (closed-source binary) and TAWCROOT (open-source single-process seccomp backend built from source in CI) are experimental options aimed at lower syscall overhead; switching runs an automated compatibility probe and falls back to PRoot if a check fails. See [docs/runtime-engines.md](docs/runtime-engines.md).
+Pi for Android follows Pi's minimalist philosophy: no forced sub-agents or bloated built-in workflows wasting context tokens. Because it runs the official `@earendil-works/pi-coding-agent` 1.9.0 SDK directly, install any upstream Pi extension, skill, or MCP — or ask the AI right inside chat to find, install, or write one for you (and opt into `web_browser` whenever you need a live hardware browser).
 
 </details>
 
 <details>
-<summary>9. Are the native device capabilities safe and token-efficient?</summary>
+<summary>5. Where are chats stored, and are native device capabilities token-efficient?</summary>
 
-All four capability groups (**Media Library**, **Hardware Video Engine**, **GPU & Web Renderer**, **Shizuku Device Shell**) are turned off by default and inject zero tool definitions into your prompts while off. They can also be paused per session, communicate only over a `127.0.0.1` loopback socket authenticated by a per-session 256-bit Bearer token with write-ahead JSONL audit logging, and require explicit opt-in permissions (Android 14+ partial photo selection is supported).
-
-</details>
-
-<details>
-<summary>10. What is the relationship to the official Pi project?</summary>
-
-Pi for Android is an independent, community-maintained third-party Android client built on top of the published `@earendil-works/pi-coding-agent` SDK. It is not produced or endorsed by the official Pi team.
+Sessions (JSONL), settings, and credentials stay locally on your device with no developer backend, analytics, or ad SDKs. All four native capability groups are **disabled by default (0 prompt tokens)**, can be paused per session, and communicate strictly over `127.0.0.1` with a per-session 256-bit Bearer token and write-ahead JSONL audit logging.
 
 </details>
 
 <details>
-<summary>11. Why is it not on Google Play?</summary>
+<summary>6. How much storage space does it need, and how do I upgrade safely?</summary>
 
-The recommended `sideload28` build pins `targetSdk 28` so Android 10+ allows executing unpacked Linux binaries from app storage, which does not meet Google Play's target API requirement, and uses a public fixed sideload key in the repository for seamless in-place updates. The `modern36` variant tracks `targetSdk 36` compatibility work.
+The APK is ~155 MB (bundling Ubuntu 24.04 ARM64, Node.js, Git, ripgrep, fd, offline math/diagram engines, and 456 offline HyperFrames + 19 SFX assets). Plan for ~1 GB free after first-launch extraction (plus ~1 GB if you also deploy the optional Termux Second System). Upgrade in place via **Settings → App Updates** or by installing a newer APK of the same variant — your chats, themes, and environments remain intact.
 
 </details>
+
+<details>
+<summary>7. How do I choose among Ubuntu's four engines (PRoot / Proroot / TAWCROOT / Chroot)?</summary>
+
+Stick with **PRoot** for widest compatibility. **Proroot** and open-source single-process seccomp **TAWCROOT** (built from source in CI) reduce syscall overhead with automatic probe fallback; rooted devices can also enable **Chroot (Root)** for native-speed Ubuntu with safe mount cleanup. See [docs/runtime-engines.md](docs/runtime-engines.md). For zero-overhead native execution without Root, switch to the **Built-in Termux Second System** on `sideload28`.
+
+</details>
+
+<details>
+<summary>8. Why is it not on Google Play?</summary>
+
+The recommended `sideload28` build pins `targetSdk 28` so Android 10+ allows executing local binaries from app storage (required for the built-in Termux Second System and local toolchains), which conflicts with Google Play's target API requirement, and uses a fixed sideload signing key for seamless in-place updates.
+
+</details>
+
+---
 
 ## Data, Permissions, and Risks
 
-- **Data flow**: The app ships no analytics or ad SDKs. Network traffic goes strictly to the model endpoints, MCP servers, and websites you explicitly instruct it to visit, plus manual update checks against GitHub Releases.
-- **Core permissions**: `INTERNET` connects to your configured providers; `FOREGROUND_SERVICE` (`specialUse`) + `WAKE_LOCK` + `POST_NOTIFICATIONS` keep long agent turns and background hardware video renders running with live progress notifications; `MANAGE_EXTERNAL_STORAGE` is requested only when you pick an external device folder as a workspace because containers bind-mount real filesystem paths; `usesCleartextTraffic` allows cleartext HTTP for local loopback services and Markdown `http://` images.
-- **Optional native capability permissions & risks**:
-  - **Media Library** requests `READ_MEDIA_IMAGES` / `READ_MEDIA_VIDEO` / `READ_MEDIA_AUDIO` (with Android 14+ `READ_MEDIA_VISUAL_USER_SELECTED` partial access support, or `READ_EXTERNAL_STORAGE` on Android ≤ 12) only when you grant it in **Settings → Device Capabilities**.
-  - **Hardware Video Engine** and **GPU & Web Renderer** run directly on workspace files and Android hardware codecs/WebView without requesting extra runtime permissions.
-  - **Shizuku Device Shell** connects through official Shizuku `UserService` only if you install, start, and authorize Shizuku yourself. Enabling Shizuku grants the agent ADB (`uid=2000`) or Root shell execution; prompt injection or model mistakes could run unintended commands, so enable it only when needed and pause it per session when done.
+- **Data flow**: Zero analytics or ad SDKs. Traffic goes strictly to your configured model providers, MCP servers, websites you instruct the browser to visit, Ubuntu/Termux package mirrors, and manual GitHub Release update checks.
+- **Core permissions**: `INTERNET` for model endpoints; `FOREGROUND_SERVICE` (`specialUse`) + `WAKE_LOCK` + `POST_NOTIFICATIONS` to keep long turns and hardware renders alive with live progress notifications; `MANAGE_EXTERNAL_STORAGE` only when picking an external folder as a workspace; `usesCleartextTraffic` for local loopback bridges and Markdown `http://` images.
+- **Optional capability permissions**:
+  - **Media Library**: Requests media permissions only when granted (supports Android 14+ partial photo selection).
+  - **Hardware Studio & Web Browser**: Operate on workspace files and Android hardware codecs/WebView without extra sensitive runtime permissions.
+  - **Shizuku Device Shell**: Connects via official Shizuku `UserService` only if you install and authorize Shizuku yourself. Grants ADB (`uid=2000`) or Root shell execution — enable only when needed and pause per session afterward.
+
+---
 
 ## For Developers
 
@@ -209,21 +261,23 @@ The recommended `sideload28` build pins `targetSdk 28` so Android 10+ allows exe
 
 ```mermaid
 flowchart TB
-    A["Android Native UI (Kotlin · Jetpack Compose)"]
-    B["Offline Render Pipeline (GFM · MathJax 4 · Mermaid 12) · Virtual TUI · PTY Terminal · Native Viewers (PDF/SVG/ZIP/ExoPlayer)"]
+    A["Android Native UI (Kotlin · Jetpack Compose · Navigation 3 · OKLab Theme Studio)"]
+    B["Offline Render Pipeline (GFM · MathJax 4 · Mermaid 12) · Virtual TUI · Multi-Tab PTY · Native Viewers (PDF/SVG/ZIP/HTML/ExoPlayer)"]
     C["Typed JSONL Frame Protocol (seq · epoch · backpressure)"]
     D["Node.js SDK Host (host.bundle.mjs + builtin:pi-android-bridge)"]
-    E["Official @earendil-works/pi-coding-agent 1.8.0 SDK"]
-    F["Container Runtimes (PRoot · Proroot · TAWCROOT) + Ubuntu 24.04 ARM64 / Node 24"]
-    G["Android Native Hardware Bridge (127.0.0.1 · Bearer Token · Audit Log)\nMedia3 1.11 Transformer · AGSL/EGL MediaCodec · GPU WebView VirtualDisplay · MediaStore · Shizuku UserService"]
+    E["Official @earendil-works/pi-coding-agent 1.9.0 SDK"]
+    F1["System 1: Ubuntu 24.04 ARM64 / Node 24\n(PRoot · Proroot · TAWCROOT · Root Chroot)"]
+    F2["System 2: Native Bionic Termux (sideload28 / targetSdk <= 28 only)\nZero Container Overhead · 16-Byte ELF Relocation · pimedia CLI"]
+    G["Android Native Hardware Bridge (127.0.0.1 · 256-bit Bearer · Audit Log)\n4-Tier Zero-Copy PiStudioEngine (Media3 1.11 / GPU / RenderNode / WebView OES + 456 HyperFrames) · WebView Browser · MediaStore · Shizuku UserService"]
 
     A --> B --> C <--> D --> E
-    D --> F
+    D --> F1
+    D --> F2
     D <--> G
 ```
 
 - **Technical documentation**: [Architecture](docs/sdk-host/architecture.md) · [Wire Protocol](docs/sdk-host/protocol.md) · [SDK Upgrading](docs/sdk-host/upgrading.md) · [Runtime Engines](docs/runtime-engines.md) · [AGENTS.md](AGENTS.md)
-- **Automated CI and cold-start guards**: Every push runs 6 GitHub Actions jobs (`tawcroot` NDK build, `SDK Host` contract and runtime suite including cold-start `import-audit`, `Static safety guards` including cold-start guards and i18n checks, `JVM unit tests`, `APK modern36`, and `APK sideload28`).
+- **Automated CI & cold-start guards**: Every push runs 6 GitHub Actions jobs (`tawcroot` NDK build, `SDK Host` contract + 394 runtime checks including `import-audit`, `Static safety guards` including cold-start & i18n checks, `JVM unit tests`, `APK modern36`, and `APK sideload28`).
 
 ### Building from Source
 
@@ -239,12 +293,11 @@ node tools/check-startup-perf.mjs
 
 # 2. Fetch runtime bundles and assemble the Release APK
 node tools/fetch-runtime.mjs
-./gradlew :app:assembleRelease
+./gradlew :app:assembleSideload28Release   # Full Dual-System support (targetSdk 28)
+# or ./gradlew :app:assembleModern36Release
 ```
 
 ### Regenerating README Assets
-
-All static galleries (WebP), animated demos (GIF), and videos (MP4) in this README are generated reproducibly from code using the repository's own bundled fonts and offline MathJax 4 / Mermaid 12 engines:
 
 ```bash
 # Requires Python 3, Playwright, Chromium, ffmpeg, and cwebp
@@ -271,8 +324,8 @@ Released under the [MIT License](LICENSE). Third-party components bundled inside
 Acknowledgements:
 
 - **[@earendil-works/pi-coding-agent](https://www.npmjs.com/package/@earendil-works/pi-coding-agent)**: Core agent session, tools, extensions, and MCP runtime.
-- **[AndroidX Jetpack Media3](https://developer.android.com/media/media3)** & **[AndroidX WebKit](https://developer.android.com/jetpack/androidx/releases/webkit)**: Hardware video composition (`Transformer`), GPU effects (`Effect`), playback (`ExoPlayer`), frame/metadata inspection (`Inspector`), `ProfileStore`, and `WebViewAssetLoader`.
-- **[Termux](https://github.com/termux)**: `terminal-emulator`, `terminal-view`, `proot`, and `libandroid-shmem`.
+- **[AndroidX Jetpack Media3](https://developer.android.com/media/media3)**, **[AndroidX Navigation 3](https://developer.android.com/guide/navigation)** & **[AndroidX WebKit](https://developer.android.com/jetpack/androidx/releases/webkit)**: 4-tier hardware video composition (`Transformer`), GPU effects (`Effect`), playback (`ExoPlayer`), frame/metadata inspection (`Inspector`), Predictive Back navigation, `ProfileStore`, and `WebViewAssetLoader`.
+- **[Termux](https://github.com/termux)**: `terminal-emulator`, `terminal-view`, `proot`, `libandroid-shmem`, and the native Bionic package ecosystem.
 - **[proroot](https://github.com/coderredlab/proroot)**: Optional experimental container runtime (proprietary component redistributed unmodified; see `proroot-license.txt`).
 - **[wmww/tawc](https://github.com/wmww/tawc)**: Experimental single-process `seccomp` container backend `tawcroot` (MIT).
 - **Offline rendering engines**: [Mermaid](https://github.com/mermaid-js/mermaid) and [MathJax](https://github.com/mathjax/MathJax) for vector diagrams and math equations.
