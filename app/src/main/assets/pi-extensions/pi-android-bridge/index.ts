@@ -233,27 +233,12 @@ const StudioParams = Type.Object(
 		variables: Type.Optional(Type.Record(Type.String(), Type.Any(), { description: "Template variable substitutions for {{key}}" })),
 		clips: Type.Optional(
 			Type.Array(Type.Record(Type.String(), Type.Any()), {
-				description: "Timeline JSON video/image clips [{source,inMs/startMs?,outMs/endMs?,durationMs?,speed?,muteAudio?,fit?,rotation?,scale?,transition?,colorGrade?}]",
+				description: "Timeline JSON video/image clips [{source,inMs/startMs?,outMs/endMs?,durationMs?,speed?,muteAudio?,gain?,fit?}]",
 			}),
 		),
 		audioTracks: Type.Optional(
 			Type.Array(Type.Record(Type.String(), Type.Any()), {
-				description: "Audio tracks [{source,startMs?,endMs?,timelineStartMs?,gain?,fadeInMs?,fadeOutMs?,loop?}]",
-			}),
-		),
-		subtitles: Type.Optional(
-			Type.Array(Type.Record(Type.String(), Type.Any()), {
-				description: "Subtitle tracks [{source (srt/vtt) or cues:[{startMs,endMs,text,words?}],fontSizePx?,color?,highlightColor?,yPercent?,karaoke?}]",
-			}),
-		),
-		lottieOverlays: Type.Optional(
-			Type.Array(Type.Record(Type.String(), Type.Any()), {
-				description: "Official Media3 Lottie overlays [{source,startMs?,endMs?,x?,y?,scale?,loop?}]",
-			}),
-		),
-		colorGrade: Type.Optional(
-			Type.Any({
-				description: "Preset name (warm-daylight|teal-orange-blockbuster|cool-twilight|noir|vivid|film-fade|...) or {preset?,intensity?,exposure?,contrast?,saturation?,temperature?,tint?,vignette?,grain?}",
+				description: "Audio tracks [{source,startMs?,endMs?,timelineStartMs?,gain?,fadeInMs?,fadeOutMs?,loop?,autoDuck?,duckWindows?:[[startMs,endMs],...]}]",
 			}),
 		),
 		width: Type.Optional(Type.Number()),
@@ -699,11 +684,12 @@ export default async function (pi: ExtensionAPI) {
 
 	pi.registerTool({
 		name: "studio",
-		label: "Media Studio v4",
-		description: "Unified 4-tier Media3 1.11 zero-copy hardware video/audio & HyperFrames HTML studio (check, still, preview, render, pdf, cache_clear): smart GOP passthrough, single-pass GPU grading/transitions, RenderNode captions/karaoke, Lottie overlays, zero-copy WebView OES compositing, and in-pipeline verifyFrames.",
-		promptSnippet: "Validate, snapshot, preview, or hardware-render HyperFrames HTML and video/audio timelines with smart passthrough, GPU grading, captions, and Lottie",
+		label: "Media Studio",
+		description: "3-tier Media3 hardware pipeline + HyperFrames Web Studio (check, still, preview, render, pdf, cache_clear): Tier 0 lossless passthrough, Tier 1 Media3 hardware decode/audio mixing/encode, Tier 2 zero-copy WebView OES overlay for HTML/CSS/SVG/GSAP/Lottie/WebGL graphics, plus in-pipeline verifyFrames.",
+		promptSnippet: "Validate, snapshot, preview, or hardware-render Media3 video/audio timelines and HyperFrames HTML/CSS/SVG/WebGL compositions",
 		promptGuidelines: [
-			"Use studio(action=\"check\") to verify HTML or timeline specs and inspect the auto-selected hardware tier; use action=\"still\" or preview/render with verifyFrames=3 + inlineImage=true to self-check output frames.",
+			"Use Media3 clips/audioTracks for lossless trims, concats, speed changes, and audio mixing; build all titles, captions, transitions, color looks, and motion graphics in HyperFrames HTML/CSS/SVG (with the 456 bundled offline registry components).",
+			"Use studio(action=\"check\") to verify HTML or timeline specs and inspect the auto-selected tier (tier0_passthrough / tier1_media3_hardware / tier2_hyperframes_oes); use action=\"still\" or verifyFrames=3 + inlineImage=true to self-check output frames.",
 		],
 		namespace: MEDIA_NAMESPACE,
 		exposure: "direct",
@@ -727,16 +713,6 @@ export default async function (pi: ExtensionAPI) {
 			if (Array.isArray(obj.audioTracks)) {
 				obj.audioTracks = obj.audioTracks.map((t) =>
 					t && typeof t === "object" ? normalizePathFields(t as Record<string, unknown>, ["source", "src", "path"]) : t,
-				);
-			}
-			if (Array.isArray(obj.subtitles)) {
-				obj.subtitles = obj.subtitles.map((s) =>
-					s && typeof s === "object" ? normalizePathFields(s as Record<string, unknown>, ["source", "src", "fontPath"]) : s,
-				);
-			}
-			if (Array.isArray(obj.lottieOverlays)) {
-				obj.lottieOverlays = obj.lottieOverlays.map((l) =>
-					l && typeof l === "object" ? normalizePathFields(l as Record<string, unknown>, ["source", "src"]) : l,
 				);
 			}
 			return obj as Static<typeof StudioParams>;

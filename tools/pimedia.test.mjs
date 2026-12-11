@@ -1,0 +1,216 @@
+import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
+import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
+import { createServer } from "node:http";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { test } from "node:test";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
+import {
+	buildStudioBody,
+	parseBridgeResponse,
+	parseDurationMs,
+	parseFlags,
+	parseHtmlTimeline,
+} from "../app/src/main/assets/pi-media-v2/pimedia.mjs";
+
+const execFileAsync = promisify(execFile);
+const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const PIMEDIA_PATH = join(REPO_ROOT, "app/src/main/assets/pi-media-v2/pimedia.mjs");
+const SKILLS_DIR = join(REPO_ROOT, "app/src/main/assets/pi-media-v2/skills");
+
+test("parseDurationMs parses ms, s, m, mm:ss, and rejects invalid/negative values", () => {
+	assert.equal(parseDurationMs("1500ms", "auto", "at"), 1500);
+	assert.equal(parseDurationMs("1.5s", "auto", "at"), 1500);
+	assert.equal(parseDurationMs("1.5", "auto", "at"), 1500);
+	assert.equal(parseDurationMs("200s", "auto", "at"), 200_000);
+	assert.equal(parseDurationMs("1500", "auto", "at"), 1500);
+	assert.equal(parseDurationMs("0", "auto", "at"), 0);
+	assert.equal(parseDurationMs("1m30s", "auto", "at"), 90_000);
+	assert.equal(parseDurationMs("01:02.5", "auto", "at"), 62_500);
+	assert.equal(parseDurationMs("5s", "ms", "duration"), 5000);
+	assert.equal(parseDurationMs("5000", "ms", "duration"), 5000);
+	assert.equal(parseDurationMs("2500ms", "ms", "duration"), 2500);
+	assert.throws(() => parseDurationMs("abc", "auto", "at"), /Invalid --at/);
+	assert.throws(() => parseDurationMs("-1s", "auto", "at"), /must be >= 0/);
+	assert.throws(() => parseDurationMs("-5", "auto", "at"), /must be >= 0/);
+});
+
+test("parseFlags does not let boolean flags swallow positional args and allows negative numbers", () => {
+	const r1 = parseFlags(["--save", "index.html", "--out", "out.mp4"]);
+	assert.deepEqual(r1.pos, ["index.html"]);
+	assert.equal(r1.flags.save, true);
+	assert.equal(r1.flags.out, "out.mp4");
+
+	const r2 = parseFlags(["--exact", "clip.mp4", "--width", "720"]);
+	assert.deepEqual(r2.pos, ["clip.mp4"]);
+	assert.equal(r2.flags.exact, true);
+	assert.equal(r2.flags.width, "720");
+
+	const r3 = parseFlags(["--save=false", "--no-cache", "proj/", "--at", "-1"]);
+	assert.deepEqual(r3.pos, ["proj/"]);
+	assert.equal(r3.flags.save, false);
+	assert.equal(r3.flags["no-cache"], true);
+	assert.equal(r3.flags.at, "-1");
+
+	const r4 = parseFlags(["--strip", "--in-place", "--", "-weird-name.jpg"]);
+	assert.deepEqual(r4.pos, ["-weird-name.jpg"]);
+	assert.equal(r4.flags.strip, true);
+	assert.equal(r4.flags["in-place"], true);
+});
+
+test("parseBridgeResponse handles non-JSON errors gracefully without SyntaxError", () => {
+	assert.deepEqual(parseBridgeResponse('{"ok":true,"id":"1"}', 200, true), { ok: true, id: "1" });
+	assert.throws(
+		() => parseBridgeResponse("<html>502 Bad Gateway</html>", 502, false),
+		/\[502\] Bridge returned non-JSON error: <html>502 Bad Gateway<\/html>/,
+	);
+	assert.throws(
+		() => parseBridgeResponse('{"ok":false,"code":"NOT_FOUND","reason":"missing","hint":"check path"}', 404, false),
+		/\[NOT_FOUND\] missing\nHint: check path/,
+	);
+});
+
+test("buildStudioBody sets ONLY projectDir for directories, ONLY htmlPath for HTML, and lets CLI override JSON spec", async () => {
+	const dir = await mkdtemp(join(tmpdir(), "pimedia-test-"));
+	try {
+		const projDir = join(dir, "my-video");
+		await mkdir(projDir, { recursive: true });
+		const htmlFile = join(projDir, "index.html");
+		await writeFile(htmlFile, '<div data-composition-id="demo" data-width="1080" data-height="1920" data-fps="30" data-duration="4s"></div>');
+
+		// 1. Directory target sets ONLY projectDir
+		const dirBody = await buildStudioBody(projDir, { at: "1.5s", duration: "5s", "no-cache": true });
+		assert.equal(dirBody.projectDir, projDir);
+		assert.equal(dirBody.htmlPath, undefined);
+		assert.equal(dirBody.timeMs, 1500);
+		assert.equal(dirBody.durationMs, 5000);
+		assert.equal(dirBody.useCache, false);
+
+		// 2. HTML target sets ONLY htmlPath
+		const htmlBody = await buildStudioBody(htmlFile, { at: "1500ms", codec: "h265", save: true });
+		assert.equal(htmlBody.htmlPath, htmlFile);
+		assert.equal(htmlBody.projectDir, undefined);
+		assert.equal(htmlBody.timeMs, 1500);
+		assert.equal(htmlBody.videoMime, "video/hevc");
+		assert.equal(htmlBody.saveToGallery, true);
+
+		// 3. JSON spec preserves relative htmlPath/projectDir AND CLI overrides JSON values
+		const specPath = join(dir, "spec.json");
+		await writeFile(
+			specPath,
+			JSON.stringify({
+				htmlPath: "my-video/index.html",
+				width: 720,
+				height: 1280,
+				fps: 24,
+				outputPath: "/tmp/old.mp4",
+				saveToGallery: true,
+			}),
+		);
+		const jsonBody = await buildStudioBody(specPath, { width: "1080", out: join(dir, "override.mp4") });
+		assert.equal(jsonBody.htmlPath, htmlFile);
+		assert.equal(jsonBody.width, 1080);
+		assert.equal(jsonBody.height, 1280);
+		assert.equal(jsonBody.fps, 24);
+		assert.equal(jsonBody.outputPath, join(dir, "override.mp4"));
+		// saveToGallery from JSON spec is NOT clobbered when --save was not passed on CLI
+		assert.equal(jsonBody.saveToGallery, true);
+
+		// 4. Missing target throws clear usage error
+		await assert.rejects(() => buildStudioBody(undefined, {}), /Missing target/);
+	} finally {
+		await rm(dir, { recursive: true, force: true });
+	}
+});
+
+test("parseHtmlTimeline extracts clean composition metadata without legacy grade fields", () => {
+	const parsed = parseHtmlTimeline(
+		'<div data-composition-id="hero" data-width="1920" data-height="1080" data-fps="60" data-duration="8s"><video id="v1" src="a.mp4" data-start="0s" data-duration="8s"></video></div>',
+	);
+	assert.equal(parsed.compositionId, "hero");
+	assert.equal(parsed.width, 1920);
+	assert.equal(parsed.height, 1080);
+	assert.equal(parsed.fps, 60);
+	assert.equal(parsed.clips.length, 1);
+	assert.equal("grade" in parsed.clips[0], false);
+});
+
+test("CLI end-to-end: offline commands, subcommand --help, and mock bridge render/error flow", async () => {
+	const dir = await mkdtemp(join(tmpdir(), "pimedia-e2e-"));
+	let lastReq = null;
+	let returnPlainError = false;
+	const server = createServer((req, res) => {
+		let raw = "";
+		req.on("data", (c) => (raw += c));
+		req.on("end", () => {
+			if (returnPlainError) {
+				res.writeHead(502, { "Content-Type": "text/plain" });
+				res.end("upstream bridge crashed");
+				return;
+			}
+			lastReq = { url: req.url, auth: req.headers.authorization, body: JSON.parse(raw || "{}") };
+			res.writeHead(200, { "Content-Type": "application/json" });
+			res.end(JSON.stringify({ ok: true, tier: "tier2_hyperframes_oes", echoed: lastReq.body }));
+		});
+	});
+	await new Promise((r) => server.listen(0, "127.0.0.1", r));
+	const { port } = server.address();
+	const bridgeFile = join(dir, "device-bridge.json");
+	await writeFile(bridgeFile, JSON.stringify({ port, token: "test-tok", skillsDir: SKILLS_DIR }));
+
+	const env = { ...process.env, PI_ANDROID_BRIDGE_FILE: bridgeFile, PIMEDIA_SKILLS_DIR: SKILLS_DIR };
+
+	try {
+		// Offline catalog & sfx & themes
+		const cat = JSON.parse((await execFileAsync(process.execPath, [PIMEDIA_PATH, "catalog", "--query", "caption", "--limit", "5"], { env })).stdout);
+		assert.equal(cat.source, "bundled-offline");
+		assert.ok(cat.total >= 450, `Expected >=450 items, got ${cat.total}`);
+		assert.ok(cat.count > 0);
+
+		const sfx = JSON.parse((await execFileAsync(process.execPath, [PIMEDIA_PATH, "sfx", "whoosh"], { env })).stdout);
+		assert.ok(sfx.count > 0);
+
+		const themes = JSON.parse((await execFileAsync(process.execPath, [PIMEDIA_PATH, "themes"], { env })).stdout);
+		assert.equal(themes.themes.length, 3);
+
+		// Subcommand --help
+		const stillHelp = (await execFileAsync(process.execPath, [PIMEDIA_PATH, "still", "--help"], { env })).stdout;
+		assert.match(stillHelp, /pimedia still/);
+
+		// `pimedia render --save index.html --duration 5s` must NOT swallow index.html
+		const htmlPath = join(dir, "index.html");
+		await writeFile(htmlPath, '<div data-composition-id="demo" data-width="1080" data-height="1920" data-fps="30" data-duration="5s"></div>');
+		const rendered = JSON.parse(
+			(await execFileAsync(process.execPath, [PIMEDIA_PATH, "render", "--save", htmlPath, "--duration", "5s"], { env })).stdout,
+		);
+		assert.equal(rendered.ok, true);
+		assert.equal(lastReq.url, "/app/studio/render");
+		assert.equal(lastReq.body.htmlPath, htmlPath);
+		assert.equal(lastReq.body.projectDir, undefined);
+		assert.equal(lastReq.body.saveToGallery, true);
+		assert.equal(lastReq.body.durationMs, 5000);
+
+		// `pimedia still index.html --at 1500ms`
+		await execFileAsync(process.execPath, [PIMEDIA_PATH, "still", htmlPath, "--at", "1500ms"], { env });
+		assert.equal(lastReq.url, "/app/studio/still");
+		assert.equal(lastReq.body.timeMs, 1500);
+
+		// Legacy CapCut command `media-treatment` is cleanly removed
+		await assert.rejects(
+			() => execFileAsync(process.execPath, [PIMEDIA_PATH, "media-treatment", "--capabilities"], { env }),
+			/Unknown command: media-treatment/,
+		);
+
+		// Non-JSON 502 error from bridge does NOT throw raw SyntaxError
+		returnPlainError = true;
+		await assert.rejects(
+			() => execFileAsync(process.execPath, [PIMEDIA_PATH, "health"], { env }),
+			/\[502\] Bridge returned non-JSON error: upstream bridge crashed/,
+		);
+	} finally {
+		server.close();
+		await rm(dir, { recursive: true, force: true });
+	}
+});

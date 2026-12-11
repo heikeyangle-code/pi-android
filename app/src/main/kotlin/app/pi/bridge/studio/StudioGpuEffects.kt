@@ -4,23 +4,16 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
-import android.graphics.HardwareRenderer
 import android.graphics.Paint
 import android.graphics.PorterDuff
-import android.graphics.RectF
-import android.graphics.RenderNode
 import android.graphics.SurfaceTexture
-import android.graphics.Typeface
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
 import android.opengl.GLES11Ext
 import android.opengl.GLES20
-import android.os.Build
 import android.os.Handler
+import android.os.HandlerThread
 import android.os.Looper
-import android.text.Layout
-import android.text.StaticLayout
-import android.text.TextPaint
 import android.view.Surface
 import android.view.View
 import android.webkit.WebResourceRequest
@@ -42,8 +35,8 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.effect.BaseGlShaderProgram
 import androidx.media3.effect.GlEffect
 import androidx.media3.effect.GlShaderProgram
-import app.pi.bridge.MediaPathResolver
 import app.pi.PiActivityTracker
+import app.pi.bridge.MediaPathResolver
 import app.pi.bridge.WebViewLocalMediaResponder
 import app.pi.ui.render.rich.svg.PiWebViewBootstrap
 import java.io.File
@@ -58,13 +51,18 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicIntegerArray
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.abs
-import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 
 /**
- * Pi Media v4 — Unified Zero-Copy Hardware GLES Effects, VSYNC-Free RenderNode Subtitles,
- * Zero-Copy WebView OES Compositor, In-Pipeline Self-Check Frame Tap, and PCM Audio Fades.
+ * Pi Media Architecture v4 (Streamlined) — Focused Native Hardware Primitives:
+ * 1. [WebViewOesCompositeEffect]: Zero-Copy System WebView OES overlay for HyperFrames HTML/CSS/SVG/WebGL
+ *    (with single-paint fast path for static HTML).
+ * 2. [InPipelineFrameTapEffect]: Zero-extra-pass GPU framebuffer tap for `verifyFrames` & pipeline `still`.
+ * 3. [StudioAudioGainFadeProcessor]: Sample-accurate Media3 PCM audio gain, fade-in/out, and ducking.
+ *
+ * All complex visual effects, color grading, transitions, captions, and Lottie animations are authored
+ * with standard web technologies inside HyperFrames (HTML/CSS/SVG/GSAP/Lottie/WebGL + 456 components).
  */
 @OptIn(UnstableApi::class)
 object StudioGpuEffects {
@@ -78,294 +76,6 @@ void main() {
     vTexSamplingCoord = aFramePosition.xy * 0.5 + 0.5;
 }
 """
-
-    private const val UNIFIED_FRAG_SHADER = """
-#version 100
-precision mediump float;
-uniform sampler2D uTexSampler;
-uniform vec2 uResolution;
-uniform float uTime;
-uniform float uExposure;
-uniform float uContrast;
-uniform float uSaturation;
-uniform float uWarmth;
-uniform float uVignette;
-uniform float uOpacity;
-uniform float uCornerRadiusPx;
-uniform float uFadeInSec;
-uniform float uFadeOutSec;
-uniform float uDurationSec;
-uniform int uTransitionType;
-uniform float uTransitionDelaySec;
-uniform float uTransitionSec;
-uniform int uOutDipType;
-uniform float uOutDipStartSec;
-uniform float uOutDipEndSec;
-uniform int uPremultiplyAlpha;
-varying vec2 vTexSamplingCoord;
-
-float roundedBoxSdf(vec2 p, vec2 halfSize, float radius) {
-    vec2 q = abs(p) - halfSize + vec2(radius);
-    return min(max(q.x, q.y), 0.0) + length(max(q, 0.0)) - radius;
-}
-
-void main() {
-    vec2 uv = vTexSamplingCoord;
-    float alpha = uOpacity;
-    float inDipMix = 0.0;
-    vec3 inDipColor = vec3(0.0);
-    float blurRadius = 0.0;
-    float lumaFadeEase = -1.0;
-
-    if (uTransitionType > 0 && uTransitionSec > 0.001) {
-        float tLocal = uTime - uTransitionDelaySec;
-        if (tLocal < uTransitionSec) {
-            float p = clamp(tLocal / uTransitionSec, 0.0, 1.0);
-            float ease = p * p * (3.0 - 2.0 * p);
-            if (uTransitionType == 1) {
-                alpha *= ease;
-            } else if (uTransitionType == 2) {
-                float edge = smoothstep(ease - 0.03, ease + 0.03, uv.x);
-                alpha *= (1.0 - edge);
-            } else if (uTransitionType == 3) {
-                float edge = smoothstep(1.0 - ease - 0.03, 1.0 - ease + 0.03, uv.x);
-                alpha *= edge;
-            } else if (uTransitionType == 4) {
-                float edge = smoothstep(ease - 0.03, ease + 0.03, uv.y);
-                alpha *= (1.0 - edge);
-            } else if (uTransitionType == 5) {
-                float edge = smoothstep(1.0 - ease - 0.03, 1.0 - ease + 0.03, uv.y);
-                alpha *= edge;
-            } else if (uTransitionType == 6) {
-                float sx = uv.x - (1.0 - ease);
-                if (sx < 0.0) { alpha = 0.0; } else { uv.x = sx; }
-            } else if (uTransitionType == 7) {
-                float sx = uv.x + (1.0 - ease);
-                if (sx > 1.0) { alpha = 0.0; } else { uv.x = sx; }
-            } else if (uTransitionType == 8) {
-                float sy = uv.y + (1.0 - ease);
-                if (sy > 1.0) { alpha = 0.0; } else { uv.y = sy; }
-            } else if (uTransitionType == 9) {
-                float sy = uv.y - (1.0 - ease);
-                if (sy < 0.0) { alpha = 0.0; } else { uv.y = sy; }
-            } else if (uTransitionType == 10) {
-                float scale = mix(1.35, 1.0, ease);
-                uv = (uv - 0.5) * scale + 0.5;
-                alpha *= ease;
-            } else if (uTransitionType == 11) {
-                float scale = mix(0.70, 1.0, ease);
-                uv = (uv - 0.5) * scale + 0.5;
-                alpha *= ease;
-            } else if (uTransitionType == 12) {
-                float dist = length(uv - 0.5);
-                float rad = ease * 0.78;
-                alpha *= (1.0 - smoothstep(rad - 0.03, rad + 0.03, dist));
-            } else if (uTransitionType == 13) {
-                float dist = length(uv - 0.5);
-                float rad = (1.0 - ease) * 0.78;
-                alpha *= smoothstep(rad - 0.03, rad + 0.03, dist);
-            } else if (uTransitionType == 14) {
-                blurRadius = (1.0 - ease) * 0.018;
-                alpha *= ease;
-            } else if (uTransitionType == 15) {
-                float cells = mix(14.0, 220.0, ease * ease);
-                uv = (floor(uv * cells) + 0.5) / cells;
-                alpha *= ease;
-            } else if (uTransitionType == 16) {
-                lumaFadeEase = ease;
-            } else if (uTransitionType == 17) {
-                inDipMix = 1.0 - ease;
-                inDipColor = vec3(0.0);
-            } else if (uTransitionType == 18) {
-                inDipMix = 1.0 - ease;
-                inDipColor = vec3(1.0);
-            }
-        }
-    }
-
-    if (uFadeInSec > 0.001 && uTime < uFadeInSec) {
-        alpha *= clamp(uTime / uFadeInSec, 0.0, 1.0);
-    }
-    if (uFadeOutSec > 0.001 && uDurationSec > 0.001 && uTime > (uDurationSec - uFadeOutSec)) {
-        alpha *= clamp((uDurationSec - uTime) / uFadeOutSec, 0.0, 1.0);
-    }
-
-    vec2 clampedUv = clamp(uv, 0.0, 1.0);
-    vec4 tex = texture2D(uTexSampler, clampedUv);
-    vec3 col = tex.rgb;
-    if (blurRadius > 0.0005) {
-        vec3 acc = col * 0.36;
-        acc += texture2D(uTexSampler, clamp(clampedUv + vec2(blurRadius, 0.0), 0.0, 1.0)).rgb * 0.16;
-        acc += texture2D(uTexSampler, clamp(clampedUv - vec2(blurRadius, 0.0), 0.0, 1.0)).rgb * 0.16;
-        acc += texture2D(uTexSampler, clamp(clampedUv + vec2(0.0, blurRadius), 0.0, 1.0)).rgb * 0.16;
-        acc += texture2D(uTexSampler, clamp(clampedUv - vec2(0.0, blurRadius), 0.0, 1.0)).rgb * 0.16;
-        col = acc;
-    }
-
-    if (lumaFadeEase >= 0.0) {
-        float l = dot(col, vec3(0.2126, 0.7152, 0.0722));
-        alpha *= smoothstep(0.0, 0.25, lumaFadeEase * 1.25 - (1.0 - l));
-    }
-
-    if (abs(uExposure) > 0.001) {
-        col *= exp2(uExposure);
-    }
-    if (abs(uContrast - 1.0) > 0.001) {
-        col = (col - 0.5) * uContrast + 0.5;
-    }
-    if (abs(uWarmth) > 0.001) {
-        col.r += uWarmth * 0.09;
-        col.g += uWarmth * 0.02;
-        col.b -= uWarmth * 0.09;
-    }
-    if (abs(uSaturation - 1.0) > 0.001) {
-        float luma = dot(col, vec3(0.2126, 0.7152, 0.0722));
-        col = mix(vec3(luma), col, uSaturation);
-    }
-    if (uVignette > 0.001) {
-        vec2 centered = (uv - 0.5) * 2.0;
-        float distSq = dot(centered, centered);
-        float vig = clamp(1.0 - distSq * uVignette * 0.45, 0.0, 1.0);
-        col *= vig;
-    }
-    if (inDipMix > 0.001) {
-        col = mix(col, inDipColor, clamp(inDipMix, 0.0, 1.0));
-    }
-    if (uOutDipType > 0 && uOutDipEndSec > uOutDipStartSec && uTime >= uOutDipStartSec) {
-        float dp = clamp((uTime - uOutDipStartSec) / (uOutDipEndSec - uOutDipStartSec), 0.0, 1.0);
-        float dease = dp * dp * (3.0 - 2.0 * dp);
-        vec3 dipCol = (uOutDipType == 2) ? vec3(1.0) : vec3(0.0);
-        col = mix(col, dipCol, dease);
-    }
-    if (uCornerRadiusPx > 0.5) {
-        vec2 px = (uv - 0.5) * uResolution;
-        float sdf = roundedBoxSdf(px, uResolution * 0.5, uCornerRadiusPx);
-        float mask = 1.0 - smoothstep(-1.0, 1.0, sdf);
-        alpha *= mask;
-    }
-
-    float finalAlpha = clamp(alpha, 0.0, 1.0);
-    vec3 finalRgb = clamp(col, 0.0, 1.0);
-    if (uPremultiplyAlpha == 1) {
-        finalRgb *= finalAlpha;
-    }
-    gl_FragColor = vec4(finalRgb, tex.a * finalAlpha);
-}
-"""
-
-    internal fun transitionCodeFor(type: String?): Int = when (type?.trim()?.lowercase()) {
-        "fade", "crossfade", "dissolve" -> 1
-        "wipe_left", "wipe" -> 2
-        "wipe_right" -> 3
-        "wipe_up" -> 4
-        "wipe_down" -> 5
-        "slide_left", "slide", "push_left" -> 6
-        "slide_right", "push_right" -> 7
-        "slide_up", "push_up" -> 8
-        "slide_down", "push_down" -> 9
-        "zoom", "zoom_in" -> 10
-        "zoom_out" -> 11
-        "circle_open" -> 12
-        "circle_close" -> 13
-        "blur" -> 14
-        "pixelize" -> 15
-        "luma_fade" -> 16
-        "fade_black", "dip_to_black", "fade_to_black" -> 17
-        "fade_white", "dip_to_white", "fade_to_white", "flash" -> 18
-        else -> 0
-    }
-
-    class PiUnifiedGlEffect(
-        private val grade: StudioTimelineIr.ColorGradeIr = StudioTimelineIr.ColorGradeIr(),
-        private val opacity: Float = 1f,
-        private val cornerRadiusPx: Float = 0f,
-        private val fadeInMs: Long = 0L,
-        private val fadeOutMs: Long = 0L,
-        private val durationMs: Long = 0L,
-        private val transition: StudioTimelineIr.TransitionIr? = null,
-        private val transitionDelayMs: Long = 0L,
-        private val outDipType: Int = 0,
-        private val outDipStartMs: Long = 0L,
-        private val outDipEndMs: Long = 0L,
-        private val premultiplyAlpha: Boolean = true,
-    ) : GlEffect {
-
-        fun isNoOp(): Boolean =
-            grade.isIdentity() &&
-                abs(opacity - 1f) < 0.001f &&
-                cornerRadiusPx <= 0.5f &&
-                fadeInMs <= 0L &&
-                fadeOutMs <= 0L &&
-                transitionCodeFor(transition?.type) == 0 &&
-                outDipType == 0
-
-        override fun toGlShaderProgram(context: Context, useHdr: Boolean): GlShaderProgram {
-            val transCode = transitionCodeFor(transition?.type)
-            val transSec = ((transition?.durationMs ?: 0L).coerceAtLeast(0L)) / 1000f
-            val transDelaySec = transitionDelayMs.coerceAtLeast(0L) / 1000f
-            val dipStartSec = outDipStartMs.coerceAtLeast(0L) / 1000f
-            val dipEndSec = outDipEndMs.coerceAtLeast(0L) / 1000f
-            val premulInt = if (premultiplyAlpha) 1 else 0
-            return object : BaseGlShaderProgram(useHdr, 2) {
-                private val program = GlProgram(VERTEX_SHADER, UNIFIED_FRAG_SHADER).apply {
-                    setBufferAttribute(
-                        "aFramePosition",
-                        GlUtil.getNormalizedCoordinateBounds(),
-                        GlUtil.HOMOGENEOUS_COORDINATE_VECTOR_SIZE,
-                    )
-                }
-                private var w = 1
-                private var h = 1
-                private var firstFrameUs: Long = Long.MIN_VALUE
-
-                override fun configure(inputWidth: Int, inputHeight: Int): Size {
-                    w = inputWidth.coerceAtLeast(1)
-                    h = inputHeight.coerceAtLeast(1)
-                    return Size(w, h)
-                }
-
-                override fun drawFrame(inputTexId: Int, presentationTimeUs: Long) {
-                    if (firstFrameUs == Long.MIN_VALUE) {
-                        firstFrameUs = presentationTimeUs
-                    }
-                    val localSec = ((presentationTimeUs - firstFrameUs).coerceAtLeast(0L)) / 1_000_000f
-                    try {
-                        program.use()
-                        program.setSamplerTexIdUniform("uTexSampler", inputTexId, 0)
-                        program.setFloatsUniform("uResolution", floatArrayOf(w.toFloat(), h.toFloat()))
-                        program.setFloatUniform("uTime", localSec)
-                        program.setFloatUniform("uExposure", grade.exposure)
-                        program.setFloatUniform("uContrast", grade.contrast)
-                        program.setFloatUniform("uSaturation", grade.saturation)
-                        program.setFloatUniform("uWarmth", grade.warmth)
-                        program.setFloatUniform("uVignette", grade.vignette)
-                        program.setFloatUniform("uOpacity", opacity)
-                        program.setFloatUniform("uCornerRadiusPx", cornerRadiusPx)
-                        program.setFloatUniform("uFadeInSec", fadeInMs / 1000f)
-                        program.setFloatUniform("uFadeOutSec", fadeOutMs / 1000f)
-                        program.setFloatUniform("uDurationSec", durationMs / 1000f)
-                        program.setIntUniform("uTransitionType", transCode)
-                        program.setFloatUniform("uTransitionDelaySec", transDelaySec)
-                        program.setFloatUniform("uTransitionSec", transSec)
-                        program.setIntUniform("uOutDipType", outDipType)
-                        program.setFloatUniform("uOutDipStartSec", dipStartSec)
-                        program.setFloatUniform("uOutDipEndSec", dipEndSec)
-                        program.setIntUniform("uPremultiplyAlpha", premulInt)
-                        program.bindAttributesAndUniforms()
-                        GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
-                        GlUtil.checkGlError()
-                    } catch (err: Exception) {
-                        throw VideoFrameProcessingException("PiUnifiedGlEffect draw failed: ${err.message}", err)
-                    }
-                }
-
-                override fun release() {
-                    super.release()
-                    runCatching { program.delete() }
-                }
-            }
-        }
-    }
 
     private const val OES_COMPOSITE_FRAG_SHADER = """
 #version 100
@@ -401,232 +111,7 @@ void main() {
         return texId
     }
 
-    // ----------------------------------------- Tier 2: VSYNC-Free RenderNode Subtitles ----
-
-    class RenderNodeSubtitleEffect(
-        private val tracks: List<StudioTimelineIr.SubtitleTrackIr>,
-    ) : GlEffect {
-
-        override fun toGlShaderProgram(context: Context, useHdr: Boolean): GlShaderProgram {
-            return object : BaseGlShaderProgram(useHdr, 2) {
-                private val program = GlProgram(VERTEX_SHADER, OES_COMPOSITE_FRAG_SHADER).apply {
-                    setBufferAttribute(
-                        "aFramePosition",
-                        GlUtil.getNormalizedCoordinateBounds(),
-                        GlUtil.HOMOGENEOUS_COORDINATE_VECTOR_SIZE,
-                    )
-                }
-                private val oesTexId = createOesTextureId()
-                private val surfaceTexture = SurfaceTexture(oesTexId)
-                private val surface = Surface(surfaceTexture)
-                private val stMatrix = FloatArray(16).apply {
-                    android.opengl.Matrix.setIdentityM(this, 0)
-                }
-                private var hwRenderer: HardwareRenderer? = null
-                private var renderNode: RenderNode? = null
-                private var width = 1080
-                private var height = 1920
-                private var lastRenderKey: String? = null
-                private var hasDrawnOnce = false
-
-                override fun configure(inputWidth: Int, inputHeight: Int): Size {
-                    width = inputWidth.coerceAtLeast(64)
-                    height = inputHeight.coerceAtLeast(64)
-                    surfaceTexture.setDefaultBufferSize(width, height)
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && hwRenderer == null) {
-                        val node = RenderNode("PiStudioSubtitles").apply {
-                            setPosition(0, 0, width, height)
-                            setHasOverlappingRendering(true)
-                        }
-                        val renderer = HardwareRenderer().apply {
-                            setSurface(surface)
-                            setContentRoot(node)
-                            setOpaque(false)
-                        }
-                        renderNode = node
-                        hwRenderer = renderer
-                    }
-                    lastRenderKey = null
-                    return Size(width, height)
-                }
-
-                override fun drawFrame(inputTexId: Int, presentationTimeUs: Long) {
-                    val timeMs = presentationTimeUs / 1000L
-                    val activeKey = computeSubtitleKey(tracks, timeMs)
-                    if (activeKey != lastRenderKey || !hasDrawnOnce) {
-                        renderSubtitlesToSurface(timeMs)
-                        runCatching {
-                            surfaceTexture.updateTexImage()
-                            surfaceTexture.getTransformMatrix(stMatrix)
-                        }
-                        lastRenderKey = activeKey
-                        hasDrawnOnce = true
-                    }
-                    val overlayAlpha = if (activeKey.isEmpty()) 0f else 1f
-                    try {
-                        program.use()
-                        program.setSamplerTexIdUniform("uTexSampler", inputTexId, 0)
-                        program.setSamplerTexIdUniform("uOverlaySampler", oesTexId, 1)
-                        program.setFloatsUniform("uOverlayMatrix", stMatrix)
-                        program.setFloatUniform("uOverlayAlpha", overlayAlpha)
-                        program.bindAttributesAndUniforms()
-                        GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
-                        GlUtil.checkGlError()
-                    } catch (err: Exception) {
-                        throw VideoFrameProcessingException("RenderNodeSubtitleEffect draw failed: ${err.message}", err)
-                    }
-                }
-
-                private fun renderSubtitlesToSurface(timeMs: Long) {
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                        val node = renderNode
-                        val renderer = hwRenderer
-                        if (node != null && renderer != null) {
-                            node.setPosition(0, 0, width, height)
-                            val canvas = node.beginRecording(width, height)
-                            try {
-                                drawSubtitlesOnCanvas(canvas, width, height, tracks, timeMs)
-                            } finally {
-                                node.endRecording()
-                            }
-                            renderer.createRenderRequest()
-                                .setWaitForPresent(true)
-                                .syncAndDraw()
-                            return
-                        }
-                    }
-                    val canvas = surface.lockHardwareCanvas()
-                    try {
-                        drawSubtitlesOnCanvas(canvas, width, height, tracks, timeMs)
-                    } finally {
-                        surface.unlockCanvasAndPost(canvas)
-                    }
-                }
-
-                override fun release() {
-                    super.release()
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                        runCatching { hwRenderer?.destroy() }
-                        runCatching { renderNode?.discardDisplayList() }
-                    }
-                    runCatching { surface.release() }
-                    runCatching { surfaceTexture.release() }
-                    runCatching { GLES20.glDeleteTextures(1, intArrayOf(oesTexId), 0) }
-                    runCatching { program.delete() }
-                }
-            }
-        }
-    }
-
-    private fun computeSubtitleKey(tracks: List<StudioTimelineIr.SubtitleTrackIr>, timeMs: Long): String {
-        val sb = StringBuilder()
-        for ((idx, track) in tracks.withIndex()) {
-            val cue = track.cues.firstOrNull { timeMs in it.startMs..it.endMs } ?: continue
-            sb.append(idx).append(':').append(cue.startMs).append(':')
-            if (track.karaoke && cue.words.isNotEmpty()) {
-                val activeWordIdx = cue.words.indexOfLast { timeMs >= it.startMs }
-                sb.append('w').append(activeWordIdx)
-            }
-            sb.append('|')
-        }
-        return sb.toString()
-    }
-
-    private fun drawSubtitlesOnCanvas(
-        canvas: Canvas,
-        width: Int,
-        height: Int,
-        tracks: List<StudioTimelineIr.SubtitleTrackIr>,
-        timeMs: Long,
-    ) {
-        canvas.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
-        val scale = (width / 1080f).coerceIn(0.45f, 3.0f)
-        for (track in tracks) {
-            val cue = track.cues.firstOrNull { timeMs in it.startMs..it.endMs } ?: continue
-            if (cue.text.isBlank()) continue
-            val fontSize = (track.fontSizePx * scale).coerceIn(18f, 180f)
-            val fillPaint = TextPaint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
-                textSize = fontSize
-                color = track.colorArgb
-                typeface = if (track.bold) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
-            }
-            val strokePaint = TextPaint(fillPaint).apply {
-                style = Paint.Style.STROKE
-                strokeWidth = (track.strokeWidthPx * scale).coerceIn(0f, 24f)
-                strokeJoin = Paint.Join.ROUND
-                color = track.strokeColorArgb
-            }
-            val maxTextWidth = (width * 0.88f).roundToInt().coerceAtLeast(64)
-            val layout = StaticLayout.Builder.obtain(cue.text, 0, cue.text.length, fillPaint, maxTextWidth)
-                .setAlignment(Layout.Alignment.ALIGN_CENTER)
-                .setLineSpacing(0f, 1.15f)
-                .setIncludePad(false)
-                .build()
-
-            val textBlockH = layout.height.toFloat()
-            var maxLineW = 0f
-            for (line in 0 until layout.lineCount) {
-                maxLineW = max(maxLineW, layout.getLineWidth(line))
-            }
-            val centerX = width * 0.5f
-            val centerY = (height * track.yFraction).coerceIn(textBlockH * 0.5f + 24f, height - textBlockH * 0.5f - 24f)
-            val topY = centerY - textBlockH * 0.5f
-
-            if (Color.alpha(track.bgColorArgb) > 0) {
-                val padX = fontSize * 0.48f
-                val padY = fontSize * 0.24f
-                val bgRect = RectF(
-                    centerX - maxLineW * 0.5f - padX,
-                    topY - padY,
-                    centerX + maxLineW * 0.5f + padX,
-                    topY + textBlockH + padY,
-                )
-                val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = track.bgColorArgb
-                    style = Paint.Style.FILL
-                }
-                canvas.drawRoundRect(bgRect, fontSize * 0.28f, fontSize * 0.28f, bgPaint)
-            }
-
-            canvas.save()
-            canvas.translate((width - maxTextWidth) * 0.5f, topY)
-            if (track.strokeWidthPx > 0.1f) {
-                val strokeLayout = StaticLayout.Builder.obtain(cue.text, 0, cue.text.length, strokePaint, maxTextWidth)
-                    .setAlignment(Layout.Alignment.ALIGN_CENTER)
-                    .setLineSpacing(0f, 1.15f)
-                    .setIncludePad(false)
-                    .build()
-                strokeLayout.draw(canvas)
-            }
-            if (track.karaoke && cue.words.isNotEmpty()) {
-                val activeWord = cue.words.firstOrNull { timeMs in it.startMs..it.endMs }
-                val styled = android.text.SpannableString(cue.text)
-                if (activeWord != null) {
-                    val s = activeWord.charStart.coerceIn(0, cue.text.length)
-                    val e = activeWord.charEnd.coerceIn(s, cue.text.length)
-                    if (e > s) {
-                        styled.setSpan(
-                            android.text.style.ForegroundColorSpan(track.highlightColorArgb),
-                            s,
-                            e,
-                            android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE,
-                        )
-                    }
-                }
-                val karaokeLayout = StaticLayout.Builder.obtain(styled, 0, styled.length, fillPaint, maxTextWidth)
-                    .setAlignment(Layout.Alignment.ALIGN_CENTER)
-                    .setLineSpacing(0f, 1.15f)
-                    .setIncludePad(false)
-                    .build()
-                karaokeLayout.draw(canvas)
-            } else {
-                layout.draw(canvas)
-            }
-            canvas.restore()
-        }
-    }
-
-    // ----------------------------------------- Tier 3 / Tier 1 Static: Zero-Copy WebView OES ----
+    // ----------------------------------------- Zero-Copy WebView OES Overlay ----
 
     class WebViewOesCompositeEffect(
         private val html: String,
@@ -646,6 +131,10 @@ void main() {
             val capturedCwd = MediaPathResolver.currentRequestCwd()
             return object : BaseGlShaderProgram(useHdr, 2) {
                 private val mainHandler = Handler(Looper.getMainLooper())
+                // Dedicated callback thread prevents SurfaceTexture.onFrameAvailable from stalling
+                // on Looper-less GL threads or competing with UI/WebView work on the main Looper.
+                private val oesCallbackThread = HandlerThread("PiStudioOesCallback").apply { start() }
+                private val oesCallbackHandler = Handler(oesCallbackThread.looper)
                 private val program = GlProgram(VERTEX_SHADER, OES_COMPOSITE_FRAG_SHADER).apply {
                     setBufferAttribute(
                         "aFramePosition",
@@ -672,12 +161,15 @@ void main() {
                 private var renderH = authoredHeight.coerceIn(64, 4096)
 
                 init {
-                    surfaceTexture.setOnFrameAvailableListener {
-                        synchronized(frameLock) {
-                            frameAvailable.set(true)
-                            frameLock.notifyAll()
-                        }
-                    }
+                    surfaceTexture.setOnFrameAvailableListener(
+                        {
+                            synchronized(frameLock) {
+                                frameAvailable.set(true)
+                                frameLock.notifyAll()
+                            }
+                        },
+                        oesCallbackHandler,
+                    )
                 }
 
                 override fun configure(inputWidth: Int, inputHeight: Int): Size {
@@ -750,7 +242,41 @@ void main() {
                                     }
 
                                     override fun onPageFinished(view: WebView?, url: String?) {
-                                        view?.postDelayed({ readyLatch.countDown() }, 40L)
+                                        // Wait for webfonts, images, and HyperFrames buildReady (bounded at 2.5s)
+                                        // so frame 0 never captures missing fonts or unloaded assets.
+                                        val targetView = view ?: run {
+                                            readyLatch.countDown()
+                                            return
+                                        }
+                                        val signaled = AtomicBoolean(false)
+                                        fun done() {
+                                            if (signaled.compareAndSet(false, true)) {
+                                                readyLatch.countDown()
+                                            }
+                                        }
+                                        targetView.postDelayed({ done() }, 2500L)
+                                        targetView.evaluateJavascript(
+                                            "(function(){try{window.__piStudioWaitReady&&window.__piStudioWaitReady();}catch(e){}})();",
+                                        ) {
+                                            val poll = object : Runnable {
+                                                var tries = 0
+                                                override fun run() {
+                                                    if (signaled.get() || tries >= 50) {
+                                                        done()
+                                                        return
+                                                    }
+                                                    tries++
+                                                    targetView.evaluateJavascript("window.__piStudioAssetsReady === true ? '1' : '0'") { res ->
+                                                        if (res?.contains("1") == true) {
+                                                            targetView.postDelayed({ done() }, 16L)
+                                                        } else {
+                                                            targetView.postDelayed(this, 40L)
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            targetView.postDelayed(poll, 32L)
+                                        }
                                     }
                                 }
                             }
@@ -786,16 +312,20 @@ void main() {
                         }
                     }
 
-                    val loaded = readyLatch.await(12, TimeUnit.SECONDS)
+                    val loaded = readyLatch.await(15, TimeUnit.SECONDS)
                     if (!loaded) {
                         releaseWebViewOnMain()
-                        throw VideoFrameProcessingException("WebViewOesCompositeEffect init timed out (12s)")
+                        throw VideoFrameProcessingException("WebViewOesCompositeEffect init timed out (15s)")
                     }
                     loadError.get()?.let { err ->
                         releaseWebViewOnMain()
                         throw VideoFrameProcessingException("WebViewOesCompositeEffect init failed: ${err.message}", err)
                     }
-                    waitJsFrame(0L)
+                    waitJsFrame(timeOffsetMs)
+                    lastSeekMs = timeOffsetMs
+                    if (staticSinglePaint) {
+                        staticPainted = true
+                    }
                 }
 
                 private fun releaseWebViewOnMain() {
@@ -830,24 +360,48 @@ void main() {
                     }
                     mainHandler.post {
                         val js = "window.__piStudioSeek && window.__piStudioSeek($targetMs);"
-                        wv.evaluateJavascript(js) {
-                            wv.invalidate()
-                            if (useSoftwareCanvasFallback) {
-                                // Yield via postDelayed(4ms) so Compose/UI input events are never starved.
-                                wv.postDelayed({
-                                    drawWebViewToSurfaceFallback(wv)
-                                    jsLatch.countDown()
-                                }, 4L)
+                        wv.evaluateJavascript(js) { hasPending ->
+                            val hasAsyncWork = hasPending?.contains("2") == true
+                            fun finishRenderTick() {
+                                wv.invalidate()
+                                if (useSoftwareCanvasFallback) {
+                                    wv.postDelayed({
+                                        drawWebViewToSurfaceFallback(wv)
+                                        jsLatch.countDown()
+                                    }, 4L)
+                                } else {
+                                    wv.postOnAnimation { jsLatch.countDown() }
+                                }
+                            }
+                            if (!hasAsyncWork) {
+                                finishRenderTick()
                             } else {
-                                wv.postOnAnimation { jsLatch.countDown() }
+                                val poll = object : Runnable {
+                                    var tries = 0
+                                    override fun run() {
+                                        if (tries >= 20) {
+                                            finishRenderTick()
+                                            return
+                                        }
+                                        tries++
+                                        wv.evaluateJavascript("window.__piStudioSeekPending === 0 ? '1' : '0'") { doneStr ->
+                                            if (doneStr?.contains("1") == true) {
+                                                finishRenderTick()
+                                            } else {
+                                                wv.postDelayed(this, 10L)
+                                            }
+                                        }
+                                    }
+                                }
+                                wv.postDelayed(poll, 8L)
                             }
                         }
                     }
-                    jsLatch.await(300, TimeUnit.MILLISECONDS)
+                    jsLatch.await(400, TimeUnit.MILLISECONDS)
                     if (!useSoftwareCanvasFallback) {
                         synchronized(frameLock) {
                             if (!frameAvailable.get()) {
-                                frameLock.wait(28)
+                                frameLock.wait(90)
                             }
                         }
                     }
@@ -861,7 +415,11 @@ void main() {
                     runCatching {
                         val canvas = surface.lockCanvas(null)
                         try {
-                            canvas.drawColor(if (transparentBackground) Color.TRANSPARENT else Color.BLACK, PorterDuff.Mode.CLEAR)
+                            if (transparentBackground) {
+                                canvas.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
+                            } else {
+                                canvas.drawColor(Color.BLACK, PorterDuff.Mode.SRC)
+                            }
                             wv.draw(canvas)
                         } finally {
                             surface.unlockCanvasAndPost(canvas)
@@ -910,6 +468,8 @@ void main() {
                 override fun release() {
                     super.release()
                     releaseWebViewOnMain()
+                    runCatching { surfaceTexture.setOnFrameAvailableListener(null) }
+                    runCatching { oesCallbackThread.quitSafely() }
                     runCatching { surface.release() }
                     runCatching { surfaceTexture.release() }
                     runCatching { GLES20.glDeleteTextures(1, intArrayOf(oesTexId), 0) }
@@ -944,8 +504,38 @@ body{margin:0;padding:0;width:${authoredW}px;height:${authoredH}px;overflow:hidd
 <script data-pi-studio-shim="1">
 (function(){
   window.__piStudioTimeMs = 0;
+  window.__piStudioAssetsReady = false;
+  window.__piStudioSeekPending = 0;
   window.__hf = window.__hf || { buildReady: {} };
   if (!window.__hf.buildReady) window.__hf.buildReady = {};
+  window.__piStudioWaitReady = function(){
+    if (window.__piStudioAssetsReady) return;
+    var tasks = [];
+    try {
+      if (document.fonts && document.fonts.ready) tasks.push(document.fonts.ready);
+    } catch(e){}
+    try {
+      var imgs = document.querySelectorAll('img');
+      for (var i = 0; i < imgs.length; i++) {
+        var im = imgs[i];
+        if (!im.complete && typeof im.decode === 'function') {
+          tasks.push(im.decode().catch(function(){}));
+        }
+      }
+    } catch(e){}
+    try {
+      if (window.__hf && window.__hf.buildReady && typeof window.__hf.buildReady === 'object') {
+        var bkeys = Object.keys(window.__hf.buildReady);
+        for (var j = 0; j < bkeys.length; j++) {
+          var bp = window.__hf.buildReady[bkeys[j]];
+          if (bp && typeof bp.then === 'function') tasks.push(bp.catch(function(){}));
+        }
+      }
+    } catch(e){}
+    Promise.all(tasks).catch(function(){}).then(function(){
+      window.__piStudioAssetsReady = true;
+    });
+  };
   function parseSec(raw){
     if (raw == null) return null;
     var s = String(raw).trim().toLowerCase();
@@ -996,6 +586,7 @@ body{margin:0;padding:0;width:${authoredW}px;height:${authoredH}px;overflow:hidd
   window.__piStudioSeek = function(ms){
     window.__piStudioTimeMs = ms;
     var sec = ms / 1000.0;
+    var pendingPromises = [];
     syncTimedClips(sec);
     try {
       if (window.gsap && window.gsap.globalTimeline) {
@@ -1063,7 +654,13 @@ body{margin:0;padding:0;width:${authoredW}px;height:${authoredH}px;overflow:hidd
     } catch(e){}
     try {
       window.dispatchEvent(new CustomEvent('hf-seek', {
-        detail: { time: sec, ms: ms, waitUntil: function(_p) {} }
+        detail: {
+          time: sec,
+          ms: ms,
+          waitUntil: function(p) {
+            if (p && typeof p.then === 'function') pendingPromises.push(p);
+          }
+        }
       }));
     } catch(e){}
     try { if (typeof window.__piSeek === 'function') window.__piSeek(ms); } catch(e){}
@@ -1077,6 +674,14 @@ body{margin:0;padding:0;width:${authoredW}px;height:${authoredH}px;overflow:hidd
         vids[v].style.visibility = 'hidden';
       }
     } catch(e){}
+    if (pendingPromises.length > 0) {
+      window.__piStudioSeekPending = pendingPromises.length;
+      Promise.all(pendingPromises.map(function(p){ return Promise.resolve(p).catch(function(){}); })).then(function(){
+        window.__piStudioSeekPending = 0;
+      });
+      return 2;
+    }
+    window.__piStudioSeekPending = 0;
     return 1;
   };
   document.addEventListener('DOMContentLoaded', function(){ syncTimedClips(window.__piStudioTimeMs / 1000.0); });
@@ -1164,7 +769,6 @@ void main() {
                         GlUtil.checkGlError()
 
                         val nowMs = presentationTimeUs / 1000L
-                        // Share capturedFlags across GL reconfigures so each requested timestamp is captured AT MOST once!
                         for (i in sortedTargets.indices) {
                             if (nowMs < sortedTargets[i]) break
                             if (capturedFlags.get(i) == 0 && capturedFlags.compareAndSet(i, 0, 1)) {

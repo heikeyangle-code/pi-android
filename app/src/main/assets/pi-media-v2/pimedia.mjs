@@ -1,14 +1,175 @@
 /**
  * pimedia — Zero-dependency dual-system (PRoot Ubuntu + native Termux) CLI
- * for Pi Android native MediaStore, 4-Tier Media3/HyperFrames hardware Studio,
+ * for Pi Android native MediaStore, 3-Tier Media3 Hardware + HyperFrames Studio,
  * 100% offline 456-item HyperFrames registry (catalog-index.json + registry-bundle.json.br),
- * 3 official CSS themes, color-grading resolver, and 19 bundled offline SFX MP3s.
+ * 3 official CSS themes, and 19 bundled offline SFX MP3s.
  */
-import { existsSync } from "node:fs";
+import { existsSync, realpathSync, statSync } from "node:fs";
 import { copyFile, mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { brotliDecompressSync } from "node:zlib";
+
+export const BOOLEAN_FLAGS = new Set([
+	"exact",
+	"save",
+	"sheet",
+	"strip",
+	"stripAll",
+	"in-place",
+	"inPlace",
+	"no-beats",
+	"beat-aligned",
+	"beatAligned",
+	"remote",
+	"json",
+	"landscape",
+	"no-cache",
+	"help",
+	"h",
+]);
+
+function isOptionToken(token) {
+	if (!token || token === "-") return false;
+	if (token.startsWith("--")) return true;
+	// Treat `-o`, `-h` as short flags, NOT negative numbers like `-1` or `-2.5`.
+	return /^-[a-zA-Z]/.test(token);
+}
+
+function parseBoolLiteral(val) {
+	const s = String(val).trim().toLowerCase();
+	if (s === "true" || s === "1" || s === "yes") return true;
+	if (s === "false" || s === "0" || s === "no") return false;
+	return Boolean(val);
+}
+
+export function parseFlags(argv) {
+	const pos = [];
+	const flags = {};
+	for (let i = 0; i < argv.length; i++) {
+		const a = argv[i];
+		if (a === "--") {
+			pos.push(...argv.slice(i + 1));
+			break;
+		}
+		if (a.startsWith("--") && a.length > 2) {
+			const eq = a.indexOf("=");
+			if (eq > 0) {
+				const key = a.slice(2, eq);
+				const val = a.slice(eq + 1);
+				flags[key] = BOOLEAN_FLAGS.has(key) ? parseBoolLiteral(val) : val;
+			} else {
+				const key = a.slice(2);
+				if (BOOLEAN_FLAGS.has(key)) {
+					flags[key] = true;
+				} else if (i + 1 < argv.length && !isOptionToken(argv[i + 1])) {
+					flags[key] = argv[++i];
+				} else {
+					flags[key] = true;
+				}
+			}
+		} else if (a === "-o" && i + 1 < argv.length && !isOptionToken(argv[i + 1])) {
+			flags.out = argv[++i];
+		} else if (a === "-h") {
+			flags.help = true;
+		} else {
+			pos.push(a);
+		}
+	}
+	return { pos, flags };
+}
+
+/**
+ * Parse a time/duration argument into non-negative integer milliseconds.
+ * Supports: "1500ms", "1.5s", "2m", "1m30s", "01:02.5", or bare numbers.
+ * - defaultUnit="auto" (for --at): bare numbers < 100 are treated as seconds; >= 100 as ms.
+ * - defaultUnit="ms" (for --duration): bare numbers are treated as ms.
+ */
+export function parseDurationMs(raw, defaultUnit = "auto", flagName = "time") {
+	if (raw === undefined || raw === null || raw === "") return undefined;
+	if (typeof raw === "boolean") {
+		throw new Error(`Invalid --${flagName} value: missing time argument`);
+	}
+	const str = String(raw).trim().toLowerCase();
+	if (!str) return undefined;
+
+	// mm:ss(.ms) or hh:mm:ss(.ms)
+	if (/^\d+:\d+(?::\d+)?(?:\.\d+)?$/.test(str)) {
+		const parts = str.split(":").map(Number);
+		if (parts.some((n) => !Number.isFinite(n) || n < 0)) {
+			throw new Error(`Invalid --${flagName} value: ${raw}`);
+		}
+		const seconds = parts.length === 3 ? parts[0] * 3600 + parts[1] * 60 + parts[2] : parts[0] * 60 + parts[1];
+		return Math.round(seconds * 1000);
+	}
+
+	// Compound e.g. "1m30s" or "1m30.5s"
+	const compound = /^(\d+(?:\.\d+)?)m(\d+(?:\.\d+)?)s$/.exec(str);
+	if (compound) {
+		const mins = Number(compound[1]);
+		const secs = Number(compound[2]);
+		return Math.round((mins * 60 + secs) * 1000);
+	}
+
+	// Explicit unit suffix: ms, s, m
+	const unitMatch = /^(-?\d+(?:\.\d+)?)(ms|s|m)$/.exec(str);
+	if (unitMatch) {
+		const num = Number(unitMatch[1]);
+		const unit = unitMatch[2];
+		if (!Number.isFinite(num) || num < 0) {
+			throw new Error(`Invalid --${flagName} value (must be >= 0): ${raw}`);
+		}
+		if (unit === "ms") return Math.round(num);
+		if (unit === "s") return Math.round(num * 1000);
+		return Math.round(num * 60_000);
+	}
+
+	// Bare number
+	if (/^-?\d+(?:\.\d+)?$/.test(str)) {
+		const num = Number(str);
+		if (!Number.isFinite(num) || num < 0) {
+			throw new Error(`Invalid --${flagName} value (must be >= 0): ${raw}`);
+		}
+		if (defaultUnit === "ms") return Math.round(num);
+		if (defaultUnit === "s") return Math.round(num * 1000);
+		// auto: < 100 (or decimal) is seconds, >= 100 integer is milliseconds
+		if (num > 0 && (num < 100 || str.includes("."))) {
+			return Math.round(num * 1000);
+		}
+		return Math.round(num);
+	}
+
+	throw new Error(`Invalid --${flagName} value: "${raw}" (expected e.g. 1500ms, 1.5s, 01:02.5, or number)`);
+}
+
+function parseNumberFlag(raw, flagName) {
+	if (raw === undefined || raw === null) return undefined;
+	if (typeof raw === "boolean") throw new Error(`Missing numeric value for --${flagName}`);
+	const n = Number(raw);
+	if (!Number.isFinite(n)) throw new Error(`Invalid numeric value for --${flagName}: ${raw}`);
+	return n;
+}
+
+export function parseBridgeResponse(text, status, ok) {
+	let data = {};
+	if (text && text.trim().length > 0) {
+		try {
+			data = JSON.parse(text);
+		} catch {
+			const snippet = text.trim().replace(/\s+/g, " ").slice(0, 240);
+			if (!ok) {
+				throw new Error(`[${status}] Bridge returned non-JSON error: ${snippet}`);
+			}
+			throw new Error(`[${status}] Bridge returned invalid JSON: ${snippet}`);
+		}
+	}
+	if (!ok || data.ok === false) {
+		const msg = data.reason || data.error || `HTTP ${status}`;
+		throw new Error(data.hint ? `[${data.code || status}] ${msg}\nHint: ${data.hint}` : `[${data.code || status}] ${msg}`);
+	}
+	return data;
+}
 
 async function loadBridgeConfig() {
 	const candidates = [
@@ -43,12 +204,7 @@ async function call(endpoint, body = {}) {
 		body: JSON.stringify(payload),
 	});
 	const text = await res.text();
-	const data = text ? JSON.parse(text) : {};
-	if (!res.ok || data.ok === false) {
-		const msg = data.reason || data.error || `HTTP ${res.status}`;
-		throw new Error(data.hint ? `[${data.code || res.status}] ${msg}\nHint: ${data.hint}` : `[${data.code || res.status}] ${msg}`);
-	}
-	return data;
+	return parseBridgeResponse(text, res.status, res.ok);
 }
 
 async function waitJob(jobId) {
@@ -182,86 +338,18 @@ function scoreCatalogHit(item, tokens) {
 	return score;
 }
 
-function parseFlags(argv) {
-	const pos = [];
-	const flags = {};
-	for (let i = 0; i < argv.length; i++) {
-		const a = argv[i];
-		if (a.startsWith("--")) {
-			const eq = a.indexOf("=");
-			if (eq > 0) {
-				flags[a.slice(2, eq)] = a.slice(eq + 1);
-			} else if (i + 1 < argv.length && !argv[i + 1].startsWith("-")) {
-				flags[a.slice(2)] = argv[++i];
-			} else {
-				flags[a.slice(2)] = true;
-			}
-		} else if (a === "-o" && i + 1 < argv.length) {
-			flags.out = argv[++i];
-		} else {
-			pos.push(a);
-		}
-	}
-	return { pos, flags };
-}
-
 function resolveMaybeLocal(raw) {
 	if (!raw) return raw;
 	if (/^(content|https?):\/\//i.test(raw)) return raw;
 	return resolve(raw);
 }
 
-const CORE_GRADE_PRESETS = {
-	cinema: { preset: "cinema", exposure: 0.05, contrast: 1.12, saturation: 1.08, warmth: 0.08, vignette: 0.28 },
-	warm: { preset: "warm", exposure: 0.06, contrast: 1.05, saturation: 1.12, warmth: 0.24, vignette: 0.14 },
-	cool: { preset: "cool", exposure: -0.02, contrast: 1.1, saturation: 1.05, warmth: -0.22, vignette: 0.22 },
-	vivid: { preset: "vivid", exposure: 0.04, contrast: 1.14, saturation: 1.28, warmth: 0.04, vignette: 0.08 },
-	noir: { preset: "noir", exposure: 0.0, contrast: 1.25, saturation: 0.0, warmth: 0.0, vignette: 0.35 },
-	vintage: { preset: "vintage", exposure: -0.04, contrast: 0.94, saturation: 0.84, warmth: 0.18, vignette: 0.3 },
-};
-
-function matchGradeIntent(intentRaw) {
-	const q = String(intentRaw || "").toLowerCase();
-	if (!q) return CORE_GRADE_PRESETS.cinema;
-	if (q.includes("noir") || q.includes("bw") || q.includes("mono") || q.includes("black and white")) return CORE_GRADE_PRESETS.noir;
-	if (q.includes("vintage") || q.includes("film") || q.includes("fade") || q.includes("retro")) return CORE_GRADE_PRESETS.vintage;
-	if (q.includes("cool") || q.includes("nordic") || q.includes("cyber") || q.includes("night") || q.includes("blue")) return CORE_GRADE_PRESETS.cool;
-	if (q.includes("warm") || q.includes("golden") || q.includes("sunset") || q.includes("daylight")) return CORE_GRADE_PRESETS.warm;
-	if (q.includes("vivid") || q.includes("pop") || q.includes("punch") || q.includes("crisp")) return CORE_GRADE_PRESETS.vivid;
-	return CORE_GRADE_PRESETS.cinema;
+function requireSource(pos, usage) {
+	if (!pos[0]) throw new Error(`Missing required source argument.\nUsage: ${usage}`);
+	return resolveMaybeLocal(pos[0]);
 }
 
-function escapeHtmlAttrSingle(str) {
-	return String(str).replace(/'/g, "&#39;");
-}
-
-function applyAttrToHtmlSelector(html, selector, attrName, attrValueOrNull) {
-	const sel = String(selector || "").trim();
-	let tagRegex;
-	if (sel.startsWith("#")) {
-		const id = sel.slice(1).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-		tagRegex = new RegExp(`(<[a-zA-Z][a-zA-Z0-9-]*\\b[^>]*\\bid\\s*=\\s*["']${id}["'][^>]*)(>)`, "i");
-	} else if (sel.startsWith(".")) {
-		const cls = sel.slice(1).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-		tagRegex = new RegExp(`(<[a-zA-Z][a-zA-Z0-9-]*\\b[^>]*\\bclass\\s*=\\s*["'][^"']*\\b${cls}\\b[^"']*["'][^>]*)(>)`, "i");
-	} else {
-		const tag = sel.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") || "video|img";
-		tagRegex = new RegExp(`(<(?:${tag})\\b[^>]*)(>)`, "i");
-	}
-	const m = tagRegex.exec(html);
-	if (!m) return { matched: false, html };
-	let openHead = m[1];
-	const closeBracket = m[2];
-	const attrRe = new RegExp(`\\s+${attrName}\\s*=\\s*(?:'[^']*'|"[^"]*")`, "gi");
-	openHead = openHead.replace(attrRe, "");
-	if (attrValueOrNull !== null) {
-		openHead += ` ${attrName}='${escapeHtmlAttrSingle(attrValueOrNull)}'`;
-	}
-	const updated = html.slice(0, m.index) + openHead + closeBracket + html.slice(m.index + m[0].length);
-	return { matched: true, html: updated };
-}
-
-function parseHtmlTimeline(html) {
+export function parseHtmlTimeline(html) {
 	const rootMatch = html.match(/<[^>]*data-composition-id=["']([^"']+)["'][^>]*>/i);
 	const attr = (tag, name) => {
 		const m = tag.match(new RegExp(`${name}=["']([^"']+)["']`, "i"));
@@ -279,7 +367,6 @@ function parseHtmlTimeline(html) {
 			src: attr(full, "src"),
 			start: attr(full, "data-start") !== null ? attr(full, "data-start") : "0",
 			duration: attr(full, "data-duration"),
-			grade: attr(full, "data-grade") || attr(full, "data-color-grading"),
 		});
 	}
 	return {
@@ -292,13 +379,156 @@ function parseHtmlTimeline(html) {
 	};
 }
 
-async function main() {
-	const rawArgs = process.argv.slice(2);
+function compactObject(obj) {
+	const out = {};
+	for (const [k, v] of Object.entries(obj)) {
+		if (v !== undefined) out[k] = v;
+	}
+	return out;
+}
+
+/**
+ * Build the request body for `/app/studio/{check,still,preview,render,pdf}`.
+ * - Directories set ONLY `projectDir`; HTML files set ONLY `htmlPath`.
+ * - `.json` specs are loaded first, with relative `htmlPath`/`projectDir` resolved relative to the spec file,
+ *   and explicit CLI flags always override values from the JSON spec.
+ */
+export async function buildStudioBody(target, flags, readFileFn = readFile) {
+	if (!target) {
+		throw new Error("Missing target HTML file, project directory, or timeline spec JSON.\nRun 'pimedia studio --help' for usage.");
+	}
+	const resolvedTarget = resolveMaybeLocal(target);
+	const isJson = /\.json$/i.test(resolvedTarget);
+	const isHtmlExt = /\.html?$/i.test(resolvedTarget);
+
+	let baseSpec = {};
+	if (isJson) {
+		const rawSpec = await readFileFn(resolvedTarget, "utf8");
+		let parsed;
+		try {
+			parsed = JSON.parse(rawSpec);
+		} catch (e) {
+			throw new Error(`Invalid JSON spec in ${resolvedTarget}: ${e.message}`);
+		}
+		if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+			throw new Error(`Timeline spec JSON must be a JSON object: ${resolvedTarget}`);
+		}
+		baseSpec = { ...parsed };
+		const specDir = dirname(resolvedTarget);
+		if (typeof baseSpec.htmlPath === "string" && baseSpec.htmlPath && !isAbsolute(baseSpec.htmlPath) && !/^(content|https?):\/\//i.test(baseSpec.htmlPath)) {
+			baseSpec.htmlPath = resolve(specDir, baseSpec.htmlPath);
+		}
+		if (typeof baseSpec.projectDir === "string" && baseSpec.projectDir && !isAbsolute(baseSpec.projectDir)) {
+			baseSpec.projectDir = resolve(specDir, baseSpec.projectDir);
+		}
+	} else {
+		let isDir = false;
+		if (existsSync(resolvedTarget)) {
+			try {
+				isDir = statSync(resolvedTarget).isDirectory();
+			} catch {
+				isDir = false;
+			}
+		} else {
+			isDir = !isHtmlExt;
+		}
+		if (isDir) {
+			baseSpec.projectDir = resolvedTarget;
+		} else {
+			baseSpec.htmlPath = resolvedTarget;
+		}
+	}
+
+	const codecNorm = flags.codec ? String(flags.codec).toLowerCase() : undefined;
+	const videoMime =
+		codecNorm === "hevc" || codecNorm === "h265"
+			? "video/hevc"
+			: codecNorm === "avc" || codecNorm === "h264"
+				? "video/avc"
+				: codecNorm
+					? (() => {
+							throw new Error(`Unsupported --codec "${flags.codec}". Use h264 or h265.`);
+						})()
+					: undefined;
+
+	const cliOverrides = compactObject({
+		width: parseNumberFlag(flags.width, "width"),
+		height: parseNumberFlag(flags.height, "height"),
+		fps: parseNumberFlag(flags.fps, "fps"),
+		durationMs: parseDurationMs(flags.duration, "ms", "duration"),
+		timeMs: flags.at !== undefined ? parseDurationMs(flags.at, "auto", "at") : undefined,
+		outputPath: flags.out ? resolve(String(flags.out)) : undefined,
+		videoMime,
+		bitrate: parseNumberFlag(flags.bitrate, "bitrate"),
+		quality: flags.quality !== undefined ? String(flags.quality) : undefined,
+		format: flags.format !== undefined ? String(flags.format) : undefined,
+		verifyFrames: parseNumberFlag(flags.verify, "verify"),
+		saveToGallery: flags.save !== undefined ? Boolean(flags.save) : undefined,
+		album: flags.album !== undefined ? String(flags.album) : undefined,
+		landscape: flags.landscape !== undefined ? Boolean(flags.landscape) : undefined,
+		paperSize: flags.paper !== undefined ? String(flags.paper) : undefined,
+		useCache: flags["no-cache"] ? false : undefined,
+	});
+
+	return { ...baseSpec, ...cliOverrides };
+}
+
+const HELP_MAP = {
+	media: [
+		"pimedia media <subcommand> [source] [flags]",
+		"  list|find [--type all|image|video|audio] [--query q] [--album a] [--limit 40]",
+		"  albums [--type all|image|video|audio]",
+		"  probe|inspect <source>",
+		"  frames <source> [--times 0,1000,2000] [--interval 1000] [--exact] [--width 720] [--out dir]",
+		"  strip <source> [--buckets 12] [--beat-aligned] [--cols 4] [--width 240] [--out file]",
+		"  contact-sheet <source> [--cols 4] [--rows 3] [--frames-per-source 6] [--width 320] [--out file]",
+		"  scene-cuts <source> [--sheet] [--out file]",
+		"  scan <source> [--step 100] [--max-samples 180]",
+		"  analyze-audio <source> [--no-beats]",
+		"  exif <source> [--strip] [--in-place] [--out file]   (omit --strip to read EXIF)",
+		"  import <uri> [--out path]",
+		"  save <file> [--name filename] [--album name]",
+	].join("\n"),
+	render: [
+		"pimedia render <project|html|spec.json> [flags]",
+		"  pimedia render <project|html|spec.json> --out out.mp4 [--width W] [--height H] [--fps 30] [--duration 5s|5000ms] [--codec h264|h265] [--verify 3] [--save] [--no-cache]",
+		"  pimedia render still <project|html|spec.json> --at 1.5s --out frame.png",
+		"  pimedia render pdf <project|html> --out doc.pdf [--landscape] [--paper A4]",
+		"  pimedia render check <project|html|spec.json>",
+		"  pimedia render preview <project|html|spec.json> [--out out.mp4]",
+		"  pimedia render cache-clear",
+	].join("\n"),
+	studio: [
+		"pimedia studio <check|still|preview|render|pdf|cache-clear> <project|html|spec.json> [flags]",
+		"  check       Validate HTML or timeline spec and inspect selected tier (tier0_passthrough / tier1_media3_hardware / tier2_hyperframes_oes)",
+		"  still       Render a single frame (--at <1.5s|1500ms|01:02.5> --out frame.png)",
+		"  preview     Fast 720p hardware MP4 preview",
+		"  render      Full hardware render (--out out.mp4 --codec h264|h265 --verify 3 --save --no-cache)",
+		"  pdf         Export HTML document to paginated PDF (--out doc.pdf --landscape --paper A4)",
+		"  cache-clear Clear Studio segment cache",
+	].join("\n"),
+	check: "pimedia check <project|html|spec.json> [--width W] [--height H] [--fps 30] [--duration 5s]",
+	still: "pimedia still <project|html|spec.json> [--at 1.5s|1500ms] [--out frame.png] [--format png|jpg|webp] [--quality 92]",
+	snapshot: "pimedia snapshot <project|html|spec.json> [--at 1.5s|1500ms] [--out frame.png]",
+	preview: "pimedia preview <project|html|spec.json> [--out preview.mp4] [--duration 5s]",
+	pdf: "pimedia pdf <project|html> [--out doc.pdf] [--landscape] [--paper A4|Letter]",
+	"cache-clear": "pimedia cache-clear   Clear Studio segment cache",
+	timeline: "pimedia timeline <projectDir|index.html>   Inspect composition dimensions, fps, duration, and clips",
+	registry: "pimedia catalog [--query q] [--tag t] [--type component|block|example] [--limit 30]\npimedia add <name> [destDir] [--vars '{...}'] [--remote]",
+	catalog: "pimedia catalog [--query q] [--tag t] [--type component|block|example] [--limit 30]",
+	add: "pimedia add <name> [destDir] [--vars '{...}'] [--remote]",
+	sfx: "pimedia sfx [list | path <name> | <query>]",
+	theme: "pimedia themes | pimedia theme <bold|editorial|neutral> [destDir]",
+	themes: "pimedia themes | pimedia theme <bold|editorial|neutral> [destDir]",
+	health: "pimedia health   Check Pi Android device bridge health",
+};
+
+export async function main(rawArgs = process.argv.slice(2)) {
 	let [group, sub, ...rest] = rawArgs;
 	if (!group || group === "-h" || group === "--help") {
 		console.log(
 			[
-				"pimedia — Pi Android V4 Native Media, 4-Tier Studio & Offline HyperFrames CLI",
+				"pimedia — Pi Android Native Media, 3-Tier Media3/HyperFrames Studio & Offline Registry CLI",
 				"  pimedia health",
 				"  pimedia catalog [--query <q>] [--tag <tag>] [--type component|block|example] [--limit 30] [--json]",
 				"  pimedia add <name> [destDir] [--vars '{...}'] [--remote] [--json]   (456 items 100% offline!)",
@@ -312,55 +542,13 @@ async function main() {
 		return;
 	}
 
-	if (group === "health") {
-		console.log(JSON.stringify(await call("/app/health"), null, 2));
+	if (rawArgs.slice(1).some((a) => a === "--help" || a === "-h")) {
+		console.log(HELP_MAP[group] || `Usage: pimedia ${group} [args...] (run 'pimedia --help' for all commands)`);
 		return;
 	}
 
-	// Universal --help / -h support on ANY subcommand (e.g. `pimedia render --help`, `pimedia media exif --help`)
-	if (rawArgs.slice(1).some((a) => a === "--help" || a === "-h")) {
-		const helpMap = {
-			media: [
-				"pimedia media <subcommand> [source] [flags]",
-				"  list|find [--type all|image|video|audio] [--query q] [--album a] [--limit 40]",
-				"  albums [--type all|image|video|audio]",
-				"  probe|inspect <source>",
-				"  frames <source> [--times 0,1000,2000] [--interval 1000] [--exact] [--width 720] [--out dir]",
-				"  strip <source> [--buckets 12] [--beat-aligned] [--cols 4] [--width 240] [--out file]",
-				"  contact-sheet <source> [--cols 4] [--rows 3] [--frames-per-source 6] [--width 320] [--out file]",
-				"  scene-cuts <source> [--sheet] [--out file]",
-				"  scan <source> [--step 100] [--max-samples 180]",
-				"  analyze-audio <source> [--no-beats]",
-				"  exif <source> [--strip] [--in-place] [--out file]   (omit --strip to read EXIF)",
-				"  import <uri> [--out path]",
-				"  save <file> [--name filename] [--album name]",
-			].join("\n"),
-			render: [
-				"pimedia render|studio <check|still|preview|render|pdf|cache-clear> <project|html|spec.json> [flags]",
-				"  pimedia render <project|html|spec.json> --out out.mp4 [--width W] [--height H] [--fps 30] [--duration ms] [--codec h264|h265] [--verify 3]",
-				"  pimedia render still <project|html|spec.json> --at 1.5 --out frame.png",
-				"  pimedia render pdf <project|html> --out doc.pdf",
-				"  pimedia render check <project|html|spec.json>",
-				"  pimedia render preview <project|html|spec.json> [--out out.mp4]",
-				"  pimedia render cache-clear",
-			].join("\n"),
-			studio: [
-				"pimedia studio <check|still|preview|render|pdf|cache-clear> <project|html|spec.json> [flags]",
-				"  check       Validate HTML or timeline spec without encoding",
-				"  still       Render a single frame (--at <sec|ms> --out frame.png)",
-				"  preview     Fast 720p hardware MP4 preview",
-				"  render      Full hardware render (--out out.mp4 --codec h264|h265 --verify 3)",
-				"  pdf         Export HTML document to paginated PDF (--out doc.pdf)",
-				"  cache-clear Clear Studio segment cache",
-			].join("\n"),
-			registry: "pimedia catalog [--query q] [--tag t] [--type component|block|example] [--limit 30]\npimedia add <name> [destDir] [--vars '{...}'] [--remote]",
-			catalog: "pimedia catalog [--query q] [--tag t] [--type component|block|example] [--limit 30]",
-			add: "pimedia add <name> [destDir] [--vars '{...}'] [--remote]",
-			sfx: "pimedia sfx [list | path <name> | <query>]",
-			theme: "pimedia themes | pimedia theme <bold|editorial|neutral> [destDir]",
-			themes: "pimedia themes | pimedia theme <bold|editorial|neutral> [destDir]",
-		};
-		console.log(helpMap[group] || `Usage: pimedia ${group} [args...] (run 'pimedia --help' for all commands)`);
+	if (group === "health") {
+		console.log(JSON.stringify(await call("/app/health"), null, 2));
 		return;
 	}
 
@@ -393,7 +581,7 @@ async function main() {
 		const themesDir = await findSkillAsset(join("hyperframes", "themes"));
 		if (!themesDir) throw new Error("Bundled hyperframes themes directory not found.");
 		const files = (await readdir(themesDir)).filter((f) => f.endsWith(".css")).sort();
-		const targetName = group === "theme" ? (sub && !sub.startsWith("-") ? sub : pos[0]) : null;
+		const targetName = group === "theme" ? (sub && !isOptionToken(sub) ? sub : pos[0]) : null;
 		if (!targetName || targetName === "list") {
 			console.log(
 				JSON.stringify(
@@ -410,7 +598,7 @@ async function main() {
 		const cleanName = targetName.replace(/\.css$/, "");
 		const srcFile = join(themesDir, `${cleanName}.css`);
 		if (!existsSync(srcFile)) throw new Error(`Theme not found: ${cleanName}. Available: ${files.map((f) => f.replace(/\.css$/, "")).join(", ")}`);
-		const destDir = resolve(pos[group === "theme" && sub && !sub.startsWith("-") ? 0 : 1] || process.cwd());
+		const destDir = resolve(pos[group === "theme" && sub && !isOptionToken(sub) ? 0 : 1] || process.cwd());
 		await mkdir(destDir, { recursive: true });
 		const outPath = join(destDir, `${cleanName}.css`);
 		await copyFile(srcFile, outPath);
@@ -434,67 +622,18 @@ async function main() {
 			console.log(full);
 			return;
 		}
-		const q = String(flags.query || pos[0] || (sub && sub !== "list" ? sub : "") || "").toLowerCase();
+		const q = String(flags.query || pos[0] || (sub && sub !== "list" && !isOptionToken(sub) ? sub : "") || "").toLowerCase();
 		const hits = q ? items.filter((it) => JSON.stringify(it).toLowerCase().includes(q)) : items;
 		console.log(JSON.stringify({ sfxDir, count: hits.length, items: hits }, null, 2));
 		return;
 	}
 
 	if (group === "timeline") {
-		const target = resolve(sub && !sub.startsWith("-") ? sub : pos[0] || "index.html");
-		const htmlPath = target.endsWith(".html") ? target : join(target, "index.html");
+		const rawTarget = sub && !isOptionToken(sub) ? sub : pos[0] || "index.html";
+		const target = resolve(rawTarget);
+		const htmlPath = existsSync(target) && statSync(target).isDirectory() ? join(target, "index.html") : /\.html?$/i.test(target) ? target : join(target, "index.html");
 		const html = await readFile(htmlPath, "utf8");
 		console.log(JSON.stringify(parseHtmlTimeline(html), null, 2));
-		return;
-	}
-
-	if (group === "media-use" && sub === "resolve") {
-		const type = String(flags.type || "grade").toLowerCase();
-		if (type === "sfx") {
-			const manifestPath = await findSkillAsset(join("media-audio-sfx", "assets", "sfx", "manifest.json"));
-			const manifest = manifestPath ? JSON.parse(await readFile(manifestPath, "utf8")) : {};
-			console.log(JSON.stringify({ type: "sfx", sfxDir: manifestPath ? dirname(manifestPath) : null, intent: flags.intent || "", manifest }, null, 2));
-			return;
-		}
-		const payload = flags.params ? { intensity: 1, params: JSON.parse(String(flags.params)) } : matchGradeIntent(flags.intent);
-		console.log(JSON.stringify(payload, null, 2));
-		return;
-	}
-
-	if (group === "media-treatment") {
-		const allFlags = parseFlags(rawArgs.slice(1)).flags;
-		if (allFlags.capabilities || allFlags.capability) {
-			console.log(
-				JSON.stringify(
-					{
-						runtime: "pi-android-studio-v4",
-						presets: Object.keys(CORE_GRADE_PRESETS),
-						controls: { exposure: [-2, 2], contrast: [0, 3], saturation: [0, 3], warmth: [-1, 1], vignette: [0, 1] },
-					},
-					null,
-					2,
-				),
-			);
-			return;
-		}
-		const projDir = resolve(String(allFlags.project || "."));
-		const htmlFile = resolve(projDir, String(allFlags.file || "index.html"));
-		const selector = String(allFlags.selector || "");
-		if (!selector) throw new Error("Usage: pimedia media-treatment --project . --file index.html --selector <css> --grading <json|file> --apply");
-		const original = await readFile(htmlFile, "utf8");
-		let gradingStr = null;
-		if (!allFlags.clear) {
-			const rawG = String(allFlags.grading || "");
-			if (!rawG) throw new Error("Missing --grading <json|file> or --clear");
-			const textG = rawG.trim().startsWith("{") ? rawG : await readFile(resolve(projDir, rawG), "utf8");
-			gradingStr = JSON.stringify(JSON.parse(textG));
-		}
-		const res = applyAttrToHtmlSelector(original, selector, "data-color-grading", gradingStr);
-		if (!res.matched) throw new Error(`Selector not found in ${htmlFile}: ${selector}`);
-		if (allFlags.apply && !allFlags["dry-run"]) {
-			await writeFile(htmlFile, res.html, "utf8");
-		}
-		console.log(JSON.stringify({ ok: true, file: htmlFile, selector, applied: Boolean(allFlags.apply && !allFlags["dry-run"]), cleared: Boolean(allFlags.clear), grading: gradingStr ? JSON.parse(gradingStr) : null }, null, 2));
 		return;
 	}
 
@@ -504,7 +643,7 @@ async function main() {
 			const q = String(flags.query || pos[0] || "").toLowerCase().trim();
 			const typeFilter = flags.type ? String(flags.type).toLowerCase() : "";
 			const tagFilter = flags.tag ? String(flags.tag).toLowerCase() : "";
-			const limit = flags.limit ? Number(flags.limit) : 30;
+			const limit = flags.limit !== undefined ? parseNumberFlag(flags.limit, "limit") : 30;
 			const tokens = q.split(/\s+/).filter(Boolean);
 			const ranked = [];
 			for (const it of items) {
@@ -582,13 +721,13 @@ async function main() {
 				type: flags.type || "all",
 				query: flags.query,
 				album: flags.album,
-				limit: flags.limit !== undefined ? Number(flags.limit) : 40,
-				offset: flags.offset ? Number(flags.offset) : 0,
+				limit: flags.limit !== undefined ? parseNumberFlag(flags.limit, "limit") : 40,
+				offset: flags.offset !== undefined ? parseNumberFlag(flags.offset, "offset") : 0,
 				sortBy: flags.sortBy || flags["sort-by"],
 				sortOrder: flags.sortOrder || flags["sort-order"],
-				minDurationMs: flags["min-duration"] ? Number(flags["min-duration"]) : undefined,
-				maxDurationMs: flags["max-duration"] ? Number(flags["max-duration"]) : undefined,
-				minWidth: flags["min-width"] ? Number(flags["min-width"]) : undefined,
+				minDurationMs: parseDurationMs(flags["min-duration"], "ms", "min-duration"),
+				maxDurationMs: parseDurationMs(flags["max-duration"], "ms", "max-duration"),
+				minWidth: parseNumberFlag(flags["min-width"], "min-width"),
 			});
 			console.log(JSON.stringify(out, null, 2));
 			return;
@@ -598,97 +737,110 @@ async function main() {
 			return;
 		}
 		if (sub === "probe" || sub === "inspect") {
-			console.log(JSON.stringify(await call("/app/media/inspect", { source: resolveMaybeLocal(pos[0]) }), null, 2));
+			const source = requireSource(pos, "pimedia media probe <source>");
+			console.log(JSON.stringify(await call("/app/media/inspect", { source }), null, 2));
 			return;
 		}
 		if (sub === "frames" || sub === "image") {
-			const timestampsMs = flags.times ? String(flags.times).split(",").map(Number).filter(Number.isFinite) : [];
+			const source = requireSource(pos, "pimedia media frames <source> [--times 0,1000,2000] [--interval 1000] [--exact] [--width 720] [--out dir]");
+			const timestampsMs = flags.times ? String(flags.times).split(",").map((t) => parseDurationMs(t, "ms", "times")).filter((n) => n !== undefined) : [];
 			const out = await call("/app/media/frames", {
-				source: resolveMaybeLocal(pos[0]),
+				source,
 				timestampsMs,
-				intervalMs: flags.interval ? Number(flags.interval) : 0,
+				intervalMs: flags.interval !== undefined ? parseDurationMs(flags.interval, "ms", "interval") : 0,
 				exact: Boolean(flags.exact),
-				maxWidth: flags.width ? Number(flags.width) : 720,
-				outputDir: flags.out ? resolve(flags.out) : undefined,
+				maxWidth: flags.width !== undefined ? parseNumberFlag(flags.width, "width") : 720,
+				outputDir: flags.out ? resolve(String(flags.out)) : undefined,
 				format: flags.format || "jpg",
-				quality: flags.quality ? Number(flags.quality) : 90,
+				quality: flags.quality !== undefined ? parseNumberFlag(flags.quality, "quality") : 90,
 			});
 			console.log(JSON.stringify(out, null, 2));
 			return;
 		}
 		if (sub === "strip") {
-			const timestampsMs = flags.times ? String(flags.times).split(",").map(Number).filter(Number.isFinite) : [];
+			const source = requireSource(pos, "pimedia media strip <source> [--buckets 12] [--beat-aligned] [--cols 4] [--width 240] [--out file]");
+			const timestampsMs = flags.times ? String(flags.times).split(",").map((t) => parseDurationMs(t, "ms", "times")).filter((n) => n !== undefined) : [];
 			const out = await call("/app/media/strip", {
-				source: resolveMaybeLocal(pos[0]),
-				buckets: flags.buckets ? Number(flags.buckets) : 12,
+				source,
+				buckets: flags.buckets !== undefined ? parseNumberFlag(flags.buckets, "buckets") : 12,
 				timestampsMs,
 				beatAligned: Boolean(flags["beat-aligned"] || flags.beatAligned),
-				columns: flags.cols || flags.columns ? Number(flags.cols || flags.columns) : 0,
-				tileWidth: flags.width ? Number(flags.width) : 240,
-				outputPath: flags.out ? resolve(flags.out) : undefined,
+				columns: flags.cols !== undefined || flags.columns !== undefined ? parseNumberFlag(flags.cols ?? flags.columns, "cols") : 0,
+				tileWidth: flags.width !== undefined ? parseNumberFlag(flags.width, "width") : 240,
+				outputPath: flags.out ? resolve(String(flags.out)) : undefined,
 			});
 			console.log(JSON.stringify(out, null, 2));
 			return;
 		}
 		if (sub === "contact_sheet" || sub === "contact-sheet") {
+			const source = requireSource(pos, "pimedia media contact-sheet <source> [--cols 4] [--rows 3] [--width 320] [--out file]");
 			const out = await call("/app/media/contact_sheet", {
-				source: resolveMaybeLocal(pos[0]),
-				columns: flags.cols || flags.columns ? Number(flags.cols || flags.columns) : undefined,
-				rows: flags.rows ? Number(flags.rows) : undefined,
-				framesPerSource: flags["frames-per-source"] || flags.framesPerSource ? Number(flags["frames-per-source"] || flags.framesPerSource) : undefined,
-				tileWidth: flags.width ? Number(flags.width) : 320,
-				outputPath: flags.out ? resolve(flags.out) : undefined,
+				source,
+				columns: flags.cols !== undefined || flags.columns !== undefined ? parseNumberFlag(flags.cols ?? flags.columns, "cols") : undefined,
+				rows: parseNumberFlag(flags.rows, "rows"),
+				framesPerSource:
+					flags["frames-per-source"] !== undefined || flags.framesPerSource !== undefined
+						? parseNumberFlag(flags["frames-per-source"] ?? flags.framesPerSource, "frames-per-source")
+						: undefined,
+				tileWidth: flags.width !== undefined ? parseNumberFlag(flags.width, "width") : 320,
+				outputPath: flags.out ? resolve(String(flags.out)) : undefined,
 			});
 			console.log(JSON.stringify(out, null, 2));
 			return;
 		}
 		if (sub === "scene_cuts" || sub === "scene-cuts") {
+			const source = requireSource(pos, "pimedia media scene-cuts <source> [--sheet] [--out file]");
 			const out = await call("/app/media/scene_cuts", {
-				source: resolveMaybeLocal(pos[0]),
+				source,
 				generateContactSheet: Boolean(flags.sheet),
-				outputPath: flags.out ? resolve(flags.out) : undefined,
+				outputPath: flags.out ? resolve(String(flags.out)) : undefined,
 			});
 			console.log(JSON.stringify(out, null, 2));
 			return;
 		}
 		if (sub === "scan") {
+			const source = requireSource(pos, "pimedia media scan <source> [--step 100] [--max-samples 180]");
 			const out = await call("/app/media/scan", {
-				source: resolveMaybeLocal(pos[0]),
-				stepMs: flags.step ? Number(flags.step) : 100,
-				maxSamples: flags["max-samples"] ? Number(flags["max-samples"]) : 180,
+				source,
+				stepMs: flags.step !== undefined ? parseDurationMs(flags.step, "ms", "step") : 100,
+				maxSamples: flags["max-samples"] !== undefined ? parseNumberFlag(flags["max-samples"], "max-samples") : 180,
 			});
 			console.log(JSON.stringify(out, null, 2));
 			return;
 		}
 		if (sub === "analyze_audio" || sub === "analyze-audio") {
+			const source = requireSource(pos, "pimedia media analyze-audio <source> [--no-beats]");
 			const out = await call("/app/media/analyze_audio", {
-				source: resolveMaybeLocal(pos[0]),
+				source,
 				computeBeats: flags["no-beats"] ? false : true,
 			});
 			console.log(JSON.stringify(out, null, 2));
 			return;
 		}
 		if (sub === "exif") {
+			const source = requireSource(pos, "pimedia media exif <source> [--strip] [--in-place] [--out file]");
 			const out = await call("/app/media/exif", {
-				source: resolveMaybeLocal(pos[0]),
+				source,
 				stripAll: Boolean(flags.strip || flags.stripAll),
 				inPlace: Boolean(flags["in-place"] || flags.inPlace),
-				outputPath: flags.out ? resolve(flags.out) : undefined,
+				outputPath: flags.out ? resolve(String(flags.out)) : undefined,
 			});
 			console.log(JSON.stringify(out, null, 2));
 			return;
 		}
 		if (sub === "import") {
+			if (!pos[0]) throw new Error("Missing required URI.\nUsage: pimedia media import <uri> [--out path]");
 			const out = await call("/app/media/import", {
 				uri: pos[0],
-				destPath: flags.out ? resolve(flags.out) : undefined,
+				destPath: flags.out ? resolve(String(flags.out)) : undefined,
 			});
 			console.log(JSON.stringify(out, null, 2));
 			return;
 		}
 		if (sub === "save") {
+			const path = requireSource(pos, "pimedia media save <file> [--name filename] [--album name]");
 			const out = await call("/app/media/save", {
-				path: resolveMaybeLocal(pos[0]),
+				path,
 				displayName: flags.name,
 				album: flags.album,
 			});
@@ -702,32 +854,7 @@ async function main() {
 			console.log(JSON.stringify(await call("/app/studio/cache_clear", {}), null, 2));
 			return;
 		}
-		const target = pos[0] ? resolveMaybeLocal(pos[0]) : undefined;
-		const atRaw = flags.at !== undefined ? Number(flags.at) : 0;
-		const timeMs = Number.isFinite(atRaw) ? (atRaw > 0 && atRaw < 100 && !String(flags.at).endsWith("ms") ? Math.round(atRaw * 1000) : Math.round(atRaw)) : 0;
-		const body = {
-			htmlPath: target && !target.endsWith(".json") ? target : undefined,
-			projectDir: target && !target.endsWith(".html") && !target.endsWith(".json") ? target : undefined,
-			width: flags.width ? Number(flags.width) : undefined,
-			height: flags.height ? Number(flags.height) : undefined,
-			fps: flags.fps ? Number(flags.fps) : undefined,
-			durationMs: flags.duration ? Number(flags.duration) : undefined,
-			timeMs,
-			outputPath: flags.out ? resolve(flags.out) : undefined,
-			videoMime: flags.codec === "hevc" || flags.codec === "h265" ? "video/hevc" : (flags.codec === "avc" || flags.codec === "h264" ? "video/avc" : undefined),
-			bitrate: flags.bitrate ? Number(flags.bitrate) : undefined,
-			quality: flags.quality ? String(flags.quality) : undefined,
-			format: flags.format,
-			verifyFrames: flags.verify !== undefined ? Number(flags.verify) : undefined,
-			saveToGallery: Boolean(flags.save),
-			album: flags.album,
-		};
-		if (target && target.endsWith(".json")) {
-			const jsonSpec = JSON.parse(await readFile(target, "utf8"));
-			Object.assign(body, jsonSpec);
-			delete body.htmlPath;
-			delete body.projectDir;
-		}
+		const body = await buildStudioBody(pos[0], flags);
 		if (sub === "check") {
 			console.log(JSON.stringify(await call("/app/studio/check", body), null, 2));
 			return;
@@ -749,7 +876,17 @@ async function main() {
 	throw new Error(`Unknown command: ${group} ${sub || ""}`);
 }
 
-main().catch((err) => {
-	console.error(err?.message || String(err));
-	process.exit(1);
-});
+const isEntryPoint = (() => {
+	try {
+		return Boolean(process.argv[1]) && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url));
+	} catch {
+		return false;
+	}
+})();
+
+if (isEntryPoint) {
+	main().catch((err) => {
+		console.error(err?.message || String(err));
+		process.exit(1);
+	});
+}

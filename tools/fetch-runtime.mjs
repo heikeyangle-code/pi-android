@@ -338,8 +338,20 @@ const UBUNTU_PORTS = "https://ports.ubuntu.com/ubuntu-ports";
  *  5. **契约与许可证核查**：`settings-schema.js`、`theme/{dark,light}.json`、`slash-commands.js`、`cli/args.js`、
  *     内置工具/渲染器与项目信任均逐字节未变；`tools/sdk-host/contract.mjs` 100% 通过；
  *     v1.9.0 根 `LICENSE` 与 v1.8.0 逐字节相同（sha256 `4780a6e9…`），3 个 `@aws-sdk/*` 无许可包版本同步至 `3.972.91 / 3.972.96 / 3.998.7`。
+ *
+ * ## 1.9.0 → 1.9.1 升级审计结论（2026-12-11）
+ *  1. **系统提示词 `model` 分区（`system-prompt.js` / `agent-session.js`）**：`BuildSystemPromptOptions` 新增可选 `model: { id, name, provider }`，
+ *     `AgentSession._promptModel()` 在首次构建与模型切换（`setModel` / `cycleModel` / 扩展切模型）时自动刷新 `promptSections.model`，
+ *     避免 Qwen4 等模型在未声明模型身份时跳过推理；`sdk-host` 直接透传 `session.systemPrompt`，100% 原生继承。
+ *  2. **Radius 默认模型与供应商目录更新**：`model-resolver.js` 将 `radius` 默认模型由已下线的 `balanced` 切换为 `deepseek-v4.1-flash`，
+ *     `@earendil-works/pi-ai@1.9.1` 同步刷新 `radius` / `openrouter` / `nvidia` / `fireworks` / `github-copilot` / `kimi-coding` 等目录；
+ *     `SettingsSchema` 新增仅终端 TUI 动画使用的 `radiusIntroShown` 字段，宿主 `settings.mjs` 零冲突。
+ *  3. **导出统计 / MCP / TUI 缺陷修复原生继承**：`/export` 与 `/share` 头部补齐 `toolResult` / `usage` / `compaction` / `branch_summary`
+ *     的 Token 与费用统计（#12762）、`pi-mcp` stdio 服务端关闭增加 2.5s 超时（#12749）、`pi-tui` CJK 宽度加速（#12869）及 Bun shebang 保留均原生继承。
+ *  4. **契约与许可证核查**：`tools/sdk-host/contract.mjs`、`tools/sdk-host/test.mjs`（bundle / `--no-bundle` / `--scandir-fix`）全绿；
+ *     v1.9.1 根 `LICENSE` 与 v1.9.0 逐字节一致（sha256 `4780a6e9…`），13 个无随包许可文件依赖清单结构不变（8 个 `@earendil-works/*` 同步至 `1.9.1`，3 个 `@aws-sdk/*` 维持 `3.972.91 / 3.972.96 / 3.998.7`）。
  */
-const PI_VERSION = "1.9.0";
+const PI_VERSION = "1.9.1";
 
 /**
  * proroot — the optional second container runtime, and the only artifact here whose

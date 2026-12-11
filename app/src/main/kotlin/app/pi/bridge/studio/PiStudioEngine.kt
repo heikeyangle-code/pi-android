@@ -25,18 +25,10 @@ import androidx.annotation.OptIn
 import androidx.media3.common.C
 import androidx.media3.common.Effect
 import androidx.media3.common.MediaItem
-import androidx.media3.common.OverlaySettings
-import androidx.media3.common.VideoCompositorSettings
 import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.common.audio.SonicAudioProcessor
-import androidx.media3.common.util.Size
 import androidx.media3.common.util.UnstableApi
-import androidx.media3.effect.OverlayEffect
 import androidx.media3.effect.Presentation
-import androidx.media3.effect.StaticOverlaySettings
-import androidx.media3.effect.TextureOverlay
-import androidx.media3.effect.TimestampWrapper
-import androidx.media3.effect.lottie.LottieOverlay
 import androidx.media3.transformer.AudioEncoderSettings
 import androidx.media3.transformer.Composition
 import androidx.media3.transformer.DefaultAudioMixer
@@ -49,18 +41,16 @@ import androidx.media3.transformer.ExportResult
 import androidx.media3.transformer.ProgressHolder
 import androidx.media3.transformer.Transformer
 import androidx.media3.transformer.VideoEncoderSettings
+import app.pi.PiActivityTracker
 import app.pi.bridge.DeviceActionException
 import app.pi.bridge.DeviceDenial
 import app.pi.bridge.MediaJobManager
 import app.pi.bridge.MediaPathResolver
-import app.pi.PiActivityTracker
 import app.pi.bridge.WebViewLocalMediaResponder
 import app.pi.bridge.WebViewPdfExporter
 import app.pi.bridge.media.MediaAnalyzerEngine
 import app.pi.bridge.media.PiMuxerFactory
 import app.pi.ui.render.rich.svg.PiWebViewBootstrap
-import com.airbnb.lottie.LottieComposition
-import com.airbnb.lottie.LottieCompositionFactory
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -112,16 +102,6 @@ object PiStudioEngine {
         }.orEmpty()
         return if (htmlFiles.size == 1) htmlFiles.first() else null
     }
-
-    private fun readSubtitleText(context: Context, baseDir: File?, source: String): String? = runCatching {
-        val uri = StudioSmartPlanner.resolveMediaUri(context, baseDir, source)
-        if (uri.scheme == "file" && uri.path != null) {
-            val f = File(uri.path!!)
-            if (f.isFile) f.readText(Charsets.UTF_8) else null
-        } else {
-            context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
-        }
-    }.getOrNull()
 
     private fun compileAndPlan(
         context: Context,
@@ -178,14 +158,9 @@ object PiStudioEngine {
                     html = htmlContent,
                     baseDir = resolvedBaseDir,
                     overrides = spec,
-                    subtitleTextLoader = { src -> readSubtitleText(context, resolvedBaseDir, src) },
                 )
             }
-            else -> StudioTimelineIr.parseTimelineJson(
-                spec = spec,
-                baseDir = null,
-                subtitleTextLoader = { src -> readSubtitleText(context, null, src) },
-            )
+            else -> StudioTimelineIr.parseTimelineJson(spec = spec)
         }
 
         var resolvedIr = ir
@@ -250,14 +225,7 @@ object PiStudioEngine {
                 val startMs = if (idx == 0 || clip.hasExplicitTimelineStart) {
                     clip.timelineStartMs
                 } else {
-                    val isOverlap = StudioTimelineIr.isTwoLaneTransition(clip.transition?.type)
-                    val prevDur = updatedClips[idx - 1].durationMs ?: 3000L
-                    val overlap = if (isOverlap && clip.transition != null) {
-                        minOf(clip.transition.durationMs, prevDur / 2L, effectiveDur / 2L).coerceAtLeast(0L)
-                    } else {
-                        0L
-                    }
-                    max(0L, cursor - overlap)
+                    cursor
                 }
                 cursor = max(cursor, startMs + effectiveDur)
                 updatedClips.add(clip.copy(timelineStartMs = startMs, durationMs = effectiveDur))
@@ -352,7 +320,6 @@ object PiStudioEngine {
 
         for ((i, c) in ir.videoClips.withIndex()) verifySourceExists("clips[$i]", c.src)
         for ((i, a) in ir.audioTracks.withIndex()) verifySourceExists("audioTracks[$i]", a.src)
-        for ((i, l) in ir.lottieLayers.withIndex()) verifySourceExists("lottieOverlays[$i]", l.src)
 
         val issuesArr = JSONArray()
         for (iss in allIssues) issuesArr.put(iss.toJson())
@@ -370,8 +337,6 @@ object PiStudioEngine {
             .put("plan", plan.toJson())
             .put("videoClipCount", ir.videoClips.size)
             .put("audioTrackCount", ir.audioTracks.size)
-            .put("subtitleTrackCount", ir.subtitleTracks.size)
-            .put("lottieLayerCount", ir.lottieLayers.size)
             .put("hasHtmlGraphics", ir.hasHtmlGraphics)
             .put("htmlIsStaticPromotable", ir.htmlIsStaticPromotable)
             .put("issues", issuesArr)
@@ -407,21 +372,10 @@ object PiStudioEngine {
         }
         val quality = spec.optInt("quality", if (ext == "png") 100 else 92).coerceIn(10, 100)
 
-        val hasTimelineEffects = ir.videoClips.size > 1 ||
-            ir.subtitleTracks.isNotEmpty() ||
-            ir.lottieLayers.isNotEmpty() ||
-            (ir.globalColorGrade != null && !ir.globalColorGrade.isIdentity()) ||
-            ir.videoClips.any { c ->
-                (c.colorGrade != null && !c.colorGrade.isIdentity()) ||
-                    c.transition != null ||
-                    c.fadeInMs > 0L ||
-                    c.fadeOutMs > 0L ||
-                    c.cornerRadiusPx > 0.5f ||
-                    abs(c.opacity - 1f) > 0.005f
-            }
+        val isMultiClipTimeline = ir.videoClips.size > 1
         val isHybridHtmlVideo = ir.assembledHtml != null && ir.hasHtmlGraphics && ir.videoClips.isNotEmpty()
 
-        if (isHybridHtmlVideo || (ir.videoClips.isNotEmpty() && hasTimelineEffects)) {
+        if (isHybridHtmlVideo || isMultiClipTimeline) {
             capturePipelineStillToFile(
                 context = context.applicationContext,
                 compiled = compiled,
@@ -474,8 +428,8 @@ object PiStudioEngine {
 
     /**
      * Renders a fast, full-resolution micro-pass through the real Media3 GPU composition pipeline
-     * so `still` reflects colorGrade, subtitles, Lottie, transitions, and HTML+<video> 100% identically
-     * to `render` without duplicating any shader or overlay code.
+     * so `still` reflects multi-clip Media3 playback and HyperFrames HTML+<video> OES compositing
+     * 100% identically to `render`.
      */
     private fun capturePipelineStillToFile(
         context: Context,
@@ -494,7 +448,7 @@ object PiStudioEngine {
         )
         val forcedPlan = compiled.plan.copy(
             tier = if (compiled.plan.tier == StudioTimelineIr.RenderTier.TIER_0_PASSTHROUGH) {
-                StudioTimelineIr.RenderTier.TIER_1_GPU_MATRIX
+                StudioTimelineIr.RenderTier.TIER_1_MEDIA3_HARDWARE
             } else {
                 compiled.plan.tier
             },
@@ -681,17 +635,60 @@ object PiStudioEngine {
 
                     fun triggerCapture() {
                         if (!captureTriggered.compareAndSet(false, true)) return
-                        wv.evaluateJavascript("window.__piStudioSeek && window.__piStudioSeek($timeMs);") {
-                            wv.invalidate()
-                            wv.postDelayed({
-                                try {
-                                    bmpRef.set(readBitmapFromReaderOrView(wv, readerRef.get()))
-                                } catch (t: Throwable) {
-                                    errRef.set(t)
-                                } finally {
-                                    latch.countDown()
+                        wv.evaluateJavascript("(function(){try{window.__piStudioWaitReady&&window.__piStudioWaitReady();}catch(e){}})();") {
+                            var assetTries = 0
+                            val waitAssets = object : Runnable {
+                                override fun run() {
+                                    if (assetTries >= 35) {
+                                        seekAndGrab()
+                                        return
+                                    }
+                                    assetTries++
+                                    wv.evaluateJavascript("window.__piStudioAssetsReady === true ? '1' : '0'") { res ->
+                                        if (res?.contains("1") == true) {
+                                            seekAndGrab()
+                                        } else {
+                                            wv.postDelayed(this, 40L)
+                                        }
+                                    }
                                 }
-                            }, 120L)
+
+                                fun seekAndGrab() {
+                                    wv.evaluateJavascript("window.__piStudioSeek && window.__piStudioSeek($timeMs);") { hasPending ->
+                                        fun grabNow() {
+                                            wv.invalidate()
+                                            wv.postDelayed({
+                                                try {
+                                                    bmpRef.set(readBitmapFromReaderOrView(wv, readerRef.get()))
+                                                } catch (t: Throwable) {
+                                                    errRef.set(t)
+                                                } finally {
+                                                    latch.countDown()
+                                                }
+                                            }, 120L)
+                                        }
+                                        if (hasPending?.contains("2") == true) {
+                                            var pTries = 0
+                                            val waitSeek = object : Runnable {
+                                                override fun run() {
+                                                    if (pTries >= 25) {
+                                                        grabNow()
+                                                        return
+                                                    }
+                                                    pTries++
+                                                    wv.evaluateJavascript("window.__piStudioSeekPending === 0 ? '1' : '0'") { d ->
+                                                        if (d?.contains("1") == true) grabNow() else wv.postDelayed(this, 16L)
+                                                    }
+                                                }
+                                            }
+                                            wv.postDelayed(waitSeek, 12L)
+                                        } else {
+                                            grabNow()
+                                        }
+                                    }
+                                }
+                            }
+                            wv.postDelayed(waitAssets, 24L)
                         }
                     }
 
@@ -1099,7 +1096,7 @@ object PiStudioEngine {
                     val canParallelSplit = !previewMode &&
                         !container.isAudioOnly &&
                         plan.parallelWorkers > 1 &&
-                        plan.tier == StudioTimelineIr.RenderTier.TIER_3_ZERO_COPY_WEBVIEW &&
+                        plan.tier == StudioTimelineIr.RenderTier.TIER_2_HYPERFRAMES_OES &&
                         ir.videoClips.isEmpty() &&
                         ir.durationMs >= 8_000L &&
                         verifyTimesMs.isEmpty()
@@ -1489,18 +1486,10 @@ object PiStudioEngine {
             plan.tier == StudioTimelineIr.RenderTier.TIER_0_PASSTHROUGH &&
             frameTap == null
         val applyAudioEffects = !plan.passthrough.canTransmuxAudio || !isPassthrough
-        var compositorSettings: VideoCompositorSettings? = null
 
         fun buildEditedVideoClip(
             clip: StudioTimelineIr.VideoClipIr,
-            skipTransitionShader: Boolean,
             forceRemoveAudio: Boolean = false,
-            overrideTransition: StudioTimelineIr.TransitionIr? = null,
-            transitionDelayMs: Long = 0L,
-            outDipType: Int = 0,
-            outDipStartMs: Long = 0L,
-            outDipEndMs: Long = 0L,
-            premultiplyAlpha: Boolean = true,
         ): EditedMediaItem {
             val uri = StudioSmartPlanner.resolveMediaUri(context, baseDir, clip.src)
             val mediaItemBuilder = MediaItem.Builder().setUri(uri)
@@ -1518,39 +1507,15 @@ object PiStudioEngine {
                 mediaItemBuilder.setClippingConfiguration(clipCfg.build())
             }
 
-            val clipVideoEffects = ArrayList<Effect>()
             val clipAudioProcs = ArrayList<AudioProcessor>()
             val clipDur = clip.durationMs
                 ?: effOutMs?.let { ((it - clip.inMs) / clip.speed).roundToLong().coerceAtLeast(0L) }
                 ?: 0L
 
-            if (!isPassthrough) {
-                val effectiveTrans = if (skipTransitionShader) null else (overrideTransition ?: clip.transition)
-                val unifiedFx = StudioGpuEffects.PiUnifiedGlEffect(
-                    grade = clip.colorGrade ?: StudioTimelineIr.ColorGradeIr(),
-                    opacity = clip.opacity,
-                    cornerRadiusPx = clip.cornerRadiusPx,
-                    fadeInMs = clip.fadeInMs,
-                    fadeOutMs = clip.fadeOutMs,
-                    durationMs = clipDur,
-                    transition = effectiveTrans,
-                    transitionDelayMs = transitionDelayMs,
-                    outDipType = outDipType,
-                    outDipStartMs = outDipStartMs,
-                    outDipEndMs = outDipEndMs,
-                    premultiplyAlpha = premultiplyAlpha,
-                )
-                if (!unifiedFx.isNoOp()) clipVideoEffects.add(unifiedFx)
-            }
-
             val keepAudio = !forceRemoveAudio && clip.hasAudio && !clip.isImage
             if (keepAudio && abs(clip.speed - 1f) > 0.01f) {
-                val sonic = SonicAudioProcessor().apply {
-                    setSpeed(clip.speed.coerceIn(0.25f, 8f))
-                }
-                clipAudioProcs.add(sonic)
+                clipAudioProcs.add(SonicAudioProcessor().apply { setSpeed(clip.speed.coerceIn(0.25f, 8f)) })
             }
-
             if (keepAudio && applyAudioEffects) {
                 val gainProc = StudioGpuEffects.StudioAudioGainFadeProcessor(
                     volume = clip.volume,
@@ -1569,17 +1534,13 @@ object PiStudioEngine {
             if (clip.isImage) {
                 editedBuilder.setFrameRate(ir.fps)
             }
-            if (clipVideoEffects.isNotEmpty() || clipAudioProcs.isNotEmpty()) {
-                editedBuilder.setEffects(Effects(clipAudioProcs, clipVideoEffects))
+            if (clipAudioProcs.isNotEmpty()) {
+                editedBuilder.setEffects(Effects(clipAudioProcs, emptyList()))
             }
             return editedBuilder.build()
         }
 
-        fun appendDecoupledClipAudioSequences(
-            clips: List<StudioTimelineIr.VideoClipIr>,
-            inOverlapsMs: LongArray,
-            outOverlapsMs: LongArray,
-        ) {
+        fun appendDecoupledClipAudioSequences(clips: List<StudioTimelineIr.VideoClipIr>) {
             for (i in clips.indices) {
                 val clip = clips[i]
                 if (!clip.hasAudio || clip.isImage) continue
@@ -1600,12 +1561,10 @@ object PiStudioEngine {
                 val clipDur = clip.durationMs
                     ?: effOutMs?.let { ((it - clip.inMs) / clip.speed).roundToLong().coerceAtLeast(0L) }
                     ?: probe?.durationMs ?: 0L
-                val effFadeIn = max(clip.fadeInMs, inOverlapsMs[i])
-                val effFadeOut = max(clip.fadeOutMs, outOverlapsMs[i])
                 val gainProc = StudioGpuEffects.StudioAudioGainFadeProcessor(
                     volume = clip.volume,
-                    fadeInMs = effFadeIn,
-                    fadeOutMs = effFadeOut,
+                    fadeInMs = clip.fadeInMs,
+                    fadeOutMs = clip.fadeOutMs,
                     durationMs = clipDur,
                 )
                 if (!gainProc.isNoOp()) procs.add(gainProc)
@@ -1625,274 +1584,53 @@ object PiStudioEngine {
 
         if (container.isAudioOnly) {
             if (ir.videoClips.isNotEmpty()) {
-                val sortedClips = ir.videoClips.sortedBy { it.timelineStartMs }
-                val zeros = LongArray(sortedClips.size)
-                appendDecoupledClipAudioSequences(sortedClips, zeros, zeros)
+                appendDecoupledClipAudioSequences(ir.videoClips.sortedBy { it.timelineStartMs })
             }
         } else {
             if (ir.videoClips.isNotEmpty()) {
                 val sortedClips = ir.videoClips.sortedBy { it.timelineStartMs }
-                val hasOverlapOrTwoLane = !isPassthrough && sortedClips.size >= 2 && (
-                    sortedClips.drop(1).any { StudioTimelineIr.isTwoLaneTransition(it.transition?.type) } ||
-                        (1 until sortedClips.size).any { i ->
-                            val prevEnd = sortedClips[i - 1].timelineStartMs + (sortedClips[i - 1].durationMs ?: 3000L)
-                            sortedClips[i].timelineStartMs < prevEnd - 16L
-                        }
-                    )
-
-                if (hasOverlapOrTwoLane) {
-                    // Decoupled 2-lane GPU video compositing:
-                    // BOTH lanes are strictly VIDEO-ONLY so image spacers never collide with C.TRACK_TYPE_AUDIO
-                    // (eliminates Media3 Asset loader error when audio + overlap coexist!).
-                    // Clip audio is cleanly routed via independent audio-only sequences with smooth overlap crossfades.
-                    val lane0Seq = EditedMediaItemSequence.Builder(setOf(C.TRACK_TYPE_VIDEO))
-                    val lane1Seq = EditedMediaItemSequence.Builder(setOf(C.TRACK_TYPE_VIDEO))
-                    val blankPng = ensureSolidCanvasPng(context, ir.backgroundColorArgb)
-                    val clearPng = ensureSolidCanvasPng(context, 0x00000000)
-
-                    fun spacerItem(png: File, durMs: Long): EditedMediaItem {
-                        val mi = MediaItem.Builder()
-                            .setUri(Uri.fromFile(png))
-                            .setImageDurationMs(durMs.coerceAtLeast(1L))
-                            .build()
-                        return EditedMediaItem.Builder(mi)
-                            .setFrameRate(ir.fps)
-                            .setRemoveAudio(true)
-                            .build()
+                val hasAnyAudioClip = sortedClips.any { it.hasAudio && !it.isImage }
+                val hasGapsOrImages = sortedClips.any { it.isImage } || run {
+                    var c = 0L
+                    sortedClips.any { clip ->
+                        val gap = clip.timelineStartMs - c
+                        c = max(c, clip.timelineStartMs + (clip.durationMs ?: 3000L))
+                        gap > 16L
                     }
-
-                    // Mode: 0 = smooth alpha crossfade, 1 = hard switch at midpoint (dip), 2 = full alpha (shader mask)
-                    data class Lane1Window(
-                        val startUs: Long,
-                        val endUs: Long,
-                        val fadeInUs: Long,
-                        val fadeInMode: Int,
-                        val fadeOutUs: Long,
-                        val fadeOutMode: Int,
-                    )
-                    val lane1Windows = ArrayList<Lane1Window>()
-                    val inOverlapsMs = LongArray(sortedClips.size)
-                    val outOverlapsMs = LongArray(sortedClips.size)
-                    var lane0CursorMs = 0L
-                    var lane1CursorMs = 0L
-
-                    for (i in sortedClips.indices) {
-                        val clip = sortedClips[i]
-                        val durMs = (clip.durationMs ?: 3000L).coerceAtLeast(100L)
-                        val clipStartMs = clip.timelineStartMs.coerceAtLeast(0L)
-                        val clipEndMs = clipStartMs + durMs
-                        val isTopLane = (i % 2 == 1)
-                        val nextClip = sortedClips.getOrNull(i + 1)
-
-                        val inTransType = clip.transition?.type?.trim()?.lowercase(Locale.US)
-                        val inOverlapMs = if (i > 0) {
-                            val prevEnd = sortedClips[i - 1].timelineStartMs + (sortedClips[i - 1].durationMs ?: 3000L)
-                            (prevEnd - clipStartMs).coerceAtLeast(0L)
-                        } else {
-                            0L
-                        }
-                        val nextTransType = nextClip?.transition?.type?.trim()?.lowercase(Locale.US)
-                        val outOverlapMs = if (nextClip != null) {
-                            (clipEndMs - nextClip.timelineStartMs).coerceAtLeast(0L)
-                        } else {
-                            0L
-                        }
-                        inOverlapsMs[i] = inOverlapMs
-                        outOverlapsMs[i] = outOverlapMs
-
-                        // Outgoing dip-to-black / dip-to-white if next clip uses a DIP transition
-                        val nextDipCode = when (nextTransType) {
-                            "fade_black", "dip_to_black", "fade_to_black" -> 1
-                            "fade_white", "dip_to_white", "fade_to_white", "flash" -> 2
-                            else -> 0
-                        }
-                        val outDipStartMs = if (nextDipCode > 0 && outOverlapMs > 0L) (durMs - outOverlapMs).coerceAtLeast(0L) else 0L
-                        val outDipEndMs = if (nextDipCode > 0 && outOverlapMs > 0L) (durMs - outOverlapMs / 2L).coerceAtLeast(outDipStartMs + 16L) else 0L
-
-                        val inIsDip = inTransType in StudioTimelineIr.DIP_TRANSITIONS
-                        val inIsAlphaCrossfade = inTransType in setOf("crossfade", "dissolve", "fade") || (inTransType == null && inOverlapMs > 0L)
-                        val inIsShaderMask = !inIsDip && !inIsAlphaCrossfade && inTransType != null && StudioGpuEffects.transitionCodeFor(inTransType) > 0
-
-                        val overrideTrans: StudioTimelineIr.TransitionIr?
-                        val transDelayMs: Long
-                        val skipShader: Boolean
-                        val premul: Boolean
-                        if (inIsDip && inOverlapMs > 0L && inTransType != null) {
-                            // Incoming clip rises from black/white during the 2nd half of the overlap
-                            overrideTrans = StudioTimelineIr.TransitionIr(inTransType, (inOverlapMs / 2L).coerceAtLeast(50L))
-                            transDelayMs = inOverlapMs / 2L
-                            skipShader = false
-                            premul = true
-                        } else if (inIsShaderMask && inTransType != null) {
-                            val effTransDur = if (inOverlapMs > 0L) inOverlapMs else (clip.transition?.durationMs ?: 500L)
-                            overrideTrans = StudioTimelineIr.TransitionIr(inTransType, effTransDur)
-                            transDelayMs = 0L
-                            skipShader = false
-                            premul = !isTopLane
-                        } else {
-                            overrideTrans = null
-                            transDelayMs = 0L
-                            skipShader = inIsAlphaCrossfade
-                            premul = true
-                        }
-
-                        val editedClip = buildEditedVideoClip(
-                            clip = clip,
-                            skipTransitionShader = skipShader,
-                            forceRemoveAudio = true,
-                            overrideTransition = overrideTrans,
-                            transitionDelayMs = transDelayMs,
-                            outDipType = nextDipCode,
-                            outDipStartMs = outDipStartMs,
-                            outDipEndMs = outDipEndMs,
-                            premultiplyAlpha = premul,
-                        )
-
-                        if (!isTopLane) {
-                            val gap = clipStartMs - lane0CursorMs
-                            if (gap > 0L) {
-                                lane0Seq.addItem(spacerItem(blankPng, gap))
-                                lane0CursorMs += gap
-                            }
-                            lane0Seq.addItem(editedClip)
-                            lane0CursorMs += durMs
-                        } else {
-                            val gap = clipStartMs - lane1CursorMs
-                            if (gap > 0L) {
-                                lane1Seq.addItem(spacerItem(clearPng, gap))
-                                lane1CursorMs += gap
-                            }
-                            lane1Seq.addItem(editedClip)
-                            lane1CursorMs += durMs
-                            val inMode = when {
-                                inIsDip -> 1
-                                inIsShaderMask -> 2
-                                else -> 0
-                            }
-                            val outMode = if (nextDipCode > 0) 1 else 0
-                            lane1Windows.add(
-                                Lane1Window(
-                                    startUs = clipStartMs * 1000L,
-                                    endUs = clipEndMs * 1000L,
-                                    fadeInUs = inOverlapMs * 1000L,
-                                    fadeInMode = inMode,
-                                    fadeOutUs = outOverlapMs * 1000L,
-                                    fadeOutMode = outMode,
-                                ),
-                            )
-                        }
-                    }
-
-                    val totalEndMs = max(lane0CursorMs, lane1CursorMs)
-                    if (lane0CursorMs < totalEndMs) {
-                        lane0Seq.addItem(spacerItem(blankPng, totalEndMs - lane0CursorMs))
-                    }
-                    if (lane1CursorMs < totalEndMs) {
-                        lane1Seq.addItem(spacerItem(clearPng, totalEndMs - lane1CursorMs))
-                    }
-
-                    sequences.add(lane0Seq.build())
-                    sequences.add(lane1Seq.build())
-                    appendDecoupledClipAudioSequences(sortedClips, inOverlapsMs, outOverlapsMs)
-
-                    compositorSettings = object : VideoCompositorSettings {
-                        override fun getOutputSize(inputSizes: List<Size>): Size =
-                            Size(ir.width, ir.height)
-
-                        override fun getOverlaySettings(inputId: Int, presentationTimeUs: Long): OverlaySettings {
-                            if (inputId == 0) {
-                                return StaticOverlaySettings.Builder().setAlphaScale(1f).build()
-                            }
-                            var alpha = 0f
-                            for (win in lane1Windows) {
-                                if (presentationTimeUs in win.startUs..win.endUs) {
-                                    alpha = 1f
-                                    if (win.fadeInUs > 0L && presentationTimeUs < win.startUs + win.fadeInUs) {
-                                        when (win.fadeInMode) {
-                                            1 -> {
-                                                // Dip transition: Lane 0 dips to black/white in 1st half, Lane 1 rises in 2nd half
-                                                val mid = win.startUs + win.fadeInUs / 2L
-                                                alpha = if (presentationTimeUs < mid) 0f else 1f
-                                            }
-                                            2 -> {
-                                                // Shader mask (wipe/slide/zoom/circle/blur/pixelize) drives per-pixel alpha
-                                                alpha = 1f
-                                            }
-                                            else -> {
-                                                val p = ((presentationTimeUs - win.startUs).toFloat() / win.fadeInUs.toFloat()).coerceIn(0f, 1f)
-                                                alpha *= p * p * (3f - 2f * p)
-                                            }
-                                        }
-                                    }
-                                    if (win.fadeOutUs > 0L && presentationTimeUs > win.endUs - win.fadeOutUs) {
-                                        when (win.fadeOutMode) {
-                                            1 -> {
-                                                val mid = win.endUs - win.fadeOutUs / 2L
-                                                if (presentationTimeUs >= mid) alpha = 0f
-                                            }
-                                            else -> {
-                                                val p = ((win.endUs - presentationTimeUs).toFloat() / win.fadeOutUs.toFloat()).coerceIn(0f, 1f)
-                                                alpha *= p * p * (3f - 2f * p)
-                                            }
-                                        }
-                                    }
-                                    break
-                                }
-                            }
-                            return StaticOverlaySettings.Builder().setAlphaScale(alpha.coerceIn(0f, 1f)).build()
-                        }
-                    }
+                }
+                // Decouple audio whenever gaps/images coexist with video clips so image spacers
+                // never sit inside an audio-enabled sequence.
+                val decoupleAudio = hasAnyAudioClip && hasGapsOrImages && !isPassthrough
+                val primaryTrackTypes = if (hasAnyAudioClip && !decoupleAudio) {
+                    setOf(C.TRACK_TYPE_VIDEO, C.TRACK_TYPE_AUDIO)
                 } else {
-                    val hasAnyAudioClip = sortedClips.any { it.hasAudio && !it.isImage }
-                    val hasGapsOrImages = sortedClips.any { it.isImage } || run {
-                        var c = 0L
-                        sortedClips.any { clip ->
-                            val gap = clip.timelineStartMs - c
-                            c = max(c, clip.timelineStartMs + (clip.durationMs ?: 3000L))
-                            gap > 16L
-                        }
-                    }
-                    // When mixing gaps/images with video clips, decouple audio into audio-only sequences so
-                    // image items NEVER sit inside an audio-enabled sequence!
-                    val decoupleAudio = hasAnyAudioClip && hasGapsOrImages && !isPassthrough
-                    val primaryTrackTypes = if (hasAnyAudioClip && !decoupleAudio) {
-                        setOf(C.TRACK_TYPE_VIDEO, C.TRACK_TYPE_AUDIO)
-                    } else {
-                        setOf(C.TRACK_TYPE_VIDEO)
-                    }
-                    val videoSeq = EditedMediaItemSequence.Builder(primaryTrackTypes)
-                    var cursorMs = 0L
+                    setOf(C.TRACK_TYPE_VIDEO)
+                }
+                val videoSeq = EditedMediaItemSequence.Builder(primaryTrackTypes)
+                var cursorMs = 0L
 
-                    for (clip in sortedClips) {
-                        val gapMs = clip.timelineStartMs - cursorMs
-                        if (gapMs > 16L && !isPassthrough) {
-                            val blankPng = ensureSolidCanvasPng(context, ir.backgroundColorArgb)
-                            val gapMediaItem = MediaItem.Builder()
-                                .setUri(Uri.fromFile(blankPng))
-                                .setImageDurationMs(gapMs.coerceAtLeast(1L))
-                                .build()
-                            videoSeq.addItem(
-                                EditedMediaItem.Builder(gapMediaItem)
-                                    .setFrameRate(ir.fps)
-                                    .setRemoveAudio(true)
-                                    .build(),
-                            )
-                            cursorMs += gapMs
-                        }
+                for (clip in sortedClips) {
+                    val gapMs = clip.timelineStartMs - cursorMs
+                    if (gapMs > 16L && !isPassthrough) {
+                        val blankPng = ensureSolidCanvasPng(context, ir.backgroundColorArgb)
+                        val gapMediaItem = MediaItem.Builder()
+                            .setUri(Uri.fromFile(blankPng))
+                            .setImageDurationMs(gapMs.coerceAtLeast(1L))
+                            .build()
                         videoSeq.addItem(
-                            buildEditedVideoClip(
-                                clip = clip,
-                                skipTransitionShader = false,
-                                forceRemoveAudio = decoupleAudio,
-                            ),
+                            EditedMediaItem.Builder(gapMediaItem)
+                                .setFrameRate(ir.fps)
+                                .setRemoveAudio(true)
+                                .build(),
                         )
-                        cursorMs += clip.durationMs ?: 3000L
+                        cursorMs += gapMs
                     }
-                    sequences.add(videoSeq.build())
-                    if (decoupleAudio) {
-                        val zeros = LongArray(sortedClips.size)
-                        appendDecoupledClipAudioSequences(sortedClips, zeros, zeros)
-                    }
+                    videoSeq.addItem(buildEditedVideoClip(clip = clip, forceRemoveAudio = decoupleAudio))
+                    cursorMs += clip.durationMs ?: 3000L
+                }
+                sequences.add(videoSeq.build())
+                if (decoupleAudio) {
+                    appendDecoupledClipAudioSequences(sortedClips)
                 }
             } else {
                 val blankPng = ensureSolidCanvasPng(context, ir.backgroundColorArgb)
@@ -1921,9 +1659,6 @@ object PiStudioEngine {
         }
 
         val compBuilder = Composition.Builder(sequences)
-        if (compositorSettings != null) {
-            compBuilder.setVideoCompositorSettings(compositorSettings)
-        }
 
         if (!container.isAudioOnly && !isPassthrough) {
             val globalVideoEffects = ArrayList<Effect>()
@@ -1934,15 +1669,6 @@ object PiStudioEngine {
                     Presentation.LAYOUT_SCALE_TO_FIT,
                 ),
             )
-            ir.globalColorGrade?.takeIf { !it.isIdentity() }?.let { grade ->
-                globalVideoEffects.add(StudioGpuEffects.PiUnifiedGlEffect(grade = grade))
-            }
-
-            globalVideoEffects.addAll(buildLottieEffects(context, baseDir, ir.lottieLayers))
-
-            if (ir.subtitleTracks.isNotEmpty()) {
-                globalVideoEffects.add(StudioGpuEffects.RenderNodeSubtitleEffect(ir.subtitleTracks))
-            }
 
             if (ir.hasHtmlGraphics && ir.assembledHtml != null) {
                 globalVideoEffects.add(
@@ -1978,9 +1704,6 @@ object PiStudioEngine {
         sequences: MutableList<EditedMediaItemSequence>,
     ) {
         if (ir.audioTracks.isEmpty()) return
-        val duckWindows = ir.subtitleTracks.flatMap { track ->
-            track.cues.map { LongRange(it.startMs, it.endMs) }
-        }
         for (track in ir.audioTracks) {
             val uri = StudioSmartPlanner.resolveMediaUri(context, baseDir, track.src)
             val seqBuilder = EditedMediaItemSequence.Builder(setOf(C.TRACK_TYPE_AUDIO))
@@ -2023,7 +1746,7 @@ object PiStudioEngine {
                 fadeInMs = track.fadeInMs,
                 fadeOutMs = track.fadeOutMs,
                 durationMs = trackDur,
-                duckWindowsMs = if (track.autoDuck) duckWindows else emptyList(),
+                duckWindowsMs = if (track.autoDuck) track.duckWindowsMs else emptyList(),
                 duckGainLinear = duckGain,
             )
             val editedAudio = EditedMediaItem.Builder(mediaBuilder.build())
@@ -2038,73 +1761,6 @@ object PiStudioEngine {
             if (track.loop) seqBuilder.setIsLooping(true)
             sequences.add(seqBuilder.build())
         }
-    }
-
-    private fun buildLottieEffects(
-        context: Context,
-        baseDir: File?,
-        layers: List<StudioTimelineIr.LottieLayerIr>,
-    ): List<Effect> {
-        if (layers.isEmpty()) return emptyList()
-        val result = ArrayList<Effect>()
-        val alwaysOverlays = ArrayList<TextureOverlay>()
-
-        for (layer in layers) {
-            val uri = StudioSmartPlanner.resolveMediaUri(context, baseDir, layer.src)
-            val jsonText = if (uri.scheme == "file" && uri.path != null) {
-                val f = File(uri.path!!)
-                if (!f.isFile) {
-                    throw DeviceActionException(
-                        DeviceDenial(DeviceDenial.NOT_FOUND, "Lottie 动画文件不存在：${layer.src}", stage = "validation"),
-                    )
-                }
-                f.readText(Charsets.UTF_8)
-            } else {
-                context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
-                    ?: throw DeviceActionException(
-                        DeviceDenial(DeviceDenial.NOT_FOUND, "无法读取 Lottie 动画：${layer.src}", stage = "validation"),
-                    )
-            }
-            val parsed = LottieCompositionFactory.fromJsonStringSync(jsonText, null)
-            val comp: LottieComposition = parsed.value ?: throw DeviceActionException(
-                DeviceDenial(
-                    DeviceDenial.BAD_REQUEST,
-                    "Lottie JSON 解析失败（${layer.src}）：${parsed.exception?.message ?: "格式无效"}",
-                    stage = "validation",
-                ),
-            )
-            val cx = layer.anchorX ?: ((layer.rect.x + layer.rect.w * 0.5f) * 2f - 1f)
-            val cy = layer.anchorY ?: (1f - (layer.rect.y + layer.rect.h * 0.5f) * 2f)
-            val sx = if (layer.anchorX != null) layer.scale else layer.rect.w
-            val sy = if (layer.anchorY != null) layer.scale else layer.rect.h
-            val settings = StaticOverlaySettings.Builder()
-                .setOverlayFrameAnchor(0f, 0f)
-                .setBackgroundFrameAnchor(cx.coerceIn(-1f, 1f), cy.coerceIn(-1f, 1f))
-                .setScale(sx.coerceIn(0.05f, 4f), sy.coerceIn(0.05f, 4f))
-                .setAlphaScale(layer.opacity.coerceIn(0f, 1f))
-                .build()
-            val overlay = LottieOverlay.Builder(
-                object : LottieOverlay.LottieProvider {
-                    override fun getLottieComposition(): LottieComposition = comp
-                    override fun release() {}
-                },
-            )
-                .setOverlaySettings(settings)
-                .setSpeed(layer.speed.coerceIn(0.1f, 16f))
-                .build()
-
-            if (layer.startMs > 0L || layer.endMs != null) {
-                val startUs = layer.startMs * 1000L
-                val endUs = (layer.endMs ?: (Long.MAX_VALUE / 2000L)) * 1000L
-                result.add(TimestampWrapper(OverlayEffect(listOf(overlay)), startUs, endUs))
-            } else {
-                alwaysOverlays.add(overlay)
-            }
-        }
-        if (alwaysOverlays.isNotEmpty()) {
-            result.add(OverlayEffect(alwaysOverlays))
-        }
-        return result
     }
 
     private fun runTransformerSync(

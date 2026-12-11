@@ -547,7 +547,7 @@ class DeviceBridgeRouter(
                 )
             }
 
-            // --- Studio v4 Engine (4-Tier Media3 Transformer + GPU GL + RenderNode + Zero-Copy WebView) ---
+            // --- Studio Engine (3-Tier Media3 Hardware Pipeline + Zero-Copy HyperFrames WebView OES) ---
             "/app/studio/check", "/app/render/check" -> withStudioCapability {
                 app.pi.bridge.studio.PiStudioEngine.check(context, params)
             }

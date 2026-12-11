@@ -1,11 +1,15 @@
 ---
 name: android-media
-description: Pi Android native MediaStore gallery inspection, frame/strip/scene/audio analysis, EXIF/XMP editing, and 4-Tier zero-copy Media3 + HyperFrames hardware video Studio (`media_library`, `studio`, and `pimedia` CLI).
+description: Pi Android native MediaStore gallery inspection, frame/strip/scene/audio analysis, EXIF/XMP editing, and 3-Tier Media3 Hardware + HyperFrames Studio (`media_library`, `studio`, and `pimedia` CLI).
 ---
 
-# Pi Android Native Media & Studio (V4)
+# Pi Android Native Media & Studio
 
-You have two native hardware-accelerated tools plus the `pimedia` CLI (installed on `PATH` in both Ubuntu PRoot and Termux):
+Pi Android cleanly separates low-level media engineering from visual design:
+- **Media3 Hardware Pipeline** handles rock-solid, fast bottom-layer work: lossless stream-copy passthrough, `<video>` hardware decode, multi-track audio mixing/fades/ducking, system WebView zero-copy OES compositing, and `MediaCodec` hardware encoding.
+- **HyperFrames (HTML/CSS/SVG/GSAP/Lottie/WebGL + 456 bundled offline components)** handles all typography, captions, lower thirds, transitions, color looks, charts, and motion graphics using standard Web capabilities instead of hand-rolled video-editor shaders.
+
+You have two native tools plus the `pimedia` CLI (installed on `PATH` in both Ubuntu PRoot and Termux):
 
 ## 1. `media_library` — Zero-Dependency Gallery, Inspection & Analysis
 All actions work on MediaStore `content://` URIs, `/sdcard/...`, `~/...`, and workspace-relative paths:
@@ -21,16 +25,15 @@ All actions work on MediaStore `content://` URIs, `/sdcard/...`, `~/...`, and wo
 - `exif` — Read, update (with full UTF-8/CJK/Emoji XMP support on JPEG/PNG/WebP), or strip metadata.
 - `import` / `save` — Copy gallery items into workspace or export finished renders back into Android Gallery (`album`).
 
-## 2. `studio` — 4-Tier Zero-Copy Hardware Video Engine
-Unified engine for **both** HyperFrames HTML/CSS/SVG/WebGL projects **and** declarative Timeline JSON:
-- `check` — Lint & plan a project: validates assets/schema, runs 4-check passthrough probe, reports chosen render tier (`tier0_passthrough` / `tier1_gpu_matrix` / `tier2_render_node` / `tier3_zero_copy_webview`) and cache status.
+## 2. `studio` — 3-Tier Media3 Hardware + HyperFrames Studio
+Unified engine for **both** HyperFrames HTML/CSS/SVG/WebGL projects **and** declarative Media3 Timeline JSON:
+- `check` — Lint & plan a project: validates assets/schema, runs 4-check passthrough probe, reports chosen render tier (`tier0_passthrough` / `tier1_media3_hardware` / `tier2_hyperframes_oes`) and cache status.
 - `still` — Capture a crisp PNG/JPEG frame at any `timeMs` (e.g. visual verification without full encode).
 - `preview` — Render a fast 720p hardware MP4 preview.
 - `render` — Full hardware-accelerated MP4/WebM/fMP4/M4A/WAV export with optional `verifyFrames` (in-pipeline frame capture) and `saveToGallery: true`.
-  - **Tier 0 (`tier0_passthrough`)**: Lossless stream copy / smart GOP trim when codecs, resolution, rotation, and HDR match.
-  - **Tier 1 (`tier1_gpu_matrix`)**: Hardware Media3 transcode + single-pass GL color grading / transitions / Lottie + static-HTML GPU texture promotion.
-  - **Tier 2 (`tier2_render_node`)**: VSYNC-free HardwareRenderer/RenderNode subtitles & karaoke overlays.
-  - **Tier 3 (`tier3_zero_copy_webview`)**: Deterministic zero-copy OES WebView overlay supporting GSAP, CSS animations, WAAPI, `hf-seek`, `window.__hfLottie`, `window.__hfAnime`, Three.js, Canvas & WebGL.
+  - **Tier 0 (`tier0_passthrough`)**: Lossless stream copy when codecs, resolution, rotation, and HDR match and no HTML graphics/re-encode are needed.
+  - **Tier 1 (`tier1_media3_hardware`)**: Hardware Media3 decode, trim, concat, speed ramp, scale, multi-track audio mixing/fades/ducking, and `MediaCodec` encode.
+  - **Tier 2 (`tier2_hyperframes_oes`)**: Deterministic zero-copy WebView OES overlay on top of Media3 hardware `<video>` + `<audio>`, supporting GSAP, CSS animations, WAAPI, `hf-seek`, `window.__hfLottie`, `window.__hfAnime`, Three.js, Canvas & WebGL (pure static HTML overlays paint once and reuse the GPU texture at full hardware speed).
 - `pdf` — Export an HTML page or multi-slide deck cleanly to PDF.
 - `cache_clear` — Clear the 180 MB content-addressed segment cache.
 
@@ -44,7 +47,7 @@ Run directly from bash for scripting, offline HyperFrames registry lookup, and a
 - `pimedia media list|albums|probe|frames|strip|contact-sheet|scene-cuts|scan|analyze-audio|exif|import|save`
 
 ## Related Skills
-- `/hyperframes` — Authoring deterministic HTML/CSS/GSAP/Canvas/WebGL videos, craft & review guides, frame presets, themes, runtimes.
+- `/hyperframes` — Authoring deterministic HTML/CSS/SVG/GSAP/Lottie/Canvas/WebGL videos, craft & review guides, frame presets, themes, runtimes.
 - `/hyperframes-registry` — Searching & wiring the 456 bundled offline HyperFrames blocks, components, and examples.
-- `/media-audio-sfx` — 19 bundled offline SFX, BGM/mixing/ducking, color grading, and media treatment recipes.
+- `/media-audio-sfx` — 19 bundled offline SFX, BGM/mixing/ducking, loudness/BPM analysis, and CSS/SVG visual look recipes.
 - `/reverse-any-video` — Frame-by-frame analysis and recreation of reference videos using `media_library` + `studio`.

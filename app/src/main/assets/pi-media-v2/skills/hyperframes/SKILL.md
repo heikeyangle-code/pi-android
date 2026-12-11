@@ -1,29 +1,29 @@
 ---
 name: hyperframes
-description: Author and render deterministic HTML/CSS/SVG/GSAP/Lottie/Canvas/WebGL videos on Pi Android's 4-Tier Zero-Copy Hardware Studio Engine (`studio` tool and `pimedia` CLI). Includes official HyperFrames craft docs, runtimes guide, 13 frame presets, 3 CSS themes, and 456 bundled offline registry components/blocks/examples.
+description: Author and render deterministic HTML/CSS/SVG/GSAP/Lottie/Canvas/WebGL videos on Pi Android's 3-Tier Media3 Hardware + HyperFrames Studio (`studio` tool and `pimedia` CLI). Includes official HyperFrames craft docs, runtimes guide, 13 frame presets, 3 CSS themes, and 456 bundled offline registry components/blocks/examples.
 ---
 
-# HyperFrames on Pi Android Studio (V4)
+# HyperFrames on Pi Android Studio
 
-HyperFrames turns a single deterministic `index.html` composition into a frame-accurate hardware-encoded video. On Pi Android, **there is no desktop Framey app, no cloud login, and no telemetry** — everything runs locally on-device through the `studio` tool (or `pimedia` CLI) backed by Media3 1.11 + Zero-Copy GLES/WebView.
+HyperFrames turns a single deterministic `index.html` composition into a frame-accurate hardware-encoded video. On Pi Android, **there is no desktop Framey app, no cloud login, and no telemetry** — Media3 handles hardware `<video>` decode, multi-track `<audio>` mixing, and `MediaCodec` encoding while HyperFrames owns all visual layout, typography, captions, transitions, color styling, and motion through a zero-copy system WebView OES overlay.
 
 ## Authoring Contract (Deterministic & Seek-Driven)
 
 1. **Root composition attributes** on `<div data-composition-id="root" data-width="1080" data-height="1920" data-fps="30" data-duration="10s">`:
-   - Set explicit `data-width`, `data-height`, `data-fps`, and `data-duration` (seconds like `8s` or ms like `8000ms`).
-   - Use optional `data-grade="cinema|warm|cool|vivid|noir|vintage"` or `data-bg="#0A0A0C"`.
+   - Set explicit `data-width`, `data-height`, `data-fps`, and `data-duration` (seconds like `8s` or ms like `8000ms`), plus optional `data-bg="#0A0A0C"`.
+   - Build all color looks, vignettes, grain, captions, transitions, and Lottie motion directly in HTML/CSS/SVG/WebGL (e.g. CSS `filter`, `mix-blend-mode`, `backdrop-filter`, SVG filters, GSAP, `window.__hfLottie`).
 2. **Real media layers (`<video>` and `<audio>`)**:
    - Place `<video src="..." data-start="0s" data-in="1s" data-out="5s" data-playback-rate="1.0" data-volume="1.0">` and `<audio src="..." data-start="0s" data-duration="10s" data-volume="0.5" data-fade-in="400ms" data-fade-out="600ms" data-auto-duck="true" loop>`.
    - Both `<video>` and `<audio>` tracks are always extracted into the native Media3 hardware audio/video pipeline — audio is NEVER dropped when HTML graphics are overlaid.
    - Local relative files, `/sdcard/...`, workspace paths, and `content://` MediaStore URIs all work.
 3. **Deterministic animation protocols (no `requestAnimationFrame` clock loops!)**:
-   Pi Studio seeks every frame deterministically via all official HyperFrames hooks:
+   Pi Studio waits for `document.fonts.ready`, `<img>` decoding, and `window.__hf.buildReady` before frame 0, then seeks every frame deterministically via all official HyperFrames hooks:
    - **GSAP**: `window.gsap.globalTimeline` and `window.__timelines` map are paused and seeked to exact seconds.
    - **CSS `@keyframes` / Web Animations API**: `document.getAnimations()` are paused and seeked to exact milliseconds.
-   - **Custom Canvas / Three.js / WebGL / Generative**: Listen to `window.addEventListener("hf-seek", (e) => renderAt(e.detail.time))` (`e.detail.time` in seconds, `e.detail.ms` in ms). Also supports `window.__hf.seek(ms)` / `window.__piSeek(ms)`.
+   - **Custom Canvas / Three.js / WebGL / Generative**: Listen to `window.addEventListener("hf-seek", (e) => renderAt(e.detail.time))` (`e.detail.time` in seconds, `e.detail.ms` in ms, plus `e.detail.waitUntil(promise)` for async frames). Also supports `window.__hf.seek(ms)` / `window.__piSeek(ms)`.
    - **Lottie / dotLottie**: Push paused instances to `window.__hfLottie = [...]`.
    - **anime.js v4**: Push paused instances to `window.__hfAnime = [...]`.
-   - **Static HTML overlays**: Pages with NO scripts/animations (or `data-static="true"`) are automatically promoted to **Tier 1 GPU Matrix** (painted once to a resident GPU texture, composited at full hardware speed with zero per-frame WebView redraw!).
+   - **Static HTML overlays**: Pages with NO scripts/animations (or `data-static="true"`) paint once into the OES surface and skip per-frame WebView redraws automatically.
 4. **Reuse before hand-building**:
    - Search the **456 bundled offline** components, blocks, and examples first:
      `pimedia catalog --query "<effect in English>" --json`
@@ -33,8 +33,8 @@ HyperFrames turns a single deterministic `index.html` composition into a frame-a
 
 ## Build, Verify & Render Workflow
 
-1. **Check**: `studio` with `action: "check"` (or `pimedia check <projectDir>`) — validates HTML, assets, duration, passthrough eligibility, and render tier.
-2. **Visual still verification**: `studio` with `action: "still"` at key `timeMs` timestamps (or `pimedia still <projectDir> --at 1000 -o frame.png`) — inspect the rendered PNGs before encoding the full video.
+1. **Check**: `studio` with `action: "check"` (or `pimedia check <projectDir>`) — validates HTML, assets, duration, passthrough eligibility, and render tier (`tier0_passthrough` / `tier1_media3_hardware` / `tier2_hyperframes_oes`).
+2. **Visual still verification**: `studio` with `action: "still"` at key `timeMs` timestamps (or `pimedia still <projectDir> --at 1.5s -o frame.png`) — inspect the rendered PNGs before encoding the full video.
 3. **Fast preview**: `studio` with `action: "preview"` (or `pimedia preview <projectDir>`) for a fast 720p hardware MP4 preview.
 4. **Final hardware render**: `studio` with `action: "render"` (or `pimedia render <projectDir> -o out.mp4`) — supports `quality: "fast"|"balanced"|"high"`, `targetSizeMb`, `verifyFrames: [500, 3000, 7000]`, and `saveToGallery: true`.
 5. **PDF decks / posters**: `studio` with `action: "pdf"` (or `pimedia pdf <htmlPath> -o deck.pdf`).

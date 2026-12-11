@@ -15,7 +15,7 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /**
- * Pi Media Architecture v4 — Smart Tier Router, 4-Check Passthrough Probe,
+ * Pi Media Architecture v4 (Streamlined) — 3-Tier Router, 4-Check Passthrough Probe,
  * Multi-Instance Codec Probe, and Content-Addressed Segment Cache ([StudioSegmentCache]).
  */
 object StudioSmartPlanner {
@@ -143,11 +143,8 @@ object StudioSmartPlanner {
         if (ir.targetSizeMb != null || ir.bitrate > 0) {
             return PassthroughDecision(false, false, false, "target_bitrate_or_size_requested")
         }
-        if (ir.hasHtmlGraphics || ir.subtitleTracks.isNotEmpty() || ir.lottieLayers.isNotEmpty()) {
+        if (ir.hasHtmlGraphics) {
             return PassthroughDecision(false, false, false, "has_overlays_or_html")
-        }
-        if (ir.globalColorGrade != null && !ir.globalColorGrade.isIdentity()) {
-            return PassthroughDecision(false, false, false, "has_global_color_grade")
         }
         if (ir.videoClips.isEmpty()) {
             return PassthroughDecision(false, false, false, "no_video_clips")
@@ -157,13 +154,7 @@ object StudioSmartPlanner {
         }
         if (ir.videoClips.any { c ->
                 abs(c.speed - 1f) > 0.01f ||
-                    c.transition != null ||
-                    (c.rect != null && !c.rect.isFullFrame()) ||
-                    abs(c.opacity - 1f) > 0.005f ||
-                    c.cornerRadiusPx > 0.5f ||
-                    (c.colorGrade != null && !c.colorGrade.isIdentity()) ||
-                    c.fadeInMs > 0L ||
-                    c.fadeOutMs > 0L
+                    (c.rect != null && !c.rect.isFullFrame())
             }
         ) {
             return PassthroughDecision(false, false, false, "clip_has_video_effects")
@@ -204,7 +195,7 @@ object StudioSmartPlanner {
         }
 
         val hasAudioEdits = ir.audioTracks.isNotEmpty() || ir.videoClips.any {
-            !it.hasAudio || abs(it.volume - 1f) > 0.01f
+            !it.hasAudio || abs(it.volume - 1f) > 0.01f || it.fadeInMs > 0L || it.fadeOutMs > 0L
         }
         val allAudioMatch = !hasAudioEdits && probes.all { p ->
             p.hasAudio == ref.hasAudio &&
@@ -218,15 +209,11 @@ object StudioSmartPlanner {
             val probeDur = probes.getOrNull(idx)?.durationMs ?: 0L
             c.inMs > 0L || c.outMs != null || (c.durationMs != null && probeDur > 0L && c.durationMs < probeDur - 40L)
         }
-        // Frame-accurate trim requires re-encoding when multiple clips are trimmed or audio is edited,
-        // because GOP-based MP4 edit-list transmux can round short clips up to full 5s GOPs.
         if (hasTrim && (ir.videoClips.size > 1 || hasAudioEdits)) {
             return PassthroughDecision(false, false, false, "frame_accurate_trim_required")
         }
         val isSingleClipMp4 = ir.videoClips.size == 1 && ir.container == "mp4"
         if (hasTrim && isSingleClipMp4) {
-            // Single-clip short trim (< 5s) on long-GOP sources (e.g. GOP=250) also needs frame-accurate encode
-            // so ffprobe container duration matches the exact requested range instead of raw GOP length.
             return PassthroughDecision(false, false, false, "frame_accurate_single_trim")
         }
         return PassthroughDecision(
@@ -237,22 +224,19 @@ object StudioSmartPlanner {
         )
     }
 
-    /** Pure tier selector based on IR capabilities + passthrough eligibility. */
+    /** Clean 3-tier selector based on IR capabilities + passthrough eligibility. */
     fun selectTier(
         ir: StudioTimelineIr.TimelineIr,
         passthrough: PassthroughDecision,
     ): StudioTimelineIr.RenderTier {
         if (passthrough.canTransmuxVideo) return StudioTimelineIr.RenderTier.TIER_0_PASSTHROUGH
         if (ir.hasHtmlGraphics && !ir.htmlIsStaticPromotable) {
-            return StudioTimelineIr.RenderTier.TIER_3_ZERO_COPY_WEBVIEW
+            return StudioTimelineIr.RenderTier.TIER_2_HYPERFRAMES_OES
         }
-        if (ir.subtitleTracks.isNotEmpty()) {
-            return StudioTimelineIr.RenderTier.TIER_2_RENDER_NODE
-        }
-        return StudioTimelineIr.RenderTier.TIER_1_GPU_MATRIX
+        return StudioTimelineIr.RenderTier.TIER_1_MEDIA3_HARDWARE
     }
 
-    /** Probes hardware encoder max concurrent instances to safely scale parallel Tier-3 workers. */
+    /** Probes hardware encoder max concurrent instances to safely scale parallel Tier-2 workers. */
     fun recommendParallelWorkers(
         videoMime: String,
         width: Int,
@@ -260,7 +244,7 @@ object StudioSmartPlanner {
         durationMs: Long,
         tier: StudioTimelineIr.RenderTier,
     ): Int {
-        if (tier != StudioTimelineIr.RenderTier.TIER_3_ZERO_COPY_WEBVIEW || durationMs < 8_000L) return 1
+        if (tier != StudioTimelineIr.RenderTier.TIER_2_HYPERFRAMES_OES || durationMs < 8_000L) return 1
         val pixels = width.toLong() * height.toLong()
         if (pixels > 3840L * 2160L) return 1
         val maxSupported = runCatching {
@@ -301,8 +285,8 @@ object StudioSmartPlanner {
         val cacheHit = StudioSegmentCache.lookup(context, fingerprint) != null
         val targetMime = ir.videoMime ?: "video/avc"
         val workers = recommendParallelWorkers(targetMime, ir.width, ir.height, ir.durationMs, tier)
-        if (tier == StudioTimelineIr.RenderTier.TIER_1_GPU_MATRIX && ir.htmlIsStaticPromotable) {
-            warnings.add("已自动提升静态 HTML 为 Tier-1 GPU 常驻纹理（零逐帧 WebView 重绘）。")
+        if (tier == StudioTimelineIr.RenderTier.TIER_1_MEDIA3_HARDWARE && ir.htmlIsStaticPromotable) {
+            warnings.add("已自动提升静态 HTML 为 Tier-1 单次绘制 GPU 纹理（零逐帧 WebView 重绘）。")
         }
         return ExecutionPlan(
             tier = tier,
@@ -369,7 +353,6 @@ object StudioSmartPlanner {
     ): Int {
         if (explicitBitrate > 0) return explicitBitrate.coerceIn(48_000, 80_000_000)
         if (targetSizeMb != null && targetSizeMb > 0.0 && durationMs > 0L) {
-            // Reserve ~28% margin for MP4 framing + Android hardware encoder VBR/CBR overshoot on short clips.
             val totalBps = ((targetSizeMb * 8_000_000.0 * 0.72) / (durationMs / 1000.0)).roundToInt()
             val effAudio = resolveEffectiveAudioBitrate(audioBitrate, targetSizeMb, durationMs)
             return (totalBps - effAudio).coerceIn(48_000, 80_000_000)

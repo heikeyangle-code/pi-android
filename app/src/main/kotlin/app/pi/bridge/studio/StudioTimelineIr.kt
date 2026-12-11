@@ -14,24 +14,26 @@ import kotlin.math.roundToInt
 import kotlin.math.roundToLong
 
 /**
- * Pi Media Architecture v4 — Unified Strongly-Typed Intermediate Representation ([TimelineIr])
- * + 100% HyperFrames-compatible HTML compiler + concise declarative Timeline JSON parser.
+ * Pi Media Architecture v4 (Streamlined Media3 + HyperFrames) — Unified Strongly-Typed
+ * Intermediate Representation ([TimelineIr]) + HyperFrames HTML compiler + declarative
+ * Media3 Timeline JSON parser.
  *
- * Every render request — whether authored as a HyperFrames HTML project (`index.html`),
- * inline HTML, or a concise Timeline JSON — compiles into ONE [TimelineIr] so ALL paths share
- * a single hardware Media3 1.11 + Zero-Copy GLES execution engine.
+ * Clear separation of responsibilities:
+ * - **Media3 hardware pipeline**: lossless passthrough cutting/concat, `<video>` hardware decode
+ *   (trim/speed/scale), multi-track `<audio>` mixing (gain/fade/loop/duck), zero-copy WebView OES
+ *   overlay, and `MediaCodec` H.264/HEVC encoding.
+ * - **HyperFrames (HTML/CSS/SVG/GSAP/Lottie/WebGL + 456 offline components)**: all visual
+ *   typography, captions, color looks (CSS filters/blend modes), transitions, cards, and motion.
  */
 object StudioTimelineIr {
 
     enum class RenderTier(val id: String) {
-        /** Media3 lossless stream copy / smart GOP partial re-encode (0.1–0.5s). */
+        /** Media3 lossless stream copy / concat / remux (zero re-encode). */
         TIER_0_PASSTHROUGH("tier0_passthrough"),
-        /** Media3 hardware transcode + single-pass GL shader + static-HTML GPU matrix / Lottie. */
-        TIER_1_GPU_MATRIX("tier1_gpu_matrix"),
-        /** Media3 hardware transcode + VSYNC-free API 29+ HardwareRenderer/RenderNode overlay. */
-        TIER_2_RENDER_NODE("tier2_render_node"),
-        /** Full zero-copy WebView OES GPU overlay (with optional multi-instance parallel segments). */
-        TIER_3_ZERO_COPY_WEBVIEW("tier3_zero_copy_webview"),
+        /** Media3 hardware `<video>` decode + audio mix + optional single-paint static HTML texture + MediaCodec encode. */
+        TIER_1_MEDIA3_HARDWARE("tier1_media3_hardware"),
+        /** Media3 hardware `<video>` decode + audio mix + deterministic zero-copy WebView OES HyperFrames overlay + MediaCodec encode. */
+        TIER_2_HYPERFRAMES_OES("tier2_hyperframes_oes"),
     }
 
     data class NormalizedRect(
@@ -50,49 +52,6 @@ object StudioTimelineIr {
             .put("h", h.toDouble())
     }
 
-    data class ColorGradeIr(
-        val exposure: Float = 0f,
-        val contrast: Float = 1f,
-        val saturation: Float = 1f,
-        val warmth: Float = 0f,
-        val vignette: Float = 0f,
-        val lutPath: String? = null,
-    ) {
-        fun isIdentity(): Boolean =
-            abs(exposure) < 0.001f &&
-                abs(contrast - 1f) < 0.001f &&
-                abs(saturation - 1f) < 0.001f &&
-                abs(warmth) < 0.001f &&
-                abs(vignette) < 0.001f &&
-                lutPath.isNullOrBlank()
-    }
-
-    data class TransitionIr(
-        val type: String = "fade",
-        val durationMs: Long = 400L,
-    )
-
-    val OVERLAP_TRANSITIONS: Set<String> = setOf(
-        "crossfade", "dissolve", "fade", "luma_fade",
-        "wipe", "wipe_left", "wipe_right", "wipe_up", "wipe_down",
-        "slide", "slide_left", "slide_right", "slide_up", "slide_down",
-        "push_left", "push_right", "push_up", "push_down",
-        "zoom", "zoom_in", "zoom_out",
-        "circle_open", "circle_close",
-        "blur", "pixelize",
-    )
-
-    val DIP_TRANSITIONS: Set<String> = setOf(
-        "fade_black", "dip_to_black", "fade_to_black",
-        "fade_white", "dip_to_white", "fade_to_white",
-        "flash",
-    )
-
-    fun isTwoLaneTransition(type: String?): Boolean {
-        val clean = type?.trim()?.lowercase(Locale.US) ?: return false
-        return clean in OVERLAP_TRANSITIONS || clean in DIP_TRANSITIONS
-    }
-
     data class VideoClipIr(
         val id: String,
         val src: String,
@@ -107,12 +66,8 @@ object StudioTimelineIr {
         val volume: Float = 1f,
         val fadeInMs: Long = 0L,
         val fadeOutMs: Long = 0L,
-        val transition: TransitionIr? = null,
         val rect: NormalizedRect? = null,
         val zIndex: Int = 0,
-        val opacity: Float = 1f,
-        val cornerRadiusPx: Float = 0f,
-        val colorGrade: ColorGradeIr? = null,
     )
 
     data class AudioTrackIr(
@@ -128,45 +83,7 @@ object StudioTimelineIr {
         val loop: Boolean = false,
         val autoDuck: Boolean = false,
         val duckDb: Double = -14.0,
-    )
-
-    data class SubtitleWordIr(
-        val startMs: Long,
-        val endMs: Long,
-        val charStart: Int,
-        val charEnd: Int,
-    )
-
-    data class SubtitleCueIr(
-        val startMs: Long,
-        val endMs: Long,
-        val text: String,
-        val words: List<SubtitleWordIr> = emptyList(),
-    )
-
-    data class SubtitleTrackIr(
-        val cues: List<SubtitleCueIr>,
-        val fontSizePx: Float = 44f,
-        val colorArgb: Int = 0xFFFFFFFF.toInt(),
-        val strokeColorArgb: Int = 0xD2000000.toInt(),
-        val strokeWidthPx: Float = 5f,
-        val bgColorArgb: Int = 0x9B000000.toInt(),
-        val highlightColorArgb: Int = 0xFFFFE047.toInt(),
-        val yFraction: Float = 0.86f,
-        val bold: Boolean = true,
-        val karaoke: Boolean = false,
-    )
-
-    data class LottieLayerIr(
-        val src: String,
-        val startMs: Long = 0L,
-        val endMs: Long? = null,
-        val speed: Float = 1f,
-        val rect: NormalizedRect = NormalizedRect(),
-        val anchorX: Float? = null,
-        val anchorY: Float? = null,
-        val scale: Float = 1f,
-        val opacity: Float = 1f,
+        val duckWindowsMs: List<LongRange> = emptyList(),
     )
 
     data class SceneSlotIr(
@@ -206,9 +123,6 @@ object StudioTimelineIr {
         val backgroundColorArgb: Int = 0xFF000000.toInt(),
         val videoClips: List<VideoClipIr> = emptyList(),
         val audioTracks: List<AudioTrackIr> = emptyList(),
-        val subtitleTracks: List<SubtitleTrackIr> = emptyList(),
-        val lottieLayers: List<LottieLayerIr> = emptyList(),
-        val globalColorGrade: ColorGradeIr? = null,
         val assembledHtml: String? = null,
         val hasHtmlGraphics: Boolean = false,
         val htmlIsStaticPromotable: Boolean = false,
@@ -225,21 +139,18 @@ object StudioTimelineIr {
         fun contentFingerprint(): String {
             val md = MessageDigest.getInstance("SHA-256")
             fun feed(s: String) = md.update(s.toByteArray(Charsets.UTF_8))
-            feed("$compositionId|$width|$height|$fps|$durationMs|$container|$videoMime|$audioMime|$quality|$bitrate|$audioBitrate|")
+            feed("$compositionId|$width|$height|$fps|$durationMs|$container|$videoMime|$audioMime|$quality|$bitrate|$audioBitrate|$targetSizeMb|$backgroundColorArgb|")
             for (c in videoClips) {
-                feed("V:${c.id}:${c.src}:${c.isImage}:${c.timelineStartMs}:${c.inMs}:${c.outMs}:${c.durationMs}:${c.speed}:${c.hasAudio}:${c.volume}:${c.fadeInMs}:${c.fadeOutMs}:${c.transition}:${c.rect}:${c.zIndex}:${c.opacity}:${c.cornerRadiusPx}:${c.colorGrade}|")
+                feed("V:${c.id}:${c.src}:${c.isImage}:${c.timelineStartMs}:${c.inMs}:${c.outMs}:${c.durationMs}:${c.speed}:${c.hasAudio}:${c.volume}:${c.fadeInMs}:${c.fadeOutMs}:${c.rect}:${c.zIndex}|")
             }
             for (a in audioTracks) {
-                feed("A:${a.id}:${a.src}:${a.timelineStartMs}:${a.inMs}:${a.outMs}:${a.durationMs}:${a.volume}:${a.fadeInMs}:${a.fadeOutMs}:${a.loop}:${a.autoDuck}|")
+                feed("A:${a.id}:${a.src}:${a.timelineStartMs}:${a.inMs}:${a.outMs}:${a.durationMs}:${a.volume}:${a.fadeInMs}:${a.fadeOutMs}:${a.loop}:${a.autoDuck}:${a.duckDb}:${a.duckWindowsMs}|")
             }
-            for (s in subtitleTracks) {
-                feed("S:${s.fontSizePx}:${s.colorArgb}:${s.yFraction}:${s.cues.size}:${s.cues.hashCode()}|")
+            assembledHtml?.let {
+                feed("H:${it.length}:")
+                md.update(it.toByteArray(Charsets.UTF_8))
+                feed("|")
             }
-            for (l in lottieLayers) {
-                feed("L:${l.src}:${l.startMs}:${l.endMs}:${l.speed}:${l.rect}:${l.anchorX}:${l.anchorY}:${l.scale}:${l.opacity}|")
-            }
-            globalColorGrade?.let { feed("G:$it|") }
-            assembledHtml?.let { feed("H:${it.length}:${it.hashCode()}|") }
             return md.digest().joinToString("") { "%02x".format(it) }.take(24)
         }
     }
@@ -275,29 +186,10 @@ object StudioTimelineIr {
         }
     }
 
-    fun resolveColorGradingPreset(name: String?): ColorGradeIr? {
-        return when (name?.trim()?.lowercase(Locale.US)?.replace(' ', '-')) {
-            "none", "neutral", "default", "identity" -> ColorGradeIr()
-            "cinema", "cinematic", "teal_orange", "teal-orange", "teal-orange-blockbuster" ->
-                ColorGradeIr(exposure = 0.05f, contrast = 1.12f, saturation = 1.08f, warmth = 0.08f, vignette = 0.28f)
-            "warm", "golden", "warm-daylight", "warm_daylight" ->
-                ColorGradeIr(exposure = 0.06f, contrast = 1.05f, saturation = 1.12f, warmth = 0.24f, vignette = 0.14f)
-            "cool", "nordic", "cyber", "cool-twilight", "cool_twilight" ->
-                ColorGradeIr(exposure = -0.02f, contrast = 1.10f, saturation = 1.05f, warmth = -0.22f, vignette = 0.22f)
-            "vivid", "pop" ->
-                ColorGradeIr(exposure = 0.04f, contrast = 1.14f, saturation = 1.28f, warmth = 0.04f, vignette = 0.08f)
-            "noir", "bw", "monochrome" ->
-                ColorGradeIr(exposure = 0.0f, contrast = 1.25f, saturation = 0.0f, warmth = 0.0f, vignette = 0.35f)
-            "vintage", "film", "film-fade", "film_fade" ->
-                ColorGradeIr(exposure = -0.04f, contrast = 0.94f, saturation = 0.84f, warmth = 0.18f, vignette = 0.30f)
-            else -> null
-        }
-    }
-
     /**
      * Heuristic detector for Tier-1 Static-HTML GPU Promotion:
      * returns true when an HTML overlay contains NO animation/script motion and NO timed clips
-     * (`data-start`), so it can be painted ONCE into the resident OES texture and composited at 400+ fps.
+     * (`data-start`), so it can be painted ONCE into the resident OES texture and composited at full hardware speed.
      */
     fun isHtmlStaticPromotable(html: String): Boolean {
         val low = html.lowercase(Locale.US)
@@ -327,15 +219,13 @@ object StudioTimelineIr {
 
     /**
      * Compiles a HyperFrames HTML document into [TimelineIr].
-     * Preserves ALL `<audio>` and `<video>` audio tracks regardless of visual layer mode,
-     * supports dual-system paths (Ubuntu PRoot + Termux + `content://`), and detects
-     * Tier-1 static HTML promotion automatically.
+     * Extracts `<video>` clips for Media3 hardware decoding and `<audio>` tracks for Media3 mixing,
+     * while routing all HTML/CSS/SVG/GSAP/Lottie/WebGL visuals through the zero-copy WebView OES layer.
      */
     fun compileHyperFramesHtml(
         html: String,
         baseDir: File? = null,
         overrides: JSONObject? = null,
-        subtitleTextLoader: ((String) -> String?)? = null,
     ): TimelineIr {
         val doc: Document = Jsoup.parse(html)
         val issues = ArrayList<LintIssue>()
@@ -399,7 +289,7 @@ object StudioTimelineIr {
             sceneCursor = max(sceneCursor, startMs + durMs)
         }
 
-        // Extract <video> elements (supports data-in/in/data-trim-start/data-source-start and parent .clip inheritance)
+        // Extract <video> elements for Media3 hardware decode (supports parent .clip inheritance)
         val videoClips = ArrayList<VideoClipIr>()
         for ((idx, el) in doc.select("video").withIndex()) {
             val src = el.attr("src").ifBlank { el.selectFirst("source")?.attr("src").orEmpty() }.trim()
@@ -437,7 +327,6 @@ object StudioTimelineIr {
             val fadeOut = parseDurationMs(el.attr("data-fade-out")) ?: 0L
             val rect = parseElementRect(el, authoredW, authoredH)
             val zIdx = el.attr("data-z").toIntOrNull() ?: 0
-            val grade = resolveColorGradingPreset(el.attr("data-grade").ifBlank { el.attr("data-filter") })
             videoClips.add(
                 VideoClipIr(
                     id = el.id().ifBlank { "video_$idx" },
@@ -455,13 +344,12 @@ object StudioTimelineIr {
                     fadeOutMs = fadeOut,
                     rect = rect,
                     zIndex = zIdx,
-                    colorGrade = grade,
                 ),
             )
             if (durMs != null) declaredDurMs = max(declaredDurMs, startMs + durMs)
         }
 
-        // Extract <audio> elements (ALWAYS preserved — fixes V2's silent HTML bug!)
+        // Extract <audio> elements for Media3 hardware audio mixing
         val audioTracks = ArrayList<AudioTrackIr>()
         for ((idx, el) in doc.select("audio").withIndex()) {
             val src = el.attr("src").ifBlank { el.selectFirst("source")?.attr("src").orEmpty() }.trim()
@@ -477,6 +365,7 @@ object StudioTimelineIr {
             val fadeOut = parseDurationMs(el.attr("data-fade-out")) ?: 0L
             val loop = el.hasAttr("loop") || el.attr("data-loop") == "true"
             val autoDuck = el.attr("data-auto-duck") == "true"
+            val duckDb = el.attr("data-duck-db").toDoubleOrNull()?.coerceIn(-36.0, 0.0) ?: -14.0
             audioTracks.add(
                 AudioTrackIr(
                     id = el.id().ifBlank { "audio_$idx" },
@@ -490,22 +379,26 @@ object StudioTimelineIr {
                     fadeOutMs = fadeOut,
                     loop = loop,
                     autoDuck = autoDuck,
+                    duckDb = duckDb,
                 ),
             )
             if (durMs != null) declaredDurMs = max(declaredDurMs, startMs + durMs)
         }
 
-        // Extract optional overrides audioTracks / subtitles / lottie
+        // Optional override audioTracks
         overrides?.optJSONArray("audioTracks")?.let { arr ->
             audioTracks.addAll(parseAudioTracksJson(arr, issues))
         }
-        val subtitleTracks = parseSubtitlesJson(overrides?.opt("subtitles"), baseDir, subtitleTextLoader, issues)
-        val lottieLayers = parseLottieJson(
-            overrides?.optJSONArray("lottieOverlays")
-                ?: overrides?.optJSONArray("lottie")
-                ?: overrides?.optJSONArray("lottieLayers"),
-            issues,
-        )
+        warnDeprecatedVisualFields(overrides, issues)
+        if (compRoot?.hasAttr("data-grade") == true || compRoot?.hasAttr("data-color-grading") == true) {
+            issues.add(
+                LintIssue(
+                    severity = "warning",
+                    rule = "use-hyperframes-for-visual-effects",
+                    message = "已移除手搓 GL 调色预设（data-grade / data-color-grading）；请在 HyperFrames HTML 中使用标准 CSS filter / mix-blend-mode 或 SVG 滤镜实现视觉风格。",
+                ),
+            )
+        }
 
         // Determine if there are real HTML graphics beyond bare <video>/<audio> tags
         val clone = doc.body()?.clone()
@@ -538,13 +431,6 @@ object StudioTimelineIr {
             issues.add(LintIssue("error", "unsupported-audio-mime", "不支持的音频编码 audioMime：'$rawAudioMime'（支持 auto / aac / opus / vorbis）。"))
         }
 
-        val globalGrade = parseColorGradeJson(overrides?.opt("colorGrade"), issues)
-            ?: compRoot?.attr("data-grade")?.trim()?.takeIf { it.isNotEmpty() }?.let { raw ->
-                resolveColorGradingPreset(raw).also {
-                    if (it == null) issues.add(LintIssue("warning", "unknown-color-grade", "未知的调色预设：'$raw'，已忽略。"))
-                }
-            }
-
         return TimelineIr(
             compositionId = compId,
             width = outW,
@@ -564,9 +450,6 @@ object StudioTimelineIr {
             backgroundColorArgb = parseColorArgb(compRoot?.attr("data-bg"), 0xFF000000.toInt()),
             videoClips = videoClips,
             audioTracks = audioTracks,
-            subtitleTracks = subtitleTracks,
-            lottieLayers = lottieLayers,
-            globalColorGrade = globalGrade,
             assembledHtml = assembled,
             hasHtmlGraphics = hasHtmlGraphics,
             htmlIsStaticPromotable = staticPromotable,
@@ -580,13 +463,14 @@ object StudioTimelineIr {
         )
     }
 
-    // ----------------------------------------- Declarative Timeline JSON Parser ----
+    // ----------------------------------------- Declarative Media3 Timeline JSON Parser ----
 
-    fun parseTimelineJson(
-        spec: JSONObject,
-        baseDir: File? = null,
-        subtitleTextLoader: ((String) -> String?)? = null,
-    ): TimelineIr {
+    /**
+     * Parses a pure Media3 hardware timeline JSON (lossless cut/concat, trim, speed, scale,
+     * and multi-track audio mixing). Complex visual overlays, subtitles, transitions, Lottie,
+     * and grading belong in HyperFrames HTML.
+     */
+    fun parseTimelineJson(spec: JSONObject): TimelineIr {
         val issues = ArrayList<LintIssue>()
         val outObj = spec.optJSONObject("output")
         val hasExplicitSize = (outObj?.optInt("width", 0)?.let { it > 0 } == true) ||
@@ -607,6 +491,8 @@ object StudioTimelineIr {
             ?: spec.optInt("fps", 0).takeIf { it > 0 }
             ?: 30).coerceIn(1, 120)
 
+        warnDeprecatedVisualFields(spec, issues)
+
         val videoClips = ArrayList<VideoClipIr>()
         val clipsArr = spec.optJSONArray("videoClips")
             ?: spec.optJSONArray("clips")
@@ -620,6 +506,15 @@ object StudioTimelineIr {
                     issues.add(LintIssue("error", "missing-clip-src", "clips[$i] 缺少 src/path/source。"))
                     continue
                 }
+                if (obj.has("transition") || obj.has("colorGrade")) {
+                    issues.add(
+                        LintIssue(
+                            severity = "warning",
+                            rule = "use-hyperframes-for-visual-effects",
+                            message = "clips[$i] 中的 transition/colorGrade 已交由 HyperFrames HTML/CSS/SVG 实现，Media3 时间线仅执行硬解码拼接与音频混音。",
+                        ),
+                    )
+                }
                 val isImage = obj.optBoolean("isImage", false) || isImagePath(src)
                 val speed = obj.optDouble("speed", 1.0).toFloat().coerceIn(0.25f, 8f)
 
@@ -631,11 +526,6 @@ object StudioTimelineIr {
                     (obj.has("trimEndMs") && !obj.isNull("trimEndMs")) ||
                     (obj.has("endMs") && !obj.isNull("endMs"))
                 val hasStartMs = obj.has("startMs") && !obj.isNull("startMs")
-
-                // Disambiguate `startMs`:
-                // - When passed on clip i > 0 WITHOUT endMs/outMs/trimEndMs and WITHOUT timelineStartMs/offsetMs/inMs,
-                //   treat `startMs` as explicit timeline placement (e.g. overlap startMs:1400 on 2nd clip).
-                // - Otherwise (e.g. clip 0 or paired with endMs/outMs), treat `startMs` as source trim inMs.
                 val startMsIsTimelinePlacement = hasStartMs && i > 0 && !hasTrimEndKey && !hasExplicitTimelineKey && !hasExplicitInKey
 
                 val inMs = when {
@@ -677,36 +567,12 @@ object StudioTimelineIr {
                     else -> null
                 }
 
-                val transObj = obj.optJSONObject("transition")
-                val transition = if (transObj != null) {
-                    TransitionIr(
-                        type = transObj.optString("type", "fade").trim().lowercase(Locale.US),
-                        durationMs = transObj.optLong("durationMs", 500L).coerceIn(50L, 4000L),
-                    )
-                } else {
-                    obj.optString("transition", "").trim().takeIf { it.isNotEmpty() }?.let { rawTrans ->
-                        val transDur = obj.optLong("transitionDurationMs", 500L).coerceIn(50L, 4000L)
-                        TransitionIr(type = rawTrans.lowercase(Locale.US), durationMs = transDur)
-                    }
-                }
-
-                val isOverlapTransition = transition != null &&
-                    videoClips.isNotEmpty() &&
-                    isTwoLaneTransition(transition.type)
-                val overlapMs = if (isOverlapTransition && transition != null) {
-                    val prevDur = videoClips.last().durationMs ?: 3000L
-                    val curDur = durMs ?: 3000L
-                    minOf(transition.durationMs, prevDur / 2L, curDur / 2L).coerceAtLeast(0L)
-                } else {
-                    0L
-                }
-
                 val hasExplicitTimelineStart = hasExplicitTimelineKey || startMsIsTimelinePlacement
                 val timelineStartMs = when {
                     obj.has("timelineStartMs") && !obj.isNull("timelineStartMs") -> obj.optLong("timelineStartMs", cursorMs)
                     obj.has("offsetMs") && !obj.isNull("offsetMs") -> obj.optLong("offsetMs", cursorMs)
                     startMsIsTimelinePlacement -> obj.optLong("startMs", cursorMs)
-                    else -> (cursorMs - overlapMs).coerceAtLeast(0L)
+                    else -> cursorMs
                 }.coerceAtLeast(0L)
 
                 val vol = when {
@@ -729,78 +595,27 @@ object StudioTimelineIr {
                     volume = vol,
                     fadeInMs = obj.optLong("fadeInMs", 0L).coerceAtLeast(0L),
                     fadeOutMs = obj.optLong("fadeOutMs", 0L).coerceAtLeast(0L),
-                    transition = transition,
                     rect = parseRectJson(obj.optJSONObject("rect")),
                     zIndex = obj.optInt("zIndex", 0),
-                    opacity = obj.optDouble("opacity", 1.0).toFloat().coerceIn(0f, 1f),
-                    cornerRadiusPx = obj.optDouble("cornerRadiusPx", 0.0).toFloat().coerceAtLeast(0f),
-                    colorGrade = parseColorGradeJson(obj.opt("colorGrade"), issues),
                 )
                 videoClips.add(clip)
                 cursorMs = max(cursorMs, clip.timelineStartMs + (durMs ?: 3000L))
             }
-
-            // Support placing `transition` on the outgoing clip (e.g. clip 0) by propagating it
-            // onto the incoming clip (clip i+1) whenever clip i+1 does not already declare one.
-            if (videoClips.size >= 2) {
-                var propagated = false
-                for (k in 0 until videoClips.size - 1) {
-                    val cur = videoClips[k]
-                    val next = videoClips[k + 1]
-                    if (cur.transition != null && next.transition == null) {
-                        videoClips[k + 1] = next.copy(transition = cur.transition)
-                        if (k == 0) {
-                            videoClips[0] = cur.copy(transition = null)
-                        }
-                        propagated = true
-                    }
-                }
-                if (propagated) {
-                    var recomputedCursor = 0L
-                    for (k in videoClips.indices) {
-                        val c = videoClips[k]
-                        val dur = c.durationMs ?: 3000L
-                        val start = if (k == 0 || c.hasExplicitTimelineStart) {
-                            c.timelineStartMs
-                        } else {
-                            val prevDur = videoClips[k - 1].durationMs ?: 3000L
-                            val ov = if (c.transition != null && isTwoLaneTransition(c.transition.type)) {
-                                minOf(c.transition.durationMs, prevDur / 2L, dur / 2L).coerceAtLeast(0L)
-                            } else {
-                                0L
-                            }
-                            (recomputedCursor - ov).coerceAtLeast(0L)
-                        }
-                        videoClips[k] = c.copy(timelineStartMs = start)
-                        recomputedCursor = max(recomputedCursor, start + dur)
-                    }
-                    cursorMs = recomputedCursor
-                }
-            }
         }
 
         val audioTracks = parseAudioTracksJson(spec.optJSONArray("audioTracks") ?: spec.optJSONArray("audio"), issues)
-        val subtitleTracks = parseSubtitlesJson(spec.opt("subtitles"), baseDir, subtitleTextLoader, issues)
-        val lottieLayers = parseLottieJson(
-            spec.optJSONArray("lottieOverlays")
-                ?: spec.optJSONArray("lottie")
-                ?: spec.optJSONArray("lottieLayers"),
-            issues,
-        )
-        val globalGrade = parseColorGradeJson(spec.opt("colorGrade") ?: spec.opt("globalColorGrade"), issues)
 
         val explicitDur = (outObj?.optLong("durationMs", 0L)?.takeIf { it > 0L }
             ?: spec.optLong("durationMs", 0L).takeIf { it > 0L })
         val audioEnd = audioTracks.maxOfOrNull { it.timelineStartMs + (it.durationMs ?: 0L) } ?: 0L
-        val subEnd = subtitleTracks.flatMap { it.cues }.maxOfOrNull { it.endMs } ?: 0L
         val finalDur = when {
             explicitDur != null -> explicitDur
             videoClips.isNotEmpty() -> cursorMs.coerceAtLeast(100L)
-            else -> max(audioEnd, subEnd).let { if (it <= 0L) 3000L else it }
+            else -> if (audioEnd > 0L) audioEnd else 3000L
         }
 
-        if (videoClips.isEmpty() && audioTracks.isEmpty() && subtitleTracks.isEmpty() && lottieLayers.isEmpty()) {
-            issues.add(LintIssue("error", "empty-timeline", "时间线至少需要一个视频片段、音频轨、字幕或 HTML 工程。"))
+        if (videoClips.isEmpty() && audioTracks.isEmpty()) {
+            issues.add(LintIssue("error", "empty-timeline", "时间线至少需要一个视频片段、音频轨或 HyperFrames HTML 工程。"))
         }
 
         val container = (outObj?.optString("container", "") ?: spec.optString("container", "")).orEmpty()
@@ -837,9 +652,6 @@ object StudioTimelineIr {
             backgroundColorArgb = parseColorArgb(spec.optString("backgroundColor", ""), 0xFF000000.toInt()),
             videoClips = videoClips,
             audioTracks = audioTracks,
-            subtitleTracks = subtitleTracks,
-            lottieLayers = lottieLayers,
-            globalColorGrade = globalGrade,
             assembledHtml = null,
             hasHtmlGraphics = false,
             htmlIsStaticPromotable = false,
@@ -850,6 +662,24 @@ object StudioTimelineIr {
     }
 
     // ----------------------------------------- Internal Parsing Helpers ----
+
+    private fun warnDeprecatedVisualFields(spec: JSONObject?, issues: MutableList<LintIssue>) {
+        if (spec == null) return
+        val found = ArrayList<String>()
+        if (spec.has("colorGrade") || spec.has("globalColorGrade")) found.add("colorGrade")
+        if (spec.has("subtitles")) found.add("subtitles")
+        if (spec.has("lottieOverlays") || spec.has("lottie") || spec.has("lottieLayers")) found.add("lottieOverlays")
+        if (found.isNotEmpty()) {
+            issues.add(
+                LintIssue(
+                    severity = "warning",
+                    rule = "use-hyperframes-for-visual-effects",
+                    message = "字段 ${found.joinToString(", ")} 不再由 Media3 手搓着色器/Canvas 渲染；请改用 HyperFrames HTML/CSS/SVG（内置 456 个组件与 13 套字幕皮肤）渲染复杂视觉与动效。",
+                    fix = "通过 pimedia catalog 搜索对应字幕/Lottie/动效组件并在 index.html 中使用。",
+                ),
+            )
+        }
+    }
 
     private fun parseAudioTracksJson(arr: JSONArray?, issues: MutableList<LintIssue>): List<AudioTrackIr> {
         if (arr == null) return emptyList()
@@ -899,6 +729,7 @@ object StudioTimelineIr {
                 obj.has("gain") && !obj.isNull("gain") -> obj.optDouble("gain", 1.0)
                 else -> obj.optDouble("volume", 1.0)
             }.toFloat().coerceIn(0f, 4f)
+            val duckWindows = parseDuckWindows(obj.optJSONArray("duckWindows"))
             out.add(
                 AudioTrackIr(
                     id = obj.optString("id", "audio_$i"),
@@ -911,271 +742,25 @@ object StudioTimelineIr {
                     fadeInMs = obj.optLong("fadeInMs", 0L).coerceAtLeast(0L),
                     fadeOutMs = obj.optLong("fadeOutMs", 0L).coerceAtLeast(0L),
                     loop = obj.optBoolean("loop", false),
-                    autoDuck = obj.optBoolean("autoDuck", false),
+                    autoDuck = obj.optBoolean("autoDuck", false) || duckWindows.isNotEmpty(),
                     duckDb = obj.optDouble("duckDb", -14.0).coerceIn(-36.0, 0.0),
+                    duckWindowsMs = duckWindows,
                 ),
             )
         }
         return out
     }
 
-    /** Parses standard SubRip (`.srt`) and WebVTT (`.vtt`) subtitle files into [SubtitleCueIr]s. */
-    fun parseSrtOrVtt(rawText: String): List<SubtitleCueIr> {
-        val text = rawText.removePrefix("\uFEFF").replace("\r\n", "\n").replace('\r', '\n')
-        val blocks = text.split(Regex("\n\\s*\n"))
-        val tsRegex = Regex(
-            """(?:(\d{1,2}):)?(\d{2}):(\d{2})[.,](\d{1,3})\s*-->\s*(?:(\d{1,2}):)?(\d{2}):(\d{2})[.,](\d{1,3})""",
-        )
-        val out = ArrayList<SubtitleCueIr>()
-        for (block in blocks) {
-            val lines = block.split('\n').map { it.trimEnd() }.filter { it.isNotBlank() }
-            if (lines.isEmpty()) continue
-            val tsIdx = lines.indexOfFirst { tsRegex.containsMatchIn(it) }
-            if (tsIdx < 0) continue
-            val match = tsRegex.find(lines[tsIdx]) ?: continue
-            fun toMs(h: String, m: String, s: String, ms: String): Long {
-                val hv = h.toLongOrNull() ?: 0L
-                val mv = m.toLongOrNull() ?: 0L
-                val sv = s.toLongOrNull() ?: 0L
-                val msv = ms.padEnd(3, '0').take(3).toLongOrNull() ?: 0L
-                return ((hv * 3600L + mv * 60L + sv) * 1000L) + msv
-            }
-            val startMs = toMs(match.groupValues[1], match.groupValues[2], match.groupValues[3], match.groupValues[4])
-            val endMs = toMs(match.groupValues[5], match.groupValues[6], match.groupValues[7], match.groupValues[8])
-            if (endMs <= startMs) continue
-            val body = lines.drop(tsIdx + 1)
-                .joinToString("\n")
-                .replace(Regex("<[^>]+>"), "")
-                .trim()
-            if (body.isNotEmpty()) {
-                out.add(SubtitleCueIr(startMs = startMs, endMs = endMs, text = body))
-            }
-        }
-        return out
-    }
-
-    private fun loadSubtitleCuesFromSource(
-        source: String,
-        baseDir: File?,
-        subtitleTextLoader: ((String) -> String?)?,
-        issues: MutableList<LintIssue>,
-    ): List<SubtitleCueIr> {
-        val text: String? = if (subtitleTextLoader != null) {
-            subtitleTextLoader(source)
-        } else {
-            val f = if (baseDir != null && !source.startsWith("/")) File(baseDir, source) else File(source)
-            if (f.isFile) runCatching { f.readText(Charsets.UTF_8) }.getOrNull() else null
-        }
-        if (text == null) {
-            issues.add(LintIssue("error", "subtitle-file-not-found", "无法读取字幕文件：$source"))
-            return emptyList()
-        }
-        val cues = parseSrtOrVtt(text)
-        if (cues.isEmpty()) {
-            issues.add(LintIssue("warning", "subtitle-file-empty", "字幕文件未解析出有效条目：$source"))
-        }
-        return cues
-    }
-
-    private fun parseSubtitlesJson(
-        raw: Any?,
-        baseDir: File?,
-        subtitleTextLoader: ((String) -> String?)?,
-        issues: MutableList<LintIssue>,
-    ): List<SubtitleTrackIr> {
-        if (raw == null) return emptyList()
-        val out = ArrayList<SubtitleTrackIr>()
-        fun parseTrackObj(obj: JSONObject) {
-            val inlineCues = parseCuesArray(obj.optJSONArray("cues") ?: obj.optJSONArray("items"))
-            val src = obj.optString("source", "").ifBlank {
-                obj.optString("src", "").ifBlank {
-                    obj.optString("path", "").ifBlank { obj.optString("file", "") }
-                }
-            }.trim()
-            val fileCues = if (src.isNotEmpty()) {
-                loadSubtitleCuesFromSource(src, baseDir, subtitleTextLoader, issues)
-            } else {
-                emptyList()
-            }
-            val merged = if (inlineCues.isNotEmpty() && fileCues.isNotEmpty()) fileCues + inlineCues
-            else if (fileCues.isNotEmpty()) fileCues
-            else inlineCues
-            if (merged.isNotEmpty()) out.add(buildSubtitleTrack(obj, merged))
-        }
-        when (raw) {
-            is String -> {
-                val src = raw.trim()
-                if (src.isNotEmpty()) {
-                    val cues = loadSubtitleCuesFromSource(src, baseDir, subtitleTextLoader, issues)
-                    if (cues.isNotEmpty()) out.add(SubtitleTrackIr(cues = cues))
-                }
-            }
-            is JSONObject -> parseTrackObj(raw)
-            is JSONArray -> {
-                val first = raw.optJSONObject(0)
-                if (first != null && (first.has("cues") || first.has("items") || first.has("source") || first.has("src") || first.has("path") || first.has("file"))) {
-                    for (i in 0 until raw.length()) {
-                        val obj = raw.optJSONObject(i) ?: continue
-                        parseTrackObj(obj)
-                    }
-                } else {
-                    val cues = parseCuesArray(raw)
-                    if (cues.isNotEmpty()) out.add(SubtitleTrackIr(cues = cues))
-                }
-            }
-        }
-        return out
-    }
-
-    private fun buildSubtitleTrack(obj: JSONObject, cues: List<SubtitleCueIr>): SubtitleTrackIr {
-        val yFrac = when {
-            obj.has("yFraction") && !obj.isNull("yFraction") -> obj.optDouble("yFraction", 0.86)
-            obj.has("yPercent") && !obj.isNull("yPercent") -> {
-                val raw = obj.optDouble("yPercent", 86.0)
-                if (raw <= 1.0) raw else raw / 100.0
-            }
-            else -> 0.86
-        }.toFloat().coerceIn(0.08f, 0.96f)
-        return SubtitleTrackIr(
-            cues = cues,
-            fontSizePx = obj.optDouble("fontSizePx", obj.optDouble("fontSize", 44.0)).toFloat().coerceIn(16f, 180f),
-            colorArgb = parseColorArgb(obj.optString("color", ""), 0xFFFFFFFF.toInt()),
-            strokeColorArgb = parseColorArgb(obj.optString("strokeColor", ""), 0xD2000000.toInt()),
-            strokeWidthPx = obj.optDouble("strokeWidthPx", 5.0).toFloat().coerceIn(0f, 24f),
-            bgColorArgb = parseColorArgb(obj.optString("bgColor", ""), 0x9B000000.toInt()),
-            highlightColorArgb = parseColorArgb(obj.optString("highlightColor", ""), 0xFFFFE047.toInt()),
-            yFraction = yFrac,
-            bold = obj.optBoolean("bold", true),
-            karaoke = obj.optBoolean("karaoke", false) || cues.any { it.words.isNotEmpty() },
-        )
-    }
-
-    private fun parseCuesArray(arr: JSONArray?): List<SubtitleCueIr> {
+    private fun parseDuckWindows(arr: JSONArray?): List<LongRange> {
         if (arr == null) return emptyList()
-        val out = ArrayList<SubtitleCueIr>(arr.length())
+        val out = ArrayList<LongRange>(arr.length())
         for (i in 0 until arr.length()) {
-            val obj = arr.optJSONObject(i) ?: continue
-            val text = obj.optString("text", "").trim()
-            if (text.isEmpty()) continue
-            val startMs = obj.optLong("startMs", 0L).coerceAtLeast(0L)
-            val endMs = obj.optLong("endMs", startMs + 2000L).coerceAtLeast(startMs + 50L)
-            val words = ArrayList<SubtitleWordIr>()
-            obj.optJSONArray("words")?.let { wa ->
-                for (w in 0 until wa.length()) {
-                    val wo = wa.optJSONObject(w) ?: continue
-                    words.add(
-                        SubtitleWordIr(
-                            startMs = wo.optLong("startMs", startMs),
-                            endMs = wo.optLong("endMs", endMs),
-                            charStart = wo.optInt("charStart", 0),
-                            charEnd = wo.optInt("charEnd", text.length),
-                        ),
-                    )
-                }
-            }
-            out.add(SubtitleCueIr(startMs, endMs, text, words))
+            val o = arr.optJSONObject(i) ?: continue
+            val s = o.optLong("startMs", -1L)
+            val e = o.optLong("endMs", -1L)
+            if (s >= 0L && e > s) out.add(LongRange(s, e))
         }
         return out
-    }
-
-    private fun parseLottieJson(arr: JSONArray?, issues: MutableList<LintIssue>): List<LottieLayerIr> {
-        if (arr == null) return emptyList()
-        val out = ArrayList<LottieLayerIr>(arr.length())
-        for (i in 0 until arr.length()) {
-            val obj = arr.optJSONObject(i) ?: continue
-            val src = obj.optString("src", "").ifBlank {
-                obj.optString("path", "").ifBlank { obj.optString("source", "") }
-            }.trim()
-            if (src.isEmpty()) {
-                issues.add(LintIssue("error", "missing-lottie-src", "lottieOverlays[$i] 缺少 source/src/path。"))
-                continue
-            }
-            val explicitRect = parseRectJson(obj.optJSONObject("rect"))
-            val scale = obj.optDouble("scale", 1.0).toFloat().coerceIn(0.05f, 4f)
-            val anchorX: Float?
-            val anchorY: Float?
-            val rect: NormalizedRect
-            if (explicitRect != null) {
-                anchorX = null
-                anchorY = null
-                rect = explicitRect
-            } else {
-                // Media3 NDC anchor coordinates: x in [-1, 1] (0 = center, -1 = left, +1 = right),
-                // y in [-1, 1] (0 = center, -1 = bottom, +1 = top).
-                val ax = obj.optDouble("x", 0.0).toFloat().coerceIn(-1f, 1f)
-                val ay = obj.optDouble("y", 0.0).toFloat().coerceIn(-1f, 1f)
-                val w = obj.optDouble("w", obj.optDouble("width", scale.toDouble())).toFloat().coerceIn(0.05f, 4f)
-                val h = obj.optDouble("h", obj.optDouble("height", scale.toDouble())).toFloat().coerceIn(0.05f, 4f)
-                anchorX = ax
-                anchorY = ay
-                rect = NormalizedRect(
-                    x = ((ax + 1f) * 0.5f - w * 0.5f).coerceIn(0f, 1f),
-                    y = ((1f - ay) * 0.5f - h * 0.5f).coerceIn(0f, 1f),
-                    w = w,
-                    h = h,
-                )
-            }
-            out.add(
-                LottieLayerIr(
-                    src = src,
-                    startMs = obj.optLong("startMs", 0L).coerceAtLeast(0L),
-                    endMs = obj.optLong("endMs", -1L).takeIf { it > 0L },
-                    speed = obj.optDouble("speed", 1.0).toFloat().coerceIn(0.1f, 16f),
-                    rect = rect,
-                    anchorX = anchorX,
-                    anchorY = anchorY,
-                    scale = scale,
-                    opacity = obj.optDouble("opacity", 1.0).toFloat().coerceIn(0f, 1f),
-                ),
-            )
-        }
-        return out
-    }
-
-    private fun parseColorGradeJson(raw: Any?, issues: MutableList<LintIssue>): ColorGradeIr? {
-        return when (raw) {
-            is String -> {
-                val trimmed = raw.trim()
-                if (trimmed.isEmpty()) return null
-                resolveColorGradingPreset(trimmed).also {
-                    if (it == null) {
-                        issues.add(
-                            LintIssue(
-                                severity = "warning",
-                                rule = "unknown-color-grade",
-                                message = "未知的调色预设：'$trimmed'（支持 cinema / warm / warm-daylight / cool / cool-twilight / teal-orange / vivid / noir / vintage / film-fade），已忽略。",
-                            ),
-                        )
-                    }
-                }
-            }
-            is JSONObject -> {
-                val presetName = raw.optString("preset", "").trim()
-                val preset = if (presetName.isNotEmpty()) {
-                    resolveColorGradingPreset(presetName) ?: run {
-                        issues.add(
-                            LintIssue(
-                                severity = "warning",
-                                rule = "unknown-color-grade",
-                                message = "未知的调色预设：'$presetName'，已回退默认参数。",
-                            ),
-                        )
-                        ColorGradeIr()
-                    }
-                } else {
-                    ColorGradeIr()
-                }
-                ColorGradeIr(
-                    exposure = if (raw.has("exposure")) raw.optDouble("exposure", preset.exposure.toDouble()).toFloat() else preset.exposure,
-                    contrast = if (raw.has("contrast")) raw.optDouble("contrast", preset.contrast.toDouble()).toFloat() else preset.contrast,
-                    saturation = if (raw.has("saturation")) raw.optDouble("saturation", preset.saturation.toDouble()).toFloat() else preset.saturation,
-                    warmth = if (raw.has("warmth")) raw.optDouble("warmth", preset.warmth.toDouble()).toFloat() else preset.warmth,
-                    vignette = if (raw.has("vignette")) raw.optDouble("vignette", preset.vignette.toDouble()).toFloat() else preset.vignette,
-                    lutPath = raw.optString("lutPath", "").ifBlank { null },
-                )
-            }
-            else -> null
-        }
     }
 
     private fun parseRectJson(obj: JSONObject?): NormalizedRect? {
