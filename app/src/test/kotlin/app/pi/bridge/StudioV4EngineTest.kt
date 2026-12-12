@@ -111,7 +111,7 @@ class StudioV4EngineTest {
 
         // Mutating HTML content changes SHA-256 fingerprint deterministically
         val irChanged = StudioTimelineIr.compileHyperFramesHtml(
-            html.replace("Placeholder", "Updated"),
+            html.replace("Promo", "Promo v2"),
             baseDir = null,
             overrides = overrides,
         )
@@ -714,7 +714,7 @@ class StudioV4EngineTest {
         )
         val pGap = StudioSmartPlanner.evaluatePassthrough(leadGapIr, listOf(probe1080p()))
         assertFalse(pGap.canTransmuxVideo)
-        assertEquals("timeline_leading_gap", pGap.reason)
+        assertEquals("non_contiguous_timeline", pGap.reason)
     }
 
     @Test

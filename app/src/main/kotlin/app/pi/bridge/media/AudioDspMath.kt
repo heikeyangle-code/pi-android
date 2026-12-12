@@ -798,7 +798,10 @@ object AudioDspMath {
                 steadyVar += d * d
             }
             val steadyStd = sqrt(steadyVar / steadyLen)
-            if ((stdNovel < 1e-3 && meanNovel < 1e-3) || steadyMax < 0.25 || steadyStd < 0.04) {
+            // Flux is summed across fftSize/2 (512) log-compressed bins, so an unmodulated
+            // non-bin-centered sine wave produces ~0.3–0.8 total Hann side-lobe ripple while
+            // genuine musical transients exceed 10+. Gate steady-state novelty above that floor.
+            if ((stdNovel < 1e-3 && meanNovel < 1e-3) || steadyMax < 2.0 || steadyStd < 0.35) {
                 return BeatAnalysisResult(0.0, 0.0, emptyList(), emptyList())
             }
             val thresh = meanNovel + 1.15 * stdNovel
