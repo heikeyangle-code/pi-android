@@ -3,14 +3,14 @@
 <div align="center">
 <h1>Pi for Android</h1>
 <p><strong>A pocket AI workstation</strong> — zero-blur 120Hz offline reading, Dual-System Ubuntu + Native Termux, and a Media3 hardware + HyperFrames video studio</p>
-<p><sub>A third-party Android client built directly on the official Pi SDK (<code>@earendil-works/pi-coding-agent</code> 1.9.1). Not affiliated with the official Pi team.</sub></p>
+<p><sub>A third-party Android client built directly on the official Pi SDK (<code>@earendil-works/pi-coding-agent</code> 1.10.0). Not affiliated with the official Pi team.</sub></p>
 <p>
 <a href="https://github.com/heikeyangle-code/pi-android/releases/latest"><img src="https://img.shields.io/github/v/release/heikeyangle-code/pi-android?label=Release&style=flat-square" alt="Latest Release" /></a>
 <a href="https://github.com/heikeyangle-code/pi-android/releases"><img src="https://img.shields.io/github/downloads/heikeyangle-code/pi-android/total?label=Downloads&style=flat-square" alt="Total Downloads" /></a>
 <a href="https://github.com/heikeyangle-code/pi-android/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/heikeyangle-code/pi-android/ci.yml?branch=main&label=CI&style=flat-square" alt="CI Status" /></a>
 <a href="https://github.com/heikeyangle-code/pi-android/stargazers"><img src="https://img.shields.io/github/stars/heikeyangle-code/pi-android?label=Stars&style=flat-square" alt="GitHub Stars" /></a>
 <a href="LICENSE"><img src="https://img.shields.io/github/license/heikeyangle-code/pi-android?label=License&style=flat-square" alt="MIT License" /></a>
-<img src="https://img.shields.io/badge/Pi%20SDK-1.9.1-6366F1?style=flat-square" alt="Pi SDK 1.9.1" />
+<img src="https://img.shields.io/badge/Pi%20SDK-1.10.0-6366F1?style=flat-square" alt="Pi SDK 1.10.0" />
 <img src="https://img.shields.io/badge/Android-8.0%2B%20%7C%20arm64-4B5563?style=flat-square" alt="Android 8.0+ arm64" />
 </p>
 <p>
@@ -44,7 +44,7 @@ Most mobile AI tools force a compromise: either a thin cloud-chat wrapper with n
 - **Dual-System Architecture (Ubuntu 24.04 + Native Zero-Overhead Termux)**: Ships out of the box with a complete **Ubuntu 24.04 ARM64** environment (`PRoot` / `Proroot` / `TAWCROOT` / Root `Chroot`) **and** an optional one-tap **Built-in Native Bionic Termux Second System** that executes directly on the Android kernel with zero container translation overhead. Strictly isolated homes and package managers, unified `/sdcard` and Android Hardware Bridge access.
 - **Media3 Hardware Pipeline + HyperFrames Studio**: Clean architectural separation — **Media3** focuses strictly on fast, rock-solid low-level media work (lossless passthrough cutting/concat, `<video>` hardware decode, multi-track audio mixing/fades/ducking, zero-copy system WebView OES overlay, and `MediaCodec` hardware encoding), while **HyperFrames (HTML/CSS/SVG/GSAP/Lottie/WebGL + 456 bundled offline components + 19 offline SFX MP3s)** handles all typography, captions, transitions, color styling, and motion using standard Web capabilities — **0 prompt tokens when disabled**.
 - **Zero-Blur 120Hz Native UI & Navigation 3**: Heavy real-time GPU blur is gone in favor of crisp 120Hz scrolling, a unified floating composer, hierarchical Steer / Follow-up queue tray, and **AndroidX Navigation 3** dual-page Predictive Back gestures.
-- **Official Pi 1.9.1 Minimalist Core**: Runs `@earendil-works/pi-coding-agent` 1.9.1 directly without opinionated bloat (no forced sub-agents or hardcoded web search), staying 100% compatible with upstream extensions, skills, themes, MCP servers, and `~/.pi` layouts.
+- **Official Pi 1.10.0 Minimalist Core**: Runs `@earendil-works/pi-coding-agent` 1.10.0 directly without opinionated bloat (no forced sub-agents or hardcoded web search), staying 100% compatible with upstream extensions, skills, themes, MCP servers, and `~/.pi` layouts.
 
 ---
 
@@ -106,8 +106,8 @@ Offline rendering for Markdown, tables, **MathJax 4** equations, **Mermaid 12** 
 
 <picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/f1-reading-en-dark.webp" /><source media="(prefers-color-scheme: light)" srcset="docs/assets/f1-reading-en-light.webp" /><img src="docs/assets/f1-reading-en-light.webp" alt="Offline MathJax equations, Mermaid diagrams, syntax-highlighted code, and full-screen Copy Studio" width="100%" /></picture>
 
-### Your Models, Your History (Powered by Pi SDK 1.9.1)
-Sign in with OAuth subscription accounts (showing `signedInLabel` account badges), API keys, or any OpenAI / Anthropic / Gemini (including **`google-interactions`**) gateway. One-tap **Fetch Models** preserves upstream `reasoning_levels` / `thinkingLevelMap` across all 7 thinking tiers (`off` → `xhigh`/`max`), with **model `label` / `rank` search & stable rank sorting**, dynamic system-prompt model identity (Pi 1.9.1), `/tree` session branching, and local JSONL storage.
+### Your Models, Your History (Powered by Pi SDK 1.10.0)
+Sign in with OAuth subscription accounts (showing `signedInLabel` account badges), API keys, or any OpenAI / Anthropic / Gemini (including **`google-interactions`**) gateway. One-tap **Fetch Models** preserves upstream `reasoning_levels` / `thinkingLevelMap` across all 7 thinking tiers (`off` → `xhigh`/`max`), with **model `label` / `rank` search & stable rank sorting**, dynamic system-prompt model identity (Pi 1.10.0), `/tree` session branching, and local JSONL storage.
 
 <picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/f2-models-en-dark.webp" /><source media="(prefers-color-scheme: light)" srcset="docs/assets/f2-models-en-light.webp" /><img src="docs/assets/f2-models-en-light.webp" alt="Model and provider picker, thinking depth and context ring controls, and /tree session branching" width="100%" /></picture>
 
@@ -120,7 +120,7 @@ Pick any folder so the agent can inspect files, edit code with word-level inline
 
 ## Minimalist Core, Full Pi Ecosystem & Virtual TUI
 
-Running the official `@earendil-works/pi-coding-agent` 1.9.1 SDK directly keeps the core lean (no bundled sub-agents or rigid web-search workflows) while staying 100% compatible with upstream extensions, skills, prompt templates, theme JSONs, keybindings, MCP servers, and Code Mode. Desktop terminal extensions render cleanly on phones via the **Virtual TUI** (80-column desktop floor with smooth horizontal scroll, edge fade, clickable links, and extracted quick-action chips).
+Running the official `@earendil-works/pi-coding-agent` 1.10.0 SDK directly keeps the core lean (no bundled sub-agents or rigid web-search workflows) while staying 100% compatible with upstream extensions, skills, prompt templates, theme JSONs, keybindings, MCP servers, and Code Mode. Desktop terminal extensions render cleanly on phones via the **Virtual TUI** (80-column desktop floor with smooth horizontal scroll, edge fade, clickable links, and extracted quick-action chips).
 
 <picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/f4-ecosystem-en-dark.webp" /><source media="(prefers-color-scheme: light)" srcset="docs/assets/f4-ecosystem-en-light.webp" /><img src="docs/assets/f4-ecosystem-en-light.webp" alt="Extensions and skills management alongside MCP servers and Code Mode orchestration" width="100%" /></picture>
 
@@ -178,7 +178,7 @@ No. Both systems maintain strictly separate roots, environment variables, packag
 <details>
 <summary>3. Why aren't web search or sub-agents built in?</summary>
 
-Pi for Android follows Pi's minimalist philosophy: no forced sub-agents or bloated built-in workflows wasting context tokens. Because it runs the official `@earendil-works/pi-coding-agent` 1.9.1 SDK directly, install any upstream Pi extension, skill, or MCP — or ask the AI right inside chat to find, install, or write one for you (and opt into `web_browser` whenever you need a live hardware browser).
+Pi for Android follows Pi's minimalist philosophy: no forced sub-agents or bloated built-in workflows wasting context tokens. Because it runs the official `@earendil-works/pi-coding-agent` 1.10.0 SDK directly, install any upstream Pi extension, skill, or MCP — or ask the AI right inside chat to find, install, or write one for you (and opt into `web_browser` whenever you need a live hardware browser).
 
 </details>
 
@@ -236,7 +236,7 @@ flowchart TB
     B["Offline Render Pipeline (GFM · MathJax 4 · Mermaid 12) · Virtual TUI · Multi-Tab PTY · Native Viewers (PDF/SVG/ZIP/HTML/ExoPlayer)"]
     C["Typed JSONL Frame Protocol (seq · epoch · backpressure)"]
     D["Node.js SDK Host (host.bundle.mjs + builtin:pi-android-bridge)"]
-    E["Official @earendil-works/pi-coding-agent 1.9.1 SDK"]
+    E["Official @earendil-works/pi-coding-agent 1.10.0 SDK"]
     F1["System 1: Ubuntu 24.04 ARM64 / Node 24\n(PRoot · Proroot · TAWCROOT · Root Chroot)"]
     F2["System 2: Built-in Native Bionic Termux\nZero Container Overhead · 16-Byte ELF Relocation · pimedia CLI"]
     G["Android Native Hardware Bridge (127.0.0.1 · 256-bit Bearer · Audit Log)\n3-Tier PiStudioEngine (Media3 Passthrough / Hardware AV / HyperFrames WebView OES + 456 Offline Components) · WebView Browser · MediaStore · Shizuku UserService"]

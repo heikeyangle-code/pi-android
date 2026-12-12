@@ -349,9 +349,23 @@ const UBUNTU_PORTS = "https://ports.ubuntu.com/ubuntu-ports";
  *  3. **导出统计 / MCP / TUI 缺陷修复原生继承**：`/export` 与 `/share` 头部补齐 `toolResult` / `usage` / `compaction` / `branch_summary`
  *     的 Token 与费用统计（#12762）、`pi-mcp` stdio 服务端关闭增加 2.5s 超时（#12749）、`pi-tui` CJK 宽度加速（#12869）及 Bun shebang 保留均原生继承。
  *  4. **契约与许可证核查**：`tools/sdk-host/contract.mjs`、`tools/sdk-host/test.mjs`（bundle / `--no-bundle` / `--scandir-fix`）全绿；
- *     v1.9.1 根 `LICENSE` 与 v1.9.0 逐字节一致（sha256 `4780a6e9…`），13 个无随包许可文件依赖清单结构不变（8 个 `@earendil-works/*` 同步至 `1.9.1`，3 个 `@aws-sdk/*` 维持 `3.972.91 / 3.972.96 / 3.998.7`）。
+ * ## 1.9.1 → 1.10.0 升级审计结论（2026-12-12）
+ *  1. **契约与静态面零破坏**：`settings-schema.js`、`settings-manager.{d.ts,js}`、`theme/{dark,light}.json`、
+ *     `theme.js`、`slash-commands.js`、`cli/args.js`、内置工具/渲染器、`image-resize-core.js`、
+ *     `project-trust.js`、`session-manager.d.ts`、`rpc-types.d.ts`、`pi-mcp`、`pi-agent-core` 全部逐字节未变；
+ *     `tools/sdk-host/contract.mjs`（含 `DEFAULT_KEYBINDINGS_CONFIG` 同步校验）100% PASS。
+ *  2. **新模型与思考档位原生透传**：
+ *     - 新增 `gpt-6.3-astra`（`openai` / `openai-codex`，隐藏 `off` / `minimal`）；
+ *     - `llama.cpp` 聊天模板按 `chat_template_caps.reasoning_effort_levels` 自动推导精确思考档位（如 Qwen3.8 的 `low`/`medium`/`xhigh`）并支持服务侧 `reasoning=off` 时按档位开启推理；
+ *     - 宿主 `commands/model.mjs` 直接调用 `pi-ai/dist/models.js#getSupportedThinkingLevels` 与 `session.getAvailableThinkingLevels()`，App 思考深度选择器与逐模型档位配置零改动即完整兼容。
+ *  3. **Pending Namespace 非阻塞 Codemode / MCP、提示词模型身份与缓存命中修复原生继承**：
+ *     - 新增 `pi.registerPendingNamespace()` / `pi.getPendingNamespaces()`，未就绪 MCP 服务器不再阻塞 codemode 启动；内置扩展 `pi-android-bridge` 同步注册全部工具，不受 `codemode.reachesTools` 返回 `[]` 的影响；
+ *     - 修复切模型后扩展 `before_agent_start` / `getSystemPromptOptions()` 仍拿到旧模型身份的问题；
+ *     - 修复 `cache-stats.js` 遇到返回模型名与配置名不一致（如 `claude-opus-5.5` vs `claude-opus-5-5`）误报模型切换缓存未命中的问题；
+ *     - 修复软链/大小写导致的 `AGENTS.md` 与扩展重复加载，以及 Qwen Token Plan 思考切换和 `pi-tui` 长对话渲染加速（`SEGMENT_RESET` 仅增量导出，兼容 `surfaces.mjs`）。
+ *  4. **许可证核查**：v1.10.0 根 `LICENSE` 与 v1.9.1 逐字节一致（sha256 `4780a6e9…`），121 个依赖包许可证缺口结构不变，引擎锁文件与许可证清单同步刷新。
  */
-const PI_VERSION = "1.9.1";
+const PI_VERSION = "1.10.0";
 
 /**
  * proroot — the optional second container runtime, and the only artifact here whose

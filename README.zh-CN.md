@@ -3,7 +3,7 @@
 <div align="center">
 <h1>Pi for Android</h1>
 <p><strong>装在口袋里的全能 AI 工作站</strong>：零模糊 120Hz 优雅阅读 · Ubuntu + 原生 Termux 双系统 · Media3 硬件管线 + HyperFrames 创作引擎</p>
-<p><sub>基于官方 Pi SDK（<code>@earendil-works/pi-coding-agent</code> 1.9.1）构建的第三方 Android 客户端，非官方出品。</sub></p>
+<p><sub>基于官方 Pi SDK（<code>@earendil-works/pi-coding-agent</code> 1.10.0）构建的第三方 Android 客户端，非官方出品。</sub></p>
 <p>
 <a href="https://github.com/heikeyangle-code/pi-android/releases/latest"><img src="https://img.shields.io/github/v/release/heikeyangle-code/pi-android?label=%E6%9C%80%E6%96%B0%E7%89%88%E6%9C%AC&style=flat-square" alt="最新版本" /></a>
 <a href="https://github.com/heikeyangle-code/pi-android/releases"><img src="https://img.shields.io/github/downloads/heikeyangle-code/pi-android/total?label=%E4%B8%8B%E8%BD%BD%E9%87%8F&style=flat-square" alt="总下载量" /></a>
@@ -11,7 +11,7 @@
 <a href="https://github.com/heikeyangle-code/pi-android/stargazers"><img src="https://img.shields.io/github/stars/heikeyangle-code/pi-android?label=Stars&style=flat-square" alt="GitHub Stars" /></a>
 <a href="#社区与-qq-交流群"><img src="https://img.shields.io/badge/QQ%E4%BA%A4%E6%B5%81%E7%BE%A4-1136663743-12B7F5?style=flat-square&logo=tencentqq&logoColor=white" alt="QQ 交流群 1136663743" /></a>
 <a href="LICENSE"><img src="https://img.shields.io/github/license/heikeyangle-code/pi-android?label=%E8%AE%B8%E5%8F%AF%E8%AF%81&style=flat-square" alt="MIT 许可证" /></a>
-<img src="https://img.shields.io/badge/Pi%20SDK-1.9.1-6366F1?style=flat-square" alt="Pi SDK 1.9.1" />
+<img src="https://img.shields.io/badge/Pi%20SDK-1.10.0-6366F1?style=flat-square" alt="Pi SDK 1.10.0" />
 <img src="https://img.shields.io/badge/Android-8.0%2B%20%7C%20arm64-4B5563?style=flat-square" alt="支持 Android 8.0 及以上 arm64 设备" />
 </p>
 <p>
@@ -45,7 +45,7 @@
 - **双系统架构（Ubuntu 24.04 + 原生 Termux）**：既开箱内置完整的 **Ubuntu 24.04 ARM64**（支持 `PRoot` / `Proroot` / `TAWCROOT` / Root `Chroot` 四引擎），又可选一键启用**内置原生 Bionic Termux 第二系统**——零容器系统调用翻译开销，原生内核直跑，双系统目录与包管理完全隔离，同时无缝共享 `/sdcard` 与安卓原生硬件桥接。
 - **Media3 硬件管线 + HyperFrames 创作引擎**：分工清晰、告别在剪辑器里手搓特效——**Media3** 专心负责最稳最快的底层能力（无损直通剪辑、`<video>` 硬解码、多轨音频混音/淡入淡出/自动避让、系统 WebView 零拷贝 OES 叠层与 `MediaCodec` 硬编码）；所有复杂视觉、字幕、排版、转场与动效统一交给 **HyperFrames（HTML/CSS/SVG/GSAP/Lottie/WebGL + 456 个内置离线组件 + 19 个离线音效）**，全程芯片硬编，默认关闭 **0 Token 占用**。
 - **零模糊 120Hz 原生界面 & Navigation 3**：全面清理高耗电实时 GPU 模糊，配合 **AndroidX Navigation 3** 双页预测返回手势、一体式悬浮输入条与层级化 Steer / Follow-up 排队托盘，旗舰机与中端机同样丝滑跟手。
-- **官方 Pi 1.9.1 极简内核，完整生态互通**：直调 `@earendil-works/pi-coding-agent` 1.9.1 SDK，克制不臃肿——**不内置**强绑定子代理或自带搜索，100% 兼容上游扩展、技能、主题、MCP 与 `~/.pi` 配置；需要什么能力，直接装社区包或让 AI 在聊天里现场帮你写。
+- **官方 Pi 1.10.0 极简内核，完整生态互通**：直调 `@earendil-works/pi-coding-agent` 1.10.0 SDK，克制不臃肿——**不内置**强绑定子代理或自带搜索，100% 兼容上游扩展、技能、主题、MCP 与 `~/.pi` 配置；需要什么能力，直接装社区包或让 AI 在聊天里现场帮你写。
 
 ---
 
@@ -107,8 +107,8 @@ flowchart LR
 
 <picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/f1-reading-zh-dark.webp" /><source media="(prefers-color-scheme: light)" srcset="docs/assets/f1-reading-zh-light.webp" /><img src="docs/assets/f1-reading-zh-light.webp" alt="Pi for Android 离线富渲染界面：MathJax 数学公式、Mermaid 流程图、代码高亮与全屏划选复制工作台" width="100%" /></picture>
 
-### 你的模型，你的历史（升级至 Pi SDK 1.9.1）
-支持订阅账号 OAuth 直接登录（展示账户 `signedInLabel` 标识）、API Key，以及任意自建 OpenAI / Anthropic / Gemini（含最新 **`google-interactions`** API）兼容中转；一键 **Fetch Models** 保留上游 `reasoning_levels` / `thinkingLevelMap`（支持 `off` 到 `xhigh` / `max` 全 7 档思考深度），支持 **模型 `label` / `rank` 智能排序与检索**、自动跟随模型身份的系统提示词分区（Pi 1.9.1）、`/tree` 会话分支树与纯本机 JSONL 存档。
+### 你的模型，你的历史（升级至 Pi SDK 1.10.0）
+支持订阅账号 OAuth 直接登录（展示账户 `signedInLabel` 标识）、API Key，以及任意自建 OpenAI / Anthropic / Gemini（含最新 **`google-interactions`** API）兼容中转；一键 **Fetch Models** 保留上游 `reasoning_levels` / `thinkingLevelMap`（支持 `off` 到 `xhigh` / `max` 全 7 档思考深度），支持 **模型 `label` / `rank` 智能排序与检索**、自动跟随模型身份的系统提示词分区（Pi 1.10.0）、`/tree` 会话分支树与纯本机 JSONL 存档。
 
 <picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/f2-models-zh-dark.webp" /><source media="(prefers-color-scheme: light)" srcset="docs/assets/f2-models-zh-light.webp" /><img src="docs/assets/f2-models-zh-light.webp" alt="模型与供应商管理、思考深度与上下文用量控制以及会话分支树界面" width="100%" /></picture>
 
@@ -121,7 +121,7 @@ flowchart LR
 
 ## 极简核心，完整兼容 Pi 生态与虚拟 TUI
 
-底层直接运行官方 `@earendil-works/pi-coding-agent` 1.9.1 SDK：不强加冗余默认工作流，100% 兼容上游扩展、技能、提示模板、主题 JSON、快捷键配置、MCP 服务器与 Code Mode。桌面端 Pi 扩展绘制的字符面板与状态栏会通过**移动虚拟 TUI** 无损映射到手机屏幕（保留 80 列桌面布局下限 + 边缘渐隐横向滑动 + 触控链接与快捷按键芯片）。
+底层直接运行官方 `@earendil-works/pi-coding-agent` 1.10.0 SDK：不强加冗余默认工作流，100% 兼容上游扩展、技能、提示模板、主题 JSON、快捷键配置、MCP 服务器与 Code Mode。桌面端 Pi 扩展绘制的字符面板与状态栏会通过**移动虚拟 TUI** 无损映射到手机屏幕（保留 80 列桌面布局下限 + 边缘渐隐横向滑动 + 触控链接与快捷按键芯片）。
 
 <picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/f4-ecosystem-zh-dark.webp" /><source media="(prefers-color-scheme: light)" srcset="docs/assets/f4-ecosystem-zh-light.webp" /><img src="docs/assets/f4-ecosystem-zh-light.webp" alt="官方 Pi 扩展与技能管理界面以及 MCP 工具服务器与 Code Mode 编排视图" width="100%" /></picture>
 
@@ -199,7 +199,7 @@ flowchart LR
 <details>
 <summary>3. 为什么没有内置网络搜索、子代理等功能？</summary>
 
-应用遵循 Pi 的极简哲学：**不内置**强绑定子代理或默认搜索工作流，避免无关工具白白挤占上下文 Token。由于 100% 兼容上游 `@earendil-works/pi-coding-agent` 1.9.1 生态，需要任何功能时直接装上游扩展 / 技能 / MCP，或者直接在聊天里让 AI 帮你装、帮你写即可；需要浏览动态网页时也可按需开启内置的 `web_browser` 硬件浏览器。
+应用遵循 Pi 的极简哲学：**不内置**强绑定子代理或默认搜索工作流，避免无关工具白白挤占上下文 Token。由于 100% 兼容上游 `@earendil-works/pi-coding-agent` 1.10.0 生态，需要任何功能时直接装上游扩展 / 技能 / MCP，或者直接在聊天里让 AI 帮你装、帮你写即可；需要浏览动态网页时也可按需开启内置的 `web_browser` 硬件浏览器。
 
 </details>
 
@@ -257,7 +257,7 @@ flowchart TB
     B["离线渲染管线（GFM · MathJax 4 · Mermaid 12）· 虚拟 TUI · 多标签 PTY 终端 · 原生预览（PDF/SVG/ZIP/HTML/ExoPlayer）"]
     C["强类型 JSONL 帧协议（seq · epoch · backpressure）"]
     D["Node.js SDK 宿主（host.bundle.mjs + builtin:pi-android-bridge）"]
-    E["官方 @earendil-works/pi-coding-agent 1.9.1 SDK"]
+    E["官方 @earendil-works/pi-coding-agent 1.10.0 SDK"]
     F1["系统 1：Ubuntu 24.04 ARM64 / Node 24\n(PRoot · Proroot · TAWCROOT · Root Chroot)"]
     F2["系统 2：内置原生 Bionic Termux\n零容器开销 · 16 字节 ELF 重定位 · pimedia CLI"]
     G["Android 原生硬件桥接（127.0.0.1 · 256-bit Bearer · 审计日志）\nPiStudioEngine 3 层管线 (Media3 无损直通 / 硬件音视频 / HyperFrames WebView OES + 456 离线组件) · WebView Browser · MediaStore · Shizuku UserService"]

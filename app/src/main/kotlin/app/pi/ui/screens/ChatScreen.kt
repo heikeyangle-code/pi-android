@@ -2094,7 +2094,7 @@ internal fun ChatBody(
                     val latestRecentPromptsRef = rememberUpdatedState(recentPrompts)
                     val latestThinkingLevelsEmptyRef = rememberUpdatedState(state.meta.thinkingLevels.isEmpty())
                     val latestPerformComposer = rememberUpdatedState<(ChatAction) -> Unit> { perform(it) }
-                    val latestPickCommand = rememberUpdatedState<(app.pi.protocol.SlashCommand, String) -> Unit> { cmd, args -> pick(cmd, args) }
+                    val latestPickCommand = rememberUpdatedState<(PiSlashCommand, String) -> Unit> { cmd, args -> pick(cmd, args) }
                     val latestReArmTail = rememberUpdatedState<() -> Unit> { reArmTail() }
                     val latestDismissKeys = rememberUpdatedState<() -> Unit> { dismissKeys() }
                     val latestFirstInteractiveKey = rememberUpdatedState(firstInteractivePanel?.key)
@@ -2274,7 +2274,10 @@ internal fun ChatBody(
                     val stableOnOpenExtensions = remember { { widgetsInspectorOpen = true } }
                     val stableOnQuickInteractExtension = remember(firstInteractivePanel != null) {
                         if (firstInteractivePanel != null) {
-                            { latestFirstInteractiveKey.value?.let { interactingWidgetKey = it } }
+                            {
+                                val key = latestFirstInteractiveKey.value
+                                if (key != null) interactingWidgetKey = key
+                            }
                         } else {
                             null
                         }

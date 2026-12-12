@@ -172,7 +172,7 @@ object PiStudioEngine {
             ?: spec.optJSONObject("output")?.let { o -> o.optString("path", "").takeIf { !o.isNull("path") && it.isNotBlank() } }
             ?: spec.optString("output", "").takeIf { !spec.isNull("output") && it.isNotBlank() && !it.trim().startsWith("{") }
         val resolvedContainer = PiMuxerFactory.resolveContainer(
-            requestedContainer = if (resolvedIr.hasExplicitContainer) resolvedIr.container else null,
+            rawContainer = if (resolvedIr.hasExplicitContainer) resolvedIr.container else null,
             outputPath = rawOutPathForContainer,
         )
         if (resolvedContainer.id != resolvedIr.container) {
