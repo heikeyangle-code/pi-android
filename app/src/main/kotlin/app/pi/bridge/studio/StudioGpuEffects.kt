@@ -1,6 +1,7 @@
 package app.pi.bridge.studio
 
 import android.content.Context
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
@@ -14,8 +15,10 @@ import android.opengl.GLES20
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.Looper
+import android.util.DisplayMetrics
 import android.view.Surface
 import android.view.View
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
@@ -80,7 +83,11 @@ void main() {
     private const val OES_COMPOSITE_FRAG_SHADER = """
 #version 100
 #extension GL_OES_EGL_image_external : require
+#ifdef GL_FRAGMENT_PRECISION_HIGH
+precision highp float;
+#else
 precision mediump float;
+#endif
 uniform sampler2D uTexSampler;
 uniform samplerExternalOES uOverlaySampler;
 uniform mat4 uOverlayMatrix;
@@ -113,6 +120,13 @@ void main() {
 
     // ----------------------------------------- Zero-Copy WebView OES Overlay ----
 
+    internal fun create160DpiContext(ctx: Context): Context = runCatching {
+        val cfg = Configuration(ctx.resources.configuration).apply {
+            densityDpi = DisplayMetrics.DENSITY_MEDIUM
+        }
+        ctx.createConfigurationContext(cfg)
+    }.getOrDefault(ctx)
+
     class WebViewOesCompositeEffect(
         private val html: String,
         private val baseDir: File?,
@@ -124,11 +138,12 @@ void main() {
         private val staticFadeInMs: Long = 0L,
         private val staticFadeOutMs: Long = 0L,
         private val transparentBackground: Boolean = true,
+        private val requestCwd: String? = MediaPathResolver.currentRequestCwd(),
     ) : GlEffect {
 
         override fun toGlShaderProgram(context: Context, useHdr: Boolean): GlShaderProgram {
             val appContext = context.applicationContext
-            val capturedCwd = MediaPathResolver.currentRequestCwd()
+            val capturedCwd = requestCwd ?: MediaPathResolver.currentRequestCwd()
             return object : BaseGlShaderProgram(useHdr, 2) {
                 private val mainHandler = Handler(Looper.getMainLooper())
                 // Dedicated callback thread prevents SurfaceTexture.onFrameAvailable from stalling
@@ -150,6 +165,7 @@ void main() {
                 }
                 private val frameAvailable = AtomicBoolean(false)
                 private val frameLock = Object()
+                private val renderProcessDead = AtomicBoolean(false)
                 private val webViewRef = AtomicReference<WebView?>(null)
                 private val virtualDisplayRef = AtomicReference<VirtualDisplay?>(null)
                 private val presentationRef = AtomicReference<android.app.Presentation?>(null)
@@ -190,6 +206,89 @@ void main() {
                     val baseUrl = "https://${WebViewLocalMediaResponder.LOCAL_ASSET_DOMAIN}${WebViewLocalMediaResponder.LOCAL_ASSET_PREFIX}index.html"
                     val preparedHtml = injectDeterministicClockShim(html, authoredWidth, authoredHeight, w, h, transparentBackground)
 
+                    fun createConfiguredWebView(hostCtx: Context, software: Boolean): WebView =
+                        WebView(hostCtx).apply {
+                            setBackgroundColor(if (transparentBackground) Color.TRANSPARENT else Color.BLACK)
+                            if (software) setInitialScale(100)
+                            settings.javaScriptEnabled = true
+                            settings.domStorageEnabled = true
+                            settings.mediaPlaybackRequiresUserGesture = false
+                            settings.allowFileAccess = false
+                            settings.allowContentAccess = false
+                            settings.useWideViewPort = true
+                            settings.loadWithOverviewMode = false
+                            settings.cacheMode = WebSettings.LOAD_NO_CACHE
+                            settings.textZoom = 100
+                            settings.offscreenPreRaster = true
+                            setLayerType(
+                                if (software) View.LAYER_TYPE_SOFTWARE else View.LAYER_TYPE_HARDWARE,
+                                null,
+                            )
+                            webViewClient = object : WebViewClient() {
+                                override fun shouldInterceptRequest(
+                                    view: WebView?,
+                                    request: WebResourceRequest?,
+                                ): WebResourceResponse? {
+                                    val req = request ?: return null
+                                    return WebViewLocalMediaResponder.intercept(ctx, req, baseDir, allowLocalMedia = true, requestCwd = capturedCwd)
+                                }
+
+                                override fun onRenderProcessGone(
+                                    view: WebView?,
+                                    detail: RenderProcessGoneDetail?,
+                                ): Boolean {
+                                    renderProcessDead.set(true)
+                                    if (view != null && webViewRef.compareAndSet(view, null)) {
+                                        runCatching { view.destroy() }
+                                    }
+                                    loadError.compareAndSet(
+                                        null,
+                                        IllegalStateException("WebView render process exited (didCrash=${detail?.didCrash() == true})"),
+                                    )
+                                    readyLatch.countDown()
+                                    return true
+                                }
+
+                                override fun onPageFinished(view: WebView?, url: String?) {
+                                    // Wait for webfonts, images, and HyperFrames buildReady (bounded at 2.5s)
+                                    // so frame 0 never captures missing fonts or unloaded assets.
+                                    val targetView = view ?: run {
+                                        readyLatch.countDown()
+                                        return
+                                    }
+                                    val signaled = AtomicBoolean(false)
+                                    fun done() {
+                                        if (signaled.compareAndSet(false, true)) {
+                                            readyLatch.countDown()
+                                        }
+                                    }
+                                    targetView.postDelayed({ done() }, 2500L)
+                                    targetView.evaluateJavascript(
+                                        "(function(){try{window.__piStudioWaitReady&&window.__piStudioWaitReady();}catch(e){}})();",
+                                    ) {
+                                        val poll = object : Runnable {
+                                            var tries = 0
+                                            override fun run() {
+                                                if (signaled.get() || renderProcessDead.get() || tries >= 50) {
+                                                    done()
+                                                    return
+                                                }
+                                                tries++
+                                                targetView.evaluateJavascript("window.__piStudioAssetsReady === true ? '1' : '0'") { res ->
+                                                    if (res?.contains("1") == true) {
+                                                        targetView.postDelayed({ done() }, 16L)
+                                                    } else {
+                                                        targetView.postDelayed(this, 40L)
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        targetView.postDelayed(poll, 32L)
+                                    }
+                                }
+                            }
+                        }
+
                     mainHandler.post {
                         try {
                             val dm = ctx.getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager
@@ -207,104 +306,40 @@ void main() {
                                 activity != null && !activity.isFinishing && !activity.isDestroyed -> activity
                                 else -> null
                             }
-                            val hostContext: Context = if (vd != null && presContext != null) {
+                            var wv: WebView
+                            if (vd != null && presContext != null) {
                                 virtualDisplayRef.set(vd)
-                                presContext.createDisplayContext(vd.display)
-                            } else {
-                                vd?.release()
-                                useSoftwareCanvasFallback = true
-                                ctx
-                            }
-
-                            val wv = WebView(hostContext).apply {
-                                setBackgroundColor(if (transparentBackground) Color.TRANSPARENT else Color.BLACK)
-                                settings.javaScriptEnabled = true
-                                settings.domStorageEnabled = true
-                                settings.mediaPlaybackRequiresUserGesture = false
-                                settings.allowFileAccess = false
-                                settings.allowContentAccess = false
-                                settings.useWideViewPort = true
-                                settings.loadWithOverviewMode = false
-                                settings.cacheMode = WebSettings.LOAD_NO_CACHE
-                                settings.textZoom = 100
-                                settings.offscreenPreRaster = true
-                                setLayerType(
-                                    if (useSoftwareCanvasFallback) View.LAYER_TYPE_SOFTWARE else View.LAYER_TYPE_HARDWARE,
-                                    null,
-                                )
-                                webViewClient = object : WebViewClient() {
-                                    override fun shouldInterceptRequest(
-                                        view: WebView?,
-                                        request: WebResourceRequest?,
-                                    ): WebResourceResponse? {
-                                        val req = request ?: return null
-                                        return WebViewLocalMediaResponder.intercept(ctx, req, baseDir, allowLocalMedia = true, requestCwd = capturedCwd)
-                                    }
-
-                                    override fun onPageFinished(view: WebView?, url: String?) {
-                                        // Wait for webfonts, images, and HyperFrames buildReady (bounded at 2.5s)
-                                        // so frame 0 never captures missing fonts or unloaded assets.
-                                        val targetView = view ?: run {
-                                            readyLatch.countDown()
-                                            return
-                                        }
-                                        val signaled = AtomicBoolean(false)
-                                        fun done() {
-                                            if (signaled.compareAndSet(false, true)) {
-                                                readyLatch.countDown()
-                                            }
-                                        }
-                                        targetView.postDelayed({ done() }, 2500L)
-                                        targetView.evaluateJavascript(
-                                            "(function(){try{window.__piStudioWaitReady&&window.__piStudioWaitReady();}catch(e){}})();",
-                                        ) {
-                                            val poll = object : Runnable {
-                                                var tries = 0
-                                                override fun run() {
-                                                    if (signaled.get() || tries >= 50) {
-                                                        done()
-                                                        return
-                                                    }
-                                                    tries++
-                                                    targetView.evaluateJavascript("window.__piStudioAssetsReady === true ? '1' : '0'") { res ->
-                                                        if (res?.contains("1") == true) {
-                                                            targetView.postDelayed({ done() }, 16L)
-                                                        } else {
-                                                            targetView.postDelayed(this, 40L)
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                            targetView.postDelayed(poll, 32L)
-                                        }
-                                    }
-                                }
-                            }
-                            webViewRef.set(wv)
-
-                            if (vd != null && presContext != null && !useSoftwareCanvasFallback) {
+                                val displayCtx = presContext.createDisplayContext(vd.display)
+                                val hwWv = createConfiguredWebView(displayCtx, software = false)
                                 val pres = object : android.app.Presentation(presContext, vd.display) {
                                     override fun onCreate(savedInstanceState: android.os.Bundle?) {
                                         super.onCreate(savedInstanceState)
                                         window?.setBackgroundDrawableResource(android.R.color.transparent)
-                                        setContentView(wv, android.view.ViewGroup.LayoutParams(w, h))
+                                        setContentView(hwWv, android.view.ViewGroup.LayoutParams(w, h))
                                     }
                                 }
                                 presentationRef.set(pres)
-                                try {
+                                wv = try {
                                     pres.show()
+                                    hwWv
                                 } catch (_: Throwable) {
                                     useSoftwareCanvasFallback = true
                                     runCatching { pres.dismiss() }
                                     presentationRef.set(null)
+                                    runCatching { hwWv.destroy() }
                                     runCatching { virtualDisplayRef.getAndSet(null)?.release() }
-                                    wv.setLayerType(View.LAYER_TYPE_SOFTWARE, null)
-                                    layoutSoftwareWebView(wv, w, h)
+                                    createConfiguredWebView(create160DpiContext(ctx), software = true).also { swWv ->
+                                        layoutSoftwareWebView(swWv, w, h)
+                                    }
                                 }
                             } else {
-                                layoutSoftwareWebView(wv, w, h)
+                                vd?.release()
+                                useSoftwareCanvasFallback = true
+                                wv = createConfiguredWebView(create160DpiContext(ctx), software = true).also { swWv ->
+                                    layoutSoftwareWebView(swWv, w, h)
+                                }
                             }
-
+                            webViewRef.set(wv)
                             wv.loadDataWithBaseURL(baseUrl, preparedHtml, "text/html", "UTF-8", null)
                         } catch (t: Throwable) {
                             loadError.set(t)
@@ -353,12 +388,17 @@ void main() {
                 }
 
                 private fun waitJsFrame(targetMs: Long) {
+                    if (renderProcessDead.get()) return
                     val wv = webViewRef.get() ?: return
                     val jsLatch = CountDownLatch(1)
                     synchronized(frameLock) {
                         frameAvailable.set(false)
                     }
                     mainHandler.post {
+                        if (renderProcessDead.get()) {
+                            jsLatch.countDown()
+                            return@post
+                        }
                         val js = "window.__piStudioSeek && window.__piStudioSeek($targetMs);"
                         wv.evaluateJavascript(js) { hasPending ->
                             val hasAsyncWork = hasPending?.contains("2") == true
@@ -669,9 +709,13 @@ body{margin:0;padding:0;width:${authoredW}px;height:${authoredH}px;overflow:hidd
     try { if (typeof window.__hyperframesSeek === 'function') window.__hyperframesSeek(ms); } catch(e){}
     try { if (typeof window.seekTo === 'function') window.seekTo(sec); } catch(e){}
     try {
-      var vids = document.querySelectorAll('video');
-      for (var v = 0; v < vids.length; v++) {
-        vids[v].style.visibility = 'hidden';
+      var mediaEls = document.querySelectorAll('video,audio');
+      for (var v = 0; v < mediaEls.length; v++) {
+        var me = mediaEls[v];
+        me.muted = true;
+        try { me.volume = 0; } catch(e){}
+        try { me.pause(); } catch(e){}
+        if (me.tagName === 'VIDEO') me.style.visibility = 'hidden';
       }
     } catch(e){}
     if (pendingPromises.length > 0) {
@@ -684,7 +728,27 @@ body{margin:0;padding:0;width:${authoredW}px;height:${authoredH}px;overflow:hidd
     window.__piStudioSeekPending = 0;
     return 1;
   };
-  document.addEventListener('DOMContentLoaded', function(){ syncTimedClips(window.__piStudioTimeMs / 1000.0); });
+  function silenceDomMedia(){
+    try {
+      var mediaEls = document.querySelectorAll('video,audio');
+      for (var i = 0; i < mediaEls.length; i++) {
+        var me = mediaEls[i];
+        me.muted = true;
+        try { me.volume = 0; } catch(e){}
+        try { me.pause(); } catch(e){}
+        if (me.tagName === 'VIDEO') me.style.visibility = 'hidden';
+      }
+    } catch(e){}
+  }
+  document.addEventListener('DOMContentLoaded', function(){
+    silenceDomMedia();
+    syncTimedClips(window.__piStudioTimeMs / 1000.0);
+    try {
+      if (typeof MutationObserver === 'function' && document.body) {
+        new MutationObserver(silenceDomMedia).observe(document.body, { childList: true, subtree: true });
+      }
+    } catch(e){}
+  });
 })();
 </script>
 """.trimIndent()
@@ -700,7 +764,11 @@ body{margin:0;padding:0;width:${authoredW}px;height:${authoredH}px;overflow:hidd
 
     private const val PASSTHROUGH_FRAG_SHADER = """
 #version 100
+#ifdef GL_FRAGMENT_PRECISION_HIGH
+precision highp float;
+#else
 precision mediump float;
+#endif
 uniform sampler2D uTexSampler;
 varying vec2 vTexSamplingCoord;
 void main() {
@@ -753,11 +821,83 @@ void main() {
                 }
                 private var w = 1
                 private var h = 1
+                private var hdrScratchTexId = 0
+                private var hdrScratchFboId = 0
+                private var hdrScratchW = 0
+                private var hdrScratchH = 0
 
                 override fun configure(inputWidth: Int, inputHeight: Int): Size {
                     w = inputWidth.coerceAtLeast(1)
                     h = inputHeight.coerceAtLeast(1)
                     return Size(w, h)
+                }
+
+                private fun ensureHdrScratchFbo(width: Int, height: Int): Boolean {
+                    if (hdrScratchFboId != 0 && hdrScratchTexId != 0 && hdrScratchW == width && hdrScratchH == height) {
+                        return true
+                    }
+                    releaseHdrScratch()
+                    val texIds = IntArray(1)
+                    val fboIds = IntArray(1)
+                    GLES20.glGenTextures(1, texIds, 0)
+                    GLES20.glGenFramebuffers(1, fboIds, 0)
+                    if (texIds[0] == 0 || fboIds[0] == 0) {
+                        if (texIds[0] != 0) GLES20.glDeleteTextures(1, texIds, 0)
+                        if (fboIds[0] != 0) GLES20.glDeleteFramebuffers(1, fboIds, 0)
+                        return false
+                    }
+                    GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, texIds[0])
+                    GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
+                    GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
+                    GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
+                    GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
+                    GLES20.glTexImage2D(
+                        GLES20.GL_TEXTURE_2D,
+                        0,
+                        GLES20.GL_RGBA,
+                        width,
+                        height,
+                        0,
+                        GLES20.GL_RGBA,
+                        GLES20.GL_UNSIGNED_BYTE,
+                        null,
+                    )
+                    val prevFbo = IntArray(1)
+                    GLES20.glGetIntegerv(GLES20.GL_FRAMEBUFFER_BINDING, prevFbo, 0)
+                    GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, fboIds[0])
+                    GLES20.glFramebufferTexture2D(
+                        GLES20.GL_FRAMEBUFFER,
+                        GLES20.GL_COLOR_ATTACHMENT0,
+                        GLES20.GL_TEXTURE_2D,
+                        texIds[0],
+                        0,
+                    )
+                    val status = GLES20.glCheckFramebufferStatus(GLES20.GL_FRAMEBUFFER)
+                    GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, prevFbo[0])
+                    GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, 0)
+                    if (status != GLES20.GL_FRAMEBUFFER_COMPLETE) {
+                        GLES20.glDeleteTextures(1, texIds, 0)
+                        GLES20.glDeleteFramebuffers(1, fboIds, 0)
+                        return false
+                    }
+                    hdrScratchTexId = texIds[0]
+                    hdrScratchFboId = fboIds[0]
+                    hdrScratchW = width
+                    hdrScratchH = height
+                    return true
+                }
+
+                private fun releaseHdrScratch() {
+                    if (hdrScratchFboId != 0) {
+                        runCatching { GLES20.glDeleteFramebuffers(1, intArrayOf(hdrScratchFboId), 0) }
+                        hdrScratchFboId = 0
+                    }
+                    if (hdrScratchTexId != 0) {
+                        runCatching { GLES20.glDeleteTextures(1, intArrayOf(hdrScratchTexId), 0) }
+                        hdrScratchTexId = 0
+                    }
+                    hdrScratchW = 0
+                    hdrScratchH = 0
                 }
 
                 override fun drawFrame(inputTexId: Int, presentationTimeUs: Long) {
@@ -772,7 +912,7 @@ void main() {
                         for (i in sortedTargets.indices) {
                             if (nowMs < sortedTargets[i]) break
                             if (capturedFlags.get(i) == 0 && capturedFlags.compareAndSet(i, 0, 1)) {
-                                captureCurrentFramebufferAsync(i, sortedTargets[i], nowMs, w, h)
+                                captureCurrentFramebufferAsync(inputTexId, i, sortedTargets[i], nowMs, w, h)
                             }
                         }
                     } catch (err: Exception) {
@@ -780,40 +920,78 @@ void main() {
                     }
                 }
 
-                private fun captureCurrentFramebufferAsync(targetIdx: Int, reqMs: Long, actualMs: Long, width: Int, height: Int) {
+                private fun captureCurrentFramebufferAsync(
+                    inputTexId: Int,
+                    targetIdx: Int,
+                    reqMs: Long,
+                    actualMs: Long,
+                    width: Int,
+                    height: Int,
+                ) {
                     val buf = ByteBuffer.allocateDirect(width * height * 4).order(ByteOrder.LITTLE_ENDIAN)
-                    GLES20.glReadPixels(0, 0, width, height, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, buf)
+                    var readSucceeded = false
+                    if (useHdr) {
+                        val prevFbo = IntArray(1)
+                        val prevViewport = IntArray(4)
+                        GLES20.glGetIntegerv(GLES20.GL_FRAMEBUFFER_BINDING, prevFbo, 0)
+                        GLES20.glGetIntegerv(GLES20.GL_VIEWPORT, prevViewport, 0)
+                        if (ensureHdrScratchFbo(width, height)) {
+                            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, hdrScratchFboId)
+                            GLES20.glViewport(0, 0, width, height)
+                            program.use()
+                            program.setSamplerTexIdUniform("uTexSampler", inputTexId, 0)
+                            program.bindAttributesAndUniforms()
+                            GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+                            GLES20.glReadPixels(0, 0, width, height, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, buf)
+                            readSucceeded = GLES20.glGetError() == GLES20.GL_NO_ERROR
+                        }
+                        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, prevFbo[0])
+                        GLES20.glViewport(prevViewport[0], prevViewport[1], prevViewport[2], prevViewport[3])
+                    } else {
+                        GLES20.glReadPixels(0, 0, width, height, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, buf)
+                        readSucceeded = GLES20.glGetError() == GLES20.GL_NO_ERROR
+                    }
+                    // Always drain any local readback error so the next frame's GlUtil.checkGlError() never aborts render.
+                    while (GLES20.glGetError() != GLES20.GL_NO_ERROR) {
+                        readSucceeded = false
+                    }
+                    if (!readSucceeded) return
                     buf.rewind()
                     runCatching {
                         encodeExecutor.submit {
                             runCatching {
                                 outputDir.mkdirs()
                                 val rawBmp = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-                                rawBmp.copyPixelsFromBuffer(buf)
-                                val targetW = if (preserveResolution) width else min(width, maxWidth).coerceAtLeast(64)
-                                val targetH = if (preserveResolution) {
-                                    height
-                                } else {
-                                    ((height.toDouble() * targetW) / width.toDouble()).roundToInt().coerceAtLeast(64)
-                                }
-                                val matrix = android.graphics.Matrix().apply {
-                                    postScale(targetW.toFloat() / width.toFloat(), -targetH.toFloat() / height.toFloat())
-                                    postTranslate(0f, targetH.toFloat())
-                                }
-                                val scaled = Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888)
-                                Canvas(scaled).drawBitmap(rawBmp, matrix, Paint(Paint.FILTER_BITMAP_FLAG))
-                                rawBmp.recycle()
+                                var scaled: Bitmap? = null
+                                try {
+                                    rawBmp.copyPixelsFromBuffer(buf)
+                                    val targetW = if (preserveResolution) width else min(width, maxWidth).coerceAtLeast(64)
+                                    val targetH = if (preserveResolution) {
+                                        height
+                                    } else {
+                                        ((height.toDouble() * targetW) / width.toDouble()).roundToInt().coerceAtLeast(64)
+                                    }
+                                    val matrix = android.graphics.Matrix().apply {
+                                        postScale(targetW.toFloat() / width.toFloat(), -targetH.toFloat() / height.toFloat())
+                                        postTranslate(0f, targetH.toFloat())
+                                    }
+                                    val dst = Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888)
+                                    scaled = dst
+                                    Canvas(dst).drawBitmap(rawBmp, matrix, Paint(Paint.FILTER_BITMAP_FLAG))
 
-                                val outFile = if (explicitOutputFile != null && sortedTargets.size == 1) {
-                                    explicitOutputFile.also { it.parentFile?.mkdirs() }
-                                } else {
-                                    File(outputDir, "verify_${targetIdx}_${actualMs}ms.jpg")
+                                    val outFile = if (explicitOutputFile != null && sortedTargets.size == 1) {
+                                        explicitOutputFile.also { it.parentFile?.mkdirs() }
+                                    } else {
+                                        File(outputDir, "verify_${targetIdx}_${actualMs}ms.jpg")
+                                    }
+                                    FileOutputStream(outFile).use { fos ->
+                                        dst.compress(compressFormat, compressQuality, fos)
+                                    }
+                                    capturedFrames.add(CapturedFrame(reqMs, actualMs, outFile, targetW, targetH))
+                                } finally {
+                                    runCatching { if (!rawBmp.isRecycled) rawBmp.recycle() }
+                                    runCatching { scaled?.let { if (!it.isRecycled) it.recycle() } }
                                 }
-                                FileOutputStream(outFile).use { fos ->
-                                    scaled.compress(compressFormat, compressQuality, fos)
-                                }
-                                scaled.recycle()
-                                capturedFrames.add(CapturedFrame(reqMs, actualMs, outFile, targetW, targetH))
                             }
                         }
                     }
@@ -821,7 +999,9 @@ void main() {
 
                 override fun release() {
                     super.release()
+                    releaseHdrScratch()
                     runCatching { program.delete() }
+                    runCatching { encodeExecutor.shutdown() }
                 }
             }
         }
@@ -834,20 +1014,29 @@ void main() {
         private val fadeInMs: Long = 0L,
         private val fadeOutMs: Long = 0L,
         private val durationMs: Long = 0L,
-        private val duckWindowsMs: List<LongRange> = emptyList(),
+        duckWindowsMs: List<LongRange> = emptyList(),
         private val duckGainLinear: Float = 0.2f,
+        private val timelineStartMs: Long = 0L,
     ) : BaseAudioProcessor() {
+
+        private val mergedDuckWindows: List<LongRange> = mergeDuckWindows(duckWindowsMs)
+
+        private var pendingSampleRate = 48_000
+        private var pendingChannels = 2
+        private var pendingIsFloat = false
 
         private var sampleRate = 48_000
         private var channels = 2
         private var isFloat = false
-        private var processedFrames = 0L
+        private var localFrames = 0L
+        private var duckCursor = 0
+        private var currentDuckGain = 1f
 
         fun isNoOp(): Boolean =
             abs(volume - 1f) < 0.001f &&
                 fadeInMs <= 0L &&
                 fadeOutMs <= 0L &&
-                duckWindowsMs.isEmpty()
+                mergedDuckWindows.isEmpty()
 
         override fun onConfigure(inputAudioFormat: AudioFormat): AudioFormat {
             if (inputAudioFormat.encoding != C.ENCODING_PCM_16BIT &&
@@ -855,23 +1044,25 @@ void main() {
             ) {
                 throw UnhandledAudioFormatException(inputAudioFormat)
             }
-            sampleRate = inputAudioFormat.sampleRate.coerceAtLeast(8_000)
-            channels = inputAudioFormat.channelCount.coerceAtLeast(1)
-            isFloat = inputAudioFormat.encoding == C.ENCODING_PCM_FLOAT
+            pendingSampleRate = inputAudioFormat.sampleRate.coerceAtLeast(8_000)
+            pendingChannels = inputAudioFormat.channelCount.coerceAtLeast(1)
+            pendingIsFloat = inputAudioFormat.encoding == C.ENCODING_PCM_FLOAT
             return inputAudioFormat
         }
 
         override fun onFlush(streamMetadata: StreamMetadata) {
-            val offsetUs = streamMetadata.positionOffsetUs
-            processedFrames = if (offsetUs != C.TIME_UNSET && offsetUs >= 0L) {
-                (offsetUs * sampleRate.toLong()) / 1_000_000L
-            } else {
-                0L
-            }
+            sampleRate = pendingSampleRate
+            channels = pendingChannels
+            isFloat = pendingIsFloat
+            localFrames = 0L
+            duckCursor = 0
+            currentDuckGain = 1f
         }
 
         override fun onReset() {
-            processedFrames = 0L
+            localFrames = 0L
+            duckCursor = 0
+            currentDuckGain = 1f
         }
 
         override fun queueInput(inputBuffer: ByteBuffer) {
@@ -885,21 +1076,35 @@ void main() {
             val fadeInFrames = (fadeInMs * sampleRate) / 1000L
             val fadeOutFrames = (fadeOutMs * sampleRate) / 1000L
             val totalFrames = (durationMs * sampleRate) / 1000L
+            val hasDuck = mergedDuckWindows.isNotEmpty()
+            val rampFrames = (sampleRate * 0.04f).coerceAtLeast(1f)
+            val maxDuckStep = abs(1f - duckGainLinear) / rampFrames
 
             for (f in 0 until frameCount) {
-                val curFrame = processedFrames + f
+                val curLocalFrame = localFrames + f
                 var gain = volume
-                if (fadeInFrames > 0L && curFrame < fadeInFrames) {
-                    gain *= (curFrame.toFloat() / fadeInFrames.toFloat()).coerceIn(0f, 1f)
+                if (fadeInFrames > 0L && curLocalFrame < fadeInFrames) {
+                    gain *= (curLocalFrame.toFloat() / fadeInFrames.toFloat()).coerceIn(0f, 1f)
                 }
-                if (fadeOutFrames > 0L && totalFrames > 0L && curFrame > (totalFrames - fadeOutFrames)) {
-                    gain *= ((totalFrames - curFrame).toFloat() / fadeOutFrames.toFloat()).coerceIn(0f, 1f)
+                if (fadeOutFrames > 0L && totalFrames > 0L && curLocalFrame > (totalFrames - fadeOutFrames)) {
+                    gain *= ((totalFrames - curLocalFrame).toFloat() / fadeOutFrames.toFloat()).coerceIn(0f, 1f)
                 }
-                if (duckWindowsMs.isNotEmpty()) {
-                    val curMs = (curFrame * 1000L) / sampleRate
-                    if (duckWindowsMs.any { curMs in it }) {
-                        gain *= duckGainLinear
+                if (hasDuck) {
+                    val timelineMs = timelineStartMs + (curLocalFrame * 1000L) / sampleRate
+                    while (duckCursor < mergedDuckWindows.size && timelineMs > mergedDuckWindows[duckCursor].last) {
+                        duckCursor++
                     }
+                    val targetDuck = if (duckCursor < mergedDuckWindows.size && timelineMs >= mergedDuckWindows[duckCursor].first) {
+                        duckGainLinear
+                    } else {
+                        1f
+                    }
+                    if (currentDuckGain > targetDuck) {
+                        currentDuckGain = (currentDuckGain - maxDuckStep).coerceAtLeast(targetDuck)
+                    } else if (currentDuckGain < targetDuck) {
+                        currentDuckGain = (currentDuckGain + maxDuckStep).coerceAtMost(targetDuck)
+                    }
+                    gain *= currentDuckGain
                 }
                 for (ch in 0 until channels) {
                     if (isFloat) {
@@ -912,8 +1117,29 @@ void main() {
                     }
                 }
             }
-            processedFrames += frameCount
+            localFrames += frameCount
             out.flip()
+        }
+
+        companion object {
+            private fun mergeDuckWindows(windows: List<LongRange>): List<LongRange> {
+                if (windows.isEmpty()) return emptyList()
+                val sorted = windows.filter { it.last >= it.first }.sortedBy { it.first }
+                if (sorted.isEmpty()) return emptyList()
+                val merged = ArrayList<LongRange>(sorted.size)
+                var cur = sorted[0]
+                for (i in 1 until sorted.size) {
+                    val next = sorted[i]
+                    if (next.first <= cur.last) {
+                        cur = LongRange(cur.first, maxOf(cur.last, next.last))
+                    } else {
+                        merged.add(cur)
+                        cur = next
+                    }
+                }
+                merged.add(cur)
+                return merged
+            }
         }
     }
 }

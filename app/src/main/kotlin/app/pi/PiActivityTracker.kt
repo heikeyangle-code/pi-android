@@ -4,6 +4,7 @@ import android.app.Activity
 import android.app.Application
 import android.os.Bundle
 import java.lang.ref.WeakReference
+import java.util.concurrent.CopyOnWriteArrayList
 
 /**
  * Tracks the current foreground [Activity] via official [Application.ActivityLifecycleCallbacks]
@@ -17,9 +18,18 @@ object PiActivityTracker : Application.ActivityLifecycleCallbacks {
 
     @Volatile
     private var currentRef: WeakReference<Activity>? = null
+    private val destroyListeners = CopyOnWriteArrayList<(Activity) -> Unit>()
 
     fun install(application: Application) {
         application.registerActivityLifecycleCallbacks(this)
+    }
+
+    fun addDestroyListener(listener: (Activity) -> Unit) {
+        destroyListeners.addIfAbsent(listener)
+    }
+
+    fun removeDestroyListener(listener: (Activity) -> Unit) {
+        destroyListeners.remove(listener)
     }
 
     /** Returns the active non-destroyed, non-finishing Activity if available, else `null`. */
@@ -49,6 +59,9 @@ object PiActivityTracker : Application.ActivityLifecycleCallbacks {
     override fun onActivityDestroyed(activity: Activity) {
         if (currentRef?.get() === activity) {
             currentRef = null
+        }
+        for (listener in destroyListeners) {
+            runCatching { listener(activity) }
         }
     }
 }

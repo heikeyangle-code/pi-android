@@ -463,6 +463,9 @@ object AudioDspMath {
             hopFrameCount = 0
         }
 
+        /** Returns the 100ms K-weighted BS.1770 channel-summed hop powers accumulated so far. */
+        fun hopPowersSnapshot(): List<Double> = ArrayList(hopPowers)
+
         fun finish(): LoudnessResult {
             // Include a trailing partial hop only if it has >= 50% of a hop or we have no hops yet.
             if (hopFrameCount >= hopFrames / 2 || (hopPowers.isEmpty() && hopFrameCount > 0)) {
@@ -713,6 +716,7 @@ object AudioDspMath {
         private var ringPos = 0
         private var hopCounter = 0
         private var totalSamples = 0L
+        private var hasPrevFrame = false
 
         private val fluxValues = ArrayList<Double>(512)
         private val fluxTimesMs = ArrayList<Long>(512)
@@ -741,13 +745,17 @@ object AudioDspMath {
             fftInPlace(re, im, inverse = false)
             var flux = 0.0
             val bins = fftSize / 2
-            // Weight low-to-mid rhythmic spectrum (30 Hz..6 kHz) cleanly
+            // Weight low-to-mid rhythmic spectrum (30 Hz..6 kHz) cleanly; prime prevMag on frame 0
+            // without injecting a turn-on spike from diff against zero.
             for (k in 1..bins) {
                 val mag = ln(1.0 + 10.0 * sqrt(re[k] * re[k] + im[k] * im[k]))
-                val diff = mag - prevMag[k]
-                if (diff > 0.0) flux += diff
+                if (hasPrevFrame) {
+                    val diff = mag - prevMag[k]
+                    if (diff > 0.0) flux += diff
+                }
                 prevMag[k] = mag
             }
+            hasPrevFrame = true
             val centerSample = (totalSamples - fftSize / 2).coerceAtLeast(0L)
             fluxValues.add(flux)
             fluxTimesMs.add((centerSample * 1000L) / sampleRate.coerceAtLeast(1))
@@ -867,7 +875,7 @@ object AudioDspMath {
             val beats = ArrayList<Long>()
             val totalDurMs = fluxTimesMs.lastOrNull() ?: 0L
             var t = fluxTimesMs.getOrElse(bestPhaseFrame) { 0L }.toDouble()
-            while (t <= totalDurMs + 1.0 && beats.size < 512) {
+            while (t <= totalDurMs + 1.0 && beats.size < 4096) {
                 beats.add(t.roundToLong())
                 t += periodMs
             }

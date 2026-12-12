@@ -263,37 +263,50 @@ internal fun PiInlineMarkdownText(
         annotated.getStringAnnotations(LINK_UNDERLINE_TAG, 0, annotated.length)
     }
 
+    // Memoize the optical streaming caret slot so the streaming tail avoids allocating a fresh
+    // HashMap + InlineTextContent + Canvas lambda on every token.
+    val caretSlot = remember(hasStreamingCaret, bodyFontSizeSp, palette.accent) {
+        if (!hasStreamingCaret) {
+            null
+        } else {
+            val caretColor = palette.accent
+            InlineTextContent(
+                placeholder = Placeholder(
+                    width = (bodyFontSizeSp * 0.34f).sp,
+                    height = (bodyFontSizeSp * 1.04f).sp,
+                    placeholderVerticalAlign = PlaceholderVerticalAlign.TextCenter,
+                ),
+            ) {
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    val barW = 2.2.dp.toPx().coerceAtMost(size.width * 0.72f)
+                    val barH = (size.height * 0.84f).coerceAtLeast(barW * 2f)
+                    val left = ((size.width - barW) * 0.42f).coerceAtLeast(0f)
+                    val top = (size.height - barH) / 2f
+                    drawRoundRect(
+                        color = caretColor,
+                        topLeft = Offset(left, top),
+                        size = Size(barW, barH),
+                        cornerRadius = CornerRadius(barW / 2f, barW / 2f),
+                    )
+                }
+            }
+        }
+    }
+    val caretOnlyInlineContent = remember(caretSlot) {
+        if (caretSlot == null) emptyMap() else mapOf(STREAMING_CARET_SLOT_ID to caretSlot)
+    }
+
     // Build unified InlineTextContent map (math vector slots + 3-state inline image slots + optical streaming caret).
     val inlineContent: Map<String, InlineTextContent> =
-        if (readyMathByIndex.isEmpty() && inlineImages.isEmpty() && !hasStreamingCaret) {
-            emptyMap()
+        if (readyMathByIndex.isEmpty() && inlineImages.isEmpty()) {
+            caretOnlyInlineContent
         } else {
             val map = HashMap<String, InlineTextContent>(
-                readyMathByIndex.size + inlineImages.size + if (hasStreamingCaret) 1 else 0,
+                readyMathByIndex.size + inlineImages.size + if (caretSlot != null) 1 else 0,
             )
 
-            if (hasStreamingCaret) {
-                val caretColor = palette.accent
-                map[STREAMING_CARET_SLOT_ID] = InlineTextContent(
-                    placeholder = Placeholder(
-                        width = (bodyFontSizeSp * 0.34f).sp,
-                        height = (bodyFontSizeSp * 1.04f).sp,
-                        placeholderVerticalAlign = PlaceholderVerticalAlign.TextCenter,
-                    ),
-                ) {
-                    Canvas(modifier = Modifier.fillMaxSize()) {
-                        val barW = 2.2.dp.toPx().coerceAtMost(size.width * 0.72f)
-                        val barH = (size.height * 0.84f).coerceAtLeast(barW * 2f)
-                        val left = ((size.width - barW) * 0.42f).coerceAtLeast(0f)
-                        val top = (size.height - barH) / 2f
-                        drawRoundRect(
-                            color = caretColor,
-                            topLeft = Offset(left, top),
-                            size = Size(barW, barH),
-                            cornerRadius = CornerRadius(barW / 2f, barW / 2f),
-                        )
-                    }
-                }
+            if (caretSlot != null) {
+                map[STREAMING_CARET_SLOT_ID] = caretSlot
             }
 
             val inlineDensity = if (readyMathByIndex.isNotEmpty() || inlineImages.isNotEmpty()) {

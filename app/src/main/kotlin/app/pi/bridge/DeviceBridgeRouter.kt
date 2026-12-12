@@ -343,36 +343,25 @@ class DeviceBridgeRouter(
             }
             "/app/media/analyze_audio" -> withCapability(DeviceCapability.MediaLibrary) {
                 val source = resolveMediaSourceParam(params)
-                val project = optNullableString(params, "project")
-                val hasExplicitDetailFlag =
-                    (params.has("summary") && !params.isNull("summary")) ||
-                        (params.has("includeBeats") && !params.isNull("includeBeats")) ||
-                        (params.has("includeOnsets") && !params.isNull("includeOnsets")) ||
-                        (params.has("includeWaveform") && !params.isNull("includeWaveform")) ||
-                        (params.has("maxBeats") && !params.isNull("maxBeats")) ||
-                        (params.has("maxOnsets") && !params.isNull("maxOnsets"))
-                // Default to compact summary to prevent flooding agent context with thousands of raw beat timestamps;
-                // callers needing full arrays can pass summary=false, includeBeats=true, or project="film.pi-doc.json".
+                // Default to compact summary to prevent flooding agent context with thousands of raw timestamps;
+                // requesting maxBeats / includeBeats only opts into beats without turning off summary mode or
+                // dumping unrelated onsets/waveform arrays.
                 val summary = if (params.has("summary") && !params.isNull("summary")) {
-                    params.optBoolean("summary", false)
+                    params.optBoolean("summary", true)
                 } else {
-                    !hasExplicitDetailFlag
+                    true
                 }
                 val maxBeats = if (params.has("maxBeats") && !params.isNull("maxBeats")) params.optInt("maxBeats", 0) else null
                 val maxOnsets = if (params.has("maxOnsets") && !params.isNull("maxOnsets")) params.optInt("maxOnsets", 0) else null
-                val includeBeats = if (params.has("includeBeats") && !params.isNull("includeBeats")) {
-                    params.optBoolean("includeBeats", !summary)
-                } else if (maxBeats != null) {
-                    true
-                } else {
-                    !summary
+                val includeBeats = when {
+                    params.has("includeBeats") && !params.isNull("includeBeats") -> params.optBoolean("includeBeats", !summary)
+                    maxBeats != null -> true
+                    else -> !summary
                 }
-                val includeOnsets = if (params.has("includeOnsets") && !params.isNull("includeOnsets")) {
-                    params.optBoolean("includeOnsets", !summary)
-                } else if (maxOnsets != null) {
-                    true
-                } else {
-                    !summary
+                val includeOnsets = when {
+                    params.has("includeOnsets") && !params.isNull("includeOnsets") -> params.optBoolean("includeOnsets", !summary)
+                    maxOnsets != null -> true
+                    else -> !summary
                 }
                 val includeWaveform = if (params.has("includeWaveform") && !params.isNull("includeWaveform")) {
                     params.optBoolean("includeWaveform", !summary)
@@ -424,6 +413,7 @@ class DeviceBridgeRouter(
                 val detectors = if (detArr != null) {
                     val s = LinkedHashSet<String>()
                     for (i in 0 until detArr.length()) {
+                        if (detArr.isNull(i)) continue
                         val v = detArr.optString(i, "").trim().lowercase()
                         if (v.isNotEmpty()) s.add(v)
                     }
@@ -612,13 +602,13 @@ class DeviceBridgeRouter(
                 // --- Shizuku Official UserService (uid=2000 / root) ---
                 "/app/shizuku/status" -> BridgeHttpResponse.okRaw(DeviceShizuku.status(context))
                 "/app/shizuku/exec" -> withCapability(DeviceCapability.ShizukuShell) {
-                    val command = params.optString("command").trim()
+                    val command = optNullableString(params, "command").orEmpty()
                     if (command.isEmpty()) {
                         throw DeviceActionException(
                             DeviceDenial(DeviceDenial.BAD_REQUEST, "shizuku/exec 缺少必填参数 command"),
                         )
                     }
-                    val cwd = params.optString("cwd").takeIf { it.isNotBlank() }
+                    val cwd = optNullableString(params, "cwd")
                     val stdin = if (params.has("stdin") && !params.isNull("stdin")) params.optString("stdin") else null
                     val env = params.optJSONObject("env")
                     val timeoutMs = params.optInt("timeoutMs", 30_000)
@@ -633,13 +623,13 @@ class DeviceBridgeRouter(
                 "/app/shizuku/packages" -> withCapability(DeviceCapability.ShizukuShell) {
                     DeviceShizuku.queryPackages(
                         context = context,
-                        filter = params.optString("filter").takeIf { it.isNotBlank() },
+                        filter = optNullableString(params, "filter"),
                         includeSystem = params.optBoolean("includeSystem", false),
                         limit = params.optInt("limit", 100),
                     )
                 }
                 "/app/shizuku/prop" -> withCapability(DeviceCapability.ShizukuShell) {
-                    DeviceShizuku.getSystemProp(context, params.optString("key"))
+                    DeviceShizuku.getSystemProp(context, optNullableString(params, "key").orEmpty())
                 }
                 "/app/shizuku/unbind" -> {
                     DeviceShizuku.unbindIfBound(context)
@@ -651,7 +641,7 @@ class DeviceBridgeRouter(
                     JSONObject().put("jobs", MediaJobManager.list(params.optInt("limit", 20))),
                 )
                 "/app/jobs/status" -> {
-                    val jobId = params.optString("jobId").trim()
+                    val jobId = optNullableString(params, "jobId").orEmpty()
                     if (jobId.isEmpty()) {
                         throw DeviceActionException(DeviceDenial(DeviceDenial.BAD_REQUEST, "缺少 jobId 参数。"))
                     }
@@ -660,7 +650,7 @@ class DeviceBridgeRouter(
                     BridgeHttpResponse.okRaw(job.toJson())
                 }
                 "/app/jobs/cancel" -> {
-                    val jobId = params.optString("jobId").trim()
+                    val jobId = optNullableString(params, "jobId").orEmpty()
                     if (jobId.isEmpty()) {
                         throw DeviceActionException(DeviceDenial(DeviceDenial.BAD_REQUEST, "缺少 jobId 参数。"))
                     }
@@ -686,8 +676,6 @@ class DeviceBridgeRouter(
     private fun withStudioCapability(block: () -> JSONObject): BridgeHttpResponse {
         val videoDenial = store.check(DeviceCapability.VideoEngine)
         if (videoDenial == null) return BridgeHttpResponse.okRaw(block())
-        val gpuDenial = store.check(DeviceCapability.GpuRenderer)
-        if (gpuDenial == null) return BridgeHttpResponse.okRaw(block())
         return BridgeHttpResponse.denial(videoDenial, DeviceCapability.VideoEngine)
     }
 

@@ -26,8 +26,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.dropShadow
 import androidx.compose.ui.draw.innerShadow
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
@@ -210,7 +212,9 @@ fun Modifier.piSurface(
                         offset = DpOffset(0.dp, resolvedOffsetY),
                     ),
                 )
-                if (spec.contactAlpha > 0f && shadowColor == null) {
+                // Keep Card surfaces single-pass to avoid doubling GPU blur allocations;
+                // only Raised/Floating/Overlay add a tight contact umbra.
+                if (depth != PiDepth.Card && spec.contactAlpha > 0f && shadowColor == null) {
                     ambient.dropShadow(
                         shape = shape,
                         shadow = Shadow(
@@ -231,15 +235,19 @@ fun Modifier.piSurface(
         .background(surfaceBrush)
         .then(
             if (resolvedAlpha >= 0.82f && resolvedInnerHighlight > 0f) {
-                Modifier.innerShadow(
-                    shape = shape,
-                    shadow = Shadow(
-                        radius = if (isDark) 1.5.dp else 2.dp,
-                        color = catchlightTint.copy(alpha = resolvedInnerHighlight),
-                        spread = 0.dp,
-                        offset = DpOffset(0.dp, 1.dp),
-                    ),
-                )
+                val highlightColor = catchlightTint.copy(alpha = resolvedInnerHighlight)
+                Modifier.drawWithCache {
+                    val bandPx = (if (isDark) 2.dp else 2.5.dp).toPx().coerceAtMost(size.height)
+                    val topBrush = Brush.verticalGradient(
+                        0.0f to highlightColor,
+                        1.0f to Color.Transparent,
+                        startY = 0f,
+                        endY = bandPx.coerceAtLeast(1f),
+                    )
+                    onDrawBehind {
+                        drawRect(brush = topBrush, size = Size(size.width, bandPx))
+                    }
+                }
             } else {
                 Modifier
             },
@@ -262,28 +270,17 @@ fun Modifier.piFloatingCapsuleShadow(
     val k = intensity.coerceIn(0f, 1.5f)
     if (k <= 0f) return this
     val ambientColor = (glowColor ?: Color.Black).copy(
-        alpha = (if (glowColor != null) (if (isDark) 0.34f else 0.16f) else (if (isDark) 0.48f else 0.11f)) * k,
+        alpha = (if (glowColor != null) (if (isDark) 0.30f else 0.14f) else (if (isDark) 0.42f else 0.11f)) * k,
     )
-    val contactAlpha = (if (isDark) 0.28f else 0.065f) * k
-    return this
-        .dropShadow(
-            shape = shape,
-            shadow = Shadow(
-                radius = 18.dp * k,
-                color = ambientColor,
-                spread = 0.dp,
-                offset = DpOffset(0.dp, 7.dp * k),
-            ),
-        )
-        .dropShadow(
-            shape = shape,
-            shadow = Shadow(
-                radius = 3.dp,
-                color = Color.Black.copy(alpha = contactAlpha),
-                spread = 0.dp,
-                offset = DpOffset(0.dp, 1.5.dp),
-            ),
-        )
+    return this.dropShadow(
+        shape = shape,
+        shadow = Shadow(
+            radius = 12.dp * k,
+            color = ambientColor,
+            spread = 0.dp,
+            offset = DpOffset(0.dp, 5.dp * k),
+        ),
+    )
 }
 
 /** Subtle recessed well shadow for segmented-control tracks and switch troughs. */
@@ -324,19 +321,24 @@ fun Modifier.piThumbShadow(
         ),
     )
 
-/** Subtle top inner specular catchlight for opaque elevated pills and knobs. */
+/** Subtle top inner specular catchlight for opaque elevated pills and knobs (zero offscreen blur). */
 fun Modifier.piSurfaceSpecularRim(
     shape: Shape,
     isDark: Boolean,
-): Modifier = this.innerShadow(
-    shape = shape,
-    shadow = Shadow(
-        radius = if (isDark) 1.5.dp else 2.dp,
-        color = Color.White.copy(alpha = if (isDark) 0.14f else 0.62f),
-        spread = 0.dp,
-        offset = DpOffset(0.dp, 1.dp),
-    ),
-)
+): Modifier = this
+    .clip(shape)
+    .drawWithCache {
+        val bandPx = (if (isDark) 2.dp else 2.5.dp).toPx().coerceAtMost(size.height)
+        val topBrush = Brush.verticalGradient(
+            0.0f to Color.White.copy(alpha = if (isDark) 0.14f else 0.62f),
+            1.0f to Color.Transparent,
+            startY = 0f,
+            endY = bandPx.coerceAtLeast(1f),
+        )
+        onDrawBehind {
+            drawRect(brush = topBrush, size = Size(size.width, bandPx))
+        }
+    }
 
 /**
  * The app's card: one material, one radius, one border — for every grouped
@@ -724,18 +726,22 @@ fun Modifier.piCeramicSurface(
             )
         }
     }
+    val crownHighlightColor = catchlightTint.copy(alpha = innerCrownAlpha)
     return this
         .clip(shape)
         .background(bodyBrush)
-        .innerShadow(
-            shape = shape,
-            shadow = Shadow(
-                radius = if (isDark) 1.5.dp else 2.dp,
-                color = catchlightTint.copy(alpha = innerCrownAlpha),
-                spread = 0.dp,
-                offset = DpOffset(0.dp, 1.dp),
-            ),
-        )
+        .drawWithCache {
+            val bandPx = (if (isDark) 2.dp else 2.5.dp).toPx().coerceAtMost(size.height)
+            val topBrush = Brush.verticalGradient(
+                0.0f to crownHighlightColor,
+                1.0f to Color.Transparent,
+                startY = 0f,
+                endY = bandPx.coerceAtLeast(1f),
+            )
+            onDrawBehind {
+                drawRect(brush = topBrush, size = Size(size.width, bandPx))
+            }
+        }
         .then(
             if (rimBrush != null && borderWidth > 0.dp) {
                 Modifier.border(borderWidth, rimBrush, shape)

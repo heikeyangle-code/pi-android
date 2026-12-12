@@ -193,7 +193,7 @@ fun ActivityGroupBlock(
                 modifier = Modifier
                     .fillMaxWidth()
                     .piSurface(
-                        depth = if (summary.isRunning) PiDepth.Card else PiDepth.Flat,
+                        depth = PiDepth.Flat,
                         shape = ACTIVITY_CARD_SHAPE,
                         containerColor = containerBg,
                         borderColor = borderColor,

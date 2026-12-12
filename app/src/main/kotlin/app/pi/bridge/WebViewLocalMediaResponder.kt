@@ -226,6 +226,10 @@ internal object WebViewLocalMediaResponder {
             )
         }
 
+        if (!request.isForMainFrame && isCrossOriginSubresource(request.requestHeaders)) {
+            return emptyStatusResponse(403, "Forbidden")
+        }
+
         val isHead = method == "HEAD"
         val rangeHeader = extractRangeHeader(request.requestHeaders)
         val decodedPath = uri.path.orEmpty()
@@ -253,6 +257,23 @@ internal object WebViewLocalMediaResponder {
                 null -> emptyStatusResponse(404, "Not Found")
             }
         }
+    }
+
+    internal fun isCrossOriginSubresource(headers: Map<String, String>?): Boolean {
+        if (headers.isNullOrEmpty()) return false
+        val expectedOrigin = "https://$LOCAL_ASSET_DOMAIN"
+        val origin = headers.entries.firstOrNull { it.key.equals("Origin", ignoreCase = true) }?.value?.trim()
+        if (!origin.isNullOrEmpty() && !origin.equals("null", ignoreCase = true)) {
+            if (!origin.equals(expectedOrigin, ignoreCase = true)) return true
+        }
+        val referer = headers.entries.firstOrNull { it.key.equals("Referer", ignoreCase = true) }?.value?.trim()
+        if (!referer.isNullOrEmpty()) {
+            val lowerRef = referer.lowercase(Locale.US)
+            if (lowerRef != expectedOrigin && !lowerRef.startsWith("$expectedOrigin/")) {
+                return true
+            }
+        }
+        return false
     }
 
     private fun extractQuerySource(uri: Uri): String? {
@@ -409,11 +430,24 @@ internal object WebViewLocalMediaResponder {
                     runCatching { pfd.close() }
                     WebResourceResponse(mime, encoding, 206, "Partial Content", headers, ByteArrayInputStream(ByteArray(0)))
                 } else {
-                    val stream = runCatching { BoundedPfdInputStream(pfd, range.start, range.contentLength) }.getOrElse {
-                        runCatching { pfd.close() }
-                        return emptyStatusResponse(500, "Internal Server Error")
+                    val partialStream = runCatching { BoundedPfdInputStream(pfd, range.start, range.contentLength) }.getOrNull()
+                    if (partialStream != null) {
+                        WebResourceResponse(mime, encoding, 206, "Partial Content", headers, partialStream)
+                    } else {
+                        // Non-seekable pipe FD: per RFC 9110 §14.1.2, fall back to full 200 OK sequential stream.
+                        val fallback = runCatching { PfdInputStream(pfd) }.getOrElse {
+                            runCatching { pfd.close() }
+                            return emptyStatusResponse(500, "Internal Server Error")
+                        }
+                        WebResourceResponse(
+                            mime,
+                            encoding,
+                            200,
+                            "OK",
+                            mapOf("Access-Control-Allow-Origin" to "https://$LOCAL_ASSET_DOMAIN", "Cache-Control" to "no-store"),
+                            fallback,
+                        )
                     }
-                    WebResourceResponse(mime, encoding, 206, "Partial Content", headers, stream)
                 }
             }
             ByteRange.Full -> {
@@ -544,7 +578,9 @@ internal object WebViewLocalMediaResponder {
         init {
             val opened = FileInputStream(pfd.fileDescriptor)
             try {
-                if (startOffset > 0L) opened.channel.position(startOffset)
+                // Probe seekability even when startOffset == 0L so non-seekable pipes fail cleanly
+                // and trigger the sequential PfdInputStream fallback.
+                opened.channel.position(startOffset)
             } catch (err: Throwable) {
                 runCatching { opened.close() }
                 throw err

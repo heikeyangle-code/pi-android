@@ -449,6 +449,10 @@ fun PiSettingsStack(
                     store = DeviceCapabilityStore.get(LocalContext.current),
                     onBack = ::popRoute,
                     contentPadding = contentPadding,
+                    advanced = advanced,
+                    extensionsAccess = extensionsAccess,
+                    restartEngine = restartEngine,
+                    isTurnRunning = isTurnRunning,
                 )
 
                 is PiSettingsRoute.Resources -> app.pi.ui.resources.ResourcesHubScreen(

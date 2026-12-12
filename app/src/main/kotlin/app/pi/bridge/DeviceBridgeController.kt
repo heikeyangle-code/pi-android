@@ -168,6 +168,8 @@ object DeviceBridgeController {
             put("auditLogPath", auditLog?.path ?: "")
             put("agslSupported", store.supportsAgsl())
             put("mediaReadGranted", store.hasMediaReadPermission())
+            put("extensionEnabled", store.isExtensionEnabled())
+            put("builtinSkillsEnabled", store.isBuiltinSkillsEnabled())
             val caps = JSONArray()
             for (state in store.states()) {
                 caps.put(
@@ -184,14 +186,52 @@ object DeviceBridgeController {
     }
 
     /**
+     * Start the bridge when the built-in extension master switch is ON, or stop it completely
+     * (0 sockets, 0 background staging, 0 token exposure) when the master switch is OFF.
+     */
+    @Synchronized
+    fun syncLifecycle(context: Context) {
+        val appContext = context.applicationContext
+        val store = DeviceCapabilityStore.get(appContext)
+        if (store.isExtensionEnabled()) {
+            if (!isRunning()) {
+                start(appContext)
+            } else {
+                refreshTokenSnapshot(appContext)
+            }
+        } else {
+            val hadServer = isRunning() || token != null
+            stop()
+            token = null
+            lastReport = "未启动（内置设备扩展已关闭）"
+            if (hadServer) {
+                // Overwrite any previously published token snapshot with disabled state so any
+                // still-running guest session immediately sees 0 usable capabilities & 0 skills.
+                val paths = PiPaths(
+                    filesDir = appContext.filesDir,
+                    nativeLibDir = File(appContext.applicationInfo.nativeLibraryDir),
+                )
+                runCatching { publishDisabledTokenFile(appContext, paths) }
+            }
+        }
+    }
+
+    /**
      * Re-publish `device-bridge.json` with the latest `usableCapabilities` snapshot while keeping
      * the active bearer token unchanged. Keeps `/reload` and new sessions in sync with UI toggles
      * at 0 HTTP cost without restarting the HTTP bridge.
      */
     @Synchronized
     fun refreshTokenSnapshot(context: Context) {
-        val currentToken = token ?: return
         val appContext = context.applicationContext
+        val store = DeviceCapabilityStore.get(appContext)
+        if (!store.isExtensionEnabled()) {
+            if (isRunning() || token != null) {
+                syncLifecycle(appContext)
+            }
+            return
+        }
+        val currentToken = token ?: return
         val paths = PiPaths(
             filesDir = appContext.filesDir,
             nativeLibDir = File(appContext.applicationInfo.nativeLibraryDir),
@@ -213,8 +253,16 @@ object DeviceBridgeController {
         usableCaps: List<String>,
         guestAgentDir: String,
     ): String {
+        val store = DeviceCapabilityStore.get(context)
+        val extensionEnabled = store.isExtensionEnabled()
+        val builtinSkillsEnabled = extensionEnabled && store.isBuiltinSkillsEnabled()
+        val effectiveCaps = if (extensionEnabled) usableCaps else emptyList()
         val skillsRoot = "$guestAgentDir/.builtin-skills"
-        val explicitSkillPaths = CORE_MEDIA_SKILLS.map { "$skillsRoot/$it/SKILL.md" }
+        val explicitSkillPaths = if (builtinSkillsEnabled) {
+            CORE_MEDIA_SKILLS.map { "$skillsRoot/$it/SKILL.md" }
+        } else {
+            emptyList()
+        }
         return JSONObject().apply {
             put("service", "pi-android-device-bridge")
             put("version", DeviceBridgeRouter.BRIDGE_VERSION)
@@ -222,11 +270,30 @@ object DeviceBridgeController {
             put("token", token)
             put("packageName", context.packageName)
             put("createdAt", System.currentTimeMillis())
-            put("usableCapabilities", JSONArray(usableCaps))
+            put("extensionEnabled", extensionEnabled)
+            put("usableCapabilities", JSONArray(effectiveCaps))
+            put("builtinSkillsEnabled", builtinSkillsEnabled)
             put("skillsDir", skillsRoot)
             put("skillPaths", JSONArray(explicitSkillPaths))
             put("endpoints", JSONArray(DeviceBridgeRouter.ENDPOINTS))
         }.toString(2)
+    }
+
+    private fun publishDisabledTokenFile(context: Context, paths: PiPaths) {
+        val writtenPaths = LinkedHashSet<String>()
+        fun writeIfExists(target: File, guestAgentDir: String) {
+            if (!writtenPaths.add(target.absolutePath)) return
+            if (!target.isFile) return
+            val payload = buildTokenPayload(context, token = "", usableCaps = emptyList(), guestAgentDir = guestAgentDir)
+            app.pi.packages.PiConfigFiles.write(target, payload, mode600 = true)
+        }
+        val activeLayout = paths.layout()
+        writeIfExists(File(paths.agentDir, TOKEN_FILE_NAME), activeLayout.guestAgentDir)
+        for (sysLayout in paths.allLayouts()) {
+            for (candidate in sysLayout.bridgeTokenFiles()) {
+                writeIfExists(candidate, sysLayout.guestAgentDir)
+            }
+        }
     }
 
     /**

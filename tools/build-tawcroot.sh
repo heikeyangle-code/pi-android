@@ -27,7 +27,7 @@
 set -euo pipefail
 
 TAWC_REPO="https://github.com/wmww/tawc"
-TAWC_REF="${TAWC_REF:-v6}"   # 钉死的 tag；换版本时改这里，并在真机上重跑探针
+TAWC_REF="${TAWC_REF:-v8}"   # 钉死的 tag（含 v7-v8 的 vfork/SIGSYS shadow、altstack 槽位泄漏与多线程 seqlock 修复）
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 OUT="${1:-$ROOT/app/src/main/jniLibs/arm64-v8a}"
 

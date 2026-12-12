@@ -11,7 +11,9 @@ import { extname, join } from "node:path";
 export interface BridgeConfig {
 	port: number;
 	token: string;
+	extensionEnabled?: boolean;
 	usableCapabilities?: string[];
+	builtinSkillsEnabled?: boolean;
 	skillsDir?: string;
 	skillPaths?: string[];
 }
@@ -97,13 +99,29 @@ export async function readBridgeConfig(forceRefresh = false): Promise<BridgeConf
 		try {
 			const raw = await readFile(path, "utf8");
 			const parsed = JSON.parse(raw) as Partial<BridgeConfig>;
+			if (parsed.extensionEnabled === false) {
+				cachedConfig = {
+					port: typeof parsed.port === "number" ? parsed.port : 3175,
+					token: "",
+					extensionEnabled: false,
+					usableCapabilities: [],
+					builtinSkillsEnabled: false,
+					skillsDir: typeof parsed.skillsDir === "string" ? parsed.skillsDir : undefined,
+					skillPaths: [],
+				};
+				return cachedConfig;
+			}
 			if (typeof parsed.port === "number" && typeof parsed.token === "string" && parsed.token.length > 0) {
 				cachedConfig = {
 					port: parsed.port,
 					token: parsed.token,
+					extensionEnabled:
+						typeof parsed.extensionEnabled === "boolean" ? parsed.extensionEnabled : true,
 					usableCapabilities: Array.isArray(parsed.usableCapabilities)
 						? parsed.usableCapabilities.map(String)
 						: undefined,
+					builtinSkillsEnabled:
+						typeof parsed.builtinSkillsEnabled === "boolean" ? parsed.builtinSkillsEnabled : undefined,
 					skillsDir: typeof parsed.skillsDir === "string" ? parsed.skillsDir : undefined,
 					skillPaths: Array.isArray(parsed.skillPaths)
 						? parsed.skillPaths.map(String).filter((s) => s.length > 0)
@@ -121,12 +139,21 @@ export async function readBridgeConfig(forceRefresh = false): Promise<BridgeConf
 
 export async function loadInitialUsableCapabilities(): Promise<Set<string> | undefined> {
 	const cfg = await readBridgeConfig(true);
-	if (!cfg || !Array.isArray(cfg.usableCapabilities)) return undefined;
+	if (!cfg) return undefined;
+	if (cfg.extensionEnabled === false) return new Set();
+	if (!Array.isArray(cfg.usableCapabilities)) return undefined;
 	return new Set(cfg.usableCapabilities);
 }
 
 export async function loadInitialSkillPaths(): Promise<string[]> {
 	const cfg = await readBridgeConfig(false);
+	if (cfg?.extensionEnabled === false || cfg?.builtinSkillsEnabled === false) return [];
+	return Array.isArray(cfg?.skillPaths) ? cfg.skillPaths : [];
+}
+
+export async function loadCurrentSkillPaths(): Promise<string[]> {
+	const cfg = await readBridgeConfig(true);
+	if (cfg?.extensionEnabled === false || cfg?.builtinSkillsEnabled === false) return [];
 	return Array.isArray(cfg?.skillPaths) ? cfg.skillPaths : [];
 }
 

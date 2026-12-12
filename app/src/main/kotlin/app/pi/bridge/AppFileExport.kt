@@ -44,9 +44,18 @@ object AppFileExport {
     private const val COPY_BUFFER_BYTES = 64 * 1024
     private const val MAX_FILE_NAME_LEN = 120
 
+    private val MODERN_MEDIA_MIMES: Map<String, String> = mapOf(
+        "avif" to "image/avif",
+        "heic" to "image/heic",
+        "heif" to "image/heif",
+        "webp" to "image/webp",
+        "opus" to "audio/ogg",
+    )
+
     fun mimeTypeForFileName(name: String): String {
         val suffix = name.substringAfterLast('.', "").lowercase(Locale.US)
         if (suffix.isEmpty()) return "*/*"
+        MODERN_MEDIA_MIMES[suffix]?.let { return it }
         return MimeTypeMap.getSingleton().getMimeTypeFromExtension(suffix)
             ?: if (suffix in TEXT_SUFFIXES) "text/plain" else "*/*"
     }

@@ -20,6 +20,20 @@ import kotlin.math.roundToInt
  */
 object StudioSmartPlanner {
 
+    private val MP4_COMPATIBLE_VIDEO_MIMES = setOf(
+        "video/avc",
+        "video/hevc",
+        "video/av01",
+        "video/mp4v-es",
+    )
+
+    private val MP4_COMPATIBLE_AUDIO_MIMES = setOf(
+        "audio/mp4a-latm",
+        "audio/mpeg",
+        "audio/opus",
+        "audio/flac",
+    )
+
     data class StreamProbe(
         val hasVideo: Boolean = false,
         val videoMime: String? = null,
@@ -33,6 +47,10 @@ object StudioSmartPlanner {
         val channelCount: Int = 0,
         val durationMs: Long = 0L,
         val valid: Boolean = false,
+        val profile: Int = -1,
+        val colorStandard: Int = -1,
+        val colorRange: Int = -1,
+        val csdHash: String = "",
     )
 
     data class PassthroughDecision(
@@ -63,6 +81,21 @@ object StudioSmartPlanner {
             .put("warnings", JSONArray(warnings))
     }
 
+    private fun hashCodecSpecificData(fmt: MediaFormat): String {
+        val md = MessageDigest.getInstance("SHA-256")
+        var any = false
+        for (key in listOf("csd-0", "csd-1", "csd-2")) {
+            val buf = runCatching { fmt.getByteBuffer(key) }.getOrNull() ?: continue
+            val dup = buf.duplicate()
+            val bytes = ByteArray(dup.remaining())
+            dup.get(bytes)
+            md.update(key.toByteArray(Charsets.US_ASCII))
+            md.update(bytes)
+            any = true
+        }
+        return if (any) md.digest().joinToString("") { "%02x".format(it) }.take(16) else ""
+    }
+
     /** Fast (<2ms) header-only MediaExtractor probe for passthrough compatibility checks. */
     fun probeUri(context: Context, uri: Uri): StreamProbe {
         val extractor = MediaExtractor()
@@ -78,6 +111,10 @@ object StudioSmartPlanner {
             var height = 0
             var rotation = 0
             var colorTransfer = -1
+            var profile = -1
+            var colorStandard = -1
+            var colorRange = -1
+            var csdHash = ""
             var hasAudio = false
             var audioMime: String? = null
             var sampleRate = 0
@@ -97,9 +134,19 @@ object StudioSmartPlanner {
                     width = if (fmt.containsKey(MediaFormat.KEY_WIDTH)) fmt.getInteger(MediaFormat.KEY_WIDTH) else 0
                     height = if (fmt.containsKey(MediaFormat.KEY_HEIGHT)) fmt.getInteger(MediaFormat.KEY_HEIGHT) else 0
                     rotation = if (fmt.containsKey(MediaFormat.KEY_ROTATION)) fmt.getInteger(MediaFormat.KEY_ROTATION) else 0
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && fmt.containsKey(MediaFormat.KEY_COLOR_TRANSFER)) {
-                        colorTransfer = fmt.getInteger(MediaFormat.KEY_COLOR_TRANSFER)
+                    profile = if (fmt.containsKey(MediaFormat.KEY_PROFILE)) fmt.getInteger(MediaFormat.KEY_PROFILE) else -1
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                        if (fmt.containsKey(MediaFormat.KEY_COLOR_TRANSFER)) {
+                            colorTransfer = fmt.getInteger(MediaFormat.KEY_COLOR_TRANSFER)
+                        }
+                        if (fmt.containsKey(MediaFormat.KEY_COLOR_STANDARD)) {
+                            colorStandard = fmt.getInteger(MediaFormat.KEY_COLOR_STANDARD)
+                        }
+                        if (fmt.containsKey(MediaFormat.KEY_COLOR_RANGE)) {
+                            colorRange = fmt.getInteger(MediaFormat.KEY_COLOR_RANGE)
+                        }
                     }
+                    csdHash = hashCodecSpecificData(fmt)
                 } else if (mime.startsWith("audio/") && !hasAudio) {
                     hasAudio = true
                     audioMime = mime
@@ -120,6 +167,10 @@ object StudioSmartPlanner {
                 channelCount = channels,
                 durationMs = durationMs,
                 valid = hasVideo || hasAudio,
+                profile = profile,
+                colorStandard = colorStandard,
+                colorRange = colorRange,
+                csdHash = csdHash,
             )
         } catch (_: Throwable) {
             StreamProbe(valid = false)
@@ -171,33 +222,52 @@ object StudioSmartPlanner {
                 return PassthroughDecision(false, false, false, "requested_video_codec_change")
             }
         }
-        // Check 1–4: codec MIME, dimensions, rotation, and color transfer must all match identically!
         val ref = probes.first()
+        val refVideoMime = ref.videoMime?.lowercase().orEmpty()
+        if (refVideoMime !in MP4_COMPATIBLE_VIDEO_MIMES) {
+            return PassthroughDecision(false, false, false, "incompatible_source_video_codec")
+        }
+        // Check 1–5: codec MIME, dimensions, rotation, color metadata, profile, and CSD must match identically!
         val allVideoMatch = probes.all { p ->
             p.videoMime == ref.videoMime &&
                 p.width == ref.width &&
                 p.height == ref.height &&
                 p.rotation == ref.rotation &&
-                p.colorTransfer == ref.colorTransfer
+                p.colorTransfer == ref.colorTransfer &&
+                p.colorStandard == ref.colorStandard &&
+                p.colorRange == ref.colorRange &&
+                p.profile == ref.profile &&
+                (probes.size == 1 || p.csdHash == ref.csdHash)
         }
         if (!allVideoMatch) {
             return PassthroughDecision(false, false, false, "stream_format_mismatch")
         }
 
-        // Check contiguous sequential clips (no overlaps or gaps)
-        val sorted = ir.videoClips.sortedBy { it.timelineStartMs }
-        for (i in 1 until sorted.size) {
-            val prev = sorted[i - 1]
-            val prevDur = prev.durationMs ?: probes.getOrNull(i - 1)?.durationMs ?: 0L
-            if (abs(sorted[i].timelineStartMs - (prev.timelineStartMs + prevDur)) > 40L) {
+        // Check contiguous sequential clips (no leading gap, overlaps, or gaps)
+        val sortedPairs = ir.videoClips.zip(probes).sortedBy { it.first.timelineStartMs }
+        if (sortedPairs.first().first.timelineStartMs > 40L) {
+            return PassthroughDecision(false, false, false, "non_contiguous_timeline")
+        }
+        for (i in 1 until sortedPairs.size) {
+            val (prev, prevProbe) = sortedPairs[i - 1]
+            val prevDur = prev.durationMs ?: prevProbe.durationMs
+            if (abs(sortedPairs[i].first.timelineStartMs - (prev.timelineStartMs + prevDur)) > 40L) {
                 return PassthroughDecision(false, false, false, "non_contiguous_timeline")
             }
         }
 
-        val hasAudioEdits = ir.audioTracks.isNotEmpty() || ir.videoClips.any {
-            !it.hasAudio || abs(it.volume - 1f) > 0.01f || it.fadeInMs > 0L || it.fadeOutMs > 0L
-        }
-        val allAudioMatch = !hasAudioEdits && probes.all { p ->
+        val requestedAudioCodecChange = !ir.audioMime.isNullOrBlank() &&
+            ref.audioMime != null &&
+            !ref.audioMime.equals(ir.audioMime, ignoreCase = true)
+        val hasAudioEdits = ir.audioTracks.isNotEmpty() ||
+            ir.audioBitrate > 0 ||
+            requestedAudioCodecChange ||
+            ir.videoClips.any {
+                !it.hasAudio || abs(it.volume - 1f) > 0.01f || it.fadeInMs > 0L || it.fadeOutMs > 0L
+            }
+        val audioMimeCompatible = !ref.hasAudio ||
+            (ref.audioMime?.lowercase() in MP4_COMPATIBLE_AUDIO_MIMES)
+        val allAudioMatch = !hasAudioEdits && audioMimeCompatible && probes.all { p ->
             p.hasAudio == ref.hasAudio &&
                 p.audioMime == ref.audioMime &&
                 p.sampleRate == ref.sampleRate &&
@@ -212,7 +282,7 @@ object StudioSmartPlanner {
         if (hasTrim && (ir.videoClips.size > 1 || hasAudioEdits)) {
             return PassthroughDecision(false, false, false, "frame_accurate_trim_required")
         }
-        val isSingleClipMp4 = ir.videoClips.size == 1 && ir.container == "mp4"
+        val isSingleClipMp4 = ir.videoClips.size == 1 && ir.container in setOf("mp4", "fmp4")
         if (hasTrim && isSingleClipMp4) {
             return PassthroughDecision(false, false, false, "frame_accurate_single_trim")
         }
@@ -303,7 +373,11 @@ object StudioSmartPlanner {
         val clean = src.trim()
         if (baseDir != null && !clean.startsWith("/") && !clean.startsWith("content://") && !clean.startsWith("file://")) {
             val local = File(baseDir, clean)
-            if (local.isFile) return Uri.fromFile(local)
+            if (local.isFile) {
+                // Always enforce MediaPathResolver canonical allowlist + credential blocklist!
+                val validated = MediaPathResolver.resolveExistingFile(context, local.path)
+                return Uri.fromFile(validated)
+            }
         }
         return MediaPathResolver.resolveInputUri(context, clean)
     }
@@ -389,11 +463,17 @@ object StudioSegmentCache {
         if (fingerprint.isBlank() || !renderedFile.isFile || renderedFile.length() > MAX_CACHE_BYTES / 2) return
         runCatching {
             val dir = cacheDir(context)
-            val tmp = File(dir, "$fingerprint.tmp")
+            val tmp = File(dir, "$fingerprint.${System.nanoTime()}.tmp")
             val dst = File(dir, "$fingerprint.mp4")
-            renderedFile.copyTo(tmp, overwrite = true)
-            if (dst.exists()) dst.delete()
-            tmp.renameTo(dst)
+            try {
+                renderedFile.copyTo(tmp, overwrite = true)
+                if (!tmp.renameTo(dst)) {
+                    if (dst.exists()) dst.delete()
+                    tmp.renameTo(dst)
+                }
+            } finally {
+                if (tmp.exists()) runCatching { tmp.delete() }
+            }
             evictToLimit(dir, MAX_CACHE_BYTES)
         }
     }

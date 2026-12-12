@@ -10,12 +10,14 @@ import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
 import android.media.ImageReader
 import android.media.MediaCodecInfo
+import android.media.MediaCodecList
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.view.View
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
@@ -26,7 +28,7 @@ import androidx.media3.common.C
 import androidx.media3.common.Effect
 import androidx.media3.common.MediaItem
 import androidx.media3.common.audio.AudioProcessor
-import androidx.media3.common.audio.SonicAudioProcessor
+import androidx.media3.common.audio.SpeedProvider
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.effect.Presentation
 import androidx.media3.transformer.AudioEncoderSettings
@@ -55,6 +57,8 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
+import java.nio.ByteBuffer
+import java.util.Collections
 import java.util.Locale
 import java.util.concurrent.Callable
 import java.util.concurrent.CountDownLatch
@@ -164,6 +168,17 @@ object PiStudioEngine {
         }
 
         var resolvedIr = ir
+        val rawOutPathForContainer = spec.optString("outputPath", "").takeIf { !spec.isNull("outputPath") && it.isNotBlank() }
+            ?: spec.optJSONObject("output")?.let { o -> o.optString("path", "").takeIf { !o.isNull("path") && it.isNotBlank() } }
+            ?: spec.optString("output", "").takeIf { !spec.isNull("output") && it.isNotBlank() && !it.trim().startsWith("{") }
+        val resolvedContainer = PiMuxerFactory.resolveContainer(
+            requestedContainer = if (resolvedIr.hasExplicitContainer) resolvedIr.container else null,
+            outputPath = rawOutPathForContainer,
+        )
+        if (resolvedContainer.id != resolvedIr.container) {
+            resolvedIr = resolvedIr.copy(container = resolvedContainer.id)
+        }
+
         var firstClipDisplaySize: Pair<Int, Int>? = null
         if (resolvedIr.sourceKind == "timeline" && resolvedIr.videoClips.isNotEmpty()) {
             firstClipDisplaySize = probeFirstClipDisplaySize(context, baseDir, resolvedIr.videoClips.first())
@@ -183,8 +198,8 @@ object PiStudioEngine {
         val scaledIr = if (previewMode) {
             val scale = min(1.0, 720.0 / max(resolvedIr.width, resolvedIr.height).coerceAtLeast(1).toDouble())
             resolvedIr.copy(
-                width = StudioTimelineIr.alignEven((resolvedIr.width * scale).roundToInt().coerceAtLeast(360)),
-                height = StudioTimelineIr.alignEven((resolvedIr.height * scale).roundToInt().coerceAtLeast(360)),
+                width = StudioTimelineIr.alignEven((resolvedIr.width * scale).roundToInt().coerceAtLeast(128)),
+                height = StudioTimelineIr.alignEven((resolvedIr.height * scale).roundToInt().coerceAtLeast(128)),
                 fps = min(resolvedIr.fps, 24),
                 quality = "fast",
             )
@@ -210,11 +225,12 @@ object PiStudioEngine {
             explicitResize = explicitResize,
         )
 
-        // Reconcile actual probed clip durations when clip.durationMs was omitted so reported durationMs
-        // and audio clamping match actual media lengths — while preserving explicit timelineStartMs!
-        val reconciledIr = if (scaledIr.sourceKind == "timeline" && scaledIr.videoClips.isNotEmpty()) {
-            val hasExplicitTopDur = (spec.optJSONObject("output")?.optLong("durationMs", 0L) ?: 0L) > 0L ||
-                spec.optLong("durationMs", 0L) > 0L
+        val hasExplicitTopDur = (spec.optJSONObject("output")?.optLong("durationMs", 0L) ?: 0L) > 0L ||
+            spec.optLong("durationMs", 0L) > 0L
+
+        // Reconcile actual probed clip/audio durations when durationMs was omitted so reported durationMs
+        // and audio clamping match actual media lengths — while preserving hasExplicitDuration & explicit timelineStartMs!
+        val reconciledIr = if (scaledIr.videoClips.isNotEmpty()) {
             var cursor = 0L
             val updatedClips = ArrayList<StudioTimelineIr.VideoClipIr>(scaledIr.videoClips.size)
             for (idx in scaledIr.videoClips.indices) {
@@ -222,7 +238,7 @@ object PiStudioEngine {
                 val probeDur = initialPlan.clipProbes.getOrNull(idx)?.durationMs ?: 0L
                 val effectiveDur = clip.durationMs
                     ?: if (probeDur > 0L) ((probeDur - clip.inMs).coerceAtLeast(100L) / clip.speed).roundToLong() else 3000L
-                val startMs = if (idx == 0 || clip.hasExplicitTimelineStart) {
+                val startMs = if (idx == 0 || clip.hasExplicitTimelineStart || scaledIr.sourceKind == "hyperframes_html") {
                     clip.timelineStartMs
                 } else {
                     cursor
@@ -230,8 +246,28 @@ object PiStudioEngine {
                 cursor = max(cursor, startMs + effectiveDur)
                 updatedClips.add(clip.copy(timelineStartMs = startMs, durationMs = effectiveDur))
             }
-            val finalDur = if (hasExplicitTopDur) scaledIr.durationMs else cursor.coerceAtLeast(100L)
+            val finalDur = when {
+                hasExplicitTopDur -> scaledIr.durationMs
+                scaledIr.sourceKind == "hyperframes_html" -> max(scaledIr.durationMs, cursor).coerceAtLeast(100L)
+                else -> cursor.coerceAtLeast(100L)
+            }
             scaledIr.copy(videoClips = updatedClips, durationMs = finalDur)
+        } else if (scaledIr.audioTracks.isNotEmpty() && !hasExplicitTopDur && scaledIr.sourceKind == "timeline") {
+            var maxAudioEnd = 0L
+            val updatedAudio = ArrayList<StudioTimelineIr.AudioTrackIr>(scaledIr.audioTracks.size)
+            for (track in scaledIr.audioTracks) {
+                val effectiveDur = track.durationMs ?: runCatching {
+                    val uri = StudioSmartPlanner.resolveMediaUri(context, baseDir, track.src)
+                    val p = StudioSmartPlanner.probeUri(context, uri)
+                    if (p.durationMs > 0L) (p.durationMs - track.inMs).coerceAtLeast(100L) else null
+                }.getOrNull()
+                if (effectiveDur != null) {
+                    maxAudioEnd = max(maxAudioEnd, track.timelineStartMs + effectiveDur)
+                }
+                updatedAudio.add(track.copy(durationMs = effectiveDur))
+            }
+            val finalDur = if (maxAudioEnd > 0L) maxAudioEnd else scaledIr.durationMs
+            scaledIr.copy(audioTracks = updatedAudio, durationMs = finalDur)
         } else {
             scaledIr
         }
@@ -442,6 +478,7 @@ object PiStudioEngine {
         val tempFiles = ArrayList<File>()
         val tmpMp4 = File(context.cacheDir, "studio_still_pass_${System.nanoTime()}.mp4").also { tempFiles.add(it) }
         val ir = compiled.ir.copy(
+            videoClips = compiled.ir.videoClips.map { it.copy(hasAudio = false) },
             audioTracks = emptyList(),
             quality = "fast",
             fps = min(compiled.ir.fps, 24),
@@ -504,6 +541,7 @@ object PiStudioEngine {
             dummyJob.fail(t.message ?: "still_failed")
             throw t
         } finally {
+            runCatching { frameTap.awaitPendingEncodes(2_000L) }
             for (f in tempFiles) runCatching { if (f.exists()) f.delete() }
         }
     }
@@ -556,22 +594,44 @@ object PiStudioEngine {
                     try {
                         val plane = img.planes[0]
                         val buf = plane.buffer
-                        val pixelStride = plane.pixelStride
+                        val pixelStride = plane.pixelStride.coerceAtLeast(4)
                         val rowStride = plane.rowStride
-                        val rowPadding = rowStride - pixelStride * outW
-                        val padded = Bitmap.createBitmap(
-                            outW + rowPadding / pixelStride.coerceAtLeast(1),
-                            outH,
-                            Bitmap.Config.ARGB_8888,
-                        )
-                        padded.copyPixelsFromBuffer(buf)
-                        return if (padded.width == outW && padded.height == outH) {
-                            padded
+                        val rowBytes = outW * 4
+                        val outBmp = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
+                        if (pixelStride == 4 && rowStride == rowBytes && buf.remaining() >= rowBytes * outH) {
+                            buf.rewind()
+                            outBmp.copyPixelsFromBuffer(buf)
                         } else {
-                            val cropped = Bitmap.createBitmap(padded, 0, 0, outW, outH)
-                            padded.recycle()
-                            cropped
+                            // Row-by-row copy safely handles non-zero rowPadding on Qualcomm/Mali/Mediatek
+                            // where the final row has no trailing padding in plane.buffer.
+                            val packed = ByteArray(rowBytes * outH)
+                            val rowBuf = ByteArray(rowStride.coerceAtLeast(rowBytes))
+                            val limit = buf.limit()
+                            for (row in 0 until outH) {
+                                val srcOffset = row * rowStride
+                                if (srcOffset >= limit) break
+                                val readable = min(rowBytes, limit - srcOffset)
+                                buf.position(srcOffset)
+                                if (pixelStride == 4) {
+                                    buf.get(packed, row * rowBytes, readable)
+                                } else {
+                                    val strideRead = min(rowStride, limit - srcOffset)
+                                    buf.get(rowBuf, 0, strideRead)
+                                    val dstBase = row * rowBytes
+                                    for (col in 0 until outW) {
+                                        val sIdx = col * pixelStride
+                                        if (sIdx + 3 >= strideRead) break
+                                        val dIdx = dstBase + col * 4
+                                        packed[dIdx] = rowBuf[sIdx]
+                                        packed[dIdx + 1] = rowBuf[sIdx + 1]
+                                        packed[dIdx + 2] = rowBuf[sIdx + 2]
+                                        packed[dIdx + 3] = rowBuf[sIdx + 3]
+                                    }
+                                }
+                            }
+                            outBmp.copyPixelsFromBuffer(ByteBuffer.wrap(packed))
                         }
+                        return outBmp
                     } finally {
                         runCatching { img.close() }
                     }
@@ -589,7 +649,7 @@ object PiStudioEngine {
                     val activity = PiActivityTracker.currentActivity()
                     val dm = context.getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager
                     var usePresentation = false
-                    var hostContext: Context = context
+                    var hostContext: Context = StudioGpuEffects.create160DpiContext(context)
                     var reader: ImageReader? = null
                     var vd: VirtualDisplay? = null
 
@@ -617,6 +677,7 @@ object PiStudioEngine {
 
                     val wv = WebView(hostContext).apply {
                         setBackgroundColor(Color.BLACK)
+                        if (!usePresentation) setInitialScale(100)
                         settings.javaScriptEnabled = true
                         settings.domStorageEnabled = true
                         settings.allowFileAccess = false
@@ -698,6 +759,15 @@ object PiStudioEngine {
                             return WebViewLocalMediaResponder.intercept(context, req, baseDir, allowLocalMedia = true, requestCwd = capturedCwd)
                         }
 
+                        override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean {
+                            errRef.compareAndSet(null, IllegalStateException("WebView render process exited during still capture"))
+                            if (view != null && wvRef.compareAndSet(view, null)) {
+                                runCatching { view.destroy() }
+                            }
+                            latch.countDown()
+                            return true
+                        }
+
                         override fun onPageCommitVisible(view: WebView?, url: String?) {
                             // Safety fallback if an external subresource stalls onPageFinished
                             view?.postDelayed({ triggerCapture() }, 900L)
@@ -724,6 +794,7 @@ object PiStudioEngine {
                             runCatching { vdRef.getAndSet(null)?.release() }
                             runCatching { readerRef.getAndSet(null)?.close() }
                             wv.setLayerType(View.LAYER_TYPE_SOFTWARE, null)
+                            wv.setInitialScale(100)
                             wv.measure(
                                 View.MeasureSpec.makeMeasureSpec(outW, View.MeasureSpec.EXACTLY),
                                 View.MeasureSpec.makeMeasureSpec(outH, View.MeasureSpec.EXACTLY),
@@ -1068,7 +1139,32 @@ object PiStudioEngine {
 
         val task = Runnable {
             val startWallMs = System.currentTimeMillis()
-            val tempFiles = ArrayList<File>()
+            val tempFiles = Collections.synchronizedList(ArrayList<File>())
+            val saveToGallery = spec.optBoolean("saveToGallery", false) ||
+                spec.optJSONObject("output")?.optBoolean("saveToGallery", false) == true
+            val galleryAlbum = spec.optString("album", "").takeIf { !spec.isNull("album") && it.isNotBlank() }
+                ?: spec.optJSONObject("output")?.let { o -> o.optString("album", "").takeIf { !o.isNull("album") && it.isNotBlank() } }
+
+            fun maybeSaveToGallery(resultJson: JSONObject) {
+                if (saveToGallery && outFile.isFile && !job.isCancelled) {
+                    job.updateProgress(96, "saving_to_gallery")
+                    runCatching {
+                        app.pi.bridge.MediaLibraryEngine.saveToGallery(
+                            context = appContext,
+                            sourcePath = outFile.absolutePath,
+                            displayName = null,
+                            album = galleryAlbum,
+                        )
+                    }.onSuccess { saved ->
+                        resultJson.put("gallery", saved)
+                    }.onFailure { err ->
+                        val warns = resultJson.optJSONArray("warnings") ?: JSONArray()
+                        warns.put("写入相册失败（成片已保留在工作区）：${err.message}")
+                        resultJson.put("warnings", warns)
+                    }
+                }
+            }
+
             try {
                 MediaPathResolver.withRequestCwd(appContext, capturedCwd) {
                     if (useCache && verifyTimesMs.isEmpty()) {
@@ -1077,24 +1173,25 @@ object PiStudioEngine {
                             job.updateProgress(90, "cache_hit")
                             cached.copyTo(outFile, overwrite = true)
                             val elapsed = System.currentTimeMillis() - startWallMs
-                            job.complete(
-                                buildResultJson(
-                                    context = appContext,
-                                    outFile = outFile,
-                                    ir = ir,
-                                    plan = plan,
-                                    elapsedMs = elapsed,
-                                    cacheHit = true,
-                                    verifyFrames = emptyList(),
-                                    parallelUsed = 1,
-                                ),
+                            val hitJson = buildResultJson(
+                                context = appContext,
+                                outFile = outFile,
+                                ir = ir,
+                                plan = plan,
+                                elapsedMs = elapsed,
+                                cacheHit = true,
+                                verifyFrames = emptyList(),
+                                parallelUsed = 1,
                             )
+                            maybeSaveToGallery(hitJson)
+                            job.complete(hitJson)
                             return@withRequestCwd
                         }
                     }
 
                     val canParallelSplit = !previewMode &&
-                        !container.isAudioOnly &&
+                        container in setOf(PiMuxerFactory.OutputContainer.MP4, PiMuxerFactory.OutputContainer.FMP4) &&
+                        ir.targetSizeMb == null &&
                         plan.parallelWorkers > 1 &&
                         plan.tier == StudioTimelineIr.RenderTier.TIER_2_HYPERFRAMES_OES &&
                         ir.videoClips.isEmpty() &&
@@ -1137,12 +1234,6 @@ object PiStudioEngine {
                         StudioSegmentCache.store(appContext, plan.segmentFingerprint, outFile)
                     }
 
-                    val saveToGallery = spec.optBoolean("saveToGallery", false) ||
-                        spec.optJSONObject("output")?.optBoolean("saveToGallery", false) == true
-                    val galleryAlbum = spec.optString("album", "").ifBlank {
-                        spec.optJSONObject("output")?.optString("album", "").orEmpty()
-                    }.ifBlank { null }
-
                     val elapsed = System.currentTimeMillis() - startWallMs
                     val resultJson = buildResultJson(
                         context = appContext,
@@ -1154,29 +1245,14 @@ object PiStudioEngine {
                         verifyFrames = capturedVerify,
                         parallelUsed = workersUsed,
                     )
-                    if (saveToGallery && outFile.isFile) {
-                        job.updateProgress(96, "saving_to_gallery")
-                        runCatching {
-                            app.pi.bridge.MediaLibraryEngine.saveToGallery(
-                                context = appContext,
-                                sourcePath = outFile.absolutePath,
-                                displayName = null,
-                                album = galleryAlbum,
-                            )
-                        }.onSuccess { saved ->
-                            resultJson.put("gallery", saved)
-                        }.onFailure { err ->
-                            val warns = resultJson.optJSONArray("warnings") ?: JSONArray()
-                            warns.put("写入相册失败（成片已保留在工作区）：${err.message}")
-                            resultJson.put("warnings", warns)
-                        }
-                    }
+                    maybeSaveToGallery(resultJson)
                     job.complete(resultJson)
                 }
             } catch (t: Throwable) {
                 job.fail(t.message ?: t.javaClass.simpleName)
             } finally {
-                for (f in tempFiles) runCatching { if (f.exists()) f.delete() }
+                val snapshot = synchronized(tempFiles) { ArrayList(tempFiles) }
+                for (f in snapshot) runCatching { if (f.exists()) f.delete() }
             }
         }
 
@@ -1210,38 +1286,52 @@ object PiStudioEngine {
         if (container == PiMuxerFactory.OutputContainer.WAV) {
             val audioSeqs = ArrayList<EditedMediaItemSequence>()
             if (ir.videoClips.isNotEmpty()) {
-                val clipSeq = EditedMediaItemSequence.Builder(setOf(C.TRACK_TYPE_AUDIO))
-                for (clip in ir.videoClips.sortedBy { it.timelineStartMs }) {
+                val sortedPairs = ir.videoClips.mapIndexed { idx, clip -> clip to plan.clipProbes.getOrNull(idx) }
+                    .sortedBy { it.first.timelineStartMs }
+                for ((clip, probe) in sortedPairs) {
                     if (!clip.hasAudio || clip.isImage) continue
+                    if (probe != null && probe.valid && !probe.hasAudio) continue
                     val uri = StudioSmartPlanner.resolveMediaUri(context, baseDir, clip.src)
                     val mBuilder = MediaItem.Builder().setUri(uri)
-                    val effOutMs = clip.outMs ?: clip.durationMs?.let { clip.inMs + (it * clip.speed).roundToLong() }
-                    if (clip.inMs > 0L || effOutMs != null) {
+                    val hasExplicitTrim = clip.inMs > 0L || clip.outMs != null || clip.hasExplicitDuration
+                    val effOutMs = if (hasExplicitTrim) {
+                        clip.outMs ?: clip.durationMs?.let { clip.inMs + (it * clip.speed).roundToLong().coerceAtLeast(1L) }
+                    } else {
+                        null
+                    }
+                    if (hasExplicitTrim) {
                         val cfg = MediaItem.ClippingConfiguration.Builder().setStartPositionMs(clip.inMs.coerceAtLeast(0L))
                         if (effOutMs != null && effOutMs > clip.inMs) cfg.setEndPositionMs(effOutMs)
                         mBuilder.setClippingConfiguration(cfg.build())
                     }
                     val procs = ArrayList<AudioProcessor>()
-                    if (abs(clip.speed - 1f) > 0.01f) {
-                        procs.add(SonicAudioProcessor().apply { setSpeed(clip.speed.coerceIn(0.25f, 8f)) })
-                    }
-                    val clipDur = clip.durationMs ?: effOutMs?.let { (it - clip.inMs).coerceAtLeast(0L) } ?: 0L
+                    val clipDur = clip.durationMs
+                        ?: effOutMs?.let { ((it - clip.inMs) / clip.speed).roundToLong().coerceAtLeast(0L) }
+                        ?: probe?.durationMs?.let { ((it - clip.inMs).coerceAtLeast(0L) / clip.speed).roundToLong() }
+                        ?: 0L
                     val gainProc = StudioGpuEffects.StudioAudioGainFadeProcessor(
                         volume = clip.volume,
                         fadeInMs = clip.fadeInMs,
                         fadeOutMs = clip.fadeOutMs,
                         durationMs = clipDur,
+                        timelineStartMs = clip.timelineStartMs,
                     )
                     if (!gainProc.isNoOp()) procs.add(gainProc)
-                    clipSeq.addItem(
-                        EditedMediaItem.Builder(mBuilder.build())
-                            .setRemoveVideo(true)
-                            .apply { if (procs.isNotEmpty()) setEffects(Effects(procs, emptyList())) }
-                            .build(),
-                    )
+                    val itemBuilder = EditedMediaItem.Builder(mBuilder.build())
+                        .setRemoveVideo(true)
+                        .apply {
+                            if (abs(clip.speed - 1f) > 0.01f) {
+                                setSpeed(constantSpeedProvider(clip.speed))
+                            }
+                            if (procs.isNotEmpty()) setEffects(Effects(procs, emptyList()))
+                        }
+                    val seqBuilder = EditedMediaItemSequence.Builder(setOf(C.TRACK_TYPE_AUDIO))
+                    if (clip.timelineStartMs > 0L) {
+                        seqBuilder.addGap(clip.timelineStartMs * 1000L)
+                    }
+                    seqBuilder.addItem(itemBuilder.build())
+                    audioSeqs.add(seqBuilder.build())
                 }
-                val built = runCatching { clipSeq.build() }.getOrNull()
-                if (built != null && built.editedMediaItems.isNotEmpty()) audioSeqs.add(built)
             }
             appendAudioTrackSequences(context, ir, baseDir, audioSeqs)
             if (audioSeqs.isEmpty()) {
@@ -1260,7 +1350,7 @@ object PiStudioEngine {
         }
 
         val tapDir: File? = if (verifyTimesMs.isNotEmpty() && !container.isAudioOnly) {
-            File(outFile.parentFile ?: context.cacheDir, ".pi_verify_${job.id}").apply { mkdirs() }
+            File(context.cacheDir, "studio_verify/${job.id}").apply { mkdirs() }
         } else {
             null
         }
@@ -1469,6 +1559,14 @@ object PiStudioEngine {
         )
     }
 
+    private fun constantSpeedProvider(speed: Float): SpeedProvider {
+        val clamped = speed.coerceIn(0.25f, 8f)
+        return object : SpeedProvider {
+            override fun getSpeed(timeUs: Long): Float = clamped
+            override fun getNextSpeedChangeTimeUs(timeUs: Long): Long = C.TIME_UNSET
+        }
+    }
+
     private fun buildMedia3Composition(
         context: Context,
         ir: StudioTimelineIr.TimelineIr,
@@ -1489,16 +1587,18 @@ object PiStudioEngine {
 
         fun buildEditedVideoClip(
             clip: StudioTimelineIr.VideoClipIr,
+            probe: StudioSmartPlanner.StreamProbe?,
             forceRemoveAudio: Boolean = false,
         ): EditedMediaItem {
             val uri = StudioSmartPlanner.resolveMediaUri(context, baseDir, clip.src)
             val mediaItemBuilder = MediaItem.Builder().setUri(uri)
-            val effOutMs = clip.outMs ?: if (!clip.isImage && clip.durationMs != null) {
-                clip.inMs + (clip.durationMs * clip.speed).roundToLong().coerceAtLeast(1L)
+            val hasExplicitTrim = !clip.isImage && (clip.inMs > 0L || clip.outMs != null || clip.hasExplicitDuration)
+            val effOutMs = if (hasExplicitTrim) {
+                clip.outMs ?: clip.durationMs?.let { clip.inMs + (it * clip.speed).roundToLong().coerceAtLeast(1L) }
             } else {
                 null
             }
-            if (!clip.isImage && (clip.inMs > 0L || effOutMs != null)) {
+            if (hasExplicitTrim) {
                 val clipCfg = MediaItem.ClippingConfiguration.Builder()
                     .setStartPositionMs(clip.inMs.coerceAtLeast(0L))
                 if (effOutMs != null && effOutMs > clip.inMs) {
@@ -1510,18 +1610,18 @@ object PiStudioEngine {
             val clipAudioProcs = ArrayList<AudioProcessor>()
             val clipDur = clip.durationMs
                 ?: effOutMs?.let { ((it - clip.inMs) / clip.speed).roundToLong().coerceAtLeast(0L) }
+                ?: probe?.durationMs?.let { ((it - clip.inMs).coerceAtLeast(0L) / clip.speed).roundToLong() }
                 ?: 0L
 
-            val keepAudio = !forceRemoveAudio && clip.hasAudio && !clip.isImage
-            if (keepAudio && abs(clip.speed - 1f) > 0.01f) {
-                clipAudioProcs.add(SonicAudioProcessor().apply { setSpeed(clip.speed.coerceIn(0.25f, 8f)) })
-            }
+            val sourceHasAudio = probe == null || !probe.valid || probe.hasAudio
+            val keepAudio = !forceRemoveAudio && clip.hasAudio && !clip.isImage && sourceHasAudio
             if (keepAudio && applyAudioEffects) {
                 val gainProc = StudioGpuEffects.StudioAudioGainFadeProcessor(
                     volume = clip.volume,
                     fadeInMs = clip.fadeInMs,
                     fadeOutMs = clip.fadeOutMs,
                     durationMs = clipDur,
+                    timelineStartMs = clip.timelineStartMs,
                 )
                 if (!gainProc.isNoOp()) clipAudioProcs.add(gainProc)
             }
@@ -1534,38 +1634,43 @@ object PiStudioEngine {
             if (clip.isImage) {
                 editedBuilder.setFrameRate(ir.fps)
             }
+            if (!clip.isImage && abs(clip.speed - 1f) > 0.01f) {
+                editedBuilder.setSpeed(constantSpeedProvider(clip.speed))
+            }
             if (clipAudioProcs.isNotEmpty()) {
                 editedBuilder.setEffects(Effects(clipAudioProcs, emptyList()))
             }
             return editedBuilder.build()
         }
 
-        fun appendDecoupledClipAudioSequences(clips: List<StudioTimelineIr.VideoClipIr>) {
-            for (i in clips.indices) {
-                val clip = clips[i]
+        fun appendDecoupledClipAudioSequences(clipPairs: List<Pair<StudioTimelineIr.VideoClipIr, StudioSmartPlanner.StreamProbe?>>) {
+            for ((clip, probe) in clipPairs) {
                 if (!clip.hasAudio || clip.isImage) continue
-                val uri = StudioSmartPlanner.resolveMediaUri(context, baseDir, clip.src)
-                val probe = plan.clipProbes.getOrNull(i)
                 if (probe != null && probe.valid && !probe.hasAudio) continue
+                val uri = StudioSmartPlanner.resolveMediaUri(context, baseDir, clip.src)
                 val mBuilder = MediaItem.Builder().setUri(uri)
-                val effOutMs = clip.outMs ?: clip.durationMs?.let { clip.inMs + (it * clip.speed).roundToLong().coerceAtLeast(1L) }
-                if (clip.inMs > 0L || effOutMs != null) {
+                val hasExplicitTrim = clip.inMs > 0L || clip.outMs != null || clip.hasExplicitDuration
+                val effOutMs = if (hasExplicitTrim) {
+                    clip.outMs ?: clip.durationMs?.let { clip.inMs + (it * clip.speed).roundToLong().coerceAtLeast(1L) }
+                } else {
+                    null
+                }
+                if (hasExplicitTrim) {
                     val cfg = MediaItem.ClippingConfiguration.Builder().setStartPositionMs(clip.inMs.coerceAtLeast(0L))
                     if (effOutMs != null && effOutMs > clip.inMs) cfg.setEndPositionMs(effOutMs)
                     mBuilder.setClippingConfiguration(cfg.build())
                 }
                 val procs = ArrayList<AudioProcessor>()
-                if (abs(clip.speed - 1f) > 0.01f) {
-                    procs.add(SonicAudioProcessor().apply { setSpeed(clip.speed.coerceIn(0.25f, 8f)) })
-                }
                 val clipDur = clip.durationMs
                     ?: effOutMs?.let { ((it - clip.inMs) / clip.speed).roundToLong().coerceAtLeast(0L) }
-                    ?: probe?.durationMs ?: 0L
+                    ?: probe?.durationMs?.let { ((it - clip.inMs).coerceAtLeast(0L) / clip.speed).roundToLong() }
+                    ?: 0L
                 val gainProc = StudioGpuEffects.StudioAudioGainFadeProcessor(
                     volume = clip.volume,
                     fadeInMs = clip.fadeInMs,
                     fadeOutMs = clip.fadeOutMs,
                     durationMs = clipDur,
+                    timelineStartMs = clip.timelineStartMs,
                 )
                 if (!gainProc.isNoOp()) procs.add(gainProc)
                 val seqBuilder = EditedMediaItemSequence.Builder(setOf(C.TRACK_TYPE_AUDIO))
@@ -1575,30 +1680,41 @@ object PiStudioEngine {
                 seqBuilder.addItem(
                     EditedMediaItem.Builder(mBuilder.build())
                         .setRemoveVideo(true)
-                        .apply { if (procs.isNotEmpty()) setEffects(Effects(procs, emptyList())) }
+                        .apply {
+                            if (abs(clip.speed - 1f) > 0.01f) {
+                                setSpeed(constantSpeedProvider(clip.speed))
+                            }
+                            if (procs.isNotEmpty()) setEffects(Effects(procs, emptyList()))
+                        }
                         .build(),
                 )
                 sequences.add(seqBuilder.build())
             }
         }
 
+        val sortedClipPairs = ir.videoClips
+            .mapIndexed { idx, clip -> clip to plan.clipProbes.getOrNull(idx) }
+            .sortedBy { it.first.timelineStartMs }
+
         if (container.isAudioOnly) {
-            if (ir.videoClips.isNotEmpty()) {
-                appendDecoupledClipAudioSequences(ir.videoClips.sortedBy { it.timelineStartMs })
+            if (sortedClipPairs.isNotEmpty()) {
+                appendDecoupledClipAudioSequences(sortedClipPairs)
             }
         } else {
-            if (ir.videoClips.isNotEmpty()) {
-                val sortedClips = ir.videoClips.sortedBy { it.timelineStartMs }
-                val hasAnyAudioClip = sortedClips.any { it.hasAudio && !it.isImage }
-                val hasGapsOrImages = sortedClips.any { it.isImage } || run {
+            if (sortedClipPairs.isNotEmpty()) {
+                val hasAnyAudioClip = sortedClipPairs.any { (clip, probe) ->
+                    clip.hasAudio && !clip.isImage && (probe == null || !probe.valid || probe.hasAudio)
+                }
+                val hasGapsOrImages = sortedClipPairs.any { it.first.isImage } || run {
                     var c = 0L
-                    sortedClips.any { clip ->
+                    val innerGap = sortedClipPairs.any { (clip, _) ->
                         val gap = clip.timelineStartMs - c
                         c = max(c, clip.timelineStartMs + (clip.durationMs ?: 3000L))
                         gap > 16L
                     }
+                    innerGap || (ir.durationMs - c > 50L)
                 }
-                // Decouple audio whenever gaps/images coexist with video clips so image spacers
+                // Decouple audio whenever gaps/images/trailing canvas coexist with video clips so image spacers
                 // never sit inside an audio-enabled sequence.
                 val decoupleAudio = hasAnyAudioClip && hasGapsOrImages && !isPassthrough
                 val primaryTrackTypes = if (hasAnyAudioClip && !decoupleAudio) {
@@ -1609,7 +1725,7 @@ object PiStudioEngine {
                 val videoSeq = EditedMediaItemSequence.Builder(primaryTrackTypes)
                 var cursorMs = 0L
 
-                for (clip in sortedClips) {
+                for ((clip, probe) in sortedClipPairs) {
                     val gapMs = clip.timelineStartMs - cursorMs
                     if (gapMs > 16L && !isPassthrough) {
                         val blankPng = ensureSolidCanvasPng(context, ir.backgroundColorArgb)
@@ -1625,12 +1741,27 @@ object PiStudioEngine {
                         )
                         cursorMs += gapMs
                     }
-                    videoSeq.addItem(buildEditedVideoClip(clip = clip, forceRemoveAudio = decoupleAudio))
+                    videoSeq.addItem(buildEditedVideoClip(clip = clip, probe = probe, forceRemoveAudio = decoupleAudio))
                     cursorMs += clip.durationMs ?: 3000L
+                }
+                // Pad trailing canvas if explicit composition duration exceeds the last video clip.
+                val trailingMs = ir.durationMs - cursorMs
+                if (trailingMs > 50L && !isPassthrough) {
+                    val blankPng = ensureSolidCanvasPng(context, ir.backgroundColorArgb)
+                    val tailItem = MediaItem.Builder()
+                        .setUri(Uri.fromFile(blankPng))
+                        .setImageDurationMs(trailingMs)
+                        .build()
+                    videoSeq.addItem(
+                        EditedMediaItem.Builder(tailItem)
+                            .setFrameRate(ir.fps)
+                            .setRemoveAudio(true)
+                            .build(),
+                    )
                 }
                 sequences.add(videoSeq.build())
                 if (decoupleAudio) {
-                    appendDecoupledClipAudioSequences(sortedClips)
+                    appendDecoupledClipAudioSequences(sortedClipPairs)
                 }
             } else {
                 val blankPng = ensureSolidCanvasPng(context, ir.backgroundColorArgb)
@@ -1704,14 +1835,16 @@ object PiStudioEngine {
         sequences: MutableList<EditedMediaItemSequence>,
     ) {
         if (ir.audioTracks.isEmpty()) return
+        val hasPrimaryDurationReference = ir.videoClips.isNotEmpty() || ir.hasHtmlGraphics
         for (track in ir.audioTracks) {
             val uri = StudioSmartPlanner.resolveMediaUri(context, baseDir, track.src)
             val seqBuilder = EditedMediaItemSequence.Builder(setOf(C.TRACK_TYPE_AUDIO))
+            val canLoop = track.loop && hasPrimaryDurationReference && track.timelineStartMs == 0L
             if (track.timelineStartMs > 0L) {
                 seqBuilder.addGap(track.timelineStartMs * 1000L)
             }
             val remainingCompMs = (ir.durationMs - track.timelineStartMs).coerceAtLeast(100L)
-            val maxAllowedDurMs = if (ir.videoClips.isNotEmpty() || ir.hasHtmlGraphics) {
+            val maxAllowedDurMs = if (hasPrimaryDurationReference) {
                 min(track.durationMs ?: remainingCompMs, remainingCompMs)
             } else {
                 track.durationMs ?: remainingCompMs
@@ -1719,13 +1852,13 @@ object PiStudioEngine {
             val effectiveOutMs: Long? = when {
                 track.outMs != null && track.outMs > track.inMs -> {
                     val requestedLen = track.outMs - track.inMs
-                    if ((ir.videoClips.isNotEmpty() || ir.hasHtmlGraphics) && requestedLen > remainingCompMs) {
+                    if (hasPrimaryDurationReference && requestedLen > remainingCompMs) {
                         track.inMs + remainingCompMs
                     } else {
                         track.outMs
                     }
                 }
-                !track.loop && (ir.videoClips.isNotEmpty() || ir.hasHtmlGraphics || track.durationMs != null) ->
+                !canLoop && (hasPrimaryDurationReference || track.durationMs != null) ->
                     track.inMs + maxAllowedDurMs
                 else -> null
             }
@@ -1748,6 +1881,7 @@ object PiStudioEngine {
                 durationMs = trackDur,
                 duckWindowsMs = if (track.autoDuck) track.duckWindowsMs else emptyList(),
                 duckGainLinear = duckGain,
+                timelineStartMs = track.timelineStartMs,
             )
             val editedAudio = EditedMediaItem.Builder(mediaBuilder.build())
                 .setRemoveVideo(true)
@@ -1758,10 +1892,21 @@ object PiStudioEngine {
                 }
                 .build()
             seqBuilder.addItem(editedAudio)
-            if (track.loop) seqBuilder.setIsLooping(true)
+            if (canLoop) seqBuilder.setIsLooping(true)
             sequences.add(seqBuilder.build())
         }
     }
+
+    private fun isCbrBitrateModeSupported(videoMime: String): Boolean = runCatching {
+        val list = MediaCodecList(MediaCodecList.REGULAR_CODECS)
+        list.codecInfos.any { info ->
+            info.isEncoder && info.supportedTypes.any { t ->
+                t.equals(videoMime, ignoreCase = true) &&
+                    info.getCapabilitiesForType(t).encoderCapabilities
+                        ?.isBitrateModeSupported(MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR) == true
+            }
+        }
+    }.getOrDefault(false)
 
     private fun runTransformerSync(
         context: Context,
@@ -1779,14 +1924,20 @@ object PiStudioEngine {
         val doneLatch = CountDownLatch(1)
         val errorRef = AtomicReference<Throwable?>(null)
         val transformerRef = AtomicReference<Transformer?>(null)
-        val cancelled = AtomicBoolean(false)
+        val pollerRef = AtomicReference<Runnable?>(null)
+        val cancelled = AtomicBoolean(job.isCancelled)
 
-        job.setCancelHook {
+        job.addCancelHook {
             cancelled.set(true)
             mainHandler.post {
+                pollerRef.getAndSet(null)?.let { mainHandler.removeCallbacks(it) }
                 runCatching { transformerRef.get()?.cancel() }
                 doneLatch.countDown()
             }
+        }
+
+        if (cancelled.get()) {
+            throw DeviceActionException(DeviceDenial(DeviceDenial.BAD_REQUEST, "渲染任务已取消。", stage = "render"))
         }
 
         val (resolvedVideoMime, resolvedAudioMime) = PiMuxerFactory.resolveEffectiveMimes(
@@ -1798,6 +1949,10 @@ object PiStudioEngine {
 
         mainHandler.post {
             try {
+                if (cancelled.get()) {
+                    doneLatch.countDown()
+                    return@post
+                }
                 val builder = Transformer.Builder(context)
                     .setMuxerFactory(PiMuxerFactory.createTransformerMuxerFactory(container, isPassthrough = isPassthrough))
                     .setAudioMixerFactory(
@@ -1831,7 +1986,8 @@ object PiStudioEngine {
                     builder.setAudioMimeType(resolvedAudioMime)
                 }
 
-                if (!isPassthrough) {
+                val needAudioEncoderSettings = !plan.passthrough.canTransmuxAudio
+                if (!isPassthrough || needAudioEncoderSettings) {
                     val encBuilder = DefaultEncoderFactory.Builder(context)
                         .setEnableFallback(true)
                         .setEnableCodecDbLite(true)
@@ -1840,7 +1996,7 @@ object PiStudioEngine {
                         targetSizeMb = ir.targetSizeMb,
                         durationMs = ir.durationMs,
                     )
-                    if (!container.isAudioOnly) {
+                    if (!isPassthrough && !container.isAudioOnly) {
                         val targetBps = bitrateOverrideBps ?: StudioSmartPlanner.resolveTargetBitrate(
                             width = ir.width,
                             height = ir.height,
@@ -1854,7 +2010,7 @@ object PiStudioEngine {
                         val vSettingsBuilder = VideoEncoderSettings.Builder()
                             .setBitrate(targetBps)
                             .setiFrameIntervalSeconds(if (ir.targetSizeMb != null) 4.0f else 2.0f)
-                        if (ir.targetSizeMb != null) {
+                        if (ir.targetSizeMb != null && isCbrBitrateModeSupported(resolvedVideoMime ?: "video/avc")) {
                             vSettingsBuilder.setBitrateMode(MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR)
                         }
                         encBuilder.setRequestedVideoEncoderSettings(vSettingsBuilder.build())
@@ -1863,16 +2019,21 @@ object PiStudioEngine {
                         AudioEncoderSettings.Builder().setBitrate(aBps).build(),
                     )
                     builder.setEncoderFactory(encBuilder.build())
-                    if (!container.isAudioOnly) {
+                    if (!isPassthrough && !container.isAudioOnly) {
                         builder.setEnsureFileStartsOnVideoFrameEnabled(true)
                     }
-                } else if (plan.passthrough.canSmartTrim && container == PiMuxerFactory.OutputContainer.MP4) {
+                }
+                if (isPassthrough && plan.passthrough.canSmartTrim && container == PiMuxerFactory.OutputContainer.MP4) {
                     builder.experimentalSetTrimOptimizationEnabled(true)
                     builder.experimentalSetMp4EditListTrimEnabled(true)
                 }
 
                 val transformer = builder.build()
                 transformerRef.set(transformer)
+                if (cancelled.get()) {
+                    doneLatch.countDown()
+                    return@post
+                }
                 if (outFile.exists()) outFile.delete()
                 transformer.start(composition, outFile.absolutePath)
 
@@ -1888,6 +2049,7 @@ object PiStudioEngine {
                         mainHandler.postDelayed(this, 350L)
                     }
                 }
+                pollerRef.set(poller)
                 mainHandler.postDelayed(poller, 350L)
             } catch (t: Throwable) {
                 errorRef.set(t)
@@ -1895,14 +2057,30 @@ object PiStudioEngine {
             }
         }
 
-        if (!doneLatch.await(15, TimeUnit.MINUTES)) {
+        val completed = try {
+            doneLatch.await(15, TimeUnit.MINUTES)
+        } catch (ie: InterruptedException) {
+            cancelled.set(true)
             mainHandler.post { runCatching { transformerRef.get()?.cancel() } }
+            runCatching { if (outFile.exists()) outFile.delete() }
+            Thread.currentThread().interrupt()
+            throw DeviceActionException(DeviceDenial(DeviceDenial.BAD_REQUEST, "渲染线程被中断，任务已中止。", stage = "render"))
+        } finally {
+            pollerRef.getAndSet(null)?.let { mainHandler.removeCallbacks(it) }
+        }
+
+        if (!completed) {
+            cancelled.set(true)
+            mainHandler.post { runCatching { transformerRef.get()?.cancel() } }
+            runCatching { if (outFile.exists()) outFile.delete() }
             throw DeviceActionException(DeviceDenial(DeviceDenial.ERROR, "视频渲染超时。", stage = "render"))
         }
         if (cancelled.get()) {
+            runCatching { if (outFile.exists()) outFile.delete() }
             throw DeviceActionException(DeviceDenial(DeviceDenial.BAD_REQUEST, "渲染任务已取消。", stage = "render"))
         }
         errorRef.get()?.let { err ->
+            runCatching { if (outFile.exists()) outFile.delete() }
             throw DeviceActionException(
                 DeviceDenial(DeviceDenial.ERROR, "渲染失败：${err.message}", stage = "render"),
             )
@@ -1914,14 +2092,19 @@ object PiStudioEngine {
         val cacheDir = File(context.cacheDir, "studio_canvas").apply { mkdirs() }
         val file = File(cacheDir, "canvas_$hex.png")
         if (file.isFile && file.length() > 32L) return file
+        val tmp = File(cacheDir, "canvas_${hex}_${System.nanoTime()}.tmp")
         val bmp = Bitmap.createBitmap(16, 16, Bitmap.Config.ARGB_8888)
         bmp.eraseColor(colorArgb)
         try {
-            FileOutputStream(file).use { fos ->
+            FileOutputStream(tmp).use { fos ->
                 bmp.compress(Bitmap.CompressFormat.PNG, 100, fos)
+            }
+            if (!tmp.renameTo(file) && !file.isFile) {
+                tmp.copyTo(file, overwrite = true)
             }
         } finally {
             bmp.recycle()
+            if (tmp.exists()) runCatching { tmp.delete() }
         }
         return file
     }

@@ -496,9 +496,10 @@ class PiEngineHost(private val appContext: Context) {
                     ),
                 )
             }
+            val androidExtEnabled = app.pi.bridge.DeviceCapabilityStore.get(appContext).isExtensionEnabled()
             val preSpawnExternalEntries = coroutineScope {
                 val bridgeJob = async(Dispatchers.IO) {
-                    runCatching { DeviceBridgeController.start(appContext) }
+                    runCatching { DeviceBridgeController.syncLifecycle(appContext) }
                         .onFailure { lastBridgeError = it.message }
                 }
                 val scandirJob = async(Dispatchers.IO) { installScandirFix(revision) }
@@ -557,7 +558,7 @@ class PiEngineHost(private val appContext: Context) {
                 sessionDir = targetSessionDir,
                 piDir = engineRoot,
                 entry = sdkHostEntryFile ?: SdkHostLaunch.GUEST_ENTRY,
-                androidExtensions = true,
+                androidExtensions = androidExtEnabled,
             )
 
             val selection = RuntimeSelection.of(appContext, paths)
@@ -929,9 +930,9 @@ class PiEngineHost(private val appContext: Context) {
             )
         }
 
+        val androidExtEnabled = app.pi.bridge.DeviceCapabilityStore.get(appContext).isExtensionEnabled()
         runCatching {
-            DeviceBridgeController.start(appContext)
-            DeviceBridgeController.refreshTokenSnapshot(appContext)
+            DeviceBridgeController.syncLifecycle(appContext)
         }.onFailure { lastBridgeError = it.message }
 
         val workspace = workspaceProvider()
@@ -959,7 +960,7 @@ class PiEngineHost(private val appContext: Context) {
             sessionDir = sessionDir,
             piDir = termuxPaths.canonicalPiDirPath(),
             entry = termuxPaths.canonicalSdkHostEntryPath(),
-            androidExtensions = true,
+            androidExtensions = androidExtEnabled,
             node = termuxPaths.canonicalNodePath(),
         )
 

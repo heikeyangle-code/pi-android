@@ -3,7 +3,7 @@ package app.pi.ui.screens
 import android.animation.ValueAnimator
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -86,6 +86,7 @@ import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
@@ -109,7 +110,6 @@ import app.pi.ui.components.piSurface
 import app.pi.ui.components.piInteractiveSurface
 import app.pi.ui.components.piFloatingCapsuleShadow
 import app.pi.ui.components.piCeramicSurface
-import androidx.compose.ui.draw.innerShadow
 import app.pi.ui.theme.PiMotion
 import app.pi.ui.theme.PiShapes
 import app.pi.ui.theme.PiSpacing
@@ -118,7 +118,6 @@ import app.pi.ui.theme.contrastOn
 import java.util.Locale
 import androidx.compose.ui.platform.LocalView
 import app.pi.ui.components.PiTactile
-import androidx.compose.animation.animateContentSize
 
 private const val COMPOSER_BORDER_MS = 160
 private const val COMPOSER_FADE_MS = 160
@@ -187,6 +186,7 @@ internal fun Composer(
     val palette = PiTheme.palette
     val haptic = LocalHapticFeedback.current
     val view = LocalView.current
+    val keyboardController = LocalSoftwareKeyboardController.current
     val isBash = bashModeOf(draft)
     val isBashExcluded = bashExcludedOf(draft)
 
@@ -277,6 +277,14 @@ internal fun Composer(
         }
     }
 
+    val crownTint = when {
+        isBash -> palette.bashMode.copy(alpha = if (isDark) 0.09f else 0.06f)
+        focused && hasThinkingTint -> thinkingColor.copy(alpha = if (isDark) 0.08f else 0.05f)
+        focused -> palette.accent.copy(alpha = if (isDark) 0.07f else 0.045f)
+        isDark -> Color.White.copy(alpha = 0.045f)
+        else -> Color.White.copy(alpha = 0.55f)
+    }
+
     Box(
         modifier = Modifier
             .fillMaxWidth()
@@ -292,61 +300,22 @@ internal fun Composer(
                 drawBorder = false,
                 topHighlightAlpha = if (isDark) (if (focused) 0.30f else 0.24f) else 0.98f,
                 surfaceAlpha = if (isDark) 0.99f else 0.995f,
-            )
-            .animateContentSize(animationSpec = PiMotion.gentle()),
+            ),
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .drawWithContent {
-                    // 柔和顶部釉面天光反射：一体成型陶瓷块而非两段式拼接底壳
-                    val crownTint = when {
-                        isBash -> palette.bashMode.copy(alpha = if (isDark) 0.09f else 0.06f)
-                        focused && hasThinkingTint -> thinkingColor.copy(alpha = if (isDark) 0.08f else 0.05f)
-                        focused -> palette.accent.copy(alpha = if (isDark) 0.07f else 0.045f)
-                        isDark -> Color.White.copy(alpha = 0.045f)
-                        else -> Color.White.copy(alpha = 0.55f)
-                    }
-                    drawRect(
-                        brush = Brush.verticalGradient(
-                            0.00f to crownTint,
-                            0.36f to Color.Transparent,
-                            startY = 0f,
-                            endY = size.height,
-                        ),
+                .drawWithCache {
+                    // 柔和顶部釉面天光反射：缓存在 drawWithCache 中，零逐帧对象分配
+                    val crownBrush = Brush.verticalGradient(
+                        0.00f to crownTint,
+                        0.36f to Color.Transparent,
+                        startY = 0f,
+                        endY = size.height.coerceAtLeast(1f),
                     )
-                    drawContent()
-                    val factor = pulseState?.value ?: 1f
-                    val strokePx = borderWidth.coerceAtLeast(0.85.dp).toPx()
-                    val half = strokePx / 2f
-                    val radiusPx = (composerCornerRadius.toPx() - half).coerceAtLeast(0f)
-                    val activeAlpha = (borderColor.alpha * idleAlpha * factor).coerceIn(0.24f, 1f)
-                    val baseRim = borderColor.copy(alpha = activeAlpha)
-                    val rimTop = when {
-                        isBash -> lerp(palette.bashMode, Color.White, if (isDark) 0.28f else 0.36f).copy(alpha = activeAlpha)
-                        focused || streaming -> lerp(baseRim, Color.White, if (isDark) 0.34f else 0.48f)
-                        isDark -> Color.White.copy(alpha = 0.25f)
-                        else -> Color.White.copy(alpha = 0.98f)
+                    onDrawBehind {
+                        drawRect(brush = crownBrush)
                     }
-                    val rimBottom = if (isDark) {
-                        lerp(baseRim, Color.Black, 0.24f)
-                    } else {
-                        lerp(baseRim, Color.Black, if (focused || isBash) 0.08f else 0.14f)
-                    }
-                    // 3D 方向性精工倒角描边：顶部迎光高光过渡到底部沉稳收边
-                    drawRoundRect(
-                        brush = Brush.verticalGradient(
-                            0.00f to rimTop,
-                            0.40f to baseRim,
-                            1.00f to rimBottom,
-                            startY = 0f,
-                            endY = size.height,
-                        ),
-                        topLeft = Offset(half, half),
-                        size = Size(size.width - strokePx, size.height - strokePx),
-                        cornerRadius = CornerRadius(radiusPx, radiusPx),
-                        style = Stroke(width = strokePx),
-                    )
                 },
         ) {
         // 1) Bash 模式横幅（仅在 `!` / `!!` 开头时平滑滑出）
@@ -475,6 +444,7 @@ internal fun Composer(
                     indication = null,
                 ) {
                     textFocusRequester.requestFocus()
+                    keyboardController?.show()
                 }
                 .padding(start = 16.dp, end = 12.dp, top = 2.dp, bottom = 2.dp),
             verticalAlignment = Alignment.Top,
@@ -853,46 +823,21 @@ internal fun Composer(
                         }
                         .then(
                             if (hasPayload) {
-                                Modifier
-                                    .dropShadow(
-                                        shape = CircleShape,
-                                        shadow = Shadow(
-                                            radius = if (isDark) 13.dp else 11.dp,
-                                            color = sendBg.copy(alpha = if (isDark) 0.48f else 0.32f),
-                                            spread = 0.dp,
-                                            offset = DpOffset(0.dp, 4.dp),
-                                        ),
-                                    )
-                                    .dropShadow(
-                                        shape = CircleShape,
-                                        shadow = Shadow(
-                                            radius = 2.5.dp,
-                                            color = Color.Black.copy(alpha = if (isDark) 0.38f else 0.14f),
-                                            spread = 0.dp,
-                                            offset = DpOffset(0.dp, 1.5.dp),
-                                        ),
-                                    )
-                            } else {
-                                Modifier
-                            },
-                        )
-                        .clip(CircleShape)
-                        .background(sendFillBrush)
-                        .then(
-                            if (hasPayload) {
-                                Modifier.innerShadow(
+                                Modifier.dropShadow(
                                     shape = CircleShape,
                                     shadow = Shadow(
-                                        radius = 1.5.dp,
-                                        color = Color.White.copy(alpha = 0.36f),
+                                        radius = if (isDark) 10.dp else 9.dp,
+                                        color = sendBg.copy(alpha = if (isDark) 0.44f else 0.30f),
                                         spread = 0.dp,
-                                        offset = DpOffset(0.dp, 1.dp),
+                                        offset = DpOffset(0.dp, 3.dp),
                                     ),
                                 )
                             } else {
                                 Modifier
                             },
                         )
+                        .clip(CircleShape)
+                        .background(sendFillBrush)
                         .border(if (hasPayload) 0.9.dp else 0.65.dp, sendRimBrush, CircleShape)
                         .clickable(
                             interactionSource = sendInteraction,
@@ -915,7 +860,55 @@ internal fun Composer(
                 }
             }
         }
-    }
+        }
+        // 独立边框叠加层：将 60/120Hz 流式呼吸动画与外层阴影、BasicTextField 完全隔离，且零逐帧 Brush 分配。
+        val baseRimAlpha = (borderColor.alpha * idleAlpha).coerceIn(0.24f, 1f)
+        val baseRim = borderColor.copy(alpha = baseRimAlpha)
+        val rimTop = when {
+            isBash -> lerp(palette.bashMode, Color.White, if (isDark) 0.28f else 0.36f).copy(alpha = baseRimAlpha)
+            focused || streaming -> lerp(baseRim, Color.White, if (isDark) 0.34f else 0.48f)
+            isDark -> Color.White.copy(alpha = 0.25f)
+            else -> Color.White.copy(alpha = 0.98f)
+        }
+        val rimBottom = if (isDark) {
+            lerp(baseRim, Color.Black, 0.24f)
+        } else {
+            lerp(baseRim, Color.Black, if (focused || isBash) 0.08f else 0.14f)
+        }
+        Box(
+            modifier = Modifier
+                .matchParentSize()
+                .drawWithCache {
+                    val strokePx = borderWidth.coerceAtLeast(0.85.dp).toPx()
+                    val half = strokePx / 2f
+                    val radiusPx = (composerCornerRadius.toPx() - half).coerceAtLeast(0f)
+                    val rectTopLeft = Offset(half, half)
+                    val rectSize = Size(
+                        (size.width - strokePx).coerceAtLeast(0f),
+                        (size.height - strokePx).coerceAtLeast(0f),
+                    )
+                    val corner = CornerRadius(radiusPx, radiusPx)
+                    val stroke = Stroke(width = strokePx)
+                    val rimBrush = Brush.verticalGradient(
+                        0.00f to rimTop,
+                        0.40f to baseRim,
+                        1.00f to rimBottom,
+                        startY = 0f,
+                        endY = size.height.coerceAtLeast(1f),
+                    )
+                    onDrawBehind {
+                        val factor = pulseState?.value ?: 1f
+                        drawRoundRect(
+                            brush = rimBrush,
+                            topLeft = rectTopLeft,
+                            size = rectSize,
+                            cornerRadius = corner,
+                            alpha = factor.coerceIn(0.24f, 1f),
+                            style = stroke,
+                        )
+                    }
+                },
+        )
     }
 }
 

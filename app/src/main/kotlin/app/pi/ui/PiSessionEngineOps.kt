@@ -913,9 +913,8 @@ internal fun PiSessionViewModel.attach(engine: PiEngineSession) {
     // changed on disk, so the cache is dropped here rather than left showing
     // pre-write values. See [invalidateSettingsCache].
     invalidateSettingsCache()
-    // 引擎真的起来了：连续失败的计数归零。放在 `Boot.Ready` 这一句旁边，是因为
-    // "起来了"就是它的判据 —— 不能放在 `boot()` 的开头（那时还不知道会不会失败）。
-    autoEngineRestarts = 0
+    // `autoEngineRestarts` is reset only when this engine actually reaches `Ready` below
+    // (not prematurely on process spawn), preventing silent loops if handshake fails.
     provisioningRepairAttempted = false
     // **换了引擎就是换了会话：先把上一段对话的投影清空。**
     //
@@ -1023,6 +1022,9 @@ internal fun PiSessionViewModel.attach(engine: PiEngineSession) {
             //
             // 频率：`getSessionStats` 要遍历整份会话算累计（`agent-session.ts:3359-3408`），
             // 所以「每次引擎启动一次 + 每轮一次」是它能承受的上限，也是它一直以来的口径。
+            if (engineState == PiEngineSession.EngineState.Ready) {
+                autoEngineRestarts = 0
+            }
             if (engineState == PiEngineSession.EngineState.Ready &&
                 wasEngineState != PiEngineSession.EngineState.Busy &&
                 _state.value.stats == null

@@ -3,7 +3,7 @@
  *
  * 4 focused native Android tools across 4 opt-in capability groups:
  *  - `media_library`    [direct]   MediaStore list (with duration/width/date SQL filters)/albums, batch inspect, EXIF/XMP edit/strip, frames (video+image), timeline strip, contact_sheet, scene_cuts, GPU scan, BS.1770-5 analyze_audio, import, save
- *  - `studio`           [direct]   4-Tier Media3 1.11 zero-copy hardware engine (check / still / preview / render / pdf / cache_clear): HyperFrames HTML/CSS/SVG/WebGL + Timeline JSON, smart GOP passthrough, GPU grading/transitions, RenderNode captions, Lottie, in-pipeline verifyFrames
+ *  - `studio`           [direct]   3-Tier Media3 1.11 hardware pipeline + HyperFrames WebView OES (check / still / preview / render / pdf / cache_clear): lossless passthrough, hardware decode/mix/encode, HTML/CSS/SVG/WebGL OES overlay, in-pipeline verifyFrames
  *  - `android_shizuku`  [direct]   Full Android shell via official Shizuku UserService (ADB/root, packages, props)
  *  - `web_browser`      [deferred] Persistent hardware WebView sessions (open, eval, click, type, scroll, extract, screenshot, pdf, network, cookies, close)
  *
@@ -22,7 +22,7 @@ import {
 	computeRenderMaxWaitMs,
 	type InlineImageContent,
 	type JobStatus,
-	loadInitialSkillPaths,
+	loadCurrentSkillPaths,
 	loadInitialUsableCapabilities,
 	loadInlineImageWithReason,
 	waitForJob,
@@ -73,7 +73,7 @@ const Type = {
 const MEDIA_NAMESPACE = {
 	name: "android_media",
 	aliases: ["media", "android", "studio"],
-	description: "On-device Android MediaStore gallery, 4-tier Media3/HyperFrames hardware Studio engine, headless browser, and Shizuku tools.",
+	description: "On-device Android MediaStore gallery, 3-tier Media3/HyperFrames hardware Studio engine, headless browser, and Shizuku tools.",
 	instructions: [
 		"Paths: workspace-relative (resolved against current cwd), ~/..., absolute guest/phone (/sdcard/..., /system/fonts/...) paths, and MediaStore content:// URIs all work (leading @ stripped).",
 		"For HyperFrames projects, offline registry search/install (456 bundled components/blocks/examples via `pimedia catalog` & `pimedia add`), bundled themes (`pimedia themes`), and 19 bundled offline SFX MP3s (`pimedia sfx`), `pimedia` is available directly on PATH in both Ubuntu and Termux.",
@@ -233,7 +233,7 @@ const StudioParams = Type.Object(
 		variables: Type.Optional(Type.Record(Type.String(), Type.Any(), { description: "Template variable substitutions for {{key}}" })),
 		clips: Type.Optional(
 			Type.Array(Type.Record(Type.String(), Type.Any()), {
-				description: "Timeline JSON video/image clips [{source,inMs/startMs?,outMs/endMs?,durationMs?,speed?,muteAudio?,gain?,fit?}]",
+				description: "Timeline JSON video/image clips [{source,inMs/startMs?,outMs/endMs?,durationMs?,speed?,muteAudio?,gain?}]",
 			}),
 		),
 		audioTracks: Type.Optional(
@@ -246,12 +246,13 @@ const StudioParams = Type.Object(
 		fps: Type.Optional(Type.Number()),
 		durationMs: Type.Optional(Type.Number()),
 		timeMs: Type.Optional(Type.Number({ description: "still: timestamp in ms (def 0)" })),
-		quality: Type.Optional(StringEnum(["fast", "balanced", "high", "master"] as const)),
+		quality: Type.Optional(Type.Any({ description: "render: 'fast'|'balanced'|'high'|'master'; still: 1..100" })),
 		targetSizeMb: Type.Optional(Type.Number({ description: "Optional target output size in MB" })),
-		videoMime: Type.Optional(StringEnum(["auto", "h264", "h265", "hevc", "av1"] as const)),
+		videoMime: Type.Optional(StringEnum(["auto", "h264", "h265", "hevc", "av1", "vp8", "vp9"] as const)),
 		bitrate: Type.Optional(Type.Number({ description: "Target video bitrate bps" })),
 		container: Type.Optional(StringEnum(["mp4", "fmp4", "m4a", "aac", "ogg", "webm", "wav"] as const)),
 		format: Type.Optional(StringEnum(["png", "jpg", "webp", "pdf"] as const)),
+		sync: Type.Optional(Type.Boolean({ description: "render/preview: wait synchronously instead of returning a background jobId" })),
 		verifyFrames: Type.Optional(Type.Any({ description: "In-pipeline self-check frames: count (1..6), true, or [ms,...]" })),
 		useCache: Type.Optional(Type.Boolean({ description: "Reuse 180MB segment LRU cache (def true)" })),
 		inlineImage: Type.Optional(Type.Boolean({ description: "Attach still or verifyFrames inline as ImageContent" })),
@@ -474,7 +475,7 @@ interface ManagedTool {
 
 const DIRECT_TOOLS: ManagedTool[] = [
 	{ name: "media_library", capabilities: ["media_library"], exposure: "direct" },
-	{ name: "studio", capabilities: ["video_engine", "gpu_renderer"], exposure: "direct" },
+	{ name: "studio", capabilities: ["video_engine"], exposure: "direct" },
 	{ name: "android_shizuku", capabilities: ["shizuku_shell"], exposure: "direct" },
 ];
 
@@ -499,13 +500,15 @@ function hasMediaOrStudio(usable: Set<string>): boolean {
 
 export default async function (pi: ExtensionAPI) {
 	const initial = (await loadInitialUsableCapabilities()) ?? (await usableCapabilitySet()) ?? new Set<string>();
-	const initialSkillPaths = await loadInitialSkillPaths();
+	let lastKnownUsable = new Set<string>(initial);
 
 	// Expose explicit bundled SKILL.md paths via resources_discover (zero recursive PRoot crawl)
-	// strictly when at least one media/studio capability is enabled.
+	// strictly when at least one media/studio capability is enabled AND built-in media skills are enabled.
 	pi.on("resources_discover", async () => {
-		if (!hasMediaOrStudio(initial) || initialSkillPaths.length === 0) return undefined;
-		return { skillPaths: initialSkillPaths };
+		const usable = (await loadInitialUsableCapabilities()) ?? lastKnownUsable;
+		const skillPaths = await loadCurrentSkillPaths();
+		if (!hasMediaOrStudio(usable) || skillPaths.length === 0) return undefined;
+		return { skillPaths };
 	});
 
 	pi.registerTool({
@@ -634,11 +637,12 @@ export default async function (pi: ExtensionAPI) {
 			};
 			const endpoint = endpointMap[params.action];
 			if (!endpoint) throw new Error(`Unsupported media_library action: ${String(params.action)}`);
+			const supportsAsync = params.action === "frames" || params.action === "save";
 			const rawRes = await bridgeCall<Record<string, unknown>>(
 				endpoint,
 				withRequestCwd(params as unknown as Record<string, unknown>, ctx),
 				signal,
-				params.async ? 30_000 : 180_000,
+				supportsAsync && params.async ? 30_000 : 180_000,
 			);
 			let payload = rawRes;
 			if ((params.action === "frames" || params.action === "save") && typeof rawRes.jobId === "string" && typeof rawRes.status === "string") {
@@ -694,7 +698,7 @@ export default async function (pi: ExtensionAPI) {
 		namespace: MEDIA_NAMESPACE,
 		exposure: "direct",
 		executionMode: "sequential",
-		defaultActive: initial.has("video_engine") || initial.has("gpu_renderer"),
+		defaultActive: initial.has("video_engine"),
 		annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
 		parameters: StudioParams,
 		outputSchema: StudioOutputSchema,
@@ -759,15 +763,20 @@ export default async function (pi: ExtensionAPI) {
 			const endpoint = endpointMap[action];
 			if (!endpoint) throw new Error(`Unsupported studio action: ${String(action)}`);
 
+			const reqTimeoutMs = params.sync === true
+				? computeRenderMaxWaitMs(params.durationMs)
+				: action === "still" || action === "pdf"
+					? 60_000
+					: 30_000;
 			const started = await bridgeCall<Record<string, unknown>>(
 				endpoint,
 				withRequestCwd(params as unknown as Record<string, unknown>, ctx),
 				signal,
-				action === "still" || action === "pdf" ? 60_000 : 30_000,
+				reqTimeoutMs,
 			);
 
 			let payload = started;
-			if (typeof started.jobId === "string" && started.status === "running") {
+			if (typeof started.jobId === "string" && (started.status === "queued" || started.status === "running")) {
 				try {
 					const done = await waitForJob(started.jobId, {
 						signal,
@@ -784,6 +793,11 @@ export default async function (pi: ExtensionAPI) {
 				} finally {
 					ctx?.ui?.setStatus("android_media", undefined);
 				}
+			} else if (started.status === "failed" || started.status === "cancelled") {
+				const errMsg = typeof started.error === "string" && started.error
+					? started.error
+					: `Studio job ${String(started.status)}`;
+				throw new Error(errMsg);
 			}
 
 			const images: InlineImageContent[] = [];
@@ -955,7 +969,6 @@ export default async function (pi: ExtensionAPI) {
 		});
 	};
 
-	let lastKnownUsable = new Set<string>(initial);
 	let deferredVisible = initial.has("gpu_renderer");
 	registerDeferredTools(deferredVisible ? "deferred" : "hidden");
 
@@ -1011,16 +1024,18 @@ export default async function (pi: ExtensionAPI) {
 		},
 	});
 
-	const syncActiveTools = (usable: Set<string>): boolean => {
+	const syncActiveTools = (usable: Set<string>, newlyUsable: Set<string>): boolean => {
 		const gpuUsable = usable.has("gpu_renderer");
 		if (gpuUsable !== deferredVisible) {
 			deferredVisible = gpuUsable;
 			registerDeferredTools(gpuUsable ? "deferred" : "hidden");
 		}
 
-		const desiredDirect = new Set<string>();
+		const allowedDirect = new Set<string>();
+		const newlyEnabledDirect = new Set<string>();
 		for (const tool of DIRECT_TOOLS) {
-			if (tool.capabilities.some((cap) => usable.has(cap))) desiredDirect.add(tool.name);
+			if (tool.capabilities.some((cap) => usable.has(cap))) allowedDirect.add(tool.name);
+			if (tool.capabilities.some((cap) => newlyUsable.has(cap))) newlyEnabledDirect.add(tool.name);
 		}
 
 		try {
@@ -1029,8 +1044,11 @@ export default async function (pi: ExtensionAPI) {
 			const next: string[] = [];
 			const seen = new Set<string>();
 
+			// Preserve the user's explicit tool selection (including tools disabled via Tools screen
+			// or omitted from settings.json `defaultTools`). Only remove bridge tools whose backing
+			// device capability was disabled, and only auto-add tools for capabilities newly turned on.
 			for (const name of current) {
-				if (DIRECT_NAMES.has(name)) continue;
+				if (DIRECT_NAMES.has(name) && !allowedDirect.has(name)) continue;
 				if (DEFERRED_NAMES.has(name) && !gpuUsable) continue;
 				if (!seen.has(name)) {
 					next.push(name);
@@ -1038,14 +1056,14 @@ export default async function (pi: ExtensionAPI) {
 				}
 			}
 
-			for (const name of desiredDirect) {
+			for (const name of newlyEnabledDirect) {
 				if (!seen.has(name)) {
 					next.push(name);
 					seen.add(name);
 				}
 			}
 
-			if (gpuUsable && allRegistered.has("tool_search") && !seen.has("tool_search")) {
+			if (newlyUsable.has("gpu_renderer") && allRegistered.has("tool_search") && !seen.has("tool_search")) {
 				next.push("tool_search");
 				seen.add("tool_search");
 			}
@@ -1062,13 +1080,13 @@ export default async function (pi: ExtensionAPI) {
 
 	pi.on("before_agent_start", async (event) => {
 		const live = await usableCapabilitySet();
-		if (live !== null) {
-			lastKnownUsable = live;
-			syncActiveTools(live);
-		} else {
-			const snapshot = await loadInitialUsableCapabilities();
-			syncActiveTools(snapshot ?? lastKnownUsable);
+		const effective = live ?? (await loadInitialUsableCapabilities()) ?? lastKnownUsable;
+		const newlyUsable = new Set<string>();
+		for (const cap of effective) {
+			if (!lastKnownUsable.has(cap)) newlyUsable.add(cap);
 		}
+		lastKnownUsable = new Set<string>(effective);
+		syncActiveTools(effective, newlyUsable);
 		const sections = (event as { systemPromptOptions?: { sections?: Record<string, string> } })
 			.systemPromptOptions?.sections;
 		if (sections && "android_media" in sections) delete sections.android_media;

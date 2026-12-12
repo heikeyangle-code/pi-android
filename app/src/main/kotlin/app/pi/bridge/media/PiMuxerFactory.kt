@@ -87,6 +87,32 @@ object PiMuxerFactory {
     }
 
     /**
+     * Checks whether the current Android device exposes at least one encoder for [mime].
+     * Returns `null` in pure-JVM host unit tests where `MediaCodecList` is not mocked.
+     */
+    internal fun isEncoderAvailableOnDevice(mime: String): Boolean? {
+        return try {
+            val codecs = android.media.MediaCodecList(android.media.MediaCodecList.ALL_CODECS).codecInfos
+            codecs.any { info ->
+                info.isEncoder && info.supportedTypes.any { it.equals(mime, ignoreCase = true) }
+            }
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private fun requireDeviceEncoder(mime: String, containerId: String, fallbackHint: String) {
+        if (isEncoderAvailableOnDevice(mime) == false) {
+            throw DeviceActionException(
+                DeviceDenial(
+                    DeviceDenial.BAD_REQUEST,
+                    "当前设备不支持 $mime 硬件/软件编码，无法输出 $containerId 容器（建议改用 $fallbackHint）。",
+                ),
+            )
+        }
+    }
+
+    /**
      * Validates & resolves effective video/audio MIME overrides for [container] per Media3 1.11.1's
      * real muxer MIME constraints.
      */
@@ -115,7 +141,9 @@ object PiMuxerFactory {
                         DeviceDenial(DeviceDenial.BAD_REQUEST, "ogg 容器仅支持 Opus / Vorbis 音频编码。"),
                     )
                 }
-                null to (requestedAudioMime ?: MimeTypes.AUDIO_OPUS)
+                val aud = requestedAudioMime ?: MimeTypes.AUDIO_OPUS
+                requireDeviceEncoder(aud, "ogg", "m4a / aac / wav")
+                null to aud
             }
             OutputContainer.WEBM -> {
                 val vid = requestedVideoMime ?: MimeTypes.VIDEO_VP9
@@ -130,6 +158,8 @@ object PiMuxerFactory {
                         DeviceDenial(DeviceDenial.BAD_REQUEST, "webm 容器仅支持 opus / vorbis 音频编码（收到：$aud）。"),
                     )
                 }
+                requireDeviceEncoder(vid, "webm", "mp4")
+                requireDeviceEncoder(aud, "webm", "mp4")
                 vid to aud
             }
             OutputContainer.WAV -> null to null
@@ -167,10 +197,39 @@ object PiMuxerFactory {
             throw IllegalStateException("WAV export uses ExperimentalAnalyzerModeFactory + WavSinkAudioProcessor")
     }
 
+    private fun buildSafeColorInfo(ci: androidx.media3.common.ColorInfo?): androidx.media3.common.ColorInfo {
+        val transfer = if (ci == null || ci.colorTransfer == Format.NO_VALUE) {
+            C.COLOR_TRANSFER_SDR
+        } else {
+            ci.colorTransfer
+        }
+        val isHdr = transfer == C.COLOR_TRANSFER_HLG || transfer == C.COLOR_TRANSFER_ST2084
+        val space = if (ci == null || ci.colorSpace == Format.NO_VALUE) {
+            if (isHdr) C.COLOR_SPACE_BT2020 else C.COLOR_SPACE_BT709
+        } else {
+            ci.colorSpace
+        }
+        val range = if (ci == null || ci.colorRange == Format.NO_VALUE) {
+            C.COLOR_RANGE_LIMITED
+        } else {
+            ci.colorRange
+        }
+        val defaultBitdepth = if (isHdr) 10 else 8
+        val lumaBitdepth = if (ci != null && ci.lumaBitdepth != Format.NO_VALUE) ci.lumaBitdepth else defaultBitdepth
+        val chromaBitdepth = if (ci != null && ci.chromaBitdepth != Format.NO_VALUE) ci.chromaBitdepth else defaultBitdepth
+        return androidx.media3.common.ColorInfo.Builder()
+            .setColorSpace(space)
+            .setColorRange(range)
+            .setColorTransfer(transfer)
+            .setHdrStaticInfo(ci?.hdrStaticInfo)
+            .setLumaBitdepth(lumaBitdepth)
+            .setChromaBitdepth(chromaBitdepth)
+            .build()
+    }
+
     /**
-     * Ensures SDR MP4 video tracks always write explicit BT.709 / Limited / SDR `colr` atom
-     * metadata so decoders never misinterpret RGB-to-YUV matrices as BT.601 (which shifts pure
-     * `#FF0000` red toward orange `RGB(255,24,0)`).
+     * Ensures MP4 video tracks always write explicit BT.709 (SDR) or BT.2020 (HDR) `colr` atom
+     * metadata and valid luma/chroma bitdepths so decoders never misinterpret RGB-to-YUV matrices.
      */
     internal fun sanitizeMp4TrackFormat(format: Format): Format {
         val mime = format.sampleMimeType ?: return format
@@ -179,19 +238,13 @@ object PiMuxerFactory {
         if (ci != null &&
             ci.colorSpace != Format.NO_VALUE &&
             ci.colorRange != Format.NO_VALUE &&
-            ci.colorTransfer != Format.NO_VALUE
+            ci.colorTransfer != Format.NO_VALUE &&
+            ci.lumaBitdepth != Format.NO_VALUE &&
+            ci.chromaBitdepth != Format.NO_VALUE
         ) {
             return format
         }
-        val safeColor = androidx.media3.common.ColorInfo.Builder()
-            .setColorSpace(if (ci == null || ci.colorSpace == Format.NO_VALUE) C.COLOR_SPACE_BT709 else ci.colorSpace)
-            .setColorRange(if (ci == null || ci.colorRange == Format.NO_VALUE) C.COLOR_RANGE_LIMITED else ci.colorRange)
-            .setColorTransfer(if (ci == null || ci.colorTransfer == Format.NO_VALUE) C.COLOR_TRANSFER_SDR else ci.colorTransfer)
-            .setHdrStaticInfo(ci?.hdrStaticInfo)
-            .setLumaBitdepth(ci?.lumaBitdepth ?: 8)
-            .setChromaBitdepth(ci?.chromaBitdepth ?: 8)
-            .build()
-        return format.buildUpon().setColorInfo(safeColor).build()
+        return format.buildUpon().setColorInfo(buildSafeColorInfo(ci)).build()
     }
 
     private class FormatSanitizingMuxerFactory(
@@ -212,6 +265,9 @@ object PiMuxerFactory {
 
         override fun getSupportedSampleMimeTypes(trackType: Int): ImmutableList<String> =
             delegate.getSupportedSampleMimeTypes(trackType)
+
+        override fun supportsWritingNegativeTimestampsInEditList(): Boolean =
+            delegate.supportsWritingNegativeTimestampsInEditList()
     }
 
     /** Wraps [AacMuxer] and ignores metadata entries (official AacMuxer throws UnsupportedOperationException). */
@@ -251,14 +307,60 @@ object PiMuxerFactory {
     }
 
     /**
+     * Synthesizes an RFC 7845 §5.1 compliant `OpusHead` packet:
+     *  - 1..2 channels: 19-byte channel mapping family 0 header.
+     *  - 3..8 channels: 21 + channels byte channel mapping family 1 (Vorbis channel order) header.
+     */
+    internal fun buildOpusHead(channels: Int, sampleRate: Int): ByteArray {
+        require(channels in 1..8) { "Opus WebM 仅支持 1..8 声道（收到：$channels）" }
+        val mappingFamily = if (channels <= 2) 0 else 1
+        val headerSize = if (mappingFamily == 0) 19 else 21 + channels
+        val opusHead = ByteArray(headerSize)
+        opusHead[0] = 'O'.code.toByte()
+        opusHead[1] = 'p'.code.toByte()
+        opusHead[2] = 'u'.code.toByte()
+        opusHead[3] = 's'.code.toByte()
+        opusHead[4] = 'H'.code.toByte()
+        opusHead[5] = 'e'.code.toByte()
+        opusHead[6] = 'a'.code.toByte()
+        opusHead[7] = 'd'.code.toByte()
+        opusHead[8] = 1 // version
+        opusHead[9] = channels.toByte()
+        // pre-skip = 312 samples (little-endian uint16)
+        opusHead[10] = (312 and 0xFF).toByte()
+        opusHead[11] = ((312 ushr 8) and 0xFF).toByte()
+        // input sample rate (little-endian uint32)
+        opusHead[12] = (sampleRate and 0xFF).toByte()
+        opusHead[13] = ((sampleRate ushr 8) and 0xFF).toByte()
+        opusHead[14] = ((sampleRate ushr 16) and 0xFF).toByte()
+        opusHead[15] = ((sampleRate ushr 24) and 0xFF).toByte()
+        // output gain = 0 (bytes 16..17)
+        opusHead[18] = mappingFamily.toByte()
+        if (mappingFamily == 1) {
+            val (streams, coupled, map) = when (channels) {
+                3 -> Triple(2, 1, byteArrayOf(0, 2, 1))
+                4 -> Triple(2, 2, byteArrayOf(0, 1, 2, 3))
+                5 -> Triple(3, 2, byteArrayOf(0, 4, 1, 2, 3))
+                6 -> Triple(4, 2, byteArrayOf(0, 4, 1, 2, 3, 5))
+                7 -> Triple(4, 3, byteArrayOf(0, 4, 1, 2, 3, 5, 6))
+                else -> Triple(5, 3, byteArrayOf(0, 6, 1, 2, 3, 4, 5, 7))
+            }
+            opusHead[19] = streams.toByte()
+            opusHead[20] = coupled.toByte()
+            map.copyInto(opusHead, destinationOffset = 21)
+        }
+        return opusHead
+    }
+
+    /**
      * Normalizes a track [Format] before passing it to Media3 `WebmMuxer.addTrack(format)`:
      *  1. `WebmElements.getCommonTrackEntry()` asserts `Preconditions.checkNotNull(format.language)`
      *     — MediaCodec transcoded tracks have `language == null`, which otherwise throws an NPE on
      *     the very first sample write. Default missing/blank language to ISO-639-2 `"und"`.
      *  2. `WebmElements.createAudioTrackEntryElement()` reads `initializationData[0]` for Opus
-     *     tracks; synthesize a standard 19-byte RFC 7845 `OpusHead` packet if missing.
+     *     tracks; synthesize a standard RFC 7845 `OpusHead` packet if missing.
      *  3. `WebmElements.createColorElement()` writes `colorRange` / `colorSpace` / `colorTransfer`
-     *     directly as unsigned EBML integers; fill valid SDR defaults whenever any field is unset
+     *     directly as unsigned EBML integers; fill valid HDR/SDR defaults whenever any field is unset
      *     (`Format.NO_VALUE == -1`).
      */
     internal fun sanitizeWebmTrackFormat(format: Format): Format {
@@ -271,48 +373,21 @@ object PiMuxerFactory {
         }
 
         if (format.sampleMimeType == MimeTypes.AUDIO_OPUS && format.initializationData.isEmpty()) {
-            val channels = (if (format.channelCount > 0) format.channelCount else 2).coerceIn(1, 255)
+            val channels = if (format.channelCount > 0) format.channelCount else 2
             val sampleRate = if (format.sampleRate > 0) format.sampleRate else 48_000
-            val opusHead = ByteArray(19)
-            // RFC 7845 §5.1 Identification Header ("OpusHead")
-            opusHead[0] = 'O'.code.toByte()
-            opusHead[1] = 'p'.code.toByte()
-            opusHead[2] = 'u'.code.toByte()
-            opusHead[3] = 's'.code.toByte()
-            opusHead[4] = 'H'.code.toByte()
-            opusHead[5] = 'e'.code.toByte()
-            opusHead[6] = 'a'.code.toByte()
-            opusHead[7] = 'd'.code.toByte()
-            opusHead[8] = 1 // version
-            opusHead[9] = channels.toByte()
-            // pre-skip = 312 samples (little-endian uint16)
-            opusHead[10] = (312 and 0xFF).toByte()
-            opusHead[11] = ((312 ushr 8) and 0xFF).toByte()
-            // input sample rate (little-endian uint32)
-            opusHead[12] = (sampleRate and 0xFF).toByte()
-            opusHead[13] = ((sampleRate ushr 8) and 0xFF).toByte()
-            opusHead[14] = ((sampleRate ushr 16) and 0xFF).toByte()
-            opusHead[15] = ((sampleRate ushr 24) and 0xFF).toByte()
-            // output gain = 0 (bytes 16..17), channel mapping family = 0 (byte 18)
-            builder.setInitializationData(listOf(opusHead))
+            builder.setInitializationData(listOf(buildOpusHead(channels, sampleRate)))
             changed = true
         }
 
         val ci = format.colorInfo
         if (ci != null) {
-            val badSpace = ci.colorSpace == Format.NO_VALUE
-            val badRange = ci.colorRange == Format.NO_VALUE
-            val badTransfer = ci.colorTransfer == Format.NO_VALUE
-            if (badSpace || badRange || badTransfer) {
-                val safeColor = androidx.media3.common.ColorInfo.Builder()
-                    .setColorSpace(if (badSpace) C.COLOR_SPACE_BT709 else ci.colorSpace)
-                    .setColorRange(if (badRange) C.COLOR_RANGE_LIMITED else ci.colorRange)
-                    .setColorTransfer(if (badTransfer) C.COLOR_TRANSFER_SDR else ci.colorTransfer)
-                    .setHdrStaticInfo(ci.hdrStaticInfo)
-                    .setLumaBitdepth(ci.lumaBitdepth)
-                    .setChromaBitdepth(ci.chromaBitdepth)
-                    .build()
-                builder.setColorInfo(safeColor)
+            val needsFix = ci.colorSpace == Format.NO_VALUE ||
+                ci.colorRange == Format.NO_VALUE ||
+                ci.colorTransfer == Format.NO_VALUE ||
+                ci.lumaBitdepth == Format.NO_VALUE ||
+                ci.chromaBitdepth == Format.NO_VALUE
+            if (needsFix) {
+                builder.setColorInfo(buildSafeColorInfo(ci))
                 changed = true
             }
         }

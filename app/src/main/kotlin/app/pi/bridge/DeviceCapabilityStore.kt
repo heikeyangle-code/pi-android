@@ -52,6 +52,52 @@ class DeviceCapabilityStore private constructor(context: Context) {
     private val _version = kotlinx.coroutines.flow.MutableStateFlow(0)
     val version: kotlinx.coroutines.flow.StateFlow<Int> = _version
 
+    /**
+     * Master switch for the built-in `pi-android-bridge` extension.
+     *
+     * Default is `false` so fresh installs incur 0 startup, HTTP, tool, or skill overhead.
+     * One-time upgrade compatibility: if the key has never been written yet, inherit `true`
+     * only if the user had already explicitly enabled at least one capability group.
+     */
+    fun isExtensionEnabled(): Boolean {
+        if (prefs.contains(PREF_EXTENSION_ENABLED)) {
+            return prefs.getBoolean(PREF_EXTENSION_ENABLED, false)
+        }
+        return DeviceCapability.entries.any { prefs.getBoolean(prefKey(it), it.defaultEnabled) }
+    }
+
+    fun setExtensionEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(PREF_EXTENSION_ENABLED, enabled).apply()
+        if (!enabled) sessionDisabled.clear()
+        _version.value = _version.value + 1
+    }
+
+    /** Turn on the built-in extension, all 4 tool capability groups, and built-in media skills in one tap. */
+    fun enableAll() {
+        val editor = prefs.edit()
+            .putBoolean(PREF_EXTENSION_ENABLED, true)
+            .putBoolean(PREF_BUILTIN_SKILLS, true)
+        for (cap in DeviceCapability.entries) {
+            editor.putBoolean(prefKey(cap), true)
+        }
+        editor.apply()
+        sessionDisabled.clear()
+        _version.value = _version.value + 1
+    }
+
+    /** Turn off the built-in extension, all 4 tool capability groups, and built-in media skills in one tap. */
+    fun disableAll() {
+        val editor = prefs.edit()
+            .putBoolean(PREF_EXTENSION_ENABLED, false)
+            .putBoolean(PREF_BUILTIN_SKILLS, false)
+        for (cap in DeviceCapability.entries) {
+            editor.putBoolean(prefKey(cap), false)
+        }
+        editor.apply()
+        sessionDisabled.clear()
+        _version.value = _version.value + 1
+    }
+
     fun isPersistentlyEnabled(capability: DeviceCapability): Boolean =
         prefs.getBoolean(prefKey(capability), capability.defaultEnabled)
 
@@ -59,10 +105,14 @@ class DeviceCapabilityStore private constructor(context: Context) {
         sessionDisabled.contains(capability.id)
 
     fun isEnabled(capability: DeviceCapability): Boolean =
-        isPersistentlyEnabled(capability) && !isSessionDisabled(capability)
+        isExtensionEnabled() && isPersistentlyEnabled(capability) && !isSessionDisabled(capability)
 
     fun setEnabled(capability: DeviceCapability, enabled: Boolean) {
-        prefs.edit().putBoolean(prefKey(capability), enabled).apply()
+        val editor = prefs.edit().putBoolean(prefKey(capability), enabled)
+        if (enabled && !isExtensionEnabled()) {
+            editor.putBoolean(PREF_EXTENSION_ENABLED, true)
+        }
+        editor.apply()
         if (!enabled) sessionDisabled.remove(capability.id)
         _version.value = _version.value + 1
     }
@@ -72,12 +122,31 @@ class DeviceCapabilityStore private constructor(context: Context) {
         _version.value = _version.value + 1
     }
 
+    /** Whether the 5 bundled media SKILL.md files are exposed to the model's `<skills>` prompt (default off). */
+    fun isBuiltinSkillsEnabled(): Boolean =
+        isExtensionEnabled() && prefs.getBoolean(PREF_BUILTIN_SKILLS, false)
+
+    fun isBuiltinSkillsPersistentlyEnabled(): Boolean =
+        prefs.getBoolean(PREF_BUILTIN_SKILLS, false)
+
+    fun setBuiltinSkillsEnabled(enabled: Boolean) {
+        val editor = prefs.edit().putBoolean(PREF_BUILTIN_SKILLS, enabled)
+        if (enabled && !isExtensionEnabled()) {
+            editor.putBoolean(PREF_EXTENSION_ENABLED, true)
+        }
+        editor.apply()
+        _version.value = _version.value + 1
+    }
+
     fun state(capability: DeviceCapability): DeviceCapabilityState {
+        val extOn = isExtensionEnabled()
         val persisted = isPersistentlyEnabled(capability)
         val sessionOff = isSessionDisabled(capability)
         val denial = androidPrecondition(capability)
-        val usable = persisted && !sessionOff && denial == null
+        val usable = extOn && persisted && !sessionOff && denial == null
         val reason = when {
+            !extOn ->
+                "内置设备扩展（pi-android-bridge）已关闭。请让用户在 pi-android 的「设置 → 设备能力」中打开内置设备扩展后重试。"
             !persisted ->
                 "设备能力「${capability.title}」已关闭。请让用户在 pi-android 的「设置 → 设备能力」中打开「${capability.title}」后重试。"
             sessionOff ->
@@ -87,7 +156,7 @@ class DeviceCapabilityStore private constructor(context: Context) {
         }
         return DeviceCapabilityState(
             capability = capability,
-            enabled = persisted,
+            enabled = extOn && persisted,
             enabledForSession = !sessionOff,
             usable = usable,
             reason = reason,
@@ -207,6 +276,8 @@ class DeviceCapabilityStore private constructor(context: Context) {
 
     companion object {
         private const val PREFS_NAME = "pi-device-capabilities"
+        private const val PREF_EXTENSION_ENABLED = "enabled.extension"
+        private const val PREF_BUILTIN_SKILLS = "enabled.builtin_skills"
 
         @Volatile
         private var instance: DeviceCapabilityStore? = null

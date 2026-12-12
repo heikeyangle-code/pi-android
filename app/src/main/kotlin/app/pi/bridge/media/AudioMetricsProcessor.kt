@@ -36,22 +36,42 @@ abstract class BasePcmAudioProcessor : BaseAudioProcessor() {
     protected var isFloatPcm: Boolean = false
     protected var processedFrames: Long = 0L
 
+    private var pendingSampleRateHz: Int = 48_000
+    private var pendingChannels: Int = 2
+    private var pendingIsFloatPcm: Boolean = false
+    private var hasPendingFormat: Boolean = false
+    private var configuredOnce: Boolean = false
+
     override fun onConfigure(inputAudioFormat: AudioFormat): AudioFormat {
         if (inputAudioFormat.encoding != C.ENCODING_PCM_16BIT &&
             inputAudioFormat.encoding != C.ENCODING_PCM_FLOAT
         ) {
             throw UnhandledAudioFormatException(inputAudioFormat)
         }
-        sampleRateHz = inputAudioFormat.sampleRate.coerceAtLeast(8_000)
-        channels = inputAudioFormat.channelCount.coerceAtLeast(1)
-        isFloatPcm = inputAudioFormat.encoding == C.ENCODING_PCM_FLOAT
-        onPcmConfigured(sampleRateHz, channels)
+        pendingSampleRateHz = inputAudioFormat.sampleRate.coerceAtLeast(8_000)
+        pendingChannels = inputAudioFormat.channelCount.coerceAtLeast(1)
+        pendingIsFloatPcm = inputAudioFormat.encoding == C.ENCODING_PCM_FLOAT
+        hasPendingFormat = true
         return inputAudioFormat
     }
 
     protected open fun onPcmConfigured(sampleRate: Int, channelCount: Int) = Unit
 
     override fun onFlush(streamMetadata: StreamMetadata) {
+        if (hasPendingFormat) {
+            val changed = !configuredOnce ||
+                sampleRateHz != pendingSampleRateHz ||
+                channels != pendingChannels ||
+                isFloatPcm != pendingIsFloatPcm
+            sampleRateHz = pendingSampleRateHz
+            channels = pendingChannels
+            isFloatPcm = pendingIsFloatPcm
+            hasPendingFormat = false
+            configuredOnce = true
+            if (changed) {
+                onPcmConfigured(sampleRateHz, channels)
+            }
+        }
         val offsetUs = streamMetadata.positionOffsetUs
         if (offsetUs != C.TIME_UNSET && offsetUs >= 0L) {
             processedFrames = (offsetUs * sampleRateHz.toLong()) / 1_000_000L
@@ -63,6 +83,8 @@ abstract class BasePcmAudioProcessor : BaseAudioProcessor() {
 
     override fun onReset() {
         processedFrames = 0L
+        hasPendingFormat = false
+        configuredOnce = false
         onPcmReset()
     }
 
@@ -246,6 +268,9 @@ class AudioMetricsAnalyzerProcessor(
     private val hopTimelineRows = ArrayList<DoubleArray>(256)
 
     override fun onPcmConfigured(sampleRate: Int, channelCount: Int) {
+        if (totalFrames > 0L && loudnessMeter != null && loudnessMeter?.sampleRate == sampleRate && loudnessMeter?.channelCount == channelCount) {
+            return
+        }
         loudnessMeter = AudioDspMath.ItuBs1770LoudnessMeter(sampleRate, channelCount)
         truePeaks = Array(channelCount) { AudioDspMath.TruePeakOversampler4x() }
         silenceDetector = AudioDspMath.SilenceSpeechDetector(
@@ -376,6 +401,10 @@ class AudioMetricsAnalyzerProcessor(
         val finalSpeechRatio = if (beatConfirmsContinuousMusic) 0.0 else vad.speechRatio
         val finalLikelyMusic = vad.isLikelyMusic || beatConfirmsContinuousMusic
 
+        val kHopPowers = loudnessMeter?.hopPowersSnapshot().orEmpty()
+        val timelineCurve = buildAudioTimelineCurve(kHopPowers)
+        val audioAnomalies = detectAudioAnomalies(timelineCurve)
+
         return AudioAnalysisReport(
             sampleRate = sampleRateHz,
             channelCount = channels,
@@ -397,19 +426,27 @@ class AudioMetricsAnalyzerProcessor(
             activeRanges = vad.activeRanges,
             speechRatio = finalSpeechRatio,
             isLikelyMusic = finalLikelyMusic,
-            timelineCurve = buildAudioTimelineCurve(),
-            audioAnomalies = detectAudioAnomalies(),
+            timelineCurve = timelineCurve,
+            audioAnomalies = audioAnomalies,
         )
     }
 
-    private fun buildAudioTimelineCurve(): List<DoubleArray> {
+    private fun buildAudioTimelineCurve(kWeightedHopPowers: List<Double>): List<DoubleArray> {
         if (hopTimelineRows.isEmpty()) return emptyList()
         val winSize = minOf(30, hopTimelineRows.size)
         val out = ArrayList<DoubleArray>(hopTimelineRows.size)
+        val hopPowerSeries = DoubleArray(hopTimelineRows.size) { i ->
+            if (i < kWeightedHopPowers.size) {
+                kWeightedHopPowers[i]
+            } else {
+                // Fallback: approximate BS.1770 channel-summed power if meter snapshot is shorter
+                hopTimelineRows[i][5] * channels.coerceAtLeast(1).toDouble()
+            }
+        }
         var runningPower = 0.0
         for (i in hopTimelineRows.indices) {
-            runningPower += hopTimelineRows[i][5]
-            if (i >= winSize) runningPower -= hopTimelineRows[i - winSize][5]
+            runningPower += hopPowerSeries[i]
+            if (i >= winSize) runningPower -= hopPowerSeries[i - winSize]
             val count = minOf(i + 1, winSize)
             val avgPow = (runningPower / count.toDouble()).coerceAtLeast(0.0)
             val shortTermLufs = if (avgPow > 1e-12) (-0.691 + 10.0 * kotlin.math.log10(avgPow)).coerceAtLeast(AudioDspMath.MIN_DB) else AudioDspMath.MIN_DB
@@ -419,10 +456,10 @@ class AudioMetricsAnalyzerProcessor(
         return out
     }
 
-    private fun detectAudioAnomalies(): List<JSONObject> {
-        val curve = buildAudioTimelineCurve()
+    private fun detectAudioAnomalies(curve: List<DoubleArray>): List<JSONObject> {
         if (curve.isEmpty()) return emptyList()
         val anomalies = ArrayList<JSONObject>()
+        val lastTypeMs = HashMap<String, Long>(4)
         for (i in curve.indices) {
             val row = curve[i]
             val tMs = row[0].toLong()
@@ -431,7 +468,9 @@ class AudioMetricsAnalyzerProcessor(
             val clipPct = row[3]
             val dc = row[4]
             if (clipPct >= 0.1 || peakDb >= -0.05) {
-                if (anomalies.isEmpty() || anomalies.last().optString("type") != "clipping" || (tMs - anomalies.last().optLong("tMs", 0L)) >= 500L) {
+                val prev = lastTypeMs["clipping"]
+                if (prev == null || (tMs - prev) >= 500L) {
+                    lastTypeMs["clipping"] = tMs
                     anomalies.add(
                         JSONObject().apply {
                             put("tMs", tMs)
@@ -443,7 +482,9 @@ class AudioMetricsAnalyzerProcessor(
                 }
             }
             if (abs(dc) >= 0.01) {
-                if (anomalies.isEmpty() || anomalies.last().optString("type") != "dc_offset" || (tMs - anomalies.last().optLong("tMs", 0L)) >= 1000L) {
+                val prev = lastTypeMs["dc_offset"]
+                if (prev == null || (tMs - prev) >= 1000L) {
+                    lastTypeMs["dc_offset"] = tMs
                     anomalies.add(
                         JSONObject().apply {
                             put("tMs", tMs)
@@ -456,7 +497,9 @@ class AudioMetricsAnalyzerProcessor(
             if (i >= 10 && i % 5 == 0) {
                 val baseLufs = curve[i - 10][1]
                 if (baseLufs > -55.0 && lufs > -55.0 && abs(lufs - baseLufs) >= 6.0) {
-                    if (anomalies.isEmpty() || anomalies.last().optString("type") != "loudness_jump" || (tMs - anomalies.last().optLong("tMs", 0L)) >= 1000L) {
+                    val prev = lastTypeMs["loudness_jump"]
+                    if (prev == null || (tMs - prev) >= 1000L) {
+                        lastTypeMs["loudness_jump"] = tMs
                         anomalies.add(
                             JSONObject().apply {
                                 put("tMs", tMs)
@@ -485,35 +528,55 @@ class WavSinkAudioProcessor(
     private val outputFile: File,
 ) : BasePcmAudioProcessor() {
 
+    private val ioLock = Any()
     private var fos: FileOutputStream? = null
     private var muxer: WavMuxer? = null
     private var trackId: Int = -1
+    private var wavSampleRate: Int = 0
+    private var wavChannels: Int = 0
     private var totalWrittenFrames: Long = 0L
+    @Volatile
     private var closed = false
+    private var writeFailure: Throwable? = null
     private var pcmScratch: ByteBuffer = ByteBuffer.allocate(0).order(ByteOrder.LITTLE_ENDIAN)
 
     val durationMs: Long
-        get() = if (sampleRateHz > 0) (totalWrittenFrames * 1000L) / sampleRateHz.toLong() else 0L
+        get() = synchronized(ioLock) {
+            val sr = if (wavSampleRate > 0) wavSampleRate else sampleRateHz
+            if (sr > 0) (totalWrittenFrames * 1000L) / sr.toLong() else 0L
+        }
 
     override fun onPcmConfigured(sampleRate: Int, channelCount: Int) {
-        if (muxer != null) return
-        outputFile.parentFile?.mkdirs()
-        val stream = FileOutputStream(outputFile)
-        try {
-            val wav = WavMuxer(FileOutputStreamSeekableMuxerOutput(stream))
-            val format = Format.Builder()
-                .setSampleMimeType(MimeTypes.AUDIO_RAW)
-                .setPcmEncoding(C.ENCODING_PCM_16BIT)
-                .setSampleRate(sampleRate)
-                .setChannelCount(channelCount)
-                .build()
-            trackId = wav.addTrack(format)
-            fos = stream
-            muxer = wav
-            closed = false
-        } catch (err: Throwable) {
-            runCatching { stream.close() }
-            throw err
+        synchronized(ioLock) {
+            if (closed) return
+            if (muxer != null) {
+                if (sampleRate != wavSampleRate || channelCount != wavChannels) {
+                    throw IllegalStateException(
+                        "WAV 导出不支持音频流中途切换格式：${wavSampleRate}Hz/${wavChannels}ch -> ${sampleRate}Hz/${channelCount}ch",
+                    )
+                }
+                return
+            }
+            outputFile.parentFile?.mkdirs()
+            val stream = FileOutputStream(outputFile)
+            try {
+                val wav = WavMuxer(FileOutputStreamSeekableMuxerOutput(stream))
+                val format = Format.Builder()
+                    .setSampleMimeType(MimeTypes.AUDIO_RAW)
+                    .setPcmEncoding(C.ENCODING_PCM_16BIT)
+                    .setSampleRate(sampleRate)
+                    .setChannelCount(channelCount)
+                    .build()
+                trackId = wav.addTrack(format)
+                wavSampleRate = sampleRate
+                wavChannels = channelCount
+                fos = stream
+                muxer = wav
+                closed = false
+            } catch (err: Throwable) {
+                runCatching { stream.close() }
+                throw err
+            }
         }
     }
 
@@ -540,27 +603,68 @@ class WavSinkAudioProcessor(
             pcmScratch.putShort(pcm16)
         }
         pcmScratch.flip()
-        val ptsUs = (totalWrittenFrames * 1_000_000L) / sampleRateHz.coerceAtLeast(1).toLong()
-        muxer?.writeSampleData(trackId, pcmScratch, BufferInfo(ptsUs, pcm16Bytes, 0))
-        totalWrittenFrames += frames
+        synchronized(ioLock) {
+            if (!closed) {
+                val activeMuxer = muxer
+                if (activeMuxer != null) {
+                    val ptsUs = (totalWrittenFrames * 1_000_000L) / wavSampleRate.coerceAtLeast(1).toLong()
+                    try {
+                        activeMuxer.writeSampleData(trackId, pcmScratch, BufferInfo(ptsUs, pcm16Bytes, 0))
+                        totalWrittenFrames += frames
+                    } catch (err: Throwable) {
+                        if (writeFailure == null) writeFailure = err
+                        throw err
+                    }
+                }
+            }
+        }
         processedFrames += frames
         out.flip()
     }
 
     override fun onQueueEndOfStream() {
-        closeQuietly()
+        runCatching { finishAndClose() }.onFailure { err ->
+            synchronized(ioLock) {
+                if (writeFailure == null) writeFailure = err
+            }
+        }
     }
 
     override fun onPcmReset() {
         closeQuietly()
     }
 
+    /** Finalizes WAV headers and propagates any I/O error from writing or closing. */
+    fun finishAndClose() {
+        synchronized(ioLock) {
+            var closeErr: Throwable? = writeFailure
+            if (!closed) {
+                closed = true
+                try {
+                    muxer?.close()
+                } catch (err: Throwable) {
+                    if (closeErr == null) closeErr = err
+                }
+                try {
+                    fos?.close()
+                } catch (err: Throwable) {
+                    if (closeErr == null) closeErr = err
+                }
+                muxer = null
+                fos = null
+            }
+            if (closeErr != null) throw closeErr
+        }
+    }
+
     fun closeQuietly() {
-        if (closed) return
-        closed = true
-        runCatching { muxer?.close() }
-        runCatching { fos?.close() }
-        muxer = null
-        fos = null
+        synchronized(ioLock) {
+            if (closed) return
+            closed = true
+            runCatching { muxer?.close() }
+            runCatching { fos?.close() }
+            muxer = null
+            fos = null
+        }
     }
 }

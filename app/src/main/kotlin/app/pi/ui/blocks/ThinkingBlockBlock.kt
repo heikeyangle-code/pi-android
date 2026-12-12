@@ -164,7 +164,7 @@ fun ThinkingBlockBlock(
         Column(
             modifier = (if (compactPill) Modifier else Modifier.fillMaxWidth())
                 .piSurface(
-                    depth = if (item.streaming) PiDepth.Card else PiDepth.Flat,
+                    depth = PiDepth.Flat,
                     shape = if (compactPill) PiShapes.chip else PiShapes.card,
                     containerColor = cardBg,
                     borderColor = borderColor,
@@ -401,12 +401,13 @@ private fun ThinkingExpandedBody(
 ) {
     val palette = PiTheme.palette
     val transform = LocalMarkdownTransform.current
-    val transformed by produceState(item.text, item.key, item.text, item.streaming, transform) {
-        value = if (item.streaming || item.text.isEmpty() || transform == null) {
-            item.text
-        } else {
-            transform.transform(item.text, "assistant-thinking", item.key)
+    val transformed = if (item.streaming || item.text.isEmpty() || transform == null) {
+        item.text
+    } else {
+        val asyncTransformed by produceState(item.text, item.key, item.text, transform) {
+            value = transform.transform(item.text, "assistant-thinking", item.key)
         }
+        asyncTransformed
     }
     val bodyText = transformed.ifEmpty {
         if (item.streaming) tr("正在思考…", "Thinking…") else tr("（无思考内容）", "(No thinking content)")

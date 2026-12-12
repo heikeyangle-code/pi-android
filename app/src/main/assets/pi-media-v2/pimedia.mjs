@@ -209,16 +209,34 @@ async function call(endpoint, body = {}) {
 
 async function waitJob(jobId) {
 	let lastPct = -1;
-	while (true) {
-		const st = await call("/app/jobs/status", { jobId });
-		if (st.progress !== lastPct) {
-			lastPct = st.progress;
-			process.stderr.write(`[pimedia] ${st.stage}: ${st.progress}%\n`);
+	let cancelling = false;
+	const onSignal = (sig) => {
+		if (cancelling) return;
+		cancelling = true;
+		process.stderr.write(`[pimedia] Received ${sig}, cancelling job ${jobId}...\n`);
+		call("/app/jobs/cancel", { jobId })
+			.catch(() => {})
+			.finally(() => {
+				process.exit(sig === "SIGINT" ? 130 : 143);
+			});
+	};
+	process.on("SIGINT", onSignal);
+	process.on("SIGTERM", onSignal);
+	try {
+		while (true) {
+			const st = await call("/app/jobs/status", { jobId });
+			if (st.progress !== lastPct) {
+				lastPct = st.progress;
+				process.stderr.write(`[pimedia] ${st.stage}: ${st.progress}%\n`);
+			}
+			if (st.status === "completed") return st.output || st;
+			if (st.status === "failed") throw new Error(st.error || `Job ${jobId} failed`);
+			if (st.status === "cancelled") throw new Error(`Job ${jobId} cancelled`);
+			await new Promise((r) => setTimeout(r, 250));
 		}
-		if (st.status === "completed") return st.output || st;
-		if (st.status === "failed") throw new Error(st.error || `Job ${jobId} failed`);
-		if (st.status === "cancelled") throw new Error(`Job ${jobId} cancelled`);
-		await new Promise((r) => setTimeout(r, 250));
+	} finally {
+		process.off("SIGINT", onSignal);
+		process.off("SIGTERM", onSignal);
 	}
 }
 
@@ -338,10 +356,14 @@ function scoreCatalogHit(item, tokens) {
 	return score;
 }
 
-function resolveMaybeLocal(raw) {
+export function resolveMaybeLocal(raw) {
 	if (!raw) return raw;
-	if (/^(content|https?):\/\//i.test(raw)) return raw;
-	return resolve(raw);
+	let s = String(raw).trim();
+	if (s.startsWith("@")) s = s.slice(1).trim();
+	if (/^(content|https?|file):\/\//i.test(s)) return s;
+	if (s === "~") return homedir();
+	if (s.startsWith("~/")) return resolve(join(homedir(), s.slice(2)));
+	return resolve(s);
 }
 
 function requireSource(pos, usage) {
@@ -415,7 +437,7 @@ export async function buildStudioBody(target, flags, readFileFn = readFile) {
 		}
 		baseSpec = { ...parsed };
 		const specDir = dirname(resolvedTarget);
-		if (typeof baseSpec.htmlPath === "string" && baseSpec.htmlPath && !isAbsolute(baseSpec.htmlPath) && !/^(content|https?):\/\//i.test(baseSpec.htmlPath)) {
+		if (typeof baseSpec.htmlPath === "string" && baseSpec.htmlPath && !isAbsolute(baseSpec.htmlPath) && !/^(content|https?|file):\/\//i.test(baseSpec.htmlPath)) {
 			baseSpec.htmlPath = resolve(specDir, baseSpec.htmlPath);
 		}
 		if (typeof baseSpec.projectDir === "string" && baseSpec.projectDir && !isAbsolute(baseSpec.projectDir)) {
@@ -445,11 +467,17 @@ export async function buildStudioBody(target, flags, readFileFn = readFile) {
 			? "video/hevc"
 			: codecNorm === "avc" || codecNorm === "h264"
 				? "video/avc"
-				: codecNorm
-					? (() => {
-							throw new Error(`Unsupported --codec "${flags.codec}". Use h264 or h265.`);
-						})()
-					: undefined;
+				: codecNorm === "av1" || codecNorm === "av01"
+					? "video/av01"
+					: codecNorm === "vp9"
+						? "video/x-vnd.on2.vp9"
+						: codecNorm === "vp8"
+							? "video/x-vnd.on2.vp8"
+							: codecNorm
+								? (() => {
+										throw new Error(`Unsupported --codec "${flags.codec}". Use h264, h265, av1, vp8, or vp9.`);
+									})()
+								: undefined;
 
 	const cliOverrides = compactObject({
 		width: parseNumberFlag(flags.width, "width"),
@@ -483,7 +511,7 @@ const HELP_MAP = {
 		"  strip <source> [--buckets 12] [--beat-aligned] [--cols 4] [--width 240] [--out file]",
 		"  contact-sheet <source> [--cols 4] [--rows 3] [--frames-per-source 6] [--width 320] [--out file]",
 		"  scene-cuts <source> [--sheet] [--out file]",
-		"  scan <source> [--step 100] [--max-samples 180]",
+		"  scan <source> [--step 100|everyFrame] [--max-samples 180]",
 		"  analyze-audio <source> [--no-beats]",
 		"  exif <source> [--strip] [--in-place] [--out file]   (omit --strip to read EXIF)",
 		"  import <uri> [--out path]",
@@ -744,16 +772,19 @@ export async function main(rawArgs = process.argv.slice(2)) {
 		if (sub === "frames" || sub === "image") {
 			const source = requireSource(pos, "pimedia media frames <source> [--times 0,1000,2000] [--interval 1000] [--exact] [--width 720] [--out dir]");
 			const timestampsMs = flags.times ? String(flags.times).split(",").map((t) => parseDurationMs(t, "ms", "times")).filter((n) => n !== undefined) : [];
-			const out = await call("/app/media/frames", {
-				source,
-				timestampsMs,
-				intervalMs: flags.interval !== undefined ? parseDurationMs(flags.interval, "ms", "interval") : 0,
-				exact: Boolean(flags.exact),
-				maxWidth: flags.width !== undefined ? parseNumberFlag(flags.width, "width") : 720,
-				outputDir: flags.out ? resolve(String(flags.out)) : undefined,
-				format: flags.format || "jpg",
-				quality: flags.quality !== undefined ? parseNumberFlag(flags.quality, "quality") : 90,
-			});
+			const out = await call(
+				"/app/media/frames",
+				compactObject({
+					source,
+					timestampsMs,
+					intervalMs: flags.interval !== undefined ? parseDurationMs(flags.interval, "ms", "interval") : 0,
+					exact: flags.exact !== undefined ? Boolean(flags.exact) : undefined,
+					maxWidth: flags.width !== undefined ? parseNumberFlag(flags.width, "width") : 720,
+					outputDir: flags.out ? resolveMaybeLocal(String(flags.out)) : undefined,
+					format: flags.format || "jpg",
+					quality: flags.quality !== undefined ? parseNumberFlag(flags.quality, "quality") : 90,
+				}),
+			);
 			console.log(JSON.stringify(out, null, 2));
 			return;
 		}
@@ -799,10 +830,16 @@ export async function main(rawArgs = process.argv.slice(2)) {
 			return;
 		}
 		if (sub === "scan") {
-			const source = requireSource(pos, "pimedia media scan <source> [--step 100] [--max-samples 180]");
+			const source = requireSource(pos, "pimedia media scan <source> [--step 100|everyFrame] [--max-samples 180]");
+			const stepMs =
+				flags.step === undefined
+					? 100
+					: typeof flags.step === "string" && flags.step.trim().toLowerCase() === "everyframe"
+						? "everyFrame"
+						: parseDurationMs(flags.step, "ms", "step");
 			const out = await call("/app/media/scan", {
 				source,
-				stepMs: flags.step !== undefined ? parseDurationMs(flags.step, "ms", "step") : 100,
+				stepMs,
 				maxSamples: flags["max-samples"] !== undefined ? parseNumberFlag(flags["max-samples"], "max-samples") : 180,
 			});
 			console.log(JSON.stringify(out, null, 2));

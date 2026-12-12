@@ -1,6 +1,15 @@
 package app.pi.bridge
 
+import androidx.annotation.OptIn
+import androidx.media3.common.C
+import androidx.media3.common.ColorInfo
+import androidx.media3.common.Format
+import androidx.media3.common.MimeTypes
+import androidx.media3.common.audio.AudioProcessor
+import androidx.media3.common.util.UnstableApi
+import app.pi.bridge.media.AudioDspMath
 import app.pi.bridge.media.MediaAnalyzerEngine
+import app.pi.bridge.media.PiMuxerFactory
 import app.pi.bridge.studio.PiStudioEngine
 import app.pi.bridge.studio.StudioGpuEffects
 import app.pi.bridge.studio.StudioSmartPlanner
@@ -14,15 +23,23 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.sin
 
 /**
  * Pure-JVM unit tests for Pi Media Architecture (Streamlined 3-Tier Media3 + HyperFrames):
  * - StudioTimelineIr (HyperFrames HTML compilation, Media3 Timeline JSON parsing, static HTML promotion, duckWindows, SHA-256 fingerprinting)
  * - StudioSmartPlanner (4-check passthrough safety, 3-tier routing, bitrate ladder & targetSizeMb)
- * - StudioGpuEffects deterministic clock shim (timed clips, scale transform, async waitUntil & readiness)
+ * - StudioGpuEffects deterministic clock shim & clip-local/global audio gain/duck processor
  * - MediaAnalyzerEngine helpers (balanced timeline strip columns, pixel & normalized scan regions)
  * - Dual-system pimedia CLI wrapper generation (Ubuntu PRoot + Native Termux, zero env shebang)
+ * - MediaJobManager multi-hook cancellation, PiMuxerFactory HDR/OpusHead, WebViewLocalMediaResponder origin checks
  */
+@OptIn(UnstableApi::class)
 class StudioV4EngineTest {
 
     // ------------------------- 1. StudioTimelineIr: HyperFrames HTML Compiler ----
@@ -220,6 +237,30 @@ class StudioV4EngineTest {
         val badIr = StudioTimelineIr.parseTimelineJson(badRange)
         assertTrue(badIr.hasBlockingErrors())
         assertTrue(badIr.issues.any { it.rule == "invalid-trim-range" })
+
+        // duckWindows accepts both [startMs, endMs] arrays and {startMs, endMs} objects, and warns on malformed entries
+        val mixedDuckSpec = JSONObject()
+            .put("clips", JSONArray().put(JSONObject().put("source", "/w/a.mp4").put("durationMs", 5000)))
+            .put(
+                "audioTracks",
+                JSONArray().put(
+                    JSONObject()
+                        .put("source", "/w/bgm.m4a")
+                        .put(
+                            "duckWindows",
+                            JSONArray()
+                                .put(JSONArray().put(400).put(1800))
+                                .put(JSONObject().put("startMs", 2200).put("endMs", 3600))
+                                .put(JSONArray().put(3000).put(1000))
+                                .put("bad"),
+                        ),
+                ),
+            )
+        val mixedDuckIr = StudioTimelineIr.parseTimelineJson(mixedDuckSpec)
+        assertEquals(listOf(400L..1800L, 2200L..3600L), mixedDuckIr.audioTracks[0].duckWindowsMs)
+        assertTrue(mixedDuckIr.audioTracks[0].autoDuck)
+        assertEquals(2, mixedDuckIr.issues.count { it.rule == "invalid-duck-window" && it.severity == "warning" })
+        assertFalse(mixedDuckIr.hasBlockingErrors())
     }
 
     // ------------------------- 2. StudioSmartPlanner: 4-Check Passthrough & 3-Tier Routing ----
@@ -531,5 +572,266 @@ class StudioV4EngineTest {
             durationMs = 3000L,
         )
         assertEquals(listOf(500L, 1250L, 2920L), times)
+    }
+
+    // ------------------------- 5. Audit Hardening Regression Suite ----
+
+    @Test
+    fun `StudioTimelineIr guards color parsing, NaN durations, outObj top-level fallback, escaping, traversal, and bare video wrappers`() {
+        // Color parsing: #RGB, #RRGGBB, #AARRGGBB, transparent, unsupported names like "orange"
+        val fallback = 0xFF112233.toInt()
+        assertEquals(0xFFFF00AA.toInt(), StudioTimelineIr.parseColorArgb("#f0a", fallback))
+        assertEquals(0xFF123456.toInt(), StudioTimelineIr.parseColorArgb("#123456", fallback))
+        assertEquals(0x80123456.toInt(), StudioTimelineIr.parseColorArgb("#80123456", fallback))
+        assertEquals(0x00000000, StudioTimelineIr.parseColorArgb("transparent", fallback))
+        assertEquals(fallback, StudioTimelineIr.parseColorArgb("orange", fallback))
+
+        // NaN / Infinity / negative durations must return null; bare HTML numbers unify as seconds
+        assertNull(StudioTimelineIr.parseDurationMs("NaN"))
+        assertNull(StudioTimelineIr.parseDurationMs("Infinity"))
+        assertNull(StudioTimelineIr.parseDurationMs("-2s"))
+        assertEquals(3000L, StudioTimelineIr.parseDurationMs("3"))
+        assertEquals(1500L, StudioTimelineIr.parseDurationMs("1.5"))
+        assertEquals(1500L, StudioTimelineIr.parseDurationMs("1500ms"))
+
+        // Empty/partial output sub-object must not swallow top-level durationMs / width / height
+        val specWithOutObj = JSONObject()
+            .put("width", 1280)
+            .put("height", 720)
+            .put("durationMs", 4000)
+            .put("output", JSONObject().put("path", "/w/out.mp4"))
+            .put("clips", JSONArray().put(JSONObject().put("source", "/w/a.mp4").put("durationMs", 4000)))
+        val outIr = StudioTimelineIr.parseTimelineJson(specWithOutObj)
+        assertEquals(1280, outIr.width)
+        assertEquals(720, outIr.height)
+        assertEquals(4000L, outIr.durationMs)
+        assertEquals("/w/out.mp4", outIr.outputPath)
+
+        // Variable injection escapes </script> and HTML tags, and does not break static promotion
+        val varHtml = """
+            <!doctype html>
+            <html><head></head><body>
+              <div data-composition-id="v" data-width="1080" data-height="1920" data-duration="3s">
+                <h1>{{title}}</h1>
+              </div>
+            </body></html>
+        """.trimIndent()
+        val varIr = StudioTimelineIr.compileHyperFramesHtml(
+            varHtml,
+            baseDir = null,
+            overrides = JSONObject().put(
+                "variables",
+                JSONObject().put("title", "<b>A</b></script>\u2028ok"),
+            ),
+        )
+        assertTrue("Static HTML with injected __hyperframesVars must stay static-promotable", varIr.htmlIsStaticPromotable)
+        val assembled = varIr.assembledHtml!!
+        assertTrue("HTML interpolation must escape tags", assembled.contains("&lt;b&gt;A&lt;/b&gt;"))
+        assertFalse("JSON head script must escape </script>", assembled.contains("</b></script>"))
+        assertTrue("JSON head script must escape U+2028", assembled.contains("\\u2028"))
+
+        // Bare <video> wrapper without visible text/graphics must set hasHtmlGraphics=false
+        val bareVideoHtml = """
+            <!doctype html>
+            <html><body>
+              <div data-composition-id="bare" data-width="1080" data-height="1920" data-duration="5s">
+                <video src="/w/clip.mp4" data-start="0s" data-duration="5s"></video>
+              </div>
+            </body></html>
+        """.trimIndent()
+        val bareIr = StudioTimelineIr.compileHyperFramesHtml(bareVideoHtml, baseDir = null)
+        assertFalse("Bare <video> wrapper must not trigger WebView OES graphics", bareIr.hasHtmlGraphics)
+
+        // inlineLocalAssets must block sibling prefix traversal (e.g. /tmp/proj vs /tmp/proj_secret)
+        val parent = File.createTempFile("pi_studio_trav", "").apply {
+            delete()
+            mkdirs()
+        }
+        try {
+            val proj = File(parent, "proj").apply { mkdirs() }
+            val sibling = File(parent, "proj_secret").apply { mkdirs() }
+            File(sibling, "leak.css").writeText("body{content:'LEAKED'}")
+            File(proj, "ok.css").writeText("body{color:red}")
+            val travHtml = """
+                <html><head>
+                  <link rel="stylesheet" href="../proj_secret/leak.css" />
+                  <link rel="stylesheet" href="ok.css" />
+                </head><body><div>Hi</div></body></html>
+            """.trimIndent()
+            val travIr = StudioTimelineIr.compileHyperFramesHtml(travHtml, baseDir = proj)
+            val travAssembled = travIr.assembledHtml!!
+            assertTrue("In-project CSS must be inlined", travAssembled.contains("body{color:red}"))
+            assertFalse("Sibling prefix directory CSS must NOT be inlined", travAssembled.contains("LEAKED"))
+        } finally {
+            parent.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `StudioSmartPlanner enforces MP4 MIME whitelist, fmp4 trim block, CSD-profile equality, and leading gap rejection`() {
+        val concatIr = StudioTimelineIr.TimelineIr(
+            videoClips = listOf(
+                StudioTimelineIr.VideoClipIr("c1", "/w/1.mp4", timelineStartMs = 0L, durationMs = 5000L),
+                StudioTimelineIr.VideoClipIr("c2", "/w/2.mp4", timelineStartMs = 5000L, durationMs = 5000L),
+            ),
+        )
+        // WebM codec in MP4 container must reject passthrough
+        val vp9Probe = probe1080p(mime = "video/x-vnd.on2.vp9")
+        assertFalse(StudioSmartPlanner.evaluatePassthrough(concatIr, listOf(vp9Probe, vp9Probe)).canTransmuxVideo)
+
+        // Mismatched profile or CSD hash must reject multi-clip passthrough
+        assertEquals(
+            "stream_format_mismatch",
+            StudioSmartPlanner.evaluatePassthrough(
+                concatIr,
+                listOf(probe1080p().copy(profile = 1), probe1080p().copy(profile = 8)),
+            ).reason,
+        )
+        assertEquals(
+            "stream_format_mismatch",
+            StudioSmartPlanner.evaluatePassthrough(
+                concatIr,
+                listOf(probe1080p().copy(csdHash = "aaa"), probe1080p().copy(csdHash = "bbb")),
+            ).reason,
+        )
+
+        // Single trimmed fmp4 must also require frame-accurate encode (not passthrough)
+        val fmp4Trim = StudioTimelineIr.TimelineIr(
+            container = "fmp4",
+            videoClips = listOf(
+                StudioTimelineIr.VideoClipIr("c1", "/w/1.mp4", inMs = 500L, outMs = 2500L, durationMs = 2000L),
+            ),
+        )
+        val pFmp4Trim = StudioSmartPlanner.evaluatePassthrough(fmp4Trim, listOf(probe1080p()))
+        assertFalse(pFmp4Trim.canTransmuxVideo)
+        assertEquals("frame_accurate_single_trim", pFmp4Trim.reason)
+
+        // Leading timeline gap > 40ms must reject passthrough
+        val leadGapIr = StudioTimelineIr.TimelineIr(
+            videoClips = listOf(
+                StudioTimelineIr.VideoClipIr("c1", "/w/1.mp4", timelineStartMs = 1500L, durationMs = 3000L),
+            ),
+        )
+        val pGap = StudioSmartPlanner.evaluatePassthrough(leadGapIr, listOf(probe1080p()))
+        assertFalse(pGap.canTransmuxVideo)
+        assertEquals("timeline_leading_gap", pGap.reason)
+    }
+
+    @Test
+    fun `MediaJobManager invokes multiple cancel hooks and clears them on completion`() {
+        val job = MediaJobManager.create("test_multi_cancel")
+        var hook1 = 0
+        var hook2 = 0
+        job.addCancelHook { hook1++ }
+        job.addCancelHook { hook2++ }
+        MediaJobManager.cancel(job.id)
+        assertEquals(1, hook1)
+        assertEquals(1, hook2)
+        // Late cancel hook added after cancellation runs immediately
+        var hook3 = 0
+        job.addCancelHook { hook3++ }
+        assertEquals(1, hook3)
+
+        val completedJob = MediaJobManager.create("test_complete_cleanup")
+        var afterComplete = 0
+        completedJob.addCancelHook { afterComplete++ }
+        completedJob.complete(JSONObject().put("ok", true))
+        completedJob.addCancelHook { afterComplete++ }
+        assertEquals(0, afterComplete)
+    }
+
+    @Test
+    fun `StudioAudioGainFadeProcessor separates clip-local fade from global timelineStartMs duckWindows`() {
+        val sr = 10_000
+        // Clip starts at global 5000ms, lasts 2000ms, has 100ms fade-in, and global duck window [6000..6500]
+        val proc = StudioGpuEffects.StudioAudioGainFadeProcessor(
+            volume = 1.0f,
+            fadeInMs = 100L,
+            fadeOutMs = 0L,
+            durationMs = 2000L,
+            duckWindowsMs = listOf(6000L..6500L),
+            duckGainLinear = 0.2f,
+            timelineStartMs = 5000L,
+        )
+        proc.configure(AudioProcessor.AudioFormat(sr, 1, C.ENCODING_PCM_16BIT))
+        proc.flush(AudioProcessor.StreamMetadata.DEFAULT)
+
+        val totalFrames = sr * 2 // 2000ms
+        val inBuf = ByteBuffer.allocate(totalFrames * 2).order(ByteOrder.LITTLE_ENDIAN)
+        repeat(totalFrames) { inBuf.putShort(20_000) }
+        inBuf.flip()
+        proc.queueInput(inBuf)
+        val outBuf = proc.output
+        val outSamples = ShortArray(totalFrames) { outBuf.short }
+
+        // Frame 0 (local 0ms): fade-in starts near 0
+        assertTrue("Expected fade-in near 0 at local 0ms, got ${outSamples[0]}", abs(outSamples[0].toInt()) < 500)
+        // Frame 5000 (local 500ms, global 5500ms): full gain ~20000
+        assertTrue("Expected full gain at global 5500ms, got ${outSamples[5000]}", outSamples[5000] > 19_000)
+        // Frame 12500 (local 1250ms, global 6250ms): inside duck window [6000..6500], ~4000
+        assertTrue("Expected ducked gain ~4000 at global 6250ms, got ${outSamples[12500]}", outSamples[12500] in 3_200..4_800)
+        // Frame 18000 (local 1800ms, global 6800ms): recovered to full gain ~20000
+        assertTrue("Expected recovered gain at global 6800ms, got ${outSamples[18000]}", outSamples[18000] > 19_000)
+    }
+
+    @Test
+    fun `PiMuxerFactory preserves HDR BT2020 10-bit ColorInfo and builds RFC 7845 1-to-8ch OpusHead`() {
+        // HDR PQ track with missing colorSpace/bitdepth must default to BT.2020 + 10-bit, never BT.709 8-bit
+        val hdrPartial = Format.Builder()
+            .setSampleMimeType(MimeTypes.VIDEO_H265)
+            .setWidth(1920)
+            .setHeight(1080)
+            .setColorInfo(
+                ColorInfo.Builder()
+                    .setColorSpace(Format.NO_VALUE)
+                    .setColorRange(Format.NO_VALUE)
+                    .setColorTransfer(C.COLOR_TRANSFER_ST2084)
+                    .build(),
+            )
+            .build()
+        val fixedHdr = PiMuxerFactory.sanitizeMp4TrackFormat(hdrPartial)
+        assertNotNull(fixedHdr.colorInfo)
+        assertEquals(C.COLOR_SPACE_BT2020, fixedHdr.colorInfo!!.colorSpace)
+        assertEquals(C.COLOR_TRANSFER_ST2084, fixedHdr.colorInfo!!.colorTransfer)
+        assertEquals(10, fixedHdr.colorInfo!!.lumaBitdepth)
+        assertEquals(10, fixedHdr.colorInfo!!.chromaBitdepth)
+
+        // OpusHead: 2ch -> 19 bytes family 0; 6ch (5.1) -> 27 bytes family 1; >8ch rejected
+        val head2 = PiMuxerFactory.buildOpusHead(2, 48_000)
+        assertEquals(19, head2.size)
+        assertEquals(0, head2[18].toInt())
+
+        val head6 = PiMuxerFactory.buildOpusHead(6, 48_000)
+        assertEquals(27, head6.size)
+        assertEquals(1, head6[18].toInt())
+        assertEquals(4, head6[19].toInt()) // 4 streams
+        assertEquals(2, head6[20].toInt()) // 2 coupled
+
+        var rejected9 = false
+        try {
+            PiMuxerFactory.buildOpusHead(9, 48_000)
+        } catch (_: IllegalArgumentException) {
+            rejected9 = true
+        }
+        assertTrue("OpusHead must reject >8 channels", rejected9)
+    }
+
+    @Test
+    fun `SpectralFluxBeatDetector emits no false onset on frame 0 and WebViewLocalMediaResponder blocks cross-origin headers`() {
+        // Constant-amplitude 440Hz tone starting immediately at sample 0 must produce 0 false frame-0 onsets
+        val sr = 44_100
+        val det = AudioDspMath.SpectralFluxBeatDetector(sr)
+        for (i in 0 until sr * 2) {
+            det.pushMonoSample(0.5 * sin(2.0 * PI * 440.0 * i / sr))
+        }
+        val res = det.finish()
+        assertTrue("Steady tone must not emit false frame-0 onsets: ${res.onsetsMs}", res.onsetsMs.isEmpty())
+
+        // Cross-origin subresource header checks
+        assertFalse(WebViewLocalMediaResponder.isCrossOriginSubresource(null))
+        assertFalse(WebViewLocalMediaResponder.isCrossOriginSubresource(mapOf("Origin" to "https://studio.pi.local")))
+        assertFalse(WebViewLocalMediaResponder.isCrossOriginSubresource(mapOf("Referer" to "https://studio.pi.local/index.html")))
+        assertTrue(WebViewLocalMediaResponder.isCrossOriginSubresource(mapOf("Origin" to "https://evil.example")))
+        assertTrue(WebViewLocalMediaResponder.isCrossOriginSubresource(mapOf("Referer" to "https://studio.pi.local.evil.example/")))
     }
 }

@@ -56,7 +56,7 @@ object MediaJobManager {
         @Volatile var finishedAtMs: Long? = null
             private set
         private val cancelledFlag = AtomicBoolean(false)
-        private var cancelHook: (() -> Unit)? = null
+        private val cancelHooks = ArrayList<() -> Unit>()
         private var lastNotifyMs: Long = 0L
         private var lastNotifyProgress: Int = -1
         private var lastNotifyStage: String = ""
@@ -66,8 +66,29 @@ object MediaJobManager {
 
         fun setCancelHook(hook: () -> Unit) {
             val shouldInvoke = synchronized(lock) {
-                cancelHook = hook
-                cancelledFlag.get()
+                if (finishedAtMs != null && !cancelledFlag.get()) return
+                cancelHooks.clear()
+                if (cancelledFlag.get()) {
+                    true
+                } else {
+                    cancelHooks.add(hook)
+                    false
+                }
+            }
+            if (shouldInvoke) {
+                runCatching { hook() }
+            }
+        }
+
+        fun addCancelHook(hook: () -> Unit) {
+            val shouldInvoke = synchronized(lock) {
+                if (finishedAtMs != null && !cancelledFlag.get()) return
+                if (cancelledFlag.get()) {
+                    true
+                } else {
+                    cancelHooks.add(hook)
+                    false
+                }
             }
             if (shouldInvoke) {
                 runCatching { hook() }
@@ -106,6 +127,7 @@ object MediaJobManager {
                 progress = 100
                 stage = "done"
                 output = result
+                cancelHooks.clear()
                 val now = System.currentTimeMillis()
                 updatedAtMs = now
                 finishedAtMs = now
@@ -122,6 +144,7 @@ object MediaJobManager {
                 stage = "failed"
                 error = message
                 errorDetails = details
+                cancelHooks.clear()
                 val now = System.currentTimeMillis()
                 updatedAtMs = now
                 finishedAtMs = now
@@ -141,7 +164,7 @@ object MediaJobManager {
 
         fun cancel(): Boolean {
             var changed = false
-            val hookToInvoke: (() -> Unit)? = synchronized(lock) {
+            val hooksToInvoke: List<() -> Unit> = synchronized(lock) {
                 if (status == Status.COMPLETED || status == Status.FAILED) return false
                 if (status == Status.CANCELLED) return true
                 cancelledFlag.set(true)
@@ -151,10 +174,12 @@ object MediaJobManager {
                 updatedAtMs = now
                 finishedAtMs = now
                 changed = true
-                cancelHook
+                val snapshot = ArrayList(cancelHooks)
+                cancelHooks.clear()
+                snapshot
             }
-            if (hookToInvoke != null) {
-                runCatching { hookToInvoke.invoke() }
+            for (hook in hooksToInvoke) {
+                runCatching { hook.invoke() }
             }
             if (changed) notifyObserver()
             return true

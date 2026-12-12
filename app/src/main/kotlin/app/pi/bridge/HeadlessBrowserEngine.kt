@@ -44,15 +44,18 @@ import app.pi.ui.render.rich.svg.PiWebViewBootstrap
 import org.json.JSONArray
 import org.json.JSONObject
 import org.json.JSONTokener
+import android.widget.FrameLayout
 import java.io.BufferedOutputStream
 import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.FileOutputStream
+import java.lang.ref.WeakReference
 import java.util.ArrayDeque
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import java.util.concurrent.locks.ReentrantLock
@@ -75,6 +78,7 @@ object HeadlessBrowserEngine {
     private val mainHandler = Handler(Looper.getMainLooper())
     private val sessions = ConcurrentHashMap<String, BrowserSession>()
     @Volatile private var lastActiveSessionId: String? = null
+    private val destroyHookRegistered = AtomicBoolean(false)
     private const val MAX_SESSIONS = 6
     private const val IDLE_TTL_MS = 15 * 60 * 1000L
     private const val MAX_NETWORK_LOG = 500
@@ -161,6 +165,8 @@ object HeadlessBrowserEngine {
         val densityDpi: Int,
         val lastHardwareFrame: AtomicReference<Bitmap?>,
         val frameWaitLatch: AtomicReference<CountDownLatch?>,
+        val captureRequested: AtomicBoolean,
+        val hostActivityRef: WeakReference<android.app.Activity>?,
         val profileName: String?,
         val profile: Profile?,
         val msgBridge: MsgBridge,
@@ -171,6 +177,7 @@ object HeadlessBrowserEngine {
         val readerLock: Any = Any(),
         val navGeneration: AtomicLong = AtomicLong(0L),
         val activeNav: AtomicReference<NavWaiter?> = AtomicReference(null),
+        @Volatile var requestCwd: String? = null,
         @Volatile var localMediaBaseDir: File? = null,
         @Volatile var allowLocalMedia: Boolean = false,
         @Volatile var blockMedia: Boolean = false,
@@ -229,10 +236,12 @@ object HeadlessBrowserEngine {
         val hasBlockUrls = spec.has("blockUrls")
         val blockUrls = parseStringList(spec.optJSONArray("blockUrls"))
 
+        val capturedCwd = MediaPathResolver.currentRequestCwd()
         val existing = existingId?.let { sessions[it] }?.takeUnless { it.destroyed || it.renderProcessGone }
         val session = if (existing != null) {
             withSessionLock(existing) {
                 existing.touch()
+                existing.requestCwd = capturedCwd
                 if (hasBlockMedia) existing.blockMedia = blockMedia
                 if (hasBlockUrls) existing.blockUrls = blockUrls
                 updateExistingSessionConfig(
@@ -269,6 +278,7 @@ object HeadlessBrowserEngine {
                 initScript = initScript,
                 blockMedia = blockMedia,
                 blockUrls = blockUrls,
+                requestCwd = capturedCwd,
                 deadlineMs = openDeadlineMs,
             )
             val previous = sessions.put(id, created)
@@ -473,7 +483,7 @@ object HeadlessBrowserEngine {
                 """
                     (() => {
                       const h = Math.max(document.documentElement.scrollHeight||0, document.body?document.body.scrollHeight:0);
-                      window.scrollTo(0, h);
+                      window.scrollTo({ left: 0, top: h, behavior: 'instant' });
                       return JSON.stringify({ scrollX: window.scrollX||0, scrollY: window.scrollY||0, scrollHeight: h });
                     })()
                 """.trimIndent()
@@ -481,7 +491,7 @@ object HeadlessBrowserEngine {
             position == "top" -> {
                 """
                     (() => {
-                      window.scrollTo(0, 0);
+                      window.scrollTo({ left: 0, top: 0, behavior: 'instant' });
                       return JSON.stringify({ scrollX: window.scrollX||0, scrollY: window.scrollY||0, scrollHeight: Math.max(document.documentElement.scrollHeight||0, document.body?document.body.scrollHeight:0) });
                     })()
                 """.trimIndent()
@@ -491,7 +501,7 @@ object HeadlessBrowserEngine {
                 val dy = spec.optInt("deltaY", 0)
                 """
                     (() => {
-                      window.scrollBy($dx, $dy);
+                      window.scrollBy({ left: $dx, top: $dy, behavior: 'instant' });
                       return JSON.stringify({ scrollX: window.scrollX||0, scrollY: window.scrollY||0, scrollHeight: Math.max(document.documentElement.scrollHeight||0, document.body?document.body.scrollHeight:0) });
                     })()
                 """.trimIndent()
@@ -501,7 +511,7 @@ object HeadlessBrowserEngine {
                 val y = spec.optInt("y", 0)
                 """
                     (() => {
-                      window.scrollTo($x, $y);
+                      window.scrollTo({ left: $x, top: $y, behavior: 'instant' });
                       return JSON.stringify({ scrollX: window.scrollX||0, scrollY: window.scrollY||0, scrollHeight: Math.max(document.documentElement.scrollHeight||0, document.body?document.body.scrollHeight:0) });
                     })()
                 """.trimIndent()
@@ -675,7 +685,8 @@ object HeadlessBrowserEngine {
     fun cookies(spec: JSONObject): JSONObject {
         val url = spec.optString("url").trim()
         val sessionId = spec.optString("sessionId").trim()
-        val session = if (sessionId.isNotEmpty()) sessions[sessionId] else resolveActiveSessionOrNull()
+        // Never silently fall back to global CookieManager when caller explicitly targeted a sessionId.
+        val session = if (sessionId.isNotEmpty()) requireSession(sessionId) else resolveActiveSessionOrNull()
         val targetUrl = url.ifEmpty { session?.currentUrl ?: "" }
         val cm = session?.cookieManager() ?: CookieManager.getInstance()
         val mergedSpec = mergeCookieSpec(spec)
@@ -968,28 +979,28 @@ object HeadlessBrowserEngine {
                     if (session.hardware && session.virtualDisplay != null && session.readerThread != null) {
                         runCatching {
                             val newReader = ImageReader.newInstance(w, h, PixelFormat.RGBA_8888, 3)
-                            newReader.setOnImageAvailableListener({ r ->
-                                synchronized(session.readerLock) {
-                                    val img = runCatching { r.acquireLatestImage() }.getOrNull() ?: return@synchronized
-                                    try {
-                                        val bmp = imageToBitmap(img)
-                                        val prev = session.lastHardwareFrame.getAndSet(bmp)
-                                        if (prev != null && prev !== bmp && !prev.isRecycled) {
-                                            runCatching { prev.recycle() }
-                                        }
-                                    } finally {
-                                        img.close()
-                                    }
-                                }
-                                session.frameWaitLatch.getAndSet(null)?.countDown()
-                            }, Handler(session.readerThread.looper))
+                            attachImageReaderListener(
+                                reader = newReader,
+                                handler = Handler(session.readerThread.looper),
+                                readerLock = session.readerLock,
+                                captureRequested = session.captureRequested,
+                                lastHardwareFrame = session.lastHardwareFrame,
+                                frameWaitLatch = session.frameWaitLatch,
+                            )
                             session.virtualDisplay.resize(w, h, session.densityDpi)
                             session.virtualDisplay.setSurface(newReader.surface)
                             val oldReader = session.imageReader
                             session.imageReader = newReader
                             session.width = w
                             session.height = h
-                            session.webView.layoutParams = ViewGroup.LayoutParams(w, h)
+                            val lp = session.webView.layoutParams
+                            if (lp != null) {
+                                lp.width = w
+                                lp.height = h
+                                session.webView.layoutParams = lp
+                            } else {
+                                session.webView.layoutParams = FrameLayout.LayoutParams(w, h)
+                            }
                             session.webView.requestLayout()
                             synchronized(session.readerLock) {
                                 runCatching { oldReader?.setOnImageAvailableListener(null, null) }
@@ -1024,6 +1035,50 @@ object HeadlessBrowserEngine {
         latch.await(waitMs, TimeUnit.MILLISECONDS)
     }
 
+    private fun ensureActivityDestroyHook() {
+        if (destroyHookRegistered.compareAndSet(false, true)) {
+            PiActivityTracker.addDestroyListener { destroyedActivity ->
+                for (s in sessions.values.toList()) {
+                    if (s.hostActivityRef?.get() === destroyedActivity) {
+                        destroySession(s.id)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun attachImageReaderListener(
+        reader: ImageReader,
+        handler: Handler,
+        readerLock: Any,
+        captureRequested: AtomicBoolean,
+        lastHardwareFrame: AtomicReference<Bitmap?>,
+        frameWaitLatch: AtomicReference<CountDownLatch?>,
+    ) {
+        reader.setOnImageAvailableListener({ r ->
+            runCatching {
+                synchronized(readerLock) {
+                    val img = runCatching { r.acquireLatestImage() }.getOrNull() ?: return@synchronized
+                    try {
+                        // Only allocate & copy ARGB pixels when a capture is actively waiting or no cached frame exists yet.
+                        if (captureRequested.get() || lastHardwareFrame.get() == null) {
+                            val bmp = imageToBitmap(img)
+                            val prev = lastHardwareFrame.getAndSet(bmp)
+                            if (prev != null && prev !== bmp && !prev.isRecycled) {
+                                runCatching { prev.recycle() }
+                            }
+                        }
+                    } finally {
+                        runCatching { img.close() }
+                    }
+                }
+                if (captureRequested.get()) {
+                    frameWaitLatch.getAndSet(null)?.countDown()
+                }
+            }
+        }, handler)
+    }
+
     @SuppressLint("SetJavaScriptEnabled")
     private fun createSession(
         appContext: Context,
@@ -1037,8 +1092,10 @@ object HeadlessBrowserEngine {
         initScript: String?,
         blockMedia: Boolean,
         blockUrls: List<String>,
+        requestCwd: String?,
         deadlineMs: Long?,
     ): BrowserSession {
+        ensureActivityDestroyHook()
         val buildOnMain: () -> BrowserSession = {
             PiWebViewBootstrap.ensureWholeDocumentDraw()
             val netLog = ArrayDeque<JSONObject>(MAX_NETWORK_LOG)
@@ -1050,6 +1107,7 @@ object HeadlessBrowserEngine {
             val readerLock = Any()
             val lastHardwareFrame = AtomicReference<Bitmap?>(null)
             val frameWaitLatch = AtomicReference<CountDownLatch?>(null)
+            val captureRequested = AtomicBoolean(false)
             var wv: WebView? = null
             var createdProfileName: String? = null
             var createdProfile: Profile? = null
@@ -1071,21 +1129,14 @@ object HeadlessBrowserEngine {
                         tmpReader = imgReader
                         val thread = HandlerThread("pi-browser-img-$id").apply { start() }
                         tmpThread = thread
-                        imgReader.setOnImageAvailableListener({ r ->
-                            synchronized(readerLock) {
-                                val img = runCatching { r.acquireLatestImage() }.getOrNull() ?: return@synchronized
-                                try {
-                                    val bmp = imageToBitmap(img)
-                                    val prev = lastHardwareFrame.getAndSet(bmp)
-                                    if (prev != null && prev !== bmp && !prev.isRecycled) {
-                                        runCatching { prev.recycle() }
-                                    }
-                                } finally {
-                                    img.close()
-                                }
-                            }
-                            frameWaitLatch.getAndSet(null)?.countDown()
-                        }, Handler(thread.looper))
+                        attachImageReaderListener(
+                            reader = imgReader,
+                            handler = Handler(thread.looper),
+                            readerLock = readerLock,
+                            captureRequested = captureRequested,
+                            lastHardwareFrame = lastHardwareFrame,
+                            frameWaitLatch = frameWaitLatch,
+                        )
                         tmpDisplay = dm.createVirtualDisplay(
                             "pi-browser-$id",
                             width,
@@ -1259,7 +1310,7 @@ object HeadlessBrowserEngine {
                                     request = request,
                                     baseDir = sess.localMediaBaseDir,
                                     allowLocalMedia = true,
-                                    requestCwd = MediaPathResolver.currentRequestCwd(),
+                                    requestCwd = sess.requestCwd,
                                 )?.let { return it }
                             }
                             val reqUrl = request.url.toString()
@@ -1423,6 +1474,8 @@ object HeadlessBrowserEngine {
                     densityDpi = densityDpi,
                     lastHardwareFrame = lastHardwareFrame,
                     frameWaitLatch = frameWaitLatch,
+                    captureRequested = captureRequested,
+                    hostActivityRef = if (useHardware && activeActivity != null) WeakReference(activeActivity) else null,
                     profileName = createdProfileName,
                     profile = createdProfile,
                     msgBridge = msgBridge,
@@ -1430,6 +1483,7 @@ object HeadlessBrowserEngine {
                     networkLog = netLog,
                     consoleLog = conLog,
                     readerLock = readerLock,
+                    requestCwd = requestCwd,
                     blockMedia = blockMedia,
                     blockUrls = blockUrls,
                     darkMode = appliedDarkMode,
@@ -1661,7 +1715,7 @@ object HeadlessBrowserEngine {
             val maxTiles = (maxHeightPx / session.height.coerceAtLeast(1)) + 3
             while (yPx < targetHeightPx && tiles < maxTiles && !session.destroyed && !session.renderProcessGone) {
                 val targetCssY = Math.round(yPx / scale).toInt()
-                val actualRaw = evalJsSync(session, "window.scrollTo(0, $targetCssY); window.scrollY", 3_000L)
+                val actualRaw = evalJsSync(session, "window.scrollTo({left:0,top:$targetCssY,behavior:'instant'}); window.scrollY", 3_000L)
                 val actualCssY = (decodeJsValue(actualRaw) as? Number)?.toDouble() ?: targetCssY.toDouble()
                 val actualYPx = Math.round(actualCssY * scale).toInt().coerceIn(0, (targetHeightPx - 1).coerceAtLeast(0))
                 waitRafSettle(session)
@@ -1684,7 +1738,7 @@ object HeadlessBrowserEngine {
             succeeded = true
             return FullPageCapture(fullBmp, truncated = truncated, scrollHeightPx = fullScrollHeightPx)
         } finally {
-            runCatching { evalJsSync(session, "window.scrollTo(0, $origScrollY)", 2_000L) }
+            runCatching { evalJsSync(session, "window.scrollTo({left:0,top:$origScrollY,behavior:'instant'})", 2_000L) }
             if (!succeeded) fullBmp.recycle()
         }
     }
@@ -1758,6 +1812,7 @@ object HeadlessBrowserEngine {
         if (session.hardware && session.virtualDisplay != null && session.imageReader != null) {
             requireBackgroundThread("captureSessionBitmap")
             val frameLatch = CountDownLatch(1)
+            session.captureRequested.set(true)
             session.frameWaitLatch.set(frameLatch)
             try {
                 val redrawLatch = CountDownLatch(1)
@@ -1771,6 +1826,7 @@ object HeadlessBrowserEngine {
                 frameLatch.await(160L, TimeUnit.MILLISECONDS)
             } finally {
                 session.frameWaitLatch.set(null)
+                session.captureRequested.set(false)
             }
             synchronized(session.readerLock) {
                 val cached = session.lastHardwareFrame.get()
@@ -1802,14 +1858,25 @@ object HeadlessBrowserEngine {
             return bmp
         }
         val latch = CountDownLatch(1)
+        val drawLock = Any()
+        val timedOut = AtomicBoolean(false)
         mainHandler.post {
             try {
-                drawOnMain()
+                synchronized(drawLock) {
+                    if (!timedOut.get() && !bmp.isRecycled) {
+                        drawOnMain()
+                    }
+                }
             } finally {
                 latch.countDown()
             }
         }
-        latch.await(3, TimeUnit.SECONDS)
+        val completed = latch.await(3, TimeUnit.SECONDS)
+        if (!completed) {
+            synchronized(drawLock) {
+                timedOut.set(true)
+            }
+        }
         return bmp
     }
 
@@ -1817,21 +1884,43 @@ object HeadlessBrowserEngine {
         val imgWidth = img.width
         val imgHeight = img.height
         val plane = img.planes[0]
-        plane.buffer.rewind()
-        val rowPadding = plane.rowStride - plane.pixelStride * imgWidth
-        val paddedWidth = imgWidth + rowPadding / plane.pixelStride
-        val padded = Bitmap.createBitmap(paddedWidth, imgHeight, Bitmap.Config.ARGB_8888)
-        var returnedPadded = false
-        try {
-            padded.copyPixelsFromBuffer(plane.buffer)
-            if (paddedWidth == imgWidth) {
-                returnedPadded = true
-                return padded
-            }
-            return Bitmap.createBitmap(padded, 0, 0, imgWidth, imgHeight)
-        } finally {
-            if (!returnedPadded) padded.recycle()
+        val buf = plane.buffer
+        buf.rewind()
+        val pixelStride = plane.pixelStride
+        val rowStride = plane.rowStride
+        val tightRowBytes = imgWidth * 4
+        if (pixelStride == 4 && rowStride == tightRowBytes) {
+            val bmp = Bitmap.createBitmap(imgWidth, imgHeight, Bitmap.Config.ARGB_8888)
+            bmp.copyPixelsFromBuffer(buf)
+            return bmp
         }
+        val compact = ByteArray(tightRowBytes * imgHeight)
+        val rowBuf = ByteArray(rowStride.coerceAtLeast(tightRowBytes))
+        for (y in 0 until imgHeight) {
+            val rowStart = y * rowStride
+            val avail = (buf.limit() - rowStart).coerceAtLeast(0)
+            if (avail <= 0) break
+            buf.position(rowStart)
+            val toRead = minOf(rowStride, avail)
+            buf.get(rowBuf, 0, toRead)
+            val dstRow = y * tightRowBytes
+            if (pixelStride == 4) {
+                System.arraycopy(rowBuf, 0, compact, dstRow, minOf(tightRowBytes, toRead))
+            } else {
+                for (x in 0 until imgWidth) {
+                    val srcOff = x * pixelStride
+                    if (srcOff + 3 >= toRead) break
+                    val dstOff = dstRow + x * 4
+                    compact[dstOff] = rowBuf[srcOff]
+                    compact[dstOff + 1] = rowBuf[srcOff + 1]
+                    compact[dstOff + 2] = rowBuf[srcOff + 2]
+                    compact[dstOff + 3] = rowBuf[srcOff + 3]
+                }
+            }
+        }
+        val bmp = Bitmap.createBitmap(imgWidth, imgHeight, Bitmap.Config.ARGB_8888)
+        bmp.copyPixelsFromBuffer(java.nio.ByteBuffer.wrap(compact))
+        return bmp
     }
 
     private fun mergeCookieSpec(spec: JSONObject): JSONObject? {
@@ -1921,7 +2010,11 @@ object HeadlessBrowserEngine {
         return out.get()
     }
 
-    /** Evaluates JS expressions or statements AND awaits returned Promises via WebMessageListener. */
+    /**
+     * Evaluates JS expressions or statements AND awaits returned Promises via WebMessageListener
+     * directly through `WebView.evaluateJavascript` without `new Function` / `eval`, so strict
+     * Content-Security-Policy (`script-src` without `'unsafe-eval'`) pages work cleanly.
+     */
     private fun evalJsAsyncAware(session: BrowserSession, script: String, timeoutMs: Long): String {
         requireBackgroundThread("evalJsAsyncAware")
         if (timeoutMs <= 0L || session.destroyed || session.renderProcessGone) return "null"
@@ -1929,11 +2022,19 @@ object HeadlessBrowserEngine {
             return evalJsSync(session, script, timeoutMs)
         }
         val (token, latch, valueRef) = session.msgBridge.register()
-        val wrapped = buildAsyncEvalWrapper(
+        val trimmedExpr = script.trimEnd().removeSuffix(";").trimEnd()
+        val exprWrapper = buildCspSafeAsyncEvalWrapper(
             bridgeName = WEB_MSG_BRIDGE_NAME,
             secret = session.msgBridge.secret,
             token = token,
-            script = script,
+            bodyJs = "return (\n$trimmedExpr\n);",
+        )
+        val hasReturnOrAwait = Regex("""\b(return|await)\b""").containsMatchIn(script)
+        val stmtWrapper = buildCspSafeAsyncEvalWrapper(
+            bridgeName = WEB_MSG_BRIDGE_NAME,
+            secret = session.msgBridge.secret,
+            token = token,
+            bodyJs = script,
         )
         return try {
             mainHandler.post {
@@ -1941,7 +2042,31 @@ object HeadlessBrowserEngine {
                     latch.countDown()
                     return@post
                 }
-                runCatching { session.webView.evaluateJavascript(wrapped, null) }.onFailure { latch.countDown() }
+                val started = runCatching {
+                    session.webView.evaluateJavascript(exprWrapper) { rv ->
+                        if (rv == "\"__pi_async_pending__\"") return@evaluateJavascript
+                        // Expression wrapper had a syntax error; try statement-block form (still zero eval/Function).
+                        if (!hasReturnOrAwait) {
+                            val blockScript = "try {\n$script\n} catch (__e) { ({ error: String(__e && __e.message ? __e.message : __e) }) }"
+                            runCatching {
+                                session.webView.evaluateJavascript(blockScript) { blockRv ->
+                                    valueRef.set(blockRv ?: "null")
+                                    latch.countDown()
+                                }
+                            }.onFailure { latch.countDown() }
+                        } else {
+                            runCatching {
+                                session.webView.evaluateJavascript(stmtWrapper) { rv2 ->
+                                    if (rv2 != "\"__pi_async_pending__\"") {
+                                        valueRef.set(JSONObject().put("error", "SyntaxError: 无法解析传入的 JavaScript 脚本。").toString())
+                                        latch.countDown()
+                                    }
+                                }
+                            }.onFailure { latch.countDown() }
+                        }
+                    }
+                }
+                if (started.isFailure) latch.countDown()
             }
             val done = latch.await(timeoutMs, TimeUnit.MILLISECONDS)
             if (!done) {
@@ -2037,17 +2162,16 @@ object HeadlessBrowserEngine {
         }
     }
 
-    private fun buildAsyncEvalWrapper(
+    private fun buildCspSafeAsyncEvalWrapper(
         bridgeName: String,
         secret: String,
         token: String,
-        script: String,
+        bodyJs: String,
     ): String {
         val secretJson = JSONObject.quote(secret)
         val tokenJson = JSONObject.quote(token)
-        val scriptJson = JSONObject.quote(script)
         return """
-            (async () => {
+            (() => {
               const __send = (payload) => {
                 if (window.$bridgeName && typeof window.$bridgeName.postMessage === 'function') {
                   window.$bridgeName.postMessage(JSON.stringify({ secret: $secretJson, token: $tokenJson, payload }));
@@ -2062,50 +2186,17 @@ object HeadlessBrowserEngine {
                   return JSON.stringify(String(v));
                 }
               };
-              const __src = $scriptJson;
-              const __AF = Object.getPrototypeOf(async function () {}).constructor;
-              let __fn = null;
-              let __useBlockEval = false;
-              try {
-                __fn = new __AF('return (\n' + __src + '\n);');
-              } catch (__syntaxErr) {
-                const __trimmedExpr = __src.replace(/;\s*$/, '');
-                if (__trimmedExpr !== __src && __trimmedExpr.trim().length > 0) {
-                  try {
-                    __fn = new __AF('return (\n' + __trimmedExpr + '\n);');
-                  } catch (_) {}
+              (async () => {
+                try {
+                  const __v = await (async () => {
+                    $bodyJs
+                  })();
+                  __send(__serialize(__v));
+                } catch (__runErr) {
+                  __send(JSON.stringify({ error: String(__runErr && __runErr.message ? __runErr.message : __runErr) }));
                 }
-                if (!__fn) {
-                  try {
-                    __fn = new __AF(__src);
-                    if (!/\b(return|await)\b/.test(__src)) {
-                      __useBlockEval = true;
-                    }
-                  } catch (__syntaxErr2) {
-                    __send(JSON.stringify({ error: 'SyntaxError: ' + String(__syntaxErr2 && __syntaxErr2.message ? __syntaxErr2.message : __syntaxErr2) }));
-                    return;
-                  }
-                }
-              }
-              try {
-                let __v;
-                if (__useBlockEval) {
-                  try {
-                    __v = await (0, eval)('{\n' + __src + '\n}');
-                  } catch (__evalErr) {
-                    if (__evalErr instanceof SyntaxError) {
-                      __v = await __fn();
-                    } else {
-                      throw __evalErr;
-                    }
-                  }
-                } else {
-                  __v = await __fn();
-                }
-                __send(__serialize(__v));
-              } catch (__runErr) {
-                __send(JSON.stringify({ error: String(__runErr && __runErr.message ? __runErr.message : __runErr) }));
-              }
+              })();
+              return '__pi_async_pending__';
             })();
         """.trimIndent()
     }

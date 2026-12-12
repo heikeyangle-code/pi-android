@@ -72,10 +72,16 @@ fun AssistantTextBlock(
             // 时离字很远），并且流式结束它消失的那一帧正文变宽、已断好的行会重排。
             // 扩展的 markdown transformer（`registerMarkdownTransformer`）：只对已完成的消息套用。
             val transform = app.pi.ui.extension.LocalMarkdownTransform.current
-            val transformed by androidx.compose.runtime.produceState(item.text, item.key, item.text, item.streaming, transform) {
-                value = if (item.streaming || transform == null) item.text else transform.transform(item.text, "assistant", item.key)
+            val shown = if (item.streaming) {
+                withStreamingCursor(item.text)
+            } else if (transform == null) {
+                item.text
+            } else {
+                val transformed by androidx.compose.runtime.produceState(item.text, item.key, item.text, transform) {
+                    value = transform.transform(item.text, "assistant", item.key)
+                }
+                transformed
             }
-            val shown = if (item.streaming) withStreamingCursor(item.text) else transformed
             if (shown.isNotEmpty()) {
                 PiMarkdownText(
                     markdown = shown,

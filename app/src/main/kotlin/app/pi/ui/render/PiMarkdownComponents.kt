@@ -27,11 +27,17 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -113,7 +119,10 @@ import app.pi.ui.theme.PiPalette
 import app.pi.ui.theme.PiShapes
 import app.pi.ui.theme.PiTheme
 import java.io.File
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.intellij.markdown.MarkdownElementTypes
 import org.intellij.markdown.MarkdownTokenTypes
 import org.intellij.markdown.ast.ASTNode
@@ -168,6 +177,73 @@ internal fun PiMarkdownDocument(
     }
 }
 
+@Immutable
+private class StableReferenceLinks(val map: Map<String, String>) {
+    override fun equals(other: Any?): Boolean =
+        other is StableReferenceLinks && map == other.map
+
+    override fun hashCode(): Int = map.hashCode()
+}
+
+private class SequenceAstRef {
+    var content: String = ""
+    var grouped: List<PiGroupedBlock> = emptyList()
+}
+
+/**
+ * Slice-keyed @Immutable handle for a single parsed Markdown block.
+ *
+ * Equality checks only `(idx, nodeTypeName, slice)` — never the full document string `content` or
+ * fresh `ASTNode` identity. Combined with [SequenceAstRef] (which always points only to the single
+ * latest parse), Compose Strong Skipping 100% skips all N-1 finished blocks above a streaming tail
+ * (O(N^2) -> O(1) per token), and flips once when `streaming` turns false to release transient trees.
+ */
+@Immutable
+private class StableSingleBlockKey(
+    val slice: String,
+    val nodeTypeName: String,
+    val idx: Int,
+    val astRef: SequenceAstRef,
+) {
+    override fun equals(other: Any?): Boolean =
+        other is StableSingleBlockKey &&
+            idx == other.idx &&
+            nodeTypeName == other.nodeTypeName &&
+            slice == other.slice
+
+    override fun hashCode(): Int = (31 * idx + nodeTypeName.hashCode()) * 31 + slice.hashCode()
+}
+
+@Composable
+private fun SkippableMarkdownSingleBlock(
+    blockKey: StableSingleBlockKey,
+    streaming: Boolean,
+    colors: PiMarkdownColors,
+    typography: PiMarkdownTypography,
+    spacing: PiMarkdownSpacing,
+    referenceLinks: StableReferenceLinks,
+    eolAsNewLine: Boolean,
+    listDepth: Int,
+    isFirstBlock: Boolean,
+    quoteDepth: Int,
+    detailsDepth: Int,
+) {
+    val currentBlock = blockKey.astRef.grouped.getOrNull(blockKey.idx) as? PiGroupedBlock.Single ?: return
+    PiMarkdownBlock(
+        content = blockKey.astRef.content,
+        node = currentBlock.node,
+        colors = colors,
+        typography = typography,
+        spacing = spacing,
+        referenceLinks = referenceLinks.map,
+        eolAsNewLine = eolAsNewLine,
+        listDepth = listDepth,
+        isFirstBlock = isFirstBlock,
+        quoteDepth = quoteDepth,
+        detailsDepth = detailsDepth,
+    )
+}
+
 @Composable
 private fun PiMarkdownBlockSequence(
     content: String,
@@ -184,9 +260,15 @@ private fun PiMarkdownBlockSequence(
     detailsDepth: Int = 0,
     leadingRendered: Boolean = false,
 ) {
+    val streaming = LocalPiMarkdownStreaming.current
+    val stableRefLinks = remember(referenceLinks) { StableReferenceLinks(referenceLinks) }
     val grouped = remember(content, children, stripQuotePrefix) {
         groupMarkdownBlocks(content, children, stripQuotePrefix = stripQuotePrefix)
     }
+    val astRef = remember { SequenceAstRef() }
+    astRef.content = content
+    astRef.grouped = grouped
+
     var renderedAny = leadingRendered
     grouped.forEachIndexed { idx, block ->
         key(idx, block.stableKey) {
@@ -194,19 +276,27 @@ private fun PiMarkdownBlockSequence(
                 Spacer(Modifier.height(blockGap))
             }
             when (block) {
-                is PiGroupedBlock.Single -> PiMarkdownBlock(
-                    content = content,
-                    node = block.node,
-                    colors = colors,
-                    typography = typography,
-                    spacing = spacing,
-                    referenceLinks = referenceLinks,
-                    eolAsNewLine = eolAsNewLine,
-                    listDepth = listDepth,
-                    isFirstBlock = !renderedAny,
-                    quoteDepth = quoteDepth,
-                    detailsDepth = detailsDepth,
-                )
+                is PiGroupedBlock.Single -> {
+                    val blockKey = StableSingleBlockKey(
+                        slice = safeSlice(content, block.node),
+                        nodeTypeName = block.node.type.name,
+                        idx = idx,
+                        astRef = astRef,
+                    )
+                    SkippableMarkdownSingleBlock(
+                        blockKey = blockKey,
+                        streaming = streaming,
+                        colors = colors,
+                        typography = typography,
+                        spacing = spacing,
+                        referenceLinks = stableRefLinks,
+                        eolAsNewLine = eolAsNewLine,
+                        listDepth = listDepth,
+                        isFirstBlock = !renderedAny,
+                        quoteDepth = quoteDepth,
+                        detailsDepth = detailsDepth,
+                    )
+                }
                 is PiGroupedBlock.RawHtml -> PiHtmlTextBlock(text = block.html)
                 is PiGroupedBlock.Details -> PiMarkdownDetailsBlock(
                     content = content,
@@ -2327,25 +2417,116 @@ internal fun clearPiCodeHighlightCache() {
     PiCodeHighlightCache.clear()
 }
 
+private const val CODE_HIGHLIGHT_SYNC_LIMIT = 2048
+
+private data class AsyncCodeHighlightRequest(
+    val code: String,
+    val language: String,
+    val streaming: Boolean,
+    val palette: PiPalette,
+)
+
+private class AsyncCodeHighlightSnapshot(
+    val code: String,
+    val language: String,
+    val palette: PiPalette,
+    val result: PiHighlightedCode,
+)
+
 @Composable
 internal fun rememberPiHighlightedCode(code: String, language: String?): PiHighlightedCode {
     val palette = PiTheme.palette
+    val streaming = LocalPiMarkdownStreaming.current
     val unspecified = PiCodeLanguage.isUnspecified(language)
-    val nativeResult = remember(code, language, unspecified) {
-        if (unspecified) {
-            PiCodeHighlight()
-        } else {
-            val key = PiCodeHighlightKey(code, language!!.lowercase())
-            PiCodeHighlightCache.get(key) ?: PiFastCodeHighlighter.highlight(code, language).also {
-                PiCodeHighlightCache.put(key, it)
-            }
+    if (unspecified) {
+        return remember(code) {
+            PiHighlightedCode(text = AnnotatedString(code), languageKnown = false)
         }
     }
-    return remember(code, nativeResult, palette) {
-        PiHighlightedCode(
-            text = buildPiCodeText(code, nativeResult.spans, palette),
-            languageKnown = nativeResult.languageKnown,
-        )
+    val lang = language!!
+    val langKey = remember(lang) { lang.lowercase() }
+    val cachedHighlight = remember(code, langKey) {
+        PiCodeHighlightCache.get(PiCodeHighlightKey(code, langKey))
+    }
+    val useSync = cachedHighlight != null || code.length <= CODE_HIGHLIGHT_SYNC_LIMIT
+    if (useSync) {
+        val nativeResult = remember(code, lang, langKey, cachedHighlight, streaming) {
+            cachedHighlight ?: PiFastCodeHighlighter.highlight(code, lang).also {
+                // Never pollute the global 128-entry LRU cache with transient streaming prefixes.
+                if (!streaming) {
+                    PiCodeHighlightCache.put(PiCodeHighlightKey(code, langKey), it)
+                }
+            }
+        }
+        return remember(code, nativeResult, palette) {
+            PiHighlightedCode(
+                text = buildPiCodeText(code, nativeResult.spans, palette),
+                languageKnown = nativeResult.languageKnown,
+            )
+        }
+    }
+
+    // Large code block (>2 KiB) cache miss (especially while streaming): highlight off the main
+    // thread on a conflated Dispatchers.Default worker while extending the previous highlighted
+    // prefix in O(delta) so tokens appear instantly with zero main-thread stutter and zero flash.
+    var snapshot by remember { mutableStateOf<AsyncCodeHighlightSnapshot?>(null) }
+    val queue = remember { Channel<AsyncCodeHighlightRequest>(Channel.CONFLATED) }
+    SideEffect {
+        val current = snapshot
+        if (current == null || current.code != code || current.language != langKey || current.palette != palette) {
+            queue.trySend(
+                AsyncCodeHighlightRequest(
+                    code = code,
+                    language = lang,
+                    streaming = streaming,
+                    palette = palette,
+                ),
+            )
+        }
+    }
+    LaunchedEffect(queue) {
+        for (req in queue) {
+            val current = snapshot
+            val reqKey = req.language.lowercase()
+            if (current != null && current.code == req.code && current.language == reqKey && current.palette == req.palette) {
+                continue
+            }
+            val built = withContext(Dispatchers.Default) {
+                val key = PiCodeHighlightKey(req.code, reqKey)
+                val hl = PiCodeHighlightCache.get(key) ?: PiFastCodeHighlighter.highlight(req.code, req.language).also {
+                    if (!req.streaming) {
+                        PiCodeHighlightCache.put(key, it)
+                    }
+                }
+                AsyncCodeHighlightSnapshot(
+                    code = req.code,
+                    language = reqKey,
+                    palette = req.palette,
+                    result = PiHighlightedCode(
+                        text = buildPiCodeText(req.code, hl.spans, req.palette),
+                        languageKnown = hl.languageKnown,
+                    ),
+                )
+            }
+            snapshot = built
+        }
+    }
+
+    val current = snapshot
+    return remember(code, langKey, palette, current) {
+        when {
+            current != null && current.code == code && current.language == langKey && current.palette == palette ->
+                current.result
+            current != null && current.language == langKey && current.palette == palette && code.startsWith(current.code) ->
+                PiHighlightedCode(
+                    text = buildAnnotatedString {
+                        append(current.result.text)
+                        append(code.substring(current.code.length))
+                    },
+                    languageKnown = current.result.languageKnown,
+                )
+            else -> PiHighlightedCode(text = AnnotatedString(code), languageKnown = true)
+        }
     }
 }
 

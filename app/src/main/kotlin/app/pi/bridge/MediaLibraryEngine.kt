@@ -336,9 +336,9 @@ object MediaLibraryEngine {
                         "audio" -> acc.audioCount++
                         else -> acc.imageCount++
                     }
-                    if (mod >= acc.latestModifiedSec || acc.coverUri.isEmpty()) {
+                    if (mod > acc.latestModifiedSec || acc.coverUri.isEmpty()) {
                         acc.latestModifiedSec = maxOf(acc.latestModifiedSec, mod)
-                        if (acc.coverUri.isEmpty()) acc.coverUri = uri
+                        acc.coverUri = uri
                     }
                 }
             }
@@ -921,7 +921,10 @@ object MediaLibraryEngine {
         if (full.has("width")) put("w", full.optInt("width"))
         if (full.has("height")) put("h", full.optInt("height"))
         if (full.has("rotation")) put("rotation", full.optInt("rotation"))
-        if (full.has("frameRate")) put("fps", full.optDouble("frameRate"))
+        when {
+            full.has("fps") -> put("fps", full.optDouble("fps"))
+            full.has("frameRate") -> put("fps", full.optDouble("frameRate"))
+        }
         if (full.has("cfr")) put("cfr", full.optBoolean("cfr"))
         if (full.has("vcodec")) put("vcodec", full.optString("vcodec"))
         if (full.has("bitDepth")) put("bitDepth", full.optInt("bitDepth"))
@@ -1289,23 +1292,24 @@ object MediaLibraryEngine {
             )
         }
         if (mimeProbe.startsWith("image/")) {
-            val rawBmp = openStream(context, uri).use { android.graphics.BitmapFactory.decodeStream(it) }
-                ?: throw DeviceActionException(DeviceDenial(DeviceDenial.ERROR, "无法解码图片文件：$source"))
-            val (tw, th) = computeScaledTarget(rawBmp.width, rawBmp.height, targetMaxWidth)
-            val scaled = if (tw != rawBmp.width || th != rawBmp.height) {
-                Bitmap.createScaledBitmap(rawBmp, tw, th, true).also { if (it !== rawBmp) rawBmp.recycle() }
+            val decoded = MediaPathResolver.decodeBitmap(context, source, maxSide = targetMaxWidth, allowHardware = false)
+            val (tw, th) = computeScaledTarget(decoded.width, decoded.height, targetMaxWidth)
+            val scaled = if (tw != decoded.width || th != decoded.height) {
+                Bitmap.createScaledBitmap(decoded, tw, th, true).also { if (it !== decoded) decoded.recycle() }
             } else {
-                rawBmp
+                decoded
             }
             val outImgFile = File(outDir, "frame_0000_${runToken}.$ext")
             try {
-                FileOutputStream(outImgFile).use { fos -> scaled.compress(compressFormat, compressQuality, fos) }
+                BufferedOutputStream(FileOutputStream(outImgFile), COPY_BUFFER_BYTES).use { fos ->
+                    scaled.compress(compressFormat, compressQuality, fos)
+                }
             } finally {
                 runCatching { if (!scaled.isRecycled) scaled.recycle() }
             }
             val frameObj = JSONObject()
-                .put("requestedMs", 0L)
-                .put("actualMs", 0L)
+                .put("timestampMs", 0L)
+                .put("requestedTimestampMs", 0L)
                 .put("path", MediaPathResolver.toGuestPath(context, outImgFile))
                 .put("hostPath", outImgFile.absolutePath)
                 .put("width", tw)
@@ -1530,7 +1534,7 @@ object MediaLibraryEngine {
                     thumbnail = item.thumbnail ?: defaultThumbnail,
                     strictTimestamps = strictTimestamps,
                     failOnMissing = failOnMissing,
-                    job = null,
+                    job = job,
                 )
                 results.put(res)
                 val framesArr = res.optJSONArray("frames")
@@ -1987,18 +1991,33 @@ object MediaLibraryEngine {
                 candidate
             }
         }
-        try {
-            openStream(context, uri).use { input ->
-                FileOutputStream(destFile).use { output ->
-                    input.copyTo(output, COPY_BUFFER_BYTES)
+        val srcFile = if (uri.scheme == "file" && !uri.path.isNullOrBlank()) File(uri.path!!) else null
+        val sameFile = srcFile != null && runCatching { srcFile.canonicalFile == destFile.canonicalFile }.getOrDefault(false)
+        if (!sameFile) {
+            destFile.parentFile?.mkdirs()
+            val tmpFile = File(destFile.parentFile ?: context.cacheDir, ".${destFile.name}.${System.nanoTime()}.tmp")
+            try {
+                openStream(context, uri).use { input ->
+                    FileOutputStream(tmpFile).use { output ->
+                        input.copyTo(output, COPY_BUFFER_BYTES)
+                    }
                 }
+                if (destFile.exists()) destFile.delete()
+                if (!tmpFile.renameTo(destFile)) {
+                    tmpFile.inputStream().use { input ->
+                        FileOutputStream(destFile).use { output ->
+                            input.copyTo(output, COPY_BUFFER_BYTES)
+                        }
+                    }
+                    tmpFile.delete()
+                }
+            } catch (error: Exception) {
+                runCatching { if (tmpFile.exists()) tmpFile.delete() }
+                if (error is DeviceActionException) throw error
+                throw DeviceActionException(
+                    DeviceDenial(DeviceDenial.ERROR, "导入媒体到工作区失败：${error.message}"),
+                )
             }
-        } catch (error: Exception) {
-            runCatching { if (destFile.exists()) destFile.delete() }
-            if (error is DeviceActionException) throw error
-            throw DeviceActionException(
-                DeviceDenial(DeviceDenial.ERROR, "导入媒体到工作区失败：${error.message}"),
-            )
         }
         return JSONObject().apply {
             put("uri", Uri.fromFile(destFile).toString())
@@ -2015,6 +2034,7 @@ object MediaLibraryEngine {
         sourcePath: String,
         displayName: String?,
         album: String?,
+        job: MediaJobManager.JobHandle? = null,
     ): JSONObject {
         val sourceUri = MediaPathResolver.resolveInputUri(context, sourcePath)
         val localFile = if (sourceUri.scheme == "file" && !sourceUri.path.isNullOrBlank()) File(sourceUri.path!!) else null
@@ -2069,9 +2089,23 @@ object MediaLibraryEngine {
             try {
                 resolver.openOutputStream(uri)?.use { out ->
                     openStream(context, sourceUri).use { input ->
-                        writtenBytes = input.copyTo(out, COPY_BUFFER_BYTES)
+                        val buf = ByteArray(COPY_BUFFER_BYTES)
+                        while (true) {
+                            if (job?.isCancelled == true) {
+                                throw DeviceActionException(DeviceDenial(DeviceDenial.ERROR, "保存到相册已取消。"))
+                            }
+                            val n = input.read(buf)
+                            if (n < 0) break
+                            if (n > 0) {
+                                out.write(buf, 0, n)
+                                writtenBytes += n.toLong()
+                            }
+                        }
                     }
                 } ?: throw DeviceActionException(DeviceDenial(DeviceDenial.ERROR, "无法打开相册输出流。"))
+                if (job?.isCancelled == true) {
+                    throw DeviceActionException(DeviceDenial(DeviceDenial.ERROR, "保存到相册已取消。"))
+                }
                 values.clear()
                 values.put(MediaStore.MediaColumns.IS_PENDING, 0)
                 resolver.update(uri, values, null, null)
@@ -2118,7 +2152,21 @@ object MediaLibraryEngine {
             val outFile = resolveUniqueFile(targetDir, safeName)
             target = outFile
             openStream(context, sourceUri).use { input ->
-                FileOutputStream(outFile).use { out -> input.copyTo(out, COPY_BUFFER_BYTES) }
+                FileOutputStream(outFile).use { out ->
+                    val buf = ByteArray(COPY_BUFFER_BYTES)
+                    while (true) {
+                        if (job?.isCancelled == true) {
+                            throw DeviceActionException(DeviceDenial(DeviceDenial.ERROR, "保存到相册已取消。"))
+                        }
+                        val n = input.read(buf)
+                        if (n < 0) break
+                        if (n > 0) out.write(buf, 0, n)
+                    }
+                }
+            }
+            if (job?.isCancelled == true) {
+                runCatching { outFile.delete() }
+                throw DeviceActionException(DeviceDenial(DeviceDenial.ERROR, "保存到相册已取消。"))
             }
             MediaScannerConnection.scanFile(
                 context.applicationContext,
@@ -2134,6 +2182,9 @@ object MediaLibraryEngine {
                 put("location", outFile.absolutePath)
                 put("bytes", outFile.length())
             }
+        } catch (error: DeviceActionException) {
+            runCatching { target?.delete() }
+            throw error
         } catch (error: SecurityException) {
             runCatching { target?.delete() }
             throw DeviceActionException(
@@ -2171,7 +2222,7 @@ object MediaLibraryEngine {
             if (job.isCancelled) return@execute
             try {
                 val result = MediaPathResolver.withRequestCwd(appContext, capturedCwd) {
-                    saveToGallery(appContext, sourcePath, displayName, album)
+                    saveToGallery(appContext, sourcePath, displayName, album, job = job)
                 }.apply { put("ok", true) }
                 if (!job.isCancelled) {
                     job.complete(result)
@@ -2382,12 +2433,20 @@ object MediaLibraryEngine {
                 val alt = exif.getAltitude(Double.NaN)
                 if (!alt.isNaN()) obj.put("altitudeMeters", alt)
             }
-            // Overlay lossless UTF-8 values stored in standard XMP packet (JPEG APP1 / PNG iTXt / WebP XMP).
+            // Overlay lossless UTF-8 values stored in standard XMP packet (capped at 2 MiB to prevent OOM on huge RAW/PNG).
             val xmpTags = runCatching {
                 openStream(context, uri).use { stream ->
-                    // Read bounded head/file (XMP packet is near file start on JPEG/PNG and compact on WebP).
-                    val raw = stream.readBytes()
-                    app.pi.bridge.media.MediaExifUtf8.readXmpTags(raw)
+                    val maxXmpBytes = 2 * 1024 * 1024
+                    val baos = java.io.ByteArrayOutputStream(minOf(64 * 1024, maxXmpBytes))
+                    val buf = ByteArray(16 * 1024)
+                    var remaining = maxXmpBytes
+                    while (remaining > 0) {
+                        val n = stream.read(buf, 0, minOf(buf.size, remaining))
+                        if (n <= 0) break
+                        baos.write(buf, 0, n)
+                        remaining -= n
+                    }
+                    app.pi.bridge.media.MediaExifUtf8.readXmpTags(baos.toByteArray())
                 }
             }.getOrDefault(emptyMap())
             for ((k, v) in xmpTags) {

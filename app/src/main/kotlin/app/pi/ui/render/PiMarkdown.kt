@@ -19,6 +19,7 @@ import app.pi.ui.theme.PiContrast
 import app.pi.ui.theme.PiTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import org.intellij.markdown.ast.ASTNode
 import org.intellij.markdown.flavours.gfm.GFMFlavourDescriptor
@@ -59,8 +60,9 @@ internal val PiSharedMarkdownParser: MarkdownParser = MarkdownParser(
  *    frame 0; longer streaming messages switch seamlessly to a conflated `Dispatchers.Default`
  *    worker while retaining [retainedDoc] on screen (zero raw-markdown flash, zero starvation).
  */
-internal const val PI_MARKDOWN_SYNC_SETTLED_LIMIT = 8192
-private const val SYNC_PARSE_STREAMING_LIMIT = 1500
+internal const val PI_MARKDOWN_SYNC_SETTLED_LIMIT = 2048
+private const val SYNC_PARSE_STREAMING_LIMIT = 800
+private const val STREAMING_ASYNC_PARSE_PACE_MS = 50L
 
 /**
  * Bounded cross-scroll LRU cache of settled (`!streaming`) GFM AST + math/footnote parses.
@@ -160,14 +162,13 @@ internal fun PiMarkdownText(
         } else if (!syncParse) {
             null
         } else {
-            val startedNanos = if (immediate) System.nanoTime() else 0L
+            val startedNanos = System.nanoTime()
             val parsed = prepareAndParseDocument(markdown, streaming)
-            if (immediate) {
-                piMarkdownParseBudget.chargeNanos(
-                    nowNanos = System.nanoTime(),
-                    costNanos = System.nanoTime() - startedNanos,
-                )
-            }
+            val nowNanos = System.nanoTime()
+            piMarkdownParseBudget.chargeNanos(
+                nowNanos = nowNanos,
+                costNanos = nowNanos - startedNanos,
+            )
             parsed
         }
     }
@@ -211,6 +212,11 @@ internal fun PiMarkdownText(
                     parseFailed = false
                 } else {
                     parseFailed = true
+                }
+                // Pace rapid streaming AST refreshes (~20 Hz) so conflated tokens coalesce on
+                // Dispatchers.Default instead of saturating the main thread during long replies.
+                if (req.streaming) {
+                    delay(STREAMING_ASYNC_PARSE_PACE_MS)
                 }
             }
         }

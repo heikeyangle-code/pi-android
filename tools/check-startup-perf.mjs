@@ -156,6 +156,22 @@ check(
   "catalog.commands must use ensureKeybindingsForShortcuts(s) instead of unconditionally loading dist/core/keybindings.js",
 );
 
+// 10: PI_VERSION doc consistency (fetch-runtime.mjs vs AGENTS.md / README.md / README.zh-CN.md)
+const fetchRuntimeSrc = readFileSync(join(repo, "tools/fetch-runtime.mjs"), "utf8");
+const piVersionMatch = fetchRuntimeSrc.match(/const\s+PI_VERSION\s*=\s*"([^"]+)"/);
+const piVersion = piVersionMatch?.[1] ?? "";
+check("tools/fetch-runtime.mjs defines PI_VERSION", piVersion.length > 0, "Could not locate const PI_VERSION in tools/fetch-runtime.mjs");
+if (piVersion) {
+  for (const docFile of ["AGENTS.md", "README.md", "README.zh-CN.md"]) {
+    const docSrc = readFileSync(join(repo, docFile), "utf8");
+    check(
+      `${docFile} matches PI_VERSION (${piVersion})`,
+      docSrc.includes(piVersion),
+      `${docFile} must mention the active PI_VERSION (${piVersion}) from tools/fetch-runtime.mjs`,
+    );
+  }
+}
+
 if (failures.length > 0) {
   console.error("startup-perf check FAILED:");
   for (const f of failures) console.error("  - " + f);

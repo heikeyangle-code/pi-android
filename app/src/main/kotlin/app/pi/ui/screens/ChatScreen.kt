@@ -1001,15 +1001,17 @@ internal fun ChatBody(
         }
         anchorSettled.value = true
     }
+    val latestFollowingForAnchor by rememberUpdatedState(following)
     LaunchedEffect(listState) {
         var firstEmission = true
         snapshotFlow { listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset }
+            .conflate()
             .collect { (index, offset) ->
                 if (firstEmission) {
                     firstEmission = false
                     return@collect
                 }
-                if (!anchorSettled.value) return@collect
+                if (!anchorSettled.value || latestFollowingForAnchor) return@collect
                 val rows = anchorRows
                 val key = rows.getOrNull(index)?.key
                 if (key != null && key != anchorKey) {
@@ -1097,14 +1099,15 @@ internal fun ChatBody(
     // load-bearing — this effect is keyed on the sequence, but leaving and
     // re-entering the destination re-runs it, and a stale fill would silently
     // overwrite whatever the user typed in the meantime.
-    val messageActions = remember(session, state.streaming, state.transcript.lastOrNull()) {
+    val retryKey = (state.transcript.lastOrNull() as? app.pi.protocol.ErrorText)?.key?.takeIf { !state.streaming }
+    val messageActions = remember(session, state.streaming, retryKey) {
         app.pi.ui.chat.MessageActions(
             quote = session::quoteIntoComposer,
             continueFrom = session::continueFromMessage,
             label = session::labelMessage,
             hideFromContext = session::hideMessageFromContext,
             streaming = state.streaming,
-            retryKey = (state.transcript.lastOrNull() as? app.pi.protocol.ErrorText)?.key?.takeIf { !state.streaming },
+            retryKey = retryKey,
             retry = session::retryLastPrompt,
         )
     }
@@ -1590,10 +1593,12 @@ internal fun ChatBody(
                         .withoutReadObservation { index <= listState.firstVisibleItemIndex }
                     val itemCharCount = itemText?.length ?: 0
                     val docCached = !itemText.isNullOrEmpty() && hasPiMarkdownDocCached(itemText)
-                    // 屏幕上方即将滑入视口的已定稿消息（含大表格，<=64 KiB，解析一次后永久命中
-                    // PiMarkdownDocCache）必须在帧 0 同步解析，绝不回落到 0px 异步占位——否则快速下拉时
-                    // 列表先滑过 0px 占位、数毫秒后表格撑高 1000+px 就会在视口上方直接顶跳一整屏。
-                    val allowSyncFromAbove = enteringFromAbove && !docCached && itemCharCount <= 65_536
+                    // 屏幕上方即将滑入视口的已定稿消息（<=16 KiB 且在单帧预算内，解析一次后永久命中
+                    // PiMarkdownDocCache）优先同步解析，避免短/中消息闪 0px，同时防止超大消息在快速滑屏时卡帧。
+                    val allowSyncFromAbove = enteringFromAbove &&
+                        !docCached &&
+                        itemCharCount <= 16_384 &&
+                        piMarkdownParseBudget.allow(System.nanoTime())
                     val immediateMarkdown = !streamingRow && (
                         allowSyncFromAbove || (
                             RowHeightCache.shared.of(row.key) == null &&
@@ -1808,6 +1813,35 @@ internal fun ChatBody(
                         }
                     },
             ) {
+                val latestPerform = rememberUpdatedState<(ChatAction) -> Unit> { perform(it) }
+                val stableOnOpenTerminal = remember(session) { { session.requestNav(NavRequest.Terminal) } }
+                val stableOnToggleSearch = remember {
+                    { clearOnClose: Boolean ->
+                        searchOpen = !searchOpen
+                        if (clearOnClose && !searchOpen) searchQuery = ""
+                    }
+                }
+                val stableOnToggleTools = remember(session) {
+                    {
+                        val next = !toolsExpanded
+                        toolsExpanded = next
+                        RowHeightCache.shared.clear()
+                        session.setToolsExpandedRemote(next)
+                    }
+                }
+                val stableOnSelectToolDisplayMode = remember(session) {
+                    { mode: String ->
+                        RowHeightCache.shared.clear()
+                        session.settingsStore.write(
+                            ActivityDisplayMode.SETTING_KEY,
+                            kotlinx.serialization.json.JsonPrimitive(mode),
+                        )
+                        session.onSettingWritten(ActivityDisplayMode.SETTING_KEY)
+                    }
+                }
+                val stableOnTopBarAction = remember { { action: ChatAction -> latestPerform.value(action) } }
+                val latestJumpPrompt = rememberUpdatedState(jumpPrompt)
+                val stableOnJumpQuestion = remember { { forward: Boolean -> latestJumpPrompt.value(forward) } }
                 ChatTopBar(
                     engineLabel = session.engineLabel(state),
                     sessionTitle = state.meta.sessionName?.takeIf { it.isNotBlank() },
@@ -1820,27 +1854,12 @@ internal fun ChatBody(
                     terminalRunningCount = app.pi.ui.terminal.PiTerminalManager.runningCount,
                     onOpenSessions = onOpenSessions,
                     onOpenWorkspace = onOpenWorkspace,
-                    onOpenTerminal = { session.requestNav(NavRequest.Terminal) },
-                    onToggleSearch = { clearOnClose ->
-                        searchOpen = !searchOpen
-                        if (clearOnClose && !searchOpen) searchQuery = ""
-                    },
-                    onJumpQuestion = jumpPrompt,
-                    onToggleTools = {
-                        val next = !toolsExpanded
-                        toolsExpanded = next
-                        RowHeightCache.shared.clear()
-                        session.setToolsExpandedRemote(next)
-                    },
-                    onSelectToolDisplayMode = { mode ->
-                        RowHeightCache.shared.clear()
-                        session.settingsStore.write(
-                            ActivityDisplayMode.SETTING_KEY,
-                            kotlinx.serialization.json.JsonPrimitive(mode),
-                        )
-                        session.onSettingWritten(ActivityDisplayMode.SETTING_KEY)
-                    },
-                    onAction = { perform(it) },
+                    onOpenTerminal = stableOnOpenTerminal,
+                    onToggleSearch = stableOnToggleSearch,
+                    onJumpQuestion = stableOnJumpQuestion,
+                    onToggleTools = stableOnToggleTools,
+                    onSelectToolDisplayMode = stableOnSelectToolDisplayMode,
+                    onAction = stableOnTopBarAction,
                 )
 
                 androidx.compose.animation.AnimatedVisibility(
@@ -2065,130 +2084,157 @@ internal fun ChatBody(
                         if (state.commandsLoaded || state.commands.isNotEmpty()) state.commands
                         else app.pi.ui.chat.builtinRows(emptyList())
                     }
-                    val insertMentionAtCursor: () -> Unit = {
-                        if (mentionPrefix == null) {
-                            val start = draftSelection.min.coerceIn(0, draft.length)
-                            val end = draftSelection.max.coerceIn(start, draft.length)
-                            val next = draft.substring(0, start) + "@" + draft.substring(end)
+                    val hasAnyStaged = attachments.isNotEmpty() || stagedFiles.isNotEmpty()
+                    val latestDraftRef = rememberUpdatedState(draft)
+                    val latestDraftSelRef = rememberUpdatedState(draftSelection)
+                    val latestMentionPrefixRef = rememberUpdatedState(mentionPrefix)
+                    val latestAttachmentsRef = rememberUpdatedState(attachments)
+                    val latestStagedFilesRef = rememberUpdatedState(stagedFiles)
+                    val latestActiveCommandsRef = rememberUpdatedState(activeCommands)
+                    val latestRecentPromptsRef = rememberUpdatedState(recentPrompts)
+                    val latestThinkingLevelsEmptyRef = rememberUpdatedState(state.meta.thinkingLevels.isEmpty())
+                    val latestPerformComposer = rememberUpdatedState<(ChatAction) -> Unit> { perform(it) }
+                    val latestPickCommand = rememberUpdatedState<(app.pi.protocol.SlashCommand, String) -> Unit> { cmd, args -> pick(cmd, args) }
+                    val latestReArmTail = rememberUpdatedState<() -> Unit> { reArmTail() }
+                    val latestDismissKeys = rememberUpdatedState<() -> Unit> { dismissKeys() }
+                    val latestFirstInteractiveKey = rememberUpdatedState(firstInteractivePanel?.key)
+
+                    val stableOnPickAttachment = remember { { attachmentSheetOpen = true } }
+                    val stableOnOpenContext = remember { { latestPerformComposer.value(ChatAction.ContextUsage) } }
+                    val stableOnOpenModel = remember { { latestPerformComposer.value(ChatAction.PickModel) } }
+                    val stableOnCycleModel = remember { { latestPerformComposer.value(ChatAction.CycleModel) } }
+                    val stableOnDraftChange = remember {
+                        { next: String ->
                             historyIndex = -1
-                            setDraftWithCursor(next, start + 1)
+                            draft = next
                         }
                     }
-                    val hasAnyStaged = attachments.isNotEmpty() || stagedFiles.isNotEmpty()
-                    Composer(
-                        draft = draft,
-                        onPickAttachment = { attachmentSheetOpen = true },
-                        contextUsage = state.stats?.contextUsage,
-                        onOpenContext = { perform(ChatAction.ContextUsage) },
-                        modelLabel = modelLabel,
-                        onOpenModel = { perform(ChatAction.PickModel) },
-                        onCycleModel = { perform(ChatAction.CycleModel) },
-                        onDraftChange = {
-                            historyIndex = -1
-                            draft = it
-                        },
-                        selection = draftSelection,
-                        selectionRevision = selectionRev,
-                        onSelectionChange = { draftSelection = it },
-                        thinkingLevel = state.meta.thinkingLevel,
-                        thinkingSupported = state.meta.supportsThinking,
-                        streaming = state.streaming,
-                        canFollowUp = state.streaming && (draft.isNotBlank() || hasAnyStaged),
-                        canSteer = state.streaming && (draft.isNotBlank() || hasAnyStaged),
-                        onCycleThinking = { session.cycleThinkingLevel() },
-                        onPickThinking = {
-                            if (state.meta.thinkingLevels.isEmpty()) session.refreshThinkingLevels()
+                    val stableOnSelectionChange = remember { { sel: TextRange -> draftSelection = sel } }
+                    val stableOnCycleThinking = remember(session) { { session.cycleThinkingLevel() } }
+                    val stableOnPickThinking = remember(session) {
+                        {
+                            if (latestThinkingLevelsEmptyRef.value) session.refreshThinkingLevels()
                             sheet = ChatSheet.Thinking
-                        },
-                        onOpenPalette = {
+                        }
+                    }
+                    val stableOnOpenPalette = remember {
+                        {
+                            val d = latestDraftRef.value
                             historyIndex = -1
                             setDraftWithCursor(
-                                when (draft.trim()) {
+                                when (d.trim()) {
                                     "" -> "/"
                                     "/" -> ""
-                                    else -> if (draft.trimStart().startsWith("/")) draft else "/$draft"
+                                    else -> if (d.trimStart().startsWith("/")) d else "/$d"
                                 },
                             )
-                        },
-                        onOpenBash = {
+                        }
+                    }
+                    val stableOnOpenBash = remember {
+                        {
+                            val d = latestDraftRef.value
                             historyIndex = -1
                             setDraftWithCursor(
-                                when (draft.trim()) {
+                                when (d.trim()) {
                                     "" -> "!"
                                     "!" -> "!!"
                                     "!!" -> ""
-                                    else -> if (draft.trimStart().startsWith("!")) draft else "!$draft"
+                                    else -> if (d.trimStart().startsWith("!")) d else "!$d"
                                 },
                             )
-                        },
-                        onOpenBashExcluded = {
+                        }
+                    }
+                    val stableOnOpenBashExcluded = remember {
+                        {
+                            val d = latestDraftRef.value
                             historyIndex = -1
                             setDraftWithCursor(
-                                when (draft.trim()) {
+                                when (d.trim()) {
                                     "" -> "!!"
                                     "!!" -> ""
-                                    else -> if (draft.trimStart().startsWith("!!")) draft else "!!${draft.trimStart().removePrefix("!")}"
+                                    else -> if (d.trimStart().startsWith("!!")) d else "!!${d.trimStart().removePrefix("!")}"
                                 },
                             )
-                        },
-                        onOpenMention = insertMentionAtCursor,
-                        onSteer = {
+                        }
+                    }
+                    val stableOnOpenMention = remember {
+                        {
+                            if (latestMentionPrefixRef.value == null) {
+                                val d = latestDraftRef.value
+                                val sel = latestDraftSelRef.value
+                                val start = sel.min.coerceIn(0, d.length)
+                                val end = sel.max.coerceIn(start, d.length)
+                                val next = d.substring(0, start) + "@" + d.substring(end)
+                                historyIndex = -1
+                                setDraftWithCursor(next, start + 1)
+                            }
+                        }
+                    }
+                    val stableOnSteer = remember(session) {
+                        {
                             val textToSend = app.pi.ui.chat.composePromptWithFiles(
-                                draft,
-                                stagedFiles.map { it.relativePath },
+                                latestDraftRef.value,
+                                latestStagedFilesRef.value.map { it.relativePath },
                             )
-                            session.send(textToSend, attachments)
+                            session.send(textToSend, latestAttachmentsRef.value)
                             historyIndex = -1
                             setDraftWithCursor("")
                             attachments = emptyList()
                             stagedFiles = emptyList()
-                            reArmTail()
-                            dismissKeys()
-                        },
-                        onSend = {
-                            when (val route = routeComposerText(draft, activeCommands)) {
-                                ComposerRoute.Empty -> if (hasAnyStaged) {
+                            latestReArmTail.value()
+                            latestDismissKeys.value()
+                        }
+                    }
+                    val stableOnSend = remember(session) {
+                        {
+                            val d = latestDraftRef.value
+                            val curAttachments = latestAttachmentsRef.value
+                            val curStaged = latestStagedFilesRef.value
+                            val stagedNonEmpty = curAttachments.isNotEmpty() || curStaged.isNotEmpty()
+                            when (val route = routeComposerText(d, latestActiveCommandsRef.value)) {
+                                ComposerRoute.Empty -> if (stagedNonEmpty) {
                                     val textToSend = app.pi.ui.chat.composePromptWithFiles(
                                         "",
-                                        stagedFiles.map { it.relativePath },
+                                        curStaged.map { it.relativePath },
                                     )
-                                    session.send(textToSend, attachments)
+                                    session.send(textToSend, curAttachments)
                                     attachments = emptyList()
                                     stagedFiles = emptyList()
-                                    reArmTail()
-                                    dismissKeys()
+                                    latestReArmTail.value()
+                                    latestDismissKeys.value()
                                 }
                                 is ComposerRoute.Message -> {
                                     val textToSend = app.pi.ui.chat.composePromptWithFiles(
                                         route.text,
-                                        stagedFiles.map { it.relativePath },
+                                        curStaged.map { it.relativePath },
                                     )
-                                    session.send(textToSend, attachments)
+                                    session.send(textToSend, curAttachments)
                                     historyIndex = -1
                                     setDraftWithCursor("")
                                     attachments = emptyList()
                                     stagedFiles = emptyList()
-                                    reArmTail()
-                                    dismissKeys()
+                                    latestReArmTail.value()
+                                    latestDismissKeys.value()
                                 }
                                 is ComposerRoute.Bash -> {
                                     session.runBash(route.command, route.excludeFromContext)
                                     historyIndex = -1
                                     setDraftWithCursor("")
-                                    dismissKeys()
+                                    latestDismissKeys.value()
                                 }
                                 is ComposerRoute.Command -> {
                                     historyIndex = -1
                                     setDraftWithCursor("")
-                                    dismissKeys()
-                                    pick(route.command, route.args)
+                                    latestDismissKeys.value()
+                                    latestPickCommand.value(route.command, route.args)
                                 }
                                 is ComposerRoute.Unknown -> session.notifyUnknownCommand(route.name)
                             }
-                        },
-                        canClear = draft.isNotBlank() || hasAnyStaged,
-                        onClear = {
-                            val removedFiles = stagedFiles
+                        }
+                    }
+                    val stableOnClear = remember(pickerScope) {
+                        {
+                            val removedFiles = latestStagedFilesRef.value
                             historyIndex = -1
                             setDraftWithCursor("")
                             attachments = emptyList()
@@ -2200,74 +2246,136 @@ internal fun ChatBody(
                                     }
                                 }
                             }
-                        },
-                        onFollowUp = {
+                        }
+                    }
+                    val stableOnFollowUp = remember(session) {
+                        {
                             val textToSend = app.pi.ui.chat.composePromptWithFiles(
-                                draft,
-                                stagedFiles.map { it.relativePath },
+                                latestDraftRef.value,
+                                latestStagedFilesRef.value.map { it.relativePath },
                             )
-                            session.sendFollowUp(textToSend, attachments)
+                            session.sendFollowUp(textToSend, latestAttachmentsRef.value)
                             historyIndex = -1
                             setDraftWithCursor("")
                             attachments = emptyList()
                             stagedFiles = emptyList()
-                            reArmTail()
-                            dismissKeys()
-                        },
-                        onStop = {
+                            latestReArmTail.value()
+                            latestDismissKeys.value()
+                        }
+                    }
+                    val stableOnStop = remember(session) {
+                        {
                             session.stop { restored ->
                                 historyIndex = -1
-                                setDraftWithCursor(mergeRestoredQueue(restored, draft))
+                                setDraftWithCursor(mergeRestoredQueue(restored, latestDraftRef.value))
                             }
-                        },
-                        extensionChip = extensionChip,
-                        onOpenExtensions = { widgetsInspectorOpen = true },
-                        onQuickInteractExtension = firstInteractivePanel?.let { panel ->
-                            { interactingWidgetKey = panel.key }
-                        },
-                        onTerminalInputKey = if (state.ext.terminalInputCount > 0) {
-                            session::sendTerminalInput
+                        }
+                    }
+                    val stableOnOpenExtensions = remember { { widgetsInspectorOpen = true } }
+                    val stableOnQuickInteractExtension = remember(firstInteractivePanel != null) {
+                        if (firstInteractivePanel != null) {
+                            { latestFirstInteractiveKey.value?.let { interactingWidgetKey = it } }
                         } else {
                             null
-                        },
-                        onTerminalInputText = if (state.ext.terminalInputCount > 0) {
-                            { data, onResult -> session.dispatchTerminalInput(data, onResult) }
+                        }
+                    }
+                    val hasTerminalInput = state.ext.terminalInputCount > 0
+                    val stableOnTerminalInputKey = remember(session, hasTerminalInput) {
+                        if (hasTerminalInput) session::sendTerminalInput else null
+                    }
+                    val stableOnTerminalInputText = remember(session, hasTerminalInput) {
+                        if (hasTerminalInput) {
+                            { data: String, onResult: (Boolean, String) -> Unit ->
+                                session.dispatchTerminalInput(data, onResult)
+                            }
                         } else {
                             null
-                        },
-                        hasPromptHistory = recentPrompts.isNotEmpty(),
-                        historyActive = historyIndex >= 0,
-                        onRecallLastPrompt = {
-                            val first = recentPrompts.firstOrNull()
+                        }
+                    }
+                    val hasPromptHistory = recentPrompts.isNotEmpty()
+                    val stableOnRecallLastPrompt = remember {
+                        {
+                            val first = latestRecentPromptsRef.value.firstOrNull()
                             if (first != null) {
                                 historyIndex = 0
                                 setDraftWithCursor(first)
                             }
-                        },
-                        onOpenPromptHistory = { promptHistoryOpen = true },
-                        onHistoryUp = if (recentPrompts.isNotEmpty()) {
+                        }
+                    }
+                    val stableOnOpenPromptHistory = remember { { promptHistoryOpen = true } }
+                    val stableOnHistoryUp = remember(hasPromptHistory) {
+                        if (hasPromptHistory) {
                             {
-                                val nextIdx = (historyIndex + 1).coerceAtMost(recentPrompts.lastIndex)
-                                historyIndex = nextIdx
-                                setDraftWithCursor(recentPrompts[nextIdx])
+                                val prompts = latestRecentPromptsRef.value
+                                if (prompts.isNotEmpty()) {
+                                    val nextIdx = (historyIndex + 1).coerceAtMost(prompts.lastIndex)
+                                    historyIndex = nextIdx
+                                    setDraftWithCursor(prompts[nextIdx])
+                                }
                             }
                         } else {
                             null
-                        },
-                        onHistoryDown = if (historyIndex >= 0) {
+                        }
+                    }
+                    val stableOnHistoryDown = remember(historyIndex >= 0) {
+                        if (historyIndex >= 0) {
                             {
                                 val nextIdx = historyIndex - 1
                                 if (nextIdx < 0) {
                                     historyIndex = -1
                                     setDraftWithCursor("")
                                 } else {
-                                    historyIndex = nextIdx
-                                    setDraftWithCursor(recentPrompts[nextIdx])
+                                    val prompts = latestRecentPromptsRef.value
+                                    if (nextIdx in prompts.indices) {
+                                        historyIndex = nextIdx
+                                        setDraftWithCursor(prompts[nextIdx])
+                                    }
                                 }
                             }
                         } else {
                             null
-                        },
+                        }
+                    }
+                    Composer(
+                        draft = draft,
+                        onPickAttachment = stableOnPickAttachment,
+                        contextUsage = state.stats?.contextUsage,
+                        onOpenContext = stableOnOpenContext,
+                        modelLabel = modelLabel,
+                        onOpenModel = stableOnOpenModel,
+                        onCycleModel = stableOnCycleModel,
+                        onDraftChange = stableOnDraftChange,
+                        selection = draftSelection,
+                        selectionRevision = selectionRev,
+                        onSelectionChange = stableOnSelectionChange,
+                        thinkingLevel = state.meta.thinkingLevel,
+                        thinkingSupported = state.meta.supportsThinking,
+                        streaming = state.streaming,
+                        canFollowUp = state.streaming && (draft.isNotBlank() || hasAnyStaged),
+                        canSteer = state.streaming && (draft.isNotBlank() || hasAnyStaged),
+                        onCycleThinking = stableOnCycleThinking,
+                        onPickThinking = stableOnPickThinking,
+                        onOpenPalette = stableOnOpenPalette,
+                        onOpenBash = stableOnOpenBash,
+                        onOpenBashExcluded = stableOnOpenBashExcluded,
+                        onOpenMention = stableOnOpenMention,
+                        onSteer = stableOnSteer,
+                        onSend = stableOnSend,
+                        canClear = draft.isNotBlank() || hasAnyStaged,
+                        onClear = stableOnClear,
+                        onFollowUp = stableOnFollowUp,
+                        onStop = stableOnStop,
+                        extensionChip = extensionChip,
+                        onOpenExtensions = stableOnOpenExtensions,
+                        onQuickInteractExtension = stableOnQuickInteractExtension,
+                        onTerminalInputKey = stableOnTerminalInputKey,
+                        onTerminalInputText = stableOnTerminalInputText,
+                        hasPromptHistory = hasPromptHistory,
+                        historyActive = historyIndex >= 0,
+                        onRecallLastPrompt = stableOnRecallLastPrompt,
+                        onOpenPromptHistory = stableOnOpenPromptHistory,
+                        onHistoryUp = stableOnHistoryUp,
+                        onHistoryDown = stableOnHistoryDown,
                     )
                 }
 

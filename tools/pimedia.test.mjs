@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -13,6 +13,7 @@ import {
 	parseDurationMs,
 	parseFlags,
 	parseHtmlTimeline,
+	resolveMaybeLocal,
 } from "../app/src/main/assets/pi-media-v2/pimedia.mjs";
 
 const execFileAsync = promisify(execFile);
@@ -197,6 +198,16 @@ test("CLI end-to-end: offline commands, subcommand --help, and mock bridge rende
 		assert.equal(lastReq.url, "/app/studio/still");
 		assert.equal(lastReq.body.timeMs, 1500);
 
+		// `pimedia media frames clip.mp4 --times 0,1000` must omit `exact` when --exact is not passed
+		await execFileAsync(process.execPath, [PIMEDIA_PATH, "media", "frames", join(dir, "clip.mp4"), "--times", "0,1000"], { env });
+		assert.equal(lastReq.url, "/app/media/frames");
+		assert.equal("exact" in lastReq.body, false);
+
+		// `pimedia media scan clip.mp4 --step everyFrame` passes "everyFrame" through
+		await execFileAsync(process.execPath, [PIMEDIA_PATH, "media", "scan", join(dir, "clip.mp4"), "--step", "everyFrame"], { env });
+		assert.equal(lastReq.url, "/app/media/scan");
+		assert.equal(lastReq.body.stepMs, "everyFrame");
+
 		// Legacy CapCut command `media-treatment` is cleanly removed
 		await assert.rejects(
 			() => execFileAsync(process.execPath, [PIMEDIA_PATH, "media-treatment", "--capabilities"], { env }),
@@ -213,4 +224,11 @@ test("CLI end-to-end: offline commands, subcommand --help, and mock bridge rende
 		server.close();
 		await rm(dir, { recursive: true, force: true });
 	}
+});
+
+test("resolveMaybeLocal strips leading @, preserves file:// and content://, and expands ~/", () => {
+	assert.equal(resolveMaybeLocal("file:///sdcard/a.mp4"), "file:///sdcard/a.mp4");
+	assert.equal(resolveMaybeLocal("@content://media/external/video/media/42"), "content://media/external/video/media/42");
+	assert.equal(resolveMaybeLocal("~/videos/a.mp4"), resolve(join(homedir(), "videos/a.mp4")));
+	assert.equal(resolveMaybeLocal("@~/clip.mp4"), resolve(join(homedir(), "clip.mp4")));
 });

@@ -61,6 +61,7 @@ object StudioTimelineIr {
         val inMs: Long = 0L,
         val outMs: Long? = null,
         val durationMs: Long? = null,
+        val hasExplicitDuration: Boolean = false,
         val speed: Float = 1f,
         val hasAudio: Boolean = true,
         val volume: Float = 1f,
@@ -114,6 +115,7 @@ object StudioTimelineIr {
         val fps: Int = 30,
         val durationMs: Long = 3000L,
         val container: String = "mp4",
+        val hasExplicitContainer: Boolean = false,
         val videoMime: String? = null,
         val audioMime: String? = null,
         val quality: String = "balanced",
@@ -139,7 +141,7 @@ object StudioTimelineIr {
         fun contentFingerprint(): String {
             val md = MessageDigest.getInstance("SHA-256")
             fun feed(s: String) = md.update(s.toByteArray(Charsets.UTF_8))
-            feed("$compositionId|$width|$height|$fps|$durationMs|$container|$videoMime|$audioMime|$quality|$bitrate|$audioBitrate|$targetSizeMb|$backgroundColorArgb|")
+            feed("$compositionId|$width|$height|$fps|$durationMs|$container|$videoMime|$audioMime|$quality|$bitrate|$audioBitrate|$targetSizeMb|$backgroundColorArgb|$hasHtmlGraphics|$htmlIsStaticPromotable|$staticHtmlFadeInMs|$staticHtmlFadeOutMs|")
             for (c in videoClips) {
                 feed("V:${c.id}:${c.src}:${c.isImage}:${c.timelineStartMs}:${c.inMs}:${c.outMs}:${c.durationMs}:${c.speed}:${c.hasAudio}:${c.volume}:${c.fadeInMs}:${c.fadeOutMs}:${c.rect}:${c.zIndex}|")
             }
@@ -186,20 +188,23 @@ object StudioTimelineIr {
         }
     }
 
+    private val PI_VARS_SCRIPT_REGEX = Regex("""<script\b[^>]*data-pi-vars="1"[^>]*>[\s\S]*?</script>""", RegexOption.IGNORE_CASE)
+    private val CSS_ANIMATION_REGEX = Regex("""(?:animation(?:-name)?|transition)\s*:""", RegexOption.IGNORE_CASE)
+
     /**
      * Heuristic detector for Tier-1 Static-HTML GPU Promotion:
      * returns true when an HTML overlay contains NO animation/script motion and NO timed clips
      * (`data-start`), so it can be painted ONCE into the resident OES texture and composited at full hardware speed.
      */
     fun isHtmlStaticPromotable(html: String): Boolean {
-        val low = html.lowercase(Locale.US)
+        val cleaned = PI_VARS_SCRIPT_REGEX.replace(html, "")
+        val low = cleaned.lowercase(Locale.US)
         if (low.contains("data-static=\"true\"") || low.contains("data-static-overlay=\"true\"")) return true
         if (low.contains("data-dynamic=\"true\"")) return false
+        if (CSS_ANIMATION_REGEX.containsMatchIn(low)) return false
         val dynamicSignals = listOf(
             "<script",
             "@keyframes",
-            "animation:",
-            "animation-name:",
             "gsap",
             "requestanimationframe",
             "__piseek",
@@ -207,7 +212,6 @@ object StudioTimelineIr {
             "__hyperframesseek",
             "<canvas",
             "<animate",
-            "transition:",
             "data-start=",
             "data-clip-id=",
             "data-scene-id=",
@@ -235,6 +239,7 @@ object StudioTimelineIr {
         if (baseDir != null) {
             inlineLocalAssets(doc, baseDir)
         }
+        val authoredHtmlForStaticCheck = doc.outerHtml()
         if (vars.isNotEmpty()) {
             applyVariablesToElement(doc.body(), vars)
             injectVariablesIntoHead(doc, vars)
@@ -244,9 +249,9 @@ object StudioTimelineIr {
         val compRoot = doc.selectFirst("[data-composition-id]") ?: doc.body()
         val compId = compRoot?.attr("data-composition-id")?.ifBlank { "root" } ?: "root"
         val authoredW = parsePositiveInt(compRoot?.attr("data-width"))
-            ?: parsePositiveInt(overrides?.optString("width")) ?: 1080
+            ?: parsePositiveInt(optNonNullString(overrides, "width")) ?: 1080
         val authoredH = parsePositiveInt(compRoot?.attr("data-height"))
-            ?: parsePositiveInt(overrides?.optString("height")) ?: 1920
+            ?: parsePositiveInt(optNonNullString(overrides, "height")) ?: 1920
         val outW = alignEven(
             outObjEarly?.optInt("width", 0)?.takeIf { it > 0 }
                 ?: overrides?.optInt("width", 0)?.takeIf { it > 0 }
@@ -337,6 +342,7 @@ object StudioTimelineIr {
                     inMs = inMs,
                     outMs = outMs,
                     durationMs = durMs,
+                    hasExplicitDuration = rawDurMs != null,
                     speed = speed,
                     hasAudio = !muted,
                     volume = vol,
@@ -400,32 +406,39 @@ object StudioTimelineIr {
             )
         }
 
-        // Determine if there are real HTML graphics beyond bare <video>/<audio> tags
+        // Determine if there are real HTML graphics beyond bare <video>/<audio> tags and empty wrapper divs
         val clone = doc.body()?.clone()
         clone?.select("video,audio,source,script,style")?.remove()
-        val hasVisibleTextOrElements = clone != null &&
-            (clone.text().isNotBlank() || clone.select("svg,canvas,img,div,section,h1,h2,h3,p,span").isNotEmpty())
-        val hasHtmlGraphics = hasVisibleTextOrElements || videoClips.isEmpty()
+        val hasStylesheet = doc.select("style:not([data-pi-vars=1]),link[rel=stylesheet]").isNotEmpty()
+        val hasVisualNonEmptyElements = clone != null && (
+            clone.text().isNotBlank() ||
+                clone.select("svg,canvas,img,hr,input,button,table").isNotEmpty() ||
+                clone.select("*").any { el ->
+                    el != clone &&
+                        (el.attr("style").isNotBlank() || (hasStylesheet && !el.hasAttr("data-composition-id")))
+                }
+            )
+        val hasHtmlGraphics = hasVisualNonEmptyElements || videoClips.isEmpty()
 
         val assembled = doc.outerHtml()
-        val staticPromotable = hasHtmlGraphics && isHtmlStaticPromotable(assembled)
+        val staticPromotable = hasHtmlGraphics && isHtmlStaticPromotable(authoredHtmlForStaticCheck)
 
         val outObj = overrides?.optJSONObject("output")
-        val explicitOverrideDurMs = (outObj?.optLong("durationMs", 0L)?.takeIf { it > 0L }
-            ?: overrides?.optLong("durationMs", 0L)?.takeIf { it > 0L })
+        val explicitOverrideDurMs = (optPositiveLong(outObj, "durationMs")
+            ?: optPositiveLong(overrides, "durationMs"))
         val finalDurationMs = explicitOverrideDurMs
             ?: max(declaredDurMs, sceneCursor).let { if (it <= 0L) 5000L else it }
 
-        val container = (outObj?.optString("container", "") ?: overrides?.optString("container", "")).orEmpty()
-            .ifBlank { "mp4" }.lowercase(Locale.US)
-        val quality = (outObj?.optString("quality", "") ?: overrides?.optString("quality", "")).orEmpty()
+        val rawContainer = optNonNullString(outObj, "container") ?: optNonNullString(overrides, "container")
+        val container = rawContainer.orEmpty().ifBlank { "mp4" }.lowercase(Locale.US)
+        val quality = (optNonNullString(outObj, "quality") ?: optNonNullString(overrides, "quality")).orEmpty()
             .ifBlank { "balanced" }.lowercase(Locale.US)
-        val rawVideoMime = (outObj?.optString("videoMime", "") ?: overrides?.optString("videoMime", "")).orEmpty().trim()
+        val rawVideoMime = (optNonNullString(outObj, "videoMime") ?: optNonNullString(overrides, "videoMime")).orEmpty().trim()
         val normVideoMime = normalizeVideoMime(rawVideoMime)
         if (rawVideoMime.isNotEmpty() && !rawVideoMime.equals("auto", ignoreCase = true) && normVideoMime == null) {
             issues.add(LintIssue("error", "unsupported-video-mime", "不支持的视频编码 videoMime：'$rawVideoMime'（支持 auto / h264 / h265 / hevc / vp8 / vp9 / av1）。"))
         }
-        val rawAudioMime = (outObj?.optString("audioMime", "") ?: overrides?.optString("audioMime", "")).orEmpty().trim()
+        val rawAudioMime = (optNonNullString(outObj, "audioMime") ?: optNonNullString(overrides, "audioMime")).orEmpty().trim()
         val normAudioMime = normalizeAudioMime(rawAudioMime)
         if (rawAudioMime.isNotEmpty() && !rawAudioMime.equals("auto", ignoreCase = true) && normAudioMime == null) {
             issues.add(LintIssue("error", "unsupported-audio-mime", "不支持的音频编码 audioMime：'$rawAudioMime'（支持 auto / aac / opus / vorbis）。"))
@@ -440,13 +453,13 @@ object StudioTimelineIr {
             fps = fps,
             durationMs = finalDurationMs,
             container = container,
+            hasExplicitContainer = !rawContainer.isNullOrBlank(),
             videoMime = normVideoMime,
             audioMime = normAudioMime,
             quality = quality,
-            bitrate = outObj?.optInt("bitrate", 0) ?: overrides?.optInt("bitrate", 0) ?: 0,
-            audioBitrate = outObj?.optInt("audioBitrate", 0) ?: overrides?.optInt("audioBitrate", 0) ?: 0,
-            targetSizeMb = (outObj?.optDouble("targetSizeMb", Double.NaN) ?: overrides?.optDouble("targetSizeMb", Double.NaN))
-                ?.takeIf { !it.isNaN() && it > 0.0 },
+            bitrate = optPositiveInt(outObj, "bitrate") ?: optPositiveInt(overrides, "bitrate") ?: 0,
+            audioBitrate = optPositiveInt(outObj, "audioBitrate") ?: optPositiveInt(overrides, "audioBitrate") ?: 0,
+            targetSizeMb = optPositiveDouble(outObj, "targetSizeMb") ?: optPositiveDouble(overrides, "targetSizeMb"),
             backgroundColorArgb = parseColorArgb(compRoot?.attr("data-bg"), 0xFF000000.toInt()),
             videoClips = videoClips,
             audioTracks = audioTracks,
@@ -501,7 +514,9 @@ object StudioTimelineIr {
         if (clipsArr != null) {
             for (i in 0 until clipsArr.length()) {
                 val obj = clipsArr.optJSONObject(i) ?: continue
-                val src = obj.optString("src", "").ifBlank { obj.optString("path", "").ifBlank { obj.optString("source", "") } }.trim()
+                val src = (optNonNullString(obj, "src")
+                    ?: optNonNullString(obj, "path")
+                    ?: optNonNullString(obj, "source")).orEmpty().trim()
                 if (src.isEmpty()) {
                     issues.add(LintIssue("error", "missing-clip-src", "clips[$i] 缺少 src/path/source。"))
                     continue
@@ -516,7 +531,7 @@ object StudioTimelineIr {
                     )
                 }
                 val isImage = obj.optBoolean("isImage", false) || isImagePath(src)
-                val speed = obj.optDouble("speed", 1.0).toFloat().coerceIn(0.25f, 8f)
+                val speed = obj.optDouble("speed", 1.0).takeIf { it.isFinite() }?.toFloat()?.coerceIn(0.25f, 8f) ?: 1f
 
                 val hasExplicitTimelineKey = (obj.has("timelineStartMs") && !obj.isNull("timelineStartMs")) ||
                     (obj.has("offsetMs") && !obj.isNull("offsetMs"))
@@ -550,11 +565,7 @@ object StudioTimelineIr {
                         ),
                     )
                 }
-                val explicitDurMs = if (obj.has("durationMs") && !obj.isNull("durationMs")) {
-                    obj.optLong("durationMs", 0L).takeIf { it > 0L }
-                } else {
-                    null
-                }
+                val explicitDurMs = optPositiveLong(obj, "durationMs")
                 val outMs: Long? = when {
                     rawOutMs != null && rawOutMs > inMs -> rawOutMs
                     !isImage && explicitDurMs != null -> inMs + (explicitDurMs * speed).roundToLong().coerceAtLeast(1L)
@@ -578,11 +589,11 @@ object StudioTimelineIr {
                 val vol = when {
                     obj.has("gain") && !obj.isNull("gain") -> obj.optDouble("gain", 1.0)
                     else -> obj.optDouble("volume", 1.0)
-                }.toFloat().coerceIn(0f, 4f)
+                }.takeIf { it.isFinite() }?.toFloat()?.coerceIn(0f, 4f) ?: 1f
                 val muted = obj.optBoolean("muted", false) || obj.optBoolean("muteAudio", false)
 
                 val clip = VideoClipIr(
-                    id = obj.optString("id", "clip_$i"),
+                    id = optNonNullString(obj, "id") ?: "clip_$i",
                     src = src,
                     isImage = isImage,
                     timelineStartMs = timelineStartMs,
@@ -590,6 +601,7 @@ object StudioTimelineIr {
                     inMs = inMs,
                     outMs = outMs,
                     durationMs = durMs,
+                    hasExplicitDuration = explicitDurMs != null,
                     speed = speed,
                     hasAudio = !muted && obj.optBoolean("hasAudio", !isImage),
                     volume = vol,
@@ -605,8 +617,7 @@ object StudioTimelineIr {
 
         val audioTracks = parseAudioTracksJson(spec.optJSONArray("audioTracks") ?: spec.optJSONArray("audio"), issues)
 
-        val explicitDur = (outObj?.optLong("durationMs", 0L)?.takeIf { it > 0L }
-            ?: spec.optLong("durationMs", 0L).takeIf { it > 0L })
+        val explicitDur = optPositiveLong(outObj, "durationMs") ?: optPositiveLong(spec, "durationMs")
         val audioEnd = audioTracks.maxOfOrNull { it.timelineStartMs + (it.durationMs ?: 0L) } ?: 0L
         val finalDur = when {
             explicitDur != null -> explicitDur
@@ -618,23 +629,23 @@ object StudioTimelineIr {
             issues.add(LintIssue("error", "empty-timeline", "时间线至少需要一个视频片段、音频轨或 HyperFrames HTML 工程。"))
         }
 
-        val container = (outObj?.optString("container", "") ?: spec.optString("container", "")).orEmpty()
-            .ifBlank { "mp4" }.lowercase(Locale.US)
-        val quality = (outObj?.optString("quality", "") ?: spec.optString("quality", "")).orEmpty()
+        val rawContainer = optNonNullString(outObj, "container") ?: optNonNullString(spec, "container")
+        val container = rawContainer.orEmpty().ifBlank { "mp4" }.lowercase(Locale.US)
+        val quality = (optNonNullString(outObj, "quality") ?: optNonNullString(spec, "quality")).orEmpty()
             .ifBlank { "balanced" }.lowercase(Locale.US)
-        val rawVideoMime = (outObj?.optString("videoMime", "") ?: spec.optString("videoMime", "")).orEmpty().trim()
+        val rawVideoMime = (optNonNullString(outObj, "videoMime") ?: optNonNullString(spec, "videoMime")).orEmpty().trim()
         val normVideoMime = normalizeVideoMime(rawVideoMime)
         if (rawVideoMime.isNotEmpty() && !rawVideoMime.equals("auto", ignoreCase = true) && normVideoMime == null) {
             issues.add(LintIssue("error", "unsupported-video-mime", "不支持的视频编码 videoMime：'$rawVideoMime'（支持 auto / h264 / h265 / hevc / vp8 / vp9 / av1）。"))
         }
-        val rawAudioMime = (outObj?.optString("audioMime", "") ?: spec.optString("audioMime", "")).orEmpty().trim()
+        val rawAudioMime = (optNonNullString(outObj, "audioMime") ?: optNonNullString(spec, "audioMime")).orEmpty().trim()
         val normAudioMime = normalizeAudioMime(rawAudioMime)
         if (rawAudioMime.isNotEmpty() && !rawAudioMime.equals("auto", ignoreCase = true) && normAudioMime == null) {
             issues.add(LintIssue("error", "unsupported-audio-mime", "不支持的音频编码 audioMime：'$rawAudioMime'（支持 auto / aac / opus / vorbis）。"))
         }
 
         return TimelineIr(
-            compositionId = spec.optString("compositionId", "timeline"),
+            compositionId = optNonNullString(spec, "compositionId") ?: "timeline",
             width = width,
             height = height,
             authoredWidth = width,
@@ -642,14 +653,14 @@ object StudioTimelineIr {
             fps = fps,
             durationMs = finalDur,
             container = container,
+            hasExplicitContainer = !rawContainer.isNullOrBlank(),
             videoMime = normVideoMime,
             audioMime = normAudioMime,
             quality = quality,
-            bitrate = outObj?.optInt("bitrate", 0) ?: spec.optInt("bitrate", 0),
-            audioBitrate = outObj?.optInt("audioBitrate", 0) ?: spec.optInt("audioBitrate", 0),
-            targetSizeMb = (outObj?.optDouble("targetSizeMb", Double.NaN) ?: spec.optDouble("targetSizeMb", Double.NaN))
-                .takeIf { !it.isNaN() && it > 0.0 },
-            backgroundColorArgb = parseColorArgb(spec.optString("backgroundColor", ""), 0xFF000000.toInt()),
+            bitrate = optPositiveInt(outObj, "bitrate") ?: optPositiveInt(spec, "bitrate") ?: 0,
+            audioBitrate = optPositiveInt(outObj, "audioBitrate") ?: optPositiveInt(spec, "audioBitrate") ?: 0,
+            targetSizeMb = optPositiveDouble(outObj, "targetSizeMb") ?: optPositiveDouble(spec, "targetSizeMb"),
+            backgroundColorArgb = parseColorArgb(optNonNullString(spec, "backgroundColor"), 0xFF000000.toInt()),
             videoClips = videoClips,
             audioTracks = audioTracks,
             assembledHtml = null,
@@ -681,12 +692,34 @@ object StudioTimelineIr {
         }
     }
 
+    private fun optNonNullString(obj: JSONObject?, key: String): String? {
+        if (obj == null || !obj.has(key) || obj.isNull(key)) return null
+        return obj.optString(key, "").trim().takeIf { it.isNotEmpty() }
+    }
+
+    private fun optPositiveInt(obj: JSONObject?, key: String): Int? {
+        if (obj == null || !obj.has(key) || obj.isNull(key)) return null
+        return obj.optInt(key, 0).takeIf { it > 0 }
+    }
+
+    private fun optPositiveLong(obj: JSONObject?, key: String): Long? {
+        if (obj == null || !obj.has(key) || obj.isNull(key)) return null
+        return obj.optLong(key, 0L).takeIf { it > 0L }
+    }
+
+    private fun optPositiveDouble(obj: JSONObject?, key: String): Double? {
+        if (obj == null || !obj.has(key) || obj.isNull(key)) return null
+        return obj.optDouble(key, Double.NaN).takeIf { it.isFinite() && it > 0.0 }
+    }
+
     private fun parseAudioTracksJson(arr: JSONArray?, issues: MutableList<LintIssue>): List<AudioTrackIr> {
         if (arr == null) return emptyList()
         val out = ArrayList<AudioTrackIr>(arr.length())
         for (i in 0 until arr.length()) {
             val obj = arr.optJSONObject(i) ?: continue
-            val src = obj.optString("src", "").ifBlank { obj.optString("path", "").ifBlank { obj.optString("source", "") } }.trim()
+            val src = (optNonNullString(obj, "src")
+                ?: optNonNullString(obj, "path")
+                ?: optNonNullString(obj, "source")).orEmpty().trim()
             if (src.isEmpty()) continue
             val hasExplicitTimelineStart = obj.has("timelineStartMs") && !obj.isNull("timelineStartMs")
             val hasEnd = (obj.has("endMs") && !obj.isNull("endMs")) ||
@@ -713,7 +746,7 @@ object StudioTimelineIr {
                     ),
                 )
             }
-            val explicitDur = obj.optLong("durationMs", -1L).takeIf { it > 0L }
+            val explicitDur = optPositiveLong(obj, "durationMs")
             val outMs = when {
                 rawOutMs != null && rawOutMs > inMs -> rawOutMs
                 explicitDur != null -> inMs + explicitDur
@@ -728,11 +761,11 @@ object StudioTimelineIr {
             val vol = when {
                 obj.has("gain") && !obj.isNull("gain") -> obj.optDouble("gain", 1.0)
                 else -> obj.optDouble("volume", 1.0)
-            }.toFloat().coerceIn(0f, 4f)
-            val duckWindows = parseDuckWindows(obj.optJSONArray("duckWindows"))
+            }.takeIf { it.isFinite() }?.toFloat()?.coerceIn(0f, 4f) ?: 1f
+            val duckWindows = parseDuckWindows(obj.optJSONArray("duckWindows"), i, issues)
             out.add(
                 AudioTrackIr(
-                    id = obj.optString("id", "audio_$i"),
+                    id = optNonNullString(obj, "id") ?: "audio_$i",
                     src = src,
                     timelineStartMs = timelineStartMs,
                     inMs = inMs,
@@ -743,7 +776,7 @@ object StudioTimelineIr {
                     fadeOutMs = obj.optLong("fadeOutMs", 0L).coerceAtLeast(0L),
                     loop = obj.optBoolean("loop", false),
                     autoDuck = obj.optBoolean("autoDuck", false) || duckWindows.isNotEmpty(),
-                    duckDb = obj.optDouble("duckDb", -14.0).coerceIn(-36.0, 0.0),
+                    duckDb = obj.optDouble("duckDb", -14.0).takeIf { it.isFinite() }?.coerceIn(-36.0, 0.0) ?: -14.0,
                     duckWindowsMs = duckWindows,
                 ),
             )
@@ -751,14 +784,43 @@ object StudioTimelineIr {
         return out
     }
 
-    private fun parseDuckWindows(arr: JSONArray?): List<LongRange> {
+    private fun parseDuckWindows(
+        arr: JSONArray?,
+        trackIndex: Int,
+        issues: MutableList<LintIssue>,
+    ): List<LongRange> {
         if (arr == null) return emptyList()
         val out = ArrayList<LongRange>(arr.length())
         for (i in 0 until arr.length()) {
-            val o = arr.optJSONObject(i) ?: continue
-            val s = o.optLong("startMs", -1L)
-            val e = o.optLong("endMs", -1L)
-            if (s >= 0L && e > s) out.add(LongRange(s, e))
+            val pair = arr.optJSONArray(i)
+            if (pair != null && pair.length() >= 2) {
+                val sNum = pair.opt(0) as? Number
+                val eNum = pair.opt(1) as? Number
+                val s = sNum?.toLong() ?: -1L
+                val e = eNum?.toLong() ?: -1L
+                if (s >= 0L && e > s) {
+                    out.add(LongRange(s, e))
+                    continue
+                }
+            }
+            val o = arr.optJSONObject(i)
+            if (o != null) {
+                val sNum = o.opt("startMs") as? Number
+                val eNum = o.opt("endMs") as? Number
+                val s = sNum?.toLong() ?: -1L
+                val e = eNum?.toLong() ?: -1L
+                if (s >= 0L && e > s) {
+                    out.add(LongRange(s, e))
+                    continue
+                }
+            }
+            issues.add(
+                LintIssue(
+                    severity = "warning",
+                    rule = "invalid-duck-window",
+                    message = "audioTracks[$trackIndex].duckWindows[$i] 格式无效（期望 [startMs, endMs] 或 {startMs, endMs} 且 0 <= startMs < endMs），已忽略。",
+                ),
+            )
         }
         return out
     }
@@ -766,10 +828,10 @@ object StudioTimelineIr {
     private fun parseRectJson(obj: JSONObject?): NormalizedRect? {
         if (obj == null) return null
         return NormalizedRect(
-            x = obj.optDouble("x", 0.0).toFloat().coerceIn(0f, 1f),
-            y = obj.optDouble("y", 0.0).toFloat().coerceIn(0f, 1f),
-            w = obj.optDouble("w", obj.optDouble("width", 1.0)).toFloat().coerceIn(0.01f, 4f),
-            h = obj.optDouble("h", obj.optDouble("height", 1.0)).toFloat().coerceIn(0.01f, 4f),
+            x = obj.optDouble("x", 0.0).takeIf { it.isFinite() }?.toFloat()?.coerceIn(0f, 1f) ?: 0f,
+            y = obj.optDouble("y", 0.0).takeIf { it.isFinite() }?.toFloat()?.coerceIn(0f, 1f) ?: 0f,
+            w = obj.optDouble("w", obj.optDouble("width", 1.0)).takeIf { it.isFinite() }?.toFloat()?.coerceIn(0.01f, 4f) ?: 1f,
+            h = obj.optDouble("h", obj.optDouble("height", 1.0)).takeIf { it.isFinite() }?.toFloat()?.coerceIn(0.01f, 4f) ?: 1f,
         )
     }
 
@@ -779,7 +841,7 @@ object StudioTimelineIr {
         fun extractRatio(prop: String, denom: Int): Float? {
             val regex = Regex("""\b$prop\s*:\s*([0-9.]+)(px|%)""", RegexOption.IGNORE_CASE)
             val m = regex.find(style) ?: return null
-            val num = m.groupValues[1].toFloatOrNull() ?: return null
+            val num = m.groupValues[1].toFloatOrNull()?.takeIf { it.isFinite() } ?: return null
             val unit = m.groupValues[2].lowercase(Locale.US)
             return if (unit == "%") (num / 100f).coerceIn(0f, 1f) else (num / denom.coerceAtLeast(1).toFloat()).coerceIn(0f, 1f)
         }
@@ -790,41 +852,58 @@ object StudioTimelineIr {
         return NormalizedRect(x, y, w, h)
     }
 
-    private fun parseDurationMs(raw: String?): Long? {
+    internal fun parseDurationMs(raw: String?): Long? {
         val s = raw?.trim()?.lowercase(Locale.US) ?: return null
         if (s.isEmpty()) return null
         return when {
-            s.endsWith("ms") -> s.removeSuffix("ms").trim().toDoubleOrNull()?.roundToLong()?.coerceAtLeast(0L)
-            s.endsWith("s") -> s.removeSuffix("s").trim().toDoubleOrNull()?.let { (it * 1000.0).roundToLong().coerceAtLeast(0L) }
-            else -> s.toDoubleOrNull()?.let { v ->
-                // HyperFrames attributes use seconds when <= 600 and float/small int, or ms if explicit
-                if (v <= 600.0) (v * 1000.0).roundToLong().coerceAtLeast(0L) else v.roundToLong()
-            }
+            s.endsWith("ms") -> s.removeSuffix("ms").trim().toDoubleOrNull()?.takeIf { it.isFinite() && it >= 0.0 }?.roundToLong()
+            s.endsWith("s") -> s.removeSuffix("s").trim().toDoubleOrNull()?.takeIf { it.isFinite() && it >= 0.0 }?.let { (it * 1000.0).roundToLong() }
+            else -> s.toDoubleOrNull()?.takeIf { it.isFinite() && it >= 0.0 }?.let { (it * 1000.0).roundToLong() }
         }
     }
 
-    private fun parsePositiveInt(raw: String?): Int? =
-        raw?.trim()?.removeSuffix("px")?.toDoubleOrNull()?.roundToInt()?.takeIf { it > 0 }
+    internal fun parsePositiveInt(raw: String?): Int? =
+        raw?.trim()?.removeSuffix("px")?.toDoubleOrNull()?.takeIf { it.isFinite() && it > 0.0 }?.roundToInt()?.takeIf { it > 0 }
 
-    private fun parseColorArgb(raw: String?, fallback: Int): Int {
+    internal fun parseColorArgb(raw: String?, fallback: Int): Int {
         val s = raw?.trim().orEmpty()
         if (s.isEmpty()) return fallback
         if (s.equals("transparent", ignoreCase = true)) return 0x00000000
-        return runCatching { android.graphics.Color.parseColor(s) }.getOrElse {
-            // Pure-JVM safe fallback for `#RRGGBB` / `#AARRGGBB` in unit tests!
+        if (s.startsWith("#")) {
             val hex = s.removePrefix("#")
-            when (hex.length) {
-                6 -> (0xFF000000L or hex.toLong(16)).toInt()
-                8 -> hex.toLong(16).toInt()
+            return when (hex.length) {
+                3 -> {
+                    val r = hex.substring(0, 1).toIntOrNull(16) ?: return fallback
+                    val g = hex.substring(1, 2).toIntOrNull(16) ?: return fallback
+                    val b = hex.substring(2, 3).toIntOrNull(16) ?: return fallback
+                    (0xFF shl 24) or ((r * 17) shl 16) or ((g * 17) shl 8) or (b * 17)
+                }
+                6 -> hex.toLongOrNull(16)?.let { (0xFF000000L or it).toInt() } ?: fallback
+                8 -> hex.toLongOrNull(16)?.toInt() ?: fallback
                 else -> fallback
             }
+        }
+        return when (s.lowercase(Locale.US)) {
+            "black" -> 0xFF000000.toInt()
+            "white" -> 0xFFFFFFFF.toInt()
+            "red" -> 0xFFFF0000.toInt()
+            "green" -> 0xFF00FF00.toInt()
+            "blue" -> 0xFF0000FF.toInt()
+            "yellow" -> 0xFFFFFF00.toInt()
+            "cyan" -> 0xFF00FFFF.toInt()
+            "magenta" -> 0xFFFF00FF.toInt()
+            "gray", "grey" -> 0xFF888888.toInt()
+            else -> runCatching {
+                val parsed = android.graphics.Color.parseColor(s)
+                if (parsed == 0) fallback else parsed
+            }.getOrDefault(fallback)
         }
     }
 
     private fun isImagePath(path: String): Boolean {
         val low = path.lowercase(Locale.US)
         return low.endsWith(".png") || low.endsWith(".jpg") || low.endsWith(".jpeg") ||
-            low.endsWith(".webp") || low.endsWith(".bmp") || low.endsWith(".heic")
+            low.endsWith(".webp") || low.endsWith(".bmp") || low.endsWith(".heic") || low.endsWith(".avif")
     }
 
     private fun parseVariables(obj: JSONObject?): Map<String, String> {
@@ -833,9 +912,16 @@ object StudioTimelineIr {
         val keys = obj.keys()
         while (keys.hasNext()) {
             val k = keys.next()
-            out[k] = obj.opt(k)?.toString().orEmpty()
+            if (!obj.isNull(k)) {
+                out[k] = obj.opt(k)?.toString().orEmpty()
+            }
         }
         return out
+    }
+
+    private fun isWithinBaseDir(fileCanonical: String, baseCanonical: String): Boolean {
+        val cleanBase = baseCanonical.trimEnd(File.separatorChar)
+        return fileCanonical == cleanBase || fileCanonical.startsWith(cleanBase + File.separatorChar)
     }
 
     private fun inlineLocalAssets(doc: Document, baseDir: File) {
@@ -845,7 +931,7 @@ object StudioTimelineIr {
             if (href.startsWith("http://") || href.startsWith("https://") || href.startsWith("//")) continue
             val f = File(baseDir, href)
             val fc = runCatching { f.canonicalPath }.getOrNull() ?: continue
-            if (fc.startsWith(baseCanon) && f.isFile && f.length() <= 512_000L) {
+            if (isWithinBaseDir(fc, baseCanon) && f.isFile && f.length() <= 512_000L) {
                 link.replaceWith(Element("style").text(f.readText(Charsets.UTF_8)))
             }
         }
@@ -854,9 +940,22 @@ object StudioTimelineIr {
             if (src.startsWith("http://") || src.startsWith("https://") || src.startsWith("//")) continue
             val f = File(baseDir, src)
             val fc = runCatching { f.canonicalPath }.getOrNull() ?: continue
-            if (fc.startsWith(baseCanon) && f.isFile && f.length() <= 1_024_000L) {
+            if (isWithinBaseDir(fc, baseCanon) && f.isFile && f.length() <= 1_024_000L) {
                 script.removeAttr("src")
                 script.text(f.readText(Charsets.UTF_8))
+            }
+        }
+    }
+
+    private fun escapeHtmlText(raw: String): String = buildString(raw.length) {
+        for (ch in raw) {
+            when (ch) {
+                '&' -> append("&amp;")
+                '<' -> append("&lt;")
+                '>' -> append("&gt;")
+                '"' -> append("&quot;")
+                '\'' -> append("&#39;")
+                else -> append(ch)
             }
         }
     }
@@ -875,7 +974,7 @@ object StudioTimelineIr {
         if (html.contains("{{")) {
             var replaced = html
             for ((k, v) in vars) {
-                replaced = replaced.replace("{{$k}}", v)
+                replaced = replaced.replace("{{$k}}", escapeHtmlText(v))
             }
             if (replaced != html) root.html(replaced)
         }
@@ -885,10 +984,15 @@ object StudioTimelineIr {
         if (vars.isEmpty()) return
         val cssVars = vars.entries.joinToString("") { (k, v) ->
             val safeKey = k.replace(Regex("[^A-Za-z0-9_-]"), "")
-            val safeVal = v.replace(";", "").replace("}", "")
+            val safeVal = v.replace(Regex("[;{}<>\\r\\n]"), "")
             if (safeKey.isNotEmpty()) "--hf-$safeKey:$safeVal;" else ""
         }
         val jsonVars = JSONObject(vars).toString()
-        doc.head().append("<style>:root{$cssVars}</style><script>window.__hyperframesVars=$jsonVars;</script>")
+            .replace("</", "<\\/")
+            .replace("\u2028", "\\u2028")
+            .replace("\u2029", "\\u2029")
+        doc.head().append(
+            "<style data-pi-vars=\"1\">:root{$cssVars}</style><script data-pi-vars=\"1\">window.__hyperframesVars=$jsonVars;</script>",
+        )
     }
 }

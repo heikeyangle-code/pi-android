@@ -188,11 +188,9 @@ internal fun ToolsScreen(
 
     fun saveCurrentAsDefault() {
         val activeNames = list.filter { it.active }.map { it.name }
-        if (activeNames.toSet() == DEFAULT_CORE_TOOLS.toSet() && activeNames.size == DEFAULT_CORE_TOOLS.size) {
-            store.remove("defaultTools")
-        } else {
-            store.write("defaultTools", JsonArray(activeNames.map { JsonPrimitive(it) }))
-        }
+        // Always persist an explicit defaultTools list (even when it equals the 4 core tools)
+        // so Pi SDK does not fall back to auto-enabling defaultActive extension tools like `studio`.
+        store.write("defaultTools", JsonArray(activeNames.map { JsonPrimitive(it) }))
         onSettingWritten("defaultTools")
         notice = tr(
             "已将当前启用的 ${activeNames.size} 个工具保存为新会话默认（defaultTools）。",
@@ -201,7 +199,7 @@ internal fun ToolsScreen(
     }
 
     fun resetToDefaultTools() {
-        store.remove("defaultTools")
+        store.write("defaultTools", JsonArray(DEFAULT_CORE_TOOLS.map { JsonPrimitive(it) }))
         onSettingWritten("defaultTools")
         val api = advanced()
         if (api != null) {
