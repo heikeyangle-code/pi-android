@@ -828,10 +828,11 @@ class StudioV4EngineTest {
         assertTrue("Steady tone must not emit false frame-0 onsets: ${res.onsetsMs}", res.onsetsMs.isEmpty())
 
         // Cross-origin subresource header checks
+        val localDomain = WebViewLocalMediaResponder.LOCAL_ASSET_DOMAIN
         assertFalse(WebViewLocalMediaResponder.isCrossOriginSubresource(null))
-        assertFalse(WebViewLocalMediaResponder.isCrossOriginSubresource(mapOf("Origin" to "https://studio.pi.local")))
-        assertFalse(WebViewLocalMediaResponder.isCrossOriginSubresource(mapOf("Referer" to "https://studio.pi.local/index.html")))
+        assertFalse(WebViewLocalMediaResponder.isCrossOriginSubresource(mapOf("Origin" to "https://$localDomain")))
+        assertFalse(WebViewLocalMediaResponder.isCrossOriginSubresource(mapOf("Referer" to "https://$localDomain/index.html")))
         assertTrue(WebViewLocalMediaResponder.isCrossOriginSubresource(mapOf("Origin" to "https://evil.example")))
-        assertTrue(WebViewLocalMediaResponder.isCrossOriginSubresource(mapOf("Referer" to "https://studio.pi.local.evil.example/")))
+        assertTrue(WebViewLocalMediaResponder.isCrossOriginSubresource(mapOf("Referer" to "https://$localDomain.evil.example/")))
     }
 }
