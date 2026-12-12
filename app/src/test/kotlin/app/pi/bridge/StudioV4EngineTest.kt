@@ -605,7 +605,7 @@ class StudioV4EngineTest {
         assertEquals(1280, outIr.width)
         assertEquals(720, outIr.height)
         assertEquals(4000L, outIr.durationMs)
-        assertEquals("/w/out.mp4", outIr.outputPath)
+        assertTrue(outIr.hasExplicitSize)
 
         // Variable injection escapes </script> and HTML tags, and does not break static promotion
         val varHtml = """
