@@ -1330,11 +1330,12 @@ class StudioV4EngineTest {
         assertEquals(1, ir.videoClips.size)
         val clip = ir.videoClips[0]
         // Wrapper rect parsed accurately into normalized coordinates
-        assertNotNull(clip.rect)
-        assertEquals(0.10f, clip.rect!!.x, 1e-3f)
-        assertEquals(0.10f, clip.rect!!.y, 1e-3f)
-        assertEquals(0.50f, clip.rect!!.w, 1e-3f)
-        assertEquals(0.50f, clip.rect!!.h, 1e-3f)
+        val rect = clip.rect
+        assertNotNull(rect)
+        assertEquals(0.10f, rect!!.x, 1e-3f)
+        assertEquals(0.10f, rect.y, 1e-3f)
+        assertEquals(0.50f, rect.w, 1e-3f)
+        assertEquals(0.50f, rect.h, 1e-3f)
         // GPU VideoStyleIr fields parsed accurately
         val st = clip.style
         assertFalse(st.isIdentity())
@@ -1392,14 +1393,26 @@ class StudioV4EngineTest {
             </body></html>
         """.trimIndent()
         val stripped = StudioTimelineIr.stripManagedMediaSrcForOverlay(raw, stripVideo = true, stripAudio = true)
-        assertFalse("Overlay HTML must not retain video src", stripped.contains("src=\"/sdcard/clip.mp4\""))
-        assertFalse("Overlay HTML must not retain poster", stripped.contains("poster="))
-        assertFalse("Overlay HTML must not retain <source> child", stripped.contains("<source"))
-        assertFalse("Overlay HTML must not retain audio src", stripped.contains("src=\"/sdcard/bgm.mp3\""))
-        assertTrue("Original src preserved in data-pi-original-src", stripped.contains("data-pi-original-src=\"/sdcard/clip.mp4\""))
-        assertTrue("DOM id/class/style preserved", stripped.contains("id=\"v1\"") && stripped.contains("class=\"hero\""))
-        assertTrue("Preload set to none", stripped.contains("preload=\"none\""))
-        assertTrue("Caption DOM preserved", stripped.contains("Title"))
+        val doc = org.jsoup.Jsoup.parse(stripped)
+        val videoEl = doc.selectFirst("video#v1")
+        assertNotNull("Video DOM node must remain in overlay HTML", videoEl)
+        assertFalse("Overlay <video> must not retain src attribute", videoEl!!.hasAttr("src"))
+        assertFalse("Overlay <video> must not retain poster attribute", videoEl.hasAttr("poster"))
+        assertFalse("Overlay <video> must not retain autoplay attribute", videoEl.hasAttr("autoplay"))
+        assertTrue("Overlay <video> must not retain <source> children", videoEl.select("source").isEmpty())
+        assertEquals("/sdcard/clip.mp4", videoEl.attr("data-pi-original-src"))
+        assertEquals("none", videoEl.attr("preload"))
+        assertTrue("Video class preserved", videoEl.hasClass("hero"))
+        assertTrue("Video inline style preserved", videoEl.attr("style").contains("width:100%"))
+
+        val audioEl = doc.selectFirst("audio#bgm")
+        assertNotNull("Audio DOM node must remain in overlay HTML", audioEl)
+        assertFalse("Overlay <audio> must not retain src attribute", audioEl!!.hasAttr("src"))
+        assertFalse("Overlay <audio> must not retain autoplay attribute", audioEl.hasAttr("autoplay"))
+        assertTrue("Overlay <audio> must not retain <source> children", audioEl.select("source").isEmpty())
+        assertEquals("/sdcard/bgm.mp3", audioEl.attr("data-pi-original-src"))
+        assertEquals("none", audioEl.attr("preload"))
+        assertEquals("Title", doc.selectFirst(".caption")?.text())
     }
 
     @Test
