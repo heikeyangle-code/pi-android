@@ -52,6 +52,55 @@ object StudioTimelineIr {
             .put("h", h.toDouble())
     }
 
+    enum class VideoObjectFit(val id: String) {
+        CONTAIN("contain"),
+        COVER("cover"),
+        FILL("fill"),
+    }
+
+    data class VideoStyleIr(
+        val objectFit: VideoObjectFit = VideoObjectFit.CONTAIN,
+        val objectPositionX: Float = 0.5f,
+        val objectPositionY: Float = 0.5f,
+        val translateXNorm: Float = 0f,
+        val translateYNorm: Float = 0f,
+        val scaleX: Float = 1f,
+        val scaleY: Float = 1f,
+        val rotateDeg: Float = 0f,
+        val opacity: Float = 1f,
+        val borderRadiusPx: Float = 0f,
+        val brightness: Float = 1f,
+        val contrast: Float = 1f,
+        val saturate: Float = 1f,
+        val grayscale: Float = 0f,
+        val sepia: Float = 0f,
+        val hasDynamicAnimation: Boolean = false,
+    ) {
+        fun hasTransform(): Boolean =
+            abs(translateXNorm) > 0.0005f ||
+                abs(translateYNorm) > 0.0005f ||
+                abs(scaleX - 1f) > 0.001f ||
+                abs(scaleY - 1f) > 0.001f ||
+                abs(rotateDeg) > 0.05f
+
+        fun hasFilter(): Boolean =
+            abs(brightness - 1f) > 0.002f ||
+                abs(contrast - 1f) > 0.002f ||
+                abs(saturate - 1f) > 0.002f ||
+                grayscale > 0.002f ||
+                sepia > 0.002f
+
+        fun isIdentity(): Boolean =
+            objectFit == VideoObjectFit.CONTAIN &&
+                abs(objectPositionX - 0.5f) < 0.002f &&
+                abs(objectPositionY - 0.5f) < 0.002f &&
+                !hasTransform() &&
+                abs(opacity - 1f) < 0.002f &&
+                borderRadiusPx <= 0.25f &&
+                !hasFilter() &&
+                !hasDynamicAnimation
+    }
+
     data class VideoClipIr(
         val id: String,
         val src: String,
@@ -69,6 +118,7 @@ object StudioTimelineIr {
         val fadeOutMs: Long = 0L,
         val rect: NormalizedRect? = null,
         val zIndex: Int = 0,
+        val style: VideoStyleIr = VideoStyleIr(),
     )
 
     data class AudioTrackIr(
@@ -143,7 +193,7 @@ object StudioTimelineIr {
             fun feed(s: String) = md.update(s.toByteArray(Charsets.UTF_8))
             feed("$compositionId|$width|$height|$fps|$durationMs|$container|$videoMime|$audioMime|$quality|$bitrate|$audioBitrate|$targetSizeMb|$backgroundColorArgb|$hasHtmlGraphics|$htmlIsStaticPromotable|$staticHtmlFadeInMs|$staticHtmlFadeOutMs|")
             for (c in videoClips) {
-                feed("V:${c.id}:${c.src}:${c.isImage}:${c.timelineStartMs}:${c.inMs}:${c.outMs}:${c.durationMs}:${c.speed}:${c.hasAudio}:${c.volume}:${c.fadeInMs}:${c.fadeOutMs}:${c.rect}:${c.zIndex}|")
+                feed("V:${c.id}:${c.src}:${c.isImage}:${c.timelineStartMs}:${c.inMs}:${c.outMs}:${c.durationMs}:${c.speed}:${c.hasAudio}:${c.volume}:${c.fadeInMs}:${c.fadeOutMs}:${c.rect}:${c.zIndex}:${c.style}|")
             }
             for (a in audioTracks) {
                 feed("A:${a.id}:${a.src}:${a.timelineStartMs}:${a.inMs}:${a.outMs}:${a.durationMs}:${a.volume}:${a.fadeInMs}:${a.fadeOutMs}:${a.loop}:${a.autoDuck}:${a.duckDb}:${a.duckWindowsMs}|")
@@ -294,7 +344,9 @@ object StudioTimelineIr {
             sceneCursor = max(sceneCursor, startMs + durMs)
         }
 
-        // Extract <video> elements for Media3 hardware decode (supports parent .clip inheritance)
+        // Extract <video> elements for Media3 hardware decode (supports parent .clip inheritance + full CSS/GPU style)
+        val combinedStylesheetCss = doc.select("style:not([data-pi-vars=1])").joinToString("\n") { it.data() }
+        val combinedScriptsText = doc.select("script:not([data-pi-vars=1])").joinToString("\n") { it.data() }
         val videoClips = ArrayList<VideoClipIr>()
         for ((idx, el) in doc.select("video").withIndex()) {
             val src = el.attr("src").ifBlank { el.selectFirst("source")?.attr("src").orEmpty() }.trim()
@@ -344,19 +396,22 @@ object StudioTimelineIr {
             val vol = rawVolAttr.toFloatOrNull()?.coerceIn(0f, 3.98f) ?: 1f
             val fadeIn = parseDurationMs(el.attr("data-fade-in")) ?: 0L
             val fadeOut = parseDurationMs(el.attr("data-fade-out")) ?: 0L
-            val rect = parseElementRect(el, authoredW, authoredH)
             val zIdx = el.attr("data-z").toIntOrNull() ?: 0
-            val videoInlineStyle = el.attr("style").lowercase(Locale.US)
-            val parentInlineStyle = el.parent()?.takeIf { it != compRoot && it.children().size == 1 }?.attr("style")?.lowercase(Locale.US).orEmpty()
-            val hasVideoCssTransform = Regex("""\b(transform|filter|clip-path)\s*:""").containsMatchIn(videoInlineStyle) ||
-                Regex("""\b(transform|filter|clip-path)\s*:""").containsMatchIn(parentInlineStyle)
-            if (hasVideoCssTransform || (rect != null && !rect.isFullFrame())) {
+            val (rect, videoStyle, unsupportedCssProps) = parseVideoCssStyleAndRect(
+                el = el,
+                compRoot = compRoot,
+                stylesheetsCss = combinedStylesheetCss,
+                scriptsText = combinedScriptsText,
+                authoredW = authoredW,
+                authoredH = authoredH,
+            )
+            if (unsupportedCssProps.isNotEmpty()) {
                 issues.add(
                     LintIssue(
                         severity = "warning",
-                        rule = "video-css-transform-note",
-                        message = "<video id=\"${el.id().ifBlank { "video_$idx" }}\"> 由 Media3 硬件全屏解码，CSS transform/filter/clip-path 仅作用于 HTML 叠加层而不会直接缩放/移动底层视频画面。",
-                        fix = "请保持底层 <video> 全屏铺满，并把动画/遮罩/边框卡片放在独立的兄弟 HTML 叠加层元素上。",
+                        rule = "video-unsupported-css-effect",
+                        message = "<video id=\"${el.id().ifBlank { "video_$idx" }}\"> 使用了 Media3 GPU 着色器暂未直接执行的 CSS 属性：${unsupportedCssProps.joinToString(", ")}（object-fit / rect / transform / opacity / border-radius / brightness / contrast / saturate / grayscale / sepia 已由硬件 GPU 原生支持）。",
+                        fix = "建议改用 border-radius、opacity、transform 或标准滤镜，或把复杂遮罩放到独立 HTML 叠加层元素上。",
                     ),
                 )
             }
@@ -378,6 +433,7 @@ object StudioTimelineIr {
                     fadeOutMs = fadeOut,
                     rect = rect,
                     zIndex = zIdx,
+                    style = videoStyle,
                 ),
             )
             if (durMs != null) declaredDurMs = max(declaredDurMs, startMs + durMs)
@@ -692,6 +748,7 @@ object StudioTimelineIr {
                     fadeOutMs = obj.optLong("fadeOutMs", 0L).coerceAtLeast(0L),
                     rect = parseRectJson(obj.optJSONObject("rect")),
                     zIndex = obj.optInt("zIndex", 0),
+                    style = parseVideoStyleJson(obj, width, height),
                 )
                 videoClips.add(clip)
                 cursorMs = max(cursorMs, clip.timelineStartMs + (durMs ?: 3000L))
@@ -918,21 +975,389 @@ object StudioTimelineIr {
         )
     }
 
-    private fun parseElementRect(el: Element, authoredW: Int, authoredH: Int): NormalizedRect? {
-        val style = el.attr("style")
-        if (style.isBlank()) return null
-        fun extractRatio(prop: String, denom: Int): Float? {
-            val regex = Regex("""\b$prop\s*:\s*([0-9.]+)(px|%)""", RegexOption.IGNORE_CASE)
-            val m = regex.find(style) ?: return null
-            val num = m.groupValues[1].toFloatOrNull()?.takeIf { it.isFinite() } ?: return null
-            val unit = m.groupValues[2].lowercase(Locale.US)
-            return if (unit == "%") (num / 100f).coerceIn(0f, 1f) else (num / denom.coerceAtLeast(1).toFloat()).coerceIn(0f, 1f)
+    private fun parseVideoStyleJson(obj: JSONObject, canvasW: Int, canvasH: Int): VideoStyleIr {
+        val styleObj = obj.optJSONObject("style")
+        val rawFit = (optNonNullString(obj, "objectFit") ?: optNonNullString(styleObj, "objectFit")).orEmpty().lowercase(Locale.US)
+        val fit = when (rawFit) {
+            "cover" -> VideoObjectFit.COVER
+            "fill", "stretch" -> VideoObjectFit.FILL
+            else -> VideoObjectFit.CONTAIN
         }
-        val x = extractRatio("left", authoredW) ?: return null
-        val y = extractRatio("top", authoredH) ?: return null
-        val w = extractRatio("width", authoredW) ?: 1f
-        val h = extractRatio("height", authoredH) ?: 1f
+        val posStr = optNonNullString(obj, "objectPosition") ?: optNonNullString(styleObj, "objectPosition")
+        val (posX, posY) = parseObjectPosition(posStr)
+        val rawTransformCss = optNonNullString(obj, "transform") ?: optNonNullString(styleObj, "transform")
+        var (tx, ty, sx, sy, rot) = parseCssTransform(rawTransformCss, canvasW, canvasH)
+        val explicitScale = obj.optDouble("scale", Double.NaN).takeIf { it.isFinite() && it > 0.0 }?.toFloat()
+            ?: styleObj?.optDouble("scale", Double.NaN)?.takeIf { it.isFinite() && it > 0.0 }?.toFloat()
+        if (explicitScale != null) {
+            sx *= explicitScale
+            sy *= explicitScale
+        }
+        obj.optDouble("scaleX", Double.NaN).takeIf { it.isFinite() && it != 0.0 }?.toFloat()?.let { sx = it }
+        obj.optDouble("scaleY", Double.NaN).takeIf { it.isFinite() && it != 0.0 }?.toFloat()?.let { sy = it }
+        obj.optDouble("translateX", Double.NaN).takeIf { it.isFinite() }?.toFloat()?.let { tx += it }
+        obj.optDouble("translateY", Double.NaN).takeIf { it.isFinite() }?.toFloat()?.let { ty += it }
+        obj.optDouble("rotate", obj.optDouble("rotation", Double.NaN)).takeIf { it.isFinite() }?.toFloat()?.let { rot += it }
+        val opacity = (obj.optDouble("opacity", styleObj?.optDouble("opacity", 1.0) ?: 1.0))
+            .takeIf { it.isFinite() }?.toFloat()?.coerceIn(0f, 1f) ?: 1f
+        val borderRadiusPx = (obj.optDouble("borderRadius", styleObj?.optDouble("borderRadius", 0.0) ?: 0.0))
+            .takeIf { it.isFinite() }?.toFloat()?.coerceAtLeast(0f) ?: 0f
+        val filterStr = optNonNullString(obj, "filter") ?: optNonNullString(styleObj, "filter")
+        val (br, co, sa, gr, se, _) = parseCssFilter(filterStr)
+        return VideoStyleIr(
+            objectFit = fit,
+            objectPositionX = posX,
+            objectPositionY = posY,
+            translateXNorm = tx,
+            translateYNorm = ty,
+            scaleX = sx,
+            scaleY = sy,
+            rotateDeg = rot,
+            opacity = opacity,
+            borderRadiusPx = borderRadiusPx,
+            brightness = br,
+            contrast = co,
+            saturate = sa,
+            grayscale = gr,
+            sepia = se,
+        )
+    }
+
+    private data class ParsedTransform(
+        val txNorm: Float = 0f,
+        val tyNorm: Float = 0f,
+        val sx: Float = 1f,
+        val sy: Float = 1f,
+        val rotateDeg: Float = 0f,
+    )
+
+    private data class ParsedFilter(
+        val brightness: Float = 1f,
+        val contrast: Float = 1f,
+        val saturate: Float = 1f,
+        val grayscale: Float = 0f,
+        val sepia: Float = 0f,
+        val unsupported: List<String> = emptyList(),
+    )
+
+    private val CSS_RULE_REGEX = Regex("""([^{}@]+)\{([^{}]*)\}""")
+    private val CSS_COMMENT_REGEX = Regex("""/\*[\s\S]*?\*/""")
+
+    private fun extractCssDeclarationsForElement(
+        el: Element,
+        stylesheetsCss: String,
+    ): LinkedHashMap<String, String> {
+        val props = LinkedHashMap<String, String>()
+        fun applyBlock(block: String) {
+            for (rawDecl in block.split(';')) {
+                val colon = rawDecl.indexOf(':')
+                if (colon <= 0) continue
+                val key = rawDecl.substring(0, colon).trim().lowercase(Locale.US)
+                val value = rawDecl.substring(colon + 1).replace("!important", "", ignoreCase = true).trim()
+                if (key.isNotEmpty() && value.isNotEmpty()) {
+                    props[key] = value
+                }
+            }
+        }
+        if (stylesheetsCss.isNotBlank()) {
+            val cleanedCss = CSS_COMMENT_REGEX.replace(stylesheetsCss, "")
+            val tag = el.tagName().lowercase(Locale.US)
+            val id = el.id().trim()
+            val classes = el.classNames()
+            // Match simple tag / class / id / descendant selectors in document cascade order
+            for (m in CSS_RULE_REGEX.findAll(cleanedCss)) {
+                val selectors = m.groupValues[1].split(',')
+                val body = m.groupValues[2]
+                val matched = selectors.any { selRaw ->
+                    val sel = selRaw.trim()
+                    if (sel.isEmpty() || sel.contains(':')) return@any false
+                    val tail = sel.substringAfterLast(' ').substringAfterLast('>').trim()
+                    if (tail.isEmpty()) return@any false
+                    val idMatch = Regex("""#([A-Za-z0-9_-]+)""").find(tail)?.groupValues?.get(1)
+                    val classMatches = Regex("""\.([A-Za-z0-9_-]+)""").findAll(tail).map { it.groupValues[1] }.toList()
+                    val tagMatch = Regex("""^([A-Za-z][A-Za-z0-9-]*)""").find(tail)?.groupValues?.get(1)?.lowercase(Locale.US)
+                    val okTag = tagMatch == null || tagMatch == tag
+                    val okId = idMatch == null || (id.isNotEmpty() && id == idMatch)
+                    val okClasses = classMatches.all { it in classes }
+                    val hasAnyToken = tagMatch != null || idMatch != null || classMatches.isNotEmpty()
+                    hasAnyToken && okTag && okId && okClasses
+                }
+                if (matched) applyBlock(body)
+            }
+        }
+        val inline = el.attr("style")
+        if (inline.isNotBlank()) applyBlock(inline)
+        return props
+    }
+
+    private fun parseLengthRatio(raw: String?, denom: Int): Float? {
+        val s = raw?.trim()?.lowercase(Locale.US) ?: return null
+        if (s == "0") return 0f
+        val m = Regex("""^(-?[0-9.]+)(px|%|vw|vh)$""").find(s) ?: return null
+        val num = m.groupValues[1].toFloatOrNull()?.takeIf { it.isFinite() } ?: return null
+        return when (m.groupValues[2]) {
+            "%", "vw", "vh" -> num / 100f
+            else -> num / denom.coerceAtLeast(1).toFloat()
+        }
+    }
+
+    private fun parseLengthPx(raw: String?, denom: Int): Float? {
+        val s = raw?.trim()?.lowercase(Locale.US) ?: return null
+        if (s == "0") return 0f
+        val m = Regex("""^(-?[0-9.]+)(px|%)$""").find(s) ?: return null
+        val num = m.groupValues[1].toFloatOrNull()?.takeIf { it.isFinite() } ?: return null
+        return if (m.groupValues[2] == "%") (num / 100f) * denom.coerceAtLeast(1).toFloat() else num
+    }
+
+    private fun parseObjectPosition(raw: String?): Pair<Float, Float> {
+        if (raw.isNullOrBlank()) return 0.5f to 0.5f
+        val tokens = raw.trim().lowercase(Locale.US).split(Regex("""\s+""")).filter { it.isNotEmpty() }
+        if (tokens.isEmpty()) return 0.5f to 0.5f
+        fun parseAxis(tok: String, horizontal: Boolean): Float = when (tok) {
+            "left" -> 0f
+            "right" -> 1f
+            "top" -> 0f
+            "bottom" -> 1f
+            "center" -> 0.5f
+            else -> {
+                if (tok.endsWith("%")) {
+                    (tok.removeSuffix("%").toFloatOrNull()?.div(100f) ?: 0.5f).coerceIn(0f, 1f)
+                } else {
+                    if (horizontal) 0.5f else 0.5f
+                }
+            }
+        }
+        val x = parseAxis(tokens[0], true)
+        val y = if (tokens.size >= 2) parseAxis(tokens[1], false) else when (tokens[0]) {
+            "top" -> 0f
+            "bottom" -> 1f
+            else -> 0.5f
+        }
+        return x to y
+    }
+
+    private fun parseCssTransform(raw: String?, canvasW: Int, canvasH: Int): ParsedTransform {
+        if (raw.isNullOrBlank() || raw.equals("none", ignoreCase = true)) return ParsedTransform()
+        var tx = 0f
+        var ty = 0f
+        var sx = 1f
+        var sy = 1f
+        var rot = 0f
+        val fnRegex = Regex("""([a-zA-Z0-9_-]+)\s*\(([^)]*)\)""")
+        for (m in fnRegex.findAll(raw)) {
+            val fn = m.groupValues[1].lowercase(Locale.US)
+            val args = m.groupValues[2].split(',').map { it.trim() }.filter { it.isNotEmpty() }
+            if (args.isEmpty()) continue
+            when (fn) {
+                "translate", "translate3d" -> {
+                    parseLengthRatio(args[0], canvasW)?.let { tx += it }
+                    if (args.size >= 2) parseLengthRatio(args[1], canvasH)?.let { ty += it }
+                }
+                "translatex" -> parseLengthRatio(args[0], canvasW)?.let { tx += it }
+                "translatey" -> parseLengthRatio(args[0], canvasH)?.let { ty += it }
+                "scale", "scale3d" -> {
+                    val a = args[0].toFloatOrNull()?.takeIf { it.isFinite() }
+                    val b = args.getOrNull(1)?.toFloatOrNull()?.takeIf { it.isFinite() } ?: a
+                    if (a != null) sx *= a
+                    if (b != null) sy *= b
+                }
+                "scalex" -> args[0].toFloatOrNull()?.takeIf { it.isFinite() }?.let { sx *= it }
+                "scaley" -> args[0].toFloatOrNull()?.takeIf { it.isFinite() }?.let { sy *= it }
+                "rotate", "rotatez" -> {
+                    val s = args[0].lowercase(Locale.US)
+                    val deg = when {
+                        s.endsWith("deg") -> s.removeSuffix("deg").toFloatOrNull()
+                        s.endsWith("rad") -> s.removeSuffix("rad").toFloatOrNull()?.let { Math.toDegrees(it.toDouble()).toFloat() }
+                        s.endsWith("turn") -> s.removeSuffix("turn").toFloatOrNull()?.let { it * 360f }
+                        else -> s.toFloatOrNull()
+                    }
+                    if (deg != null && deg.isFinite()) rot += deg
+                }
+            }
+        }
+        return ParsedTransform(tx, ty, sx, sy, rot)
+    }
+
+    private fun parseCssFilter(raw: String?): ParsedFilter {
+        if (raw.isNullOrBlank() || raw.equals("none", ignoreCase = true)) return ParsedFilter()
+        var brightness = 1f
+        var contrast = 1f
+        var saturate = 1f
+        var grayscale = 0f
+        var sepia = 0f
+        val unsupported = ArrayList<String>()
+        fun parseFactor(s: String, defaultVal: Float): Float {
+            val clean = s.trim()
+            return if (clean.endsWith("%")) {
+                (clean.removeSuffix("%").toFloatOrNull()?.div(100f) ?: defaultVal).coerceAtLeast(0f)
+            } else {
+                (clean.toFloatOrNull() ?: defaultVal).coerceAtLeast(0f)
+            }
+        }
+        val fnRegex = Regex("""([a-zA-Z0-9_-]+)\s*\(([^)]*)\)""")
+        for (m in fnRegex.findAll(raw)) {
+            val fn = m.groupValues[1].lowercase(Locale.US)
+            val arg = m.groupValues[2].trim()
+            when (fn) {
+                "brightness" -> brightness *= parseFactor(arg, 1f)
+                "contrast" -> contrast *= parseFactor(arg, 1f)
+                "saturate" -> saturate *= parseFactor(arg, 1f)
+                "grayscale" -> grayscale = max(grayscale, parseFactor(arg, 1f).coerceIn(0f, 1f))
+                "sepia" -> sepia = max(sepia, parseFactor(arg, 1f).coerceIn(0f, 1f))
+                else -> unsupported.add("filter:$fn")
+            }
+        }
+        return ParsedFilter(brightness, contrast, saturate, grayscale, sepia, unsupported)
+    }
+
+    private fun parseRectFromCssProps(props: Map<String, String>, authoredW: Int, authoredH: Int): NormalizedRect? {
+        val inset = props["inset"]?.trim()
+        if (inset == "0" || inset == "0px" || inset == "0%") {
+            return NormalizedRect(0f, 0f, 1f, 1f)
+        }
+        val left = parseLengthRatio(props["left"], authoredW)
+        val top = parseLengthRatio(props["top"], authoredH)
+        val right = parseLengthRatio(props["right"], authoredW)
+        val bottom = parseLengthRatio(props["bottom"], authoredH)
+        val width = parseLengthRatio(props["width"], authoredW)
+        val height = parseLengthRatio(props["height"], authoredH)
+
+        if (left == null && top == null && right == null && bottom == null && width == null && height == null) {
+            return null
+        }
+        val w = (width ?: if (left != null && right != null) (1f - left - right) else 1f).coerceIn(0.01f, 4f)
+        val h = (height ?: if (top != null && bottom != null) (1f - top - bottom) else 1f).coerceIn(0.01f, 4f)
+        val x = (left ?: if (right != null) (1f - right - w) else 0f).coerceIn(-2f, 2f)
+        val y = (top ?: if (bottom != null) (1f - bottom - h) else 0f).coerceIn(-2f, 2f)
         return NormalizedRect(x, y, w, h)
+    }
+
+    private fun parseVideoCssStyleAndRect(
+        el: Element,
+        compRoot: Element?,
+        stylesheetsCss: String,
+        scriptsText: String,
+        authoredW: Int,
+        authoredH: Int,
+    ): Triple<NormalizedRect?, VideoStyleIr, List<String>> {
+        val videoProps = extractCssDeclarationsForElement(el, stylesheetsCss)
+        val wrapper = el.parent()?.takeIf { it != compRoot && it.children().size == 1 }
+        val wrapperProps = if (wrapper != null) extractCssDeclarationsForElement(wrapper, stylesheetsCss) else emptyMap()
+
+        val videoRect = parseRectFromCssProps(videoProps, authoredW, authoredH)
+        val wrapperRect = parseRectFromCssProps(wrapperProps, authoredW, authoredH)
+        val rect = when {
+            wrapperRect != null && !wrapperRect.isFullFrame() -> wrapperRect
+            videoRect != null -> videoRect
+            else -> wrapperRect
+        }
+
+        val rawFit = (videoProps["object-fit"] ?: "").lowercase(Locale.US)
+        val objectFit = when (rawFit) {
+            "cover" -> VideoObjectFit.COVER
+            "fill" -> VideoObjectFit.FILL
+            else -> VideoObjectFit.CONTAIN
+        }
+        val (posX, posY) = parseObjectPosition(videoProps["object-position"])
+        val vTr = parseCssTransform(videoProps["transform"], authoredW, authoredH)
+        val wTr = parseCssTransform(wrapperProps["transform"], authoredW, authoredH)
+        val vOp = videoProps["opacity"]?.toFloatOrNull()?.takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 1f
+        val wOp = wrapperProps["opacity"]?.toFloatOrNull()?.takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 1f
+        val minDim = minOf(authoredW, authoredH)
+        val radiusPx = max(
+            parseLengthPx(videoProps["border-radius"]?.split(Regex("""\s+"""))?.firstOrNull(), minDim) ?: 0f,
+            parseLengthPx(wrapperProps["border-radius"]?.split(Regex("""\s+"""))?.firstOrNull(), minDim) ?: 0f,
+        ).coerceAtLeast(0f)
+
+        val vFilt = parseCssFilter(videoProps["filter"])
+        val wFilt = parseCssFilter(wrapperProps["filter"])
+        val unsupported = ArrayList<String>()
+        unsupported.addAll(vFilt.unsupported)
+        unsupported.addAll(wFilt.unsupported)
+        if (videoProps.containsKey("clip-path") || wrapperProps.containsKey("clip-path")) {
+            unsupported.add("clip-path")
+        }
+
+        val hasCssAnim = videoProps.containsKey("animation") || videoProps.containsKey("animation-name") ||
+            videoProps.containsKey("transition") || wrapperProps.containsKey("animation") ||
+            wrapperProps.containsKey("animation-name") || wrapperProps.containsKey("transition")
+        val idTokens = listOfNotNull(
+            el.id().takeIf { it.isNotBlank() },
+            wrapper?.id()?.takeIf { it.isNotBlank() },
+        )
+        val classTokens = (el.classNames() + wrapper?.classNames().orEmpty()).filter { it.isNotBlank() && it != "clip" }
+        val scriptTargetsVideo = scriptsText.isNotBlank() && (
+            Regex("""(?:gsap|querySelector|getElementById)[^\n;]*(?:video)""", RegexOption.IGNORE_CASE).containsMatchIn(scriptsText) ||
+                idTokens.any { tok -> scriptsText.contains("#$tok") || scriptsText.contains("'$tok'") || scriptsText.contains("\"$tok\"") } ||
+                classTokens.any { tok -> scriptsText.contains(".$tok") }
+            )
+        val hasDynamicAnimation = hasCssAnim || scriptTargetsVideo
+
+        val style = VideoStyleIr(
+            objectFit = objectFit,
+            objectPositionX = posX,
+            objectPositionY = posY,
+            translateXNorm = vTr.txNorm + wTr.txNorm,
+            translateYNorm = vTr.tyNorm + wTr.tyNorm,
+            scaleX = vTr.sx * wTr.sx,
+            scaleY = vTr.sy * wTr.sy,
+            rotateDeg = vTr.rotateDeg + wTr.rotateDeg,
+            opacity = (vOp * wOp).coerceIn(0f, 1f),
+            borderRadiusPx = radiusPx,
+            brightness = vFilt.brightness * wFilt.brightness,
+            contrast = vFilt.contrast * wFilt.contrast,
+            saturate = vFilt.saturate * wFilt.saturate,
+            grayscale = max(vFilt.grayscale, wFilt.grayscale),
+            sepia = max(vFilt.sepia, wFilt.sepia),
+            hasDynamicAnimation = hasDynamicAnimation,
+        )
+        return Triple(rect, style, unsupported.distinct())
+    }
+
+    /**
+     * Strips `src`, `poster`, and child `<source>` elements from Media3-managed `<video>` / `<audio>` tags
+     * before loading HTML into the offscreen WebView overlay. This prevents Chromium from wasting bandwidth,
+     * RAM, and hardware MediaCodec decoder slots decoding media that Media3 already decodes natively,
+     * while preserving every DOM node, class, id, and layout box for CSS selectors and live geometry tracking.
+     */
+    internal fun stripManagedMediaSrcForOverlay(
+        html: String,
+        stripVideo: Boolean = true,
+        stripAudio: Boolean = true,
+    ): String {
+        if (!stripVideo && !stripAudio) return html
+        val lower = html.lowercase(Locale.US)
+        val hasVideoTag = stripVideo && lower.contains("<video")
+        val hasAudioTag = stripAudio && lower.contains("<audio")
+        if (!hasVideoTag && !hasAudioTag) return html
+        val doc = Jsoup.parse(html)
+        doc.outputSettings().prettyPrint(false)
+        if (hasVideoTag) {
+            for (v in doc.select("video")) {
+                val orig = v.attr("src").trim()
+                if (orig.isNotEmpty() && !v.hasAttr("data-pi-original-src")) {
+                    v.attr("data-pi-original-src", orig)
+                }
+                v.removeAttr("src")
+                v.removeAttr("poster")
+                v.removeAttr("autoplay")
+                v.attr("preload", "none")
+                v.select("source").remove()
+            }
+        }
+        if (hasAudioTag) {
+            for (a in doc.select("audio")) {
+                val orig = a.attr("src").trim()
+                if (orig.isNotEmpty() && !a.hasAttr("data-pi-original-src")) {
+                    a.attr("data-pi-original-src", orig)
+                }
+                a.removeAttr("src")
+                a.removeAttr("autoplay")
+                a.attr("preload", "none")
+                a.select("source").remove()
+            }
+        }
+        return doc.outerHtml()
     }
 
     internal fun parseDurationMs(raw: String?): Long? {

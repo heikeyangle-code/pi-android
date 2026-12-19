@@ -89,13 +89,18 @@ test("buildStudioBody sets ONLY projectDir for directories, ONLY htmlPath for HT
 		assert.equal(dirBody.durationMs, 5000);
 		assert.equal(dirBody.useCache, false);
 
-		// 2. HTML target sets ONLY htmlPath
+		// 2. HTML target sets ONLY htmlPath (also accepts --time / --time-ms aliases for --at)
 		const htmlBody = await buildStudioBody(htmlFile, { at: "1500ms", codec: "h265", save: true });
 		assert.equal(htmlBody.htmlPath, htmlFile);
 		assert.equal(htmlBody.projectDir, undefined);
 		assert.equal(htmlBody.timeMs, 1500);
 		assert.equal(htmlBody.videoMime, "video/hevc");
 		assert.equal(htmlBody.saveToGallery, true);
+
+		const timeAliasBody = await buildStudioBody(htmlFile, { time: "2.5s" });
+		assert.equal(timeAliasBody.timeMs, 2500);
+		const timeMsAliasBody = await buildStudioBody(htmlFile, { "time-ms": "1200" });
+		assert.equal(timeMsAliasBody.timeMs, 1200);
 
 		// 3. JSON spec preserves relative htmlPath/projectDir AND CLI overrides JSON values
 		const specPath = join(dir, "spec.json");

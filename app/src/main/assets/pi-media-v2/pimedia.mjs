@@ -583,7 +583,7 @@ export async function buildStudioBody(target, flags, readFileFn = readFile) {
 	}
 
 	const rawTargetSize = flags["target-size-mb"] ?? flags["target-size"] ?? flags.targetSizeMb;
-	const rawAt = flags.at;
+	const rawAt = flags.at ?? flags.time ?? flags["time-ms"] ?? flags.timeMs;
 	const singleTimeMs =
 		rawAt !== undefined && !String(rawAt).includes(",")
 			? parseDurationMs(rawAt, "auto", "at")
@@ -1102,8 +1102,9 @@ export async function main(rawArgs = process.argv.slice(2)) {
 			return;
 		}
 		if (sub === "still" || sub === "pdf") {
-			if (sub === "still" && flags.at !== undefined && String(flags.at).includes(",")) {
-				const rawList = String(flags.at)
+			const rawMultiAt = flags.at ?? flags.time ?? flags["time-ms"] ?? flags.timeMs;
+			if (sub === "still" && rawMultiAt !== undefined && String(rawMultiAt).includes(",")) {
+				const rawList = String(rawMultiAt)
 					.split(",")
 					.map((s) => s.trim())
 					.filter(Boolean);

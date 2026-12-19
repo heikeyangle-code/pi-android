@@ -205,7 +205,8 @@ object StudioSmartPlanner {
         }
         if (ir.videoClips.any { c ->
                 abs(c.speed - 1f) > 0.01f ||
-                    (c.rect != null && !c.rect.isFullFrame())
+                    (c.rect != null && !c.rect.isFullFrame()) ||
+                    !c.style.isIdentity()
             }
         ) {
             return PassthroughDecision(false, false, false, "clip_has_video_effects")
