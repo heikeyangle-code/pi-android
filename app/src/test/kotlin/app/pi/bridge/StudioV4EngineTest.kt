@@ -1382,7 +1382,7 @@ class StudioV4EngineTest {
                 width = 1080,
                 height = 1920,
                 durationMs = 60_000L,
-                tier = StudioTimelineIr.RenderTier.TIER_2_HYBRID_WEBVIEW_OVERLAY,
+                tier = StudioTimelineIr.RenderTier.TIER_2_HYPERFRAMES_OES,
             ),
         )
     }
