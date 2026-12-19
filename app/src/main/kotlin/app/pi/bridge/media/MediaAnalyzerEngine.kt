@@ -115,6 +115,7 @@ object MediaAnalyzerEngine {
         onCancelAction: (((() -> Unit)?) -> Unit)? = null,
     ): AudioAnalysisReport {
         val appContext = context.applicationContext
+        validateClipRange(startMs, endMs)
         val uri = MediaPathResolver.resolveInputUri(appContext, source)
         val itemBuilder = MediaItem.Builder().setUri(uri)
         if (startMs >= 0L || endMs > 0L) {
@@ -302,6 +303,14 @@ object MediaAnalyzerEngine {
             sink.closeQuietly()
             runCatching { if (outputFile.exists()) outputFile.delete() }
             throw err
+        }
+    }
+
+    internal fun validateClipRange(startMs: Long, endMs: Long) {
+        if (startMs >= 0L && endMs > 0L && endMs <= startMs) {
+            throw DeviceActionException(
+                DeviceDenial(DeviceDenial.BAD_REQUEST, "无效时间范围：endMs($endMs) 必须大于 startMs($startMs)。"),
+            )
         }
     }
 
@@ -1504,6 +1513,7 @@ object MediaAnalyzerEngine {
         maxSamples: Int = 180,
     ): JSONObject {
         val appContext = context.applicationContext
+        validateClipRange(startMs, endMs)
         val uri = MediaPathResolver.resolveInputUri(appContext, source)
         val mimeGuess = runCatching { appContext.contentResolver.getType(uri) }.getOrNull()
         if (isLikelyImageSource(source, mimeGuess)) {
@@ -1671,60 +1681,12 @@ object MediaAnalyzerEngine {
             .setHdrMode(Composition.HDR_MODE_TONE_MAP_HDR_TO_SDR_USING_OPEN_GL)
             .build()
 
-        val latch = CountDownLatch(1)
-        val failure = AtomicReference<Throwable?>(null)
-        val activeTransformer = AtomicReference<Transformer?>(null)
-        val dummyOut = File(appContext.cacheDir, "pi_scan_${System.nanoTime()}.mp4")
         val startedNs = System.nanoTime()
-
-        analyzerHandler.post {
-            try {
-                val base = Transformer.Builder(appContext)
-                    .setLooper(analyzerThread.looper)
-                    .build()
-                val analyzer = ExperimentalAnalyzerModeFactory.buildAnalyzer(appContext, base)
-                    .buildUpon()
-                    .addListener(
-                        object : Transformer.Listener {
-                            override fun onCompleted(c: Composition, r: ExportResult) {
-                                activeTransformer.set(null)
-                                latch.countDown()
-                            }
-                            override fun onError(c: Composition, r: ExportResult, e: ExportException) {
-                                activeTransformer.set(null)
-                                failure.set(e)
-                                latch.countDown()
-                            }
-                        },
-                    )
-                    .build()
-                activeTransformer.set(analyzer)
-                analyzer.start(comp, dummyOut.absolutePath)
-            } catch (err: Throwable) {
-                activeTransformer.set(null)
-                failure.set(err)
-                latch.countDown()
-            }
-        }
-
-        try {
-            val ok = latch.await(180L, TimeUnit.SECONDS)
-            if (!ok) {
-                val cancelDone = CountDownLatch(1)
-                analyzerHandler.post {
-                    activeTransformer.getAndSet(null)?.let { runCatching { it.cancel() } }
-                    cancelDone.countDown()
-                }
-                cancelDone.await(3L, TimeUnit.SECONDS)
-                throw DeviceActionException(DeviceDenial(DeviceDenial.ERROR, "视频全帧扫描超时（180s）。", retryable = true))
-            }
-            failure.get()?.let { err ->
-                throw DeviceActionException(DeviceDenial(DeviceDenial.ERROR, "视频全帧扫描失败：${err.message ?: err.javaClass.simpleName}"))
-            }
-        } finally {
-            runCatching { if (dummyOut.exists()) dummyOut.delete() }
-        }
-
+        runAnalyzerComposition(
+            appContext = appContext,
+            composition = comp,
+            label = "视频全帧扫描",
+        )
         val elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedNs)
 
         // Sliding-window Z-score anomaly detection across mean(1), darkPct(5), brightPct(6), diff(7)

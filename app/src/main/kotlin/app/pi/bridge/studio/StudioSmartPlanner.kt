@@ -1,7 +1,6 @@
 package app.pi.bridge.studio
 
 import android.content.Context
-import android.media.MediaCodecList
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.net.Uri
@@ -205,8 +204,7 @@ object StudioSmartPlanner {
         }
         if (ir.videoClips.any { c ->
                 abs(c.speed - 1f) > 0.01f ||
-                    (c.rect != null && !c.rect.isFullFrame()) ||
-                    !c.style.isIdentity()
+                    (c.rect != null && !c.rect.isFullFrame())
             }
         ) {
             return PassthroughDecision(false, false, false, "clip_has_video_effects")
@@ -307,33 +305,19 @@ object StudioSmartPlanner {
         return StudioTimelineIr.RenderTier.TIER_1_MEDIA3_HARDWARE
     }
 
-    /** Probes hardware encoder max concurrent instances to safely scale parallel Tier-2 workers. */
+    /**
+     * Always uses a single Media3 hardware pipeline pass (`1` worker): multiple offscreen WebViews
+     * contend on Android's single UI main thread, multiply Chromium RAM, and risk mismatched
+     * MediaCodec SPS/PPS headers during blind transmux splicing.
+     */
+    @Suppress("UNUSED_PARAMETER")
     fun recommendParallelWorkers(
         videoMime: String,
         width: Int,
         height: Int,
         durationMs: Long,
         tier: StudioTimelineIr.RenderTier,
-    ): Int {
-        if (tier != StudioTimelineIr.RenderTier.TIER_2_HYPERFRAMES_OES || durationMs < 8_000L) return 1
-        val pixels = width.toLong() * height.toLong()
-        if (pixels > 3840L * 2160L) return 1
-        val maxSupported = runCatching {
-            val list = MediaCodecList(MediaCodecList.REGULAR_CODECS)
-            list.codecInfos
-                .filter { it.isEncoder && !it.name.startsWith("OMX.google.") && !it.name.startsWith("c2.android.") }
-                .filter { it.supportedTypes.any { t -> t.equals(videoMime, ignoreCase = true) } }
-                .maxOfOrNull { info ->
-                    val caps = info.getCapabilitiesForType(videoMime)
-                    caps.maxSupportedInstances
-                } ?: 1
-        }.getOrDefault(1)
-        return when {
-            maxSupported >= 6 && pixels <= 1920L * 1080L -> 3
-            maxSupported >= 4 -> 2
-            else -> 1
-        }
-    }
+    ): Int = 1
 
     fun plan(
         context: Context,

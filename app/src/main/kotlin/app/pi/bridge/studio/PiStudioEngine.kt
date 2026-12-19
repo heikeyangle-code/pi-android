@@ -5,11 +5,8 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
-import android.graphics.ColorMatrix
-import android.graphics.ColorMatrixColorFilter
 import android.graphics.Matrix
 import android.graphics.Paint
-import android.graphics.Path
 import android.graphics.PixelFormat
 import android.graphics.RectF
 import android.hardware.display.DisplayManager
@@ -67,7 +64,6 @@ import java.io.FileOutputStream
 import java.nio.ByteBuffer
 import java.util.Collections
 import java.util.Locale
-import java.util.concurrent.Callable
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.Semaphore
@@ -446,9 +442,8 @@ object PiStudioEngine {
 
     /**
      * Direct, zero-MediaCodec, zero-Muxer frame-accurate still compositor (<300ms):
-     * decodes active `<video>` / `<img>` clip(s) at `timeMs`, applies exact CSS `rect` / `object-fit` /
-     * `transform` / `border-radius` / `opacity` / `filter`, and composites the true-alpha HyperFrames
-     * HTML overlay on top with 100% visual parity to GPU `render`.
+     * decodes active `<video>` / `<img>` clip(s) at `timeMs` matching Media3 `LAYOUT_SCALE_TO_FIT`,
+     * and composites the true-alpha HyperFrames HTML overlay on top.
      */
     private fun renderDirectStillBitmap(
         context: Context,
@@ -461,7 +456,7 @@ object PiStudioEngine {
 
         // Pure HTML (no <video>): capture directly on opaque canvas
         if (hasHtml && !hasVideo) {
-            val (htmlBmp, _) = captureHtmlStillBitmap(
+            return captureHtmlStillBitmap(
                 context = context,
                 html = ir.assembledHtml,
                 baseDir = compiled.baseDir,
@@ -471,20 +466,16 @@ object PiStudioEngine {
                 outH = ir.height,
                 timeMs = timeMs,
                 transparentBg = false,
-                trackDynamicVideo = false,
             )
-            return htmlBmp
         }
 
         val canvasBmp = Bitmap.createBitmap(ir.width, ir.height, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(canvasBmp)
         canvas.drawColor(ir.backgroundColorArgb)
 
-        val trackDynamicVideo = hasHtml && hasVideo && ir.videoClips.any { it.style.hasDynamicAnimation }
         var htmlOverlayBmp: Bitmap? = null
-        var dynTelem: StudioGpuEffects.DynamicVideoTelemetry? = null
         if (hasHtml) {
-            val captured = captureHtmlStillBitmap(
+            htmlOverlayBmp = captureHtmlStillBitmap(
                 context = context,
                 html = ir.assembledHtml,
                 baseDir = compiled.baseDir,
@@ -494,10 +485,7 @@ object PiStudioEngine {
                 outH = ir.height,
                 timeMs = timeMs,
                 transparentBg = true,
-                trackDynamicVideo = trackDynamicVideo,
             )
-            htmlOverlayBmp = captured.first
-            dynTelem = captured.second
         }
 
         try {
@@ -509,40 +497,12 @@ object PiStudioEngine {
                     val rawBmp = decodeClipSourceBitmap(context, compiled.baseDir, clip, srcTimeMs)
                     if (rawBmp != null) {
                         try {
-                            val effectiveRect = if (trackDynamicVideo && dynTelem != null && dynTelem.active) {
-                                StudioTimelineIr.NormalizedRect(dynTelem.x, dynTelem.y, dynTelem.w, dynTelem.h)
-                            } else {
-                                clip.rect
-                            }
-                            val effectiveStyle = if (trackDynamicVideo && dynTelem != null && dynTelem.active) {
-                                clip.style.copy(
-                                    translateXNorm = 0f,
-                                    translateYNorm = 0f,
-                                    scaleX = 1f,
-                                    scaleY = 1f,
-                                    rotateDeg = dynTelem.rotateDeg,
-                                    opacity = dynTelem.opacity,
-                                    borderRadiusPx = dynTelem.radiusPx,
-                                    brightness = dynTelem.brightness,
-                                    contrast = dynTelem.contrast,
-                                    saturate = dynTelem.saturate,
-                                    grayscale = dynTelem.grayscale,
-                                    sepia = dynTelem.sepia,
-                                )
-                            } else {
-                                clip.style
-                            }
-                            val authoredScaleW = if (trackDynamicVideo && dynTelem != null && dynTelem.active) ir.width else ir.authoredWidth
-                            val authoredScaleH = if (trackDynamicVideo && dynTelem != null && dynTelem.active) ir.height else ir.authoredHeight
-                            drawStyledVideoBitmapToCanvas(
+                            drawClipBitmapFitToCanvas(
                                 canvas = canvas,
                                 srcBmp = rawBmp,
                                 canvasW = ir.width,
                                 canvasH = ir.height,
-                                authoredW = authoredScaleW,
-                                authoredH = authoredScaleH,
-                                rect = effectiveRect,
-                                style = effectiveStyle,
+                                rect = clip.rect,
                             )
                         } finally {
                             runCatching { if (!rawBmp.isRecycled) rawBmp.recycle() }
@@ -614,147 +574,25 @@ object PiStudioEngine {
         }
     }
 
-    private fun drawStyledVideoBitmapToCanvas(
+    /** Matches Media3 `Presentation.LAYOUT_SCALE_TO_FIT`: centered aspect-fit inside target box. */
+    private fun drawClipBitmapFitToCanvas(
         canvas: Canvas,
         srcBmp: Bitmap,
         canvasW: Int,
         canvasH: Int,
-        authoredW: Int,
-        authoredH: Int,
         rect: StudioTimelineIr.NormalizedRect?,
-        style: StudioTimelineIr.VideoStyleIr,
     ) {
         val effRect = rect ?: StudioTimelineIr.NormalizedRect()
         val boxL = effRect.x * canvasW
         val boxT = effRect.y * canvasH
         val boxW = (effRect.w * canvasW).coerceAtLeast(1f)
         val boxH = (effRect.h * canvasH).coerceAtLeast(1f)
-        val boxCx = boxL + boxW * 0.5f
-        val boxCy = boxT + boxH * 0.5f
-
-        val srcW = srcBmp.width.coerceAtLeast(1).toFloat()
-        val srcH = srcBmp.height.coerceAtLeast(1).toFloat()
-        val srcAspect = srcW / srcH
-        val boxAspect = boxW / boxH
-
-        val drawRect = RectF(boxL, boxT, boxL + boxW, boxT + boxH)
-        val srcRect = RectF(0f, 0f, srcW, srcH)
-        when (style.objectFit) {
-            StudioTimelineIr.VideoObjectFit.FILL -> Unit
-            StudioTimelineIr.VideoObjectFit.COVER -> {
-                if (srcAspect > boxAspect) {
-                    val visW = srcH * boxAspect
-                    val left = (srcW - visW) * style.objectPositionX
-                    srcRect.set(left, 0f, left + visW, srcH)
-                } else {
-                    val visH = srcW / boxAspect
-                    val top = (srcH - visH) * style.objectPositionY
-                    srcRect.set(0f, top, srcW, top + visH)
-                }
-            }
-            StudioTimelineIr.VideoObjectFit.CONTAIN -> {
-                if (srcAspect > boxAspect) {
-                    val usedH = boxW / srcAspect
-                    val top = boxT + (boxH - usedH) * style.objectPositionY
-                    drawRect.set(boxL, top, boxL + boxW, top + usedH)
-                } else {
-                    val usedW = boxH * srcAspect
-                    val left = boxL + (boxW - usedW) * style.objectPositionX
-                    drawRect.set(left, boxT, left + usedW, boxT + boxH)
-                }
-            }
+        val srcRect = RectF(0f, 0f, srcBmp.width.coerceAtLeast(1).toFloat(), srcBmp.height.coerceAtLeast(1).toFloat())
+        val dstBox = RectF(boxL, boxT, boxL + boxW, boxT + boxH)
+        val matrix = Matrix().apply {
+            setRectToRect(srcRect, dstBox, Matrix.ScaleToFit.CENTER)
         }
-
-        val radiusScale = min(
-            canvasW.toFloat() / authoredW.coerceAtLeast(1).toFloat(),
-            canvasH.toFloat() / authoredH.coerceAtLeast(1).toFloat(),
-        )
-        val radiusPx = (style.borderRadiusPx * radiusScale).coerceAtLeast(0f)
-
-        val saveCount = canvas.save()
-        try {
-            canvas.translate(style.translateXNorm * canvasW, style.translateYNorm * canvasH)
-            if (abs(style.rotateDeg) > 0.05f) {
-                canvas.rotate(style.rotateDeg, boxCx, boxCy)
-            }
-            if (abs(style.scaleX - 1f) > 0.001f || abs(style.scaleY - 1f) > 0.001f) {
-                canvas.scale(style.scaleX, style.scaleY, boxCx, boxCy)
-            }
-            val clipBox = RectF(boxL, boxT, boxL + boxW, boxT + boxH)
-            if (radiusPx > 0.25f) {
-                val clipPath = Path().apply {
-                    addRoundRect(clipBox, radiusPx, radiusPx, Path.Direction.CW)
-                }
-                canvas.clipPath(clipPath)
-            } else {
-                canvas.clipRect(clipBox)
-            }
-
-            val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
-                alpha = (style.opacity.coerceIn(0f, 1f) * 255f).roundToInt().coerceIn(0, 255)
-                if (style.hasFilter()) {
-                    colorFilter = ColorMatrixColorFilter(buildCssFilterColorMatrix(style))
-                }
-            }
-            val matrix = Matrix().apply {
-                setRectToRect(srcRect, drawRect, Matrix.ScaleToFit.FILL)
-            }
-            canvas.drawBitmap(srcBmp, matrix, paint)
-        } finally {
-            canvas.restoreToCount(saveCount)
-        }
-    }
-
-    private fun buildCssFilterColorMatrix(style: StudioTimelineIr.VideoStyleIr): ColorMatrix {
-        val cm = ColorMatrix()
-        if (abs(style.brightness - 1f) > 0.002f) {
-            val b = style.brightness
-            cm.postConcat(
-                ColorMatrix(
-                    floatArrayOf(
-                        b, 0f, 0f, 0f, 0f,
-                        0f, b, 0f, 0f, 0f,
-                        0f, 0f, b, 0f, 0f,
-                        0f, 0f, 0f, 1f, 0f,
-                    ),
-                ),
-            )
-        }
-        if (abs(style.contrast - 1f) > 0.002f) {
-            val c = style.contrast
-            val t = (1f - c) * 127.5f
-            cm.postConcat(
-                ColorMatrix(
-                    floatArrayOf(
-                        c, 0f, 0f, 0f, t,
-                        0f, c, 0f, 0f, t,
-                        0f, 0f, c, 0f, t,
-                        0f, 0f, 0f, 1f, 0f,
-                    ),
-                ),
-            )
-        }
-        if (abs(style.saturate - 1f) > 0.002f) {
-            cm.postConcat(ColorMatrix().apply { setSaturation(style.saturate) })
-        }
-        if (style.grayscale > 0.002f) {
-            cm.postConcat(ColorMatrix().apply { setSaturation((1f - style.grayscale).coerceIn(0f, 1f)) })
-        }
-        if (style.sepia > 0.002f) {
-            val s = style.sepia.coerceIn(0f, 1f)
-            val inv = 1f - s
-            cm.postConcat(
-                ColorMatrix(
-                    floatArrayOf(
-                        inv + s * 0.393f, s * 0.769f, s * 0.189f, 0f, 0f,
-                        s * 0.349f, inv + s * 0.686f, s * 0.168f, 0f, 0f,
-                        s * 0.272f, s * 0.534f, inv + s * 0.131f, 0f, 0f,
-                        0f, 0f, 0f, 1f, 0f,
-                    ),
-                ),
-            )
-        }
-        return cm
+        canvas.drawBitmap(srcBmp, matrix, Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG))
     }
 
     private fun extractFrameFromRenderedFile(videoFile: File, timeMs: Long): Bitmap? {
@@ -781,8 +619,7 @@ object PiStudioEngine {
         outH: Int,
         timeMs: Long,
         transparentBg: Boolean = false,
-        trackDynamicVideo: Boolean = false,
-    ): Pair<Bitmap, StudioGpuEffects.DynamicVideoTelemetry?> {
+    ): Bitmap {
         PiWebViewBootstrap.ensureWholeDocumentDraw()
         if (!webViewSemaphore.tryAcquire(20, TimeUnit.SECONDS)) {
             throw DeviceActionException(DeviceDenial(DeviceDenial.ERROR, "静帧渲染队列繁忙，请稍后重试。", stage = "still"))
@@ -793,7 +630,6 @@ object PiStudioEngine {
         val capturedCwd = MediaPathResolver.currentRequestCwd()
         val latch = CountDownLatch(1)
         val bmpRef = AtomicReference<Bitmap?>(null)
-        val dynTelemRef = AtomicReference<StudioGpuEffects.DynamicVideoTelemetry?>(null)
         val errRef = AtomicReference<Throwable?>(null)
         val wvRef = AtomicReference<WebView?>(null)
         val presRef = AtomicReference<android.app.Presentation?>(null)
@@ -812,7 +648,6 @@ object PiStudioEngine {
             renderW = outW,
             renderH = outH,
             transparentBg = transparentBg,
-            trackDynamicVideo = trackDynamicVideo,
         )
         val baseUrl = "https://${WebViewLocalMediaResponder.LOCAL_ASSET_DOMAIN}${WebViewLocalMediaResponder.LOCAL_ASSET_PREFIX}index.html"
 
@@ -938,8 +773,7 @@ object PiStudioEngine {
                             fun seekAndGrab() {
                                 if (disposed.get()) return
                                 wv.evaluateJavascript("window.__piStudioSeek ? window.__piStudioSeek($timeMs) : '1';") { rawRes ->
-                                    val (statusCode, telem) = StudioGpuEffects.parseSeekResultPayload(rawRes)
-                                    if (telem != null) dynTelemRef.set(telem)
+                                    val statusCode = rawRes?.trim()?.removeSurrounding("\"")?.toIntOrNull() ?: 1
                                     fun grabNow() {
                                         if (disposed.get()) return
                                         wv.invalidate()
@@ -1062,9 +896,8 @@ object PiStudioEngine {
             errRef.get()?.let {
                 throw DeviceActionException(DeviceDenial(DeviceDenial.ERROR, "静帧渲染失败：${it.message}", stage = "still"))
             }
-            val bmp = bmpRef.get()
+            return bmpRef.get()
                 ?: throw DeviceActionException(DeviceDenial(DeviceDenial.ERROR, "静帧渲染未生成图像。", stage = "still"))
-            return bmp to dynTelemRef.get()
         } finally {
             disposed.set(true)
             mainHandler.removeCallbacksAndMessages(callbackToken)
@@ -1171,7 +1004,7 @@ object PiStudioEngine {
                     val activity = PiActivityTracker.currentActivity()
                     val dm = appContext.getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager
                     var usePresentation = false
-                    var hostContext: Context = appContext
+                    var hostContext: Context = StudioGpuEffects.create160DpiContext(appContext)
                     var vd: VirtualDisplay? = null
 
                     if (activity != null && !activity.isFinishing && !activity.isDestroyed && dm != null) {
@@ -1197,6 +1030,7 @@ object PiStudioEngine {
 
                     val wv = WebView(hostContext).apply {
                         setBackgroundColor(options.backgroundColor)
+                        if (!usePresentation) setInitialScale(100)
                         settings.javaScriptEnabled = true
                         settings.domStorageEnabled = true
                         settings.allowFileAccess = false
@@ -1230,6 +1064,15 @@ object PiStudioEngine {
                             return WebViewLocalMediaResponder.intercept(appContext, req, baseDir, allowLocalMedia = true, requestCwd = capturedCwd)
                         }
 
+                        override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean {
+                            errRef.compareAndSet(null, IllegalStateException("WebView render process exited during PDF capture"))
+                            if (view != null && wvRef.compareAndSet(view, null)) {
+                                runCatching { view.destroy() }
+                            }
+                            readyLatch.countDown()
+                            return true
+                        }
+
                         override fun onPageCommitVisible(view: WebView?, url: String?) {
                             postMainDelayed(900L) { triggerMeasure() }
                         }
@@ -1254,6 +1097,7 @@ object PiStudioEngine {
                             presRef.set(null)
                             runCatching { vdRef.getAndSet(null)?.release() }
                             runCatching { readerRef.getAndSet(null)?.close() }
+                            wv.setInitialScale(100)
                             wv.measure(
                                 View.MeasureSpec.makeMeasureSpec(viewportW, View.MeasureSpec.EXACTLY),
                                 View.MeasureSpec.makeMeasureSpec(1600, View.MeasureSpec.EXACTLY),
@@ -1414,48 +1258,21 @@ object PiStudioEngine {
                         }
                     }
 
-                    val canParallelSplit = !previewMode &&
-                        container in setOf(PiMuxerFactory.OutputContainer.MP4, PiMuxerFactory.OutputContainer.FMP4) &&
-                        ir.targetSizeMb == null &&
-                        plan.parallelWorkers > 1 &&
-                        plan.tier == StudioTimelineIr.RenderTier.TIER_2_HYPERFRAMES_OES &&
-                        ir.videoClips.isEmpty() &&
-                        ir.durationMs >= 8_000L &&
-                        verifyTimesMs.isEmpty()
-
-                    var capturedVerify: List<StudioGpuEffects.InPipelineFrameTapEffect.CapturedFrame> = emptyList()
-                    var workersUsed = 1
                     val runtimeWarnings = ArrayList<String>()
-
-                    if (canParallelSplit) {
-                        workersUsed = plan.parallelWorkers
-                        job.updateProgress(5, "parallel_encode_x$workersUsed")
-                        executeParallelTier3Render(
-                            context = appContext,
-                            ir = ir,
-                            plan = plan,
-                            baseDir = compiled.baseDir,
-                            container = container,
-                            outFile = outFile,
-                            workers = workersUsed,
-                            job = job,
-                            tempFiles = tempFiles,
-                        )
-                    } else {
-                        job.updateProgress(5, plan.tier.id)
-                        capturedVerify = executeSinglePassRender(
-                            context = appContext,
-                            ir = ir,
-                            plan = plan,
-                            baseDir = compiled.baseDir,
-                            container = container,
-                            outFile = outFile,
-                            verifyTimesMs = verifyTimesMs,
-                            job = job,
-                            tempFiles = tempFiles,
-                            runtimeWarnings = runtimeWarnings,
-                        )
-                    }
+                    job.updateProgress(5, plan.tier.id)
+                    val capturedVerify = executeSinglePassRender(
+                        context = appContext,
+                        ir = ir,
+                        plan = plan,
+                        baseDir = compiled.baseDir,
+                        container = container,
+                        outFile = outFile,
+                        verifyTimesMs = verifyTimesMs,
+                        job = job,
+                        tempFiles = tempFiles,
+                        runtimeWarnings = runtimeWarnings,
+                    )
+                    val workersUsed = 1
 
                     if (useCache && container == PiMuxerFactory.OutputContainer.MP4 && outFile.isFile && outFile.length() > 1024L) {
                         StudioSegmentCache.store(appContext, plan.segmentFingerprint, outFile)
@@ -1725,91 +1542,24 @@ object PiStudioEngine {
         return capturedByReq.values.sortedBy { it.requestedMs }
     }
 
-    private fun executeParallelTier3Render(
-        context: Context,
-        ir: StudioTimelineIr.TimelineIr,
-        plan: StudioSmartPlanner.ExecutionPlan,
-        baseDir: File?,
-        container: PiMuxerFactory.OutputContainer,
-        outFile: File,
-        workers: Int,
-        job: MediaJobManager.JobHandle,
-        tempFiles: MutableList<File>,
-    ) {
-        val totalMs = ir.durationMs.coerceAtLeast(1000L)
-        val chunkMs = totalMs / workers
-        val segmentFiles = (0 until workers).map { idx ->
-            File(context.cacheDir, "studio_seg_${job.id}_$idx.mp4").also { tempFiles.add(it) }
+    /**
+     * Resolves a clip's actual timeline duration using explicit duration -> trimmed `outMs - inMs` ->
+     * probed media duration before falling back to 3s (images/unprobed), preventing bogus black-screen
+     * trailing padding when a video clip >3s omits explicit `durationMs`.
+     */
+    internal fun effectiveClipDurationMs(
+        clip: StudioTimelineIr.VideoClipIr,
+        probe: StudioSmartPlanner.StreamProbe?,
+    ): Long {
+        if (clip.durationMs != null && clip.durationMs > 0L) return clip.durationMs
+        val speed = clip.speed.coerceIn(0.25f, 8f).toDouble()
+        if (clip.outMs != null && clip.outMs > clip.inMs) {
+            return ((clip.outMs - clip.inMs) / speed).roundToLong().coerceAtLeast(1L)
         }
-        val pool = Executors.newFixedThreadPool(workers) { r ->
-            Thread({
-                runCatching { android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND) }
-                r.run()
-            }, "PiStudioSegWorker").apply { isDaemon = true }
+        if (probe != null && probe.valid && probe.durationMs > 0L) {
+            return ((probe.durationMs - clip.inMs).coerceAtLeast(1L) / speed).roundToLong().coerceAtLeast(1L)
         }
-        try {
-            val futures = (0 until workers).map { idx ->
-                val segStart = idx * chunkMs
-                val segDur = if (idx == workers - 1) totalMs - segStart else chunkMs
-                val segOut = segmentFiles[idx]
-                val segIr = ir.copy(audioTracks = emptyList(), durationMs = segDur)
-                pool.submit(
-                    Callable {
-                        executeSinglePassRender(
-                            context = context,
-                            ir = segIr,
-                            plan = plan,
-                            baseDir = baseDir,
-                            container = PiMuxerFactory.OutputContainer.MP4,
-                            outFile = segOut,
-                            verifyTimesMs = emptyList(),
-                            job = job,
-                            tempFiles = tempFiles,
-                            segmentOffsetMs = segStart,
-                            segmentDurationMs = segDur,
-                        )
-                    },
-                )
-            }
-            for (f in futures) f.get()
-        } finally {
-            pool.shutdownNow()
-        }
-
-        job.updateProgress(85, "lossless_splice")
-        val seqBuilder = EditedMediaItemSequence.Builder(setOf(C.TRACK_TYPE_VIDEO))
-        for (segFile in segmentFiles) {
-            seqBuilder.addItem(
-                EditedMediaItem.Builder(MediaItem.fromUri(Uri.fromFile(segFile)))
-                    .setRemoveAudio(true)
-                    .build(),
-            )
-        }
-        val sequences = ArrayList<EditedMediaItemSequence>()
-        sequences.add(seqBuilder.build())
-        appendAudioTrackSequences(context, ir, baseDir, sequences)
-
-        val spliceComp = Composition.Builder(sequences).build()
-        val splicePlan = plan.copy(
-            tier = StudioTimelineIr.RenderTier.TIER_0_PASSTHROUGH,
-            passthrough = StudioSmartPlanner.PassthroughDecision(
-                canTransmuxVideo = true,
-                canTransmuxAudio = ir.audioTracks.isEmpty(),
-                canSmartTrim = false,
-                reason = "parallel_segment_splice",
-            ),
-        )
-        runTransformerSync(
-            context = context,
-            composition = spliceComp,
-            ir = ir,
-            plan = splicePlan,
-            container = container,
-            outFile = outFile,
-            job = job,
-            progressMin = 86,
-            progressMax = 99,
-        )
+        return 3000L
     }
 
     private fun constantSpeedProvider(speed: Float): SpeedProvider {
@@ -1861,10 +1611,7 @@ object PiStudioEngine {
             }
 
             val clipAudioProcs = ArrayList<AudioProcessor>()
-            val clipDur = clip.durationMs
-                ?: effOutMs?.let { ((it - clip.inMs) / clip.speed).roundToLong().coerceAtLeast(0L) }
-                ?: probe?.durationMs?.let { ((it - clip.inMs).coerceAtLeast(0L) / clip.speed).roundToLong() }
-                ?: 0L
+            val clipDur = effectiveClipDurationMs(clip, probe)
 
             val sourceHasAudio = probe == null || !probe.valid || probe.hasAudio
             val keepAudio = !forceRemoveAudio && clip.hasAudio && !clip.isImage && sourceHasAudio
@@ -1890,29 +1637,8 @@ object PiStudioEngine {
             if (!clip.isImage && abs(clip.speed - 1f) > 0.01f) {
                 editedBuilder.setSpeed(constantSpeedProvider(clip.speed))
             }
-            val clipVideoEffects = ArrayList<Effect>()
-            val hasHtmlOverlay = ir.hasHtmlGraphics && ir.assembledHtml != null
-            val dynamicVideoTrackedInOverlay = hasHtmlOverlay && ir.videoClips.any { it.style.hasDynamicAnimation }
-            val needsClipGpuStyle = !isPassthrough && !container.isAudioOnly && (
-                (clip.rect != null && !clip.rect.isFullFrame()) ||
-                    !clip.style.isIdentity()
-                )
-            if (needsClipGpuStyle) {
-                clipVideoEffects.add(
-                    StudioGpuEffects.VideoClipTransformGlEffect(
-                        outputWidth = ir.width,
-                        outputHeight = ir.height,
-                        authoredWidth = ir.authoredWidth,
-                        authoredHeight = ir.authoredHeight,
-                        rect = clip.rect,
-                        style = clip.style,
-                        backgroundColorArgb = ir.backgroundColorArgb,
-                        applyRectAndTransform = !dynamicVideoTrackedInOverlay,
-                    ),
-                )
-            }
-            if (clipAudioProcs.isNotEmpty() || clipVideoEffects.isNotEmpty()) {
-                editedBuilder.setEffects(Effects(clipAudioProcs, clipVideoEffects))
+            if (clipAudioProcs.isNotEmpty()) {
+                editedBuilder.setEffects(Effects(clipAudioProcs, emptyList()))
             }
             return editedBuilder.build()
         }
@@ -1935,10 +1661,7 @@ object PiStudioEngine {
                     mBuilder.setClippingConfiguration(cfg.build())
                 }
                 val procs = ArrayList<AudioProcessor>()
-                val clipDur = clip.durationMs
-                    ?: effOutMs?.let { ((it - clip.inMs) / clip.speed).roundToLong().coerceAtLeast(0L) }
-                    ?: probe?.durationMs?.let { ((it - clip.inMs).coerceAtLeast(0L) / clip.speed).roundToLong() }
-                    ?: 0L
+                val clipDur = effectiveClipDurationMs(clip, probe)
                 val gainProc = StudioGpuEffects.StudioAudioGainFadeProcessor(
                     volume = clip.volume,
                     fadeInMs = clip.fadeInMs,
@@ -1981,9 +1704,9 @@ object PiStudioEngine {
                 }
                 val hasGapsOrImages = sortedClipPairs.any { it.first.isImage } || run {
                     var c = 0L
-                    val innerGap = sortedClipPairs.any { (clip, _) ->
+                    val innerGap = sortedClipPairs.any { (clip, probe) ->
                         val gap = clip.timelineStartMs - c
-                        c = max(c, clip.timelineStartMs + (clip.durationMs ?: 3000L))
+                        c = max(c, clip.timelineStartMs + effectiveClipDurationMs(clip, probe))
                         gap > 16L
                     }
                     innerGap || (ir.durationMs - c > 50L)
@@ -2019,7 +1742,7 @@ object PiStudioEngine {
                         cursorMs += gapMs
                     }
                     videoSeq.addItem(buildEditedVideoClip(clip = clip, probe = probe, forceRemoveAudio = decoupleAudio))
-                    cursorMs += clip.durationMs ?: 3000L
+                    cursorMs += effectiveClipDurationMs(clip, probe)
                 }
                 // Pad trailing canvas if explicit composition duration exceeds the last video clip.
                 val trailingMs = ir.durationMs - cursorMs
@@ -2079,7 +1802,6 @@ object PiStudioEngine {
             )
 
             if (ir.hasHtmlGraphics && ir.assembledHtml != null) {
-                val trackDynamicVideo = ir.videoClips.isNotEmpty() && ir.videoClips.any { it.style.hasDynamicAnimation }
                 globalVideoEffects.add(
                     StudioGpuEffects.WebViewOesCompositeEffect(
                         html = ir.assembledHtml,
@@ -2092,8 +1814,6 @@ object PiStudioEngine {
                         staticFadeInMs = ir.staticHtmlFadeInMs,
                         staticFadeOutMs = ir.staticHtmlFadeOutMs,
                         transparentBackground = ir.videoClips.isNotEmpty(),
-                        trackDynamicVideo = trackDynamicVideo,
-                        backgroundColorArgb = ir.backgroundColorArgb,
                     ),
                 )
             }

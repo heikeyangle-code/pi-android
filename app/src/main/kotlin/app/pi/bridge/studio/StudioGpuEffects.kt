@@ -55,24 +55,19 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicIntegerArray
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.abs
-import kotlin.math.cos
 import kotlin.math.min
 import kotlin.math.roundToInt
-import kotlin.math.sin
 
 /**
  * Pi Media Architecture v4 — Native Hardware GPU Primitives:
- * 1. [VideoClipTransformGlEffect]: Single-pass hardware GPU shader executing `<video>` CSS
- *    `object-fit`, `object-position`, `rect` (PiP / split-screen), `transform` (`translate`/`scale`/`rotate`),
- *    anti-aliased SDF `border-radius`, `opacity`, and `filter` (`brightness`/`contrast`/`saturate`/`grayscale`/`sepia`).
- * 2. [WebViewOesCompositeEffect]: Deterministic System WebView overlay with:
+ * 1. [WebViewOesCompositeEffect]: Deterministic System WebView overlay with:
  *    - Hardware zero-copy VirtualDisplay OES path for opaque HTML/WebGL compositions.
  *    - Guaranteed true-alpha ARGB_8888 `GL_TEXTURE_2D` path (`GLUtils.texSubImage2D`) for transparent
  *      overlays over `<video>` (immune to SurfaceFlinger opaque VirtualDisplay and OEM `Surface.lockCanvas` RGBX bugs).
- *    - Unchanged-frame skip fast path + live animated `<video>` GPU geometry/filter sync.
- *    - Main-Looper `Handler` timers (`Message.obtain`) so detached offscreen WebViews NEVER hang!
- * 3. [InPipelineFrameTapEffect]: Zero-extra-pass GPU framebuffer tap for `verifyFrames`.
- * 4. [StudioAudioGainFadeProcessor]: Sample-accurate Media3 PCM audio gain, fade-in/out, and ducking.
+ *    - Unchanged-frame skip fast path when overlay DOM/animations are static between frames.
+ *    - Main-Looper `Handler` timers (`Message.obtain`) so detached offscreen WebViews NEVER hang.
+ * 2. [InPipelineFrameTapEffect]: Zero-extra-pass GPU framebuffer tap for `verifyFrames`.
+ * 3. [StudioAudioGainFadeProcessor]: Sample-accurate Media3 PCM audio gain, fade-in/out, and ducking.
  */
 @OptIn(UnstableApi::class)
 object StudioGpuEffects {
@@ -84,102 +79,6 @@ varying vec2 vTexSamplingCoord;
 void main() {
     gl_Position = aFramePosition;
     vTexSamplingCoord = aFramePosition.xy * 0.5 + 0.5;
-}
-"""
-
-    private const val VIDEO_TRANSFORM_FRAG_SHADER = """
-#version 100
-#ifdef GL_FRAGMENT_PRECISION_HIGH
-precision highp float;
-#else
-precision mediump float;
-#endif
-uniform sampler2D uTexSampler;
-uniform vec2 uCanvasSize;
-uniform float uSrcAspect;
-uniform vec4 uBoxRect;
-uniform vec2 uTranslatePx;
-uniform vec2 uScale;
-uniform vec2 uSinCos;
-uniform float uFitMode;
-uniform vec2 uObjPos;
-uniform float uBorderRadiusPx;
-uniform float uOpacity;
-uniform vec4 uFilter1;
-uniform float uSepia;
-uniform vec4 uBgColor;
-varying vec2 vTexSamplingCoord;
-
-vec3 applyCssFilters(vec3 rgb) {
-    rgb *= uFilter1.x;
-    rgb = (rgb - 0.5) * uFilter1.y + 0.5;
-    float luma = dot(rgb, vec3(0.2126, 0.7152, 0.0722));
-    rgb = mix(vec3(luma), rgb, uFilter1.z);
-    rgb = mix(rgb, vec3(luma), uFilter1.w);
-    vec3 sep = vec3(
-        dot(rgb, vec3(0.393, 0.769, 0.189)),
-        dot(rgb, vec3(0.349, 0.686, 0.168)),
-        dot(rgb, vec3(0.272, 0.534, 0.131))
-    );
-    rgb = mix(rgb, sep, uSepia);
-    return clamp(rgb, 0.0, 1.0);
-}
-
-void main() {
-    vec2 px = vec2(vTexSamplingCoord.x * uCanvasSize.x, (1.0 - vTexSamplingCoord.y) * uCanvasSize.y);
-    vec2 boxPos = vec2(uBoxRect.x * uCanvasSize.x, uBoxRect.y * uCanvasSize.y);
-    vec2 boxSize = max(vec2(uBoxRect.z * uCanvasSize.x, uBoxRect.w * uCanvasSize.y), vec2(1.0));
-    vec2 boxCenter = boxPos + boxSize * 0.5;
-
-    vec2 d = px - (boxCenter + uTranslatePx);
-    vec2 unrot = vec2(d.x * uSinCos.y + d.y * uSinCos.x, -d.x * uSinCos.x + d.y * uSinCos.y);
-    vec2 safeScale = vec2(
-        abs(uScale.x) < 0.0001 ? 0.0001 : uScale.x,
-        abs(uScale.y) < 0.0001 ? 0.0001 : uScale.y
-    );
-    vec2 localPx = unrot / safeScale;
-
-    vec2 halfSize = boxSize * 0.5;
-    float r = clamp(uBorderRadiusPx, 0.0, min(halfSize.x, halfSize.y));
-    vec2 q = abs(localPx) - (halfSize - vec2(r));
-    float sdf = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
-    float mask = 1.0 - smoothstep(-0.75, 0.75, sdf);
-
-    vec2 boxUv = (localPx / boxSize) + 0.5;
-    float boxAspect = boxSize.x / max(boxSize.y, 1.0);
-    vec2 srcTopUv = boxUv;
-
-    if (uFitMode > 1.5) {
-        srcTopUv = boxUv;
-    } else if (uFitMode > 0.5) {
-        if (uSrcAspect > boxAspect) {
-            float visW = boxAspect / max(uSrcAspect, 0.0001);
-            srcTopUv.x = (1.0 - visW) * uObjPos.x + boxUv.x * visW;
-        } else {
-            float visH = uSrcAspect / max(boxAspect, 0.0001);
-            srcTopUv.y = (1.0 - visH) * uObjPos.y + boxUv.y * visH;
-        }
-    } else {
-        if (uSrcAspect > boxAspect) {
-            float usedH = boxAspect / max(uSrcAspect, 0.0001);
-            float offY = (1.0 - usedH) * uObjPos.y;
-            srcTopUv.y = (boxUv.y - offY) / max(usedH, 0.0001);
-        } else {
-            float usedW = uSrcAspect / max(boxAspect, 0.0001);
-            float offX = (1.0 - usedW) * uObjPos.x;
-            srcTopUv.x = (boxUv.x - offX) / max(usedW, 0.0001);
-        }
-        if (srcTopUv.x < 0.0 || srcTopUv.x > 1.0 || srcTopUv.y < 0.0 || srcTopUv.y > 1.0) {
-            mask = 0.0;
-        }
-    }
-
-    vec2 glUv = vec2(clamp(srcTopUv.x, 0.0, 1.0), 1.0 - clamp(srcTopUv.y, 0.0, 1.0));
-    vec4 tex = texture2D(uTexSampler, glUv);
-    vec3 graded = applyCssFilters(tex.rgb);
-    float a = clamp(mask * uOpacity, 0.0, 1.0);
-    vec3 outRgb = mix(uBgColor.rgb, graded, a);
-    gl_FragColor = vec4(outRgb, 1.0);
 }
 """
 
@@ -197,56 +96,10 @@ uniform sampler2D uOverlay2dSampler;
 uniform mat4 uOverlayMatrix;
 uniform float uOverlayAlpha;
 uniform float uUse2dOverlay;
-uniform float uDynActive;
-uniform vec2 uCanvasSize;
-uniform vec4 uDynBoxRect;
-uniform vec2 uDynSinCos;
-uniform float uDynRadiusPx;
-uniform float uDynOpacity;
-uniform vec4 uDynFilter1;
-uniform float uDynSepia;
-uniform vec4 uDynBgColor;
 varying vec2 vTexSamplingCoord;
 
-vec3 applyDynFilters(vec3 rgb) {
-    rgb *= uDynFilter1.x;
-    rgb = (rgb - 0.5) * uDynFilter1.y + 0.5;
-    float luma = dot(rgb, vec3(0.2126, 0.7152, 0.0722));
-    rgb = mix(vec3(luma), rgb, uDynFilter1.z);
-    rgb = mix(rgb, vec3(luma), uDynFilter1.w);
-    vec3 sep = vec3(
-        dot(rgb, vec3(0.393, 0.769, 0.189)),
-        dot(rgb, vec3(0.349, 0.686, 0.168)),
-        dot(rgb, vec3(0.272, 0.534, 0.131))
-    );
-    rgb = mix(rgb, sep, uDynSepia);
-    return clamp(rgb, 0.0, 1.0);
-}
-
 void main() {
-    vec4 base;
-    if (uDynActive > 0.5) {
-        vec2 px = vec2(vTexSamplingCoord.x * uCanvasSize.x, (1.0 - vTexSamplingCoord.y) * uCanvasSize.y);
-        vec2 boxPos = vec2(uDynBoxRect.x * uCanvasSize.x, uDynBoxRect.y * uCanvasSize.y);
-        vec2 boxSize = max(vec2(uDynBoxRect.z * uCanvasSize.x, uDynBoxRect.w * uCanvasSize.y), vec2(1.0));
-        vec2 boxCenter = boxPos + boxSize * 0.5;
-        vec2 d = px - boxCenter;
-        vec2 localPx = vec2(d.x * uDynSinCos.y + d.y * uDynSinCos.x, -d.x * uDynSinCos.x + d.y * uDynSinCos.y);
-        vec2 halfSize = boxSize * 0.5;
-        float r = clamp(uDynRadiusPx, 0.0, min(halfSize.x, halfSize.y));
-        vec2 q = abs(localPx) - (halfSize - vec2(r));
-        float sdf = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
-        float mask = 1.0 - smoothstep(-0.75, 0.75, sdf);
-        vec2 boxUv = (localPx / boxSize) + 0.5;
-        vec2 glUv = vec2(clamp(boxUv.x, 0.0, 1.0), 1.0 - clamp(boxUv.y, 0.0, 1.0));
-        vec4 sampled = texture2D(uTexSampler, glUv);
-        vec3 graded = applyDynFilters(sampled.rgb);
-        float va = clamp(mask * uDynOpacity, 0.0, 1.0);
-        base = vec4(mix(uDynBgColor.rgb, graded, va), 1.0);
-    } else {
-        base = texture2D(uTexSampler, vTexSamplingCoord);
-    }
-
+    vec4 base = texture2D(uTexSampler, vTexSamplingCoord);
     vec4 ov;
     if (uUse2dOverlay > 0.5) {
         vec2 ovUv2d = vec2(vTexSamplingCoord.x, 1.0 - vTexSamplingCoord.y);
@@ -290,104 +143,6 @@ void main() {
         return texId
     }
 
-    private fun argbToFloatArray(argb: Int): FloatArray = floatArrayOf(
-        Color.red(argb) / 255f,
-        Color.green(argb) / 255f,
-        Color.blue(argb) / 255f,
-        Color.alpha(argb) / 255f,
-    )
-
-    // ----------------------------------------- Native GPU Per-Clip Video CSS Transform Effect ----
-
-    class VideoClipTransformGlEffect(
-        private val outputWidth: Int,
-        private val outputHeight: Int,
-        private val authoredWidth: Int,
-        private val authoredHeight: Int,
-        private val rect: StudioTimelineIr.NormalizedRect?,
-        private val style: StudioTimelineIr.VideoStyleIr,
-        private val backgroundColorArgb: Int = 0xFF000000.toInt(),
-        private val applyRectAndTransform: Boolean = true,
-    ) : GlEffect {
-
-        override fun toGlShaderProgram(context: Context, useHdr: Boolean): GlShaderProgram {
-            val outW = outputWidth.coerceIn(64, 4096)
-            val outH = outputHeight.coerceIn(64, 4096)
-            val radiusScale = min(
-                outW.toFloat() / authoredWidth.coerceAtLeast(1).toFloat(),
-                outH.toFloat() / authoredHeight.coerceAtLeast(1).toFloat(),
-            )
-            val effRect = if (applyRectAndTransform) (rect ?: StudioTimelineIr.NormalizedRect()) else StudioTimelineIr.NormalizedRect()
-            val txPx = if (applyRectAndTransform) style.translateXNorm * outW else 0f
-            val tyPx = if (applyRectAndTransform) style.translateYNorm * outH else 0f
-            val sx = if (applyRectAndTransform) style.scaleX else 1f
-            val sy = if (applyRectAndTransform) style.scaleY else 1f
-            val rad = if (applyRectAndTransform) Math.toRadians(style.rotateDeg.toDouble()) else 0.0
-            val sinRot = sin(rad).toFloat()
-            val cosRot = cos(rad).toFloat()
-            val fitMode = when (style.objectFit) {
-                StudioTimelineIr.VideoObjectFit.CONTAIN -> 0f
-                StudioTimelineIr.VideoObjectFit.COVER -> 1f
-                StudioTimelineIr.VideoObjectFit.FILL -> 2f
-            }
-            val radiusPx = if (applyRectAndTransform) (style.borderRadiusPx * radiusScale).coerceAtLeast(0f) else 0f
-            val opacity = if (applyRectAndTransform) style.opacity.coerceIn(0f, 1f) else 1f
-            val f1 = if (applyRectAndTransform) {
-                floatArrayOf(style.brightness, style.contrast, style.saturate, style.grayscale)
-            } else {
-                floatArrayOf(1f, 1f, 1f, 0f)
-            }
-            val sepia = if (applyRectAndTransform) style.sepia else 0f
-            val bgColor = argbToFloatArray(backgroundColorArgb)
-
-            return object : BaseGlShaderProgram(useHdr, 1) {
-                private val program = GlProgram(VERTEX_SHADER, VIDEO_TRANSFORM_FRAG_SHADER).apply {
-                    setBufferAttribute(
-                        "aFramePosition",
-                        GlUtil.getNormalizedCoordinateBounds(),
-                        GlUtil.HOMOGENEOUS_COORDINATE_VECTOR_SIZE,
-                    )
-                }
-                private var srcAspect = outW.toFloat() / outH.toFloat()
-
-                override fun configure(inputWidth: Int, inputHeight: Int): Size {
-                    srcAspect = inputWidth.coerceAtLeast(1).toFloat() / inputHeight.coerceAtLeast(1).toFloat()
-                    return Size(outW, outH)
-                }
-
-                override fun drawFrame(inputTexId: Int, presentationTimeUs: Long) {
-                    try {
-                        program.use()
-                        program.setSamplerTexIdUniform("uTexSampler", inputTexId, 0)
-                        program.setFloatsUniform("uCanvasSize", floatArrayOf(outW.toFloat(), outH.toFloat()))
-                        program.setFloatUniform("uSrcAspect", srcAspect)
-                        program.setFloatsUniform("uBoxRect", floatArrayOf(effRect.x, effRect.y, effRect.w, effRect.h))
-                        program.setFloatsUniform("uTranslatePx", floatArrayOf(txPx, tyPx))
-                        program.setFloatsUniform("uScale", floatArrayOf(sx, sy))
-                        program.setFloatsUniform("uSinCos", floatArrayOf(sinRot, cosRot))
-                        program.setFloatUniform("uFitMode", fitMode)
-                        program.setFloatsUniform("uObjPos", floatArrayOf(style.objectPositionX, style.objectPositionY))
-                        program.setFloatUniform("uBorderRadiusPx", radiusPx)
-                        program.setFloatUniform("uOpacity", opacity)
-                        program.setFloatsUniform("uFilter1", f1)
-                        program.setFloatUniform("uSepia", sepia)
-                        program.setFloatsUniform("uBgColor", bgColor)
-                        program.bindAttributesAndUniforms()
-                        GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
-                        GlUtil.checkGlError()
-                    } catch (err: Exception) {
-                        throw VideoFrameProcessingException("VideoClipTransformGlEffect draw failed: ${err.message}", err)
-                    }
-                }
-
-                override fun release() {
-                    super.release()
-                    runCatching { program.delete() }
-                }
-            }
-        }
-    }
-
     // ----------------------------------------- Zero-Copy WebView OES + True-Alpha 2D Overlay ----
 
     internal fun create160DpiContext(ctx: Context): Context = runCatching {
@@ -396,50 +151,6 @@ void main() {
         }
         ctx.createConfigurationContext(cfg)
     }.getOrDefault(ctx)
-
-    internal data class DynamicVideoTelemetry(
-        val active: Boolean = false,
-        val x: Float = 0f,
-        val y: Float = 0f,
-        val w: Float = 1f,
-        val h: Float = 1f,
-        val rotateDeg: Float = 0f,
-        val radiusPx: Float = 0f,
-        val opacity: Float = 1f,
-        val brightness: Float = 1f,
-        val contrast: Float = 1f,
-        val saturate: Float = 1f,
-        val grayscale: Float = 0f,
-        val sepia: Float = 0f,
-    )
-
-    internal fun parseSeekResultPayload(rawJsResult: String?): Pair<Int, DynamicVideoTelemetry?> {
-        if (rawJsResult.isNullOrBlank()) return 1 to null
-        val cleaned = rawJsResult.trim().removeSurrounding("\"")
-        val pipe = cleaned.indexOf('|')
-        val codeStr = if (pipe >= 0) cleaned.substring(0, pipe) else cleaned
-        val code = codeStr.toIntOrNull() ?: 1
-        if (pipe < 0) return code to null
-        val parts = cleaned.substring(pipe + 1).split(',')
-        if (parts.size < 12) return code to null
-        fun f(i: Int, def: Float): Float = parts[i].toFloatOrNull()?.takeIf { it.isFinite() } ?: def
-        val telem = DynamicVideoTelemetry(
-            active = true,
-            x = f(0, 0f),
-            y = f(1, 0f),
-            w = f(2, 1f).coerceAtLeast(0.001f),
-            h = f(3, 1f).coerceAtLeast(0.001f),
-            rotateDeg = f(4, 0f),
-            radiusPx = f(5, 0f).coerceAtLeast(0f),
-            opacity = f(6, 1f).coerceIn(0f, 1f),
-            brightness = f(7, 1f).coerceAtLeast(0f),
-            contrast = f(8, 1f).coerceAtLeast(0f),
-            saturate = f(9, 1f).coerceAtLeast(0f),
-            grayscale = f(10, 0f).coerceIn(0f, 1f),
-            sepia = f(11, 0f).coerceIn(0f, 1f),
-        )
-        return code to telem
-    }
 
     class WebViewOesCompositeEffect(
         private val html: String,
@@ -452,15 +163,12 @@ void main() {
         private val staticFadeInMs: Long = 0L,
         private val staticFadeOutMs: Long = 0L,
         private val transparentBackground: Boolean = true,
-        private val trackDynamicVideo: Boolean = false,
-        private val backgroundColorArgb: Int = 0xFF000000.toInt(),
         private val requestCwd: String? = MediaPathResolver.currentRequestCwd(),
     ) : GlEffect {
 
         override fun toGlShaderProgram(context: Context, useHdr: Boolean): GlShaderProgram {
             val appContext = context.applicationContext
             val capturedCwd = requestCwd ?: MediaPathResolver.currentRequestCwd()
-            val bgColorFloats = argbToFloatArray(backgroundColorArgb)
             return object : BaseGlShaderProgram(useHdr, 2) {
                 private val mainHandler = Handler(Looper.getMainLooper())
                 private val callbackToken = Any()
@@ -484,8 +192,9 @@ void main() {
                     android.opengl.Matrix.setIdentityM(this, 0)
                 }
                 private val frameAvailable = AtomicBoolean(false)
+                @Suppress("PLATFORM_CLASS_MAPPED_TO_KOTLIN")
                 private val frameLock = Object()
-                private val bitmapLock = Object()
+                private val bitmapLock = Any()
                 private var overlayBitmap: Bitmap? = null
                 private var overlayCanvas: Canvas? = null
                 private var overlayTexUploadedW = 0
@@ -495,7 +204,6 @@ void main() {
                 private val webViewRef = AtomicReference<WebView?>(null)
                 private val virtualDisplayRef = AtomicReference<VirtualDisplay?>(null)
                 private val presentationRef = AtomicReference<android.app.Presentation?>(null)
-                private val latestDynVideo = AtomicReference(DynamicVideoTelemetry())
                 private var useBitmapAlphaOverlay = false
                 private var initialized = false
                 private var staticPainted = false
@@ -570,7 +278,6 @@ void main() {
                         renderW = w,
                         renderH = h,
                         transparentBg = transparentBackground,
-                        trackDynamicVideo = trackDynamicVideo,
                     )
 
                     fun signalReady() {
@@ -822,10 +529,7 @@ void main() {
                         }
                         val js = "window.__piStudioSeek ? window.__piStudioSeek($targetMs) : '1';"
                         wv.evaluateJavascript(js) { rawRes ->
-                            val (statusCode, dynTelem) = parseSeekResultPayload(rawRes)
-                            if (dynTelem != null) {
-                                latestDynVideo.set(dynTelem)
-                            }
+                            val statusCode = rawRes?.trim()?.removeSurrounding("\"")?.toIntOrNull() ?: 1
                             if (statusCode == 3 && (overlayTexUploadedW > 0 || !useBitmapAlphaOverlay)) {
                                 // Overlay DOM/animations did not change since previous frame — zero-cost GPU reuse!
                                 unchangedRef.set(true)
@@ -888,7 +592,7 @@ void main() {
                     val localMs = (presentationTimeUs / 1000L).coerceAtLeast(0L)
                     val globalMs = localMs + timeOffsetMs
 
-                    if (staticSinglePaint && !trackDynamicVideo) {
+                    if (staticSinglePaint) {
                         if (!staticPainted) {
                             waitJsFrame(globalMs)
                             staticPainted = true
@@ -908,9 +612,6 @@ void main() {
                         }
                     }
 
-                    val dyn = if (trackDynamicVideo) latestDynVideo.get() else DynamicVideoTelemetry()
-                    val dynRad = Math.toRadians(dyn.rotateDeg.toDouble())
-
                     try {
                         program.use()
                         program.setSamplerTexIdUniform("uTexSampler", inputTexId, 0)
@@ -919,15 +620,6 @@ void main() {
                         program.setFloatsUniform("uOverlayMatrix", stMatrix)
                         program.setFloatUniform("uOverlayAlpha", alpha)
                         program.setFloatUniform("uUse2dOverlay", if (useBitmapAlphaOverlay) 1f else 0f)
-                        program.setFloatUniform("uDynActive", if (dyn.active) 1f else 0f)
-                        program.setFloatsUniform("uCanvasSize", floatArrayOf(renderW.toFloat(), renderH.toFloat()))
-                        program.setFloatsUniform("uDynBoxRect", floatArrayOf(dyn.x, dyn.y, dyn.w, dyn.h))
-                        program.setFloatsUniform("uDynSinCos", floatArrayOf(sin(dynRad).toFloat(), cos(dynRad).toFloat()))
-                        program.setFloatUniform("uDynRadiusPx", dyn.radiusPx)
-                        program.setFloatUniform("uDynOpacity", dyn.opacity)
-                        program.setFloatsUniform("uDynFilter1", floatArrayOf(dyn.brightness, dyn.contrast, dyn.saturate, dyn.grayscale))
-                        program.setFloatUniform("uDynSepia", dyn.sepia)
-                        program.setFloatsUniform("uDynBgColor", bgColorFloats)
                         program.bindAttributesAndUniforms()
                         GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
                         GlUtil.checkGlError()
@@ -961,15 +653,12 @@ void main() {
         renderW: Int,
         renderH: Int,
         transparentBg: Boolean,
-        trackDynamicVideo: Boolean = false,
     ): String {
         val sx = renderW.toDouble() / authoredW.coerceAtLeast(1).toDouble()
         val sy = renderH.toDouble() / authoredH.coerceAtLeast(1).toDouble()
         val bgCss = if (transparentBg) "background:transparent!important;background-color:transparent!important;background-image:none!important;" else ""
-        // Keep visibility:hidden (without forcing opacity:0) so authored/animated <video> opacity &
-        // getBoundingClientRect remain readable for live GPU sync while painting 0 pixels in WebView.
         val transparentOverlayRules = if (transparentBg) {
-            "[data-composition-id]{background:transparent!important;background-color:transparent!important;background-image:none!important;}\nvideo{visibility:hidden!important;background:transparent!important;}\n"
+            "[data-composition-id]{background:transparent!important;background-color:transparent!important;background-image:none!important;}\nvideo{opacity:0!important;visibility:hidden!important;background:transparent!important;}\n"
         } else {
             ""
         }
@@ -979,7 +668,6 @@ void main() {
             ""
         }
         val transparentBgFlag = if (transparentBg) "true" else "false"
-        val trackDynFlag = if (trackDynamicVideo) "true" else "false"
         val shim = """
 <style data-pi-studio-shim="1">
 html{margin:0;padding:0;width:${renderW}px;height:${renderH}px;overflow:hidden;$bgCss}
@@ -989,9 +677,6 @@ ${transparentOverlayRules}.pi-hf-clip-hidden{display:none!important;visibility:h
 <script data-pi-studio-shim="1">
 (function(){
   var __piTransparentBg = $transparentBgFlag;
-  var __piTrackDynVideo = $trackDynFlag;
-  var __piRenderW = $renderW;
-  var __piRenderH = $renderH;
   var __piHasHfSeekListener = false;
   var __piPaintedOnce = false;
   var __piLastClipSig = null;
@@ -1134,93 +819,6 @@ ${transparentOverlayRules}.pi-hf-clip-hidden{display:none!important;visibility:h
     } catch(e){}
     return sig;
   }
-  function parseFilterMetric(str, name, defVal){
-    if (!str || str === 'none') return defVal;
-    var re = new RegExp(name + '\\(([^)]+)\\)', 'i');
-    var m = re.exec(str);
-    if (!m) return defVal;
-    var raw = m[1].trim();
-    if (raw.endsWith('%')) {
-      var p = parseFloat(raw.slice(0, -1));
-      return isNaN(p) ? defVal : p / 100.0;
-    }
-    var n = parseFloat(raw);
-    return isNaN(n) ? defVal : n;
-  }
-  function extractRotationDeg(transformStr){
-    if (!transformStr || transformStr === 'none') return 0;
-    var m = /matrix\(([^)]+)\)/.exec(transformStr);
-    if (!m) return 0;
-    var parts = m[1].split(',');
-    if (parts.length < 2) return 0;
-    var a = parseFloat(parts[0]);
-    var b = parseFloat(parts[1]);
-    if (isNaN(a) || isNaN(b)) return 0;
-    return Math.atan2(b, a) * (180.0 / Math.PI);
-  }
-  function extractMatrixScale(transformStr){
-    if (!transformStr || transformStr === 'none') return [1, 1];
-    var m = /matrix\(([^)]+)\)/.exec(transformStr);
-    if (!m) return [1, 1];
-    var parts = m[1].split(',');
-    if (parts.length < 4) return [1, 1];
-    var a = parseFloat(parts[0]), b = parseFloat(parts[1]), c = parseFloat(parts[2]), d = parseFloat(parts[3]);
-    if (isNaN(a) || isNaN(b) || isNaN(c) || isNaN(d)) return [1, 1];
-    return [Math.sqrt(a * a + b * b) || 1, Math.sqrt(c * c + d * d) || 1];
-  }
-  function measureActiveVideoTelemetry(){
-    if (!__piTrackDynVideo) return '';
-    try {
-      var vids = document.querySelectorAll('video');
-      var target = null;
-      for (var i = 0; i < vids.length; i++) {
-        var v = vids[i];
-        if (v.closest && v.closest('.pi-hf-clip-hidden')) continue;
-        target = v;
-        break;
-      }
-      if (!target && vids.length > 0) target = vids[0];
-      if (!target) return '';
-      var r = target.getBoundingClientRect();
-      if (!r || r.width <= 0 || r.height <= 0) return '';
-      var cs = window.getComputedStyle(target);
-      var parent = target.parentElement;
-      var pcs = (parent && parent !== document.body && parent.children && parent.children.length === 1) ? window.getComputedStyle(parent) : null;
-      var opacity = parseFloat(cs.opacity);
-      if (isNaN(opacity)) opacity = 1;
-      if (pcs) {
-        var po = parseFloat(pcs.opacity);
-        if (!isNaN(po)) opacity *= po;
-      }
-      var rad = Math.max(parseFloat(cs.borderTopLeftRadius) || 0, pcs ? (parseFloat(pcs.borderTopLeftRadius) || 0) : 0);
-      var rot = extractRotationDeg(cs.transform) + (pcs ? extractRotationDeg(pcs.transform) : 0);
-      var boxW = r.width;
-      var boxH = r.height;
-      if (Math.abs(rot) > 0.5 && target.offsetWidth > 0 && target.offsetHeight > 0) {
-        var s1 = extractMatrixScale(cs.transform);
-        var s2 = pcs ? extractMatrixScale(pcs.transform) : [1, 1];
-        boxW = target.offsetWidth * s1[0] * s2[0] * ($sx);
-        boxH = target.offsetHeight * s1[1] * s2[1] * ($sy);
-      }
-      var cx = r.left + r.width * 0.5;
-      var cy = r.top + r.height * 0.5;
-      var fStr = ((pcs && pcs.filter && pcs.filter !== 'none') ? pcs.filter + ' ' : '') + ((cs.filter && cs.filter !== 'none') ? cs.filter : '');
-      var br = parseFilterMetric(fStr, 'brightness', 1);
-      var co = parseFilterMetric(fStr, 'contrast', 1);
-      var sa = parseFilterMetric(fStr, 'saturate', 1);
-      var gr = parseFilterMetric(fStr, 'grayscale', 0);
-      var se = parseFilterMetric(fStr, 'sepia', 0);
-      var nx = (cx - boxW * 0.5) / Math.max(1, __piRenderW);
-      var ny = (cy - boxH * 0.5) / Math.max(1, __piRenderH);
-      var nw = boxW / Math.max(1, __piRenderW);
-      var nh = boxH / Math.max(1, __piRenderH);
-      return '|' + nx.toFixed(5) + ',' + ny.toFixed(5) + ',' + nw.toFixed(5) + ',' + nh.toFixed(5) + ',' +
-        rot.toFixed(2) + ',' + rad.toFixed(2) + ',' + opacity.toFixed(4) + ',' +
-        br.toFixed(3) + ',' + co.toFixed(3) + ',' + sa.toFixed(3) + ',' + gr.toFixed(3) + ',' + se.toFixed(3);
-    } catch(e){
-      return '';
-    }
-  }
   window.__piStudioSeek = function(ms){
     window.__piStudioTimeMs = ms;
     var sec = ms / 1000.0;
@@ -1322,7 +920,6 @@ ${transparentOverlayRules}.pi-hf-clip-hidden{display:none!important;visibility:h
     try { if (typeof window.__hyperframesSeek === 'function') window.__hyperframesSeek(ms); } catch(e){}
     try { if (typeof window.seekTo === 'function') window.seekTo(sec); } catch(e){}
     silenceDomMedia();
-    var dynSuffix = measureActiveVideoTelemetry();
     if (pendingPromises.length > 0) {
       __piPaintedOnce = true;
       __piLastClipSig = clipSig;
@@ -1330,16 +927,16 @@ ${transparentOverlayRules}.pi-hf-clip-hidden{display:none!important;visibility:h
       Promise.all(pendingPromises.map(function(p){ return Promise.resolve(p).catch(function(){}); })).then(function(){
         window.__piStudioSeekPending = 0;
       });
-      return '2' + dynSuffix;
+      return '2';
     }
     window.__piStudioSeekPending = 0;
     if (__piPaintedOnce && !hasDynamicAnim && clipSig === __piLastClipSig) {
-      return '3' + dynSuffix;
+      return '3';
     }
     __piPaintedOnce = true;
     __piLastClipSig = clipSig;
     try { if (document.body) void document.body.offsetHeight; } catch(e){}
-    return '1' + dynSuffix;
+    return '1';
   };
   function transparentizeVideoAncestors(){
     if (!__piTransparentBg) return;
@@ -1367,6 +964,7 @@ ${transparentOverlayRules}.pi-hf-clip-hidden{display:none!important;visibility:h
         try { me.volume = 0; } catch(e){}
         try { me.pause(); } catch(e){}
         if (me.tagName === 'VIDEO') {
+          me.style.setProperty('opacity', '0', 'important');
           me.style.setProperty('visibility', 'hidden', 'important');
           me.style.setProperty('background', 'transparent', 'important');
         }

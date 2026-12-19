@@ -985,10 +985,9 @@ class StudioV4EngineTest {
         assertTrue(shimmedOverlay.contains("var __piTransparentBg = true;"))
         assertTrue(shimmedOverlay.contains("[data-composition-id]{background:transparent!important;"))
         assertTrue(shimmedOverlay.contains("function transparentizeVideoAncestors()"))
-        assertTrue(shimmedOverlay.contains("video{visibility:hidden!important;background:transparent!important;}"))
-        assertTrue(shimmedOverlay.contains("function measureActiveVideoTelemetry()"))
+        assertTrue(shimmedOverlay.contains("video{opacity:0!important;visibility:hidden!important;background:transparent!important;}"))
 
-        // 3. StudioTimelineIr supports data-media-start, parses GPU <video> CSS natively, and emits actionable lints
+        // 3. StudioTimelineIr supports data-media-start and emits actionable lints
         val htmlWithIssues = """
             <!doctype html>
             <html>
@@ -1009,11 +1008,9 @@ class StudioV4EngineTest {
         assertEquals(1500L, ir.videoClips[0].inMs)
         assertEquals(2000L, ir.audioTracks[0].inMs)
         assertEquals(3.98f, ir.videoClips[0].volume, 1e-3f)
-        assertEquals(1.1f, ir.videoClips[0].style.scaleX, 1e-3f)
-        assertEquals(1.1f, ir.videoClips[0].style.scaleY, 1e-3f)
         val rules = ir.issues.map { it.rule }.toSet()
         assertTrue("Expected video-with-opaque-root-bg warning, got $rules", "video-with-opaque-root-bg" in rules)
-        assertTrue("Expected video-unsupported-css-effect warning for clip-path, got $rules", "video-unsupported-css-effect" in rules)
+        assertTrue("Expected video-css-transform-note warning, got $rules", "video-css-transform-note" in rules)
         assertTrue("Expected media-invalid-data-volume warning, got $rules", "media-invalid-data-volume" in rules)
         assertTrue("Expected network-external-script warning, got $rules", "network-external-script" in rules)
     }
@@ -1307,81 +1304,6 @@ class StudioV4EngineTest {
     }
 
     @Test
-    fun `VideoStyleIr parses stylesheet, wrapper, inline CSS, and JSON styles and blocks Tier 0 passthrough`() {
-        val html = """
-            <!doctype html>
-            <html>
-            <head>
-              <style>
-                .pip-wrap { position: absolute; left: 108px; top: 192px; width: 540px; height: 960px; border-radius: 24px; opacity: 0.85; }
-                #hero-vid { object-fit: cover; object-position: 25% 75%; transform: translate(54px, -96px) scale(1.25) rotate(12deg); filter: brightness(1.15) contrast(1.1) saturate(1.3) grayscale(0.2) sepia(0.1); }
-              </style>
-            </head>
-            <body>
-              <div id="root" data-composition-id="styled" data-width="1080" data-height="1920" data-duration="6s">
-                <div class="pip-wrap">
-                  <video id="hero-vid" src="/w/clip.mp4" data-start="0s" data-duration="6s"></video>
-                </div>
-              </div>
-            </body>
-            </html>
-        """.trimIndent()
-        val ir = StudioTimelineIr.compileHyperFramesHtml(html, baseDir = null, overrides = null)
-        assertEquals(1, ir.videoClips.size)
-        val clip = ir.videoClips[0]
-        // Wrapper rect parsed accurately into normalized coordinates
-        val rect = clip.rect
-        assertNotNull(rect)
-        assertEquals(0.10f, rect!!.x, 1e-3f)
-        assertEquals(0.10f, rect.y, 1e-3f)
-        assertEquals(0.50f, rect.w, 1e-3f)
-        assertEquals(0.50f, rect.h, 1e-3f)
-        // GPU VideoStyleIr fields parsed accurately
-        val st = clip.style
-        assertFalse(st.isIdentity())
-        assertTrue(st.hasTransform())
-        assertTrue(st.hasFilter())
-        assertEquals(StudioTimelineIr.VideoObjectFit.COVER, st.objectFit)
-        assertEquals(0.25f, st.objectPositionX, 1e-3f)
-        assertEquals(0.75f, st.objectPositionY, 1e-3f)
-        assertEquals(0.05f, st.translateXNorm, 1e-3f)
-        assertEquals(-0.05f, st.translateYNorm, 1e-3f)
-        assertEquals(1.25f, st.scaleX, 1e-3f)
-        assertEquals(1.25f, st.scaleY, 1e-3f)
-        assertEquals(12f, st.rotateDeg, 1e-3f)
-        assertEquals(0.85f, st.opacity, 1e-3f)
-        assertEquals(24f, st.borderRadiusPx, 1e-3f)
-        assertEquals(1.15f, st.brightness, 1e-3f)
-        assertEquals(1.10f, st.contrast, 1e-3f)
-        assertEquals(1.30f, st.saturate, 1e-3f)
-        assertEquals(0.20f, st.grayscale, 1e-3f)
-        assertEquals(0.10f, st.sepia, 1e-3f)
-        assertTrue("Supported GPU CSS must not emit video-unsupported-css-effect", ir.issues.none { it.rule == "video-unsupported-css-effect" })
-
-        // Tier 0 passthrough must be rejected specifically due to non-identity VideoStyleIr (even with no HTML & full-frame rect)
-        val styledNoHtmlIr = StudioTimelineIr.TimelineIr(
-            container = "mp4",
-            videoClips = listOf(clip.copy(rect = null)),
-            hasHtmlGraphics = false,
-        )
-        val probe = StudioSmartPlanner.StreamProbe(
-            hasVideo = true,
-            videoMime = MimeTypes.VIDEO_H264,
-            width = 1080,
-            height = 1920,
-            hasAudio = true,
-            audioMime = "audio/mp4a-latm",
-            sampleRate = 48_000,
-            channelCount = 2,
-            durationMs = 6_000L,
-            valid = true,
-        )
-        val pt = StudioSmartPlanner.evaluatePassthrough(styledNoHtmlIr, listOf(probe))
-        assertFalse("Non-identity VideoStyleIr must block Tier 0 passthrough", pt.canTransmuxVideo)
-        assertEquals("clip_has_video_effects", pt.reason)
-    }
-
-    @Test
     fun `stripManagedMediaSrcForOverlay removes duplicate video and audio decoding while preserving DOM layout`() {
         val raw = """
             <html><body>
@@ -1416,30 +1338,6 @@ class StudioV4EngineTest {
     }
 
     @Test
-    fun `parseSeekResultPayload decodes unchanged status and dynamic video telemetry accurately`() {
-        assertEquals(3 to null, StudioGpuEffects.parseSeekResultPayload("\"3\""))
-        assertEquals(2 to null, StudioGpuEffects.parseSeekResultPayload("\"2\""))
-        val (code, telem) = StudioGpuEffects.parseSeekResultPayload(
-            "\"1|0.125,0.250,0.500,0.600,15.5,18.0,0.90,1.10,1.05,1.20,0.00,0.15\"",
-        )
-        assertEquals(1, code)
-        assertNotNull(telem)
-        assertTrue(telem!!.active)
-        assertEquals(0.125f, telem.x, 1e-4f)
-        assertEquals(0.250f, telem.y, 1e-4f)
-        assertEquals(0.500f, telem.w, 1e-4f)
-        assertEquals(0.600f, telem.h, 1e-4f)
-        assertEquals(15.5f, telem.rotateDeg, 1e-3f)
-        assertEquals(18.0f, telem.radiusPx, 1e-3f)
-        assertEquals(0.90f, telem.opacity, 1e-3f)
-        assertEquals(1.10f, telem.brightness, 1e-3f)
-        assertEquals(1.05f, telem.contrast, 1e-3f)
-        assertEquals(1.20f, telem.saturate, 1e-3f)
-        assertEquals(0.00f, telem.grayscale, 1e-3f)
-        assertEquals(0.15f, telem.sepia, 1e-3f)
-    }
-
-    @Test
     fun `formatRenderError unwraps root cause and selectActiveClipsAtTime picks active and boundary clips`() {
         val root = IllegalStateException("Muxer timed out waiting for video sample")
         val wrapped = RuntimeException("Muxer error", root)
@@ -1458,5 +1356,34 @@ class StudioV4EngineTest {
         assertEquals(listOf("c2", "pip"), PiStudioEngine.selectActiveClipsAtTime(clips, 2_500L, 5_000L).map { it.id })
         // Boundary timestamp at exact totalDurationMs shows tail clip
         assertEquals(listOf("c2"), PiStudioEngine.selectActiveClipsAtTime(clips, 5_000L, 5_000L).map { it.id })
+    }
+
+    @Test
+    fun `effectiveClipDurationMs uses probed duration when durationMs omitted and recommendParallelWorkers stays 1`() {
+        val probe12s = probe1080p(durationMs = 12_000L)
+        // Explicit durationMs wins
+        val explicitClip = StudioTimelineIr.VideoClipIr(id = "c1", src = "a.mp4", durationMs = 4_500L)
+        assertEquals(4_500L, PiStudioEngine.effectiveClipDurationMs(explicitClip, probe12s))
+        // outMs - inMs adjusted by speed
+        val trimmedClip = StudioTimelineIr.VideoClipIr(id = "c2", src = "a.mp4", inMs = 2_000L, outMs = 10_000L, speed = 2.0f)
+        assertEquals(4_000L, PiStudioEngine.effectiveClipDurationMs(trimmedClip, probe12s))
+        // Probed duration used when durationMs & outMs are omitted (never truncated to 3000ms)
+        val probedClip = StudioTimelineIr.VideoClipIr(id = "c3", src = "a.mp4", inMs = 2_000L, speed = 1.0f)
+        assertEquals(10_000L, PiStudioEngine.effectiveClipDurationMs(probedClip, probe12s))
+        // Fallback 3000ms only when no explicit duration, no outMs, and no valid probe
+        val unprobedClip = StudioTimelineIr.VideoClipIr(id = "c4", src = "a.mp4")
+        assertEquals(3_000L, PiStudioEngine.effectiveClipDurationMs(unprobedClip, null))
+
+        // Always single safe hardware worker (no fragile multi-WebView parallel split)
+        assertEquals(
+            1,
+            StudioSmartPlanner.recommendParallelWorkers(
+                videoMime = MimeTypes.VIDEO_H264,
+                width = 1080,
+                height = 1920,
+                durationMs = 60_000L,
+                tier = StudioTimelineIr.RenderTier.TIER_2_HYBRID_WEBVIEW_OVERLAY,
+            ),
+        )
     }
 }
