@@ -463,7 +463,7 @@ object PiStudioEngine {
         if (hasHtml && !hasVideo) {
             val (htmlBmp, _) = captureHtmlStillBitmap(
                 context = context,
-                html = ir.assembledHtml!!,
+                html = ir.assembledHtml,
                 baseDir = compiled.baseDir,
                 authoredW = ir.authoredWidth,
                 authoredH = ir.authoredHeight,
@@ -486,7 +486,7 @@ object PiStudioEngine {
         if (hasHtml) {
             val captured = captureHtmlStillBitmap(
                 context = context,
-                html = ir.assembledHtml!!,
+                html = ir.assembledHtml,
                 baseDir = compiled.baseDir,
                 authoredW = ir.authoredWidth,
                 authoredH = ir.authoredHeight,

@@ -1357,18 +1357,27 @@ class StudioV4EngineTest {
         assertEquals(0.10f, st.sepia, 1e-3f)
         assertTrue("Supported GPU CSS must not emit video-unsupported-css-effect", ir.issues.none { it.rule == "video-unsupported-css-effect" })
 
-        // Tier 0 passthrough must be rejected when VideoStyleIr is non-identity
-        val probe = StudioSmartPlanner.SourceMediaInfo(
+        // Tier 0 passthrough must be rejected specifically due to non-identity VideoStyleIr (even with no HTML & full-frame rect)
+        val styledNoHtmlIr = StudioTimelineIr.TimelineIr(
+            container = "mp4",
+            videoClips = listOf(clip.copy(rect = null)),
+            hasHtmlGraphics = false,
+        )
+        val probe = StudioSmartPlanner.StreamProbe(
+            hasVideo = true,
+            videoMime = MimeTypes.VIDEO_H264,
             width = 1080,
             height = 1920,
-            durationMs = 6_000L,
-            videoMime = MimeTypes.VIDEO_H264,
             hasAudio = true,
-            isHdr = false,
-            bitrate = 6_000_000L,
+            audioMime = "audio/mp4a-latm",
+            sampleRate = 48_000,
+            channelCount = 2,
+            durationMs = 6_000L,
+            valid = true,
         )
-        val pt = StudioSmartPlanner.evaluatePassthrough(ir, probe, targetVideoMime = MimeTypes.VIDEO_H264)
-        assertFalse("Non-identity VideoStyleIr must block Tier 0 passthrough", pt.eligible)
+        val pt = StudioSmartPlanner.evaluatePassthrough(styledNoHtmlIr, listOf(probe))
+        assertFalse("Non-identity VideoStyleIr must block Tier 0 passthrough", pt.canTransmuxVideo)
+        assertEquals("clip_has_video_effects", pt.reason)
     }
 
     @Test
