@@ -6,14 +6,15 @@
 <p><strong>基于官方 Pi SDK 的原生 Android AI 编程与全能 Agent 客户端</strong> —— Ubuntu 24.04 + 原生 Termux 双系统 Linux、零模糊 120Hz Compose 界面、100% 互通上游 Pi 1.11 生态。</p>
 <p><sub>致敬并直调始祖项目 <a href="https://github.com/earendil-works/pi"><strong>Pi Coding Agent</strong></a>（源自 <a href="https://github.com/badlogic/pi-mono"><code>badlogic/pi-mono</code></a>，核心包 <code>@earendil-works/pi-coding-agent</code> 1.11.0）的第三方 Android 客户端，非官方出品。</sub></p>
 <p>
-<a href="https://github.com/heikeyangle-code/pi-android/releases/latest"><img src="https://img.shields.io/github/v/release/heikeyangle-code/pi-android?label=%E6%9C%80%E6%96%B0%E7%89%88%E6%9C%AC&style=flat-square" alt="最新版本" /></a>
-<a href="https://github.com/heikeyangle-code/pi-android/releases"><img src="https://img.shields.io/github/downloads/heikeyangle-code/pi-android/total?label=%E4%B8%8B%E8%BD%BD%E9%87%8F&style=flat-square" alt="总下载量" /></a>
-<a href="https://github.com/heikeyangle-code/pi-android/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/heikeyangle-code/pi-android/ci.yml?branch=main&label=CI&style=flat-square" alt="CI 状态" /></a>
-<a href="https://github.com/heikeyangle-code/pi-android/stargazers"><img src="https://img.shields.io/github/stars/heikeyangle-code/pi-android?label=Stars&style=flat-square" alt="GitHub Stars" /></a>
-<a href="#社区与-qq-交流群"><img src="https://img.shields.io/badge/QQ%E4%BA%A4%E6%B5%81%E7%BE%A4-1136663743-12B7F5?style=flat-square&logo=tencentqq&logoColor=white" alt="QQ 交流群 1136663743" /></a>
-<a href="LICENSE"><img src="https://img.shields.io/badge/%E8%AE%B8%E5%8F%AF%E8%AF%81-%E4%B8%93%E6%9C%89%E8%AE%B8%E5%8F%AF%EF%BC%88%E4%BB%85%E9%99%90%E4%B8%AA%E4%BA%BA%E9%9D%9E%E5%95%86%E7%94%A8%EF%BC%89-red?style=flat-square" alt="专有许可（仅限个人非商用）" /></a>
-<img src="https://img.shields.io/badge/Pi%20SDK-1.11.0-6366F1?style=flat-square" alt="Pi SDK 1.11.0" />
-<img src="https://img.shields.io/badge/Android-8.0%2B%20%7C%20arm64-4B5563?style=flat-square" alt="支持 Android 8.0 及以上 arm64 设备" />
+<a href="https://github.com/heikeyangle-code/pi-android/releases/latest"><img src="https://img.shields.io/github/v/release/heikeyangle-code/pi-android?style=for-the-badge&logo=github&logoColor=white&label=%E6%9C%80%E6%96%B0%E7%89%88%E6%9C%AC&labelColor=0F172A&color=6366F1" alt="最新版本" /></a>
+<a href="https://github.com/heikeyangle-code/pi-android/releases"><img src="https://img.shields.io/github/downloads/heikeyangle-code/pi-android/total?style=for-the-badge&label=%E4%B8%8B%E8%BD%BD%E9%87%8F&labelColor=0F172A&color=10B981" alt="总下载量" /></a>
+<a href="https://github.com/heikeyangle-code/pi-android/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/heikeyangle-code/pi-android/ci.yml?branch=main&style=for-the-badge&logo=githubactions&logoColor=white&label=CI&labelColor=0F172A" alt="CI 状态" /></a>
+<a href="https://github.com/heikeyangle-code/pi-android/stargazers"><img src="https://img.shields.io/github/stars/heikeyangle-code/pi-android?style=for-the-badge&logo=github&logoColor=white&label=Stars&labelColor=0F172A&color=F59E0B" alt="GitHub Stars" /></a>
+<br />
+<img src="https://img.shields.io/badge/Pi%20SDK-1.11.0-6366F1?style=for-the-badge&labelColor=0F172A" alt="Pi SDK 1.11.0" />
+<img src="https://img.shields.io/badge/Android-8.0%2B%20%7C%20arm64-1E293B?style=for-the-badge&logo=android&logoColor=3DDC84&labelColor=0F172A" alt="支持 Android 8.0 及以上 arm64 设备" />
+<a href="#社区与-qq-交流群"><img src="https://img.shields.io/badge/QQ%E4%BA%A4%E6%B5%81%E7%BE%A4-1136663743-0284C7?style=for-the-badge&logo=tencentqq&logoColor=white&labelColor=0F172A" alt="QQ 交流群 1136663743" /></a>
+<a href="LICENSE"><img src="https://img.shields.io/badge/%E8%AE%B8%E5%8F%AF%E8%AF%81-%E4%B8%93%E6%9C%89%E8%AE%B8%E5%8F%AF%EF%BC%88%E4%BB%85%E9%99%90%E4%B8%AA%E4%BA%BA%E9%9D%9E%E5%95%86%E7%94%A8%EF%BC%89-334155?style=for-the-badge&labelColor=0F172A" alt="专有许可（仅限个人非商用）" /></a>
 </p>
 <p>
 <a href="https://github.com/heikeyangle-code/pi-android/releases/latest"><strong>下载最新 APK</strong></a> ·

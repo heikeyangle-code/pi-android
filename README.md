@@ -6,13 +6,14 @@
 <p><strong>A native Android AI coding agent built directly on the official Pi SDK</strong> — Dual-System Linux (Ubuntu 24.04 + Native Termux), 120Hz zero-blur Compose UI, and full upstream Pi 1.11 ecosystem parity.</p>
 <p><sub>Third-party Android frontend for the upstream <a href="https://github.com/earendil-works/pi"><strong>Pi Coding Agent</strong></a> (originating from <a href="https://github.com/badlogic/pi-mono"><code>badlogic/pi-mono</code></a>, package <code>@earendil-works/pi-coding-agent</code> 1.11.0). Not affiliated with the official Pi team.</sub></p>
 <p>
-<a href="https://github.com/heikeyangle-code/pi-android/releases/latest"><img src="https://img.shields.io/github/v/release/heikeyangle-code/pi-android?label=Release&style=flat-square" alt="Latest Release" /></a>
-<a href="https://github.com/heikeyangle-code/pi-android/releases"><img src="https://img.shields.io/github/downloads/heikeyangle-code/pi-android/total?label=Downloads&style=flat-square" alt="Total Downloads" /></a>
-<a href="https://github.com/heikeyangle-code/pi-android/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/heikeyangle-code/pi-android/ci.yml?branch=main&label=CI&style=flat-square" alt="CI Status" /></a>
-<a href="https://github.com/heikeyangle-code/pi-android/stargazers"><img src="https://img.shields.io/github/stars/heikeyangle-code/pi-android?label=Stars&style=flat-square" alt="GitHub Stars" /></a>
-<a href="LICENSE"><img src="https://img.shields.io/badge/License-Proprietary%20(Personal%20Use%20Only)-red?style=flat-square" alt="Proprietary License (Personal Non-Commercial Use Only)" /></a>
-<img src="https://img.shields.io/badge/Pi%20SDK-1.11.0-6366F1?style=flat-square" alt="Pi SDK 1.11.0" />
-<img src="https://img.shields.io/badge/Android-8.0%2B%20%7C%20arm64-4B5563?style=flat-square" alt="Android 8.0+ arm64" />
+<a href="https://github.com/heikeyangle-code/pi-android/releases/latest"><img src="https://img.shields.io/github/v/release/heikeyangle-code/pi-android?style=for-the-badge&logo=github&logoColor=white&label=Release&labelColor=0F172A&color=6366F1" alt="Latest Release" /></a>
+<a href="https://github.com/heikeyangle-code/pi-android/releases"><img src="https://img.shields.io/github/downloads/heikeyangle-code/pi-android/total?style=for-the-badge&label=Downloads&labelColor=0F172A&color=10B981" alt="Total Downloads" /></a>
+<a href="https://github.com/heikeyangle-code/pi-android/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/heikeyangle-code/pi-android/ci.yml?branch=main&style=for-the-badge&logo=githubactions&logoColor=white&label=CI&labelColor=0F172A" alt="CI Status" /></a>
+<a href="https://github.com/heikeyangle-code/pi-android/stargazers"><img src="https://img.shields.io/github/stars/heikeyangle-code/pi-android?style=for-the-badge&logo=github&logoColor=white&label=Stars&labelColor=0F172A&color=F59E0B" alt="GitHub Stars" /></a>
+<br />
+<img src="https://img.shields.io/badge/Pi%20SDK-1.11.0-6366F1?style=for-the-badge&labelColor=0F172A" alt="Pi SDK 1.11.0" />
+<img src="https://img.shields.io/badge/Android-8.0%2B%20%7C%20arm64-1E293B?style=for-the-badge&logo=android&logoColor=3DDC84&labelColor=0F172A" alt="Android 8.0+ arm64" />
+<a href="LICENSE"><img src="https://img.shields.io/badge/License-Proprietary%20(Personal%20Use%20Only)-334155?style=for-the-badge&labelColor=0F172A" alt="Proprietary License (Personal Non-Commercial Use Only)" /></a>
 </p>
 <p>
 <a href="https://github.com/heikeyangle-code/pi-android/releases/latest"><strong>Download Latest APK</strong></a> ·
