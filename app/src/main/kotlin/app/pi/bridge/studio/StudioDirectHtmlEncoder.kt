@@ -26,6 +26,7 @@ import android.os.HandlerThread
 import android.os.Looper
 import android.os.Message
 import android.os.Process
+import android.provider.Settings
 import android.util.DisplayMetrics
 import android.view.Gravity
 import android.view.Surface
@@ -46,6 +47,7 @@ import app.pi.bridge.DeviceActionException
 import app.pi.bridge.DeviceDenial
 import app.pi.bridge.MediaJobManager
 import app.pi.bridge.MediaPathResolver
+import app.pi.bridge.PiActivityTracker
 import app.pi.bridge.WebViewLocalMediaResponder
 import app.pi.bridge.media.PiMuxerFactory
 import app.pi.ui.render.rich.svg.PiWebViewBootstrap
@@ -413,41 +415,43 @@ void main() {
 
             postMainDelayed(0L) {
                 try {
+                    val activity = PiActivityTracker.currentActivity()?.takeIf { !it.isFinishing && !it.isDestroyed }
+                    val canOverlay = Build.VERSION.SDK_INT >= Build.VERSION_CODES.M &&
+                        runCatching { Settings.canDrawOverlays(appCtx) }.getOrDefault(false)
+                    if (activity == null && !canOverlay) {
+                        throw DirectHtmlUnavailableException("No foreground Activity or overlay permission for direct Presentation")
+                    }
                     val dm = appCtx.getSystemService(Context.DISPLAY_SERVICE) as DisplayManager
-                    val vdFlags = DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY or
-                        DisplayManager.VIRTUAL_DISPLAY_FLAG_PRESENTATION
-                    val vd = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                        val vdCfg = VirtualDisplayConfig.Builder("pi-direct-html", width, height, DisplayMetrics.DENSITY_MEDIUM)
-                            .setSurface(webViewSurface)
-                            .setFlags(vdFlags)
-                            .setRequestedRefreshRate(120f)
-                            .build()
-                        dm.createVirtualDisplay(vdCfg)
-                    } else {
-                        dm.createVirtualDisplay("pi-direct-html", width, height, DisplayMetrics.DENSITY_MEDIUM, webViewSurface, vdFlags)
-                    } ?: throw DirectHtmlUnavailableException("createVirtualDisplay returned null")
+                    val vd = StudioGpuEffects.createRenderVirtualDisplay(
+                        dm = dm,
+                        name = "pi-direct-html-${System.nanoTime()}",
+                        w = width,
+                        h = height,
+                        surface = webViewSurface,
+                    ) ?: throw DirectHtmlUnavailableException("createVirtualDisplay returned null")
                     virtualDisplayRef.set(vd)
 
-                    val pres = object : Presentation(appCtx, vd.display) {}
-                    pres.window?.let { win ->
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                            win.setType(WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY)
+                    val presHostCtx: Context = activity ?: appCtx
+                    val useOverlayType = activity == null && canOverlay
+                    val contentWvHolder = AtomicReference<WebView?>(null)
+                    val pres = object : Presentation(
+                        presHostCtx,
+                        vd.display,
+                        android.R.style.Theme_NoTitleBar_Fullscreen,
+                    ) {
+                        override fun onCreate(savedInstanceState: android.os.Bundle?) {
+                            super.onCreate(savedInstanceState)
+                            if (useOverlayType && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                                window?.setType(WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY)
+                            }
+                            val contentWv = contentWvHolder.get() ?: return
+                            setContentView(contentWv, android.view.ViewGroup.LayoutParams(width, height))
+                            StudioGpuEffects.configurePresentationWindow(window, width, height, translucent = false)
                         }
-                        win.addFlags(
-                            WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED or
-                                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                                WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE,
-                        )
-                        win.setLayout(width, height)
-                        win.setGravity(Gravity.TOP or Gravity.START)
                     }
                     presentationRef.set(pres)
 
-                    val cfg = Configuration(pres.context.resources.configuration).apply {
-                        densityDpi = DisplayMetrics.DENSITY_MEDIUM
-                        fontScale = 1.0f
-                    }
-                    val hostCtx = pres.context.createConfigurationContext(cfg)
+                    val hostCtx = StudioGpuEffects.presentationWebViewContext(pres)
                     val wv = WebView(hostCtx).apply {
                         setBackgroundColor(Color.BLACK)
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -558,10 +562,20 @@ void main() {
                             }
                         }
                     }
+                    contentWvHolder.set(wv)
                     webViewRef.set(wv)
-                    pres.setContentView(wv, android.view.ViewGroup.LayoutParams(width, height))
                     pres.show()
-                    wv.loadDataWithBaseURL(baseUrl, injectedHtml, "text/html", "UTF-8", null)
+                    StudioGpuEffects.awaitPresentationLayoutThen(
+                        wv = wv,
+                        targetW = width,
+                        targetH = height,
+                        mainHandler = mainHandler,
+                        callbackToken = callbackToken,
+                        isDisposed = { released.get() || cancelled.get() },
+                    ) {
+                        StudioGpuEffects.applyDeterministicScale(wv)
+                        wv.loadDataWithBaseURL(baseUrl, injectedHtml, "text/html", "UTF-8", null)
+                    }
                 } catch (t: Throwable) {
                     loadError.compareAndSet(null, DirectHtmlUnavailableException("Direct VirtualDisplay/WebView init failed: ${t.message}", t))
                     signalReady()

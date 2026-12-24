@@ -168,4 +168,23 @@ class StudioDirectHtmlEncoderTest {
             ),
         )
     }
+
+    @Test
+    fun `auto multi-process stays 1 when worker processes lack hardware Presentation permission`() {
+        val ram4Gb = 4L * 1024L * 1024L * 1024L
+        assertEquals(
+            1,
+            StudioParallelRenderer.recommendIsolatedWorkers(
+                tier = StudioTimelineIr.RenderTier.TIER_2_HYPERFRAMES_OES,
+                durationMs = 60_000L,
+                hasVideoClips = false,
+                container = PiMuxerFactory.OutputContainer.MP4,
+                availableRamBytes = ram4Gb,
+                cpuCores = 8,
+                apiLevel = 33,
+                warmWorkersReady = false,
+                workersCanUseHardwarePresentation = false,
+            ),
+        )
+    }
 }

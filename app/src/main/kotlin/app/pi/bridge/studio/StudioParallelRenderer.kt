@@ -17,6 +17,7 @@ import android.os.HandlerThread
 import android.os.IBinder
 import android.os.Message
 import android.os.Messenger
+import android.provider.Settings
 import androidx.annotation.OptIn
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
@@ -340,6 +341,7 @@ internal object StudioParallelRenderer {
         cpuCores: Int = Runtime.getRuntime().availableProcessors(),
         apiLevel: Int = Build.VERSION.SDK_INT,
         warmWorkersReady: Boolean = hasWarmWorkers(),
+        workersCanUseHardwarePresentation: Boolean = true,
     ): Int {
         // WebView.setDataDirectorySuffix requires Android 9 (API 28).
         if (apiLevel < Build.VERSION_CODES.P) return 1
@@ -351,6 +353,11 @@ internal object StudioParallelRenderer {
 
         val explicit = requestedWorkers.coerceIn(0, MAX_WORKERS)
         if (explicit == 1) return 1
+        // Secondary worker processes have no foreground Activity; without overlay permission,
+        // Android WindowManager cannot attach a hardware Presentation there and WebView would
+        // degrade to slow CPU software rendering. Stay on single-process hardware EGL unless
+        // overlay permission is granted or the caller explicitly requested parallel workers.
+        if (explicit == 0 && !workersCanUseHardwarePresentation) return 1
 
         val minFor2 = if (warmWorkersReady) WARM_MIN_DURATION_FOR_2_WORKERS_MS else MIN_DURATION_FOR_2_WORKERS_MS
         val durationTarget = when {
@@ -377,6 +384,14 @@ internal object StudioParallelRenderer {
 
         return minOf(durationTarget, cpuCap, ramCap).coerceIn(1, MAX_WORKERS)
     }
+
+    /**
+     * Secondary `:studio_worker_N` processes have no foreground Activity; they can only host a
+     * hardware-accelerated VirtualDisplay `Presentation` when `SYSTEM_ALERT_WINDOW` is granted.
+     */
+    internal fun canWorkersUseHardwarePresentation(context: Context): Boolean = runCatching {
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && Settings.canDrawOverlays(context.applicationContext)
+    }.getOrDefault(false)
 
     internal fun queryAvailableRamBytes(context: Context): Long = runCatching {
         val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager ?: return -1L
@@ -477,11 +492,7 @@ internal object StudioParallelRenderer {
                         val errMsg = msg.data?.getString(KEY_ERROR_MESSAGE).orEmpty().ifBlank {
                             "Worker $workerIdx 渲染失败"
                         }
-                        failAll(
-                            DeviceActionException(
-                                DeviceDenial(DeviceDenial.ERROR, errMsg, stage = "render"),
-                            ),
-                        )
+                        failAll(ParallelDispatchUnavailableException(errMsg))
                     }
                 }
             }

@@ -771,6 +771,7 @@ object PiStudioEngine {
                         deterministic = deterministic,
                         requestedWorkers = requestedWorkers,
                         availableRamBytes = StudioParallelRenderer.queryAvailableRamBytes(appContext),
+                        workersCanUseHardwarePresentation = StudioParallelRenderer.canWorkersUseHardwarePresentation(appContext),
                     )
                     var workersUsed = 1
                     val capturedVerify = if (targetWorkers > 1) {

@@ -378,15 +378,27 @@ void main() {
                 ).apply { start() }
                 private val oesCallbackHandler = Handler(oesCallbackThread.looper)
                 private val useOpaqueFastShader = !transparentBackground && !staticSinglePaint
-                private val program = GlProgram(
-                    VERTEX_SHADER,
-                    if (useOpaqueFastShader) OES_OPAQUE_FRAG_SHADER else OES_COMPOSITE_FRAG_SHADER,
-                ).apply {
-                    setBufferAttribute(
-                        "aFramePosition",
-                        GlUtil.getNormalizedCoordinateBounds(),
-                        GlUtil.HOMOGENEOUS_COORDINATE_VECTOR_SIZE,
-                    )
+                private var program: GlProgram? = null
+                private var programIsOpaqueFast = false
+
+                private fun ensureGlProgram(): GlProgram {
+                    val wantOpaqueFast = useOpaqueFastShader && !useBitmapAlphaOverlay
+                    val existing = program
+                    if (existing != null && programIsOpaqueFast == wantOpaqueFast) return existing
+                    if (existing != null) runCatching { existing.delete() }
+                    val created = GlProgram(
+                        VERTEX_SHADER,
+                        if (wantOpaqueFast) OES_OPAQUE_FRAG_SHADER else OES_COMPOSITE_FRAG_SHADER,
+                    ).apply {
+                        setBufferAttribute(
+                            "aFramePosition",
+                            GlUtil.getNormalizedCoordinateBounds(),
+                            GlUtil.HOMOGENEOUS_COORDINATE_VECTOR_SIZE,
+                        )
+                    }
+                    program = created
+                    programIsOpaqueFast = wantOpaqueFast
+                    return created
                 }
                 private val oesTexId = createOesTextureId()
                 private val overlay2dTexId = create2dTextureId()
@@ -1276,19 +1288,20 @@ void main() {
                     }
 
                     try {
-                        program.use()
-                        if (useOpaqueFastShader && !useBitmapAlphaOverlay) {
-                            program.setSamplerTexIdUniform("uOverlaySampler", oesTexId, 0)
-                            program.setFloatsUniform("uOverlayMatrix", stMatrix)
+                        val activeProgram = ensureGlProgram()
+                        activeProgram.use()
+                        if (programIsOpaqueFast) {
+                            activeProgram.setSamplerTexIdUniform("uOverlaySampler", oesTexId, 0)
+                            activeProgram.setFloatsUniform("uOverlayMatrix", stMatrix)
                         } else {
-                            program.setSamplerTexIdUniform("uTexSampler", inputTexId, 0)
-                            program.setSamplerTexIdUniform("uOverlaySampler", oesTexId, 1)
-                            program.setSamplerTexIdUniform("uOverlay2dSampler", overlay2dTexId, 2)
-                            program.setFloatsUniform("uOverlayMatrix", stMatrix)
-                            program.setFloatUniform("uOverlayAlpha", alpha)
-                            program.setFloatUniform("uUse2dOverlay", if (useBitmapAlphaOverlay) 1f else 0f)
+                            activeProgram.setSamplerTexIdUniform("uTexSampler", inputTexId, 0)
+                            activeProgram.setSamplerTexIdUniform("uOverlaySampler", oesTexId, 1)
+                            activeProgram.setSamplerTexIdUniform("uOverlay2dSampler", overlay2dTexId, 2)
+                            activeProgram.setFloatsUniform("uOverlayMatrix", stMatrix)
+                            activeProgram.setFloatUniform("uOverlayAlpha", alpha)
+                            activeProgram.setFloatUniform("uUse2dOverlay", if (useBitmapAlphaOverlay) 1f else 0f)
                         }
-                        program.bindAttributesAndUniforms()
+                        activeProgram.bindAttributesAndUniforms()
                         GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
                         GlUtil.checkGlError()
                         // Overlap Chromium seek/commit for frame N+1 with MediaCodec encode of frame N
@@ -1317,7 +1330,8 @@ void main() {
                     runCatching { surfaceTexture.release() }
                     runCatching { GLES20.glDeleteTextures(1, intArrayOf(oesTexId), 0) }
                     runCatching { GLES20.glDeleteTextures(1, intArrayOf(overlay2dTexId), 0) }
-                    runCatching { program.delete() }
+                    runCatching { program?.delete() }
+                    program = null
                 }
             }
         }
