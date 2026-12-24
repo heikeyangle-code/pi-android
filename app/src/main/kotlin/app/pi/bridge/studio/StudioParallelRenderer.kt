@@ -17,7 +17,6 @@ import android.os.HandlerThread
 import android.os.IBinder
 import android.os.Message
 import android.os.Messenger
-import android.provider.Settings
 import androidx.annotation.OptIn
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
@@ -389,9 +388,8 @@ internal object StudioParallelRenderer {
      * Secondary `:studio_worker_N` processes have no foreground Activity; they can only host a
      * hardware-accelerated VirtualDisplay `Presentation` when `SYSTEM_ALERT_WINDOW` is granted.
      */
-    internal fun canWorkersUseHardwarePresentation(context: Context): Boolean = runCatching {
-        Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && Settings.canDrawOverlays(context.applicationContext)
-    }.getOrDefault(false)
+    internal fun canWorkersUseHardwarePresentation(context: Context): Boolean =
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
 
     internal fun queryAvailableRamBytes(context: Context): Long = runCatching {
         val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager ?: return -1L

@@ -43,14 +43,22 @@ class StudioDirectHtmlEncoderTest {
     )
 
     @Test
-    fun `isEligible accepts pure Tier-2 HTML MP4 compositions`() {
+    fun `isEligible is opt-in by default and accepts pure Tier-2 HTML MP4 when enabled`() {
         val ir = makePureHtmlIr()
         val plan = makeTier2Plan()
+        assertFalse(
+            StudioDirectHtmlEncoder.isEligible(
+                ir = ir,
+                plan = plan,
+                container = PiMuxerFactory.OutputContainer.MP4,
+            ),
+        )
         assertTrue(
             StudioDirectHtmlEncoder.isEligible(
                 ir = ir,
                 plan = plan,
                 container = PiMuxerFactory.OutputContainer.MP4,
+                spec = JSONObject().put("enableDirectHtml", true),
             ),
         )
     }
@@ -65,7 +73,7 @@ class StudioDirectHtmlEncoderTest {
                 ir = baseIr,
                 plan = plan,
                 container = PiMuxerFactory.OutputContainer.MP4,
-                spec = JSONObject().put("disableDirectHtml", true),
+                spec = JSONObject().put("enableDirectHtml", true).put("disableDirectHtml", true),
             ),
         )
         assertFalse(

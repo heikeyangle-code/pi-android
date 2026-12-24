@@ -814,10 +814,14 @@ void main() {
                                 null
                             }
                             val activity = PiActivityTracker.currentActivity()
+                            val hasForegroundActivity = activity != null && !activity.isFinishing && !activity.isDestroyed
+                            // Private VirtualDisplay (VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY | PRESENTATION)
+                            // supports TYPE_PRIVATE_PRESENTATION from non-Activity contexts (e.g. :studio_worker_N)
+                            // with zero SYSTEM_ALERT_WINDOW permission required (verified by AOSP CTS VirtualDisplayTest).
                             val presContext: Context? = when {
                                 vd == null -> null
-                                activity != null && !activity.isFinishing && !activity.isDestroyed -> activity
-                                else -> null
+                                hasForegroundActivity -> activity
+                                else -> ctx
                             }
                             var wv: WebView
                             var usingPresentation = false
@@ -831,6 +835,11 @@ void main() {
                                 ) {
                                     override fun onCreate(savedInstanceState: android.os.Bundle?) {
                                         super.onCreate(savedInstanceState)
+                                        if (!hasForegroundActivity) {
+                                            runCatching {
+                                                window?.setType(WindowManager.LayoutParams.TYPE_PRIVATE_PRESENTATION)
+                                            }
+                                        }
                                         val contentWv = hwWvHolder.get() ?: return
                                         setContentView(contentWv, android.view.ViewGroup.LayoutParams(w, h))
                                         configurePresentationWindow(window, w, h, translucent = true)

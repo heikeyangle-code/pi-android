@@ -120,7 +120,10 @@ void main() {
         container: PiMuxerFactory.OutputContainer,
         spec: JSONObject? = null,
     ): Boolean {
-        if (spec?.optBoolean("disableDirectHtml", false) == true) return false
+        // Opt-in only: Media3 4-buffer decoupled FBO + HEVC pipeline outperforms
+        // single-surface synchronous eglSwapBuffers on Snapdragon 888 (85-105fps vs ~40fps).
+        if (spec?.optBoolean("enableDirectHtml", false) != true) return false
+        if (spec.optBoolean("disableDirectHtml", false)) return false
         if (plan.tier != StudioTimelineIr.RenderTier.TIER_2_HYPERFRAMES_OES) return false
         if (container != PiMuxerFactory.OutputContainer.MP4) return false
         if (!ir.hasHtmlGraphics || ir.htmlIsStaticPromotable || ir.assembledHtml.isNullOrBlank()) return false
@@ -173,7 +176,7 @@ void main() {
             requestedVideoMime = ir.videoMime,
             requestedAudioMime = ir.audioMime,
         )
-        val videoMime = resolvedVideoMime ?: MediaFormat.MIMETYPE_VIDEO_AVC
+        val videoMime = resolvedVideoMime ?: MediaFormat.MIMETYPE_VIDEO_HEVC
         val targetBitrate = StudioSmartPlanner.resolveTargetBitrate(
             width = width,
             height = height,
@@ -736,15 +739,16 @@ void main() {
                 GLES20.glEnableVertexAttribArray(aPosLoc)
                 GLES20.glVertexAttribPointer(aPosLoc, 4, GLES20.GL_FLOAT, false, 0, quadBuf)
                 GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+                GLES20.glFlush()
 
-                EGLExt.eglPresentationTimeANDROID(eglDisplay, eglSurface, frameIdx.toLong() * frameDurNs)
-                EGL14.eglSwapBuffers(eglDisplay, eglSurface)
-
-                // Immediately prefetch next frame while MediaCodec hardware encodes current frame
+                // Prefetch frame N+1 BEFORE eglSwapBuffers so Chromium begins rendering during GPU/encoder work
                 if (frameIdx + 1 < totalFrames && !cancelled.get()) {
                     val nextGlobalMs = segmentOffsetMs + (((frameIdx + 1).toLong() * 1000L) / fps.toLong())
                     pendingSeek = startSeekAsync(nextGlobalMs)
                 }
+
+                EGLExt.eglPresentationTimeANDROID(eglDisplay, eglSurface, frameIdx.toLong() * frameDurNs)
+                EGL14.eglSwapBuffers(eglDisplay, eglSurface)
 
                 perfHint.reportWorkDurationNs(System.nanoTime() - frameStartNs)
 
