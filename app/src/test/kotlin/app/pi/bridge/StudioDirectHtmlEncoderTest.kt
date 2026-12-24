@@ -113,7 +113,7 @@ class StudioDirectHtmlEncoderTest {
         assertFalse(
             StudioDirectHtmlEncoder.isEligible(
                 ir = baseIr,
-                plan = makeTier2Plan(StudioTimelineIr.RenderTier.TIER_1_STATIC_OVERLAY),
+                plan = makeTier2Plan(StudioTimelineIr.RenderTier.TIER_1_MEDIA3_HARDWARE),
                 container = PiMuxerFactory.OutputContainer.MP4,
             ),
         )
