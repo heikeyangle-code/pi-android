@@ -30,6 +30,9 @@ import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.annotation.OptIn
+import androidx.webkit.JavaScriptReplyProxy
+import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewFeature
 import androidx.media3.common.C
 import androidx.media3.common.OverlaySettings
 import androidx.media3.common.VideoFrameProcessingException
@@ -57,6 +60,7 @@ import java.io.File
 import java.io.FileOutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
@@ -405,6 +409,9 @@ void main() {
                 private var lastVisibleBandTop = -1
                 private var lastVisibleBandBottom = -1
                 private val visualStateSeq = AtomicLong(0L)
+                private val seekReplyProxy = AtomicReference<JavaScriptReplyProxy?>(null)
+                private val seekSeqCounter = AtomicLong(0L)
+                private val seekCallbacks = ConcurrentHashMap<Long, (String?) -> Unit>()
                 private val renderProcessDead = AtomicBoolean(false)
                 private val webViewRef = AtomicReference<WebView?>(null)
                 private val virtualDisplayRef = AtomicReference<VirtualDisplay?>(null)
@@ -632,6 +639,28 @@ void main() {
                                 if (software) View.LAYER_TYPE_SOFTWARE else View.LAYER_TYPE_NONE,
                                 null,
                             )
+                            if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
+                                runCatching {
+                                    WebViewCompat.addWebMessageListener(
+                                        this,
+                                        "__piNativeSeek",
+                                        setOf("https://${WebViewLocalMediaResponder.LOCAL_ASSET_DOMAIN}"),
+                                    ) { _, message, _, isMainFrame, replyProxy ->
+                                        if (!isMainFrame || released.get()) return@addWebMessageListener
+                                        val payload = message.data ?: return@addWebMessageListener
+                                        if (payload == "READY") {
+                                            seekReplyProxy.set(replyProxy)
+                                            return@addWebMessageListener
+                                        }
+                                        val sep = payload.indexOf(':')
+                                        if (sep > 0) {
+                                            val seq = payload.substring(0, sep).toLongOrNull() ?: return@addWebMessageListener
+                                            val result = payload.substring(sep + 1)
+                                            seekCallbacks.remove(seq)?.invoke(result)
+                                        }
+                                    }
+                                }
+                            }
                             webViewClient = object : WebViewClient() {
                                 override fun shouldInterceptRequest(
                                     view: WebView?,
@@ -1018,14 +1047,13 @@ void main() {
                             pending.jsLatch.countDown()
                             return@postMainDelayed
                         }
-                        val js = "window.__piStudioSeek ? window.__piStudioSeek($targetMs) : '1';"
-                        wv.evaluateJavascript(js) { rawRes ->
+                        val handleSeekResponse: (String?) -> Unit = handleSeek@{ rawRes ->
                             val directive = parseSeekFrameDirective(rawRes, renderH)
                             if (directive.statusCode == 3 && hasRenderedOverlayFrame && (overlayTexUploadedW > 0 || !useBitmapAlphaOverlay)) {
                                 // Overlay DOM/animations did not change since previous frame — zero-cost GPU reuse!
                                 pending.unchangedRef.set(true)
                                 pending.jsLatch.countDown()
-                                return@evaluateJavascript
+                                return@handleSeek
                             }
                             val hasAsyncWork = directive.statusCode == 2
                             fun finishRenderTick(useFullBand: Boolean) {
@@ -1120,6 +1148,22 @@ void main() {
                                 }
                                 postMainDelayed(8L) { pollAsync() }
                             }
+                        }
+                        val proxy = seekReplyProxy.get()
+                        if (proxy != null) {
+                            val seq = seekSeqCounter.incrementAndGet()
+                            seekCallbacks[seq] = handleSeekResponse
+                            try {
+                                proxy.postMessage("$seq:$targetMs")
+                            } catch (_: Throwable) {
+                                seekCallbacks.remove(seq)
+                                seekReplyProxy.compareAndSet(proxy, null)
+                                val js = "window.__piStudioSeek ? window.__piStudioSeek($targetMs) : '1';"
+                                wv.evaluateJavascript(js, handleSeekResponse)
+                            }
+                        } else {
+                            val js = "window.__piStudioSeek ? window.__piStudioSeek($targetMs) : '1';"
+                            wv.evaluateJavascript(js, handleSeekResponse)
                         }
                     }
                     return pending
@@ -1226,6 +1270,8 @@ void main() {
 
                 override fun release() {
                     super.release()
+                    seekReplyProxy.set(null)
+                    seekCallbacks.clear()
                     releaseWebViewOnMain()
                     runCatching { surfaceTexture.setOnFrameAvailableListener(null) }
                     runCatching { oesCallbackThread.quitSafely() }
@@ -1980,6 +2026,25 @@ ${willChangeRule}${transparentOverlayRules}.pi-hf-clip-hidden{display:none!impor
       }
     } catch(e){}
   });
+  try {
+    if (window.__piNativeSeek && typeof window.__piNativeSeek.postMessage === 'function') {
+      window.__piNativeSeek.onmessage = function(ev){
+        var raw = String(ev && ev.data || '');
+        var sep = raw.indexOf(':');
+        if (sep <= 0) return;
+        var seq = raw.slice(0, sep);
+        var ms = Number(raw.slice(sep + 1));
+        var out = '1';
+        try {
+          out = window.__piStudioSeek ? String(window.__piStudioSeek(ms)) : '1';
+        } catch(e) {
+          out = '1';
+        }
+        try { window.__piNativeSeek.postMessage(seq + ':' + out); } catch(e){}
+      };
+      window.__piNativeSeek.postMessage('READY');
+    }
+  } catch(e){}
 })();
 </script>
 """.trimIndent()

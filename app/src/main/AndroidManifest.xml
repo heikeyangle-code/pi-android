@@ -132,6 +132,24 @@
                 android:value="Runs a local AI coding agent (pi) whose tool calls and media renders run while backgrounded" />
         </service>
 
+        <!-- Isolated multi-process WebView workers for parallel Tier-2 HTML video chunk rendering. -->
+        <service
+            android:name=".bridge.studio.StudioRenderWorkerService1"
+            android:exported="false"
+            android:process=":studio_worker_1" />
+        <service
+            android:name=".bridge.studio.StudioRenderWorkerService2"
+            android:exported="false"
+            android:process=":studio_worker_2" />
+        <service
+            android:name=".bridge.studio.StudioRenderWorkerService3"
+            android:exported="false"
+            android:process=":studio_worker_3" />
+        <service
+            android:name=".bridge.studio.StudioRenderWorkerService4"
+            android:exported="false"
+            android:process=":studio_worker_4" />
+
     </application>
 
 </manifest>

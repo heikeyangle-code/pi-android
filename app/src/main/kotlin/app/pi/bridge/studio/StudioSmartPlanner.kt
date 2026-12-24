@@ -573,9 +573,9 @@ object StudioSmartPlanner {
     }
 
     /**
-     * Always uses a single Media3 hardware pipeline pass (`1` worker): multiple offscreen WebViews
-     * contend on Android's single UI main thread, multiply Chromium RAM, and risk mismatched
-     * MediaCodec SPS/PPS headers during blind transmux splicing.
+     * Recommends isolated multi-process WebView workers for eligible Tier-2 HyperFrames renders.
+     * Each worker runs in its own `:studio_worker_N` process with an isolated WebView data
+     * directory, UI main thread, Chromium renderer process, and hardware MediaCodec encoder.
      */
     @Suppress("UNUSED_PARAMETER")
     fun recommendParallelWorkers(
@@ -584,7 +584,20 @@ object StudioSmartPlanner {
         height: Int,
         durationMs: Long,
         tier: StudioTimelineIr.RenderTier,
-    ): Int = 1
+        hasVideoClips: Boolean = false,
+        container: app.pi.bridge.media.PiMuxerFactory.OutputContainer = app.pi.bridge.media.PiMuxerFactory.OutputContainer.MP4,
+        availableRamBytes: Long = -1L,
+        cpuCores: Int = Runtime.getRuntime().availableProcessors(),
+        apiLevel: Int = Build.VERSION.SDK_INT,
+    ): Int = StudioParallelRenderer.recommendIsolatedWorkers(
+        tier = tier,
+        durationMs = durationMs,
+        hasVideoClips = hasVideoClips,
+        container = container,
+        availableRamBytes = availableRamBytes,
+        cpuCores = cpuCores,
+        apiLevel = apiLevel,
+    )
 
     fun plan(
         context: Context,
@@ -606,7 +619,18 @@ object StudioSmartPlanner {
         val fingerprint = computeInputFingerprint(context, ir, baseDir)
         val cacheHit = StudioSegmentCache.lookup(context, fingerprint) != null
         val targetMime = ir.videoMime ?: "video/avc"
-        val workers = recommendParallelWorkers(targetMime, ir.width, ir.height, ir.durationMs, tier)
+        val resolvedContainer = app.pi.bridge.media.PiMuxerFactory.resolveContainer(ir.container, null)
+        val availRam = StudioParallelRenderer.queryAvailableRamBytes(context)
+        val workers = recommendParallelWorkers(
+            videoMime = targetMime,
+            width = ir.width,
+            height = ir.height,
+            durationMs = ir.durationMs,
+            tier = tier,
+            hasVideoClips = ir.videoClips.isNotEmpty(),
+            container = resolvedContainer,
+            availableRamBytes = availRam,
+        )
         if (tier == StudioTimelineIr.RenderTier.TIER_1_MEDIA3_HARDWARE && ir.htmlIsStaticPromotable) {
             warnings.add("已自动提升静态 HTML 为 Tier-1 单次绘制 GPU 纹理（零逐帧 WebView 重绘）。")
         }

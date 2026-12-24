@@ -64,7 +64,7 @@ object PiStudioEngine {
         return if (htmlFiles.size == 1) htmlFiles.first() else null
     }
 
-    private fun compileAndPlan(
+    internal fun compileAndPlan(
         context: Context,
         spec: JSONObject,
         previewMode: Boolean = false,
@@ -759,19 +759,67 @@ object PiStudioEngine {
 
                     val runtimeWarnings = ArrayList<String>()
                     job.updateProgress(5, plan.tier.id)
-                    val capturedVerify = executeSinglePassRender(
-                        context = appContext,
-                        ir = ir,
-                        plan = plan,
-                        baseDir = compiled.baseDir,
+                    val requestedWorkers = spec.optInt("parallelWorkers", 0)
+                    val deterministic = spec.optBoolean("deterministic", true) && !spec.optBoolean("disableParallel", false)
+                    val targetWorkers = StudioParallelRenderer.recommendIsolatedWorkers(
+                        tier = plan.tier,
+                        durationMs = ir.durationMs,
+                        hasVideoClips = ir.videoClips.isNotEmpty(),
                         container = container,
-                        outFile = outFile,
-                        verifyTimesMs = verifyTimesMs,
-                        job = job,
-                        tempFiles = tempFiles,
-                        runtimeWarnings = runtimeWarnings,
+                        hasTargetSizeBudget = ir.targetSizeMb != null,
+                        hasResumeSource = !ir.resumeFromPath.isNullOrBlank(),
+                        deterministic = deterministic,
+                        requestedWorkers = requestedWorkers,
+                        availableRamBytes = StudioParallelRenderer.queryAvailableRamBytes(appContext),
                     )
-                    val workersUsed = 1
+                    var workersUsed = 1
+                    val capturedVerify = if (targetWorkers > 1) {
+                        try {
+                            val frames = StudioParallelRenderer.renderParallelToMp4(
+                                context = appContext,
+                                spec = spec,
+                                ir = ir,
+                                plan = plan,
+                                baseDir = compiled.baseDir,
+                                capturedCwd = capturedCwd,
+                                previewMode = previewMode,
+                                workerCount = targetWorkers,
+                                outFile = outFile,
+                                verifyTimesMs = verifyTimesMs,
+                                job = job,
+                                tempFiles = tempFiles,
+                            )
+                            workersUsed = targetWorkers
+                            frames
+                        } catch (unavailable: StudioParallelRenderer.ParallelDispatchUnavailableException) {
+                            runtimeWarnings.add("多进程并行调度不可用，已自动回退单路硬件管线：${unavailable.message}")
+                            executeSinglePassRender(
+                                context = appContext,
+                                ir = ir,
+                                plan = plan,
+                                baseDir = compiled.baseDir,
+                                container = container,
+                                outFile = outFile,
+                                verifyTimesMs = verifyTimesMs,
+                                job = job,
+                                tempFiles = tempFiles,
+                                runtimeWarnings = runtimeWarnings,
+                            )
+                        }
+                    } else {
+                        executeSinglePassRender(
+                            context = appContext,
+                            ir = ir,
+                            plan = plan,
+                            baseDir = compiled.baseDir,
+                            container = container,
+                            outFile = outFile,
+                            verifyTimesMs = verifyTimesMs,
+                            job = job,
+                            tempFiles = tempFiles,
+                            runtimeWarnings = runtimeWarnings,
+                        )
+                    }
 
                     if (useCache && container == PiMuxerFactory.OutputContainer.MP4 && outFile.isFile && outFile.length() > 1024L) {
                         StudioSegmentCache.store(appContext, plan.segmentFingerprint, outFile)

@@ -301,6 +301,7 @@ internal object StudioMedia3Pipeline {
         segmentOffsetMs: Long = 0L,
         segmentDurationMs: Long = ir.durationMs,
         forceNoPassthrough: Boolean = false,
+        omitAudio: Boolean = false,
     ): Composition {
         val sequences = ArrayList<EditedMediaItemSequence>()
         val isPassthrough = !forceNoPassthrough &&
@@ -499,7 +500,9 @@ internal object StudioMedia3Pipeline {
                 )
                 compositorLaneSpecs.add(null)
             }
-            appendDecoupledClipAudioSequences(context, baseDir, sortedClipPairs, sequences)
+            if (!omitAudio) {
+                appendDecoupledClipAudioSequences(context, baseDir, sortedClipPairs, sequences)
+            }
         } else {
             if (sortedClipPairs.isNotEmpty()) {
                 val hasAnyAudioClip = sortedClipPairs.any { (clip, probe) ->
@@ -560,7 +563,7 @@ internal object StudioMedia3Pipeline {
                     )
                 }
                 sequences.add(videoSeq.build())
-                if (decoupleAudio) {
+                if (decoupleAudio && !omitAudio) {
                     appendDecoupledClipAudioSequences(context, baseDir, sortedClipPairs, sequences)
                 }
             } else {
@@ -581,7 +584,9 @@ internal object StudioMedia3Pipeline {
             }
         }
 
-        appendAudioTrackSequences(context, ir, baseDir, sequences)
+        if (!omitAudio) {
+            appendAudioTrackSequences(context, ir, baseDir, sequences)
+        }
 
         if (sequences.isEmpty()) {
             throw DeviceActionException(
@@ -834,6 +839,7 @@ internal object StudioMedia3Pipeline {
         progressMax: Int,
         bitrateOverrideBps: Int? = null,
         resumeFromFile: File? = null,
+        omitAudio: Boolean = false,
     ) {
         val mainHandler = Handler(Looper.getMainLooper())
         val doneLatch = CountDownLatch(1)
@@ -910,12 +916,12 @@ internal object StudioMedia3Pipeline {
                 if (!container.isAudioOnly && resolvedVideoMime != null && !isPassthrough) {
                     builder.setVideoMimeType(resolvedVideoMime)
                 }
-                if (resolvedAudioMime != null && (!plan.passthrough.canTransmuxAudio || forceAudioReencode)) {
+                if (!omitAudio && resolvedAudioMime != null && (!plan.passthrough.canTransmuxAudio || forceAudioReencode)) {
                     builder.setAudioMimeType(resolvedAudioMime)
                 }
 
-                val hasAudio = hasOutputAudio(ir, plan)
-                val needAudioEncoderSettings = !plan.passthrough.canTransmuxAudio || forceAudioReencode
+                val hasAudio = !omitAudio && hasOutputAudio(ir, plan)
+                val needAudioEncoderSettings = !omitAudio && (!plan.passthrough.canTransmuxAudio || forceAudioReencode)
                 if (!isPassthrough || needAudioEncoderSettings) {
                     // Keep StudioSmartPlanner.resolveTargetBitrate() authoritative for balanced quality
                     // (Media3 CodecDbLiteBitrate doubled default Tier-2 bitrates in benchmarks without PSNR gain).

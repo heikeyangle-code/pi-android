@@ -6,6 +6,7 @@ import android.app.NotificationManager
 import android.content.Context
 import android.content.res.Configuration
 import android.os.Build
+import android.webkit.WebView
 import app.pi.bridge.MediaJobManager
 import app.pi.i18n.PiLocale
 import app.pi.ui.theme.PiUiScale
@@ -33,6 +34,14 @@ class PiApplication : Application() {
     override fun onCreate() {
         super.onCreate()
         instance = this
+        val workerSuffix = studioWorkerProcessSuffixOrNull()
+        if (workerSuffix != null) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                runCatching { WebView.setDataDirectorySuffix(workerSuffix) }
+            }
+            PiCrashStore.installUncaughtExceptionHandler(this)
+            return
+        }
         PiActivityTracker.install(this)
         PiCrashStore.installUncaughtExceptionHandler(this)
         // PiLocale.init() invokes the callback once synchronously when ready.
@@ -41,6 +50,14 @@ class PiApplication : Application() {
         MediaJobManager.setObserver { snapshot ->
             PiEngineService.reportMediaJob(this, snapshot)
         }
+    }
+
+    private fun studioWorkerProcessSuffixOrNull(): String? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return null
+        val procName = runCatching { Application.getProcessName() }.getOrNull().orEmpty()
+        val idx = procName.indexOf(":studio_worker_")
+        if (idx < 0) return null
+        return procName.substring(idx + 1).replace(Regex("[^a-zA-Z0-9_.-]"), "_")
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
