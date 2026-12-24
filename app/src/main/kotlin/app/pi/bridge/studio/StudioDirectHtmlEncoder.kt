@@ -47,7 +47,7 @@ import app.pi.bridge.DeviceActionException
 import app.pi.bridge.DeviceDenial
 import app.pi.bridge.MediaJobManager
 import app.pi.bridge.MediaPathResolver
-import app.pi.bridge.PiActivityTracker
+import app.pi.PiActivityTracker
 import app.pi.bridge.WebViewLocalMediaResponder
 import app.pi.bridge.media.PiMuxerFactory
 import app.pi.ui.render.rich.svg.PiWebViewBootstrap
