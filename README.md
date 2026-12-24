@@ -13,7 +13,7 @@
 <br />
 <img src="https://img.shields.io/badge/Pi%20SDK-1.11.0-6366F1?style=for-the-badge&labelColor=0F172A" alt="Pi SDK 1.11.0" />
 <img src="https://img.shields.io/badge/Android-8.0%2B%20%7C%20arm64-1E293B?style=for-the-badge&logo=android&logoColor=3DDC84&labelColor=0F172A" alt="Android 8.0+ arm64" />
-<a href="LICENSE"><img src="https://img.shields.io/badge/License-Proprietary%20(Personal%20Use%20Only)-334155?style=for-the-badge&labelColor=0F172A" alt="Proprietary License (Personal Non-Commercial Use Only)" /></a>
+<a href="LICENSE"><img src="https://img.shields.io/badge/License-Personal%20Use%20Only-334155?style=for-the-badge&labelColor=0F172A" alt="Proprietary License (Personal Non-Commercial Use Only)" /></a>
 </p>
 <p>
 <a href="https://github.com/heikeyangle-code/pi-android/releases/latest"><strong>Download Latest APK</strong></a> ·
