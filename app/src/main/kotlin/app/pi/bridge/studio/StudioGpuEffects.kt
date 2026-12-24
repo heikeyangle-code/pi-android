@@ -645,6 +645,11 @@ void main() {
                                 if (software) View.LAYER_TYPE_SOFTWARE else View.LAYER_TYPE_NONE,
                                 null,
                             )
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                                runCatching {
+                                    setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false)
+                                }
+                            }
                             if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
                                 runCatching {
                                     WebViewCompat.addWebMessageListener(
@@ -1236,7 +1241,17 @@ void main() {
                     awaitPendingSeek(startSeekAsync(targetMs), applyFrame = true)
                 }
 
+                private var perfHintSession: StudioPerfHint.Session? = null
+
                 override fun drawFrame(inputTexId: Int, presentationTimeUs: Long) {
+                    val frameStartNs = System.nanoTime()
+                    if (perfHintSession == null) {
+                        perfHintSession = StudioPerfHint.startSession(
+                            context = appContext,
+                            tids = intArrayOf(android.os.Process.myTid()),
+                            targetWorkDurationNanos = 8_000_000L,
+                        )
+                    }
                     val localMs = (presentationTimeUs / 1000L).coerceAtLeast(0L)
                     val globalMs = localMs + timeOffsetMs
 
@@ -1283,6 +1298,7 @@ void main() {
                             pendingPrefetch = startSeekAsync(nextGlobalMs)
                         }
                         emittedFrameCount++
+                        perfHintSession?.reportWorkDurationNs(System.nanoTime() - frameStartNs)
                     } catch (err: Exception) {
                         throw VideoFrameProcessingException("WebViewOesCompositeEffect draw failed: ${err.message}", err)
                     }
@@ -1290,6 +1306,8 @@ void main() {
 
                 override fun release() {
                     super.release()
+                    runCatching { perfHintSession?.close() }
+                    perfHintSession = null
                     seekReplyProxy.set(null)
                     seekCallbacks.clear()
                     releaseWebViewOnMain()

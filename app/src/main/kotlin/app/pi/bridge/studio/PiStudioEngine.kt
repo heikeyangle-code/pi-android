@@ -795,6 +795,7 @@ object PiStudioEngine {
                             runtimeWarnings.add("多进程并行调度不可用，已自动回退单路硬件管线：${unavailable.message}")
                             executeSinglePassRender(
                                 context = appContext,
+                                spec = spec,
                                 ir = ir,
                                 plan = plan,
                                 baseDir = compiled.baseDir,
@@ -809,6 +810,7 @@ object PiStudioEngine {
                     } else {
                         executeSinglePassRender(
                             context = appContext,
+                            spec = spec,
                             ir = ir,
                             plan = plan,
                             baseDir = compiled.baseDir,
@@ -930,6 +932,7 @@ object PiStudioEngine {
 
     private fun executeSinglePassRender(
         context: Context,
+        spec: JSONObject? = null,
         ir: StudioTimelineIr.TimelineIr,
         plan: StudioSmartPlanner.ExecutionPlan,
         baseDir: File?,
@@ -963,6 +966,27 @@ object PiStudioEngine {
                 job = job,
             )
             return emptyList()
+        }
+
+        if (StudioDirectHtmlEncoder.isEligible(ir, plan, container, spec)) {
+            try {
+                StudioDirectHtmlEncoder.renderToMp4(
+                    context = context,
+                    ir = ir,
+                    plan = plan,
+                    baseDir = baseDir,
+                    outFile = outFile,
+                    job = job,
+                    progressMin = 5,
+                    progressMax = 95,
+                    segmentOffsetMs = segmentOffsetMs,
+                    segmentDurationMs = segmentDurationMs,
+                    omitAudio = false,
+                )
+                return StudioParallelRenderer.extractVerifyFramesIfRequested(context, outFile, verifyTimesMs, job)
+            } catch (unavailable: StudioDirectHtmlEncoder.DirectHtmlUnavailableException) {
+                runtimeWarnings.add("直出 EGL 编码不可用，已自动回退 Media3 硬件管线：${unavailable.message}")
+            }
         }
 
         val tapDir: File? = if (verifyTimesMs.isNotEmpty() && !container.isAudioOnly) {
@@ -1198,6 +1222,7 @@ object PiStudioEngine {
         StudioMedia3Pipeline.collectResultWarnings(ir, planWarnings, runtimeWarnings)
 
     fun trimMemory(context: Context, aggressive: Boolean) {
+        StudioParallelRenderer.releaseWarmWorkers(context)
         StudioSegmentCache.clear(context, aggressive = aggressive)
         StudioSmartPlanner.clearProbeCache()
         if (aggressive) {

@@ -122,30 +122,59 @@ abstract class StudioRenderWorkerService : Service() {
                 MediaPathResolver.withRequestCwd(appCtx, capturedCwd) {
                     val compiled = PiStudioEngine.compileAndPlan(appCtx, spec, previewMode = previewMode)
                     val baseDir = baseDirPath.takeIf { it.isNotBlank() }?.let { File(it) } ?: compiled.baseDir
-                    val composition = StudioMedia3Pipeline.buildMedia3Composition(
-                        context = appCtx,
-                        ir = compiled.ir,
-                        plan = compiled.plan,
-                        baseDir = baseDir,
-                        container = PiMuxerFactory.OutputContainer.MP4,
-                        tempFiles = tempFiles,
-                        frameTap = null,
-                        segmentOffsetMs = segmentOffsetMs,
-                        segmentDurationMs = segmentDurationMs,
-                        omitAudio = true,
-                    )
-                    StudioMedia3Pipeline.runTransformerSync(
-                        context = appCtx,
-                        composition = composition,
-                        ir = compiled.ir,
-                        plan = compiled.plan,
-                        container = PiMuxerFactory.OutputContainer.MP4,
-                        outFile = outFile,
-                        job = job,
-                        progressMin = 0,
-                        progressMax = 100,
-                        omitAudio = true,
-                    )
+                    var renderedDirect = false
+                    if (StudioDirectHtmlEncoder.isEligible(
+                            ir = compiled.ir,
+                            plan = compiled.plan,
+                            container = PiMuxerFactory.OutputContainer.MP4,
+                            spec = spec,
+                        )
+                    ) {
+                        try {
+                            StudioDirectHtmlEncoder.renderToMp4(
+                                context = appCtx,
+                                ir = compiled.ir,
+                                plan = compiled.plan,
+                                baseDir = baseDir,
+                                outFile = outFile,
+                                job = job,
+                                progressMin = 0,
+                                progressMax = 100,
+                                segmentOffsetMs = segmentOffsetMs,
+                                segmentDurationMs = segmentDurationMs,
+                                omitAudio = true,
+                            )
+                            renderedDirect = true
+                        } catch (_: StudioDirectHtmlEncoder.DirectHtmlUnavailableException) {
+                            // Fall back seamlessly to Media3 hardware pipeline.
+                        }
+                    }
+                    if (!renderedDirect) {
+                        val composition = StudioMedia3Pipeline.buildMedia3Composition(
+                            context = appCtx,
+                            ir = compiled.ir,
+                            plan = compiled.plan,
+                            baseDir = baseDir,
+                            container = PiMuxerFactory.OutputContainer.MP4,
+                            tempFiles = tempFiles,
+                            frameTap = null,
+                            segmentOffsetMs = segmentOffsetMs,
+                            segmentDurationMs = segmentDurationMs,
+                            omitAudio = true,
+                        )
+                        StudioMedia3Pipeline.runTransformerSync(
+                            context = appCtx,
+                            composition = composition,
+                            ir = compiled.ir,
+                            plan = compiled.plan,
+                            container = PiMuxerFactory.OutputContainer.MP4,
+                            outFile = outFile,
+                            job = job,
+                            progressMin = 0,
+                            progressMax = 100,
+                            omitAudio = true,
+                        )
+                    }
                 }
 
                 runCatching {
@@ -163,6 +192,7 @@ abstract class StudioRenderWorkerService : Service() {
                 }
             } finally {
                 activeJobRef.compareAndSet(job, null)
+                workerThreadRef.compareAndSet(Thread.currentThread(), null)
                 progressPoller.interrupt()
                 val snapshot = synchronized(tempFiles) { ArrayList(tempFiles) }
                 for (f in snapshot) runCatching { if (f.exists()) f.delete() }

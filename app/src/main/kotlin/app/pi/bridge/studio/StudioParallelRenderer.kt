@@ -33,6 +33,8 @@ import org.json.JSONObject
 import java.io.File
 import java.nio.ByteBuffer
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicIntegerArray
@@ -61,7 +63,9 @@ internal object StudioParallelRenderer {
     const val MAX_WORKERS = 4
     const val DEFAULT_MAX_AUTO_WORKERS = 3
     const val MIN_DURATION_FOR_2_WORKERS_MS = 4_500L
+    const val WARM_MIN_DURATION_FOR_2_WORKERS_MS = 3_000L
     const val MIN_DURATION_FOR_3_WORKERS_MS = 15_000L
+    const val WARM_WORKER_IDLE_TTL_MS = 45_000L
 
     private const val RAM_RESERVE_BYTES = 600L * 1024L * 1024L
     private const val RAM_PER_WORKER_BYTES = 350L * 1024L * 1024L
@@ -101,6 +105,171 @@ internal object StudioParallelRenderer {
         StudioRenderWorkerService3::class.java,
         StudioRenderWorkerService4::class.java,
     )
+
+    private class WarmWorkerSlot(
+        val workerIndex: Int,
+        val serviceClass: Class<out StudioRenderWorkerService>,
+        val readyLatch: CountDownLatch = CountDownLatch(1),
+    ) {
+        lateinit var connection: ServiceConnection
+        @Volatile var messenger: Messenger? = null
+        @Volatile var connected: Boolean = false
+        @Volatile var alive: Boolean = true
+        @Volatile var inUse: Boolean = false
+        @Volatile var disconnectCallback: ((String) -> Unit)? = null
+    }
+
+    private val warmPoolLock = Any()
+    private val warmSlots = arrayOfNulls<WarmWorkerSlot>(MAX_WORKERS)
+    private val idleReaperExecutor = Executors.newSingleThreadScheduledExecutor { r ->
+        Thread(r, "PiStudioWarmWorkerReaper").apply { isDaemon = true }
+    }
+    private var idleReaperFuture: ScheduledFuture<*>? = null
+
+    /**
+     * Returns true if at least [minCount] isolated worker processes are currently bound and warm.
+     */
+    internal fun hasWarmWorkers(minCount: Int = 2): Boolean = synchronized(warmPoolLock) {
+        var count = 0
+        for (slot in warmSlots) {
+            if (slot != null && slot.alive && slot.connected && slot.messenger != null) {
+                count++
+            }
+        }
+        count >= minCount
+    }
+
+    /**
+     * Unbinds and releases all idle or cached warm worker processes immediately (e.g. on trimMemory or idle TTL).
+     */
+    internal fun releaseWarmWorkers(context: Context) {
+        val appCtx = context.applicationContext
+        val toUnbind = ArrayList<ServiceConnection>()
+        synchronized(warmPoolLock) {
+            idleReaperFuture?.cancel(false)
+            idleReaperFuture = null
+            for (i in warmSlots.indices) {
+                val slot = warmSlots[i] ?: continue
+                if (!slot.inUse) {
+                    slot.alive = false
+                    slot.connected = false
+                    slot.messenger = null
+                    slot.disconnectCallback = null
+                    warmSlots[i] = null
+                    toUnbind.add(slot.connection)
+                }
+            }
+        }
+        for (conn in toUnbind) {
+            runCatching { appCtx.unbindService(conn) }
+        }
+    }
+
+    private fun scheduleIdleRelease(appCtx: Context) {
+        synchronized(warmPoolLock) {
+            idleReaperFuture?.cancel(false)
+            idleReaperFuture = idleReaperExecutor.schedule(
+                { releaseWarmWorkers(appCtx) },
+                WARM_WORKER_IDLE_TTL_MS,
+                TimeUnit.MILLISECONDS,
+            )
+        }
+    }
+
+    private fun acquireWarmSlot(
+        appCtx: Context,
+        workerIndex: Int,
+        onDisconnect: (String) -> Unit,
+    ): WarmWorkerSlot {
+        var staleConn: ServiceConnection? = null
+        val slot = synchronized(warmPoolLock) {
+            idleReaperFuture?.cancel(false)
+            idleReaperFuture = null
+            val existing = warmSlots[workerIndex]
+            if (existing != null && existing.alive && !existing.inUse) {
+                existing.inUse = true
+                existing.disconnectCallback = onDisconnect
+                return existing
+            }
+            if (existing != null && !existing.inUse) {
+                staleConn = existing.connection
+                warmSlots[workerIndex] = null
+            }
+            val serviceClass = workerServiceClasses[workerIndex]
+            val created = WarmWorkerSlot(workerIndex, serviceClass).apply {
+                inUse = true
+                disconnectCallback = onDisconnect
+            }
+            val conn = object : ServiceConnection {
+                override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
+                    if (service == null) {
+                        created.alive = false
+                        created.connected = false
+                        created.messenger = null
+                        created.readyLatch.countDown()
+                        created.disconnectCallback?.invoke("Worker $workerIndex returned null binder")
+                        return
+                    }
+                    created.messenger = Messenger(service)
+                    created.connected = true
+                    created.readyLatch.countDown()
+                }
+
+                override fun onServiceDisconnected(name: ComponentName?) {
+                    created.alive = false
+                    created.connected = false
+                    created.messenger = null
+                    created.readyLatch.countDown()
+                    created.disconnectCallback?.invoke("Worker $workerIndex disconnected unexpectedly")
+                }
+
+                override fun onBindingDied(name: ComponentName?) {
+                    created.alive = false
+                    created.connected = false
+                    created.messenger = null
+                    created.readyLatch.countDown()
+                    created.disconnectCallback?.invoke("Worker $workerIndex process died")
+                }
+            }
+            created.connection = conn
+            warmSlots[workerIndex] = created
+            created
+        }
+        staleConn?.let { runCatching { appCtx.unbindService(it) } }
+        val intent = Intent(appCtx, slot.serviceClass)
+        val bound = runCatching {
+            appCtx.bindService(intent, slot.connection, Context.BIND_AUTO_CREATE or Context.BIND_IMPORTANT)
+        }.getOrDefault(false)
+        if (!bound) {
+            synchronized(warmPoolLock) {
+                slot.alive = false
+                slot.inUse = false
+                slot.disconnectCallback = null
+                if (warmSlots[workerIndex] === slot) warmSlots[workerIndex] = null
+            }
+            runCatching { appCtx.unbindService(slot.connection) }
+            throw ParallelDispatchUnavailableException("Unable to bind ${slot.serviceClass.simpleName}")
+        }
+        return slot
+    }
+
+    private fun releaseWarmSlot(appCtx: Context, slot: WarmWorkerSlot, keepWarm: Boolean) {
+        var connToUnbind: ServiceConnection? = null
+        synchronized(warmPoolLock) {
+            slot.disconnectCallback = null
+            slot.inUse = false
+            if (!keepWarm || !slot.alive || !slot.connected) {
+                slot.alive = false
+                slot.connected = false
+                slot.messenger = null
+                if (warmSlots[slot.workerIndex] === slot) {
+                    warmSlots[slot.workerIndex] = null
+                }
+                connToUnbind = slot.connection
+            }
+        }
+        connToUnbind?.let { runCatching { appCtx.unbindService(it) } }
+    }
 
     /**
      * Computes exact frame-aligned, contiguous, non-overlapping time slices covering `[0, durationMs]`.
@@ -170,6 +339,7 @@ internal object StudioParallelRenderer {
         availableRamBytes: Long = -1L,
         cpuCores: Int = Runtime.getRuntime().availableProcessors(),
         apiLevel: Int = Build.VERSION.SDK_INT,
+        warmWorkersReady: Boolean = hasWarmWorkers(),
     ): Int {
         // WebView.setDataDirectorySuffix requires Android 9 (API 28).
         if (apiLevel < Build.VERSION_CODES.P) return 1
@@ -182,9 +352,10 @@ internal object StudioParallelRenderer {
         val explicit = requestedWorkers.coerceIn(0, MAX_WORKERS)
         if (explicit == 1) return 1
 
+        val minFor2 = if (warmWorkersReady) WARM_MIN_DURATION_FOR_2_WORKERS_MS else MIN_DURATION_FOR_2_WORKERS_MS
         val durationTarget = when {
             explicit >= 2 -> if (durationMs >= 1_500L) explicit else 1
-            durationMs < MIN_DURATION_FOR_2_WORKERS_MS -> 1
+            durationMs < minFor2 -> 1
             durationMs < MIN_DURATION_FOR_3_WORKERS_MS -> 2
             else -> DEFAULT_MAX_AUTO_WORKERS
         }
@@ -253,8 +424,8 @@ internal object StudioParallelRenderer {
         val firstError = AtomicReference<Throwable?>(null)
         val cancelled = AtomicBoolean(job.isCancelled)
         val workerMessengers = arrayOfNulls<Messenger>(segments.size)
-        val connections = ArrayList<ServiceConnection>(segments.size)
-        val boundFlags = BooleanArray(segments.size)
+        val acquiredSlots = ArrayList<WarmWorkerSlot>(segments.size)
+        var keepWorkersWarm = false
 
         fun cancelAllWorkers() {
             for (i in workerMessengers.indices) {
@@ -322,60 +493,47 @@ internal object StudioParallelRenderer {
                 throw DeviceActionException(DeviceDenial(DeviceDenial.BAD_REQUEST, "渲染任务已取消。", stage = "render"))
             }
 
+            // Acquire or bind all worker slots first so cold starts happen concurrently.
             for (seg in segments) {
-                val serviceClass = workerServiceClasses[seg.index]
-                val conn = object : ServiceConnection {
-                    override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
-                        if (service == null) {
-                            failAll(ParallelDispatchUnavailableException("Worker ${seg.index} returned null binder"))
-                            return
-                        }
-                        val remote = Messenger(service)
-                        workerMessengers[seg.index] = remote
-                        if (cancelled.get() || firstError.get() != null) {
-                            runCatching { remote.send(Message.obtain(null, MSG_CANCEL)) }
-                            return
-                        }
-                        val startMsg = Message.obtain(null, MSG_START_SEGMENT).apply {
-                            replyTo = replyMessenger
-                            data = Bundle().apply {
-                                putString(KEY_SPEC_PATH, specFile.absolutePath)
-                                putString(KEY_BASE_DIR_PATH, baseDir?.absolutePath.orEmpty())
-                                putString(KEY_CAPTURED_CWD, capturedCwd.orEmpty())
-                                putString(KEY_OUTPUT_PATH, chunkFiles[seg.index].absolutePath)
-                                putLong(KEY_SEGMENT_OFFSET_MS, seg.offsetMs)
-                                putLong(KEY_SEGMENT_DURATION_MS, seg.durationMs)
-                                putBoolean(KEY_PREVIEW_MODE, previewMode)
-                                putInt(KEY_WORKER_INDEX, seg.index)
-                            }
-                        }
-                        try {
-                            remote.send(startMsg)
-                        } catch (t: Throwable) {
-                            failAll(ParallelDispatchUnavailableException("Failed to dispatch segment ${seg.index}: ${t.message}", t))
-                        }
-                    }
-
-                    override fun onServiceDisconnected(name: ComponentName?) {
-                        if (!completedFlags.isDone(seg.index) && !cancelled.get()) {
-                            failAll(ParallelDispatchUnavailableException("Worker ${seg.index} disconnected unexpectedly"))
-                        }
-                    }
-
-                    override fun onBindingDied(name: ComponentName?) {
-                        if (!completedFlags.isDone(seg.index) && !cancelled.get()) {
-                            failAll(ParallelDispatchUnavailableException("Worker ${seg.index} process died"))
-                        }
+                val slot = acquireWarmSlot(appCtx, seg.index) { reason ->
+                    if (!completedFlags.isDone(seg.index) && !cancelled.get()) {
+                        failAll(ParallelDispatchUnavailableException(reason))
                     }
                 }
-                connections.add(conn)
-                val intent = Intent(appCtx, serviceClass)
-                val bound = runCatching {
-                    appCtx.bindService(intent, conn, Context.BIND_AUTO_CREATE or Context.BIND_IMPORTANT)
-                }.getOrDefault(false)
-                boundFlags[seg.index] = bound
-                if (!bound) {
-                    throw ParallelDispatchUnavailableException("Unable to bind ${serviceClass.simpleName}")
+                acquiredSlots.add(slot)
+            }
+
+            // Wait for connections and dispatch segments.
+            for (seg in segments) {
+                val slot = acquiredSlots[seg.index]
+                if (!slot.connected && !slot.readyLatch.await(15, TimeUnit.SECONDS)) {
+                    throw ParallelDispatchUnavailableException("Worker ${seg.index} bind timed out (15s)")
+                }
+                val remote = slot.messenger
+                    ?: throw ParallelDispatchUnavailableException("Worker ${seg.index} binder unavailable")
+                workerMessengers[seg.index] = remote
+                if (cancelled.get() || firstError.get() != null) {
+                    runCatching { remote.send(Message.obtain(null, MSG_CANCEL)) }
+                    break
+                }
+                val startMsg = Message.obtain(null, MSG_START_SEGMENT).apply {
+                    replyTo = replyMessenger
+                    data = Bundle().apply {
+                        putString(KEY_SPEC_PATH, specFile.absolutePath)
+                        putString(KEY_BASE_DIR_PATH, baseDir?.absolutePath.orEmpty())
+                        putString(KEY_CAPTURED_CWD, capturedCwd.orEmpty())
+                        putString(KEY_OUTPUT_PATH, chunkFiles[seg.index].absolutePath)
+                        putLong(KEY_SEGMENT_OFFSET_MS, seg.offsetMs)
+                        putLong(KEY_SEGMENT_DURATION_MS, seg.durationMs)
+                        putBoolean(KEY_PREVIEW_MODE, previewMode)
+                        putInt(KEY_WORKER_INDEX, seg.index)
+                    }
+                }
+                try {
+                    remote.send(startMsg)
+                } catch (t: Throwable) {
+                    slot.alive = false
+                    failAll(ParallelDispatchUnavailableException("Failed to dispatch segment ${seg.index}: ${t.message}", t))
                 }
             }
 
@@ -424,12 +582,14 @@ internal object StudioParallelRenderer {
             }
             job.updateProgress(96, "finalizing")
 
+            keepWorkersWarm = true
             return extractVerifyFramesIfRequested(appCtx, outFile, verifyTimesMs, job)
         } finally {
-            for (i in connections.indices) {
-                if (boundFlags[i]) {
-                    runCatching { appCtx.unbindService(connections[i]) }
-                }
+            for (slot in acquiredSlots) {
+                releaseWarmSlot(appCtx, slot, keepWarm = keepWorkersWarm)
+            }
+            if (keepWorkersWarm) {
+                scheduleIdleRelease(appCtx)
             }
             runCatching { ipcThread.quitSafely() }
             runCatching { workDir.deleteRecursively() }
@@ -573,7 +733,7 @@ internal object StudioParallelRenderer {
      * Muxes the losslessly spliced video track (zero video re-encode via Media3 passthrough)
      * with the continuous full-timeline audio tracks so audio has zero splice seams.
      */
-    private fun muxSplicedVideoWithContinuousAudio(
+    internal fun muxSplicedVideoWithContinuousAudio(
         context: Context,
         splicedVideoFile: File,
         ir: StudioTimelineIr.TimelineIr,
@@ -625,7 +785,7 @@ internal object StudioParallelRenderer {
         )
     }
 
-    private fun extractVerifyFramesIfRequested(
+    internal fun extractVerifyFramesIfRequested(
         context: Context,
         outFile: File,
         verifyTimesMs: List<Long>,
