@@ -18,6 +18,7 @@ import android.os.Handler
 import android.os.HandlerThread
 import android.os.Looper
 import android.os.Message
+import android.util.Base64
 import android.util.DisplayMetrics
 import android.view.Gravity
 import android.view.Surface
@@ -56,6 +57,7 @@ import app.pi.PiActivityTracker
 import app.pi.bridge.MediaPathResolver
 import app.pi.bridge.WebViewLocalMediaResponder
 import app.pi.ui.render.rich.svg.PiWebViewBootstrap
+import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.nio.ByteBuffer
@@ -555,10 +557,14 @@ void main() {
                     val baseUrl = "https://${WebViewLocalMediaResponder.LOCAL_ASSET_DOMAIN}${WebViewLocalMediaResponder.LOCAL_ASSET_PREFIX}index.html"
                     // Strip <video>/<audio> src & poster when Media3 owns those streams so Chromium never
                     // fetches video bytes or competes for hardware MediaCodec decoder slots!
-                    val strippedHtml = StudioTimelineIr.stripManagedMediaSrcForOverlay(
-                        html = html,
-                        stripVideo = transparentBackground,
-                        stripAudio = true,
+                    val inlineBinaryAssets = HashMap<String, Pair<String, ByteArray>>()
+                    val strippedHtml = externalizeLargeInlineDataImages(
+                        StudioTimelineIr.stripManagedMediaSrcForOverlay(
+                            html = html,
+                            stripVideo = transparentBackground,
+                            stripAudio = true,
+                        ),
+                        inlineBinaryAssets,
                     )
 
                     fun signalReady() {
@@ -667,6 +673,20 @@ void main() {
                                     request: WebResourceRequest?,
                                 ): WebResourceResponse? {
                                     val req = request ?: return null
+                                    val reqPath = req.url?.path
+                                    if (reqPath != null) {
+                                        val inlineAsset = inlineBinaryAssets[reqPath]
+                                        if (inlineAsset != null) {
+                                            return WebResourceResponse(
+                                                inlineAsset.first,
+                                                null,
+                                                200,
+                                                "OK",
+                                                mapOf("Cache-Control" to "public, max-age=31536000, immutable"),
+                                                ByteArrayInputStream(inlineAsset.second),
+                                            )
+                                        }
+                                    }
                                     return WebViewLocalMediaResponder.intercept(ctx, req, baseDir, allowLocalMedia = true, requestCwd = capturedCwd)
                                 }
 
@@ -1400,6 +1420,51 @@ void main() {
         virtualDisplaySupportsAlpha: Boolean? = cachedVirtualDisplayPreservesAlpha,
     ): Boolean = transparentBackground && virtualDisplaySupportsAlpha == false
 
+    private val LARGE_DATA_IMAGE_REGEX = Regex(
+        "data:image/(png|jpeg|jpg|webp|gif);base64,([A-Za-z0-9+/=\\s]{22000,})",
+        RegexOption.IGNORE_CASE,
+    )
+
+    /**
+     * Decodes large inline `data:image/<type>;base64,...` URIs (>~16KB binary) once into exact
+     * immutable binary blobs served via `shouldInterceptRequest`. Shrinks HTML parse size,
+     * avoids repeated base64 decoding, and enables Chromium's independent decoded-image cache
+     * with bit-for-bit identical pixels.
+     */
+    internal fun externalizeLargeInlineDataImages(
+        html: String,
+        outAssets: MutableMap<String, Pair<String, ByteArray>>,
+    ): String {
+        if (!html.contains("data:image/", ignoreCase = true)) return html
+        var seq = 0
+        val dedupByHash = HashMap<Int, String>()
+        return LARGE_DATA_IMAGE_REGEX.replace(html) { m ->
+            val rawSubtype = m.groupValues[1].lowercase()
+            val b64 = m.groupValues[2]
+            val mime = when (rawSubtype) {
+                "jpg" -> "image/jpeg"
+                else -> "image/$rawSubtype"
+            }
+            val decoded = runCatching { Base64.decode(b64, Base64.DEFAULT) }.getOrNull()
+            if (decoded == null || decoded.isEmpty()) {
+                m.value
+            } else {
+                val hashKey = decoded.contentHashCode() * 31 + mime.hashCode()
+                val existingPath = dedupByHash[hashKey]?.takeIf { path ->
+                    outAssets[path]?.second?.contentEquals(decoded) == true
+                }
+                val assetPath = existingPath ?: run {
+                    val ext = if (rawSubtype == "jpeg") "jpg" else rawSubtype
+                    val p = "/__pi_inline_asset_${seq++}.$ext"
+                    outAssets[p] = mime to decoded
+                    dedupByHash[hashKey] = p
+                    p
+                }
+                "https://${WebViewLocalMediaResponder.LOCAL_ASSET_DOMAIN}$assetPath"
+            }
+        }
+    }
+
     internal fun injectDeterministicClockShim(
         html: String,
         authoredW: Int,
@@ -1450,6 +1515,9 @@ ${willChangeRule}${transparentOverlayRules}.pi-hf-clip-hidden{display:none!impor
   var __piLastVisualSig = null;
   var __piDomRev = 0;
   var __piDomObserver = null;
+  var __piDomObserverLightMode = false;
+  var __piConsecutiveMutFrames = 0;
+  var __piLastObservedDomRev = -1;
   var __piSilencingMedia = false;
   var __piTimedClipsCache = null;
   var __piTimedClipsTotalDur = null;
@@ -1788,6 +1856,25 @@ ${willChangeRule}${transparentOverlayRules}.pi-hf-clip-hidden{display:none!impor
       if (__piDomObserver) {
         drainDomMutations(__piDomObserver.takeRecords());
       }
+      if (__piDomObserverLightMode) return null;
+      if (__piLastObservedDomRev >= 0) {
+        if (__piDomRev !== __piLastObservedDomRev) {
+          __piConsecutiveMutFrames++;
+          if (__piConsecutiveMutFrames >= 12 && __piDomObserver && document.documentElement) {
+            // Active frame-by-frame DOM composition: drop expensive attributeOldValue/characterDataOldValue
+            // serialization while keeping childList observation for dynamic media & cache invalidation.
+            __piDomObserverLightMode = true;
+            try {
+              __piDomObserver.disconnect();
+              __piDomObserver.observe(document.documentElement, { childList: true, subtree: true });
+            } catch(e){}
+            return null;
+          }
+        } else {
+          __piConsecutiveMutFrames = 0;
+        }
+      }
+      __piLastObservedDomRev = __piDomRev;
       if (__piImperativeDirty) {
         __piHasImperativeEls = Boolean(document.querySelector('canvas, animate, animateTransform, animateMotion'));
         __piImperativeDirty = false;
