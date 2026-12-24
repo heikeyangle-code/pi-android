@@ -408,7 +408,6 @@ void main() {
                 renderH = height,
                 transparentBg = false,
                 reportDirtyBand = false,
-                startTimeMs = segmentOffsetMs,
             )
             val baseUrl = "https://${WebViewLocalMediaResponder.LOCAL_ASSET_DOMAIN}${WebViewLocalMediaResponder.LOCAL_ASSET_PREFIX}index.html"
 
