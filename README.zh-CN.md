@@ -11,7 +11,7 @@
 <a href="https://github.com/heikeyangle-code/pi-android/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/heikeyangle-code/pi-android/ci.yml?branch=main&label=CI&style=flat-square" alt="CI 状态" /></a>
 <a href="https://github.com/heikeyangle-code/pi-android/stargazers"><img src="https://img.shields.io/github/stars/heikeyangle-code/pi-android?label=Stars&style=flat-square" alt="GitHub Stars" /></a>
 <a href="#社区与-qq-交流群"><img src="https://img.shields.io/badge/QQ%E4%BA%A4%E6%B5%81%E7%BE%A4-1136663743-12B7F5?style=flat-square&logo=tencentqq&logoColor=white" alt="QQ 交流群 1136663743" /></a>
-<a href="LICENSE"><img src="https://img.shields.io/github/license/heikeyangle-code/pi-android?label=%E8%AE%B8%E5%8F%AF%E8%AF%81&style=flat-square" alt="MIT 许可证" /></a>
+<a href="LICENSE"><img src="https://img.shields.io/badge/%E8%AE%B8%E5%8F%AF%E8%AF%81-%E4%B8%93%E6%9C%89%E8%AE%B8%E5%8F%AF%EF%BC%88%E4%BB%85%E9%99%90%E4%B8%AA%E4%BA%BA%E9%9D%9E%E5%95%86%E7%94%A8%EF%BC%89-red?style=flat-square" alt="专有许可（仅限个人非商用）" /></a>
 <img src="https://img.shields.io/badge/Pi%20SDK-1.11.0-6366F1?style=flat-square" alt="Pi SDK 1.11.0" />
 <img src="https://img.shields.io/badge/Android-8.0%2B%20%7C%20arm64-4B5563?style=flat-square" alt="支持 Android 8.0 及以上 arm64 设备" />
 </p>
@@ -247,7 +247,7 @@ node tools/fetch-runtime.mjs
 
 ## 许可证与致谢
 
-本项目采用 [MIT 许可证](LICENSE) 开源。安装包内随附的第三方组件按各自上游许可证分发，详见应用内 **设置 → 开源许可** 或 [app/src/main/assets/licenses/](app/src/main/assets/licenses/)。
+Copyright © 2026 heikeyangle-code，保留所有权利。本项目采用[专有许可（仅限个人非商用）](LICENSE)——允许个人在自有设备上非商业使用与本地修改，禁止对外分发与任何商业用途。安装包内随附的第三方组件按各自上游许可证分发，详见应用内 **设置 → 开源许可** 或 [app/src/main/assets/licenses/](app/src/main/assets/licenses/)。
 
 - **始祖项目**：**[earendil-works/pi](https://github.com/earendil-works/pi)**（源自 **[badlogic/pi-mono](https://github.com/badlogic/pi-mono)**）/ **`@earendil-works/pi-coding-agent`** —— 核心 Agent 运行时、工具、扩展与 MCP 能力。
 - **[Termux](https://github.com/termux)**（`terminal-emulator`、`terminal-view`、`proot` 与原生 Bionic 生态）、**[wmww/tawc](https://github.com/wmww/tawc)**（`tawcroot`）与 **[proroot](https://github.com/coderredlab/proroot)**。

@@ -10,7 +10,7 @@
 <a href="https://github.com/heikeyangle-code/pi-android/releases"><img src="https://img.shields.io/github/downloads/heikeyangle-code/pi-android/total?label=Downloads&style=flat-square" alt="Total Downloads" /></a>
 <a href="https://github.com/heikeyangle-code/pi-android/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/heikeyangle-code/pi-android/ci.yml?branch=main&label=CI&style=flat-square" alt="CI Status" /></a>
 <a href="https://github.com/heikeyangle-code/pi-android/stargazers"><img src="https://img.shields.io/github/stars/heikeyangle-code/pi-android?label=Stars&style=flat-square" alt="GitHub Stars" /></a>
-<a href="LICENSE"><img src="https://img.shields.io/github/license/heikeyangle-code/pi-android?label=License&style=flat-square" alt="MIT License" /></a>
+<a href="LICENSE"><img src="https://img.shields.io/badge/License-Proprietary%20(Personal%20Use%20Only)-red?style=flat-square" alt="Proprietary License (Personal Non-Commercial Use Only)" /></a>
 <img src="https://img.shields.io/badge/Pi%20SDK-1.11.0-6366F1?style=flat-square" alt="Pi SDK 1.11.0" />
 <img src="https://img.shields.io/badge/Android-8.0%2B%20%7C%20arm64-4B5563?style=flat-square" alt="Android 8.0+ arm64" />
 </p>
@@ -228,7 +228,7 @@ node tools/fetch-runtime.mjs
 
 ## License & Acknowledgements
 
-Released under the [MIT License](LICENSE). Bundled third-party components are distributed under their respective licenses (see **Settings → Open-Source Licenses** or [app/src/main/assets/licenses/](app/src/main/assets/licenses/)).
+Copyright © 2026 heikeyangle-code. All Rights Reserved. Licensed under a [Proprietary License (Personal Non-Commercial Use Only)](LICENSE) — personal non-commercial use and local modification are permitted, while redistribution and commercial use are prohibited. Bundled third-party components are distributed under their respective licenses (see **Settings → Open-Source Licenses** or [app/src/main/assets/licenses/](app/src/main/assets/licenses/)).
 
 - **Upstream Origin**: **[earendil-works/pi](https://github.com/earendil-works/pi)** (originally **[badlogic/pi-mono](https://github.com/badlogic/pi-mono)**) / **`@earendil-works/pi-coding-agent`** — core agent runtime, tools, extensions, and MCP.
 - **[Termux](https://github.com/termux)** (`terminal-emulator`, `terminal-view`, `proot`, Bionic packages), **[wmww/tawc](https://github.com/wmww/tawc)** (`tawcroot`), and **[proroot](https://github.com/coderredlab/proroot)**.

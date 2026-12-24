@@ -1,21 +1,59 @@
-MIT License
+Copyright (c) 2026 heikeyangle-code. All Rights Reserved.
 
-Copyright (c) 2026 heikeyangle-code
+PROPRIETARY LICENSE — PERSONAL NON-COMMERCIAL USE ONLY
 
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
+This software, including its source code, documentation, and official binary
+releases (excluding third-party components documented under
+app/src/main/assets/licenses/), is the proprietary work of heikeyangle-code
+("Copyright Holder"). It is NOT open-source software.
 
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
+1. Permitted Use (Personal, Non-Commercial Only)
+Subject to the terms of this License, the Copyright Holder grants you a
+limited, revocable, non-exclusive, non-transferable, royalty-free license to:
+(a) view, download, clone, compile, modify, and run the source code solely on
+    your own personal devices for your own personal, non-commercial use; and
+(b) download, install, and run official unmodified binary releases (such as
+    APKs published under GitHub Releases by the Copyright Holder) solely for
+    your own personal, non-commercial use.
 
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+You must retain all copyright notices and this License file in any copies or
+modifications you make.
+
+2. Restrictions (No Redistribution, No Commercial Use)
+Except as expressly permitted in Section 1 or required by GitHub's Terms of
+Service for public repositories (such as viewing and forking on GitHub), you
+may NOT, without the prior express written permission of the Copyright Holder:
+(a) publish, distribute, redistribute, sublicense, sell, rent, lease, or
+    otherwise make available the software, modified versions, compiled
+    binaries/APKs, or derivative works to any third party, whether for free or
+    for a fee;
+(b) use the software, any modification, or any official release for any
+    commercial purpose, including within a business or commercial
+    organization, in a paid or ad-supported product, or as part of a hosted
+    or cloud service offered to others; or
+(c) remove or alter any copyright, trademark, or license notices.
+
+3. Contributions (Pull Requests)
+By submitting any pull request, patch, or other contribution to this
+repository, you grant the Copyright Holder a perpetual, worldwide,
+non-exclusive, royalty-free, irrevocable license to use, modify, distribute,
+sublicense, and commercially exploit your contribution as part of this
+software or any future version thereof, under any license terms chosen by the
+Copyright Holder.
+
+4. Termination
+All rights granted under this License terminate automatically and immediately
+upon any breach of its terms. Upon termination, you must cease all use of the
+software and destroy all copies and modifications in your possession.
+
+5. Third-Party Components
+Third-party components bundled with or referenced by this project remain
+subject to their respective open-source or proprietary licenses as listed in
+app/src/main/assets/licenses/.
+
+6. Disclaimer of Warranty and Limitation of Liability
+THIS SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
 IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+FITNESS FOR A PARTICULAR PURPOSE, AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+COPYRIGHT HOLDER BE LIABLE FOR ANY CLAIM, DAMAGES, OR OTHER LIABILITY ARISING
+FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE THEREOF.
