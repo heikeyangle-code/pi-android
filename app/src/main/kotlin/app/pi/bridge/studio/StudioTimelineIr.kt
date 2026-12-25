@@ -547,7 +547,9 @@ object StudioTimelineIr {
                         (el.attr("style").isNotBlank() || (hasStylesheet && !el.hasAttr("data-composition-id")))
                 }
             )
-        val hasHtmlGraphics = hasVisualNonEmptyElements || videoClips.isEmpty()
+        val videoHasDomStyling = videoClips.isNotEmpty() &&
+            StudioVideoDomBridge.hasVideoDomVisualStyling(authoredHtmlForStaticCheck, doc)
+        val hasHtmlGraphics = hasVisualNonEmptyElements || videoHasDomStyling || videoClips.isEmpty()
 
         // Warn when <video> coexists with an explicit opaque root/body background so authors understand Tier 2 transparency
         if (videoClips.isNotEmpty() && hasHtmlGraphics) {
@@ -575,7 +577,7 @@ object StudioTimelineIr {
         }
 
         val assembled = doc.outerHtml()
-        val staticPromotable = hasHtmlGraphics && isHtmlStaticPromotable(authoredHtmlForStaticCheck)
+        val staticPromotable = hasHtmlGraphics && !videoHasDomStyling && isHtmlStaticPromotable(authoredHtmlForStaticCheck)
 
         val outObj = overrides?.optJSONObject("output")
         val explicitOverrideDurMs = (optPositiveLong(outObj, "durationMs")

@@ -128,10 +128,78 @@ uniform sampler2D uOverlay2dSampler;
 uniform mat4 uOverlayMatrix;
 uniform float uOverlayAlpha;
 uniform float uUse2dOverlay;
+uniform vec4 uVideoInvRow0;
+uniform vec4 uVideoInvRow1;
+uniform vec4 uVideoInvRow2;
+uniform vec4 uVideoClipRect;
+uniform vec4 uVideoColorRow0;
+uniform vec4 uVideoColorRow1;
+uniform vec4 uVideoColorRow2;
+uniform vec4 uVideoBgAndMeta;
+uniform vec4 uVideoTexelAndFlags;
 varying vec2 vTexSamplingCoord;
 
+vec3 sampleVideoColor(vec2 uv, float blurPx, vec2 texel) {
+    if (blurPx < 0.25) {
+        return texture2D(uTexSampler, uv).rgb;
+    }
+    vec2 r = texel * blurPx;
+    vec2 rA = r * 0.7;
+    vec3 sum = texture2D(uTexSampler, uv).rgb * 0.25;
+    sum += texture2D(uTexSampler, clamp(uv + vec2(rA.x, 0.0), 0.0, 1.0)).rgb * 0.125;
+    sum += texture2D(uTexSampler, clamp(uv - vec2(rA.x, 0.0), 0.0, 1.0)).rgb * 0.125;
+    sum += texture2D(uTexSampler, clamp(uv + vec2(0.0, rA.y), 0.0, 1.0)).rgb * 0.125;
+    sum += texture2D(uTexSampler, clamp(uv - vec2(0.0, rA.y), 0.0, 1.0)).rgb * 0.125;
+    sum += texture2D(uTexSampler, clamp(uv + vec2(r.x, r.y), 0.0, 1.0)).rgb * 0.0625;
+    sum += texture2D(uTexSampler, clamp(uv + vec2(-r.x, r.y), 0.0, 1.0)).rgb * 0.0625;
+    sum += texture2D(uTexSampler, clamp(uv + vec2(r.x, -r.y), 0.0, 1.0)).rgb * 0.0625;
+    sum += texture2D(uTexSampler, clamp(uv + vec2(-r.x, -r.y), 0.0, 1.0)).rgb * 0.0625;
+    return sum;
+}
+
 void main() {
-    vec4 base = texture2D(uTexSampler, vTexSamplingCoord);
+    vec4 base;
+    if (uVideoTexelAndFlags.z < 0.5 && uVideoTexelAndFlags.w < 0.5 && uVideoInvRow1.w < 0.25) {
+        base = texture2D(uTexSampler, vTexSamplingCoord);
+    } else {
+        vec2 domUv = vec2(vTexSamplingCoord.x, 1.0 - vTexSamplingCoord.y);
+        float clipAlpha;
+        if (uVideoInvRow2.w > 0.0001) {
+            float aspect = uVideoBgAndMeta.a;
+            vec2 cMin = vec2(uVideoClipRect.x * aspect, uVideoClipRect.y);
+            vec2 cMax = vec2(uVideoClipRect.z * aspect, uVideoClipRect.w);
+            vec2 halfSz = max((cMax - cMin) * 0.5, vec2(0.0001));
+            vec2 center = (cMin + cMax) * 0.5;
+            float rad = min(uVideoInvRow2.w, min(halfSz.x, halfSz.y));
+            vec2 q = abs(vec2(domUv.x * aspect, domUv.y) - center) - (halfSz - vec2(rad));
+            float dist = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - rad;
+            clipAlpha = clamp(0.5 - dist / max(uVideoTexelAndFlags.y, 0.0001), 0.0, 1.0);
+        } else {
+            clipAlpha = step(uVideoClipRect.x, domUv.x) * step(domUv.x, uVideoClipRect.z) *
+                        step(uVideoClipRect.y, domUv.y) * step(domUv.y, uVideoClipRect.w);
+        }
+        vec3 p = vec3(domUv, 1.0);
+        vec3 srcH = vec3(dot(uVideoInvRow0.xyz, p), dot(uVideoInvRow1.xyz, p), dot(uVideoInvRow2.xyz, p));
+        float validW = step(0.0001, srcH.z);
+        vec2 vidDomUv = srcH.xy / max(srcH.z, 0.0001);
+        float inBounds = validW * step(0.0, vidDomUv.x) * step(vidDomUv.x, 1.0) *
+                         step(0.0, vidDomUv.y) * step(vidDomUv.y, 1.0);
+        float visAlpha = clamp(uVideoInvRow0.w, 0.0, 1.0) * clipAlpha * inBounds;
+        if (visAlpha > 0.0005) {
+            vec2 vidTexUv = vec2(vidDomUv.x, 1.0 - vidDomUv.y);
+            vec3 rgb = sampleVideoColor(clamp(vidTexUv, 0.0, 1.0), uVideoInvRow1.w, uVideoTexelAndFlags.xy);
+            if (uVideoTexelAndFlags.w > 0.5) {
+                rgb = clamp(vec3(
+                    dot(uVideoColorRow0.rgb, rgb) + uVideoColorRow0.a,
+                    dot(uVideoColorRow1.rgb, rgb) + uVideoColorRow1.a,
+                    dot(uVideoColorRow2.rgb, rgb) + uVideoColorRow2.a
+                ), 0.0, 1.0);
+            }
+            base = vec4(mix(uVideoBgAndMeta.rgb, rgb, visAlpha), 1.0);
+        } else {
+            base = vec4(uVideoBgAndMeta.rgb, 1.0);
+        }
+    }
     vec4 ov;
     if (uUse2dOverlay > 0.5) {
         vec2 ovUv2d = vec2(vTexSamplingCoord.x, 1.0 - vTexSamplingCoord.y);
@@ -529,6 +597,14 @@ void main() {
                 private var ptsScheduleHits = 0
                 private var ptsScheduleMisses = 0
 
+                private var currentVideoTransform = StudioVideoDomBridge.VideoGpuTransformState.IDENTITY
+                private val bgRgbNorm = floatArrayOf(
+                    Color.red(bgColorArgb) / 255f,
+                    Color.green(bgColorArgb) / 255f,
+                    Color.blue(bgColorArgb) / 255f,
+                    1f,
+                )
+
                 private inner class LocalBatchState(
                     val startFrame: Int,
                     val frameCount: Int,
@@ -537,6 +613,7 @@ void main() {
                     val doneLatch: CountDownLatch = CountDownLatch(1),
                     @Volatile var unchanged: Boolean = false,
                     @Volatile var error: Throwable? = null,
+                    @Volatile var videoTransform: StudioVideoDomBridge.VideoGpuTransformState? = null,
                 )
 
                 init {
@@ -561,6 +638,7 @@ void main() {
                 override fun configure(inputWidth: Int, inputHeight: Int): Size {
                     renderW = (if (targetWidth > 0) targetWidth else inputWidth).coerceIn(64, 4096)
                     renderH = (if (targetHeight > 0) targetHeight else inputHeight).coerceIn(64, 4096)
+                    bgRgbNorm[3] = renderW.toFloat() / renderH.coerceAtLeast(1).toFloat()
                     if (!initialized) {
                         initialized = true
                         val memSnap = StudioRenderBoost.queryMemorySnapshot(appContext)
@@ -990,8 +1068,8 @@ void main() {
                                     override fun onCreate(savedInstanceState: android.os.Bundle?) {
                                         super.onCreate(savedInstanceState)
                                         val contentWv = hwWvHolder.get() ?: return
-                                        setContentView(contentWv, android.view.ViewGroup.LayoutParams(dispW, dispH))
                                         configurePresentationWindow(window, dispW, dispH, translucent = transparentBackground)
+                                        setContentView(contentWv, android.view.ViewGroup.LayoutParams(dispW, dispH))
                                     }
                                 }
                                 val hwWv = createConfiguredWebView(presentationWebViewContext(pres), software = false)
@@ -1059,7 +1137,7 @@ void main() {
                         val gotFrame = oesSync.currentProducedSeq() > baseSeq
                         val supportsAlpha = if (gotFrame) {
                             runCatching {
-                                oesSync.consumeLatest {
+                                oesSync.consumeLatestAll {
                                     surfaceTexture.updateTexImage()
                                     surfaceTexture.getTransformMatrix(stMatrix)
                                 }
@@ -1349,6 +1427,7 @@ void main() {
                                 return@evaluateJavascript
                             }
                             val directive = parseSeekFrameDirective(rawRes, renderH)
+                            state.videoTransform = directive.videoTransform
                             if (directive.statusCode == 3 && hasRenderedOverlayFrame && !forceRepaint) {
                                 state.unchanged = true
                                 state.doneLatch.countDown()
@@ -1428,6 +1507,7 @@ void main() {
                     if (renderProcessDead.get()) {
                         throw VideoFrameProcessingException("WebView render process exited after batch at frame ${state.startFrame}")
                     }
+                    state.videoTransform?.let { currentVideoTransform = it }
                     if (!state.unchanged) {
                         oesSync.awaitFrameAfter(state.baselineSeq, waitBudgetMs) {
                             released.get() || renderProcessDead.get()
@@ -1476,6 +1556,7 @@ void main() {
                         }
                         wv.evaluateJavascript(js) { rawRes ->
                             val directive = parseSeekFrameDirective(rawRes, renderH)
+                            directive.videoTransform?.let { currentVideoTransform = it }
                             if (directive.statusCode == 3 && hasRenderedOverlayFrame && (overlayTexUploadedW > 0 || !useBitmapAlphaOverlay)) {
                                 // Overlay DOM/animations did not change since previous frame — zero-cost GPU reuse!
                                 unchangedRef.set(true)
@@ -1615,12 +1696,28 @@ void main() {
                             program.setFloatsUniform("uOverlayMatrix", matrix)
                             program.setFloatsUniform("uTileBounds", tileBounds)
                         } else {
+                            val vt = currentVideoTransform
+                            val texelAndFlags = floatArrayOf(
+                                1f / renderW.coerceAtLeast(1).toFloat(),
+                                1f / renderH.coerceAtLeast(1).toFloat(),
+                                if (vt.hasTransformOrClip) 1f else 0f,
+                                if (vt.hasColorFilter) 1f else 0f,
+                            )
                             program.setSamplerTexIdUniform("uTexSampler", inputTexId, 0)
                             program.setSamplerTexIdUniform("uOverlaySampler", overlayOesTexId, 1)
                             program.setSamplerTexIdUniform("uOverlay2dSampler", overlay2dTexId, 2)
                             program.setFloatsUniform("uOverlayMatrix", matrix)
                             program.setFloatUniform("uOverlayAlpha", alpha)
                             program.setFloatUniform("uUse2dOverlay", if (useBitmapAlphaOverlay) 1f else 0f)
+                            program.setFloatsUniform("uVideoInvRow0", vt.invRow0)
+                            program.setFloatsUniform("uVideoInvRow1", vt.invRow1)
+                            program.setFloatsUniform("uVideoInvRow2", vt.invRow2)
+                            program.setFloatsUniform("uVideoClipRect", vt.clipRect)
+                            program.setFloatsUniform("uVideoColorRow0", vt.colorRow0)
+                            program.setFloatsUniform("uVideoColorRow1", vt.colorRow1)
+                            program.setFloatsUniform("uVideoColorRow2", vt.colorRow2)
+                            program.setFloatsUniform("uVideoBgAndMeta", bgRgbNorm)
+                            program.setFloatsUniform("uVideoTexelAndFlags", texelAndFlags)
                         }
                         program.bindAttributesAndUniforms()
                         GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
@@ -2084,20 +2181,28 @@ void main() {
         val statusCode: Int,
         val bandTop: Int,
         val bandBottom: Int,
+        val videoTransform: StudioVideoDomBridge.VideoGpuTransformState? = null,
     )
 
     internal fun parseSeekFrameDirective(rawEvalResult: String?, totalHeight: Int): SeekFrameDirective {
         val cleaned = rawEvalResult?.trim()?.removeSurrounding("\"").orEmpty()
         if (cleaned.isEmpty()) return SeekFrameDirective(1, 0, totalHeight)
-        if (!cleaned.contains(':')) {
-            val code = cleaned.toIntOrNull() ?: 1
-            return SeekFrameDirective(code, 0, totalHeight)
+        val sep = cleaned.indexOf("|V:")
+        val head = if (sep >= 0) cleaned.substring(0, sep) else cleaned
+        val videoTransform = if (sep >= 0) {
+            StudioVideoDomBridge.parseVideoTransformPayload(cleaned.substring(sep + 3), totalHeight)
+        } else {
+            null
         }
-        val parts = cleaned.split(':')
+        if (!head.contains(':')) {
+            val code = head.toIntOrNull() ?: 1
+            return SeekFrameDirective(code, 0, totalHeight, videoTransform)
+        }
+        val parts = head.split(':')
         val code = parts[0].toIntOrNull() ?: 1
         val top = parts.getOrNull(1)?.toIntOrNull() ?: 0
         val bottom = parts.getOrNull(2)?.toIntOrNull() ?: totalHeight
-        return SeekFrameDirective(code, top, bottom)
+        return SeekFrameDirective(code, top, bottom, videoTransform)
     }
 
     internal fun computeDirtyVerticalBand(
@@ -2149,7 +2254,7 @@ void main() {
         val sy = renderH.toDouble() / authoredH.coerceAtLeast(1).toDouble()
         val bgCss = if (transparentBg) "background:transparent!important;background-color:transparent!important;background-image:none!important;" else ""
         val transparentOverlayRules = if (transparentBg) {
-            "[data-composition-id]{background:transparent!important;background-color:transparent!important;background-image:none!important;}\nvideo{opacity:0!important;visibility:hidden!important;background:transparent!important;}\n"
+            "[data-composition-id]{background:transparent!important;background-color:transparent!important;background-image:none!important;}\nvideo{visibility:hidden!important;background:transparent!important;}\n"
         } else {
             ""
         }
@@ -2179,7 +2284,10 @@ ${willChangeRule}${transparentOverlayRules}.pi-hf-clip-hidden{display:none!impor
 (function(){
   var __piTransparentBg = $transparentBgFlag;
   var __piReportDirtyBand = $reportDirtyBandFlag;
+  var __piRenderW = $renderW;
   var __piRenderH = $renderH;
+  var __piAuthoredW = $authoredW;
+  var __piAuthoredH = $authoredH;
   var __piPaintedOnce = false;
   var __piLastClipSig = null;
   var __piLastVisualSig = null;
@@ -2191,6 +2299,8 @@ ${willChangeRule}${transparentOverlayRules}.pi-hf-clip-hidden{display:none!impor
   var __piTimedClipCache = null;
   var __piImperativeCacheRev = -1;
   var __piImperativeCached = false;
+  var __piPureVideoCacheRev = -1;
+  var __piPureVideoSet = (typeof WeakSet === 'function') ? new WeakSet() : null;
   var __piDomObserver = null;
   var __piSilencingMedia = false;
   window.__piStudioTimeMs = 0;
@@ -2286,6 +2396,19 @@ ${willChangeRule}${transparentOverlayRules}.pi-hf-clip-hidden{display:none!impor
       } catch(_){}
     });
     return p;
+  }
+  function __piPulseCompositor(){
+    try {
+      if (__piReportDirtyBand || window !== window.top) return;
+      var el = document.getElementById('__pi_viz_nudge');
+      if (!el && document.documentElement) {
+        el = document.createElement('div');
+        el.id = '__pi_viz_nudge';
+        el.style.cssText = 'position:fixed;left:0;top:0;width:1px;height:1px;pointer-events:none;z-index:2147483647;background:rgba(1,1,1,0.004);transform:translateZ(0);';
+        document.documentElement.appendChild(el);
+      }
+      if (el) el.style.opacity = ((++__piNudgeTick & 1) === 0) ? '0.99' : '1';
+    } catch(_){}
   }
   window.__piStudioNudgeCompositor = function(){
     try {
@@ -2425,6 +2548,72 @@ ${willChangeRule}${transparentOverlayRules}.pi-hf-clip-hidden{display:none!impor
     } catch(e){}
     return sig;
   }
+  function hasOwnVisiblePaint(el){
+    try {
+      var tag = el.tagName;
+      if (tag === 'IMG' || tag === 'SVG' || tag === 'CANVAS' || tag === 'HR' || tag === 'INPUT' || tag === 'BUTTON' || tag === 'TABLE') return true;
+      var cs = window.getComputedStyle(el);
+      if (!cs) return false;
+      if (parseFloat(cs.borderTopWidth) > 0 || parseFloat(cs.borderBottomWidth) > 0 || parseFloat(cs.borderLeftWidth) > 0 || parseFloat(cs.borderRightWidth) > 0) return true;
+      if (cs.boxShadow && cs.boxShadow !== 'none') return true;
+      var bg = cs.backgroundColor;
+      if (bg && bg !== 'rgba(0, 0, 0, 0)' && bg !== 'transparent') return true;
+      if (cs.backgroundImage && cs.backgroundImage !== 'none') return true;
+      var bef = window.getComputedStyle(el, '::before');
+      var aft = window.getComputedStyle(el, '::after');
+      if ((bef && bef.content && bef.content !== 'none' && bef.content !== 'normal') || (aft && aft.content && aft.content !== 'none' && aft.content !== 'normal')) return true;
+      for (var c = el.firstChild; c; c = c.nextSibling) {
+        if (c.nodeType === 3 && c.nodeValue && c.nodeValue.trim().length > 0) return true;
+      }
+      return false;
+    } catch(e) {
+      return true;
+    }
+  }
+  function isSubtreePureVideo(el, set){
+    if (!el || el.nodeType !== 1) return true;
+    var tag = el.tagName;
+    if (tag === 'VIDEO' || tag === 'AUDIO' || tag === 'SOURCE' || tag === 'SCRIPT' || tag === 'STYLE') return true;
+    if (set && set.has(el)) return true;
+    if (hasOwnVisiblePaint(el)) return false;
+    for (var ch = el.firstChild; ch; ch = ch.nextSibling) {
+      if (ch.nodeType === 3) {
+        if (ch.nodeValue && ch.nodeValue.trim().length > 0) return false;
+      } else if (ch.nodeType === 1) {
+        if (!isSubtreePureVideo(ch, set)) return false;
+      }
+    }
+    return true;
+  }
+  function rebuildPureVideoNodes(){
+    var set = (typeof WeakSet === 'function') ? new WeakSet() : null;
+    __piPureVideoSet = set;
+    __piPureVideoCacheRev = __piChildListRev + __piClipStructRev * 1048576;
+    if (!__piTransparentBg || !set) return;
+    try {
+      var vids = document.querySelectorAll('video');
+      for (var i = 0; i < vids.length; i++) {
+        var v = vids[i];
+        set.add(v);
+        var cur = v.parentElement;
+        while (cur && cur !== document.body && cur !== document.documentElement) {
+          if (set.has(cur)) break;
+          if (!isSubtreePureVideo(cur, set)) break;
+          set.add(cur);
+          cur = cur.parentElement;
+        }
+      }
+    } catch(e){}
+  }
+  function isPureVideoOnlyNode(el){
+    if (!__piTransparentBg || !el || el.nodeType !== 1) return false;
+    if (el.tagName === 'VIDEO') return true;
+    var revKey = __piChildListRev + __piClipStructRev * 1048576;
+    if (__piPureVideoCacheRev !== revKey || !__piPureVideoSet) {
+      rebuildPureVideoNodes();
+    }
+    return Boolean(__piPureVideoSet && __piPureVideoSet.has(el));
+  }
   function drainDomMutations(records){
     if (!records || records.length === 0) return;
     if (__piSilencingMedia) return;
@@ -2436,13 +2625,16 @@ ${willChangeRule}${transparentOverlayRules}.pi-hf-clip-hidden{display:none!impor
       if (rec.type === 'attributes') {
         var curVal = (rec.target && rec.target.getAttribute) ? rec.target.getAttribute(rec.attributeName) : null;
         if (curVal === rec.oldValue) continue;
-        effectiveChanges++;
+        var an = rec.attributeName;
         if (!__piSyncingClips) {
-          var an = rec.attributeName;
           if (an === 'data-start' || an === 'data-duration' || an === 'data-end' || an === 'data-clip-id' || an === 'data-scene-id' || an === 'data-composition-id' || an === 'class') {
             __piClipStructRev++;
           }
         }
+        if (__piTransparentBg && an === 'style' && isPureVideoOnlyNode(rec.target)) {
+          continue;
+        }
+        effectiveChanges++;
       } else if (rec.type === 'characterData') {
         if (rec.target && rec.target.nodeValue === rec.oldValue) continue;
         effectiveChanges++;
@@ -2544,6 +2736,8 @@ ${willChangeRule}${transparentOverlayRules}.pi-hf-clip-hidden{display:none!impor
       if (anims) {
         for (var i = 0; i < anims.length; i++) {
           var a = anims[i];
+          var tgt = a.effect && a.effect.target;
+          if (__piTransparentBg && tgt && isPureVideoOnlyNode(tgt)) continue;
           var ct = a.effect && a.effect.getComputedTiming ? a.effect.getComputedTiming() : null;
           var prog = (ct && ct.progress != null && !isNaN(ct.progress)) ? Math.round(ct.progress * 100000) : 'n';
           var iter = (ct && ct.currentIteration != null && !isNaN(ct.currentIteration)) ? ct.currentIteration : 'n';
@@ -2553,6 +2747,157 @@ ${willChangeRule}${transparentOverlayRules}.pi-hf-clip-hidden{display:none!impor
       return parts.join('|');
     } catch(e) {
       return null;
+    }
+  }
+  function __piParseOriginPair(raw, defX, defY){
+    if (!raw) return [defX, defY];
+    var toks = String(raw).trim().split(/\s+/);
+    var ox = parseFloat(toks[0]);
+    var oy = toks.length > 1 ? parseFloat(toks[1]) : defY;
+    return [isFinite(ox) ? ox : defX, isFinite(oy) ? oy : defY];
+  }
+  function __piParseInsetPx(tok, dimPx){
+    if (!tok) return 0;
+    var s = String(tok).trim().toLowerCase();
+    var v = parseFloat(s);
+    if (!isFinite(v)) return 0;
+    if (s.slice(-1) === '%') return (v / 100.0) * dimPx;
+    return v;
+  }
+  function __piExtractVideoGpuState(){
+    if (!__piTransparentBg) return '';
+    try {
+      var videos = document.querySelectorAll('video');
+      if (!videos || videos.length === 0) return '';
+      var activeVideo = null;
+      for (var vi = videos.length - 1; vi >= 0; vi--) {
+        var cand = videos[vi];
+        if (cand.closest && cand.closest('.pi-hf-clip-hidden')) continue;
+        var hidden = false;
+        var p = cand;
+        while (p && p !== document.documentElement) {
+          var pcs = window.getComputedStyle(p);
+          if (pcs && pcs.display === 'none') { hidden = true; break; }
+          p = p.parentElement;
+        }
+        if (!hidden) { activeVideo = cand; break; }
+      }
+      if (!activeVideo) return '|V:I';
+      var chain = [];
+      var cur = activeVideo;
+      while (cur && cur !== document.documentElement) {
+        chain.push(cur);
+        if (cur === document.body) break;
+        cur = cur.parentElement;
+      }
+      var hasDomMatrix = typeof DOMMatrix === 'function';
+      var vw = activeVideo.offsetWidth || __piAuthoredW;
+      var vh = activeVideo.offsetHeight || __piAuthoredH;
+      var M = hasDomMatrix ? new DOMMatrix().scale(vw, vh) : null;
+      var opacity = 1.0;
+      var clipL = 0.0, clipT = 0.0, clipR = 1.0, clipB = 1.0;
+      var maxRadPx = 0.0;
+      var filters = [];
+      for (var i = 0; i < chain.length; i++) {
+        var el = chain[i];
+        var cs = window.getComputedStyle(el);
+        if (!cs) continue;
+        var opVal = parseFloat(cs.opacity);
+        if (isFinite(opVal)) opacity *= Math.max(0.0, Math.min(1.0, opVal));
+        if (cs.filter && cs.filter !== 'none') filters.push(cs.filter);
+        if (M && hasDomMatrix) {
+          if (cs.transform && cs.transform !== 'none') {
+            var ori = __piParseOriginPair(cs.transformOrigin, (el.offsetWidth || vw) * 0.5, (el.offsetHeight || vh) * 0.5);
+            M = new DOMMatrix().translate(ori[0], ori[1]).multiply(new DOMMatrix(cs.transform)).translate(-ori[0], -ori[1]).multiply(M);
+          }
+          if (el !== document.body) {
+            var par = el.parentElement;
+            var dx = 0, dy = 0;
+            if (el.offsetParent === par && par) {
+              dx = (el.offsetLeft || 0) + (par.clientLeft || 0);
+              dy = (el.offsetTop || 0) + (par.clientTop || 0);
+            } else if (el.offsetParent && par && el.offsetParent === par.offsetParent) {
+              dx = (el.offsetLeft || 0) - (par.offsetLeft || 0);
+              dy = (el.offsetTop || 0) - (par.offsetTop || 0);
+            } else {
+              dx = el.offsetLeft || 0;
+              dy = el.offsetTop || 0;
+            }
+            M = new DOMMatrix().translate(dx, dy).multiply(M);
+            if (par) {
+              var csP = window.getComputedStyle(par);
+              if (csP && csP.perspective && csP.perspective !== 'none') {
+                var persp = parseFloat(csP.perspective);
+                if (isFinite(persp) && persp > 0.0) {
+                  var po = __piParseOriginPair(csP.perspectiveOrigin, (par.offsetWidth || __piAuthoredW) * 0.5, (par.offsetHeight || __piAuthoredH) * 0.5);
+                  var P = new DOMMatrix([1,0,0,0, 0,1,0,0, 0,0,1,-1.0/persp, 0,0,0,1]);
+                  M = new DOMMatrix().translate(po[0], po[1]).multiply(P).translate(-po[0], -po[1]).multiply(M);
+                }
+              }
+            }
+          }
+        }
+        var isOverflowClip = (el !== document.body) && (
+          cs.overflow === 'hidden' || cs.overflow === 'clip' ||
+          cs.overflowX === 'hidden' || cs.overflowX === 'clip' ||
+          cs.overflowY === 'hidden' || cs.overflowY === 'clip'
+        );
+        var hasInset = cs.clipPath && cs.clipPath.indexOf('inset(') === 0;
+        if (isOverflowClip || hasInset) {
+          var rc = el.getBoundingClientRect();
+          if (rc && rc.width > 0 && rc.height > 0) {
+            var rScaleY = rc.height / Math.max(1, el.offsetHeight || rc.height);
+            if (isOverflowClip) {
+              clipL = Math.max(clipL, rc.left / __piRenderW);
+              clipT = Math.max(clipT, rc.top / __piRenderH);
+              clipR = Math.min(clipR, rc.right / __piRenderW);
+              clipB = Math.min(clipB, rc.bottom / __piRenderH);
+              var br = parseFloat(cs.borderTopLeftRadius);
+              if (isFinite(br) && br > 0) {
+                maxRadPx = Math.max(maxRadPx, br * rScaleY);
+              }
+            }
+            if (hasInset) {
+              var inner = cs.clipPath.slice(6, cs.clipPath.lastIndexOf(')'));
+              var roundIdx = inner.indexOf('round');
+              var rectPart = roundIdx >= 0 ? inner.slice(0, roundIdx).trim() : inner.trim();
+              var radPart = roundIdx >= 0 ? inner.slice(roundIdx + 5).trim() : '';
+              var rToks = rectPart.split(/\s+/);
+              var it = __piParseInsetPx(rToks[0], rc.height);
+              var ir = __piParseInsetPx(rToks.length > 1 ? rToks[1] : rToks[0], rc.width);
+              var ib = __piParseInsetPx(rToks.length > 2 ? rToks[2] : rToks[0], rc.height);
+              var il = __piParseInsetPx(rToks.length > 3 ? rToks[3] : (rToks.length > 1 ? rToks[1] : rToks[0]), rc.width);
+              clipL = Math.max(clipL, (rc.left + il) / __piRenderW);
+              clipT = Math.max(clipT, (rc.top + it) / __piRenderH);
+              clipR = Math.min(clipR, (rc.right - ir) / __piRenderW);
+              clipB = Math.min(clipB, (rc.bottom - ib) / __piRenderH);
+              if (radPart) {
+                var rr = __piParseInsetPx(radPart.split(/\s+/)[0], Math.min(rc.width, rc.height));
+                if (isFinite(rr) && rr > 0) maxRadPx = Math.max(maxRadPx, rr);
+              }
+            }
+          }
+        }
+      }
+      var hArr = [1,0,0, 0,1,0, 0,0,1];
+      if (M && hasDomMatrix) {
+        M = new DOMMatrix().scale(1.0 / __piRenderW, 1.0 / __piRenderH).multiply(M);
+        hArr = [M.m11, M.m21, M.m41, M.m12, M.m22, M.m42, M.m14, M.m24, M.m44];
+      }
+      var hIdentity = Math.abs(hArr[0] - 1) < 1e-4 && Math.abs(hArr[1]) < 1e-4 && Math.abs(hArr[2]) < 1e-4 &&
+        Math.abs(hArr[3]) < 1e-4 && Math.abs(hArr[4] - 1) < 1e-4 && Math.abs(hArr[5]) < 1e-4 &&
+        Math.abs(hArr[6]) < 1e-4 && Math.abs(hArr[7]) < 1e-4 && Math.abs(hArr[8] - 1) < 1e-4;
+      var clipIdentity = Math.abs(clipL) < 1e-4 && Math.abs(clipT) < 1e-4 &&
+        Math.abs(clipR - 1) < 1e-4 && Math.abs(clipB - 1) < 1e-4 && maxRadPx < 0.5;
+      var filterStr = filters.join(' ');
+      if (hIdentity && clipIdentity && opacity >= 0.999 && !filterStr) {
+        return '|V:I';
+      }
+      var hStr = hIdentity ? 'I' : hArr.map(function(n){ return Number(n).toFixed(6); }).join(',');
+      var clipStr = clipIdentity ? 'I' : [clipL, clipT, clipR, clipB, maxRadPx].map(function(n){ return Number(n).toFixed(5); }).join(',');
+      return '|V:' + hStr + ';' + opacity.toFixed(4) + ';' + clipStr + ';' + filterStr;
+    } catch(e) {
+      return '';
     }
   }
   window.__piStudioSeek = function(ms, forceRepaint){
@@ -2703,20 +3048,23 @@ ${willChangeRule}${transparentOverlayRules}.pi-hf-clip-hidden{display:none!impor
       Promise.all(pendingPromises.map(function(p){ return Promise.resolve(p).catch(function(){}); })).then(function(){
         window.__piStudioSeekPending = 0;
       });
+      __piPulseCompositor();
       return '2';
     }
     window.__piStudioSeekPending = 0;
+    var vSuffix = __piExtractVideoGpuState();
     var visualSig = computeVisualFrameSig(clipSig, seekAnims);
     if (!forceRepaint && __piPaintedOnce && visualSig !== null && visualSig === __piLastVisualSig) {
-      return '3';
+      return '3' + vSuffix;
     }
     __piPaintedOnce = true;
     __piLastClipSig = clipSig;
     __piLastVisualSig = visualSig;
+    __piPulseCompositor();
     if (__piReportDirtyBand) {
-      return '1:' + computeVisibleVerticalBand();
+      return '1:' + computeVisibleVerticalBand() + vSuffix;
     }
-    return '1';
+    return '1' + vSuffix;
   };
   function transparentizeVideoAncestors(){
     if (!__piTransparentBg) return;
@@ -2748,7 +3096,6 @@ ${willChangeRule}${transparentOverlayRules}.pi-hf-clip-hidden{display:none!impor
         try { me.volume = 0; } catch(e){}
         try { me.pause(); } catch(e){}
         if (me.tagName === 'VIDEO') {
-          me.style.setProperty('opacity', '0', 'important');
           me.style.setProperty('visibility', 'hidden', 'important');
           me.style.setProperty('background', 'transparent', 'important');
         }

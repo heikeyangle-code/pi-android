@@ -11,10 +11,12 @@ import app.pi.bridge.studio.StudioRenderBoost
 import app.pi.bridge.studio.StudioSmartPlanner
 import app.pi.bridge.studio.StudioTileAtlas
 import app.pi.bridge.studio.StudioTimelineIr
+import app.pi.bridge.studio.StudioVideoDomBridge
 import app.pi.bridge.studio.StudioVideoOverlayAccelerator
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -291,9 +293,10 @@ class StudioSingleEncoderAtlasTest {
         assertEquals(0, StudioRenderBoost.safeExtraChromiumWorkers(StudioRenderBoost.MemorySnapshot(1250L * mb, 1250L * mb, 4096L * mb, 128L * mb, false)))
         assertEquals(1, StudioRenderBoost.safeExtraChromiumWorkers(StudioRenderBoost.MemorySnapshot(1600L * mb, 1600L * mb, 4096L * mb, 2048L * mb, false)))
         assertEquals(2, StudioRenderBoost.safeExtraChromiumWorkers(StudioRenderBoost.MemorySnapshot(2400L * mb, 2400L * mb, 4096L * mb, 2048L * mb, false)))
-        // Thermal throttling guards: MODERATE (2) caps to 1, SEVERE (3) caps to 0
-        assertEquals(1, StudioRenderBoost.safeExtraChromiumWorkers(StudioRenderBoost.MemorySnapshot(2400L * mb, 2400L * mb, 4096L * mb, 2048L * mb, false, thermalStatus = 2)))
-        assertEquals(0, StudioRenderBoost.safeExtraChromiumWorkers(StudioRenderBoost.MemorySnapshot(2400L * mb, 2400L * mb, 4096L * mb, 2048L * mb, false, thermalStatus = 3)))
+        // Thermal throttling guards: MODERATE (2) lets ClosedLoopScaler decide, SEVERE (3) caps to 1, CRITICAL (4) caps to 0
+        assertEquals(2, StudioRenderBoost.safeExtraChromiumWorkers(StudioRenderBoost.MemorySnapshot(2400L * mb, 2400L * mb, 4096L * mb, 2048L * mb, false, thermalStatus = 2)))
+        assertEquals(1, StudioRenderBoost.safeExtraChromiumWorkers(StudioRenderBoost.MemorySnapshot(2400L * mb, 2400L * mb, 4096L * mb, 2048L * mb, false, thermalStatus = 3)))
+        assertEquals(0, StudioRenderBoost.safeExtraChromiumWorkers(StudioRenderBoost.MemorySnapshot(2400L * mb, 2400L * mb, 4096L * mb, 2048L * mb, false, thermalStatus = 4)))
     }
 
     @Test
@@ -566,5 +569,168 @@ class StudioSingleEncoderAtlasTest {
         assertTrue("Expected AV1 ($av1) < HEVC ($hevc)", av1 < hevc)
         assertEquals((avc * 0.78).toInt().toDouble(), hevc.toDouble(), 2.0)
         assertEquals((avc * 0.68).toInt().toDouble(), av1.toDouble(), 2.0)
+    }
+
+    @Test
+    fun `StudioVideoDomBridge inverts identity zoom mirror rotation perspective and rejects singular matrices`() {
+        val eps = 1e-6
+        // Identity
+        val id = StudioVideoDomBridge.invert3x3RowMajor(doubleArrayOf(1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0))!!
+        assertEquals(1.0, id[0], eps); assertEquals(1.0, id[4], eps); assertEquals(1.0, id[8], eps)
+
+        // scale(1.6) around center (0.5, 0.5): x' = 1.6x - 0.3
+        val zoom = StudioVideoDomBridge.invert3x3RowMajor(doubleArrayOf(1.6, 0.0, -0.3, 0.0, 1.6, -0.3, 0.0, 0.0, 1.0))!!
+        val cx = zoom[0] * 0.5 + zoom[1] * 0.5 + zoom[2]
+        val cy = zoom[3] * 0.5 + zoom[4] * 0.5 + zoom[5]
+        assertEquals(0.5, cx, eps); assertEquals(0.5, cy, eps)
+        assertEquals(0.3125, zoom[0] * 0.2 + zoom[2], eps)
+
+        // scaleX(-1) mirror around center: x' = -x + 1
+        val mirror = StudioVideoDomBridge.invert3x3RowMajor(doubleArrayOf(-1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0))!!
+        assertEquals(0.8, mirror[0] * 0.2 + mirror[2], eps)
+
+        // 90° clockwise rotation around center: (x',y') = (1-y, x)
+        val rot = StudioVideoDomBridge.invert3x3RowMajor(doubleArrayOf(0.0, -1.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0))!!
+        val rx = rot[0] * 0.8 + rot[1] * 0.3 + rot[2]
+        val ry = rot[3] * 0.8 + rot[4] * 0.3 + rot[5]
+        assertEquals(0.3, rx, eps); assertEquals(0.2, ry, eps)
+
+        // Perspective homography round-trip H_inv * H = I
+        val perspH = doubleArrayOf(1.1, 0.05, 0.02, -0.04, 1.05, 0.03, 0.15, -0.08, 1.0)
+        val perspInv = StudioVideoDomBridge.invert3x3RowMajor(perspH)!!
+        val m00 = perspInv[0] * perspH[0] + perspInv[1] * perspH[3] + perspInv[2] * perspH[6]
+        val m11 = perspInv[3] * perspH[1] + perspInv[4] * perspH[4] + perspInv[5] * perspH[7]
+        val m22 = perspInv[6] * perspH[2] + perspInv[7] * perspH[5] + perspInv[8] * perspH[8]
+        val m01 = perspInv[0] * perspH[1] + perspInv[1] * perspH[4] + perspInv[2] * perspH[7]
+        assertEquals(1.0, m00, eps); assertEquals(1.0, m11, eps); assertEquals(1.0, m22, eps); assertEquals(0.0, m01, eps)
+
+        // Singular matrix rejected
+        assertNull(StudioVideoDomBridge.invert3x3RowMajor(doubleArrayOf(1.0, 2.0, 3.0, 2.0, 4.0, 6.0, 0.0, 0.0, 1.0)))
+    }
+
+    @Test
+    fun `StudioVideoDomBridge compiles W3C CSS filters accurately`() {
+        val eps = 1e-4f
+        assertTrue(StudioVideoDomBridge.compileCssFilterChain("").isIdentity)
+        assertTrue(StudioVideoDomBridge.compileCssFilterChain("none").isIdentity)
+
+        val bright = StudioVideoDomBridge.compileCssFilterChain("brightness(150%)")
+        assertFalse(bright.isIdentity)
+        assertEquals(1.5f, bright.row0[0], eps); assertEquals(1.5f, bright.row1[1], eps); assertEquals(1.5f, bright.row2[2], eps)
+
+        val contrast = StudioVideoDomBridge.compileCssFilterChain("contrast(2)")
+        assertEquals(2f, contrast.row0[0], eps); assertEquals(-0.5f, contrast.row0[3], eps)
+
+        val sat = StudioVideoDomBridge.compileCssFilterChain("saturate(0)")
+        val gray = StudioVideoDomBridge.compileCssFilterChain("grayscale(1)")
+        assertEquals(sat.row0[0], gray.row0[0], eps)
+        assertEquals(0.2126f, gray.row0[0], eps); assertEquals(0.7152f, gray.row0[1], eps); assertEquals(0.0722f, gray.row0[2], eps)
+
+        val sepia = StudioVideoDomBridge.compileCssFilterChain("sepia(1)")
+        assertEquals(0.393f, sepia.row0[0], eps); assertEquals(0.686f, sepia.row1[1], eps); assertEquals(0.131f, sepia.row2[2], eps)
+
+        val hue = StudioVideoDomBridge.compileCssFilterChain("hue-rotate(180deg)")
+        assertFalse(hue.isIdentity)
+        assertEquals(hue.row0[0] + hue.row0[1] + hue.row0[2], 1f, 1e-3f)
+
+        val invert = StudioVideoDomBridge.compileCssFilterChain("invert(1)")
+        assertEquals(-1f, invert.row0[0], eps); assertEquals(1f, invert.row0[3], eps)
+
+        val blur = StudioVideoDomBridge.compileCssFilterChain("blur(6px) blur(0.5rem)")
+        assertEquals(14f, blur.blurPx, eps)
+        assertFalse(blur.isIdentity)
+
+        // Chained order: brightness(2) then invert(1) -> offset = 1, scale = -2
+        val chained = StudioVideoDomBridge.compileCssFilterChain("brightness(2) invert(1)")
+        assertEquals(-2f, chained.row0[0], eps); assertEquals(1f, chained.row0[3], eps)
+    }
+
+    @Test
+    fun `parseSeekFrameDirective parses video transform payloads and preserves dirty band formats`() {
+        val d1 = StudioGpuEffects.parseSeekFrameDirective("\"1\"", 1080)
+        assertEquals(1, d1.statusCode); assertNull(d1.videoTransform)
+
+        val d3 = StudioGpuEffects.parseSeekFrameDirective("\"3\"", 1080)
+        assertEquals(3, d3.statusCode); assertNull(d3.videoTransform)
+
+        val d3Id = StudioGpuEffects.parseSeekFrameDirective("\"3|V:I\"", 1080)
+        assertEquals(3, d3Id.statusCode)
+        assertNotNull(d3Id.videoTransform)
+        assertFalse(d3Id.videoTransform!!.hasTransformOrClip)
+        assertFalse(d3Id.videoTransform!!.hasColorFilter)
+
+        val d3Zoom = StudioGpuEffects.parseSeekFrameDirective(
+            "\"3|V:1.6,0, -0.3, 0,1.6,-0.3, 0,0,1;0.75;0.1,0.1,0.9,0.9,27;brightness(1.2) blur(4px)\"",
+            1080,
+        )
+        assertEquals(3, d3Zoom.statusCode)
+        val vt = d3Zoom.videoTransform!!
+        assertTrue(vt.hasTransformOrClip)
+        assertTrue(vt.hasColorFilter)
+        assertEquals(0.75f, vt.opacity, 1e-4f)
+        assertEquals(4f, vt.blurPx, 1e-4f)
+        assertEquals(27f / 1080f, vt.clipRadiusNorm, 1e-4f)
+        assertEquals(0.625f, vt.invRow0[0], 1e-4f)
+        assertEquals(0.1875f, vt.invRow0[2], 1e-4f)
+        assertEquals(0.1f, vt.clipRect[0], 1e-4f)
+        assertEquals(0.9f, vt.clipRect[3], 1e-4f)
+
+        val dBand = StudioGpuEffects.parseSeekFrameDirective("\"1:120:480|V:I;0.5;I;grayscale(1)\"", 1080)
+        assertEquals(1, dBand.statusCode)
+        assertEquals(120, dBand.bandTop)
+        assertEquals(480, dBand.bandBottom)
+        assertEquals(0.5f, dBand.videoTransform!!.opacity, 1e-4f)
+        assertTrue(dBand.videoTransform!!.hasColorFilter)
+    }
+
+    @Test
+    fun `clock shim and Atlas host preserve video opacity and use zero-reflow compositor pulses on changed frames`() {
+        val shim = StudioGpuEffects.injectDeterministicClockShim(
+            html = "<html><head></head><body><video src=\"a.mp4\"></video></body></html>",
+            authoredW = 1920,
+            authoredH = 1080,
+            renderW = 1920,
+            renderH = 1080,
+            transparentBg = true,
+            disableWillChange = false,
+            reportDirtyBand = false,
+        )
+        assertFalse("Shim CSS must not force opacity:0!important on video", shim.contains("video{opacity:0!important"))
+        assertFalse("silenceDomMedia must not override video opacity to 0", shim.contains("me.style.setProperty('opacity', '0', 'important')"))
+        assertTrue("Shim must define __piPulseCompositor", shim.contains("function __piPulseCompositor()"))
+        assertTrue("Shim must define isPureVideoOnlyNode", shim.contains("function isPureVideoOnlyNode("))
+        assertTrue("Shim must define __piExtractVideoGpuState", shim.contains("function __piExtractVideoGpuState()"))
+        val unchangedReturnIdx = shim.indexOf("return '3' + vSuffix;")
+        val changedPulseIdx = shim.indexOf("__piPulseCompositor();\n    if (__piReportDirtyBand)")
+        assertTrue("Expected __piPulseCompositor only after unchanged '3' check", unchangedReturnIdx in 1 until changedPulseIdx)
+
+        val layout = StudioTileAtlas.AtlasLayout(2, 2, 960, 540)
+        val atlasHtml = StudioTileAtlas.buildAtlasHostHtml(layout, "https://local/tile.html", Color.BLACK)
+        assertTrue(atlasHtml.contains("function __piPulseAtlasCompositor()"))
+        val fnStart = atlasHtml.indexOf("function __piPulseAtlasCompositor()")
+        val fnEnd = atlasHtml.indexOf("window.__piStudioNudgeCompositor")
+        assertTrue(fnStart >= 0 && fnEnd > fnStart)
+        val fnBody = atlasHtml.substring(fnStart, fnEnd)
+        assertFalse("__piPulseAtlasCompositor must not trigger offsetHeight reflow", fnBody.contains("offsetHeight"))
+        assertTrue(atlasHtml.contains("__piPulseAtlasCompositor();\n      return '1';"))
+        assertTrue(atlasHtml.contains("__piPulseAtlasCompositor();\n      return '2';"))
+    }
+
+    @Test
+    fun `styled video wrapper disables static Tier 1 and Tier 1_5 shortcuts while bare video remains unaffected`() {
+        val bareHtml = "<!doctype html><html><body><video src=\"a.mp4\" data-start=\"0\" data-duration=\"5\"></video></body></html>"
+        val bareIr = StudioTimelineIr.compileHyperFramesHtml(bareHtml, overrides = JSONObject().put("width", 1920).put("height", 1080))
+        assertFalse("Bare video should have hasHtmlGraphics=false", bareIr.hasHtmlGraphics)
+        assertFalse("Bare video should not be static promotable", bareIr.htmlIsStaticPromotable)
+
+        val styledHtml = "<!doctype html><html><body><div style=\"transform: scale(1.6)\"><video src=\"a.mp4\" data-start=\"0\" data-duration=\"5\"></video></div></body></html>"
+        val styledIr = StudioTimelineIr.compileHyperFramesHtml(styledHtml, overrides = JSONObject().put("width", 1920).put("height", 1080))
+        assertTrue("Styled video wrapper must route to HTML GPU composite", styledIr.hasHtmlGraphics)
+        assertFalse("Styled video wrapper must not promote to Tier 1 static bitmap", styledIr.htmlIsStaticPromotable)
+        assertNull("Styled video wrapper must not promote to Tier 1.5 segmented bitmap", StudioVideoOverlayAccelerator.detectSegmentedStaticPlan(styledIr))
+
+        val staticCaptionHtml = "<!doctype html><html><body><video src=\"a.mp4\" data-start=\"0\" data-duration=\"6\"></video><div data-start=\"0\" data-duration=\"3\">A</div><div data-start=\"3\" data-duration=\"3\">B</div></body></html>"
+        val staticCaptionIr = StudioTimelineIr.compileHyperFramesHtml(staticCaptionHtml, overrides = JSONObject().put("width", 1920).put("height", 1080))
+        assertNotNull("Plain timed captions over bare video should still use Tier 1.5", StudioVideoOverlayAccelerator.detectSegmentedStaticPlan(staticCaptionIr))
     }
 }

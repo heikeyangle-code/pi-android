@@ -176,7 +176,7 @@ iframe{border:0;display:block;overflow:hidden;margin:0;padding:0;background:$rgb
     return out;
   }
 
-  window.__piStudioNudgeCompositor = function(){
+  function __piPulseAtlasCompositor(){
     try {
       var el = document.getElementById('__pi_atlas_nudge');
       if (!el && document.documentElement) {
@@ -186,6 +186,12 @@ iframe{border:0;display:block;overflow:hidden;margin:0;padding:0;background:$rgb
         document.documentElement.appendChild(el);
       }
       if (el) el.style.opacity = ((++__piNudgeTick & 1) === 0) ? '0.99' : '1';
+    } catch(_){}
+  }
+
+  window.__piStudioNudgeCompositor = function(){
+    try {
+      __piPulseAtlasCompositor();
       var frames = getFrames();
       for (var i = 0; i < frames.length; i++) {
         var cw = frames[i].contentWindow;
@@ -324,10 +330,15 @@ iframe{border:0;display:block;overflow:hidden;margin:0;padding:0;background:$rgb
     if (anyAsync) {
       window.__piStudioSeekPending = 1;
       watchPendingTiles(frames);
+      __piPulseAtlasCompositor();
       return '2';
     }
     window.__piStudioSeekPending = 0;
-    return allUnchanged ? '3' : '1';
+    if (!allUnchanged) {
+      __piPulseAtlasCompositor();
+      return '1';
+    }
+    return '3';
   };
 
   window.__piStudioSeek = function(ms, forceRepaint){

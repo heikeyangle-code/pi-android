@@ -33,6 +33,7 @@ internal object StudioRenderBoost {
     private const val EXTRA_WORKER_STEP_BYTES = 600L * 1024L * 1024L
     private const val THERMAL_MODERATE = 2
     private const val THERMAL_SEVERE = 3
+    private const val THERMAL_CRITICAL = 4
 
     internal data class MemorySnapshot(
         val availBytes: Long,
@@ -177,8 +178,8 @@ internal object StudioRenderBoost {
         maxAllowed: Int = 2,
     ): Int {
         if (maxAllowed <= 0 || snapshot.isLowMemory) return 0
-        if (snapshot.thermalStatus >= THERMAL_SEVERE) return 0
-        val effectiveMax = if (snapshot.thermalStatus >= THERMAL_MODERATE) min(maxAllowed, 1) else maxAllowed
+        if (snapshot.thermalStatus >= THERMAL_CRITICAL) return 0
+        val effectiveMax = if (snapshot.thermalStatus >= THERMAL_SEVERE) min(maxAllowed, 1) else maxAllowed
         val effectiveAvail = when {
             snapshot.memAvailableBytes > 0L && snapshot.availBytes > 0L ->
                 min(snapshot.availBytes, snapshot.memAvailableBytes)

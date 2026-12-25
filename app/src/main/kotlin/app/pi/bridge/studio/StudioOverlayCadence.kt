@@ -387,8 +387,26 @@ internal object StudioVideoOverlayAccelerator {
                 )
                 if (mapped.isEmpty()) return null
                 for (t in mapped) allGlobalMs.add(t)
-                val lastLocalEnd = (mapped.last() - offsetMs).toLong() + stepMs.toLong()
-                cursorMs = max(cursorMs + 1L, lastLocalEnd)
+                val clipStepMs = if (mapped.size >= 2) {
+                    ((mapped.last() - mapped.first()) / (mapped.size - 1).toDouble()).coerceIn(4.0, 100.0)
+                } else {
+                    stepMs
+                }
+                val explicitSpanMs = when {
+                    explicitDur != null && explicitDur > 0L -> explicitDur
+                    clip.outMs != null && clip.outMs > clip.inMs -> StudioMedia3Effects.computeSpeedMappedDurationMs(
+                        rawDurationMs = clip.outMs - clip.inMs,
+                        baseSpeed = clip.speed,
+                        segments = clip.speedSegments,
+                    )
+                    else -> null
+                }
+                val nextCursorMs = if (explicitSpanMs != null) {
+                    cursorMs + explicitSpanMs
+                } else {
+                    (mapped.last() - offsetMs + clipStepMs).toLong()
+                }
+                cursorMs = max(cursorMs + 1L, nextCursorMs)
             }
         }
         val trailingMs = segmentDurationMs - cursorMs
@@ -427,6 +445,7 @@ internal object StudioVideoOverlayAccelerator {
         if (DYNAMIC_HTML_TOKENS.any { lower.contains(it) }) return null
 
         val doc = runCatching { Jsoup.parse(html) }.getOrNull() ?: return null
+        if (StudioVideoDomBridge.hasVideoDomVisualStyling(html, doc)) return null
         val timedEls = doc.select("[data-start],[data-duration],[data-end]")
         if (timedEls.isEmpty()) return null
 
