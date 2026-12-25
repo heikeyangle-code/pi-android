@@ -85,7 +85,7 @@ internal object StudioHardwareOptimizer {
     private val vpuCache = ConcurrentHashMap<String, VpuCapabilities>()
 
     private val NON_DETERMINISTIC_HTML_REGEX = Regex(
-        """(?:data-non-deterministic\s*=\s*(?:"true"|'true'|true\b)|Math\.random\s*\(|crypto\.getRandomValues\s*\(|\blocalStorage\b|\bsessionStorage\b|\bindexedDB\b|\bBroadcastChannel\b|\bSharedWorker\b)""",
+        """(?:data-non-deterministic\s*=\s*(?:"true"|'true'|true\b)|crypto\.getRandomValues\s*\(|\blocalStorage\b|\bsessionStorage\b|\bindexedDB\b|\bBroadcastChannel\b|\bSharedWorker\b)""",
         RegexOption.IGNORE_CASE,
     )
 

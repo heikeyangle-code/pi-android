@@ -733,7 +733,7 @@ internal class StudioHtmlSurfacePool(
         totalFrames = totalFrames,
         staticSingleFrame = false,
         transparentBackground = false,
-        maxTiles = 4,
+        maxTiles = 9,
         availableRamBytes = StudioHardwareOptimizer.queryMemorySnapshot(appContext).effectiveAvailableBytes(),
     )
 

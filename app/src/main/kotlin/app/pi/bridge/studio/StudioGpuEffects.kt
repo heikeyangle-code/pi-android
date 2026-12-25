@@ -115,10 +115,99 @@ uniform sampler2D uOverlay2dSampler;
 uniform mat4 uOverlayMatrix;
 uniform float uOverlayAlpha;
 uniform float uUse2dOverlay;
+uniform vec3 uVideoInvMatA;
+uniform vec3 uVideoInvMatB;
+uniform vec4 uVideoFilterA;
+uniform vec4 uVideoFilterB;
+uniform vec4 uVideoFlags;
+uniform vec3 uBgColor;
 varying vec2 vTexSamplingCoord;
 
+vec3 applyCssHueRotate(vec3 c, float deg) {
+    float rad = radians(deg);
+    float cs = cos(rad);
+    float sn = sin(rad);
+    vec3 k = vec3(0.213, 0.715, 0.072);
+    float m00 = k.x + cs * (1.0 - k.x) + sn * (-k.x);
+    float m01 = k.y + cs * (-k.y) + sn * (-k.y);
+    float m02 = k.z + cs * (-k.z) + sn * (1.0 - k.z);
+    float m10 = k.x + cs * (-k.x) + sn * 0.143;
+    float m11 = k.y + cs * (1.0 - k.y) + sn * 0.140;
+    float m12 = k.z + cs * (-k.z) + sn * (-0.283);
+    float m20 = k.x + cs * (-k.x) + sn * (-(1.0 - k.x));
+    float m21 = k.y + cs * (-k.y) + sn * k.y;
+    float m22 = k.z + cs * (1.0 - k.z) + sn * k.z;
+    return clamp(vec3(
+        c.r * m00 + c.g * m01 + c.b * m02,
+        c.r * m10 + c.g * m11 + c.b * m12,
+        c.r * m20 + c.g * m21 + c.b * m22
+    ), 0.0, 1.0);
+}
+
 void main() {
-    vec4 base = texture2D(uTexSampler, vTexSamplingCoord);
+    vec4 base;
+    if (uVideoFlags.x < 0.5 && uVideoFlags.y < 0.5 && uVideoFlags.z > 0.999) {
+        base = texture2D(uTexSampler, vTexSamplingCoord);
+    } else {
+        vec2 cssUv = vec2(vTexSamplingCoord.x, 1.0 - vTexSamplingCoord.y);
+        vec2 srcCss = (uVideoFlags.x > 0.5)
+            ? vec2(
+                uVideoInvMatA.x * cssUv.x + uVideoInvMatA.y * cssUv.y + uVideoInvMatA.z,
+                uVideoInvMatB.x * cssUv.x + uVideoInvMatB.y * cssUv.y + uVideoInvMatB.z
+            )
+            : cssUv;
+        if (srcCss.x < 0.0 || srcCss.x > 1.0 || srcCss.y < 0.0 || srcCss.y > 1.0) {
+            base = vec4(uBgColor, 1.0);
+        } else {
+            vec2 srcGl = vec2(srcCss.x, 1.0 - srcCss.y);
+            float blurNorm = uVideoFilterB.w;
+            if (blurNorm > 0.0004) {
+                vec2 r = vec2(blurNorm, blurNorm * uVideoFlags.w);
+                vec4 acc = texture2D(uTexSampler, clamp(srcGl, 0.0, 1.0)) * 0.24;
+                acc += texture2D(uTexSampler, clamp(srcGl + vec2(r.x, 0.0), 0.0, 1.0)) * 0.11;
+                acc += texture2D(uTexSampler, clamp(srcGl - vec2(r.x, 0.0), 0.0, 1.0)) * 0.11;
+                acc += texture2D(uTexSampler, clamp(srcGl + vec2(0.0, r.y), 0.0, 1.0)) * 0.11;
+                acc += texture2D(uTexSampler, clamp(srcGl - vec2(0.0, r.y), 0.0, 1.0)) * 0.11;
+                vec2 d = r * 0.7071;
+                acc += texture2D(uTexSampler, clamp(srcGl + vec2(d.x, d.y), 0.0, 1.0)) * 0.08;
+                acc += texture2D(uTexSampler, clamp(srcGl + vec2(-d.x, d.y), 0.0, 1.0)) * 0.08;
+                acc += texture2D(uTexSampler, clamp(srcGl + vec2(d.x, -d.y), 0.0, 1.0)) * 0.08;
+                acc += texture2D(uTexSampler, clamp(srcGl + vec2(-d.x, -d.y), 0.0, 1.0)) * 0.08;
+                base = acc;
+            } else {
+                base = texture2D(uTexSampler, srcGl);
+            }
+            if (uVideoFlags.y > 0.5) {
+                vec3 col = base.rgb;
+                col = clamp(col * uVideoFilterA.x, 0.0, 1.0);
+                col = clamp((col - 0.5) * uVideoFilterA.y + 0.5, 0.0, 1.0);
+                float luma = dot(col, vec3(0.2126, 0.7152, 0.0722));
+                col = clamp(mix(vec3(luma), col, uVideoFilterA.z), 0.0, 1.0);
+                if (uVideoFilterA.w > 0.001) {
+                    float gl = dot(col, vec3(0.2126, 0.7152, 0.0722));
+                    col = mix(col, vec3(gl), clamp(uVideoFilterA.w, 0.0, 1.0));
+                }
+                if (uVideoFilterB.x > 0.001) {
+                    vec3 sepCol = clamp(vec3(
+                        dot(col, vec3(0.393, 0.769, 0.189)),
+                        dot(col, vec3(0.349, 0.686, 0.168)),
+                        dot(col, vec3(0.272, 0.534, 0.131))
+                    ), 0.0, 1.0);
+                    col = mix(col, sepCol, clamp(uVideoFilterB.x, 0.0, 1.0));
+                }
+                if (abs(uVideoFilterB.y) > 0.05) {
+                    col = applyCssHueRotate(col, uVideoFilterB.y);
+                }
+                if (uVideoFilterB.z > 0.001) {
+                    col = mix(col, 1.0 - col, clamp(uVideoFilterB.z, 0.0, 1.0));
+                }
+                base.rgb = col;
+            }
+            if (uVideoFlags.z < 0.999) {
+                base.rgb = mix(uBgColor, base.rgb, clamp(uVideoFlags.z, 0.0, 1.0));
+            }
+        }
+    }
     vec4 ov;
     if (uUse2dOverlay > 0.5) {
         vec2 ovUv2d = vec2(vTexSamplingCoord.x, 1.0 - vTexSamplingCoord.y);
@@ -227,9 +316,16 @@ void main() {
         h: Int,
         surface: Surface,
         requestedRefreshRateHz: Float = 0f,
+        preserveAlpha: Boolean = false,
     ): VirtualDisplay? {
-        val flags = DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY or
-            DisplayManager.VIRTUAL_DISPLAY_FLAG_PRESENTATION
+        val flags = if (preserveAlpha) {
+            // Matching v0.6.0: omit VIRTUAL_DISPLAY_FLAG_PRESENTATION on transparent alpha overlays
+            // so SurfaceFlinger HALs don't treat the virtual display as an opaque external screen.
+            DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY
+        } else {
+            DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY or
+                DisplayManager.VIRTUAL_DISPLAY_FLAG_PRESENTATION
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE && requestedRefreshRateHz > 0f) {
             val safeHz = requestedRefreshRateHz.coerceIn(60f, 144f)
             val created = runCatching {
@@ -681,6 +777,7 @@ void main() {
             val anchorSeq: AtomicLong,
             val jsLatch: CountDownLatch,
             val unchanged: AtomicBoolean,
+            val videoEffect: AtomicReference<VideoDomEffect>,
             val frameError: AtomicReference<Throwable?>,
         )
 
@@ -723,9 +820,11 @@ void main() {
                 private val oesSync = OesFrameSync()
                 private val seekBridge = WebMessageSeekBridge()
                 private val bitmapLock = Any()
-                private var overlayBitmap: Bitmap? = null
-                private var overlayBitmapMaxW = 0
-                private var overlayBitmapMaxH = 0
+                private val overlayBitmaps = arrayOfNulls<Bitmap>(2)
+                private val overlayBitmapMaxW = IntArray(2)
+                private val overlayBitmapMaxH = IntArray(2)
+                private var writeBitmapIdx = 0
+                private var readyBitmapIdx = 0
                 private var overlayTexUploadedW = 0
                 private var overlayTexUploadedH = 0
                 private var dirtyUploadTop = 0
@@ -742,6 +841,13 @@ void main() {
                 private var externalizedAssets: Map<String, Pair<String, ByteArray>> = emptyMap()
                 private var adpfSession: StudioHardwareOptimizer.BoostSession? = null
                 private var pendingPrefetch: InFlightSeek? = null
+                private val cadencePredictor = AdaptiveCadencePredictor(exactPtsTable)
+                private var currentVideoEffect: VideoDomEffect = VideoDomEffect.IDENTITY
+                private val bgColorRgb = floatArrayOf(
+                    Color.red(bgColorArgb) / 255f,
+                    Color.green(bgColorArgb) / 255f,
+                    Color.blue(bgColorArgb) / 255f,
+                )
                 private var useBitmapAlphaOverlay = false
                 private var initialized = false
                 private var staticPainted = false
@@ -780,10 +886,10 @@ void main() {
                     return Size(renderW, renderH)
                 }
 
-                private fun ensureOverlayBitmapLocked(maxW: Int, maxH: Int, targetH: Int): Bitmap {
+                private fun ensureOverlayBitmapLocked(slot: Int, maxW: Int, maxH: Int, targetH: Int): Bitmap {
                     val safeH = targetH.coerceIn(1, maxH)
-                    val cur = overlayBitmap
-                    if (cur != null && !cur.isRecycled && overlayBitmapMaxW == maxW && overlayBitmapMaxH == maxH) {
+                    val cur = overlayBitmaps[slot]
+                    if (cur != null && !cur.isRecycled && overlayBitmapMaxW[slot] == maxW && overlayBitmapMaxH[slot] == maxH) {
                         if (cur.width != maxW || cur.height != safeH) {
                             cur.reconfigure(maxW, safeH, Bitmap.Config.ARGB_8888)
                         }
@@ -791,12 +897,12 @@ void main() {
                     }
                     runCatching { cur?.recycle() }
                     val created = Bitmap.createBitmap(maxW, maxH, Bitmap.Config.ARGB_8888)
-                    overlayBitmapMaxW = maxW
-                    overlayBitmapMaxH = maxH
+                    overlayBitmapMaxW[slot] = maxW
+                    overlayBitmapMaxH[slot] = maxH
                     if (safeH != maxH) {
                         created.reconfigure(maxW, safeH, Bitmap.Config.ARGB_8888)
                     }
-                    overlayBitmap = created
+                    overlayBitmaps[slot] = created
                     return created
                 }
 
@@ -999,11 +1105,13 @@ void main() {
                                 override fun onPageFinished(view: WebView?, url: String?) {
                                     if (probePhase.get()) {
                                         if (view != null) {
+                                            runCatching { view.invalidate() }
                                             try {
                                                 view.postVisualStateCallback(
                                                     visualStateSeq.incrementAndGet(),
                                                     object : WebView.VisualStateCallback() {
                                                         override fun onComplete(requestId: Long) {
+                                                            runCatching { view.invalidate() }
                                                             probePageLatch.countDown()
                                                         }
                                                     },
@@ -1075,6 +1183,7 @@ void main() {
                                     h = h,
                                     surface = surface,
                                     requestedRefreshRateHz = targetRefreshHz,
+                                    preserveAlpha = transparentBackground,
                                 )
                             } else {
                                 null
@@ -1099,8 +1208,8 @@ void main() {
                                 ) {
                                     override fun onCreate(savedInstanceState: android.os.Bundle?) {
                                         super.onCreate(savedInstanceState)
-                                        val contentWv = hwWvHolder.get() ?: return
-                                        setContentView(contentWv, android.view.ViewGroup.LayoutParams(w, h))
+                                        // CRITICAL (matching v0.6.0): configure translucent pixel format
+                                        // BEFORE setContentView so the Window surface is allocated RGBA_8888!
                                         configurePresentationWindow(
                                             window = window,
                                             w = w,
@@ -1108,6 +1217,8 @@ void main() {
                                             translucent = true,
                                             usePrivatePresentationType = usePrivateType,
                                         )
+                                        val contentWv = hwWvHolder.get() ?: return
+                                        setContentView(contentWv, android.view.ViewGroup.LayoutParams(w, h))
                                     }
                                 }
                                 val hwWv = createConfiguredWebView(presentationWebViewContext(pres), software = false)
@@ -1164,10 +1275,10 @@ void main() {
                     if (needsAlphaProbe.get() && loadError.get() == null && !released.get()) {
                         probePageLatch.await(1000, TimeUnit.MILLISECONDS)
                         postMainDelayed(0L) { runCatching { webViewRef.get()?.invalidate() } }
-                        val gotFrame = oesSync.awaitFrameAfter(probeAnchorSeq.get(), 300L) {
+                        var gotFrame = oesSync.awaitFrameAfter(probeAnchorSeq.get(), 350L) {
                             released.get() || renderProcessDead.get()
                         }
-                        val supportsAlpha = if (gotFrame) {
+                        var supportsAlpha = if (gotFrame) {
                             runCatching {
                                 surfaceTexture.updateTexImage()
                                 surfaceTexture.getTransformMatrix(stMatrix)
@@ -1175,6 +1286,33 @@ void main() {
                             }.getOrDefault(false)
                         } else {
                             false
+                        }
+                        // Matching v0.6.0: if LAYER_TYPE_NONE didn't flush transparent alpha on this OEM,
+                        // retry once with View.LAYER_TYPE_HARDWARE before falling back to CPU software draw.
+                        if (!supportsAlpha && !released.get() && !renderProcessDead.get()) {
+                            val retryAnchor = oesSync.currentSeq()
+                            val retryLatch = CountDownLatch(1)
+                            postMainDelayed(0L) {
+                                runCatching {
+                                    webViewRef.get()?.let { hw ->
+                                        hw.setLayerType(View.LAYER_TYPE_HARDWARE, null)
+                                        hw.setBackgroundColor(Color.TRANSPARENT)
+                                        hw.invalidate()
+                                    }
+                                }
+                                retryLatch.countDown()
+                            }
+                            retryLatch.await(500L, TimeUnit.MILLISECONDS)
+                            gotFrame = oesSync.awaitFrameAfter(retryAnchor, 250L) {
+                                released.get() || renderProcessDead.get()
+                            }
+                            if (gotFrame) {
+                                supportsAlpha = runCatching {
+                                    surfaceTexture.updateTexImage()
+                                    surfaceTexture.getTransformMatrix(stMatrix)
+                                    probeOesAlphaTransparent()
+                                }.getOrDefault(false)
+                            }
                         }
                         cachedVirtualDisplayPreservesAlpha = supportsAlpha
                         probePhase.set(false)
@@ -1252,10 +1390,12 @@ void main() {
                         }
                         runCatching { virtualDisplayRef.getAndSet(null)?.release() }
                         synchronized(bitmapLock) {
-                            runCatching { overlayBitmap?.recycle() }
-                            overlayBitmap = null
-                            overlayBitmapMaxW = 0
-                            overlayBitmapMaxH = 0
+                            for (i in overlayBitmaps.indices) {
+                                runCatching { overlayBitmaps[i]?.recycle() }
+                                overlayBitmaps[i] = null
+                                overlayBitmapMaxW[i] = 0
+                                overlayBitmapMaxH[i] = 0
+                            }
                         }
                         releaseLatch.countDown()
                     }
@@ -1274,18 +1414,27 @@ void main() {
                     val safeTop = bandTop.coerceIn(0, (renderH - 1).coerceAtLeast(0))
                     val safeBottom = bandBottom.coerceIn(safeTop + 1, renderH)
                     val bandH = safeBottom - safeTop
+                    // Ping-pong into the back buffer OUTSIDE the GL upload lock when both slots exist
+                    // so the GL thread can upload the previous frame concurrently with Skia software draw!
+                    val slot: Int
+                    val bmp: Bitmap
                     synchronized(bitmapLock) {
-                        val bmp = ensureOverlayBitmapLocked(renderW, renderH, bandH)
-                        if (transparentBackground) {
-                            bmp.eraseColor(Color.TRANSPARENT)
-                        } else {
-                            bmp.eraseColor(bgColorArgb)
-                        }
-                        val canvas = Canvas(bmp)
-                        if (safeTop > 0) {
-                            canvas.translate(0f, -safeTop.toFloat())
-                        }
-                        wv.draw(canvas)
+                        slot = writeBitmapIdx
+                        bmp = ensureOverlayBitmapLocked(slot, renderW, renderH, bandH)
+                    }
+                    if (transparentBackground) {
+                        bmp.eraseColor(Color.TRANSPARENT)
+                    } else {
+                        bmp.eraseColor(bgColorArgb)
+                    }
+                    val canvas = Canvas(bmp)
+                    if (safeTop > 0) {
+                        canvas.translate(0f, -safeTop.toFloat())
+                    }
+                    wv.draw(canvas)
+                    synchronized(bitmapLock) {
+                        readyBitmapIdx = slot
+                        writeBitmapIdx = slot xor 1
                         dirtyUploadTop = safeTop
                         dirtyUploadHeight = bandH
                         bitmapDirty = true
@@ -1295,7 +1444,7 @@ void main() {
                 private fun uploadBitmapTo2dTextureIfDirty() {
                     synchronized(bitmapLock) {
                         if (!bitmapDirty) return
-                        val bmp = overlayBitmap ?: return
+                        val bmp = overlayBitmaps[readyBitmapIdx] ?: return
                         if (bmp.isRecycled) return
                         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, overlay2dTexId)
                         if (overlayTexUploadedW == renderW && overlayTexUploadedH == renderH) {
@@ -1318,6 +1467,7 @@ void main() {
                         anchorSeq = AtomicLong(oesSync.currentSeq()),
                         jsLatch = CountDownLatch(1),
                         unchanged = AtomicBoolean(false),
+                        videoEffect = AtomicReference(VideoDomEffect.IDENTITY),
                         frameError = AtomicReference<Throwable?>(null),
                     )
                     val wv = webViewRef.get()
@@ -1345,6 +1495,7 @@ void main() {
                                 return@seek
                             }
                             val directive = parseSeekFrameDirective(rawRes, renderH)
+                            seek.videoEffect.set(directive.videoEffect)
                             if (directive.statusCode == 3 && hasRenderedOverlayFrame && (overlayTexUploadedW > 0 || !useBitmapAlphaOverlay)) {
                                 seek.unchanged.set(true)
                                 seek.jsLatch.countDown()
@@ -1455,6 +1606,7 @@ void main() {
                     if (renderProcessDead.get()) {
                         throw VideoFrameProcessingException("WebView render process exited after frame seek at ${seek.targetMsLong}ms")
                     }
+                    currentVideoEffect = seek.videoEffect.get()
                     if (useBitmapAlphaOverlay) {
                         uploadBitmapTo2dTextureIfDirty()
                     } else if (!seek.unchanged.get()) {
@@ -1492,7 +1644,6 @@ void main() {
                     val localMsExact = (presentationTimeUs.toDouble() / 1000.0).coerceAtLeast(0.0)
                     val localMs = localMsExact.roundToLong()
                     val globalMsExact = localMsExact + timeOffsetMs.toDouble()
-                    val table = exactPtsTable
 
                     if (staticSinglePaint) {
                         if (!staticPainted) {
@@ -1502,10 +1653,13 @@ void main() {
                     } else if (lastSeekMsExact.isNaN() || abs(globalMsExact - lastSeekMsExact) >= 0.4) {
                         val prefetched = pendingPrefetch
                         pendingPrefetch = null
-                        if (prefetched != null && table != null && table.matchesExact(globalMsExact, prefetched.targetMsExact)) {
+                        val hit = prefetched != null && cadencePredictor.matchesPredicted(globalMsExact, prefetched.targetMsExact)
+                        if (hit && prefetched != null) {
+                            cadencePredictor.recordObserved(globalMsExact, prefetchHit = true)
                             awaitSeekAndUpdateTexture(prefetched)
                         } else {
                             if (prefetched != null) {
+                                cadencePredictor.recordObserved(globalMsExact, prefetchHit = false)
                                 // Cleanly drain mismatched prefetch before issuing exact synchronous seek
                                 prefetched.jsLatch.await(1000, TimeUnit.MILLISECONDS)
                                 if (!useBitmapAlphaOverlay && !prefetched.unchanged.get()) {
@@ -1514,6 +1668,8 @@ void main() {
                                     }
                                     runCatching { surfaceTexture.updateTexImage() }
                                 }
+                            } else {
+                                cadencePredictor.recordObserved(globalMsExact, prefetchHit = null)
                             }
                             waitJsFrame(globalMsExact)
                         }
@@ -1539,6 +1695,8 @@ void main() {
                             opProg.setFloatUniform("uOverlayAlpha", alpha)
                             opProg.bindAttributesAndUniforms()
                         } else {
+                            val vfx = currentVideoEffect
+                            val videoAspect = renderW.toFloat() / renderH.coerceAtLeast(1).toFloat()
                             program.use()
                             program.setSamplerTexIdUniform("uTexSampler", inputTexId, 0)
                             program.setSamplerTexIdUniform("uOverlaySampler", oesTexId, 1)
@@ -1546,6 +1704,20 @@ void main() {
                             program.setFloatsUniform("uOverlayMatrix", stMatrix)
                             program.setFloatUniform("uOverlayAlpha", alpha)
                             program.setFloatUniform("uUse2dOverlay", if (useBitmapAlphaOverlay) 1f else 0f)
+                            program.setFloatsUniform("uVideoInvMatA", floatArrayOf(vfx.invA, vfx.invC, vfx.invE))
+                            program.setFloatsUniform("uVideoInvMatB", floatArrayOf(vfx.invB, vfx.invD, vfx.invF))
+                            program.setFloatsUniform("uVideoFilterA", floatArrayOf(vfx.brightness, vfx.contrast, vfx.saturate, vfx.grayscale))
+                            program.setFloatsUniform("uVideoFilterB", floatArrayOf(vfx.sepia, vfx.hueRotateDeg, vfx.invert, vfx.blurNormX))
+                            program.setFloatsUniform(
+                                "uVideoFlags",
+                                floatArrayOf(
+                                    if (vfx.hasTransform) 1f else 0f,
+                                    if (vfx.hasFilter) 1f else 0f,
+                                    vfx.opacity,
+                                    videoAspect,
+                                ),
+                            )
+                            program.setFloatsUniform("uBgColor", bgColorRgb)
                             program.bindAttributesAndUniforms()
                         }
                         GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
@@ -1554,12 +1726,12 @@ void main() {
                         throw VideoFrameProcessingException("WebViewOesCompositeEffect draw failed: ${err.message}", err)
                     }
 
-                    // Exact-PTS Async Overlap: immediately kick off Chromium rendering for the EXACT
-                    // next video frame timestamp into SurfaceTexture's back buffer while the GPU/VPU
-                    // encodes frame i and decodes video frame i+1!
-                    if (transparentBackground && !useBitmapAlphaOverlay && !staticSinglePaint && table != null && !released.get()) {
+                    // Exact-PTS + Adaptive Cadence Async Overlap: works in BOTH zero-copy OES AND
+                    // ping-pong double-buffered bitmap mode! Immediately kicks off Chromium rendering
+                    // for frame i+1 while the GPU/VPU encodes frame i and decodes video frame i+1.
+                    if (transparentBackground && !staticSinglePaint && !released.get()) {
                         GLES20.glFlush()
-                        val nextPts = table.nextAfter(globalMsExact)
+                        val nextPts = cadencePredictor.predictNextMs(globalMsExact)
                         if (nextPts != null && nextPts > globalMsExact + 0.5) {
                             pendingPrefetch = dispatchSeekAsync(nextPts)
                         }
@@ -1647,24 +1819,183 @@ void main() {
         return true
     }
 
+    /**
+     * Per-frame GPU transform + CSS filter state extracted from `<video>` and its ancestor
+     * wrappers inside WebView, applied zero-copy inside [OES_COMPOSITE_FRAG_SHADER].
+     */
+    internal data class VideoDomEffect(
+        val invA: Float = 1f,
+        val invC: Float = 0f,
+        val invE: Float = 0f,
+        val invB: Float = 0f,
+        val invD: Float = 1f,
+        val invF: Float = 0f,
+        val opacity: Float = 1f,
+        val brightness: Float = 1f,
+        val contrast: Float = 1f,
+        val saturate: Float = 1f,
+        val grayscale: Float = 0f,
+        val sepia: Float = 0f,
+        val hueRotateDeg: Float = 0f,
+        val invert: Float = 0f,
+        val blurNormX: Float = 0f,
+        val hasTransform: Boolean = false,
+        val hasFilter: Boolean = false,
+    ) {
+        companion object {
+            val IDENTITY = VideoDomEffect()
+
+            fun parsePayload(raw: String?): VideoDomEffect {
+                val trimmed = raw?.trim().orEmpty()
+                if (trimmed.isEmpty() || trimmed == "I") return IDENTITY
+                val p = trimmed.split(',')
+                if (p.size < 15) return IDENTITY
+                fun f(idx: Int, def: Float): Float {
+                    val v = p[idx].toFloatOrNull() ?: def
+                    return if (v.isFinite()) v else def
+                }
+                val ia = f(0, 1f)
+                val ic = f(1, 0f)
+                val ie = f(2, 0f)
+                val ib = f(3, 0f)
+                val id = f(4, 1f)
+                val if_ = f(5, 0f)
+                val op = f(6, 1f).coerceIn(0f, 1f)
+                val br = f(7, 1f).coerceIn(0f, 8f)
+                val ct = f(8, 1f).coerceIn(0f, 8f)
+                val sat = f(9, 1f).coerceIn(0f, 8f)
+                val gray = f(10, 0f).coerceIn(0f, 1f)
+                val sep = f(11, 0f).coerceIn(0f, 1f)
+                val hue = f(12, 0f)
+                val inv = f(13, 0f).coerceIn(0f, 1f)
+                val blur = f(14, 0f).coerceIn(0f, 0.08f)
+                val hasTx = abs(ia - 1f) > 1e-4f || abs(ic) > 1e-4f || abs(ie) > 1e-4f ||
+                    abs(ib) > 1e-4f || abs(id - 1f) > 1e-4f || abs(if_) > 1e-4f
+                val hasFlt = abs(br - 1f) > 1e-3f || abs(ct - 1f) > 1e-3f || abs(sat - 1f) > 1e-3f ||
+                    gray > 1e-3f || sep > 1e-3f || abs(hue) > 0.05f || inv > 1e-3f || blur > 0.0004f
+                if (!hasTx && !hasFlt && op > 0.999f) return IDENTITY
+                return VideoDomEffect(
+                    invA = ia,
+                    invC = ic,
+                    invE = ie,
+                    invB = ib,
+                    invD = id,
+                    invF = if_,
+                    opacity = op,
+                    brightness = br,
+                    contrast = ct,
+                    saturate = sat,
+                    grayscale = gray,
+                    sepia = sep,
+                    hueRotateDeg = hue,
+                    invert = inv,
+                    blurNormX = blur,
+                    hasTransform = hasTx,
+                    hasFilter = hasFlt,
+                )
+            }
+        }
+    }
+
+    /**
+     * Exact-PTS lookahead with automatic 3-miss circuit breaker falling back to exponentially
+     * smoothed real frame-cadence prediction. Prevents double-render thrashing on multi-clip
+     * timelines where Media3 spliced PTS offsets diverge from raw MediaExtractor packet headers.
+     */
+    internal class AdaptiveCadencePredictor(
+        private val exactTable: StudioPtsLookahead.PtsTable?,
+    ) {
+        private var tableDisabled = exactTable == null
+        private var consecutiveTableMisses = 0
+        private var lastObservedMs = Double.NaN
+        private var smoothedDtMs = Double.NaN
+        private var stableCadenceStreak = 0
+        private var adaptiveCooldownFrames = 0
+
+        fun matchesPredicted(actualMs: Double, predictedMs: Double): Boolean {
+            if (!tableDisabled && exactTable != null) {
+                return exactTable.matchesExact(actualMs, predictedMs)
+            }
+            return abs(actualMs - predictedMs) <= 2.0
+        }
+
+        fun recordObserved(actualMs: Double, prefetchHit: Boolean?) {
+            if (!lastObservedMs.isNaN()) {
+                val dt = actualMs - lastObservedMs
+                if (dt in 4.0..250.0) {
+                    if (smoothedDtMs.isNaN()) {
+                        smoothedDtMs = dt
+                        stableCadenceStreak = 1
+                    } else if (abs(dt - smoothedDtMs) <= 1.8) {
+                        smoothedDtMs = smoothedDtMs * 0.65 + dt * 0.35
+                        stableCadenceStreak++
+                    } else {
+                        smoothedDtMs = dt
+                        stableCadenceStreak = 1
+                    }
+                } else {
+                    stableCadenceStreak = 0
+                }
+            }
+            lastObservedMs = actualMs
+
+            if (prefetchHit == true) {
+                consecutiveTableMisses = 0
+                if (adaptiveCooldownFrames > 0) adaptiveCooldownFrames--
+            } else if (prefetchHit == false) {
+                if (!tableDisabled) {
+                    consecutiveTableMisses++
+                    if (consecutiveTableMisses >= 3) {
+                        tableDisabled = true
+                    }
+                } else {
+                    stableCadenceStreak = 0
+                    adaptiveCooldownFrames = 2
+                }
+            } else if (adaptiveCooldownFrames > 0) {
+                adaptiveCooldownFrames--
+            }
+        }
+
+        fun predictNextMs(currentMs: Double): Double? {
+            if (!tableDisabled && exactTable != null) {
+                return exactTable.nextAfter(currentMs)
+            }
+            if (adaptiveCooldownFrames > 0 || stableCadenceStreak < 2 || smoothedDtMs.isNaN()) {
+                return null
+            }
+            return currentMs + smoothedDtMs
+        }
+
+        fun isUsingExactTable(): Boolean = !tableDisabled
+    }
+
     internal data class SeekFrameDirective(
         val statusCode: Int,
         val bandTop: Int,
         val bandBottom: Int,
+        val videoEffect: VideoDomEffect = VideoDomEffect.IDENTITY,
     )
 
     internal fun parseSeekFrameDirective(rawEvalResult: String?, totalHeight: Int): SeekFrameDirective {
         val cleaned = rawEvalResult?.trim()?.removeSurrounding("\"").orEmpty()
         if (cleaned.isEmpty()) return SeekFrameDirective(1, 0, totalHeight)
-        if (!cleaned.contains(':')) {
-            val code = cleaned.toIntOrNull() ?: 1
-            return SeekFrameDirective(code, 0, totalHeight)
+        val vMarker = cleaned.indexOf("|V:")
+        val head = if (vMarker >= 0) cleaned.substring(0, vMarker) else cleaned
+        val vfx = if (vMarker >= 0) {
+            VideoDomEffect.parsePayload(cleaned.substring(vMarker + 3))
+        } else {
+            VideoDomEffect.IDENTITY
         }
-        val parts = cleaned.split(':')
+        if (!head.contains(':')) {
+            val code = head.toIntOrNull() ?: 1
+            return SeekFrameDirective(code, 0, totalHeight, vfx)
+        }
+        val parts = head.split(':')
         val code = parts[0].toIntOrNull() ?: 1
         val top = parts.getOrNull(1)?.toIntOrNull() ?: 0
         val bottom = parts.getOrNull(2)?.toIntOrNull() ?: totalHeight
-        return SeekFrameDirective(code, top, bottom)
+        return SeekFrameDirective(code, top, bottom, vfx)
     }
 
     internal fun computeDirtyVerticalBand(
@@ -1716,7 +2047,7 @@ void main() {
         val sy = renderH.toDouble() / authoredH.coerceAtLeast(1).toDouble()
         val bgCss = if (transparentBg) "background:transparent!important;background-color:transparent!important;background-image:none!important;" else ""
         val transparentOverlayRules = if (transparentBg) {
-            "[data-composition-id]{background:transparent!important;background-color:transparent!important;background-image:none!important;}\nvideo{opacity:0!important;visibility:hidden!important;background:transparent!important;}\n"
+            "[data-composition-id]{background:transparent!important;background-color:transparent!important;background-image:none!important;}\nvideo{visibility:hidden!important;background:transparent!important;}\n"
         } else {
             ""
         }
@@ -1744,9 +2075,22 @@ ${willChangeRule}${transparentOverlayRules}.pi-hf-clip-hidden{display:none!impor
 </style>
 <script data-pi-studio-shim="1">
 (function(){
+  // Deterministic Mulberry32 PRNG so templates using Math.random() produce 100% identical
+  // layouts across Tile Atlas iframes and multi-lane workers.
+  var __piRandState = 0x6D2B79F5;
+  Math.random = function(){
+    __piRandState = (__piRandState + 0x6D2B79F5) | 0;
+    var t = Math.imul(__piRandState ^ (__piRandState >>> 15), 1 | __piRandState);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296.0;
+  };
   var __piTransparentBg = $transparentBgFlag;
   var __piReportDirtyBand = $reportDirtyBandFlag;
+  var __piAuthoredW = ${authoredW.coerceAtLeast(1)};
+  var __piAuthoredH = ${authoredH.coerceAtLeast(1)};
   var __piRenderH = $renderH;
+  var __piVideoCacheEls = null;
+  var __piVideoCacheRev = -1;
   var __piPaintedOnce = false;
   var __piLastClipSig = null;
   var __piLastVisualSig = null;
@@ -1757,6 +2101,21 @@ ${willChangeRule}${transparentOverlayRules}.pi-hf-clip-hidden{display:none!impor
   var __piBandCacheEls = null;
   var __piBandCacheRev = -1;
   var __piSilencingMedia = false;
+  var __piNudgeTick = 0;
+  window.__piStudioNudgeCompositor = function(){
+    try {
+      if (!document.body) return;
+      var el = document.getElementById('__pi_viz_nudge');
+      if (!el) {
+        el = document.createElement('div');
+        el.id = '__pi_viz_nudge';
+        el.style.cssText = 'position:fixed;left:0;top:0;width:1px;height:1px;pointer-events:none;z-index:2147483647;opacity:0.004;background:#000;';
+        document.body.appendChild(el);
+      }
+      __piNudgeTick = (__piNudgeTick + 1) & 1;
+      el.style.transform = __piNudgeTick ? 'translateZ(0) translateY(0.1px)' : 'translateZ(0)';
+    } catch(e){}
+  };
   window.__piStudioTimeMs = 0;
   window.__piStudioAssetsReady = false;
   window.__piStudioSeekPending = 0;
@@ -2246,19 +2605,192 @@ ${willChangeRule}${transparentOverlayRules}.pi-hf-clip-hidden{display:none!impor
       return '2';
     }
     window.__piStudioSeekPending = 0;
+    var videoFxSuffix = __piTransparentBg ? computeVideoDomEffectSuffix() : '';
     var visualSig = computeVisualFrameSig(clipSig);
     if (!forceRepaint && __piPaintedOnce && visualSig !== null && visualSig === __piLastVisualSig) {
-      return '3';
+      return '3' + videoFxSuffix;
     }
     __piPaintedOnce = true;
     __piLastClipSig = clipSig;
     __piLastVisualSig = visualSig;
     try { if (document.body) void document.body.offsetHeight; } catch(e){}
     if (__piReportDirtyBand) {
-      return '1:' + computeVisibleVerticalBand();
+      return '1:' + computeVisibleVerticalBand() + videoFxSuffix;
     }
-    return '1';
+    return '1' + videoFxSuffix;
   };
+  function __piParseCssAngleDeg(raw){
+    if (!raw) return 0;
+    var s = String(raw).trim().toLowerCase();
+    var v = parseFloat(s);
+    if (isNaN(v)) return 0;
+    if (s.endsWith('rad')) return v * (180.0 / Math.PI);
+    if (s.endsWith('grad')) return v * 0.9;
+    if (s.endsWith('turn')) return v * 360.0;
+    return v;
+  }
+  function __piParseCssFactor(raw, def){
+    if (!raw) return def;
+    var s = String(raw).trim();
+    var v = parseFloat(s);
+    if (isNaN(v)) return def;
+    return s.endsWith('%') ? (v / 100.0) : v;
+  }
+  function __piAccumulateCssFilter(filterStr, acc){
+    if (!filterStr || filterStr === 'none') return;
+    var re = /([a-z-]+)\s*\(([^)]*)\)/gi;
+    var m;
+    while ((m = re.exec(filterStr)) !== null) {
+      var fn = m[1].toLowerCase();
+      var arg = (m[2] || '').trim();
+      if (fn === 'brightness') acc.br *= Math.max(0, __piParseCssFactor(arg, 1));
+      else if (fn === 'contrast') acc.ct *= Math.max(0, __piParseCssFactor(arg, 1));
+      else if (fn === 'saturate') acc.sat *= Math.max(0, __piParseCssFactor(arg, 1));
+      else if (fn === 'grayscale') acc.gray = Math.max(acc.gray, Math.min(1, Math.max(0, __piParseCssFactor(arg, 1))));
+      else if (fn === 'sepia') acc.sep = Math.max(acc.sep, Math.min(1, Math.max(0, __piParseCssFactor(arg, 1))));
+      else if (fn === 'hue-rotate') acc.hue += __piParseCssAngleDeg(arg);
+      else if (fn === 'invert') acc.inv = Math.max(acc.inv, Math.min(1, Math.max(0, __piParseCssFactor(arg, 1))));
+      else if (fn === 'blur') { var bp = parseFloat(arg); if (!isNaN(bp) && bp > 0) acc.blur += bp; }
+      else if (fn === 'opacity') acc.op *= Math.min(1, Math.max(0, __piParseCssFactor(arg, 1)));
+    }
+  }
+  function __piApplyNodeTransform(mat, node, cs){
+    var hasT = cs.transform && cs.transform !== 'none';
+    var hasTr = cs.translate && cs.translate !== 'none';
+    var hasRo = cs.rotate && cs.rotate !== 'none';
+    var hasSc = cs.scale && cs.scale !== 'none';
+    if (!hasT && !hasTr && !hasRo && !hasSc) return;
+    var ox = (node.offsetWidth || __piAuthoredW) * 0.5;
+    var oy = (node.offsetHeight || __piAuthoredH) * 0.5;
+    if (cs.transformOrigin) {
+      var og = cs.transformOrigin.trim().split(/\s+/);
+      var px = parseFloat(og[0]);
+      var py = parseFloat(og[1]);
+      if (!isNaN(px)) ox = px;
+      if (!isNaN(py)) oy = py;
+    }
+    mat.translateSelf(ox, oy);
+    if (hasTr) {
+      var tp = cs.translate.trim().split(/\s+/);
+      var tx = parseFloat(tp[0]) || 0;
+      var ty = tp.length > 1 ? (parseFloat(tp[1]) || 0) : 0;
+      if (tp[0] && tp[0].endsWith('%')) tx = (node.offsetWidth || __piAuthoredW) * (tx / 100.0);
+      if (tp[1] && tp[1].endsWith('%')) ty = (node.offsetHeight || __piAuthoredH) * (ty / 100.0);
+      mat.translateSelf(tx, ty);
+    }
+    if (hasRo) {
+      var rp = cs.rotate.trim().split(/\s+/);
+      var angToken = rp[rp.length - 1];
+      mat.rotateSelf(__piParseCssAngleDeg(angToken));
+    }
+    if (hasSc) {
+      var sp = cs.scale.trim().split(/\s+/);
+      var sx = __piParseCssFactor(sp[0], 1);
+      var sy = sp.length > 1 ? __piParseCssFactor(sp[1], sx) : sx;
+      mat.scaleSelf(sx, sy);
+    }
+    if (hasT) {
+      try { mat.multiplySelf(new DOMMatrix(cs.transform)); } catch(e){}
+    }
+    mat.translateSelf(-ox, -oy);
+  }
+  function computeVideoDomEffectSuffix(){
+    try {
+      if (typeof DOMMatrix !== 'function' || !document.body) return '';
+      var videos = __piVideoCacheEls;
+      if (!videos || __piVideoCacheRev !== __piChildListRev) {
+        videos = Array.prototype.slice.call(document.querySelectorAll('video'));
+        __piVideoCacheEls = videos;
+        __piVideoCacheRev = __piChildListRev;
+      }
+      if (!videos || videos.length === 0) return '';
+      var best = null;
+      for (var vi = 0; vi < videos.length; vi++) {
+        var vEl = videos[vi];
+        if (vEl.closest && vEl.closest('.pi-hf-clip-hidden')) continue;
+        var chain = [];
+        var cur = vEl;
+        var hidden = false;
+        while (cur && cur !== document.body && cur !== document.documentElement) {
+          var ccs = window.getComputedStyle(cur);
+          if (!ccs || ccs.display === 'none' || (cur !== vEl && ccs.visibility === 'hidden')) {
+            hidden = true;
+            break;
+          }
+          chain.push({ el: cur, cs: ccs });
+          cur = cur.parentElement;
+        }
+        if (hidden || chain.length === 0) continue;
+        chain.reverse();
+        var acc = { op: 1, br: 1, ct: 1, sat: 1, gray: 0, sep: 0, hue: 0, inv: 0, blur: 0 };
+        var bodyCs = window.getComputedStyle(document.body);
+        if (bodyCs) {
+          var bop = parseFloat(bodyCs.opacity);
+          if (!isNaN(bop)) acc.op *= Math.min(1, Math.max(0, bop));
+          __piAccumulateCssFilter(bodyCs.filter, acc);
+        }
+        var mat = new DOMMatrix();
+        var prevEl = document.body;
+        for (var ci = 0; ci < chain.length; ci++) {
+          var item = chain[ci];
+          var el = item.el;
+          var cs = item.cs;
+          var eop = parseFloat(cs.opacity);
+          if (!isNaN(eop)) acc.op *= Math.min(1, Math.max(0, eop));
+          __piAccumulateCssFilter(cs.filter, acc);
+          var dx = 0, dy = 0;
+          if (el.offsetParent === prevEl) {
+            dx = (el.offsetLeft || 0) - (prevEl.scrollLeft || 0);
+            dy = (el.offsetTop || 0) - (prevEl.scrollTop || 0);
+          } else if (prevEl !== document.body && el.offsetParent === prevEl.offsetParent) {
+            dx = (el.offsetLeft || 0) - (prevEl.offsetLeft || 0) - (prevEl.scrollLeft || 0);
+            dy = (el.offsetTop || 0) - (prevEl.offsetTop || 0) - (prevEl.scrollTop || 0);
+          } else {
+            dx = el.offsetLeft || 0;
+            dy = el.offsetTop || 0;
+          }
+          if (dx !== 0 || dy !== 0) mat.translateSelf(dx, dy);
+          __piApplyNodeTransform(mat, el, cs);
+          prevEl = el;
+        }
+        var vw = vEl.offsetWidth || __piAuthoredW;
+        var vh = vEl.offsetHeight || __piAuthoredH;
+        var normM = new DOMMatrix()
+          .scaleSelf(1.0 / __piAuthoredW, 1.0 / __piAuthoredH)
+          .multiplySelf(mat)
+          .scaleSelf(vw, vh);
+        var invM = normM.inverse();
+        if (!isFinite(invM.a) || !isFinite(invM.b) || !isFinite(invM.c) || !isFinite(invM.d) || !isFinite(invM.e) || !isFinite(invM.f)) {
+          continue;
+        }
+        var cand = { invM: invM, acc: acc };
+        if (!best || (best.acc.op <= 0.002 && acc.op > 0.002)) {
+          best = cand;
+          if (acc.op > 0.002) break;
+        }
+      }
+      if (!best) return '';
+      var im = best.invM;
+      var a = best.acc;
+      var isId = Math.abs(im.a - 1) < 1e-4 && Math.abs(im.c) < 1e-4 && Math.abs(im.e) < 1e-4 &&
+        Math.abs(im.b) < 1e-4 && Math.abs(im.d - 1) < 1e-4 && Math.abs(im.f) < 1e-4 &&
+        a.op > 0.999 && Math.abs(a.br - 1) < 1e-3 && Math.abs(a.ct - 1) < 1e-3 &&
+        Math.abs(a.sat - 1) < 1e-3 && a.gray < 1e-3 && a.sep < 1e-3 &&
+        Math.abs(a.hue) < 0.05 && a.inv < 1e-3 && a.blur < 0.05;
+      if (isId) return '|V:I';
+      var vals = [
+        im.a, im.c, im.e, im.b, im.d, im.f,
+        a.op, a.br, a.ct, a.sat, a.gray, a.sep, a.hue, a.inv,
+        a.blur / __piAuthoredW
+      ];
+      for (var k = 0; k < vals.length; k++) {
+        vals[k] = Number(vals[k]).toFixed(5);
+      }
+      return '|V:' + vals.join(',');
+    } catch(e) {
+      return '';
+    }
+  }
   function transparentizeVideoAncestors(){
     if (!__piTransparentBg) return;
     try {
@@ -2289,7 +2821,6 @@ ${willChangeRule}${transparentOverlayRules}.pi-hf-clip-hidden{display:none!impor
         try { me.volume = 0; } catch(e){}
         try { me.pause(); } catch(e){}
         if (me.tagName === 'VIDEO') {
-          me.style.setProperty('opacity', '0', 'important');
           me.style.setProperty('visibility', 'hidden', 'important');
           me.style.setProperty('background', 'transparent', 'important');
         }

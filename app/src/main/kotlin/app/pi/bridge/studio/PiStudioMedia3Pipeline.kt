@@ -686,7 +686,9 @@ internal object StudioMedia3Pipeline {
             }
 
             if (ir.hasHtmlGraphics && ir.assembledHtml != null) {
-                if (ir.htmlIsStaticPromotable) {
+                val hasVideoDomCssFx = ir.videoClips.isNotEmpty() &&
+                    htmlMayHaveVideoCssEffects(ir.assembledHtml)
+                if (ir.htmlIsStaticPromotable && !hasVideoDomCssFx) {
                     // Tier 1 static HTML: rasterize once and hand to official Media3 OverlayEffect + BitmapOverlay
                     // (zero live WebView during Transformer encoding, zero custom GLSL!)
                     val staticBmp = StudioStillAndPdfRenderer.captureHtmlStillBitmap(
@@ -709,12 +711,36 @@ internal object StudioMedia3Pipeline {
                             timeOffsetMs = segmentOffsetMs,
                         ),
                     )
+                } else if (ir.htmlIsStaticPromotable && hasVideoDomCssFx) {
+                    // Static HTML overlay + CSS transform/filter on <video> or its wrapper:
+                    // paint overlay & extract GPU video matrix/filter ONCE on frame 0, then composite
+                    // in single-pass hardware GLSL at full VPU speed!
+                    globalVideoEffects.add(
+                        StudioGpuEffects.WebViewOesCompositeEffect(
+                            html = ir.assembledHtml,
+                            baseDir = baseDir,
+                            authoredWidth = ir.authoredWidth,
+                            authoredHeight = ir.authoredHeight,
+                            durationMs = segmentDurationMs,
+                            timeOffsetMs = segmentOffsetMs,
+                            staticSinglePaint = true,
+                            staticFadeInMs = ir.staticHtmlFadeInMs,
+                            staticFadeOutMs = ir.staticHtmlFadeOutMs,
+                            transparentBackground = true,
+                            fps = ir.fps,
+                            bgColorArgb = ir.backgroundColorArgb,
+                        ),
+                    )
                 } else {
                     // Tier 1.5 Segmented-Static HTML Promotion: if the overlay consists of discrete timed
-                    // cards/subtitles without continuous animations or scripts, rasterize its K keyframes
-                    // once in a single WebView batch and feed native Media3 BitmapOverlay (ZERO live WebView!).
-                    val segSpec = StudioPtsLookahead.extractSegmentedStaticKeyframes(ir)
-                        ?.takeIf { isWithinSegmentedBitmapBudget(it.segmentCount, ir.width, ir.height) }
+                    // cards/subtitles without continuous animations or scripts (and no <video> CSS effects),
+                    // rasterize its K keyframes once in a single WebView batch (ZERO live WebView!).
+                    val segSpec = if (hasVideoDomCssFx) {
+                        null
+                    } else {
+                        StudioPtsLookahead.extractSegmentedStaticKeyframes(ir)
+                            ?.takeIf { isWithinSegmentedBitmapBudget(it.segmentCount, ir.width, ir.height) }
+                    }
                     val promotedEffect = if (segSpec != null) {
                         runCatching {
                             val bitmaps = arrayOfNulls<android.graphics.Bitmap>(segSpec.segmentCount)
@@ -813,6 +839,17 @@ internal object StudioMedia3Pipeline {
      * Pure-JVM check: returns true when a trailing global `Presentation` shader pass would be an
      * identity 1:1 no-op blit and can be safely omitted to eliminate an extra full-frame GPU pass.
      */
+    private val VIDEO_TAG_REGEX = Regex("""<video\b""", RegexOption.IGNORE_CASE)
+    private val VIDEO_CSS_EFFECT_HINT_REGEX = Regex(
+        """\b(?:transform|filter|translate|scale|rotate|skew|matrix|brightness|contrast|saturate|grayscale|sepia|hue-rotate|invert|blur|opacity)\b""",
+        RegexOption.IGNORE_CASE,
+    )
+
+    internal fun htmlMayHaveVideoCssEffects(html: String?): Boolean {
+        if (html.isNullOrBlank()) return false
+        return VIDEO_TAG_REGEX.containsMatchIn(html) && VIDEO_CSS_EFFECT_HINT_REGEX.containsMatchIn(html)
+    }
+
     internal fun canSkipIdentityPresentation(
         ir: StudioTimelineIr.TimelineIr,
         plan: StudioSmartPlanner.ExecutionPlan,

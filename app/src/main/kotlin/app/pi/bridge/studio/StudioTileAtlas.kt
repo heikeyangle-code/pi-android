@@ -34,10 +34,10 @@ internal object StudioTileAtlas {
     }
 
     // Only block HTML patterns that genuinely break iframe isolation or determinism.
-    // Do NOT block requestAnimationFrame / Date.now / performance.now because our clock shim
-    // deterministically drives them inside each tile iframe!
+    // Do NOT block requestAnimationFrame / Date.now / performance.now / Math.random because
+    // our clock shim deterministically seeds Mulberry32 Math.random and drives clocks per iframe!
     private val INELIGIBLE_HTML_REGEX = Regex(
-        """(?:data-non-deterministic\s*=\s*(?:"true"|'true'|true\b)|\bwindow\.top\b|\bwindow\.parent\b|\bparent\.|\blocalStorage\b|\bsessionStorage\b|\bindexedDB\b|\bBroadcastChannel\b|\bSharedWorker\b|Math\.random\s*\(|crypto\.getRandomValues\s*\()""",
+        """(?:data-non-deterministic\s*=\s*(?:"true"|'true'|true\b)|\bwindow\.top\b|\bwindow\.parent\b|\bparent\.|\blocalStorage\b|\bsessionStorage\b|\bindexedDB\b|\bBroadcastChannel\b|\bSharedWorker\b|crypto\.getRandomValues\s*\()""",
         RegexOption.IGNORE_CASE,
     )
     private val WEBGL_HINT_REGEX = Regex(
@@ -54,7 +54,7 @@ internal object StudioTileAtlas {
         html.length > 150_000 || IMG_TAG_REGEX.findAll(html).take(16).count() >= 16
 
     internal fun htmlWebGlMaxTiles(html: String): Int {
-        if (!WEBGL_HINT_REGEX.containsMatchIn(html)) return 4
+        if (!WEBGL_HINT_REGEX.containsMatchIn(html)) return 9
         val canvasCount = CANVAS_TAG_REGEX.findAll(html).count()
         return if (canvasCount >= 2) 1 else 2
     }
@@ -66,7 +66,7 @@ internal object StudioTileAtlas {
         totalFrames: Int,
         staticSingleFrame: Boolean,
         transparentBackground: Boolean,
-        maxTiles: Int = 4,
+        maxTiles: Int = 9,
         availableRamBytes: Long = -1L,
     ): AtlasLayout {
         val safeW = tileW.coerceAtLeast(1)
@@ -81,12 +81,24 @@ internal object StudioTileAtlas {
         ) {
             return single
         }
-        val frameTierMax = if (totalFrames >= 12) 4 else 2
+        val canUseSuperAtlas = totalFrames >= 240 &&
+            !htmlIsHeavyDom(html) &&
+            (availableRamBytes <= 0L || availableRamBytes >= 2_000L * 1024L * 1024L)
+        val frameTierMax = when {
+            canUseSuperAtlas -> 9
+            totalFrames >= 12 -> 4
+            else -> 2
+        }
         var effectiveMax = min(maxTiles, min(htmlWebGlMaxTiles(html), frameTierMax))
         if (availableRamBytes in 1L until 1_200L * 1024L * 1024L && htmlIsHeavyDom(html)) {
             effectiveMax = min(effectiveMax, 2)
         }
-        val candidates = ArrayList<Pair<Int, Int>>(3)
+        val candidates = ArrayList<Pair<Int, Int>>(6)
+        if (effectiveMax >= 9) candidates.add(3 to 3)
+        if (effectiveMax >= 6) {
+            candidates.add(3 to 2)
+            candidates.add(2 to 3)
+        }
         if (effectiveMax >= 4) candidates.add(2 to 2)
         if (effectiveMax >= 2) {
             candidates.add(2 to 1)

@@ -87,8 +87,11 @@ class StudioTurboEngineTest {
     @Test
     fun htmlChunkParallelismGatesNonDeterministicAndShortVideos() {
         val cleanHtml = "<html><body><div class='clip' data-start='0' data-duration='12'>Hi</div></body></html>"
-        val randomHtml = "<html><body><script>const x = Math.random();</script></body></html>"
+        val seededMathRandomHtml = "<html><body><script>const x = Math.random();</script></body></html>"
+        val randomHtml = "<html><body><script>const b = new Uint32Array(1); crypto.getRandomValues(b);</script></body></html>"
         assertFalse(StudioHardwareOptimizer.htmlIsChunkParallelIneligible(cleanHtml))
+        // Math.random() is deterministically seeded by our Mulberry32 shim so it IS parallel-eligible!
+        assertFalse(StudioHardwareOptimizer.htmlIsChunkParallelIneligible(seededMathRandomHtml))
         assertTrue(StudioHardwareOptimizer.htmlIsChunkParallelIneligible(randomHtml))
 
         val longIr = StudioTimelineIr.TimelineIr(
@@ -526,5 +529,104 @@ class StudioTurboEngineTest {
                 healthyMemory(),
             ),
         )
+    }
+
+    @Test
+    fun tileAtlasEnables3x3SuperAtlasFor720pLongVideosAndAllowsSeededMathRandom() {
+        val emuHtml = "<html><body><canvas id='c'></canvas><script>const r = Math.random();</script></body></html>"
+        assertFalse(StudioTileAtlas.htmlIsAtlasIneligible(emuHtml))
+        val layout720Long = StudioTileAtlas.selectAtlasLayout(
+            tileW = 1280,
+            tileH = 720,
+            html = emuHtml,
+            totalFrames = 1794,
+            staticSingleFrame = false,
+            transparentBackground = false,
+            availableRamBytes = 4_000L * 1024L * 1024L,
+        )
+        assertEquals(3, layout720Long.cols)
+        assertEquals(3, layout720Long.rows)
+        assertEquals(9, layout720Long.batchSize)
+        assertEquals(3840, layout720Long.atlasW)
+        assertEquals(2160, layout720Long.atlasH)
+
+        // Low-RAM or short 720p safely stays at 2x2
+        val layout720Short = StudioTileAtlas.selectAtlasLayout(
+            tileW = 1280,
+            tileH = 720,
+            html = emuHtml,
+            totalFrames = 120,
+            staticSingleFrame = false,
+            transparentBackground = false,
+            availableRamBytes = 4_000L * 1024L * 1024L,
+        )
+        assertEquals(4, layout720Short.batchSize)
+    }
+
+    @Test
+    fun seekFrameDirectiveParsesGpuVideoTransformAndFilterPayload() {
+        val scaled = StudioGpuEffects.parseSeekFrameDirective(
+            "3|V:0.62500,0.00000,0.18750,0.00000,0.62500,0.18750,0.85000,1.25000,1.10000,1.30000,0.00000,0.00000,15.00000,0.00000,0.00500",
+            totalHeight = 1920,
+        )
+        assertEquals(3, scaled.statusCode)
+        assertTrue(scaled.videoEffect.hasTransform)
+        assertTrue(scaled.videoEffect.hasFilter)
+        assertEquals(0.625f, scaled.videoEffect.invA, 1e-4f)
+        assertEquals(0.1875f, scaled.videoEffect.invE, 1e-4f)
+        assertEquals(0.85f, scaled.videoEffect.opacity, 1e-4f)
+        assertEquals(1.25f, scaled.videoEffect.brightness, 1e-4f)
+        assertEquals(15f, scaled.videoEffect.hueRotateDeg, 1e-3f)
+        assertEquals(0.005f, scaled.videoEffect.blurNormX, 1e-5f)
+
+        val identity = StudioGpuEffects.parseSeekFrameDirective("1:120:480|V:I", totalHeight = 1920)
+        assertEquals(1, identity.statusCode)
+        assertEquals(120, identity.bandTop)
+        assertEquals(480, identity.bandBottom)
+        assertFalse(identity.videoEffect.hasTransform)
+        assertFalse(identity.videoEffect.hasFilter)
+        assertEquals(1f, identity.videoEffect.opacity, 1e-5f)
+    }
+
+    @Test
+    fun adaptiveCadencePredictorTripsCircuitBreakerAfterThreeTableMisses() {
+        val table = StudioPtsLookahead.PtsTable(doubleArrayOf(0.0, 33.333, 66.667, 100.0, 133.333, 166.667))
+        val pred = StudioGpuEffects.AdaptiveCadencePredictor(table)
+        assertTrue(pred.isUsingExactTable())
+        assertEquals(33.333, pred.predictNextMs(0.0)!!, 0.01)
+
+        // Simulate 3 consecutive table misses on a 25fps (40ms) spliced timeline
+        pred.recordObserved(0.0, prefetchHit = null)
+        pred.recordObserved(40.0, prefetchHit = false)
+        assertTrue(pred.isUsingExactTable())
+        pred.recordObserved(80.0, prefetchHit = false)
+        assertTrue(pred.isUsingExactTable())
+        pred.recordObserved(120.0, prefetchHit = false)
+        assertFalse("Circuit breaker must disable mismatched table after 3 misses", pred.isUsingExactTable())
+
+        // Adaptive predictor now smoothly predicts +40ms cadence
+        val next = pred.predictNextMs(120.0)
+        assertNotNull(next)
+        assertEquals(160.0, next!!, 1.0)
+    }
+
+    @Test
+    fun deterministicShimSeedsMathRandomPreservesVideoOpacityAndDetectsVideoCssEffects() {
+        val shimHtml = StudioGpuEffects.injectDeterministicClockShim(
+            html = "<html><head></head><body><div style='transform:scale(1.6)'><video src='a.mp4'></video></div></body></html>",
+            authoredW = 1080,
+            authoredH = 1920,
+            renderW = 1080,
+            renderH = 1920,
+            transparentBg = true,
+        )
+        assertTrue(shimHtml.contains("0x6D2B79F5"))
+        assertTrue(shimHtml.contains("__piStudioNudgeCompositor"))
+        assertTrue(shimHtml.contains("computeVideoDomEffectSuffix"))
+        assertFalse("Shim must not force video opacity:0!important so CSS opacity propagates", shimHtml.contains("video{opacity:0!important"))
+
+        assertTrue(StudioMedia3Pipeline.htmlMayHaveVideoCssEffects("<div style='transform:scale(1.6)'><video src='a.mp4'/></div>"))
+        assertTrue(StudioMedia3Pipeline.htmlMayHaveVideoCssEffects("<video src='a.mp4' style='filter:brightness(1.3)'/>"))
+        assertFalse(StudioMedia3Pipeline.htmlMayHaveVideoCssEffects("<div><video src='a.mp4'/></div>"))
     }
 }

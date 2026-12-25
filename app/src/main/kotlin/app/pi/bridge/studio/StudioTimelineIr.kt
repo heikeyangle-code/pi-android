@@ -547,7 +547,18 @@ object StudioTimelineIr {
                         (el.attr("style").isNotBlank() || (hasStylesheet && !el.hasAttr("data-composition-id")))
                 }
             )
-        val hasHtmlGraphics = hasVisualNonEmptyElements || videoClips.isEmpty()
+        val hasVideoStyledOrScripted = videoClips.isNotEmpty() && (
+            doc.select("video").any { v ->
+                v.attr("style").isNotBlank() ||
+                    ((hasStylesheet || doc.select("script").isNotEmpty()) &&
+                        (v.attr("class").isNotBlank() || v.attr("id").isNotBlank()))
+            } ||
+                doc.select("style:not([data-pi-vars=1])").any { st ->
+                    Regex("""\b(?:transform|filter|translate|scale|rotate|skew|opacity)\b""", RegexOption.IGNORE_CASE)
+                        .containsMatchIn(st.data())
+                }
+            )
+        val hasHtmlGraphics = hasVisualNonEmptyElements || hasVideoStyledOrScripted || videoClips.isEmpty()
 
         // Warn when <video> coexists with an explicit opaque root/body background so authors understand Tier 2 transparency
         if (videoClips.isNotEmpty() && hasHtmlGraphics) {

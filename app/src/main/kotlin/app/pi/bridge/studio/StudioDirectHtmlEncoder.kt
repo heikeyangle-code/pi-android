@@ -48,6 +48,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.abs
+import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 
@@ -163,6 +164,32 @@ void main() {
         @Volatile var errorMessage: String? = null,
     )
 
+    private class LocalRenderLane(
+        val laneIndex: Int,
+        val oesTexId: Int,
+        val surfaceTexture: SurfaceTexture,
+        val vdSurface: Surface,
+    ) {
+        val stMatrix = FloatArray(16).apply { Matrix.setIdentityM(this, 0) }
+        val oesSync = StudioGpuEffects.OesFrameSync()
+        val seekBridge = StudioGpuEffects.WebMessageSeekBridge()
+        val webViewRef = AtomicReference<WebView?>(null)
+        val virtualDisplayRef = AtomicReference<VirtualDisplay?>(null)
+        val presentationRef = AtomicReference<android.app.Presentation?>(null)
+        val readyLatch = CountDownLatch(1)
+        val readySignaled = AtomicBoolean(false)
+        val initError = AtomicReference<Throwable?>(null)
+        val visualStateSeq = AtomicLong(0L)
+        var hasRendered: Boolean = false
+        var inFlight: LocalInFlightBatch? = null
+
+        fun signalReady() {
+            if (readySignaled.compareAndSet(false, true)) {
+                readyLatch.countDown()
+            }
+        }
+    }
+
     /**
      * Pure-JVM eligibility gate for the 1-pass direct HTML hardware encoder.
      * Covers BOTH dynamic Tier 2 AND static Tier 1 pure opaque HTML compositions.
@@ -215,9 +242,7 @@ void main() {
         var eglContext: EGLContext = EGL14.EGL_NO_CONTEXT
         var eglSurface: EGLSurface = EGL14.EGL_NO_SURFACE
         var glProgram = 0
-        var oesTexId = 0
-        var surfaceTexture: SurfaceTexture? = null
-        var vdSurface: Surface? = null
+        val localLanes = ArrayList<LocalRenderLane>(2)
         var oesCallbackThread: HandlerThread? = null
         var surfacePool: StudioHtmlSurfacePool? = null
 
@@ -225,11 +250,6 @@ void main() {
         val callbackToken = Any()
         val released = AtomicBoolean(false)
         val renderProcessDead = AtomicBoolean(false)
-        val webViewRef = AtomicReference<WebView?>(null)
-        val virtualDisplayRef = AtomicReference<VirtualDisplay?>(null)
-        val presentationRef = AtomicReference<android.app.Presentation?>(null)
-        val oesSync = StudioGpuEffects.OesFrameSync()
-        val seekBridge = StudioGpuEffects.WebMessageSeekBridge()
         val drainError = AtomicReference<Throwable?>(null)
         val muxerStarted = AtomicBoolean(false)
 
@@ -242,23 +262,33 @@ void main() {
             mainHandler.sendMessageDelayed(msg, delayMs.coerceAtLeast(0L))
         }
 
+        fun disposeLaneOnMain(lane: LocalRenderLane) {
+            lane.oesSync.wakeAll()
+            lane.seekBridge.close()
+            lane.presentationRef.getAndSet(null)?.let { runCatching { it.dismiss() } }
+            lane.webViewRef.getAndSet(null)?.let { wv ->
+                runCatching {
+                    wv.stopLoading()
+                    wv.loadUrl("about:blank")
+                    wv.destroy()
+                }
+            }
+            lane.virtualDisplayRef.getAndSet(null)?.let { runCatching { it.release() } }
+        }
+
         fun releaseWebViewSync() {
             if (!released.compareAndSet(false, true)) return
             mainHandler.removeCallbacksAndMessages(callbackToken)
-            oesSync.wakeAll()
-            seekBridge.close()
+            for (lane in localLanes) {
+                lane.oesSync.wakeAll()
+                lane.seekBridge.close()
+            }
             val latch = CountDownLatch(1)
             val cleanup = Runnable {
                 try {
-                    presentationRef.getAndSet(null)?.let { runCatching { it.dismiss() } }
-                    webViewRef.getAndSet(null)?.let { wv ->
-                        runCatching {
-                            wv.stopLoading()
-                            wv.loadUrl("about:blank")
-                            wv.destroy()
-                        }
+                    for (lane in localLanes) {
+                        disposeLaneOnMain(lane)
                     }
-                    virtualDisplayRef.getAndSet(null)?.let { runCatching { it.release() } }
                 } finally {
                     latch.countDown()
                 }
@@ -289,7 +319,7 @@ void main() {
                 totalFrames = totalFrames,
                 staticSingleFrame = params.staticSingleFrame,
                 transparentBackground = false,
-                maxTiles = 4,
+                maxTiles = 9,
                 availableRamBytes = memSnap.effectiveAvailableBytes(),
             )
             val externalized = StudioGpuEffects.externalizeInlineBase64Images(strippedHtml)
@@ -445,9 +475,25 @@ void main() {
                 EGL14.eglSwapBuffers(eglDisplay, eglSurface)
             }
 
-            // 5. Eagerly spin up cross-process render-only SurfacePool (if eligible) in parallel
-            // with local WebView initialization so remote peers are already warming up!
-            val requestedRemote = if (!params.staticSingleFrame && totalFrames >= 120) {
+            // 5. Decide in-process Dual-Presentation lanes vs headless remote SurfacePool.
+            // On Android 12-16 (HyperOS/MIUI/AOSP), remote background Services lack an Activity token
+            // so Presentation.show() throws BadTokenException. When a live Activity IS available in our
+            // process, spinning up 2 concurrent in-process Presentation + VirtualDisplay lanes overlaps
+            // VSync pacing, Chromium DrawGL, and EGL14/VPU encoding with ZERO BadTokenException and
+            // ZERO 1.5s process cold-boot!
+            val liveActivity = PiActivityTracker.currentActivity()?.takeIf { !it.isFinishing && !it.isDestroyed }
+            val hasLiveActivity = liveActivity != null
+            val availBytes = memSnap.effectiveAvailableBytes()
+            val canDualInProcess = !params.staticSingleFrame &&
+                totalFrames >= 120 &&
+                totalFrames > atlasLayout.batchSize &&
+                hasLiveActivity &&
+                params.maxRemoteWorkers >= 1 &&
+                !memSnap.isLowMemory &&
+                (availBytes <= 0L || availBytes >= 1_600L * 1024L * 1024L)
+            val targetLocalLanes = if (canDualInProcess) 2 else 1
+
+            val requestedRemote = if (!canDualInProcess && !hasLiveActivity && !params.staticSingleFrame && totalFrames >= 120) {
                 params.maxRemoteWorkers.coerceIn(0, 2)
             } else {
                 0
@@ -472,36 +518,32 @@ void main() {
                 }
             }
 
-            // 6. Create local OES SurfaceTexture at atlas dimensions (1:1 tile pixel match)
-            oesTexId = StudioGpuEffects.createOesTextureId(nearestFilter = true)
+            // 6. Create local OES SurfaceTexture(s) at atlas dimensions (1:1 tile pixel match)
             oesCallbackThread = HandlerThread("PiStudioDirectOesCb").apply { start() }
             val oesCallbackHandler = Handler(oesCallbackThread.looper)
-            surfaceTexture = SurfaceTexture(oesTexId).apply {
-                setDefaultBufferSize(atlasLayout.atlasW, atlasLayout.atlasH)
-                setOnFrameAvailableListener({ oesSync.onFrameAvailable() }, oesCallbackHandler)
-            }
-            vdSurface = Surface(surfaceTexture)
-            val stMatrix = FloatArray(16).apply { Matrix.setIdentityM(this, 0) }
-
-            // 7. Initialize local VirtualDisplay + Presentation + WebView on Main Looper
-            val readyLatch = CountDownLatch(1)
-            val readySignaled = AtomicBoolean(false)
-            val initError = AtomicReference<Throwable?>(null)
-            val visualStateSeq = AtomicLong(0L)
-
-            fun signalReady() {
-                if (readySignaled.compareAndSet(false, true)) {
-                    readyLatch.countDown()
+            for (laneIdx in 0 until targetLocalLanes) {
+                val texId = StudioGpuEffects.createOesTextureId(nearestFilter = true)
+                val st = SurfaceTexture(texId).apply {
+                    setDefaultBufferSize(atlasLayout.atlasW, atlasLayout.atlasH)
                 }
+                val lane = LocalRenderLane(
+                    laneIndex = laneIdx,
+                    oesTexId = texId,
+                    surfaceTexture = st,
+                    vdSurface = Surface(st),
+                )
+                st.setOnFrameAvailableListener({ lane.oesSync.onFrameAvailable() }, oesCallbackHandler)
+                localLanes.add(lane)
             }
 
-            fun waitAssetsReady(targetView: WebView) {
-                if (readySignaled.get() || released.get()) return
-                seekBridge.attach(targetView, mainHandler)
+            // 7. Initialize local VirtualDisplay + Presentation + WebView lane(s) in parallel on Main Looper
+            fun waitAssetsReady(lane: LocalRenderLane, targetView: WebView) {
+                if (lane.readySignaled.get() || released.get()) return
+                lane.seekBridge.attach(targetView, mainHandler)
                 postMainDelayed(10_000L) {
-                    if (!readySignaled.get() && !released.get()) {
-                        initError.compareAndSet(null, IllegalStateException("Direct HTML WebView assets timed out after 10s"))
-                        signalReady()
+                    if (!lane.readySignaled.get() && !released.get()) {
+                        lane.initError.compareAndSet(null, IllegalStateException("Direct HTML WebView assets timed out after 10s"))
+                        lane.signalReady()
                     }
                 }
                 targetView.evaluateJavascript(
@@ -509,13 +551,13 @@ void main() {
                 ) {
                     var tries = 0
                     fun pollOnce() {
-                        if (readySignaled.get() || released.get() || renderProcessDead.get()) {
-                            signalReady()
+                        if (lane.readySignaled.get() || released.get() || renderProcessDead.get()) {
+                            lane.signalReady()
                             return
                         }
                         if (tries >= 260) {
-                            initError.compareAndSet(null, IllegalStateException("Direct HTML WebView assets did not settle within 10s"))
-                            signalReady()
+                            lane.initError.compareAndSet(null, IllegalStateException("Direct HTML WebView assets did not settle within 10s"))
+                            lane.signalReady()
                             return
                         }
                         tries++
@@ -525,181 +567,195 @@ void main() {
                             val cleaned = res?.trim()?.removeSurrounding("\"").orEmpty()
                             when {
                                 cleaned.startsWith("ERR:") -> {
-                                    initError.compareAndSet(null, IllegalStateException("Composition startup error: ${cleaned.removePrefix("ERR:")}"))
-                                    signalReady()
+                                    lane.initError.compareAndSet(null, IllegalStateException("Composition startup error: ${cleaned.removePrefix("ERR:")}"))
+                                    lane.signalReady()
                                 }
-                                cleaned == "1" -> postMainDelayed(12L) { signalReady() }
-                                else -> postMainDelayed(24L) { pollOnce() }
+                                cleaned == "1" -> postMainDelayed(8L) { lane.signalReady() }
+                                else -> postMainDelayed(20L) { pollOnce() }
                             }
                         }
                     }
-                    postMainDelayed(16L) { pollOnce() }
+                    postMainDelayed(12L) { pollOnce() }
                 }
             }
 
             PiWebViewBootstrap.ensureWholeDocumentDraw()
-            val setupLatch = CountDownLatch(1)
-            postMainDelayed(0L) {
-                var deferredLoad = false
-                try {
-                    val dm = appContext.getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager
-                        ?: throw DirectEncodeUnsupportedException("DisplayManager unavailable")
-                    val vd = StudioGpuEffects.createRenderVirtualDisplay(
-                        dm = dm,
-                        name = "PiStudioDirect_${System.nanoTime()}",
-                        w = atlasLayout.atlasW,
-                        h = atlasLayout.atlasH,
-                        surface = vdSurface,
-                        requestedRefreshRateHz = targetRefreshHz,
-                    ) ?: throw DirectEncodeUnsupportedException("createVirtualDisplay returned null")
-                    virtualDisplayRef.set(vd)
+            val setupLatch = CountDownLatch(localLanes.size)
+            for (lane in localLanes) {
+                postMainDelayed(0L) {
+                    var deferredLoad = false
+                    try {
+                        val dm = appContext.getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager
+                            ?: throw DirectEncodeUnsupportedException("DisplayManager unavailable")
+                        val vd = StudioGpuEffects.createRenderVirtualDisplay(
+                            dm = dm,
+                            name = "PiStudioDirect_L${lane.laneIndex}_${System.nanoTime()}",
+                            w = atlasLayout.atlasW,
+                            h = atlasLayout.atlasH,
+                            surface = lane.vdSurface,
+                            requestedRefreshRateHz = targetRefreshHz,
+                        ) ?: throw DirectEncodeUnsupportedException("createVirtualDisplay returned null")
+                        lane.virtualDisplayRef.set(vd)
 
-                    val activity = PiActivityTracker.currentActivity()
-                    val hasLiveActivity = activity != null && !activity.isFinishing && !activity.isDestroyed
-                    val presContext: Context = if (hasLiveActivity) {
-                        activity!!
-                    } else {
-                        appContext.createDisplayContext(vd.display)
-                    }
-                    val usePrivateType = !hasLiveActivity
-                    val hwWvHolder = AtomicReference<WebView?>(null)
-                    val pres = object : android.app.Presentation(
-                        presContext,
-                        vd.display,
-                        android.R.style.Theme_Translucent_NoTitleBar_Fullscreen,
-                    ) {
-                        override fun onCreate(savedInstanceState: android.os.Bundle?) {
-                            super.onCreate(savedInstanceState)
-                            val contentWv = hwWvHolder.get() ?: return
-                            setContentView(contentWv, android.view.ViewGroup.LayoutParams(atlasLayout.atlasW, atlasLayout.atlasH))
-                            StudioGpuEffects.configurePresentationWindow(
-                                window = window,
-                                w = atlasLayout.atlasW,
-                                h = atlasLayout.atlasH,
-                                translucent = false,
-                                usePrivatePresentationType = usePrivateType,
-                            )
+                        val curAct = PiActivityTracker.currentActivity()?.takeIf { !it.isFinishing && !it.isDestroyed }
+                        val presContext: Context = curAct
+                            ?: runCatching { appContext.createDisplayContext(vd.display) }.getOrNull()
+                            ?: throw DirectEncodeUnsupportedException("No Activity or DisplayContext for Presentation")
+                        val usePrivateType = curAct == null
+                        val hwWvHolder = AtomicReference<WebView?>(null)
+                        val pres = object : android.app.Presentation(
+                            presContext,
+                            vd.display,
+                            android.R.style.Theme_NoTitleBar_Fullscreen,
+                        ) {
+                            override fun onCreate(savedInstanceState: android.os.Bundle?) {
+                                super.onCreate(savedInstanceState)
+                                StudioGpuEffects.configurePresentationWindow(
+                                    window = window,
+                                    w = atlasLayout.atlasW,
+                                    h = atlasLayout.atlasH,
+                                    translucent = false,
+                                    usePrivatePresentationType = usePrivateType,
+                                )
+                                val contentWv = hwWvHolder.get() ?: return
+                                setContentView(contentWv, android.view.ViewGroup.LayoutParams(atlasLayout.atlasW, atlasLayout.atlasH))
+                            }
                         }
-                    }
-                    val wv = WebView(StudioGpuEffects.presentationWebViewContext(pres)).apply {
-                        setBackgroundColor(params.bgColorArgb)
-                        settings.javaScriptEnabled = true
-                        settings.domStorageEnabled = true
-                        settings.mediaPlaybackRequiresUserGesture = false
-                        settings.allowFileAccess = false
-                        settings.allowContentAccess = false
-                        settings.useWideViewPort = false
-                        settings.loadWithOverviewMode = false
-                        settings.cacheMode = WebSettings.LOAD_NO_CACHE
-                        settings.textZoom = 100
-                        settings.offscreenPreRaster = true
-                        setLayerType(View.LAYER_TYPE_NONE, null)
-                        webViewClient = object : WebViewClient() {
-                            override fun shouldInterceptRequest(
-                                view: WebView?,
-                                request: WebResourceRequest?,
-                            ): WebResourceResponse? {
-                                val req = request ?: return null
-                                if (atlasLayout.isTiled && req.url?.path == StudioTileAtlas.ATLAS_TILE_PATH) {
-                                    return WebResourceResponse(
-                                        "text/html",
-                                        "UTF-8",
-                                        ByteArrayInputStream(preparedTileHtml.toByteArray(Charsets.UTF_8)),
+                        val wv = WebView(StudioGpuEffects.presentationWebViewContext(pres)).apply {
+                            setBackgroundColor(params.bgColorArgb)
+                            settings.javaScriptEnabled = true
+                            settings.domStorageEnabled = true
+                            settings.mediaPlaybackRequiresUserGesture = false
+                            settings.allowFileAccess = false
+                            settings.allowContentAccess = false
+                            settings.useWideViewPort = false
+                            settings.loadWithOverviewMode = false
+                            settings.cacheMode = WebSettings.LOAD_NO_CACHE
+                            settings.textZoom = 100
+                            settings.offscreenPreRaster = true
+                            setLayerType(View.LAYER_TYPE_NONE, null)
+                            webViewClient = object : WebViewClient() {
+                                override fun shouldInterceptRequest(
+                                    view: WebView?,
+                                    request: WebResourceRequest?,
+                                ): WebResourceResponse? {
+                                    val req = request ?: return null
+                                    if (atlasLayout.isTiled && req.url?.path == StudioTileAtlas.ATLAS_TILE_PATH) {
+                                        return WebResourceResponse(
+                                            "text/html",
+                                            "UTF-8",
+                                            ByteArrayInputStream(preparedTileHtml.toByteArray(Charsets.UTF_8)),
+                                        )
+                                    }
+                                    StudioGpuEffects.interceptExternalizedAsset(req.url?.toString(), externalized.assets)?.let { return it }
+                                    return WebViewLocalMediaResponder.intercept(
+                                        appContext,
+                                        req,
+                                        params.baseDir,
+                                        allowLocalMedia = true,
+                                        requestCwd = capturedCwd,
                                     )
                                 }
-                                StudioGpuEffects.interceptExternalizedAsset(req.url?.toString(), externalized.assets)?.let { return it }
-                                return WebViewLocalMediaResponder.intercept(
-                                    appContext,
-                                    req,
-                                    params.baseDir,
-                                    allowLocalMedia = true,
-                                    requestCwd = capturedCwd,
-                                )
-                            }
 
-                            override fun onRenderProcessGone(
-                                view: WebView?,
-                                detail: RenderProcessGoneDetail?,
-                            ): Boolean {
-                                renderProcessDead.set(true)
-                                oesSync.wakeAll()
-                                if (view != null && webViewRef.compareAndSet(view, null)) {
-                                    runCatching { view.destroy() }
+                                override fun onRenderProcessGone(
+                                    view: WebView?,
+                                    detail: RenderProcessGoneDetail?,
+                                ): Boolean {
+                                    renderProcessDead.set(true)
+                                    for (l in localLanes) l.oesSync.wakeAll()
+                                    if (view != null && lane.webViewRef.compareAndSet(view, null)) {
+                                        runCatching { view.destroy() }
+                                    }
+                                    lane.initError.compareAndSet(
+                                        null,
+                                        IllegalStateException("Direct HTML WebView render process exited (didCrash=${detail?.didCrash() == true})"),
+                                    )
+                                    lane.signalReady()
+                                    return true
                                 }
-                                initError.compareAndSet(
-                                    null,
-                                    IllegalStateException("Direct HTML WebView render process exited (didCrash=${detail?.didCrash() == true})"),
-                                )
-                                signalReady()
-                                return true
-                            }
 
-                            override fun onPageCommitVisible(view: WebView?, url: String?) {
-                                val tv = view ?: return
-                                postMainDelayed(5000L) { waitAssetsReady(tv) }
-                            }
-
-                            override fun onPageFinished(view: WebView?, url: String?) {
-                                val tv = view ?: run {
-                                    signalReady()
-                                    return
+                                override fun onPageCommitVisible(view: WebView?, url: String?) {
+                                    val tv = view ?: return
+                                    postMainDelayed(5000L) { waitAssetsReady(lane, tv) }
                                 }
-                                waitAssetsReady(tv)
+
+                                override fun onPageFinished(view: WebView?, url: String?) {
+                                    val tv = view ?: run {
+                                        lane.signalReady()
+                                        return
+                                    }
+                                    waitAssetsReady(lane, tv)
+                                }
                             }
                         }
-                    }
-                    hwWvHolder.set(wv)
-                    webViewRef.set(wv)
-                    presentationRef.set(pres)
-                    pres.show()
+                        hwWvHolder.set(wv)
+                        lane.webViewRef.set(wv)
+                        lane.presentationRef.set(pres)
+                        pres.show()
 
-                    deferredLoad = true
-                    StudioGpuEffects.awaitPresentationLayoutThen(
-                        wv = wv,
-                        targetW = atlasLayout.atlasW,
-                        targetH = atlasLayout.atlasH,
-                        mainHandler = mainHandler,
-                        callbackToken = callbackToken,
-                        isDisposed = { released.get() },
-                    ) {
-                        try {
-                            if (atlasLayout.isTiled) {
-                                val tileUrl = "https://${WebViewLocalMediaResponder.LOCAL_ASSET_DOMAIN}${StudioTileAtlas.ATLAS_TILE_PATH}"
-                                val hostUrl = "https://${WebViewLocalMediaResponder.LOCAL_ASSET_DOMAIN}${StudioTileAtlas.ATLAS_HOST_PATH}"
-                                val hostHtml = StudioTileAtlas.buildAtlasHostHtml(atlasLayout, tileUrl, params.bgColorArgb)
-                                wv.loadDataWithBaseURL(hostUrl, hostHtml, "text/html", "UTF-8", null)
-                            } else {
-                                val baseUrl = "https://${WebViewLocalMediaResponder.LOCAL_ASSET_DOMAIN}${WebViewLocalMediaResponder.LOCAL_ASSET_PREFIX}index.html"
-                                wv.loadDataWithBaseURL(baseUrl, preparedTileHtml, "text/html", "UTF-8", null)
+                        deferredLoad = true
+                        StudioGpuEffects.awaitPresentationLayoutThen(
+                            wv = wv,
+                            targetW = atlasLayout.atlasW,
+                            targetH = atlasLayout.atlasH,
+                            mainHandler = mainHandler,
+                            callbackToken = callbackToken,
+                            isDisposed = { released.get() },
+                        ) {
+                            try {
+                                if (atlasLayout.isTiled) {
+                                    val tileUrl = "https://${WebViewLocalMediaResponder.LOCAL_ASSET_DOMAIN}${StudioTileAtlas.ATLAS_TILE_PATH}"
+                                    val hostUrl = "https://${WebViewLocalMediaResponder.LOCAL_ASSET_DOMAIN}${StudioTileAtlas.ATLAS_HOST_PATH}"
+                                    val hostHtml = StudioTileAtlas.buildAtlasHostHtml(atlasLayout, tileUrl, params.bgColorArgb)
+                                    wv.loadDataWithBaseURL(hostUrl, hostHtml, "text/html", "UTF-8", null)
+                                } else {
+                                    val baseUrl = "https://${WebViewLocalMediaResponder.LOCAL_ASSET_DOMAIN}${WebViewLocalMediaResponder.LOCAL_ASSET_PREFIX}index.html"
+                                    wv.loadDataWithBaseURL(baseUrl, preparedTileHtml, "text/html", "UTF-8", null)
+                                }
+                            } catch (t: Throwable) {
+                                lane.initError.compareAndSet(null, t)
+                                lane.signalReady()
                             }
-                        } catch (t: Throwable) {
-                            initError.compareAndSet(null, t)
-                            signalReady()
                         }
+                    } catch (t: Throwable) {
+                        lane.initError.compareAndSet(null, DirectEncodeUnsupportedException("Direct HTML setup failed: ${t.message}", t))
+                        lane.signalReady()
+                    } finally {
+                        setupLatch.countDown()
+                        if (!deferredLoad && lane.initError.get() != null) lane.signalReady()
                     }
-                } catch (t: Throwable) {
-                    initError.compareAndSet(null, DirectEncodeUnsupportedException("Direct HTML setup failed: ${t.message}", t))
-                    signalReady()
-                } finally {
-                    setupLatch.countDown()
-                    if (!deferredLoad && initError.get() != null) signalReady()
                 }
             }
             setupLatch.await(8_000L, TimeUnit.MILLISECONDS)
-            if (!readyLatch.await(15_000L, TimeUnit.MILLISECONDS)) {
+
+            // Primary lane 0 is mandatory; optional lane 1 gracefully degrades to 1 lane on any failure.
+            val lane0 = localLanes[0]
+            if (!lane0.readyLatch.await(15_000L, TimeUnit.MILLISECONDS)) {
                 throw IllegalStateException("Direct HTML WebView did not become ready within 15s")
             }
-            initError.get()?.let { throw it }
+            lane0.initError.get()?.let { throw it }
+            if (lane0.webViewRef.get() == null) {
+                throw DirectEncodeUnsupportedException("Direct HTML WebView unavailable after ready")
+            }
 
-            val activeWv = webViewRef.get()
-                ?: throw DirectEncodeUnsupportedException("Direct HTML WebView unavailable after ready")
-            val activeSurfaceTex = surfaceTexture!!
+            val activeLanes = ArrayList<LocalRenderLane>(2)
+            activeLanes.add(lane0)
+            if (localLanes.size > 1) {
+                val lane1 = localLanes[1]
+                val l1Ready = lane1.readyLatch.await(6_000L, TimeUnit.MILLISECONDS)
+                if (l1Ready && lane1.initError.get() == null && lane1.webViewRef.get() != null && !renderProcessDead.get()) {
+                    activeLanes.add(lane1)
+                } else {
+                    postMainDelayed(0L) { disposeLaneOnMain(lane1) }
+                }
+            }
 
-            // Helper: commit a local hardware draw on the Main Looper.
+            // Helper: commit a local hardware draw on the Main Looper for a specific lane.
             // CRITICAL: Always call `wv.invalidate()` BEFORE `wv.postVisualStateCallback(...)`
             // so Chromium schedules DrawGL on the very next VSync instead of stalling on the fallback timer.
-            fun commitLocalHw(onDone: () -> Unit) {
-                if (released.get() || renderProcessDead.get()) {
+            fun commitLaneHw(lane: LocalRenderLane, onDone: () -> Unit) {
+                val wv = lane.webViewRef.get()
+                if (wv == null || released.get() || renderProcessDead.get()) {
                     onDone()
                     return
                 }
@@ -707,10 +763,10 @@ void main() {
                 fun finishOnce() {
                     if (committed.compareAndSet(false, true)) onDone()
                 }
-                runCatching { activeWv.invalidate() }
-                val cbId = visualStateSeq.incrementAndGet()
+                runCatching { wv.invalidate() }
+                val cbId = lane.visualStateSeq.incrementAndGet()
                 runCatching {
-                    activeWv.postVisualStateCallback(
+                    wv.postVisualStateCallback(
                         cbId,
                         object : WebView.VisualStateCallback() {
                             override fun onComplete(requestId: Long) {
@@ -723,29 +779,32 @@ void main() {
                 }
                 postMainDelayed(180L) {
                     if (!committed.get()) {
-                        runCatching { activeWv.invalidate() }
+                        runCatching { wv.invalidate() }
                         finishOnce()
                     }
                 }
             }
 
-            // Helper: kick off an async local batch render (single or 2x2 Tile Atlas) on Main Looper
-            fun startLocalBatchAsync(
+            // Helper: kick off an async local batch render (single, 2x2, or 3x3 Tile Atlas) on Main Looper
+            fun startLaneBatchAsync(
+                lane: LocalRenderLane,
                 startFrame: Int,
                 frameCount: Int,
                 forceRepaint: Boolean,
+                nudgeBeforeCommit: Boolean = false,
             ): LocalInFlightBatch {
                 val batch = LocalInFlightBatch(
                     startFrame = startFrame,
                     frameCount = frameCount,
-                    baselineSeq = oesSync.currentProducedSeq(),
+                    baselineSeq = lane.oesSync.currentProducedSeq(),
                     forceRepaint = forceRepaint,
                 )
                 val timesMs = DoubleArray(frameCount) { i ->
                     StudioTileAtlas.frameTimeMsExact(startFrame + i, params.fps)
                 }
                 val onSeekResult: (String?) -> Unit = { rawRes ->
-                    if (released.get() || renderProcessDead.get()) {
+                    val wv = lane.webViewRef.get()
+                    if (wv == null || released.get() || renderProcessDead.get()) {
                         batch.errorMessage = "Direct HTML WebView render process exited"
                         batch.latch.countDown()
                     } else if (rawRes != null && rawRes.startsWith("ERR:")) {
@@ -760,6 +819,17 @@ void main() {
                             batch.unchanged = true
                             batch.latch.countDown()
                         } else {
+                            fun finishCommit() {
+                                if (nudgeBeforeCommit) {
+                                    wv.evaluateJavascript(
+                                        "(function(){try{window.__piStudioNudgeCompositor&&window.__piStudioNudgeCompositor();}catch(e){}return '1';})()",
+                                    ) {
+                                        commitLaneHw(lane) { batch.latch.countDown() }
+                                    }
+                                } else {
+                                    commitLaneHw(lane) { batch.latch.countDown() }
+                                }
+                            }
                             if (directive.statusCode == 2) {
                                 var polls = 0
                                 fun pollPending() {
@@ -769,14 +839,14 @@ void main() {
                                         return
                                     }
                                     if (polls >= 60) {
-                                        commitLocalHw { batch.latch.countDown() }
+                                        finishCommit()
                                         return
                                     }
                                     polls++
-                                    seekBridge.pollPending(activeWv) { pRes ->
+                                    lane.seekBridge.pollPending(wv) { pRes ->
                                         val cleaned = pRes?.trim()?.removeSurrounding("\"")
                                         if (cleaned == "1") {
-                                            commitLocalHw { batch.latch.countDown() }
+                                            finishCommit()
                                         } else {
                                             postMainDelayed(12L) { pollPending() }
                                         }
@@ -784,85 +854,83 @@ void main() {
                                 }
                                 postMainDelayed(8L) { pollPending() }
                             } else {
-                                commitLocalHw { batch.latch.countDown() }
+                                finishCommit()
                             }
                         }
                     }
                 }
 
                 postMainDelayed(0L) {
-                    if (released.get() || renderProcessDead.get()) {
+                    val wv = lane.webViewRef.get()
+                    if (wv == null || released.get() || renderProcessDead.get()) {
                         batch.errorMessage = "Direct HTML WebView unavailable"
                         batch.latch.countDown()
                         return@postMainDelayed
                     }
                     if (atlasLayout.isTiled) {
-                        seekBridge.seekBatch(activeWv, timesMs, forceRepaint, onSeekResult)
+                        lane.seekBridge.seekBatch(wv, timesMs, forceRepaint, onSeekResult)
                     } else {
-                        seekBridge.seek(activeWv, timesMs[0], forceRepaint, onSeekResult)
+                        lane.seekBridge.seek(wv, timesMs[0], forceRepaint, onSeekResult)
                     }
                 }
                 return batch
             }
 
-            fun latchLocalOesTexture() {
-                if (!oesSync.consumeLatestAll {
+            fun latchLaneOesTexture(lane: LocalRenderLane) {
+                if (!lane.oesSync.consumeLatestAll {
                         runCatching {
-                            activeSurfaceTex.updateTexImage()
-                            activeSurfaceTex.getTransformMatrix(stMatrix)
+                            lane.surfaceTexture.updateTexImage()
+                            lane.surfaceTexture.getTransformMatrix(lane.stMatrix)
                         }
                     }) {
                     runCatching {
-                        activeSurfaceTex.updateTexImage()
-                        activeSurfaceTex.getTransformMatrix(stMatrix)
+                        lane.surfaceTexture.updateTexImage()
+                        lane.surfaceTexture.getTransformMatrix(lane.stMatrix)
                     }
                 }
             }
 
-            fun awaitAndLatchLocalBatch(batch: LocalInFlightBatch, firstFrame: Boolean) {
+            fun awaitAndLatchLaneBatch(
+                lane: LocalRenderLane,
+                batch: LocalInFlightBatch,
+                firstFrame: Boolean,
+                firstFrameBudgetMs: Long = 1200L,
+            ) {
                 val ok = batch.latch.await(5_000L, TimeUnit.MILLISECONDS)
                 if (!ok) {
                     throw IllegalStateException("Direct HTML local batch timed out at frame ${batch.startFrame}")
                 }
                 batch.errorMessage?.let { throw IllegalStateException(it) }
                 if (!batch.unchanged || firstFrame) {
-                    val budgetMs = if (firstFrame) 1200L else 350L
-                    oesSync.awaitFrameAfter(batch.baselineSeq, budgetMs) {
+                    val budgetMs = if (firstFrame) firstFrameBudgetMs else 350L
+                    lane.oesSync.awaitFrameAfter(batch.baselineSeq, budgetMs) {
                         released.get() || renderProcessDead.get() || params.isCancelled()
                     }
-                    latchLocalOesTexture()
+                    latchLaneOesTexture(lane)
                 }
             }
-
-            // 8. Cold-start warm-up prime BEFORE frame 0 so Chromium's compositor & VirtualDisplay
-            // BufferQueue are 100% live before we capture frame 0 (eliminates blank first frames).
-            val primeBaseline = oesSync.currentProducedSeq()
-            val primeLatch = CountDownLatch(1)
-            postMainDelayed(0L) {
-                if (released.get() || renderProcessDead.get()) {
-                    primeLatch.countDown()
-                    return@postMainDelayed
-                }
-                activeWv.evaluateJavascript(
-                    "(function(){try{window.__piStudioNudgeCompositor&&window.__piStudioNudgeCompositor();}catch(e){}return '1';})()",
-                ) {
-                    commitLocalHw { primeLatch.countDown() }
-                }
-            }
-            primeLatch.await(1_000L, TimeUnit.MILLISECONDS)
-            oesSync.awaitFrameAfter(primeBaseline, 250L) {
-                released.get() || renderProcessDead.get() || params.isCancelled()
-            }
-            latchLocalOesTexture()
 
             var renderedCount = 0
             var skippedRepaints = 0
 
             if (params.staticSingleFrame) {
-                // 9A. Static 1-Pass Fast Path: render frame 0 ONCE, then draw all N frames directly
-                // into MediaCodec at hardware GPU speed (500–1000+ fps) with optional fade alpha!
-                val frame0Batch = startLocalBatchAsync(0, 1, forceRepaint = true)
-                awaitAndLatchLocalBatch(frame0Batch, firstFrame = true)
+                // 9A. Static 1-Pass Zero-Stall Fast Path: combine seek(0) + 1px compositor damage nudge
+                // into a SINGLE commit (waking in ~16ms instead of stalling 250ms + 1200ms!), then blast
+                // all N frames straight into MediaCodec at hardware GPU speed (500-1000+ fps)!
+                val alreadyProduced = lane0.oesSync.currentProducedSeq() > 0L
+                val frame0Batch = startLaneBatchAsync(
+                    lane = lane0,
+                    startFrame = 0,
+                    frameCount = 1,
+                    forceRepaint = true,
+                    nudgeBeforeCommit = true,
+                )
+                awaitAndLatchLaneBatch(
+                    lane = lane0,
+                    batch = frame0Batch,
+                    firstFrame = true,
+                    firstFrameBudgetMs = if (alreadyProduced) 250L else 600L,
+                )
                 for (frameIdx in 0 until totalFrames) {
                     if (params.isCancelled()) {
                         throw InterruptedException("Render cancelled")
@@ -876,7 +944,7 @@ void main() {
                         fadeInMs = params.staticFadeInMs,
                         fadeOutMs = params.staticFadeOutMs,
                     )
-                    drawOesTileToEncoder(oesTexId, stMatrix, FULL_UV_BOUNDS, alpha, ptsUs)
+                    drawOesTileToEncoder(lane0.oesTexId, lane0.stMatrix, FULL_UV_BOUNDS, alpha, ptsUs)
                     renderedCount++
                     if (frameIdx > 0) skippedRepaints++
                     if (renderedCount == 1 || renderedCount == totalFrames || renderedCount % 16 == 0) {
@@ -884,36 +952,205 @@ void main() {
                     }
                 }
             } else {
-                // 9B. Dynamic 2x2 Tile Atlas + Depth-1 Async Prefetch + Cross-Process SurfacePool Loop
-                val initialCount = min(atlasLayout.batchSize, totalFrames)
-                var inFlightLocal: LocalInFlightBatch? = startLocalBatchAsync(0, initialCount, forceRepaint = true)
-                var hasRenderedLocal = false
-                var frameIdx = 0
-
-                while (frameIdx < totalFrames) {
-                    if (params.isCancelled()) {
-                        throw InterruptedException("Render cancelled")
-                    }
-                    drainError.get()?.let { throw it }
-                    if (renderProcessDead.get()) {
-                        throw IllegalStateException("Direct HTML WebView render process exited")
-                    }
-
-                    val pendingLocal = inFlightLocal
-                    if (pendingLocal != null && pendingLocal.startFrame == frameIdx) {
-                        inFlightLocal = null
-                        awaitAndLatchLocalBatch(pendingLocal, firstFrame = !hasRenderedLocal)
-                        if (pendingLocal.unchanged && hasRenderedLocal) {
-                            skippedRepaints += pendingLocal.frameCount
+                // 8. Cold-start warm-up prime on all active dynamic lanes in parallel BEFORE frame 0
+                // so Chromium's compositor & VirtualDisplay BufferQueues are 100% live (zero blank first frames).
+                val primeBaselines = LongArray(activeLanes.size) { idx ->
+                    activeLanes[idx].oesSync.currentProducedSeq()
+                }
+                val primeLatch = CountDownLatch(activeLanes.size)
+                for (lane in activeLanes) {
+                    postMainDelayed(0L) {
+                        val wv = lane.webViewRef.get()
+                        if (wv == null || released.get() || renderProcessDead.get()) {
+                            primeLatch.countDown()
+                            return@postMainDelayed
                         }
-                        hasRenderedLocal = true
+                        wv.evaluateJavascript(
+                            "(function(){try{window.__piStudioNudgeCompositor&&window.__piStudioNudgeCompositor();}catch(e){}return '1';})()",
+                        ) {
+                            commitLaneHw(lane) { primeLatch.countDown() }
+                        }
+                    }
+                }
+                primeLatch.await(1_000L, TimeUnit.MILLISECONDS)
+                for (idx in activeLanes.indices) {
+                    val lane = activeLanes[idx]
+                    lane.oesSync.awaitFrameAfter(primeBaselines[idx], 220L) {
+                        released.get() || renderProcessDead.get() || params.isCancelled()
+                    }
+                    latchLaneOesTexture(lane)
+                }
 
-                        // Depth-1 async prefetch: claim and start the NEXT local batch BEFORE
-                        // drawing the current batch's tiles into MediaCodec so WebView & VPU overlap!
+                if (activeLanes.size >= 2) {
+                    // 9B-Dual: Lockstep Ping-Pong Dual-Presentation In-Process Tile Atlas Loop!
+                    // While EGL14/MediaCodec encodes lane[k]'s tiles AND kicks off lane[k]'s next batch,
+                    // lane[k^1] is ALREADY finishing the immediately following batch on its own VirtualDisplay!
+                    var nextAssignFrame = 0
+                    for (lane in activeLanes) {
+                        if (nextAssignFrame < totalFrames) {
+                            val cnt = min(atlasLayout.batchSize, totalFrames - nextAssignFrame)
+                            lane.inFlight = startLaneBatchAsync(
+                                lane = lane,
+                                startFrame = nextAssignFrame,
+                                frameCount = cnt,
+                                forceRepaint = true,
+                            )
+                            nextAssignFrame += cnt
+                        }
+                    }
+
+                    var frameIdx = 0
+                    while (frameIdx < totalFrames) {
+                        if (params.isCancelled()) {
+                            throw InterruptedException("Render cancelled")
+                        }
+                        drainError.get()?.let { throw it }
+                        if (renderProcessDead.get()) {
+                            throw IllegalStateException("Direct HTML WebView render process exited")
+                        }
+
+                        val curLane = activeLanes.first { it.inFlight?.startFrame == frameIdx }
+                        val batch = curLane.inFlight!!
+                        curLane.inFlight = null
+                        awaitAndLatchLaneBatch(curLane, batch, firstFrame = !curLane.hasRendered)
+                        if (batch.unchanged && curLane.hasRendered) {
+                            skippedRepaints += batch.frameCount
+                        }
+                        curLane.hasRendered = true
+
+                        if (nextAssignFrame < totalFrames) {
+                            val nextCnt = min(atlasLayout.batchSize, totalFrames - nextAssignFrame)
+                            curLane.inFlight = startLaneBatchAsync(
+                                lane = curLane,
+                                startFrame = nextAssignFrame,
+                                frameCount = nextCnt,
+                                forceRepaint = false,
+                            )
+                            nextAssignFrame += nextCnt
+                        }
+
+                        for (t in 0 until batch.frameCount) {
+                            val ptsUs = frameTimestampUs(frameIdx + t, params.fps)
+                            val bounds = StudioTileAtlas.computeTileUvBounds(atlasLayout, t)
+                            drawOesTileToEncoder(curLane.oesTexId, curLane.stMatrix, bounds, 1f, ptsUs)
+                            renderedCount++
+                        }
+                        frameIdx += batch.frameCount
+                        params.onProgress?.invoke(renderedCount, totalFrames)
+                    }
+
+                    for (lane in activeLanes) {
+                        lane.inFlight?.latch?.await(500L, TimeUnit.MILLISECONDS)
+                    }
+                } else {
+                    // 9B-Single: Dynamic Tile Atlas + Depth-1 Async Prefetch + Cross-Process SurfacePool Loop
+                    val initialCount = min(atlasLayout.batchSize, totalFrames)
+                    var inFlightLocal: LocalInFlightBatch? = startLaneBatchAsync(lane0, 0, initialCount, forceRepaint = true)
+                    var frameIdx = 0
+
+                    while (frameIdx < totalFrames) {
+                        if (params.isCancelled()) {
+                            throw InterruptedException("Render cancelled")
+                        }
+                        drainError.get()?.let { throw it }
+                        if (renderProcessDead.get()) {
+                            throw IllegalStateException("Direct HTML WebView render process exited")
+                        }
+
+                        val pendingLocal = inFlightLocal
+                        if (pendingLocal != null && pendingLocal.startFrame == frameIdx) {
+                            inFlightLocal = null
+                            awaitAndLatchLaneBatch(lane0, pendingLocal, firstFrame = !lane0.hasRendered)
+                            if (pendingLocal.unchanged && lane0.hasRendered) {
+                                skippedRepaints += pendingLocal.frameCount
+                            }
+                            lane0.hasRendered = true
+
+                            val nextRange = if (surfacePool != null) {
+                                surfacePool.claimNextLocalBatch(atlasLayout.batchSize)
+                            } else {
+                                val nextStart = frameIdx + pendingLocal.frameCount
+                                if (nextStart < totalFrames) {
+                                    nextStart until min(totalFrames, nextStart + atlasLayout.batchSize)
+                                } else {
+                                    null
+                                }
+                            }
+                            if (nextRange != null) {
+                                inFlightLocal = startLaneBatchAsync(
+                                    lane = lane0,
+                                    startFrame = nextRange.first,
+                                    frameCount = nextRange.last - nextRange.first + 1,
+                                    forceRepaint = false,
+                                )
+                            }
+
+                            for (t in 0 until pendingLocal.frameCount) {
+                                val ptsUs = frameTimestampUs(frameIdx + t, params.fps)
+                                val bounds = StudioTileAtlas.computeTileUvBounds(atlasLayout, t)
+                                drawOesTileToEncoder(lane0.oesTexId, lane0.stMatrix, bounds, 1f, ptsUs)
+                                renderedCount++
+                            }
+                            frameIdx += pendingLocal.frameCount
+                            params.onProgress?.invoke(renderedCount, totalFrames)
+                            continue
+                        }
+
+                        // Check if a remote cross-process worker owns the batch starting at `frameIdx`
+                        val remoteBatch = surfacePool?.findInFlightBatchStartingAt(frameIdx)
+                        if (remoteBatch != null) {
+                            val ok = surfacePool.awaitAndLatchRemoteBatch(remoteBatch, params.isCancelled)
+                            if (ok) {
+                                if (remoteBatch.unchanged) {
+                                    skippedRepaints += remoteBatch.frameCount
+                                }
+                                for (t in 0 until remoteBatch.frameCount) {
+                                    val ptsUs = frameTimestampUs(frameIdx + t, params.fps)
+                                    val bounds = StudioTileAtlas.computeTileUvBounds(remoteBatch.slot.layout, t)
+                                    drawOesTileToEncoder(
+                                        texId = remoteBatch.slot.oesTexId,
+                                        texMatrix = remoteBatch.slot.stMatrix,
+                                        tileBounds = bounds,
+                                        alpha = 1f,
+                                        ptsUs = ptsUs,
+                                    )
+                                    renderedCount++
+                                }
+                                val consumed = remoteBatch.frameCount
+                                surfacePool.onRemoteBatchConsumed(remoteBatch)
+                                frameIdx += consumed
+                                params.onProgress?.invoke(renderedCount, totalFrames)
+                                continue
+                            }
+                        }
+
+                        if (inFlightLocal != null) {
+                            val abandoned = inFlightLocal
+                            inFlightLocal = null
+                            abandoned.latch.await(2_000L, TimeUnit.MILLISECONDS)
+                            latchLaneOesTexture(lane0)
+                            surfacePool?.requeueLocalBatch(abandoned.startFrame, abandoned.frameCount)
+                        }
+
+                        val fallbackRange = surfacePool?.claimLocalFallbackRange(frameIdx, atlasLayout.batchSize)
+                            ?: (frameIdx until min(totalFrames, frameIdx + atlasLayout.batchSize))
+                        val fallbackCount = (fallbackRange.last - fallbackRange.first + 1).coerceAtLeast(1)
+                        val syncBatch = startLaneBatchAsync(
+                            lane = lane0,
+                            startFrame = frameIdx,
+                            frameCount = fallbackCount,
+                            forceRepaint = !lane0.hasRendered,
+                        )
+                        awaitAndLatchLaneBatch(lane0, syncBatch, firstFrame = !lane0.hasRendered)
+                        if (syncBatch.unchanged && lane0.hasRendered) {
+                            skippedRepaints += syncBatch.frameCount
+                        }
+                        lane0.hasRendered = true
+
                         val nextRange = if (surfacePool != null) {
                             surfacePool.claimNextLocalBatch(atlasLayout.batchSize)
                         } else {
-                            val nextStart = frameIdx + pendingLocal.frameCount
+                            val nextStart = frameIdx + fallbackCount
                             if (nextStart < totalFrames) {
                                 nextStart until min(totalFrames, nextStart + atlasLayout.batchSize)
                             } else {
@@ -921,113 +1158,27 @@ void main() {
                             }
                         }
                         if (nextRange != null) {
-                            inFlightLocal = startLocalBatchAsync(
+                            inFlightLocal = startLaneBatchAsync(
+                                lane = lane0,
                                 startFrame = nextRange.first,
                                 frameCount = nextRange.last - nextRange.first + 1,
                                 forceRepaint = false,
                             )
                         }
 
-                        for (t in 0 until pendingLocal.frameCount) {
+                        for (t in 0 until fallbackCount) {
                             val ptsUs = frameTimestampUs(frameIdx + t, params.fps)
                             val bounds = StudioTileAtlas.computeTileUvBounds(atlasLayout, t)
-                            drawOesTileToEncoder(oesTexId, stMatrix, bounds, 1f, ptsUs)
+                            drawOesTileToEncoder(lane0.oesTexId, lane0.stMatrix, bounds, 1f, ptsUs)
                             renderedCount++
                         }
-                        frameIdx += pendingLocal.frameCount
+                        frameIdx += fallbackCount
                         params.onProgress?.invoke(renderedCount, totalFrames)
-                        continue
                     }
 
-                    // Check if a remote cross-process worker owns the batch starting at `frameIdx`
-                    val remoteBatch = surfacePool?.findInFlightBatchStartingAt(frameIdx)
-                    if (remoteBatch != null) {
-                        val ok = surfacePool.awaitAndLatchRemoteBatch(remoteBatch, params.isCancelled)
-                        if (ok) {
-                            if (remoteBatch.unchanged) {
-                                skippedRepaints += remoteBatch.frameCount
-                            }
-                            for (t in 0 until remoteBatch.frameCount) {
-                                val ptsUs = frameTimestampUs(frameIdx + t, params.fps)
-                                val bounds = StudioTileAtlas.computeTileUvBounds(remoteBatch.slot.layout, t)
-                                drawOesTileToEncoder(
-                                    texId = remoteBatch.slot.oesTexId,
-                                    texMatrix = remoteBatch.slot.stMatrix,
-                                    tileBounds = bounds,
-                                    alpha = 1f,
-                                    ptsUs = ptsUs,
-                                )
-                                renderedCount++
-                            }
-                            val consumed = remoteBatch.frameCount
-                            surfacePool.onRemoteBatchConsumed(remoteBatch)
-                            frameIdx += consumed
-                            params.onProgress?.invoke(renderedCount, totalFrames)
-                            continue
-                        }
+                    inFlightLocal?.let { trailing ->
+                        trailing.latch.await(500L, TimeUnit.MILLISECONDS)
                     }
-
-                    // Fallback: neither local prefetch nor a live remote batch starts at `frameIdx`
-                    // (e.g. a remote worker failed and its frames were requeued).
-                    if (inFlightLocal != null) {
-                        val abandoned = inFlightLocal
-                        inFlightLocal = null
-                        abandoned.latch.await(2_000L, TimeUnit.MILLISECONDS)
-                        oesSync.consumeLatestAll {
-                            runCatching {
-                                activeSurfaceTex.updateTexImage()
-                                activeSurfaceTex.getTransformMatrix(stMatrix)
-                            }
-                        }
-                        surfacePool?.requeueLocalBatch(abandoned.startFrame, abandoned.frameCount)
-                    }
-
-                    val fallbackRange = surfacePool?.claimLocalFallbackRange(frameIdx, atlasLayout.batchSize)
-                        ?: (frameIdx until min(totalFrames, frameIdx + atlasLayout.batchSize))
-                    val fallbackCount = (fallbackRange.last - fallbackRange.first + 1).coerceAtLeast(1)
-                    val syncBatch = startLocalBatchAsync(
-                        startFrame = frameIdx,
-                        frameCount = fallbackCount,
-                        forceRepaint = !hasRenderedLocal,
-                    )
-                    awaitAndLatchLocalBatch(syncBatch, firstFrame = !hasRenderedLocal)
-                    if (syncBatch.unchanged && hasRenderedLocal) {
-                        skippedRepaints += syncBatch.frameCount
-                    }
-                    hasRenderedLocal = true
-
-                    // Re-prime depth-1 prefetch for the next local slot
-                    val nextRange = if (surfacePool != null) {
-                        surfacePool.claimNextLocalBatch(atlasLayout.batchSize)
-                    } else {
-                        val nextStart = frameIdx + fallbackCount
-                        if (nextStart < totalFrames) {
-                            nextStart until min(totalFrames, nextStart + atlasLayout.batchSize)
-                        } else {
-                            null
-                        }
-                    }
-                    if (nextRange != null) {
-                        inFlightLocal = startLocalBatchAsync(
-                            startFrame = nextRange.first,
-                            frameCount = nextRange.last - nextRange.first + 1,
-                            forceRepaint = false,
-                        )
-                    }
-
-                    for (t in 0 until fallbackCount) {
-                        val ptsUs = frameTimestampUs(frameIdx + t, params.fps)
-                        val bounds = StudioTileAtlas.computeTileUvBounds(atlasLayout, t)
-                        drawOesTileToEncoder(oesTexId, stMatrix, bounds, 1f, ptsUs)
-                        renderedCount++
-                    }
-                    frameIdx += fallbackCount
-                    params.onProgress?.invoke(renderedCount, totalFrames)
-                }
-
-                // Drain any trailing speculative local prefetch cleanly before teardown
-                inFlightLocal?.let { trailing ->
-                    trailing.latch.await(500L, TimeUnit.MILLISECONDS)
                 }
             }
 
@@ -1045,7 +1196,7 @@ void main() {
             muxer.release()
             muxer = null
 
-            val workersUsed = surfacePool?.peakTotalRenderers() ?: 1
+            val workersUsed = max(activeLanes.size, surfacePool?.peakTotalRenderers() ?: 1)
             return EncodeResult(
                 outputFile = params.outputFile,
                 renderedFrames = renderedCount,
@@ -1061,17 +1212,23 @@ void main() {
             releaseWebViewSync()
             runCatching { adpf.close() }
             runCatching { Process.setThreadPriority(prevPriority) }
-            runCatching { surfaceTexture?.setOnFrameAvailableListener(null) }
+            for (lane in localLanes) {
+                runCatching { lane.surfaceTexture.setOnFrameAvailableListener(null) }
+            }
             runCatching { oesCallbackThread?.quitSafely() }
-            runCatching { vdSurface?.release() }
-            runCatching { surfaceTexture?.release() }
+            for (lane in localLanes) {
+                runCatching { lane.vdSurface.release() }
+                runCatching { lane.surfaceTexture.release() }
+            }
             if (eglDisplay != EGL14.EGL_NO_DISPLAY) {
                 runCatching {
                     if (eglContext != EGL14.EGL_NO_CONTEXT && eglSurface != EGL14.EGL_NO_SURFACE) {
                         EGL14.eglMakeCurrent(eglDisplay, eglSurface, eglSurface, eglContext)
                     }
                     runCatching { surfacePool?.releaseOnGlThread() }
-                    if (oesTexId != 0) GLES20.glDeleteTextures(1, intArrayOf(oesTexId), 0)
+                    for (lane in localLanes) {
+                        if (lane.oesTexId != 0) GLES20.glDeleteTextures(1, intArrayOf(lane.oesTexId), 0)
+                    }
                     if (glProgram != 0) GLES20.glDeleteProgram(glProgram)
                     EGL14.eglMakeCurrent(eglDisplay, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT)
                 }
@@ -1099,8 +1256,8 @@ void main() {
         }
     }
 
-    private fun createAndConfigureEncoder(params: EncodeParams): MediaCodec {
-        val fullFormat = MediaFormat.createVideoFormat(params.videoMime, params.width, params.height).apply {
+    private fun buildBaseEncoderFormat(params: EncodeParams, includeProfile: Boolean): MediaFormat =
+        MediaFormat.createVideoFormat(params.videoMime, params.width, params.height).apply {
             setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
             setInteger(MediaFormat.KEY_BIT_RATE, params.bitrateBps.coerceAtLeast(250_000))
             setInteger(MediaFormat.KEY_FRAME_RATE, params.fps.coerceAtLeast(1))
@@ -1118,17 +1275,51 @@ void main() {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && params.maxBFrames != null) {
                 setInteger(MediaFormat.KEY_MAX_B_FRAMES, params.maxBFrames.coerceAtLeast(0))
             }
+            if (includeProfile) {
+                val isHighTier = max(params.width, params.height) > 1920 || params.fps > 30
+                when (params.videoMime) {
+                    MediaFormat.MIMETYPE_VIDEO_AVC -> {
+                        // Match Media3 DefaultEncoderFactory: High Profile (CABAC) yields ~20-30%
+                        // sharper compression efficiency than HAL-default Baseline/CAVLC.
+                        setInteger(MediaFormat.KEY_PROFILE, MediaCodecInfo.CodecProfileLevel.AVCProfileHigh)
+                        setInteger(
+                            MediaFormat.KEY_LEVEL,
+                            if (isHighTier) {
+                                MediaCodecInfo.CodecProfileLevel.AVCLevel51
+                            } else {
+                                MediaCodecInfo.CodecProfileLevel.AVCLevel41
+                            },
+                        )
+                    }
+                    MediaFormat.MIMETYPE_VIDEO_HEVC -> {
+                        setInteger(MediaFormat.KEY_PROFILE, MediaCodecInfo.CodecProfileLevel.HEVCProfileMain)
+                        setInteger(
+                            MediaFormat.KEY_LEVEL,
+                            if (isHighTier) {
+                                MediaCodecInfo.CodecProfileLevel.HEVCMainTierLevel5
+                            } else {
+                                MediaCodecInfo.CodecProfileLevel.HEVCMainTierLevel41
+                            },
+                        )
+                    }
+                }
+            }
         }
-        var primaryCodec: MediaCodec? = null
-        val primary = try {
-            primaryCodec = MediaCodec.createEncoderByType(params.videoMime)
-            primaryCodec.configure(fullFormat, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
-            primaryCodec
-        } catch (_: Throwable) {
-            runCatching { primaryCodec?.release() }
-            null
+
+    private fun createAndConfigureEncoder(params: EncodeParams): MediaCodec {
+        for (includeProfile in booleanArrayOf(true, false)) {
+            val fmt = buildBaseEncoderFormat(params, includeProfile = includeProfile)
+            var candidate: MediaCodec? = null
+            val configured = try {
+                candidate = MediaCodec.createEncoderByType(params.videoMime)
+                candidate.configure(fmt, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+                candidate
+            } catch (_: Throwable) {
+                runCatching { candidate?.release() }
+                null
+            }
+            if (configured != null) return configured
         }
-        if (primary != null) return primary
 
         val bareFormat = MediaFormat.createVideoFormat(params.videoMime, params.width, params.height).apply {
             setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
