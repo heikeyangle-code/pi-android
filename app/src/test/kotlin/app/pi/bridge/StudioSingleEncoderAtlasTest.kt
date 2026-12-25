@@ -273,10 +273,13 @@ class StudioSingleEncoderAtlasTest {
         assertEquals(0, StudioRenderBoost.safeExtraChromiumWorkers(StudioRenderBoost.MemorySnapshot(1250L * mb, 1250L * mb, 4096L * mb, 128L * mb, false)))
         assertEquals(1, StudioRenderBoost.safeExtraChromiumWorkers(StudioRenderBoost.MemorySnapshot(1600L * mb, 1600L * mb, 4096L * mb, 2048L * mb, false)))
         assertEquals(2, StudioRenderBoost.safeExtraChromiumWorkers(StudioRenderBoost.MemorySnapshot(2400L * mb, 2400L * mb, 4096L * mb, 2048L * mb, false)))
+        // Thermal throttling guards: MODERATE (2) caps to 1, SEVERE (3) caps to 0
+        assertEquals(1, StudioRenderBoost.safeExtraChromiumWorkers(StudioRenderBoost.MemorySnapshot(2400L * mb, 2400L * mb, 4096L * mb, 2048L * mb, false, thermalStatus = 2)))
+        assertEquals(0, StudioRenderBoost.safeExtraChromiumWorkers(StudioRenderBoost.MemorySnapshot(2400L * mb, 2400L * mb, 4096L * mb, 2048L * mb, false, thermalStatus = 3)))
     }
 
     @Test
-    fun `bitrate ladder orders fast balanced high master and defaults TimelineIr quality to master`() {
+    fun `bitrate ladder orders fast balanced high master and defaults TimelineIr quality to high`() {
         val brFast = StudioSmartPlanner.resolveTargetBitrate(1920, 1080, 30, "fast")
         val brBalanced = StudioSmartPlanner.resolveTargetBitrate(1920, 1080, 30, "balanced")
         val brHigh = StudioSmartPlanner.resolveTargetBitrate(1920, 1080, 30, "high")
@@ -288,7 +291,7 @@ class StudioSingleEncoderAtlasTest {
         assertTrue("Expected 4K master bitrate <= 60 Mbps (got $br4kMaster)", br4kMaster <= 60_000_000)
 
         val parsedDefault = StudioTimelineIr.compileHyperFramesHtml(plainHtml, overrides = JSONObject().put("width", 1920).put("height", 1080))
-        assertEquals("master", parsedDefault.quality)
+        assertEquals("high", parsedDefault.quality)
     }
 
     @Test
@@ -303,7 +306,85 @@ class StudioSingleEncoderAtlasTest {
         )
         assertTrue(shim.contains("im.__piDecodedSrc = srcKey"))
         val seekToPos = shim.indexOf("window.seekTo === 'function'")
-        val postSweepPos = shim.indexOf("var postImgs = document.querySelectorAll('img')")
+        val postSweepPos = shim.indexOf("var postImgs = document.images")
         assertTrue("Expected post-seek img sweep after window.seekTo", seekToPos >= 0 && postSweepPos > seekToPos)
+    }
+
+    @Test
+    fun `ObservedCadencePredictor guards VFR and static overlays while locking onto constant 29_97 and 59_94 cadence`() {
+        // 1. VFR jitter must never arm prefetch
+        val vfr = StudioGpuEffects.ObservedCadencePredictor()
+        val vfrPts = doubleArrayOf(0.0, 33.0, 74.0, 101.0, 148.0, 179.0, 224.0)
+        for (t in vfrPts) {
+            vfr.recordFrame(t, renderDurationMs = 15.0, unchanged = false)
+            assertNull("VFR stream should not arm prefetch at t=$t", vfr.predictNextTargetMs(t))
+        }
+
+        // 2. Static '3' unchanged overlay frames must keep prefetch OFF even on exact CFR
+        val staticOv = StudioGpuEffects.ObservedCadencePredictor()
+        for (i in 0..8) {
+            val t = i * 33.367
+            staticOv.recordFrame(t, renderDurationMs = 0.0, unchanged = true)
+            assertNull("Static overlay must not arm prefetch at i=$i", staticOv.predictNextTargetMs(t))
+        }
+
+        // 3. Animating 29.97fps overlay locks onto ~33.367ms observed dt
+        val ntsc30 = StudioGpuEffects.ObservedCadencePredictor()
+        val dt30 = 1001.0 / 30.0
+        for (i in 0..4) {
+            ntsc30.recordFrame(i * dt30, renderDurationMs = 12.0, unchanged = false)
+        }
+        val pred30 = ntsc30.predictNextTargetMs(4 * dt30)
+        assertTrue("Expected 29.97fps prediction near ${5 * dt30} (got $pred30)", pred30 != null && kotlin.math.abs(pred30 - 5 * dt30) < 0.5)
+        assertTrue(ntsc30.matchesPrediction(5 * dt30, pred30!!))
+        assertFalse(ntsc30.matchesPrediction(5 * dt30 + 10.0, pred30))
+
+        // 4. Animating 59.94fps overlay locks onto ~16.683ms observed dt
+        val ntsc60 = StudioGpuEffects.ObservedCadencePredictor()
+        val dt60 = 1001.0 / 60.0
+        for (i in 0..4) {
+            ntsc60.recordFrame(i * dt60, renderDurationMs = 8.0, unchanged = false)
+        }
+        val pred60 = ntsc60.predictNextTargetMs(4 * dt60)
+        assertTrue("Expected 59.94fps prediction near ${5 * dt60} (got $pred60)", pred60 != null && kotlin.math.abs(pred60 - 5 * dt60) < 0.5)
+        assertTrue(ntsc60.matchesPrediction(5 * dt60, pred60!!))
+
+        // 5. Repeated misses trigger cooldown and permanent circuit breaker
+        val breaker = StudioGpuEffects.ObservedCadencePredictor()
+        for (i in 0..4) {
+            breaker.recordFrame(i * 33.333, renderDurationMs = 14.0, unchanged = false)
+        }
+        breaker.onPrefetchHit()
+        repeat(3) {
+            breaker.onPrefetchMiss()
+        }
+        assertTrue("Expected permanent disable after 3 misses / 1 hit", breaker.permanentlyDisabled)
+        for (i in 5..20) {
+            breaker.recordFrame(i * 33.333, renderDurationMs = 14.0, unchanged = false)
+            assertNull("Permanently disabled predictor must stay null", breaker.predictNextTargetMs(i * 33.333))
+        }
+    }
+
+    @Test
+    fun `PeerFrameScheduler requeueLocalRange prevents orphaned batch cascades and trims fallback overlaps`() {
+        val scheduler = PeerFrameScheduler(totalFrames = 30)
+        scheduler.seedInitialAssigned(12)
+        val r1 = scheduler.claimNextForRemote(1, 2)!!
+        assertEquals(12..13, r1)
+        val r0Prefetch = scheduler.claimNextForLocal(4)!!
+        assertEquals(14..17, r0Prefetch)
+
+        // R1 fails on [12..13]; R0 discards prefetch [14..17] and returns it to scheduler.
+        scheduler.releaseRemoteClaim(r1.first)
+        scheduler.requeueLocalRange(r0Prefetch.first, r0Prefetch.last - r0Prefetch.first + 1)
+        // Fallback covers [12..13] (stops at 13 if overlapping or takes up to 4 — here trims [14..15] cleanly).
+        val fbSpan = scheduler.maxFallbackSpanAt(12, 4)
+        assertEquals(4, fbSpan)
+
+        // Remaining unrendered tail of requeued range [16..17] MUST be reclaimed immediately before [18..].
+        val nextClaim = scheduler.claimNextForLocal(4)!!
+        assertEquals(16..17, nextClaim)
+        val after = scheduler.claimNextForLocal(4)!!
+        assertEquals(18..21, after)
     }
 }

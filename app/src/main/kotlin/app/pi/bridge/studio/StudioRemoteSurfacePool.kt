@@ -33,6 +33,7 @@ internal class PeerFrameScheduler(
     private var nextUnassignedFrame = 0
     private val remoteOwners = HashMap<Int, Int>()
     private val remoteCounts = HashMap<Int, Int>()
+    private val requeuedRanges = ArrayList<IntRange>()
 
     fun seedInitialAssigned(frameCount: Int) {
         synchronized(lock) {
@@ -40,7 +41,59 @@ internal class PeerFrameScheduler(
         }
     }
 
+    private fun popRequeuedLocked(desiredCount: Int): IntRange? {
+        if (requeuedRanges.isEmpty()) return null
+        val head = requeuedRanges.removeAt(0)
+        val count = minOf(desiredCount.coerceAtLeast(1), head.last - head.first + 1)
+        val splitStart = head.first + count
+        if (splitStart <= head.last) {
+            requeuedRanges.add(0, splitStart..head.last)
+        }
+        return head.first until splitStart
+    }
+
+    fun requeueLocalRange(startFrame: Int, frameCount: Int) {
+        synchronized(lock) {
+            if (frameCount <= 0 || startFrame < 0 || startFrame >= totalFrames) return
+            val endExclusive = minOf(totalFrames, startFrame + frameCount)
+            if (endExclusive <= startFrame) return
+            // Exclude any sub-ranges currently owned by active remote peers.
+            val segments = ArrayList<IntRange>()
+            var cursor = startFrame
+            val sortedRemote = remoteCounts.entries
+                .map { it.key until (it.key + it.value) }
+                .sortedBy { it.first }
+            for (r in sortedRemote) {
+                if (r.last < cursor) continue
+                if (r.first >= endExclusive) break
+                if (r.first > cursor) {
+                    segments.add(cursor until r.first)
+                }
+                cursor = maxOf(cursor, r.last + 1)
+                if (cursor >= endExclusive) break
+            }
+            if (cursor < endExclusive) {
+                segments.add(cursor until endExclusive)
+            }
+            if (segments.isEmpty()) return
+            requeuedRanges.addAll(segments)
+            requeuedRanges.sortBy { it.first }
+            val merged = ArrayList<IntRange>(requeuedRanges.size)
+            for (seg in requeuedRanges) {
+                val prev = merged.lastOrNull()
+                if (prev != null && prev.last + 1 >= seg.first) {
+                    merged[merged.lastIndex] = prev.first..maxOf(prev.last, seg.last)
+                } else {
+                    merged.add(seg)
+                }
+            }
+            requeuedRanges.clear()
+            requeuedRanges.addAll(merged)
+        }
+    }
+
     fun claimNextForLocal(desiredCount: Int): IntRange? = synchronized(lock) {
+        popRequeuedLocked(desiredCount)?.let { return it }
         if (nextUnassignedFrame >= totalFrames) return null
         val start = nextUnassignedFrame
         val count = minOf(desiredCount.coerceAtLeast(1), totalFrames - start)
@@ -49,6 +102,12 @@ internal class PeerFrameScheduler(
     }
 
     fun claimNextForRemote(slotIndex: Int, desiredCount: Int): IntRange? = synchronized(lock) {
+        popRequeuedLocked(desiredCount)?.let { range ->
+            val count = range.last - range.first + 1
+            remoteOwners[range.first] = slotIndex
+            remoteCounts[range.first] = count
+            return range
+        }
         if (nextUnassignedFrame >= totalFrames) return null
         val start = nextUnassignedFrame
         val count = minOf(desiredCount.coerceAtLeast(1), totalFrames - start)
@@ -67,7 +126,8 @@ internal class PeerFrameScheduler(
 
     /**
      * Returns the largest contiguous span starting at [frameIdx] (up to [desiredCount]) that
-     * does NOT overlap any currently active remote peer claim, advancing `nextUnassignedFrame`.
+     * does NOT overlap any currently active remote peer claim, advancing `nextUnassignedFrame`
+     * and trimming any overlapping entries from `requeuedRanges`.
      */
     fun maxFallbackSpanAt(frameIdx: Int, desiredCount: Int): Int = synchronized(lock) {
         if (frameIdx < 0 || desiredCount <= 0) return 0
@@ -87,6 +147,24 @@ internal class PeerFrameScheduler(
             }
         }
         val safeAllowed = allowed.coerceAtLeast(1)
+        val fbEnd = frameIdx + safeAllowed - 1
+        if (requeuedRanges.isNotEmpty()) {
+            val remaining = ArrayList<IntRange>(requeuedRanges.size)
+            for (r in requeuedRanges) {
+                if (r.last < frameIdx || r.first > fbEnd) {
+                    remaining.add(r)
+                } else {
+                    if (r.first < frameIdx) {
+                        remaining.add(r.first until frameIdx)
+                    }
+                    if (r.last > fbEnd) {
+                        remaining.add((fbEnd + 1)..r.last)
+                    }
+                }
+            }
+            requeuedRanges.clear()
+            requeuedRanges.addAll(remaining)
+        }
         nextUnassignedFrame = maxOf(nextUnassignedFrame, frameIdx + safeAllowed)
         return safeAllowed
     }
@@ -315,6 +393,10 @@ internal class StudioRemoteSurfacePool(
 
     fun claimNextLocalBatch(desiredCount: Int): IntRange? =
         scheduler.claimNextForLocal(desiredCount)
+
+    fun requeueLocalBatch(startFrame: Int, frameCount: Int) {
+        scheduler.requeueLocalRange(startFrame, frameCount)
+    }
 
     fun maxLocalFallbackSpan(frameIdx: Int, desiredCount: Int): Int =
         scheduler.maxFallbackSpanAt(frameIdx, desiredCount)

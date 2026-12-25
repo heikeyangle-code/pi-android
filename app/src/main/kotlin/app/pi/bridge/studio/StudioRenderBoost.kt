@@ -5,6 +5,7 @@ import android.content.Context
 import android.hardware.display.DisplayManager
 import android.os.Build
 import android.os.PerformanceHintManager
+import android.os.PowerManager
 import android.os.Process
 import android.view.Display
 import java.io.BufferedReader
@@ -27,6 +28,8 @@ internal object StudioRenderBoost {
     private const val TIGHT_SWAP_MIN_AVAIL_BYTES = 1_400L * 1024L * 1024L
     private const val EXTRA_WORKER_BASE_RESERVE_BYTES = 900L * 1024L * 1024L
     private const val EXTRA_WORKER_STEP_BYTES = 600L * 1024L * 1024L
+    private const val THERMAL_MODERATE = 2
+    private const val THERMAL_SEVERE = 3
 
     internal data class MemorySnapshot(
         val availBytes: Long,
@@ -34,6 +37,7 @@ internal object StudioRenderBoost {
         val swapTotalBytes: Long,
         val swapFreeBytes: Long,
         val isLowMemory: Boolean,
+        val thermalStatus: Int = 0,
     )
 
     internal class BoostSession(
@@ -117,12 +121,21 @@ internal object StudioRenderBoost {
                 }
             }
         }
+        val thermalStatus = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            runCatching {
+                val pm = context.getSystemService(PowerManager::class.java)
+                pm?.currentThermalStatus ?: 0
+            }.getOrDefault(0)
+        } else {
+            0
+        }
         return MemorySnapshot(
             availBytes = availBytes,
             memAvailableBytes = memAvailableBytes,
             swapTotalBytes = swapTotalBytes,
             swapFreeBytes = swapFreeBytes,
             isLowMemory = isLowMemory,
+            thermalStatus = thermalStatus,
         )
     }
 
@@ -131,6 +144,8 @@ internal object StudioRenderBoost {
         maxAllowed: Int = 2,
     ): Int {
         if (maxAllowed <= 0 || snapshot.isLowMemory) return 0
+        if (snapshot.thermalStatus >= THERMAL_SEVERE) return 0
+        val effectiveMax = if (snapshot.thermalStatus >= THERMAL_MODERATE) min(maxAllowed, 1) else maxAllowed
         val effectiveAvail = when {
             snapshot.memAvailableBytes > 0L && snapshot.availBytes > 0L ->
                 min(snapshot.availBytes, snapshot.memAvailableBytes)
@@ -147,7 +162,7 @@ internal object StudioRenderBoost {
             return 0
         }
         val extra = ((effectiveAvail - EXTRA_WORKER_BASE_RESERVE_BYTES) / EXTRA_WORKER_STEP_BYTES).toInt()
-        return extra.coerceIn(0, maxAllowed)
+        return extra.coerceIn(0, effectiveMax)
     }
 
     fun safeExtraChromiumWorkers(context: Context, maxAllowed: Int = 2): Int =
