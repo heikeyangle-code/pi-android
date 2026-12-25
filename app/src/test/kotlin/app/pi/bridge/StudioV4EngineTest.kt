@@ -1906,6 +1906,78 @@ class StudioV4EngineTest {
         assertTrue(shimmed.contains("body{margin:0!important;padding:0!important;width:3840px!important;height:2160px!important;"))
         assertFalse(shimmed.contains("transform:scale("))
     }
+
+    @Test
+    fun `OesFrameSync preserves pre-commit frames, drains stale frames, wakes asynchronously, and unblocks on cancel`() {
+        val sync = StudioGpuEffects.OesFrameSync()
+
+        // 1. Frame arriving BEFORE awaitFrameAfter(baseline) (the 50512ac1 regression case) must return immediately
+        val baseline1 = sync.drainPending { }
+        assertEquals(0L, baseline1)
+        sync.onFrameAvailable()
+        val t0 = System.nanoTime()
+        assertTrue(sync.awaitFrameAfter(baseline1, timeoutMs = 200L))
+        val elapsedPreMs = (System.nanoTime() - t0) / 1_000_000L
+        assertTrue("Pre-arrived frame must return immediately (<50ms), took ${elapsedPreMs}ms", elapsedPreMs < 50L)
+
+        var consumeCount = 0
+        assertTrue(sync.consumeLatest { consumeCount++ })
+        assertFalse("consumeLatest must be idempotent on second call", sync.consumeLatest { consumeCount++ })
+        assertEquals(1, consumeCount)
+
+        // 2. Stale frame before drainPending is consumed and must NOT satisfy awaitFrameAfter(baseline2)
+        sync.onFrameAvailable()
+        var drained = 0
+        val baseline2 = sync.drainPending { drained++ }
+        assertEquals(1, drained)
+        assertEquals(2L, baseline2)
+        assertFalse(sync.awaitFrameAfter(baseline2, timeoutMs = 15L))
+
+        // 3. Async onFrameAvailable wakes awaitFrameAfter promptly
+        val asyncWorker = Thread {
+            Thread.sleep(15L)
+            sync.onFrameAvailable()
+        }
+        val t1 = System.nanoTime()
+        asyncWorker.start()
+        assertTrue(sync.awaitFrameAfter(baseline2, timeoutMs = 500L))
+        val elapsedAsyncMs = (System.nanoTime() - t1) / 1_000_000L
+        asyncWorker.join(500L)
+        assertTrue("Async frame must wake awaitFrameAfter promptly (<200ms), took ${elapsedAsyncMs}ms", elapsedAsyncMs < 200L)
+        assertTrue(sync.consumeLatest { consumeCount++ })
+        assertEquals(2, consumeCount)
+
+        // 4. wakeAll() with isCancelled = { true } unblocks immediately without waiting for timeout
+        val baseline3 = sync.currentProducedSeq()
+        val cancelled = java.util.concurrent.atomic.AtomicBoolean(false)
+        val cancelWorker = Thread {
+            Thread.sleep(15L)
+            cancelled.set(true)
+            sync.wakeAll()
+        }
+        val t2 = System.nanoTime()
+        cancelWorker.start()
+        assertFalse(sync.awaitFrameAfter(baseline3, timeoutMs = 500L) { cancelled.get() })
+        val elapsedCancelMs = (System.nanoTime() - t2) / 1_000_000L
+        cancelWorker.join(500L)
+        assertTrue("Cancel wakeAll must unblock promptly (<200ms), took ${elapsedCancelMs}ms", elapsedCancelMs < 200L)
+    }
+
+    @Test
+    fun `clock shim ignores nudge mutations and caches timed clip and imperative queries by revision`() {
+        val shim = StudioGpuEffects.injectDeterministicClockShim(
+            html = "<html><head></head><body><div class=\"clip\" data-start=\"0s\" data-duration=\"2s\">Hi</div></body></html>",
+            authoredW = 1920,
+            authoredH = 1080,
+            renderW = 1920,
+            renderH = 1080,
+            transparentBg = false,
+        )
+        assertTrue(shim.contains("if (rec.target && rec.target.id === '__pi_viz_nudge') continue;"))
+        assertTrue(shim.contains("var __piClipStructRev = 0;"))
+        assertTrue(shim.contains("var __piChildListRev = 0;"))
+        assertTrue(shim.contains("var __piSyncingClips = false;"))
+        assertTrue(shim.contains("__piTimedClipCacheRev !== __piClipStructRev"))
+        assertTrue(shim.contains("__piImperativeCacheRev === __piChildListRev"))
+    }
 }
-
-

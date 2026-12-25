@@ -197,15 +197,34 @@ void main() {
         w: Int,
         h: Int,
         surface: Surface,
-    ): VirtualDisplay? = dm.createVirtualDisplay(
-        name,
-        w,
-        h,
-        DisplayMetrics.DENSITY_MEDIUM,
-        surface,
-        DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY or
-            DisplayManager.VIRTUAL_DISPLAY_FLAG_PRESENTATION,
-    )
+    ): VirtualDisplay? {
+        val flags = DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY or
+            DisplayManager.VIRTUAL_DISPLAY_FLAG_PRESENTATION
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            val configured = runCatching {
+                val cfg = android.hardware.display.VirtualDisplayConfig.Builder(
+                    name,
+                    w,
+                    h,
+                    DisplayMetrics.DENSITY_MEDIUM,
+                )
+                    .setSurface(surface)
+                    .setFlags(flags)
+                    .setRequestedRefreshRate(120f)
+                    .build()
+                dm.createVirtualDisplay(cfg)
+            }.getOrNull()
+            if (configured != null) return configured
+        }
+        return dm.createVirtualDisplay(
+            name,
+            w,
+            h,
+            DisplayMetrics.DENSITY_MEDIUM,
+            surface,
+            flags,
+        )
+    }
 
     internal fun configurePresentationWindow(
         window: android.view.Window?,
@@ -303,6 +322,64 @@ void main() {
     internal fun stripViewportMetaTags(html: String): String =
         VIEWPORT_META_REGEX.replace(html, "")
 
+    internal class OesFrameSync {
+        @Suppress("PLATFORM_CLASS_MAPPED_TO_KOTLIN")
+        private val lock = Object()
+        private var producedSeq = 0L
+        private var consumedSeq = 0L
+
+        fun onFrameAvailable() {
+            synchronized(lock) {
+                producedSeq++
+                lock.notifyAll()
+            }
+        }
+
+        fun wakeAll() {
+            synchronized(lock) {
+                lock.notifyAll()
+            }
+        }
+
+        fun currentProducedSeq(): Long = synchronized(lock) { producedSeq }
+
+        fun drainPending(consume: () -> Unit): Long {
+            val latest = synchronized(lock) { producedSeq }
+            if (latest > consumedSeq) {
+                consume()
+                consumedSeq = latest
+            }
+            return latest
+        }
+
+        fun awaitFrameAfter(
+            baselineSeq: Long,
+            timeoutMs: Long,
+            isCancelled: () -> Boolean = { false },
+        ): Boolean {
+            val deadlineNs = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs.coerceAtLeast(0L))
+            synchronized(lock) {
+                while (producedSeq <= baselineSeq && !isCancelled()) {
+                    val remainingNs = deadlineNs - System.nanoTime()
+                    if (remainingNs <= 0L) break
+                    val remMs = (remainingNs / 1_000_000L).coerceAtLeast(1L)
+                    lock.wait(remMs)
+                }
+                return producedSeq > baselineSeq
+            }
+        }
+
+        fun consumeLatest(consume: () -> Unit): Boolean {
+            val latest = synchronized(lock) { producedSeq }
+            if (latest > consumedSeq) {
+                consume()
+                consumedSeq = latest
+                return true
+            }
+            return false
+        }
+    }
+
     class WebViewOesCompositeEffect(
         private val html: String,
         private val baseDir: File?,
@@ -320,7 +397,10 @@ void main() {
         override fun toGlShaderProgram(context: Context, useHdr: Boolean): GlShaderProgram {
             val appContext = context.applicationContext
             val capturedCwd = requestCwd ?: MediaPathResolver.currentRequestCwd()
-            return object : BaseGlShaderProgram(useHdr, 2) {
+            return object : BaseGlShaderProgram(
+                useHdr,
+                if (authoredWidth <= 2048 && authoredHeight <= 2048) 3 else 2,
+            ) {
                 private val mainHandler = Handler(Looper.getMainLooper())
                 private val callbackToken = Any()
                 private val released = AtomicBoolean(false)
@@ -342,9 +422,8 @@ void main() {
                 private val stMatrix = FloatArray(16).apply {
                     android.opengl.Matrix.setIdentityM(this, 0)
                 }
-                private val frameAvailable = AtomicBoolean(false)
-                @Suppress("PLATFORM_CLASS_MAPPED_TO_KOTLIN")
-                private val frameLock = Object()
+                private val oesSync = OesFrameSync()
+                private val probeBaseSeq = AtomicLong(0L)
                 private val bitmapLock = Any()
                 private var overlayBitmap: Bitmap? = null
                 private var overlayBitmapMaxW = 0
@@ -371,12 +450,7 @@ void main() {
 
                 init {
                     surfaceTexture.setOnFrameAvailableListener(
-                        {
-                            synchronized(frameLock) {
-                                frameAvailable.set(true)
-                                frameLock.notifyAll()
-                            }
-                        },
+                        { oesSync.onFrameAvailable() },
                         oesCallbackHandler,
                     )
                 }
@@ -533,7 +607,7 @@ void main() {
                                     signalReady()
                                     return
                                 }
-                                if (tries >= 240) {
+                                if (tries >= 600) {
                                     loadError.compareAndSet(
                                         null,
                                         IllegalStateException("WebView assets/fonts/buildReady did not settle within 10s"),
@@ -554,12 +628,12 @@ void main() {
                                             )
                                             signalReady()
                                         }
-                                        cleaned == "1" -> postMainDelayed(16L) { signalReady() }
-                                        else -> postMainDelayed(40L) { pollOnce() }
+                                        cleaned == "1" -> postMainDelayed(8L) { signalReady() }
+                                        else -> postMainDelayed(16L) { pollOnce() }
                                     }
                                 }
                             }
-                            postMainDelayed(24L) { pollOnce() }
+                            postMainDelayed(8L) { pollOnce() }
                         }
                     }
 
@@ -599,6 +673,7 @@ void main() {
                                     detail: RenderProcessGoneDetail?,
                                 ): Boolean {
                                     renderProcessDead.set(true)
+                                    oesSync.wakeAll()
                                     if (view != null && webViewRef.compareAndSet(view, null)) {
                                         runCatching { view.destroy() }
                                     }
@@ -661,7 +736,7 @@ void main() {
                             if (transparentBackground && !useBitmapAlphaOverlay && cachedVirtualDisplayPreservesAlpha == null) {
                                 needsAlphaProbe.set(true)
                                 probePhase.set(true)
-                                synchronized(frameLock) { frameAvailable.set(false) }
+                                probeBaseSeq.set(oesSync.currentProducedSeq())
                                 targetWv.loadDataWithBaseURL(
                                     baseUrl,
                                     "<!doctype html><html><head><style>html,body{margin:0;padding:0;width:100%;height:100%;background:transparent!important;}</style></head><body><div style=\"position:fixed;left:0;top:0;width:2px;height:2px;background:#0f0;\"></div></body></html>",
@@ -726,7 +801,6 @@ void main() {
                                 val hwWv = createConfiguredWebView(presentationWebViewContext(pres), software = false)
                                 hwWvHolder.set(hwWv)
                                 presentationRef.set(pres)
-                                synchronized(frameLock) { frameAvailable.set(false) }
                                 wv = try {
                                     pres.show()
                                     usingPresentation = true
@@ -777,17 +851,18 @@ void main() {
                     // Step 2 (one-time per process): Execute 1ms GPU alpha self-probe on the GL thread
                     if (needsAlphaProbe.get() && loadError.get() == null && !released.get()) {
                         probePageLatch.await(1000, TimeUnit.MILLISECONDS)
-                        postMainDelayed(0L) { runCatching { webViewRef.get()?.invalidate() } }
-                        synchronized(frameLock) {
-                            if (!frameAvailable.get()) {
-                                frameLock.wait(250)
-                            }
+                        val baseSeq = probeBaseSeq.get()
+                        if (oesSync.currentProducedSeq() <= baseSeq) {
+                            postMainDelayed(0L) { runCatching { webViewRef.get()?.invalidate() } }
+                            oesSync.awaitFrameAfter(baseSeq, 250L) { released.get() || renderProcessDead.get() }
                         }
-                        val gotFrame = frameAvailable.getAndSet(false)
+                        val gotFrame = oesSync.currentProducedSeq() > baseSeq
                         val supportsAlpha = if (gotFrame) {
                             runCatching {
-                                surfaceTexture.updateTexImage()
-                                surfaceTexture.getTransformMatrix(stMatrix)
+                                oesSync.consumeLatest {
+                                    surfaceTexture.updateTexImage()
+                                    surfaceTexture.getTransformMatrix(stMatrix)
+                                }
                                 probeOesAlphaTransparent()
                             }.getOrDefault(false)
                         } else {
@@ -855,6 +930,7 @@ void main() {
 
                 private fun releaseWebViewOnMain() {
                     released.set(true)
+                    oesSync.wakeAll()
                     mainHandler.removeCallbacksAndMessages(callbackToken)
                     val releaseLatch = CountDownLatch(1)
                     mainHandler.post {
@@ -936,9 +1012,13 @@ void main() {
                     val jsLatch = CountDownLatch(1)
                     val unchangedRef = AtomicBoolean(false)
                     val frameError = AtomicReference<Throwable?>(null)
-                    if (!useBitmapAlphaOverlay && frameAvailable.getAndSet(false)) {
+                    val baselineSeq = if (!useBitmapAlphaOverlay) {
                         // Drain any stale OES frame on the GL thread BEFORE issuing next seek
-                        runCatching { surfaceTexture.updateTexImage() }
+                        oesSync.drainPending {
+                            runCatching { surfaceTexture.updateTexImage() }
+                        }
+                    } else {
+                        0L
                     }
                     postMainDelayed(0L) {
                         if (renderProcessDead.get() || released.get()) {
@@ -948,7 +1028,11 @@ void main() {
                             jsLatch.countDown()
                             return@postMainDelayed
                         }
-                        val js = "window.__piStudioSeek ? window.__piStudioSeek($targetMs) : '1';"
+                        val js = if (!hasRenderedOverlayFrame && !useBitmapAlphaOverlay) {
+                            "(function(){if(window.__piStudioNudgeCompositor)window.__piStudioNudgeCompositor();return window.__piStudioSeek?window.__piStudioSeek($targetMs):'1';})()"
+                        } else {
+                            "window.__piStudioSeek ? window.__piStudioSeek($targetMs) : '1';"
+                        }
                         wv.evaluateJavascript(js) { rawRes ->
                             val directive = parseSeekFrameDirective(rawRes, renderH)
                             if (directive.statusCode == 3 && hasRenderedOverlayFrame && (overlayTexUploadedW > 0 || !useBitmapAlphaOverlay)) {
@@ -989,17 +1073,17 @@ void main() {
                                     hasRenderedOverlayFrame = true
                                     jsLatch.countDown()
                                 } else {
-                                    // Hardware VirtualDisplay: wait for Chromium compositor activation
-                                    // (`DidActivate()`), then clear any pre-commit OES flag and trigger
-                                    // `wv.invalidate()` so SurfaceTexture delivers the newly activated frame.
+                                    // Hardware VirtualDisplay: pump HWUI draw immediately, then wait for
+                                    // Chromium compositor commit via official WebView.postVisualStateCallback
+                                    // (with 150ms watchdog). Never clear OesFrameSync here — a frame that
+                                    // arrived before onComplete() is the freshly committed frame for baselineSeq.
                                     val committed = AtomicBoolean(false)
                                     fun onCommitted() {
                                         if (committed.compareAndSet(false, true)) {
-                                            frameAvailable.set(false)
-                                            runCatching { wv.invalidate() }
                                             jsLatch.countDown()
                                         }
                                     }
+                                    runCatching { wv.invalidate() }
                                     postMainDelayed(150L) { onCommitted() }
                                     try {
                                         wv.postVisualStateCallback(
@@ -1027,7 +1111,7 @@ void main() {
                                         jsLatch.countDown()
                                         return
                                     }
-                                    if (tries >= 500) {
+                                    if (tries >= 1250) {
                                         frameError.compareAndSet(
                                             null,
                                             IllegalStateException("Async hf-seek waitUntil() timed out after 5s at ${targetMs}ms"),
@@ -1040,11 +1124,11 @@ void main() {
                                         if (doneStr?.contains("1") == true) {
                                             finishRenderTick(useFullBand = true)
                                         } else {
-                                            postMainDelayed(10L) { pollAsync() }
+                                            postMainDelayed(4L) { pollAsync() }
                                         }
                                     }
                                 }
-                                postMainDelayed(8L) { pollAsync() }
+                                postMainDelayed(2L) { pollAsync() }
                             }
                         }
                     }
@@ -1062,17 +1146,15 @@ void main() {
                     if (useBitmapAlphaOverlay) {
                         uploadBitmapTo2dTextureIfDirty()
                     } else if (!unchangedRef.get()) {
-                        synchronized(frameLock) {
-                            if (!frameAvailable.get()) {
-                                // Wakes immediately (2-15ms) via SurfaceTexture.onFrameAvailable;
-                                // give cold-start frame 0 extra room for Skia filter/blend shader compile.
-                                frameLock.wait(if (!hasRenderedOverlayFrame) 1500 else 300)
-                            }
+                        val waitBudgetMs = if (!hasRenderedOverlayFrame) 1500L else 200L
+                        oesSync.awaitFrameAfter(baselineSeq, waitBudgetMs) {
+                            released.get() || renderProcessDead.get()
                         }
-                        frameAvailable.set(false)
-                        runCatching {
-                            surfaceTexture.updateTexImage()
-                            surfaceTexture.getTransformMatrix(stMatrix)
+                        oesSync.consumeLatest {
+                            runCatching {
+                                surfaceTexture.updateTexImage()
+                                surfaceTexture.getTransformMatrix(stMatrix)
+                            }
                         }
                         hasRenderedOverlayFrame = true
                     }
@@ -1297,6 +1379,13 @@ ${willChangeRule}${transparentOverlayRules}.pi-hf-clip-hidden{display:none!impor
   var __piLastClipSig = null;
   var __piLastVisualSig = null;
   var __piDomRev = 0;
+  var __piChildListRev = 0;
+  var __piClipStructRev = 0;
+  var __piSyncingClips = false;
+  var __piTimedClipCacheRev = -1;
+  var __piTimedClipCache = null;
+  var __piImperativeCacheRev = -1;
+  var __piImperativeCached = false;
   var __piDomObserver = null;
   var __piSilencingMedia = false;
   window.__piStudioTimeMs = 0;
@@ -1377,6 +1466,7 @@ ${willChangeRule}${transparentOverlayRules}.pi-hf-clip-hidden{display:none!impor
   }
   function __piDecodeImg(im, ms, force){
     if (!im || (!force && __piDecodedImgs && __piDecodedImgs.has(im))) return null;
+    if (!im.currentSrc && !im.getAttribute('src')) return null;
     try { if (im.loading === 'lazy') im.loading = 'eager'; } catch(_){}
     if (typeof im.decode !== 'function') return null;
     var p = __piBounded(im.decode(), ms || 6000);
@@ -1457,41 +1547,66 @@ ${willChangeRule}${transparentOverlayRules}.pi-hf-clip-hidden{display:none!impor
   function syncTimedClips(sec){
     var sig = '';
     try {
-      var nodes = document.querySelectorAll('.clip[data-start], [data-clip-id][data-start], [data-scene-id][data-start], [data-start][data-duration]');
-      if (!nodes || nodes.length === 0) return '';
-      var root = document.querySelector('[data-composition-id]');
-      var totalDur = root ? parseSec(root.getAttribute('data-duration')) : null;
-      var activeCount = 0;
-      var entries = [];
-      for (var i = 0; i < nodes.length; i++) {
-        var el = nodes[i];
-        if (el === root || el.hasAttribute('data-composition-id')) continue;
-        var startSec = parseSec(el.getAttribute('data-start'));
-        if (startSec === null) startSec = 0;
-        var durSec = parseSec(el.getAttribute('data-duration'));
-        var endSec = parseSec(el.getAttribute('data-end'));
-        if (endSec === null && durSec !== null) endSec = startSec + durSec;
-        var active = (sec >= startSec - 0.0005) && (endSec === null || sec < endSec - 0.0005);
-        if (active) activeCount++;
-        entries.push({ el: el, startSec: startSec, endSec: endSec, active: active });
+      if (__piDomObserver) {
+        drainDomMutations(__piDomObserver.takeRecords());
       }
-      if (activeCount === 0 && entries.length > 0 && totalDur !== null && sec >= totalDur - 0.05) {
-        for (var j = 0; j < entries.length; j++) {
-          var e = entries[j];
-          if (e.endSec !== null && Math.abs(e.endSec - totalDur) < 0.05) {
-            e.active = true;
+      var cached = __piTimedClipCache;
+      if (!__piDomObserver || __piTimedClipCacheRev !== __piClipStructRev || !cached) {
+        var nodes = document.querySelectorAll('.clip[data-start], [data-clip-id][data-start], [data-scene-id][data-start], [data-start][data-duration]');
+        var root = document.querySelector('[data-composition-id]');
+        var totalDur = root ? parseSec(root.getAttribute('data-duration')) : null;
+        var parsed = [];
+        for (var i = 0; i < nodes.length; i++) {
+          var el = nodes[i];
+          if (el === root || el.hasAttribute('data-composition-id')) continue;
+          var startSec = parseSec(el.getAttribute('data-start'));
+          if (startSec === null) startSec = 0;
+          var durSec = parseSec(el.getAttribute('data-duration'));
+          var endSec = parseSec(el.getAttribute('data-end'));
+          if (endSec === null && durSec !== null) endSec = startSec + durSec;
+          parsed.push({ el: el, startSec: startSec, endSec: endSec });
+        }
+        cached = { totalDur: totalDur, entries: parsed };
+        if (__piDomObserver) {
+          __piTimedClipCache = cached;
+          __piTimedClipCacheRev = __piClipStructRev;
+        }
+      }
+      var entries = cached.entries;
+      if (!entries || entries.length === 0) return '';
+      var totalDurCached = cached.totalDur;
+      var activeCount = 0;
+      var activeFlags = new Array(entries.length);
+      for (var j = 0; j < entries.length; j++) {
+        var entry = entries[j];
+        var active = (sec >= entry.startSec - 0.0005) && (entry.endSec === null || sec < entry.endSec - 0.0005);
+        if (active) activeCount++;
+        activeFlags[j] = active;
+      }
+      if (activeCount === 0 && totalDurCached !== null && sec >= totalDurCached - 0.05) {
+        for (var m = 0; m < entries.length; m++) {
+          var e = entries[m];
+          if (e.endSec !== null && Math.abs(e.endSec - totalDurCached) < 0.05) {
+            activeFlags[m] = true;
           }
         }
       }
-      for (var k = 0; k < entries.length; k++) {
-        var item = entries[k];
-        sig += item.active ? '1' : '0';
-        var isHidden = item.el.classList.contains('pi-hf-clip-hidden');
-        if (item.active && isHidden) {
-          item.el.classList.remove('pi-hf-clip-hidden');
-        } else if (!item.active && !isHidden) {
-          item.el.classList.add('pi-hf-clip-hidden');
+      __piSyncingClips = true;
+      try {
+        for (var k = 0; k < entries.length; k++) {
+          var item = entries[k];
+          var isAct = activeFlags[k];
+          sig += isAct ? '1' : '0';
+          var isHidden = item.el.classList.contains('pi-hf-clip-hidden');
+          if (isAct && isHidden) {
+            item.el.classList.remove('pi-hf-clip-hidden');
+          } else if (!isAct && !isHidden) {
+            item.el.classList.add('pi-hf-clip-hidden');
+          }
         }
+        if (__piDomObserver) drainDomMutations(__piDomObserver.takeRecords());
+      } finally {
+        __piSyncingClips = false;
       }
     } catch(e){}
     return sig;
@@ -1503,10 +1618,17 @@ ${willChangeRule}${transparentOverlayRules}.pi-hf-clip-hidden{display:none!impor
     var hasNewMedia = false;
     for (var i = 0; i < records.length; i++) {
       var rec = records[i];
+      if (rec.target && rec.target.id === '__pi_viz_nudge') continue;
       if (rec.type === 'attributes') {
         var curVal = (rec.target && rec.target.getAttribute) ? rec.target.getAttribute(rec.attributeName) : null;
         if (curVal === rec.oldValue) continue;
         effectiveChanges++;
+        if (!__piSyncingClips) {
+          var an = rec.attributeName;
+          if (an === 'data-start' || an === 'data-duration' || an === 'data-end' || an === 'data-clip-id' || an === 'data-scene-id' || an === 'data-composition-id' || an === 'class') {
+            __piClipStructRev++;
+          }
+        }
       } else if (rec.type === 'characterData') {
         if (rec.target && rec.target.nodeValue === rec.oldValue) continue;
         effectiveChanges++;
@@ -1515,6 +1637,8 @@ ${willChangeRule}${transparentOverlayRules}.pi-hf-clip-hidden{display:none!impor
         var removed = rec.removedNodes;
         if ((!added || added.length === 0) && (!removed || removed.length === 0)) continue;
         effectiveChanges++;
+        __piChildListRev++;
+        __piClipStructRev++;
         if (added && added.length > 0 && !hasNewMedia) {
           for (var j = 0; j < added.length; j++) {
             var nd = added[j];
@@ -1579,21 +1703,31 @@ ${willChangeRule}${transparentOverlayRules}.pi-hf-clip-hidden{display:none!impor
       return '0:' + __piRenderH;
     }
   }
-  function computeVisualFrameSig(clipSig){
+  function computeVisualFrameSig(clipSig, cachedAnims){
     try {
+      if (__piDomObserver) {
+        drainDomMutations(__piDomObserver.takeRecords());
+      }
       // Never skip when imperative pixel buffers, SMIL/Lottie/Anime, or registered frame sources are present
-      if (document.querySelector('canvas, animate, animateTransform, animateMotion')) return null;
+      var hasImperative = false;
+      if (__piDomObserver && __piImperativeCacheRev === __piChildListRev) {
+        hasImperative = __piImperativeCached;
+      } else {
+        hasImperative = Boolean(document.querySelector('canvas, animate, animateTransform, animateMotion'));
+        if (__piDomObserver) {
+          __piImperativeCached = hasImperative;
+          __piImperativeCacheRev = __piChildListRev;
+        }
+      }
+      if (hasImperative) return null;
       if (Array.isArray(window.__hfLottie) && window.__hfLottie.length > 0) return null;
       if (window.lottie && typeof window.lottie.getRegisteredAnimations === 'function' && window.lottie.getRegisteredAnimations().length > 0) return null;
       if (Array.isArray(window.__hfAnime) && window.__hfAnime.length > 0) return null;
       if (window.anime && Array.isArray(window.anime.running) && window.anime.running.length > 0) return null;
       if (window.__hfHasFrameSources && window.__hfHasFrameSources()) return null;
-      if (__piDomObserver) {
-        drainDomMutations(__piDomObserver.takeRecords());
-      }
       var parts = [clipSig, String(__piDomRev)];
-      if (document.getAnimations) {
-        var anims = document.getAnimations();
+      var anims = cachedAnims || (document.getAnimations ? document.getAnimations() : null);
+      if (anims) {
         for (var i = 0; i < anims.length; i++) {
           var a = anims[i];
           var ct = a.effect && a.effect.getComputedTiming ? a.effect.getComputedTiming() : null;
@@ -1636,12 +1770,13 @@ ${willChangeRule}${transparentOverlayRules}.pi-hf-clip-hidden{display:none!impor
         window.gsap.globalTimeline.time(sec, false);
       }
     } catch(e){}
+    var seekAnims = null;
     try {
       if (document.getAnimations) {
-        var anims = document.getAnimations();
-        for (var i = 0; i < anims.length; i++) {
+        seekAnims = document.getAnimations();
+        for (var i = 0; i < seekAnims.length; i++) {
           try {
-            var a = anims[i];
+            var a = seekAnims[i];
             var localMs = ms;
             var tgt = a.effect && a.effect.target;
             if (tgt && tgt.closest) {
@@ -1747,14 +1882,13 @@ ${willChangeRule}${transparentOverlayRules}.pi-hf-clip-hidden{display:none!impor
       return '2';
     }
     window.__piStudioSeekPending = 0;
-    var visualSig = computeVisualFrameSig(clipSig);
+    var visualSig = computeVisualFrameSig(clipSig, seekAnims);
     if (!forceRepaint && __piPaintedOnce && visualSig !== null && visualSig === __piLastVisualSig) {
       return '3';
     }
     __piPaintedOnce = true;
     __piLastClipSig = clipSig;
     __piLastVisualSig = visualSig;
-    try { if (document.body) void document.body.offsetHeight; } catch(e){}
     if (__piReportDirtyBand) {
       return '1:' + computeVisibleVerticalBand();
     }
