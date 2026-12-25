@@ -512,14 +512,17 @@ void main() {
                 private var activeLocalBatch: LocalBatchState? = null
                 private var inFlightLocalBatch: LocalBatchState? = null
                 private var activeRemoteBatch: StudioRemoteSurfacePool.AssignedBatch? = null
-                private var calibrationDone = false
-                private var calibrationStartNs = 0L
-                private var calibrationStartFrame = -1
+                private var batch0EndFrame = 0
+                private var nextLocalSeqCursor = 0
+                private var steadyWindowStartNs = 0L
+                private var steadyWindowFrames = 0
+                private var ewmaMsPerFrame = 0.0
                 private var lastBatchKickNs = 0L
 
                 private inner class LocalBatchState(
                     val startFrame: Int,
                     val frameCount: Int,
+                    val batchTimesMs: DoubleArray,
                     val baselineSeq: Long,
                     val doneLatch: CountDownLatch = CountDownLatch(1),
                     @Volatile var unchanged: Boolean = false,
@@ -550,6 +553,7 @@ void main() {
                     renderH = (if (targetHeight > 0) targetHeight else inputHeight).coerceIn(64, 4096)
                     if (!initialized) {
                         initialized = true
+                        val memSnap = StudioRenderBoost.queryMemorySnapshot(appContext)
                         atlasLayout = StudioTileAtlas.selectAtlasLayout(
                             tileW = renderW,
                             tileH = renderH,
@@ -557,6 +561,7 @@ void main() {
                             totalFrames = effectiveTotalFrames,
                             staticSinglePaint = staticSinglePaint,
                             transparentBackground = transparentBackground,
+                            availableRamBytes = memSnap.availBytes,
                         )
                         if (atlasLayout.isTiled) {
                             GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, oesTexId)
@@ -582,7 +587,7 @@ void main() {
                             !useBitmapAlphaOverlay &&
                             !transparentBackground &&
                             !staticSinglePaint &&
-                            effectiveTotalFrames >= 120 &&
+                            effectiveTotalFrames >= 24 &&
                             StudioRemoteSurfacePool.crossProcessSurfaceSupported &&
                             !StudioTileAtlas.htmlIsAtlasIneligible(html)
                         ) {
@@ -599,7 +604,12 @@ void main() {
                                 timeOffsetMs = timeOffsetMs,
                                 totalFrames = effectiveTotalFrames,
                                 bgColorArgb = bgColorArgb,
-                            ).also { it.allocateSlotsOnGlThread() }
+                            ).also { pool ->
+                                pool.allocateSlotsOnGlThread()
+                                if (batch0EndFrame > 0) {
+                                    pool.seedInitialLocalBatch(batch0EndFrame)
+                                }
+                            }
                         }
                     } else {
                         surfaceTexture.setDefaultBufferSize(atlasLayout.atlasW, atlasLayout.atlasH)
@@ -1103,7 +1113,7 @@ void main() {
                         releaseWebViewOnMain()
                         throw VideoFrameProcessingException("WebViewOesCompositeEffect init failed: ${err.message}", err)
                     }
-                    if (!useBitmapAlphaOverlay && !transparentBackground && !staticSinglePaint) {
+                    if (!useBitmapAlphaOverlay && !staticSinglePaint) {
                         // Double-barrier prime on Batch 0 eliminates cold-start checkerboard/blank first frames.
                         val initCount = min(atlasLayout.batchSize, effectiveTotalFrames.coerceAtLeast(1))
                         val batch0 = startLocalBatchAsync(
@@ -1114,6 +1124,8 @@ void main() {
                         )
                         awaitAndLatchLocalBatch(batch0, waitBudgetMs = 1500L)
                         activeLocalBatch = batch0
+                        batch0EndFrame = initCount
+                        nextLocalSeqCursor = initCount
                         val nudgeLatch = CountDownLatch(1)
                         val nudgeBaseSeq = oesSync.currentProducedSeq()
                         postMainDelayed(0L) {
@@ -1276,10 +1288,15 @@ void main() {
                     exactSingleMs: Double?,
                     forceRepaint: Boolean,
                 ): LocalBatchState {
+                    val safeCount = frameCount.coerceAtLeast(1)
+                    val batchTimesMs = DoubleArray(safeCount) { i ->
+                        exactSingleMs ?: StudioTileAtlas.frameTimeMs(startFrame + i, safeFps, timeOffsetMs)
+                    }
                     val baselineSeq = oesSync.currentProducedSeq()
                     val state = LocalBatchState(
                         startFrame = startFrame,
-                        frameCount = frameCount.coerceAtLeast(1),
+                        frameCount = safeCount,
+                        batchTimesMs = batchTimesMs,
                         baselineSeq = baselineSeq,
                     )
                     val wv = webViewRef.get()
@@ -1599,24 +1616,66 @@ void main() {
                     }
                 }
 
-                private fun maybeScheduleLocalPrefetch(currentBatch: LocalBatchState) {
-                    if (inFlightLocalBatch != null) return
-                    val nextStart = currentBatch.startFrame + currentBatch.frameCount
-                    if (effectiveTotalFrames > 0 && nextStart >= effectiveTotalFrames) return
-                    if (remotePool?.findInFlightBatchStartingAt(nextStart) != null) return
-                    val count = if (effectiveTotalFrames > 0) {
-                        min(atlasLayout.batchSize, effectiveTotalFrames - nextStart)
-                    } else {
-                        atlasLayout.batchSize
+                private fun matchesPlannedTime(
+                    batch: LocalBatchState,
+                    tileIdx: Int,
+                    globalMsExact: Double,
+                ): Boolean {
+                    if (tileIdx !in batch.batchTimesMs.indices) return false
+                    return abs(globalMsExact - batch.batchTimesMs[tileIdx]) <= StudioTileAtlas.frameMatchToleranceMs(safeFps)
+                }
+
+                private fun recordSteadyBatchFinished(batchFrameCount: Int, currentFrameIdx: Int) {
+                    if (batchFrameCount <= 0) return
+                    val now = System.nanoTime()
+                    if (steadyWindowStartNs == 0L) {
+                        steadyWindowStartNs = now
+                        steadyWindowFrames = 0
+                        return
                     }
-                    if (count <= 0) return
-                    val allowed = remotePool?.tryReserveLocalBatch(nextStart, count) ?: count
-                    if (allowed <= 0) return
-                    remotePool?.updateLocalCursor(currentBatch.startFrame, atlasLayout.batchSize + allowed)
+                    steadyWindowFrames += batchFrameCount
+                    val minWindow = max(4, atlasLayout.batchSize)
+                    if (steadyWindowFrames >= minWindow) {
+                        val elapsedMs = (now - steadyWindowStartNs).toDouble() / 1_000_000.0
+                        val sampleMsPerFrame = elapsedMs / steadyWindowFrames.toDouble()
+                        ewmaMsPerFrame = if (ewmaMsPerFrame <= 0.0) {
+                            sampleMsPerFrame
+                        } else {
+                            0.45 * sampleMsPerFrame + 0.55 * ewmaMsPerFrame
+                        }
+                        steadyWindowStartNs = now
+                        steadyWindowFrames = 0
+                        remotePool?.onThroughputSample(
+                            ewmaMsPerFrame = ewmaMsPerFrame,
+                            remainingFrames = (effectiveTotalFrames - currentFrameIdx - 1).coerceAtLeast(0),
+                        )
+                    }
+                }
+
+                private fun maybeScheduleLocalPrefetch() {
+                    if (inFlightLocalBatch != null) return
+                    val pool = remotePool
+                    val start: Int
+                    val count: Int
+                    if (pool != null) {
+                        val claimed = pool.claimNextLocalBatch(atlasLayout.batchSize) ?: return
+                        start = claimed.first
+                        count = claimed.last - claimed.first + 1
+                    } else {
+                        start = nextLocalSeqCursor
+                        if (effectiveTotalFrames > 0 && start >= effectiveTotalFrames) return
+                        count = if (effectiveTotalFrames > 0) {
+                            min(atlasLayout.batchSize, effectiveTotalFrames - start)
+                        } else {
+                            atlasLayout.batchSize
+                        }
+                        if (count <= 0) return
+                        nextLocalSeqCursor = start + count
+                    }
                     lastBatchKickNs = System.nanoTime()
                     inFlightLocalBatch = startLocalBatchAsync(
-                        startFrame = nextStart,
-                        frameCount = allowed,
+                        startFrame = start,
+                        frameCount = count,
                         exactSingleMs = null,
                         forceRepaint = false,
                     )
@@ -1627,55 +1686,79 @@ void main() {
                     val localMs = localMsExact.toLong()
                     val globalMsExact = localMsExact + timeOffsetMs.toDouble()
 
-                    if (!useBitmapAlphaOverlay && !transparentBackground && !staticSinglePaint) {
+                    if (!useBitmapAlphaOverlay && !staticSinglePaint) {
                         val frameIdx = kotlin.math.round((presentationTimeUs.toDouble() / 1_000_000.0) * safeFps).toInt().coerceAtLeast(0)
 
-                        if (calibrationStartFrame < 0 && frameIdx > 0) {
-                            calibrationStartFrame = frameIdx
-                            calibrationStartNs = System.nanoTime()
+                        // Start steady-state clock strictly after Batch 0 so prime warmup never biases EWMA.
+                        if (steadyWindowStartNs == 0L && frameIdx >= batch0EndFrame) {
+                            steadyWindowStartNs = System.nanoTime()
+                            steadyWindowFrames = 0
                         }
 
-                        // 1. Check active remote batch
+                        // 1. Active remote peer batch (R1/R2) — keep R0 prefetching in parallel!
                         val curRemote = activeRemoteBatch
                         if (curRemote != null && frameIdx >= curRemote.startFrame && frameIdx < curRemote.startFrame + curRemote.frameCount) {
+                            activeLocalBatch = null
+                            maybeScheduleLocalPrefetch()
                             val tileIdx = frameIdx - curRemote.startFrame
                             val uv = StudioTileAtlas.computeTileUvBounds(curRemote.slot.layout, tileIdx)
                             drawQuad(inputTexId, curRemote.slot.oesTexId, curRemote.slot.stMatrix, uv, 1f)
                             if (frameIdx == curRemote.startFrame + curRemote.frameCount - 1) {
                                 activeRemoteBatch = null
                                 remotePool?.onRemoteBatchConsumed(curRemote)
+                                recordSteadyBatchFinished(curRemote.frameCount, frameIdx)
                             }
                             return
                         }
 
-                        // 2. Check active local batch
+                        // 2. Active local batch (R0) — verify planned timestamp for VFR safety.
                         val curLocal = activeLocalBatch
                         if (curLocal != null && frameIdx >= curLocal.startFrame && frameIdx < curLocal.startFrame + curLocal.frameCount) {
                             val tileIdx = frameIdx - curLocal.startFrame
-                            val uv = StudioTileAtlas.computeTileUvBounds(atlasLayout, tileIdx)
-                            if (tileIdx == 0) {
-                                maybeScheduleLocalPrefetch(curLocal)
+                            if (matchesPlannedTime(curLocal, tileIdx, globalMsExact)) {
+                                if (tileIdx == 0) {
+                                    maybeScheduleLocalPrefetch()
+                                }
+                                val uv = StudioTileAtlas.computeTileUvBounds(atlasLayout, tileIdx)
+                                drawQuad(inputTexId, oesTexId, stMatrix, uv, 1f)
+                                if (tileIdx == curLocal.frameCount - 1) {
+                                    activeLocalBatch = null
+                                    if (curLocal.startFrame >= batch0EndFrame) {
+                                        recordSteadyBatchFinished(curLocal.frameCount, frameIdx)
+                                    } else {
+                                        steadyWindowStartNs = System.nanoTime()
+                                        steadyWindowFrames = 0
+                                    }
+                                }
+                                return
                             }
-                            drawQuad(inputTexId, oesTexId, stMatrix, uv, 1f)
-                            return
+                            activeLocalBatch = null
                         }
 
                         // 3. Transition to next batch (remote work-stolen OR local prefetched OR synchronous fallback)
                         val pendingRemote = remotePool?.findInFlightBatchStartingAt(frameIdx)
                         if (pendingRemote != null && remotePool?.awaitAndLatchRemoteBatch(pendingRemote) == true) {
+                            activeLocalBatch = null
+                            maybeScheduleLocalPrefetch()
                             val uv = StudioTileAtlas.computeTileUvBounds(pendingRemote.slot.layout, 0)
                             drawQuad(inputTexId, pendingRemote.slot.oesTexId, pendingRemote.slot.stMatrix, uv, 1f)
                             if (pendingRemote.frameCount > 1) {
                                 activeRemoteBatch = pendingRemote
                             } else {
                                 remotePool?.onRemoteBatchConsumed(pendingRemote)
+                                recordSteadyBatchFinished(1, frameIdx)
                             }
                             return
                         }
 
                         val inflight = inFlightLocalBatch
                         val nextLocal: LocalBatchState
-                        if (inflight != null && frameIdx >= inflight.startFrame && frameIdx < inflight.startFrame + inflight.frameCount) {
+                        val inflightOffset = if (inflight != null) frameIdx - inflight.startFrame else -1
+                        if (
+                            inflight != null &&
+                            inflightOffset in 0 until inflight.frameCount &&
+                            matchesPlannedTime(inflight, inflightOffset, globalMsExact)
+                        ) {
                             inFlightLocalBatch = null
                             awaitAndLatchLocalBatch(inflight, waitBudgetMs = 200L)
                             nextLocal = inflight
@@ -1684,16 +1767,21 @@ void main() {
                                 inFlightLocalBatch = null
                                 awaitAndLatchLocalBatch(inflight, waitBudgetMs = 200L)
                             }
-                            val remaining = if (effectiveTotalFrames > frameIdx) {
-                                min(atlasLayout.batchSize, effectiveTotalFrames - frameIdx)
-                            } else {
-                                1
+                            val fallbackCount = remotePool?.maxLocalFallbackSpan(frameIdx, atlasLayout.batchSize)
+                                ?: if (effectiveTotalFrames > frameIdx) {
+                                    min(atlasLayout.batchSize, effectiveTotalFrames - frameIdx)
+                                } else {
+                                    1
+                                }
+                            val safeCount = fallbackCount.coerceAtLeast(1)
+                            if (remotePool == null) {
+                                nextLocalSeqCursor = maxOf(nextLocalSeqCursor, frameIdx + safeCount)
                             }
-                            val exactOverride = if (remaining == 1 && !atlasLayout.isTiled) globalMsExact else null
+                            val exactOverride = if (safeCount == 1 && !atlasLayout.isTiled) globalMsExact else null
                             lastBatchKickNs = System.nanoTime()
                             nextLocal = startLocalBatchAsync(
                                 startFrame = frameIdx,
-                                frameCount = remaining,
+                                frameCount = safeCount,
                                 exactSingleMs = exactOverride,
                                 forceRepaint = false,
                             )
@@ -1703,30 +1791,23 @@ void main() {
                             boostSession.reportWorkDurationNs(System.nanoTime() - lastBatchKickNs)
                         }
                         activeLocalBatch = nextLocal
-                        remotePool?.updateLocalCursor(nextLocal.startFrame, atlasLayout.batchSize)
-
-                        if (!calibrationDone && calibrationStartFrame >= 0) {
-                            val elapsedFrames = frameIdx - calibrationStartFrame
-                            val minCalibFrames = max(6, atlasLayout.batchSize * 2)
-                            if (elapsedFrames >= minCalibFrames) {
-                                calibrationDone = true
-                                val elapsedMs = (System.nanoTime() - calibrationStartNs).toDouble() / 1_000_000.0
-                                val msPerFrame = elapsedMs / elapsedFrames.toDouble()
-                                val remainingFrames = (effectiveTotalFrames - frameIdx).coerceAtLeast(0)
-                                remotePool?.maybeActivateAsync(msPerFrame, remainingFrames)
-                            }
-                        }
-
-                        val tileIdx = (frameIdx - nextLocal.startFrame).coerceIn(0, atlasLayout.batchSize - 1)
-                        if (tileIdx == 0) {
-                            maybeScheduleLocalPrefetch(nextLocal)
-                        }
+                        val tileIdx = (frameIdx - nextLocal.startFrame).coerceIn(0, nextLocal.frameCount - 1)
                         val uv = StudioTileAtlas.computeTileUvBounds(atlasLayout, tileIdx)
+                        if (tileIdx == 0 && nextLocal.frameCount > 1) {
+                            maybeScheduleLocalPrefetch()
+                        }
                         drawQuad(inputTexId, oesTexId, stMatrix, uv, 1f)
+                        if (tileIdx == nextLocal.frameCount - 1) {
+                            activeLocalBatch = null
+                            if (nextLocal.startFrame >= batch0EndFrame) {
+                                recordSteadyBatchFinished(nextLocal.frameCount, frameIdx)
+                            }
+                            maybeScheduleLocalPrefetch()
+                        }
                         return
                     }
 
-                    // Software bitmap / transparent overlay / staticSinglePaint path
+                    // Software bitmap / staticSinglePaint path
                     if (staticSinglePaint) {
                         if (!staticPainted) {
                             waitJsFrame(globalMsExact)

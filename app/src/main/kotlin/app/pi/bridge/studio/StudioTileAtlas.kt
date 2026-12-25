@@ -40,9 +40,13 @@ internal object StudioTileAtlas {
     )
 
     private val CANVAS_TAG_REGEX = Regex("""<canvas\b""", RegexOption.IGNORE_CASE)
+    private val IMG_TAG_REGEX = Regex("""<img\b""", RegexOption.IGNORE_CASE)
 
     internal fun htmlIsAtlasIneligible(html: String): Boolean =
         html.isBlank() || INELIGIBLE_HTML_REGEX.containsMatchIn(html)
+
+    internal fun htmlIsHeavyDom(html: String): Boolean =
+        html.length > 150_000 || IMG_TAG_REGEX.findAll(html).take(16).count() >= 16
 
     internal fun htmlWebGlMaxTiles(html: String): Int {
         if (!WEBGL_HINT_REGEX.containsMatchIn(html)) return 4
@@ -58,6 +62,7 @@ internal object StudioTileAtlas {
         staticSinglePaint: Boolean,
         transparentBackground: Boolean,
         maxTiles: Int = 4,
+        availableRamBytes: Long = -1L,
     ): AtlasLayout {
         val safeW = tileW.coerceAtLeast(1)
         val safeH = tileH.coerceAtLeast(1)
@@ -65,13 +70,17 @@ internal object StudioTileAtlas {
         if (
             staticSinglePaint ||
             transparentBackground ||
-            totalFrames < 4 ||
+            totalFrames < 6 ||
             maxTiles <= 1 ||
             htmlIsAtlasIneligible(html)
         ) {
             return single
         }
-        val effectiveMax = min(maxTiles, min(htmlWebGlMaxTiles(html), totalFrames))
+        val frameTierMax = if (totalFrames >= 12) 4 else 2
+        var effectiveMax = min(maxTiles, min(htmlWebGlMaxTiles(html), frameTierMax))
+        if (availableRamBytes in 1L until 1_200L * 1024L * 1024L && htmlIsHeavyDom(html)) {
+            effectiveMax = min(effectiveMax, 2)
+        }
         val candidates = ArrayList<Pair<Int, Int>>(3)
         if (effectiveMax >= 4) candidates.add(2 to 2)
         if (effectiveMax >= 2) {

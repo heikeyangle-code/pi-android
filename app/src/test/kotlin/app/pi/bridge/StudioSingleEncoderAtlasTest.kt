@@ -1,8 +1,9 @@
 package app.pi.bridge
 
 import android.graphics.Color
+import app.pi.bridge.studio.ClosedLoopScaler
+import app.pi.bridge.studio.PeerFrameScheduler
 import app.pi.bridge.studio.StudioGpuEffects
-import app.pi.bridge.studio.StudioRemoteSurfacePool
 import app.pi.bridge.studio.StudioRenderBoost
 import app.pi.bridge.studio.StudioSmartPlanner
 import app.pi.bridge.studio.StudioTileAtlas
@@ -10,6 +11,7 @@ import app.pi.bridge.studio.StudioTimelineIr
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -58,6 +60,24 @@ class StudioSingleEncoderAtlasTest {
     }
 
     @Test
+    fun `selectAtlasLayout applies micro-clip amortization and heavy-DOM tight-RAM cap`() {
+        // < 6 frames -> 1x1
+        assertEquals(1, StudioTileAtlas.selectAtlasLayout(1920, 1080, plainHtml, 5, false, false).batchSize)
+        // 6..11 frames -> max 2 tiles
+        assertEquals(2, StudioTileAtlas.selectAtlasLayout(1920, 1080, plainHtml, 6, false, false).batchSize)
+        assertEquals(2, StudioTileAtlas.selectAtlasLayout(1920, 1080, plainHtml, 11, false, false).batchSize)
+        // >= 12 frames -> 4 tiles
+        assertEquals(4, StudioTileAtlas.selectAtlasLayout(1920, 1080, plainHtml, 12, false, false).batchSize)
+
+        val heavyDom = "<html><body>" + "<img src='x.png'>".repeat(18) + "</body></html>"
+        assertTrue(StudioTileAtlas.htmlIsHeavyDom(heavyDom))
+        val tightRam = 900L * 1024L * 1024L
+        val roomyRam = 2_400L * 1024L * 1024L
+        assertEquals(2, StudioTileAtlas.selectAtlasLayout(1920, 1080, heavyDom, 300, false, false, availableRamBytes = tightRam).batchSize)
+        assertEquals(4, StudioTileAtlas.selectAtlasLayout(1920, 1080, heavyDom, 300, false, false, availableRamBytes = roomyRam).batchSize)
+    }
+
+    @Test
     fun `selectAtlasLayout caps WebGL contexts and rejects ineligible compositions`() {
         val singleWebgl = "<html><body><canvas></canvas><script>c.getContext('webgl2');</script></body></html>"
         assertEquals(2, StudioTileAtlas.selectAtlasLayout(1920, 1080, singleWebgl, 300, false, false).batchSize)
@@ -79,7 +99,6 @@ class StudioSingleEncoderAtlasTest {
 
         assertEquals(1, StudioTileAtlas.selectAtlasLayout(1920, 1080, plainHtml, 300, staticSinglePaint = true, transparentBackground = false).batchSize)
         assertEquals(1, StudioTileAtlas.selectAtlasLayout(1920, 1080, plainHtml, 300, staticSinglePaint = false, transparentBackground = true).batchSize)
-        assertEquals(1, StudioTileAtlas.selectAtlasLayout(1920, 1080, plainHtml, 3, staticSinglePaint = false, transparentBackground = false).batchSize)
     }
 
     @Test
@@ -138,36 +157,122 @@ class StudioSingleEncoderAtlasTest {
     }
 
     @Test
-    fun `StudioRenderBoost memory and swap guards block unsafe remote Chromium spawns`() {
-        val mb = 1024L * 1024L
-        assertEquals(2_048L * mb, StudioRenderBoost.parseProcMeminfoLineBytes("MemAvailable:   2097152 kB", "MemAvailable:"))
+    fun `PeerFrameScheduler partitions 100 frames across R0 R1 R2 with zero gaps or duplicates`() {
+        val scheduler = PeerFrameScheduler(totalFrames = 100)
+        val seen = HashSet<Int>()
+        var localBatches = 0
+        var remoteBatches = 0
 
-        // Low memory flag always returns 0
-        assertEquals(0, StudioRenderBoost.safeExtraChromiumWorkers(StudioRenderBoost.MemorySnapshot(3000L * mb, 3000L * mb, 4096L * mb, 4096L * mb, true)))
-        // Below 1050 MB effective free RAM returns 0
-        assertEquals(0, StudioRenderBoost.safeExtraChromiumWorkers(StudioRenderBoost.MemorySnapshot(1000L * mb, 1000L * mb, 4096L * mb, 4096L * mb, false)))
-        // Tight swap (< 256MB free) + < 1400MB RAM returns 0
-        assertEquals(0, StudioRenderBoost.safeExtraChromiumWorkers(StudioRenderBoost.MemorySnapshot(1250L * mb, 1250L * mb, 4096L * mb, 128L * mb, false)))
-        // Healthy 1600 MB RAM -> 1 remote node
-        assertEquals(1, StudioRenderBoost.safeExtraChromiumWorkers(StudioRenderBoost.MemorySnapshot(1600L * mb, 1600L * mb, 4096L * mb, 2048L * mb, false)))
-        // Healthy 2400 MB RAM -> capped at 2 remote nodes
-        assertEquals(2, StudioRenderBoost.safeExtraChromiumWorkers(StudioRenderBoost.MemorySnapshot(2400L * mb, 2400L * mb, 4096L * mb, 2048L * mb, false)))
+        // Seed Batch 0 for R0
+        scheduler.seedInitialAssigned(4)
+        for (f in 0 until 4) assertTrue(seen.add(f))
+        localBatches++
+
+        var step = 0
+        while (true) {
+            val range = when (step % 3) {
+                0 -> scheduler.claimNextForLocal(4)?.also { localBatches++ }
+                1 -> scheduler.claimNextForRemote(1, 2)?.also { remoteBatches++ }
+                else -> scheduler.claimNextForRemote(2, 2)?.also { remoteBatches++ }
+            } ?: break
+            for (f in range) {
+                assertTrue("Duplicate frame $f assigned", seen.add(f))
+            }
+            if (step % 3 != 0) {
+                scheduler.releaseRemoteClaim(range.first)
+            }
+            step++
+        }
+
+        assertEquals(100, seen.size)
+        assertTrue("Expected R0 to stay active alongside R1/R2", localBatches > 2)
+        assertTrue("Expected remote peers to share work", remoteBatches > 2)
+        assertNull(scheduler.claimNextForLocal(4))
+
+        // Crash fallback test: R1 dies on [10..11], R2 actively holds [12..13]
+        val s2 = PeerFrameScheduler(totalFrames = 30)
+        s2.seedInitialAssigned(10)
+        val r1 = s2.claimNextForRemote(1, 2)!!
+        val r2 = s2.claimNextForRemote(2, 2)!!
+        assertEquals(10..11, r1)
+        assertEquals(12..13, r2)
+        s2.releaseRemoteClaim(r1.first)
+        // Fallback at frame 10 with desiredCount=4 MUST stop at frame 11 so R2 [12..13] is untouched!
+        assertEquals(2, s2.maxFallbackSpanAt(10, 4))
     }
 
     @Test
-    fun `decideExtraNodes activates remote nodes only when calibration proves net speedup`() {
-        // Fast single-process atlas (>= 74 fps) stays at 0 remote processes
-        assertEquals(0, StudioRemoteSurfacePool.decideExtraNodes(measuredMsPerFrame = 11.0, remainingFrames = 1000, safeRamNodes = 2, is4K = false))
-        // Short remaining duration (< 4s) stays at 0
-        assertEquals(0, StudioRemoteSurfacePool.decideExtraNodes(measuredMsPerFrame = 25.0, remainingFrames = 100, safeRamNodes = 2, is4K = false))
-        // Zero safe RAM nodes stays at 0
-        assertEquals(0, StudioRemoteSurfacePool.decideExtraNodes(measuredMsPerFrame = 30.0, remainingFrames = 1000, safeRamNodes = 0, is4K = false))
-        // Slow 4K caps at 1 remote pure-renderer node feeding the single 4K encoder
-        assertEquals(1, StudioRemoteSurfacePool.decideExtraNodes(measuredMsPerFrame = 30.0, remainingFrames = 300, safeRamNodes = 2, is4K = true))
-        // Heavy long render (emu-war-like) with RAM headroom scales to 2 remote nodes
-        assertEquals(2, StudioRemoteSurfacePool.decideExtraNodes(measuredMsPerFrame = 28.0, remainingFrames = 1700, safeRamNodes = 2, is4K = false))
-        // Moderate heavy render (4s..10s remaining) uses 1 remote node
-        assertEquals(1, StudioRemoteSurfacePool.decideExtraNodes(measuredMsPerFrame = 25.0, remainingFrames = 240, safeRamNodes = 2, is4K = false))
+    fun `ClosedLoopScaler handles mid-video spikes progressive 0-1-2 scaling saturation and auto-retire`() {
+        // 1. Light intro stays at HOLD, then heavy mid-video spike triggers SCALE_UP_ONE
+        val scaler = ClosedLoopScaler()
+        assertEquals(
+            ClosedLoopScaler.ScalingAction.HOLD,
+            scaler.evaluate(ClosedLoopScaler.ScalingInput(9.0, 0, 0, 2, 2, remainingFrames = 500)),
+        )
+        assertEquals(
+            ClosedLoopScaler.ScalingAction.SCALE_UP_ONE,
+            scaler.evaluate(ClosedLoopScaler.ScalingInput(28.0, 0, 0, 2, 2, remainingFrames = 400)),
+        )
+
+        // 2. Heavy short 4K (96 frames * 80ms = 7.68s) scales up with no 120-frame wall
+        val shortHeavy4k = ClosedLoopScaler()
+        assertEquals(
+            ClosedLoopScaler.ScalingAction.SCALE_UP_ONE,
+            shortHeavy4k.evaluate(ClosedLoopScaler.ScalingInput(80.0, 0, 0, 2, 2, remainingFrames = 96)),
+        )
+
+        // 3. Progressive 0 -> 1 -> 2 when gain >= 1.20 after 3 settled batches and >= 5.88s remain
+        val prog = ClosedLoopScaler()
+        assertEquals(
+            ClosedLoopScaler.ScalingAction.SCALE_UP_ONE,
+            prog.evaluate(ClosedLoopScaler.ScalingInput(32.0, 0, 0, 2, 2, remainingFrames = 600)),
+        )
+        // Still binding -> HOLD
+        assertEquals(
+            ClosedLoopScaler.ScalingAction.HOLD,
+            prog.evaluate(ClosedLoopScaler.ScalingInput(32.0, 0, 1, 2, 2, remainingFrames = 580)),
+        )
+        // Settle 3 batches at 20.0 ms/f (1.6x gain) -> scale to 2!
+        repeat(3) { prog.onBatchSettled(activeRemoteNodes = 1) }
+        assertEquals(
+            ClosedLoopScaler.ScalingAction.SCALE_UP_ONE,
+            prog.evaluate(ClosedLoopScaler.ScalingInput(20.0, 1, 0, 2, 2, remainingFrames = 500)),
+        )
+
+        // 4. Saturation knee (gain 1.08 < 1.15) locks hardwareSaturated and stops scaling
+        val sat = ClosedLoopScaler()
+        sat.evaluate(ClosedLoopScaler.ScalingInput(30.0, 0, 0, 2, 2, remainingFrames = 600))
+        repeat(3) { sat.onBatchSettled(activeRemoteNodes = 1) }
+        assertEquals(
+            ClosedLoopScaler.ScalingAction.HOLD,
+            sat.evaluate(ClosedLoopScaler.ScalingInput(27.8, 1, 0, 2, 2, remainingFrames = 500)),
+        )
+        assertTrue(sat.hardwareSaturated)
+
+        // 5. Negative-return contention (gain 0.92 < 0.98) retires last node and stops oscillating
+        val retire = ClosedLoopScaler()
+        retire.evaluate(ClosedLoopScaler.ScalingInput(30.0, 0, 0, 2, 2, remainingFrames = 600))
+        repeat(3) { retire.onBatchSettled(activeRemoteNodes = 1) }
+        assertEquals(
+            ClosedLoopScaler.ScalingAction.RETIRE_LAST,
+            retire.evaluate(ClosedLoopScaler.ScalingInput(32.6, 1, 0, 2, 2, remainingFrames = 500)),
+        )
+        assertTrue(retire.hardwareSaturated)
+        assertEquals(
+            ClosedLoopScaler.ScalingAction.HOLD,
+            retire.evaluate(ClosedLoopScaler.ScalingInput(32.6, 0, 0, 2, 2, remainingFrames = 480)),
+        )
+    }
+
+    @Test
+    fun `StudioRenderBoost memory and swap guards block unsafe remote Chromium spawns`() {
+        val mb = 1024L * 1024L
+        assertEquals(2_048L * mb, StudioRenderBoost.parseProcMeminfoLineBytes("MemAvailable:   2097152 kB", "MemAvailable:"))
+        assertEquals(0, StudioRenderBoost.safeExtraChromiumWorkers(StudioRenderBoost.MemorySnapshot(3000L * mb, 3000L * mb, 4096L * mb, 4096L * mb, true)))
+        assertEquals(0, StudioRenderBoost.safeExtraChromiumWorkers(StudioRenderBoost.MemorySnapshot(1000L * mb, 1000L * mb, 4096L * mb, 4096L * mb, false)))
+        assertEquals(0, StudioRenderBoost.safeExtraChromiumWorkers(StudioRenderBoost.MemorySnapshot(1250L * mb, 1250L * mb, 4096L * mb, 128L * mb, false)))
+        assertEquals(1, StudioRenderBoost.safeExtraChromiumWorkers(StudioRenderBoost.MemorySnapshot(1600L * mb, 1600L * mb, 4096L * mb, 2048L * mb, false)))
+        assertEquals(2, StudioRenderBoost.safeExtraChromiumWorkers(StudioRenderBoost.MemorySnapshot(2400L * mb, 2400L * mb, 4096L * mb, 2048L * mb, false)))
     }
 
     @Test
