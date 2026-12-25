@@ -415,105 +415,6 @@ void main() {
         }
     }
 
-    /**
-     * Adaptive inter-frame cadence predictor for hardware transparent `<video>` overlays.
-     *
-     * Learns the actual observed PTS delta (`dtMs`) instead of blindly assuming integer `ir.fps`,
-     * stays idle during static `'3'` overlay segments, skips prefetch on VFR jitter or short
-     * renders, and trips a cooldown / permanent circuit breaker on repeated prediction misses.
-     */
-    internal class ObservedCadencePredictor {
-        private var lastGlobalMs = Double.NaN
-        private var emaDtMs = 0.0
-        private var stableSamples = 0
-        private var activeSamples = 0
-        private var emaRenderMs = 0.0
-        private var cooldownFrames = 0
-        private var totalHits = 0
-        private var totalMisses = 0
-        var permanentlyDisabled = false
-            private set
-
-        fun recordFrame(globalMsExact: Double, renderDurationMs: Double, unchanged: Boolean) {
-            if (lastGlobalMs.isNaN()) {
-                lastGlobalMs = globalMsExact
-                if (!unchanged && renderDurationMs > 0.0) {
-                    emaRenderMs = renderDurationMs
-                    activeSamples = 1
-                }
-                return
-            }
-            val dt = globalMsExact - lastGlobalMs
-            lastGlobalMs = globalMsExact
-            if (dt !in 6.0..100.0) {
-                stableSamples = 0
-                activeSamples = 0
-                return
-            }
-            if (emaDtMs <= 0.0) {
-                emaDtMs = dt
-                stableSamples = 1
-            } else if (abs(dt - emaDtMs) <= min(1.2, emaDtMs * 0.06)) {
-                emaDtMs = 0.25 * dt + 0.75 * emaDtMs
-                stableSamples++
-            } else {
-                emaDtMs = dt
-                stableSamples = 1
-            }
-            if (unchanged) {
-                // Static overlay interval: never prefetch, keep 100% of <1ms JS '3' skips intact.
-                activeSamples = 0
-            } else {
-                activeSamples++
-                if (renderDurationMs > 0.0) {
-                    emaRenderMs = if (emaRenderMs <= 0.0) {
-                        renderDurationMs
-                    } else {
-                        0.35 * renderDurationMs + 0.65 * emaRenderMs
-                    }
-                }
-            }
-            if (cooldownFrames > 0) {
-                cooldownFrames--
-            }
-        }
-
-        fun predictNextTargetMs(currentGlobalMs: Double): Double? {
-            if (
-                permanentlyDisabled ||
-                cooldownFrames > 0 ||
-                stableSamples < 3 ||
-                activeSamples < 3 ||
-                emaDtMs <= 0.0 ||
-                emaRenderMs < 4.5
-            ) {
-                return null
-            }
-            return currentGlobalMs + emaDtMs
-        }
-
-        fun matchesPrediction(actualGlobalMs: Double, predictedMs: Double): Boolean {
-            val refDt = if (emaDtMs > 0.0) emaDtMs else 33.333
-            val tol = min(2.5, refDt * 0.35)
-            return abs(actualGlobalMs - predictedMs) <= tol
-        }
-
-        fun onPrefetchHit() {
-            totalHits++
-        }
-
-        fun onPrefetchMiss() {
-            totalMisses++
-            stableSamples = 0
-            activeSamples = 0
-            cooldownFrames = 8
-            val total = totalHits + totalMisses
-            if (totalMisses >= 3 && total >= 4 && totalHits.toDouble() / total.toDouble() < 0.80) {
-                permanentlyDisabled = true
-            }
-        }
-    }
-
     class WebViewOesCompositeEffect(
         private val html: String,
         private val baseDir: File?,
@@ -617,6 +518,10 @@ void main() {
                 private var steadyWindowFrames = 0
                 private var ewmaMsPerFrame = 0.0
                 private var lastBatchKickNs = 0L
+                // Dedicated Branch B (<video> + transparent HTML overlay) state, isolated from Branch A (2A).
+                private var overlayPrimeBatch: LocalBatchState? = null
+                private var inFlightOverlayPrefetch: LocalBatchState? = null
+                private var overlayKickNs = 0L
                 private val cadencePredictor = ObservedCadencePredictor()
                 private var lastOverlayRenderedMs = Double.NaN
                 private var consecutiveOesTimeouts = 0
@@ -1228,7 +1133,11 @@ void main() {
                             forceRepaint = true,
                         )
                         awaitAndLatchLocalBatch(batch0, waitBudgetMs = 1500L)
-                        activeLocalBatch = batch0
+                        if (transparentBackground) {
+                            overlayPrimeBatch = batch0
+                        } else {
+                            activeLocalBatch = batch0
+                        }
                         batch0EndFrame = initCount
                         nextLocalSeqCursor = initCount
                         val nudgeLatch = CountDownLatch(1)
@@ -1358,6 +1267,11 @@ void main() {
                     forceRepaint: Boolean,
                 ): String {
                     val forceLit = if (forceRepaint) "true" else "false"
+                    val nudge = if (!hasRenderedOverlayFrame || forceRepaint) {
+                        "if(window.__piStudioNudgeCompositor)window.__piStudioNudgeCompositor();"
+                    } else {
+                        ""
+                    }
                     return if (atlasLayout.isTiled) {
                         val safeCount = frameCount.coerceAtLeast(1)
                         val lastIdx = startFrame + safeCount - 1
@@ -1374,15 +1288,10 @@ void main() {
                             }
                             String.format(java.util.Locale.US, "%.3f", t)
                         }
-                        "(function(){if(window.__piStudioNudgeCompositor)window.__piStudioNudgeCompositor();return window.__piStudioSeekBatch?window.__piStudioSeekBatch($arrLit,$forceLit):'0';})()"
+                        "(function(){${nudge}return window.__piStudioSeekBatch?window.__piStudioSeekBatch($arrLit,$forceLit):'0';})()"
                     } else {
                         val t = exactSingleMs ?: StudioTileAtlas.frameTimeMs(startFrame, safeFps, timeOffsetMs)
                         val tLit = String.format(java.util.Locale.US, "%.3f", t)
-                        val nudge = if (!hasRenderedOverlayFrame || forceRepaint) {
-                            "if(window.__piStudioNudgeCompositor)window.__piStudioNudgeCompositor();"
-                        } else {
-                            ""
-                        }
                         "(function(){${nudge}return window.__piStudioSeek?window.__piStudioSeek($tLit,$forceLit):'1';})()"
                     }
                 }
@@ -1800,240 +1709,264 @@ void main() {
                     val localMsExact = (presentationTimeUs.toDouble() / 1000.0).coerceAtLeast(0.0)
                     val localMs = localMsExact.toLong()
                     val globalMsExact = localMsExact + timeOffsetMs.toDouble()
+                    when {
+                        !useBitmapAlphaOverlay && !transparentBackground && !staticSinglePaint ->
+                            drawOpaqueCfrFrame(inputTexId, presentationTimeUs, globalMsExact)
+                        !useBitmapAlphaOverlay && transparentBackground && !staticSinglePaint ->
+                            drawTransparentVideoOverlayFrame(inputTexId, globalMsExact)
+                        else ->
+                            drawSoftwareOrStaticFrame(inputTexId, localMs, globalMsExact)
+                    }
+                }
 
-                    if (!useBitmapAlphaOverlay && !transparentBackground && !staticSinglePaint) {
-                        // Branch A: Pure opaque HTML CFR — Tile Atlas + Remote Surface Pool + depth-1 prefetch.
-                        val frameIdx = kotlin.math.round((presentationTimeUs.toDouble() / 1_000_000.0) * safeFps).toInt().coerceAtLeast(0)
+                // Branch 2A: Pure opaque HTML CFR — Tile Atlas + Remote Surface Pool + depth-1 prefetch.
+                private fun drawOpaqueCfrFrame(
+                    inputTexId: Int,
+                    presentationTimeUs: Long,
+                    globalMsExact: Double,
+                ) {
+                    val frameIdx = kotlin.math.round((presentationTimeUs.toDouble() / 1_000_000.0) * safeFps).toInt().coerceAtLeast(0)
 
-                        // Start steady-state clock strictly after Batch 0 so prime warmup never biases EWMA.
-                        if (steadyWindowStartNs == 0L && frameIdx >= batch0EndFrame) {
-                            steadyWindowStartNs = System.nanoTime()
-                            steadyWindowFrames = 0
-                        }
+                    // Start steady-state clock strictly after Batch 0 so prime warmup never biases EWMA.
+                    if (steadyWindowStartNs == 0L && frameIdx >= batch0EndFrame) {
+                        steadyWindowStartNs = System.nanoTime()
+                        steadyWindowFrames = 0
+                    }
 
-                        // 1. Active remote peer batch (R1/R2) — keep R0 prefetching in parallel!
-                        val curRemote = activeRemoteBatch
-                        if (curRemote != null && frameIdx >= curRemote.startFrame && frameIdx < curRemote.startFrame + curRemote.frameCount) {
-                            activeLocalBatch = null
-                            maybeScheduleLocalPrefetch()
-                            val tileIdx = frameIdx - curRemote.startFrame
-                            val uv = StudioTileAtlas.computeTileUvBounds(curRemote.slot.layout, tileIdx)
-                            drawQuad(inputTexId, curRemote.slot.oesTexId, curRemote.slot.stMatrix, uv, 1f)
-                            if (frameIdx == curRemote.startFrame + curRemote.frameCount - 1) {
-                                activeRemoteBatch = null
-                                remotePool?.onRemoteBatchConsumed(curRemote)
-                                recordSteadyBatchFinished(curRemote.frameCount, frameIdx)
-                            }
-                            return
-                        }
-
-                        // 2. Active local batch (R0) — verify planned timestamp for VFR safety.
-                        val curLocal = activeLocalBatch
-                        if (curLocal != null && frameIdx >= curLocal.startFrame && frameIdx < curLocal.startFrame + curLocal.frameCount) {
-                            val tileIdx = frameIdx - curLocal.startFrame
-                            if (matchesPlannedTime(curLocal, tileIdx, globalMsExact)) {
-                                if (tileIdx == 0) {
-                                    maybeScheduleLocalPrefetch()
-                                }
-                                val uv = StudioTileAtlas.computeTileUvBounds(atlasLayout, tileIdx)
-                                drawQuad(inputTexId, oesTexId, stMatrix, uv, 1f)
-                                if (tileIdx == curLocal.frameCount - 1) {
-                                    activeLocalBatch = null
-                                    if (curLocal.startFrame >= batch0EndFrame) {
-                                        recordSteadyBatchFinished(curLocal.frameCount, frameIdx)
-                                    } else {
-                                        steadyWindowStartNs = System.nanoTime()
-                                        steadyWindowFrames = 0
-                                    }
-                                }
-                                return
-                            }
-                            activeLocalBatch = null
-                        }
-
-                        // 3. Transition to next batch (remote work-stolen OR local prefetched OR synchronous fallback)
-                        val pendingRemote = remotePool?.findInFlightBatchStartingAt(frameIdx)
-                        if (pendingRemote != null && remotePool?.awaitAndLatchRemoteBatch(pendingRemote) == true) {
-                            activeLocalBatch = null
-                            maybeScheduleLocalPrefetch()
-                            val uv = StudioTileAtlas.computeTileUvBounds(pendingRemote.slot.layout, 0)
-                            drawQuad(inputTexId, pendingRemote.slot.oesTexId, pendingRemote.slot.stMatrix, uv, 1f)
-                            if (pendingRemote.frameCount > 1) {
-                                activeRemoteBatch = pendingRemote
-                            } else {
-                                remotePool?.onRemoteBatchConsumed(pendingRemote)
-                                recordSteadyBatchFinished(1, frameIdx)
-                            }
-                            return
-                        }
-
-                        val inflight = inFlightLocalBatch
-                        val nextLocal: LocalBatchState
-                        val inflightOffset = if (inflight != null) frameIdx - inflight.startFrame else -1
-                        if (
-                            inflight != null &&
-                            inflightOffset in 0 until inflight.frameCount &&
-                            matchesPlannedTime(inflight, inflightOffset, globalMsExact)
-                        ) {
-                            inFlightLocalBatch = null
-                            awaitAndLatchLocalBatch(inflight, waitBudgetMs = steadyOesWaitBudgetMs())
-                            nextLocal = inflight
-                        } else {
-                            var requeuedFuture = false
-                            if (inflight != null) {
-                                inFlightLocalBatch = null
-                                awaitAndLatchLocalBatch(inflight, waitBudgetMs = steadyOesWaitBudgetMs())
-                                if (inflight.startFrame > frameIdx) {
-                                    if (remotePool != null) {
-                                        remotePool?.requeueLocalBatch(inflight.startFrame, inflight.frameCount)
-                                    } else {
-                                        requeuedFuture = true
-                                    }
-                                }
-                            }
-                            val fallbackCount = remotePool?.maxLocalFallbackSpan(frameIdx, atlasLayout.batchSize)
-                                ?: if (effectiveTotalFrames > frameIdx) {
-                                    min(atlasLayout.batchSize, effectiveTotalFrames - frameIdx)
-                                } else {
-                                    1
-                                }
-                            val safeCount = fallbackCount.coerceAtLeast(1)
-                            if (remotePool == null) {
-                                nextLocalSeqCursor = if (requeuedFuture) {
-                                    frameIdx + safeCount
-                                } else {
-                                    maxOf(nextLocalSeqCursor, frameIdx + safeCount)
-                                }
-                            }
-                            val exactOverride = if (safeCount == 1 && !atlasLayout.isTiled) globalMsExact else null
-                            lastBatchKickNs = System.nanoTime()
-                            nextLocal = startLocalBatchAsync(
-                                startFrame = frameIdx,
-                                frameCount = safeCount,
-                                exactSingleMs = exactOverride,
-                                forceRepaint = false,
-                            )
-                            awaitAndLatchLocalBatch(nextLocal, waitBudgetMs = steadyOesWaitBudgetMs())
-                        }
-                        if (lastBatchKickNs > 0L) {
-                            boostSession.reportWorkDurationNs(
-                                (System.nanoTime() - lastBatchKickNs) / nextLocal.frameCount.coerceAtLeast(1).toLong(),
-                            )
-                        }
-                        activeLocalBatch = nextLocal
-                        val tileIdx = (frameIdx - nextLocal.startFrame).coerceIn(0, nextLocal.frameCount - 1)
-                        val uv = StudioTileAtlas.computeTileUvBounds(atlasLayout, tileIdx)
-                        if (tileIdx == 0 && nextLocal.frameCount > 1) {
-                            maybeScheduleLocalPrefetch()
-                        }
-                        drawQuad(inputTexId, oesTexId, stMatrix, uv, 1f)
-                        if (tileIdx == nextLocal.frameCount - 1) {
-                            activeLocalBatch = null
-                            if (nextLocal.startFrame >= batch0EndFrame) {
-                                recordSteadyBatchFinished(nextLocal.frameCount, frameIdx)
-                            }
-                            maybeScheduleLocalPrefetch()
+                    // 1. Active remote peer batch (R1/R2) — keep R0 prefetching in parallel!
+                    val curRemote = activeRemoteBatch
+                    if (curRemote != null && frameIdx >= curRemote.startFrame && frameIdx < curRemote.startFrame + curRemote.frameCount) {
+                        activeLocalBatch = null
+                        maybeScheduleLocalPrefetch()
+                        val tileIdx = frameIdx - curRemote.startFrame
+                        val uv = StudioTileAtlas.computeTileUvBounds(curRemote.slot.layout, tileIdx)
+                        drawQuad(inputTexId, curRemote.slot.oesTexId, curRemote.slot.stMatrix, uv, 1f)
+                        if (frameIdx == curRemote.startFrame + curRemote.frameCount - 1) {
+                            activeRemoteBatch = null
+                            remotePool?.onRemoteBatchConsumed(curRemote)
+                            recordSteadyBatchFinished(curRemote.frameCount, frameIdx)
                         }
                         return
                     }
 
-                    if (!useBitmapAlphaOverlay && transparentBackground && !staticSinglePaint) {
-                        // Branch B: Hardware transparent <video> + HTML overlay.
-                        // Never predict integer ir.fps timestamps here; use ObservedCadencePredictor
-                        // with strict VFR/static/miss circuit breakers so zero frames are double-rendered.
-                        val cur0 = activeLocalBatch
-                        if (cur0 != null) {
-                            activeLocalBatch = null
-                            if (abs(globalMsExact - cur0.batchTimesMs[0]) <= 0.5) {
-                                lastOverlayRenderedMs = globalMsExact
-                                cadencePredictor.recordFrame(globalMsExact, 0.0, unchanged = true)
-                                drawQuad(inputTexId, oesTexId, stMatrix, fullUvBounds, 1f)
-                                return
+                    // 2. Active local batch (R0) — verify planned timestamp for VFR safety.
+                    val curLocal = activeLocalBatch
+                    if (curLocal != null && frameIdx >= curLocal.startFrame && frameIdx < curLocal.startFrame + curLocal.frameCount) {
+                        val tileIdx = frameIdx - curLocal.startFrame
+                        if (matchesPlannedTime(curLocal, tileIdx, globalMsExact)) {
+                            if (tileIdx == 0) {
+                                maybeScheduleLocalPrefetch()
                             }
+                            val uv = StudioTileAtlas.computeTileUvBounds(atlasLayout, tileIdx)
+                            drawQuad(inputTexId, oesTexId, stMatrix, uv, 1f)
+                            if (tileIdx == curLocal.frameCount - 1) {
+                                activeLocalBatch = null
+                                if (curLocal.startFrame >= batch0EndFrame) {
+                                    recordSteadyBatchFinished(curLocal.frameCount, frameIdx)
+                                } else {
+                                    steadyWindowStartNs = System.nanoTime()
+                                    steadyWindowFrames = 0
+                                }
+                            }
+                            return
                         }
+                        activeLocalBatch = null
+                    }
 
-                        var missedPrefetch = false
-                        val inflight = inFlightLocalBatch
+                    // 3. Transition to next batch (remote work-stolen OR local prefetched OR synchronous fallback)
+                    val pendingRemote = remotePool?.findInFlightBatchStartingAt(frameIdx)
+                    if (pendingRemote != null && remotePool?.awaitAndLatchRemoteBatch(pendingRemote) == true) {
+                        activeLocalBatch = null
+                        maybeScheduleLocalPrefetch()
+                        val uv = StudioTileAtlas.computeTileUvBounds(pendingRemote.slot.layout, 0)
+                        drawQuad(inputTexId, pendingRemote.slot.oesTexId, pendingRemote.slot.stMatrix, uv, 1f)
+                        if (pendingRemote.frameCount > 1) {
+                            activeRemoteBatch = pendingRemote
+                        } else {
+                            remotePool?.onRemoteBatchConsumed(pendingRemote)
+                            recordSteadyBatchFinished(1, frameIdx)
+                        }
+                        return
+                    }
+
+                    val inflight = inFlightLocalBatch
+                    val nextLocal: LocalBatchState
+                    val inflightOffset = if (inflight != null) frameIdx - inflight.startFrame else -1
+                    if (
+                        inflight != null &&
+                        inflightOffset in 0 until inflight.frameCount &&
+                        matchesPlannedTime(inflight, inflightOffset, globalMsExact)
+                    ) {
+                        inFlightLocalBatch = null
+                        awaitAndLatchLocalBatch(inflight, waitBudgetMs = steadyOesWaitBudgetMs())
+                        nextLocal = inflight
+                    } else {
+                        var requeuedFuture = false
                         if (inflight != null) {
                             inFlightLocalBatch = null
-                            if (cadencePredictor.matchesPrediction(globalMsExact, inflight.batchTimesMs[0])) {
-                                cadencePredictor.onPrefetchHit()
-                                val t0 = System.nanoTime()
-                                awaitAndLatchLocalBatch(inflight, waitBudgetMs = steadyOesWaitBudgetMs())
-                                val dtMs = (System.nanoTime() - t0).toDouble() / 1_000_000.0
-                                if (!inflight.unchanged && lastBatchKickNs > 0L) {
-                                    boostSession.reportWorkDurationNs(System.nanoTime() - lastBatchKickNs)
+                            awaitAndLatchLocalBatch(inflight, waitBudgetMs = steadyOesWaitBudgetMs())
+                            if (inflight.startFrame > frameIdx) {
+                                if (remotePool != null) {
+                                    remotePool?.requeueLocalBatch(inflight.startFrame, inflight.frameCount)
+                                } else {
+                                    requeuedFuture = true
                                 }
-                                lastOverlayRenderedMs = globalMsExact
-                                cadencePredictor.recordFrame(
-                                    globalMsExact = globalMsExact,
-                                    renderDurationMs = if (inflight.unchanged) 0.0 else dtMs,
-                                    unchanged = inflight.unchanged,
-                                )
-                                drawQuad(inputTexId, oesTexId, stMatrix, fullUvBounds, 1f)
-                                if (!inflight.unchanged) {
-                                    cadencePredictor.predictNextTargetMs(globalMsExact)?.let { nextMs ->
-                                        lastBatchKickNs = System.nanoTime()
-                                        inFlightLocalBatch = startLocalBatchAsync(
-                                            startFrame = 0,
-                                            frameCount = 1,
-                                            exactSingleMs = nextMs,
-                                            forceRepaint = false,
-                                        )
-                                    }
-                                }
-                                return
-                            } else {
-                                missedPrefetch = true
-                                cadencePredictor.onPrefetchMiss()
-                                // Drain cleanly so WebView JS queue stays serialized before exact-timestamp seek.
-                                awaitAndLatchLocalBatch(inflight, waitBudgetMs = steadyOesWaitBudgetMs())
                             }
                         }
+                        val fallbackCount = remotePool?.maxLocalFallbackSpan(frameIdx, atlasLayout.batchSize)
+                            ?: if (effectiveTotalFrames > frameIdx) {
+                                min(atlasLayout.batchSize, effectiveTotalFrames - frameIdx)
+                            } else {
+                                1
+                            }
+                        val safeCount = fallbackCount.coerceAtLeast(1)
+                        if (remotePool == null) {
+                            nextLocalSeqCursor = if (requeuedFuture) {
+                                frameIdx + safeCount
+                            } else {
+                                maxOf(nextLocalSeqCursor, frameIdx + safeCount)
+                            }
+                        }
+                        val exactOverride = if (safeCount == 1 && !atlasLayout.isTiled) globalMsExact else null
+                        lastBatchKickNs = System.nanoTime()
+                        nextLocal = startLocalBatchAsync(
+                            startFrame = frameIdx,
+                            frameCount = safeCount,
+                            exactSingleMs = exactOverride,
+                            forceRepaint = false,
+                        )
+                        awaitAndLatchLocalBatch(nextLocal, waitBudgetMs = steadyOesWaitBudgetMs())
+                    }
+                    if (lastBatchKickNs > 0L) {
+                        boostSession.reportWorkDurationNs(
+                            (System.nanoTime() - lastBatchKickNs) / nextLocal.frameCount.coerceAtLeast(1).toLong(),
+                        )
+                    }
+                    activeLocalBatch = nextLocal
+                    val tileIdx = (frameIdx - nextLocal.startFrame).coerceIn(0, nextLocal.frameCount - 1)
+                    val uv = StudioTileAtlas.computeTileUvBounds(atlasLayout, tileIdx)
+                    if (tileIdx == 0 && nextLocal.frameCount > 1) {
+                        maybeScheduleLocalPrefetch()
+                    }
+                    drawQuad(inputTexId, oesTexId, stMatrix, uv, 1f)
+                    if (tileIdx == nextLocal.frameCount - 1) {
+                        activeLocalBatch = null
+                        if (nextLocal.startFrame >= batch0EndFrame) {
+                            recordSteadyBatchFinished(nextLocal.frameCount, frameIdx)
+                        }
+                        maybeScheduleLocalPrefetch()
+                    }
+                }
 
-                        if (hasRenderedOverlayFrame && !lastOverlayRenderedMs.isNaN() && abs(globalMsExact - lastOverlayRenderedMs) <= 0.05) {
+                // Branch 2B: Hardware transparent <video> + HTML overlay (isolated state + observed-dt prefetch).
+                private fun drawTransparentVideoOverlayFrame(
+                    inputTexId: Int,
+                    globalMsExact: Double,
+                ) {
+                    val cur0 = overlayPrimeBatch
+                    if (cur0 != null) {
+                        overlayPrimeBatch = null
+                        if (abs(globalMsExact - cur0.batchTimesMs[0]) <= 0.5) {
+                            lastOverlayRenderedMs = globalMsExact
+                            cadencePredictor.recordFrame(globalMsExact, 0.0, unchanged = true)
                             drawQuad(inputTexId, oesTexId, stMatrix, fullUvBounds, 1f)
                             return
                         }
+                    }
 
-                        oesSync.drainPending {
-                            runCatching { surfaceTexture.updateTexImage() }
-                        }
-                        val startNs = System.nanoTime()
-                        val batch = startLocalBatchAsync(
-                            startFrame = 0,
-                            frameCount = 1,
-                            exactSingleMs = globalMsExact,
-                            forceRepaint = false,
-                        )
-                        awaitAndLatchLocalBatch(batch, waitBudgetMs = steadyOesWaitBudgetMs())
-                        val elapsedNs = System.nanoTime() - startNs
-                        val elapsedMs = elapsedNs.toDouble() / 1_000_000.0
-                        if (!batch.unchanged) {
-                            boostSession.reportWorkDurationNs(elapsedNs)
-                        }
-                        lastOverlayRenderedMs = globalMsExact
-                        cadencePredictor.recordFrame(
-                            globalMsExact = globalMsExact,
-                            renderDurationMs = if (batch.unchanged) 0.0 else elapsedMs,
-                            unchanged = batch.unchanged,
-                        )
-                        drawQuad(inputTexId, oesTexId, stMatrix, fullUvBounds, 1f)
-                        if (!batch.unchanged && !missedPrefetch) {
-                            cadencePredictor.predictNextTargetMs(globalMsExact)?.let { nextMs ->
-                                lastBatchKickNs = System.nanoTime()
-                                inFlightLocalBatch = startLocalBatchAsync(
-                                    startFrame = 0,
-                                    frameCount = 1,
-                                    exactSingleMs = nextMs,
-                                    forceRepaint = false,
-                                )
+                    var missedPrefetch = false
+                    val inflight = inFlightOverlayPrefetch
+                    if (inflight != null) {
+                        inFlightOverlayPrefetch = null
+                        if (cadencePredictor.matchesPrediction(globalMsExact, inflight.batchTimesMs[0])) {
+                            cadencePredictor.onPrefetchHit()
+                            val t0 = System.nanoTime()
+                            awaitAndLatchLocalBatch(inflight, waitBudgetMs = steadyOesWaitBudgetMs())
+                            val finishNs = System.nanoTime()
+                            // Measure total end-to-end render time from prefetch kick, not just leftover wait time.
+                            val totalRenderNs = if (overlayKickNs > 0L) {
+                                (finishNs - overlayKickNs).coerceAtLeast(0L)
+                            } else {
+                                (finishNs - t0).coerceAtLeast(0L)
                             }
+                            val totalRenderMs = totalRenderNs.toDouble() / 1_000_000.0
+                            if (!inflight.unchanged) {
+                                boostSession.reportWorkDurationNs(totalRenderNs)
+                            }
+                            lastOverlayRenderedMs = globalMsExact
+                            cadencePredictor.recordFrame(
+                                globalMsExact = globalMsExact,
+                                renderDurationMs = if (inflight.unchanged) 0.0 else totalRenderMs,
+                                unchanged = inflight.unchanged,
+                            )
+                            drawQuad(inputTexId, oesTexId, stMatrix, fullUvBounds, 1f)
+                            if (!inflight.unchanged) {
+                                cadencePredictor.predictNextTargetMs(globalMsExact)?.let { nextMs ->
+                                    overlayKickNs = System.nanoTime()
+                                    inFlightOverlayPrefetch = startLocalBatchAsync(
+                                        startFrame = 0,
+                                        frameCount = 1,
+                                        exactSingleMs = nextMs,
+                                        forceRepaint = false,
+                                    )
+                                }
+                            }
+                            return
+                        } else {
+                            missedPrefetch = true
+                            cadencePredictor.onPrefetchMiss()
+                            // Drain cleanly so WebView JS queue stays serialized before exact-timestamp seek.
+                            awaitAndLatchLocalBatch(inflight, waitBudgetMs = steadyOesWaitBudgetMs())
                         }
+                    }
+
+                    if (hasRenderedOverlayFrame && !lastOverlayRenderedMs.isNaN() && abs(globalMsExact - lastOverlayRenderedMs) <= 0.05) {
+                        drawQuad(inputTexId, oesTexId, stMatrix, fullUvBounds, 1f)
                         return
                     }
 
-                    // Software bitmap / staticSinglePaint path
+                    oesSync.drainPending {
+                        runCatching { surfaceTexture.updateTexImage() }
+                    }
+                    val startNs = System.nanoTime()
+                    val batch = startLocalBatchAsync(
+                        startFrame = 0,
+                        frameCount = 1,
+                        exactSingleMs = globalMsExact,
+                        forceRepaint = false,
+                    )
+                    awaitAndLatchLocalBatch(batch, waitBudgetMs = steadyOesWaitBudgetMs())
+                    val elapsedNs = System.nanoTime() - startNs
+                    val elapsedMs = elapsedNs.toDouble() / 1_000_000.0
+                    if (!batch.unchanged) {
+                        boostSession.reportWorkDurationNs(elapsedNs)
+                    }
+                    lastOverlayRenderedMs = globalMsExact
+                    cadencePredictor.recordFrame(
+                        globalMsExact = globalMsExact,
+                        renderDurationMs = if (batch.unchanged) 0.0 else elapsedMs,
+                        unchanged = batch.unchanged,
+                    )
+                    drawQuad(inputTexId, oesTexId, stMatrix, fullUvBounds, 1f)
+                    if (!batch.unchanged && !missedPrefetch) {
+                        cadencePredictor.predictNextTargetMs(globalMsExact)?.let { nextMs ->
+                            overlayKickNs = System.nanoTime()
+                            inFlightOverlayPrefetch = startLocalBatchAsync(
+                                startFrame = 0,
+                                frameCount = 1,
+                                exactSingleMs = nextMs,
+                                forceRepaint = false,
+                            )
+                        }
+                    }
+                }
+
+                // Branch 2C: Software bitmap alpha overlay or static single-paint path.
+                private fun drawSoftwareOrStaticFrame(
+                    inputTexId: Int,
+                    localMs: Long,
+                    globalMsExact: Double,
+                ) {
                     if (staticSinglePaint) {
                         if (!staticPainted) {
                             waitJsFrame(globalMsExact)

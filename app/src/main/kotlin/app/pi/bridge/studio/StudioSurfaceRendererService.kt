@@ -33,7 +33,7 @@ import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Isolated pure-renderer Service hosting a hardware-accelerated System [WebView] inside a
- * `TYPE_PRIVATE_PRESENTATION` [Presentation] backed by a cross-process [Surface] received from
+ * standard [Presentation] backed by a cross-process [Surface] received from
  * the main process's single Media3 encoder pipeline.
  *
  * Strictly render-only:
@@ -449,15 +449,20 @@ abstract class StudioSurfaceRendererService(
 
     private fun buildSeekScript(timesMs: DoubleArray, forceRepaint: Boolean): String {
         val forceLit = if (forceRepaint) "true" else "false"
+        val nudge = if (forceRepaint) {
+            "if(window.__piStudioNudgeCompositor)window.__piStudioNudgeCompositor();"
+        } else {
+            ""
+        }
         return if (atlasLayout.isTiled) {
             val arrLit = timesMs.joinToString(prefix = "[", postfix = "]", separator = ",") {
                 String.format(Locale.US, "%.3f", it)
             }
-            "(function(){if(window.__piStudioNudgeCompositor)window.__piStudioNudgeCompositor();return window.__piStudioSeekBatch?window.__piStudioSeekBatch($arrLit,$forceLit):'0';})()"
+            "(function(){${nudge}return window.__piStudioSeekBatch?window.__piStudioSeekBatch($arrLit,$forceLit):'0';})()"
         } else {
             val t = if (timesMs.isNotEmpty()) timesMs[0] else 0.0
             val tLit = String.format(Locale.US, "%.3f", t)
-            "(function(){if(window.__piStudioNudgeCompositor)window.__piStudioNudgeCompositor();return window.__piStudioSeek?window.__piStudioSeek($tLit,$forceLit):'1';})()"
+            "(function(){${nudge}return window.__piStudioSeek?window.__piStudioSeek($tLit,$forceLit):'1';})()"
         }
     }
 

@@ -216,6 +216,13 @@ internal class ClosedLoopScaler(
             return ScalingAction.HOLD
         }
 
+        // Actively shed remote peers if live RAM or thermal headroom drops mid-render.
+        if (input.activeRemoteNodes > 0 && input.safeRamExtraNodes < input.activeRemoteNodes) {
+            hardwareSaturated = true
+            baselineMsBeforeScale = 0.0
+            return ScalingAction.RETIRE_LAST
+        }
+
         // Closed-loop post-scale check once the newly added node has settled for >= 3 windows.
         if (input.activeRemoteNodes > 0 && baselineMsBeforeScale > 0.0 && batchesSinceLastScale >= 3) {
             val gain = baselineMsBeforeScale / input.ewmaMsPerFrame

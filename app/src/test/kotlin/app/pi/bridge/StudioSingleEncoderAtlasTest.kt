@@ -2,6 +2,7 @@ package app.pi.bridge
 
 import android.graphics.Color
 import app.pi.bridge.studio.ClosedLoopScaler
+import app.pi.bridge.studio.ObservedCadencePredictor
 import app.pi.bridge.studio.PeerFrameScheduler
 import app.pi.bridge.studio.StudioGpuEffects
 import app.pi.bridge.studio.StudioRenderBoost
@@ -262,6 +263,20 @@ class StudioSingleEncoderAtlasTest {
             ClosedLoopScaler.ScalingAction.HOLD,
             retire.evaluate(ClosedLoopScaler.ScalingInput(32.6, 0, 0, 2, 2, remainingFrames = 480)),
         )
+
+        // 6. Mid-render thermal/RAM drop actively sheds remote peers even before 3 settled batches
+        val shed = ClosedLoopScaler()
+        assertEquals(
+            ClosedLoopScaler.ScalingAction.RETIRE_LAST,
+            shed.evaluate(ClosedLoopScaler.ScalingInput(24.0, activeRemoteNodes = 2, pendingRemoteNodes = 0, maxRemoteNodes = 2, safeRamExtraNodes = 1, remainingFrames = 300)),
+        )
+        assertTrue(shed.hardwareSaturated)
+        val shedAll = ClosedLoopScaler()
+        assertEquals(
+            ClosedLoopScaler.ScalingAction.RETIRE_LAST,
+            shedAll.evaluate(ClosedLoopScaler.ScalingInput(24.0, activeRemoteNodes = 1, pendingRemoteNodes = 0, maxRemoteNodes = 2, safeRamExtraNodes = 0, remainingFrames = 300)),
+        )
+        assertTrue(shedAll.hardwareSaturated)
     }
 
     @Test
@@ -313,7 +328,7 @@ class StudioSingleEncoderAtlasTest {
     @Test
     fun `ObservedCadencePredictor guards VFR and static overlays while locking onto constant 29_97 and 59_94 cadence`() {
         // 1. VFR jitter must never arm prefetch
-        val vfr = StudioGpuEffects.ObservedCadencePredictor()
+        val vfr = ObservedCadencePredictor()
         val vfrPts = doubleArrayOf(0.0, 33.0, 74.0, 101.0, 148.0, 179.0, 224.0)
         for (t in vfrPts) {
             vfr.recordFrame(t, renderDurationMs = 15.0, unchanged = false)
@@ -321,15 +336,15 @@ class StudioSingleEncoderAtlasTest {
         }
 
         // 2. Static '3' unchanged overlay frames must keep prefetch OFF even on exact CFR
-        val staticOv = StudioGpuEffects.ObservedCadencePredictor()
+        val staticOv = ObservedCadencePredictor()
         for (i in 0..8) {
             val t = i * 33.367
             staticOv.recordFrame(t, renderDurationMs = 0.0, unchanged = true)
             assertNull("Static overlay must not arm prefetch at i=$i", staticOv.predictNextTargetMs(t))
         }
 
-        // 3. Animating 29.97fps overlay locks onto ~33.367ms observed dt
-        val ntsc30 = StudioGpuEffects.ObservedCadencePredictor()
+        // 3. Animating 29.97fps overlay locks onto ~33.367ms observed dt and stays continuously armed
+        val ntsc30 = ObservedCadencePredictor()
         val dt30 = 1001.0 / 30.0
         for (i in 0..4) {
             ntsc30.recordFrame(i * dt30, renderDurationMs = 12.0, unchanged = false)
@@ -338,9 +353,20 @@ class StudioSingleEncoderAtlasTest {
         assertTrue("Expected 29.97fps prediction near ${5 * dt30} (got $pred30)", pred30 != null && kotlin.math.abs(pred30 - 5 * dt30) < 0.5)
         assertTrue(ntsc30.matchesPrediction(5 * dt30, pred30!!))
         assertFalse(ntsc30.matchesPrediction(5 * dt30 + 10.0, pred30))
+        var nextPred = pred30
+        for (i in 5..19) {
+            val actualMs = i * dt30
+            assertTrue("Expected hit at i=$i", ntsc30.matchesPrediction(actualMs, nextPred))
+            ntsc30.onPrefetchHit()
+            // Feed true total render duration (12.0ms), NOT leftover wait time (~1ms)
+            ntsc30.recordFrame(actualMs, renderDurationMs = 12.0, unchanged = false)
+            val p = ntsc30.predictNextTargetMs(actualMs)
+            assertTrue("Expected predictor to stay continuously armed at i=$i", p != null)
+            nextPred = p!!
+        }
 
         // 4. Animating 59.94fps overlay locks onto ~16.683ms observed dt
-        val ntsc60 = StudioGpuEffects.ObservedCadencePredictor()
+        val ntsc60 = ObservedCadencePredictor()
         val dt60 = 1001.0 / 60.0
         for (i in 0..4) {
             ntsc60.recordFrame(i * dt60, renderDurationMs = 8.0, unchanged = false)
@@ -350,7 +376,7 @@ class StudioSingleEncoderAtlasTest {
         assertTrue(ntsc60.matchesPrediction(5 * dt60, pred60!!))
 
         // 5. Repeated misses trigger cooldown and permanent circuit breaker
-        val breaker = StudioGpuEffects.ObservedCadencePredictor()
+        val breaker = ObservedCadencePredictor()
         for (i in 0..4) {
             breaker.recordFrame(i * 33.333, renderDurationMs = 14.0, unchanged = false)
         }
