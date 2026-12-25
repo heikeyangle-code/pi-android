@@ -301,12 +301,15 @@ internal object StudioMedia3Pipeline {
         segmentOffsetMs: Long = 0L,
         segmentDurationMs: Long = ir.durationMs,
         forceNoPassthrough: Boolean = false,
+        omitAudio: Boolean = false,
+        startFrame: Int = 0,
+        requireHardwarePresentation: Boolean = false,
     ): Composition {
         val sequences = ArrayList<EditedMediaItemSequence>()
         val isPassthrough = !forceNoPassthrough &&
             plan.tier == StudioTimelineIr.RenderTier.TIER_0_PASSTHROUGH &&
             frameTap == null
-        val applyAudioEffects = !plan.passthrough.canTransmuxAudio || !isPassthrough
+        val applyAudioEffects = !omitAudio && (!plan.passthrough.canTransmuxAudio || !isPassthrough)
 
         fun buildEditedVideoClip(
             clip: StudioTimelineIr.VideoClipIr,
@@ -581,7 +584,9 @@ internal object StudioMedia3Pipeline {
             }
         }
 
-        appendAudioTrackSequences(context, ir, baseDir, sequences)
+        if (!omitAudio) {
+            appendAudioTrackSequences(context, ir, baseDir, sequences)
+        }
 
         if (sequences.isEmpty()) {
             throw DeviceActionException(
@@ -696,6 +701,9 @@ internal object StudioMedia3Pipeline {
                             staticFadeInMs = 0L,
                             staticFadeOutMs = 0L,
                             transparentBackground = ir.videoClips.isNotEmpty(),
+                            fps = ir.fps,
+                            startFrame = startFrame,
+                            requireHardwarePresentation = requireHardwarePresentation,
                         ),
                     )
                 }
@@ -833,6 +841,8 @@ internal object StudioMedia3Pipeline {
         progressMax: Int,
         bitrateOverrideBps: Int? = null,
         resumeFromFile: File? = null,
+        forceNoBFrames: Boolean = false,
+        omitAudio: Boolean = false,
     ) {
         val mainHandler = Handler(Looper.getMainLooper())
         val doneLatch = CountDownLatch(1)
@@ -905,28 +915,22 @@ internal object StudioMedia3Pipeline {
                         },
                     )
 
-                val forceAudioReencode = ir.targetSizeMb != null
+                val forceAudioReencode = !omitAudio && ir.targetSizeMb != null
                 if (!container.isAudioOnly && resolvedVideoMime != null && !isPassthrough) {
                     builder.setVideoMimeType(resolvedVideoMime)
                 }
-                if (resolvedAudioMime != null && (!plan.passthrough.canTransmuxAudio || forceAudioReencode)) {
+                if (!omitAudio && resolvedAudioMime != null && (!plan.passthrough.canTransmuxAudio || forceAudioReencode)) {
                     builder.setAudioMimeType(resolvedAudioMime)
                 }
 
-                val hasAudio = hasOutputAudio(ir, plan)
-                val needAudioEncoderSettings = !plan.passthrough.canTransmuxAudio || forceAudioReencode
+                val hasAudio = !omitAudio && hasOutputAudio(ir, plan)
+                val needAudioEncoderSettings = !omitAudio && (!plan.passthrough.canTransmuxAudio || forceAudioReencode)
                 if (!isPassthrough || needAudioEncoderSettings) {
-                    val useCodecDbLiteBitrate = !isPassthrough &&
-                        !container.isAudioOnly &&
-                        bitrateOverrideBps == null &&
-                        ir.bitrate <= 0 &&
-                        ir.targetSizeMb == null &&
-                        ir.quality.equals("balanced", ignoreCase = true)
                     val encBuilder = DefaultEncoderFactory.Builder(context)
                         .setEnableFallback(true)
                         .setEnableFormatFallback(true)
                         .setEnableCodecDbLite(true)
-                        .setEnableCodecDbLiteBitrate(useCodecDbLiteBitrate)
+                        .setEnableCodecDbLiteBitrate(false)
                     val aBps = StudioSmartPlanner.resolveEffectiveAudioBitrate(
                         explicitAudioBitrate = ir.audioBitrate,
                         targetSizeMb = ir.targetSizeMb,
@@ -935,23 +939,22 @@ internal object StudioMedia3Pipeline {
                     )
                     if (!isPassthrough && !container.isAudioOnly) {
                         val iFrameSec = ir.iFrameIntervalSec ?: if (ir.targetSizeMb != null) 4.0f else 2.0f
+                        val targetBps = bitrateOverrideBps ?: StudioSmartPlanner.resolveTargetBitrate(
+                            width = ir.width,
+                            height = ir.height,
+                            fps = ir.fps,
+                            quality = ir.quality,
+                            explicitBitrate = ir.bitrate,
+                            targetSizeMb = ir.targetSizeMb,
+                            durationMs = ir.durationMs,
+                            audioBitrate = aBps,
+                            hasAudio = hasAudio,
+                        )
                         val vSettingsBuilder = VideoEncoderSettings.Builder()
                             .setiFrameIntervalSeconds(iFrameSec)
-                        if (!useCodecDbLiteBitrate) {
-                            val targetBps = bitrateOverrideBps ?: StudioSmartPlanner.resolveTargetBitrate(
-                                width = ir.width,
-                                height = ir.height,
-                                fps = ir.fps,
-                                quality = ir.quality,
-                                explicitBitrate = ir.bitrate,
-                                targetSizeMb = ir.targetSizeMb,
-                                durationMs = ir.durationMs,
-                                audioBitrate = aBps,
-                                hasAudio = hasAudio,
-                            )
-                            vSettingsBuilder.setBitrate(targetBps)
-                        }
-                        ir.maxBFrames?.let { vSettingsBuilder.setMaxBFrames(it) }
+                            .setBitrate(targetBps)
+                        val effMaxBFrames = ir.maxBFrames ?: if (forceNoBFrames) 0 else null
+                        effMaxBFrames?.let { vSettingsBuilder.setMaxBFrames(it) }
                         if (ir.targetSizeMb != null && isCbrBitrateModeSupported(resolvedVideoMime ?: "video/avc")) {
                             vSettingsBuilder.setBitrateMode(MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR)
                         }

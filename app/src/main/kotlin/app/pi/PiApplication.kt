@@ -33,6 +33,7 @@ class PiApplication : Application() {
     override fun onCreate() {
         super.onCreate()
         instance = this
+        if (app.pi.bridge.studio.StudioChunkWorkerInit.initIfWorkerProcess(this)) return
         PiActivityTracker.install(this)
         PiCrashStore.installUncaughtExceptionHandler(this)
         // PiLocale.init() invokes the callback once synchronously when ready.

@@ -753,19 +753,58 @@ object PiStudioEngine {
 
                     val runtimeWarnings = ArrayList<String>()
                     job.updateProgress(5, plan.tier.id)
-                    val capturedVerify = executeSinglePassRender(
-                        context = appContext,
-                        ir = ir,
-                        plan = plan,
-                        baseDir = compiled.baseDir,
+                    val requestedWorkers = spec.optInt("parallelWorkers", 0)
+                    val deterministic = spec.optBoolean("deterministic", true) && !spec.optBoolean("disableParallel", false)
+                    val (availRam, isLowMem) = StudioChunkParallelizer.queryMemorySnapshot(appContext)
+                    val targetWorkers = StudioChunkParallelizer.selectWorkerCount(
+                        tier = plan.tier,
+                        width = ir.width,
+                        height = ir.height,
+                        fps = ir.fps,
+                        durationMs = ir.durationMs,
+                        hasVideoClips = ir.videoClips.isNotEmpty(),
                         container = container,
-                        outFile = outFile,
-                        verifyTimesMs = verifyTimesMs,
-                        job = job,
-                        tempFiles = tempFiles,
-                        runtimeWarnings = runtimeWarnings,
+                        hasTargetSizeBudget = ir.targetSizeMb != null,
+                        hasResumeSource = !ir.resumeFromPath.isNullOrBlank(),
+                        deterministic = deterministic,
+                        htmlHasNonDeterministicHint = StudioChunkParallelizer.htmlHasNonDeterministicHint(ir.assembledHtml),
+                        requestedWorkers = requestedWorkers,
+                        availableRamBytes = availRam,
+                        isLowMemory = isLowMem,
                     )
-                    val workersUsed = 1
+                    val capturedVerify: List<StudioGpuEffects.InPipelineFrameTapEffect.CapturedFrame>
+                    val workersUsed: Int
+                    if (targetWorkers > 1) {
+                        capturedVerify = StudioChunkParallelizer.renderParallel(
+                            context = appContext,
+                            spec = spec,
+                            ir = ir,
+                            plan = plan,
+                            baseDir = compiled.baseDir,
+                            capturedCwd = capturedCwd,
+                            previewMode = previewMode,
+                            workerCount = targetWorkers,
+                            outFile = outFile,
+                            verifyTimesMs = verifyTimesMs,
+                            job = job,
+                            runtimeWarnings = runtimeWarnings,
+                        )
+                        workersUsed = targetWorkers
+                    } else {
+                        capturedVerify = executeSinglePassRender(
+                            context = appContext,
+                            ir = ir,
+                            plan = plan,
+                            baseDir = compiled.baseDir,
+                            container = container,
+                            outFile = outFile,
+                            verifyTimesMs = verifyTimesMs,
+                            job = job,
+                            tempFiles = tempFiles,
+                            runtimeWarnings = runtimeWarnings,
+                        )
+                        workersUsed = 1
+                    }
 
                     if (useCache && container == PiMuxerFactory.OutputContainer.MP4 && outFile.isFile && outFile.length() > 1024L) {
                         StudioSegmentCache.store(appContext, plan.segmentFingerprint, outFile)
@@ -806,6 +845,55 @@ object PiStudioEngine {
             .put("tier", plan.tier.id)
             .put("outputPath", MediaPathResolver.toGuestPath(appContext, outFile))
             .put("plan", plan.toJson())
+    }
+
+    internal fun executeChunkRender(
+        context: Context,
+        ir: StudioTimelineIr.TimelineIr,
+        plan: StudioSmartPlanner.ExecutionPlan,
+        baseDir: File?,
+        outFile: File,
+        startFrame: Int,
+        frameCount: Int,
+        offsetMs: Long,
+        durationMs: Long,
+        requireHardwarePresentation: Boolean,
+        job: MediaJobManager.JobHandle,
+    ) {
+        val tempFiles = Collections.synchronizedList(ArrayList<File>())
+        try {
+            val composition = StudioMedia3Pipeline.buildMedia3Composition(
+                context = context,
+                ir = ir,
+                plan = plan,
+                baseDir = baseDir,
+                container = PiMuxerFactory.OutputContainer.MP4,
+                tempFiles = tempFiles,
+                frameTap = null,
+                segmentOffsetMs = offsetMs,
+                segmentDurationMs = durationMs.coerceAtLeast(100L),
+                forceNoPassthrough = true,
+                omitAudio = true,
+                startFrame = startFrame,
+                requireHardwarePresentation = requireHardwarePresentation,
+            )
+            StudioMedia3Pipeline.runTransformerSync(
+                context = context,
+                composition = composition,
+                ir = ir,
+                plan = plan,
+                container = PiMuxerFactory.OutputContainer.MP4,
+                outFile = outFile,
+                job = job,
+                progressMin = 5,
+                progressMax = 96,
+                forceNoBFrames = true,
+                omitAudio = true,
+            )
+        } finally {
+            val snapshot = synchronized(tempFiles) { ArrayList(tempFiles) }
+            for (f in snapshot) runCatching { if (f.exists()) f.delete() }
+        }
     }
 
     private fun executeSinglePassRender(

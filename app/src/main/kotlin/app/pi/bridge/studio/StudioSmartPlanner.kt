@@ -605,8 +605,22 @@ object StudioSmartPlanner {
         val tier = selectTier(ir, passthrough)
         val fingerprint = computeInputFingerprint(context, ir, baseDir)
         val cacheHit = StudioSegmentCache.lookup(context, fingerprint) != null
-        val targetMime = ir.videoMime ?: "video/avc"
-        val workers = recommendParallelWorkers(targetMime, ir.width, ir.height, ir.durationMs, tier)
+        val (availRam, isLowMem) = StudioChunkParallelizer.queryMemorySnapshot(context)
+        val resolvedContainer = app.pi.bridge.media.PiMuxerFactory.resolveContainer(ir.container, null)
+        val workers = StudioChunkParallelizer.selectWorkerCount(
+            tier = tier,
+            width = ir.width,
+            height = ir.height,
+            fps = ir.fps,
+            durationMs = ir.durationMs,
+            hasVideoClips = ir.videoClips.isNotEmpty(),
+            container = resolvedContainer,
+            hasTargetSizeBudget = ir.targetSizeMb != null,
+            hasResumeSource = !ir.resumeFromPath.isNullOrBlank(),
+            htmlHasNonDeterministicHint = StudioChunkParallelizer.htmlHasNonDeterministicHint(ir.assembledHtml),
+            availableRamBytes = availRam,
+            isLowMemory = isLowMem,
+        )
         if (tier == StudioTimelineIr.RenderTier.TIER_1_MEDIA3_HARDWARE && ir.htmlIsStaticPromotable) {
             warnings.add("已自动提升静态 HTML 为 Tier-1 单次绘制 GPU 纹理（零逐帧 WebView 重绘）。")
         }
@@ -708,11 +722,13 @@ object StudioSmartPlanner {
         }
         val pixelsPerSec = width.toDouble() * height.toDouble() * fps.coerceAtLeast(15).toDouble()
         val bpp = when (quality.lowercase()) {
-            "fast", "draft", "preview" -> 0.075
-            "high", "studio", "master" -> 0.165
-            else -> 0.115
+            "fast", "draft", "preview" -> 0.080
+            "balanced" -> 0.130
+            "high" -> 0.180
+            "master", "studio" -> 0.240
+            else -> 0.180
         }
-        return (pixelsPerSec * bpp).roundToInt().coerceIn(800_000, 50_000_000)
+        return (pixelsPerSec * bpp).roundToInt().coerceIn(800_000, 60_000_000)
     }
 
     /**

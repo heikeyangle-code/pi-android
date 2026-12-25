@@ -132,6 +132,20 @@
                 android:value="Runs a local AI coding agent (pi) whose tool calls and media renders run while backgrounded" />
         </service>
 
+        <!-- Isolated hardware WebView chunk workers for parallel Tier-2 pure-HTML renders. -->
+        <service
+            android:name=".bridge.studio.StudioChunkWorkerService1"
+            android:exported="false"
+            android:process=":studio_chunk_1" />
+        <service
+            android:name=".bridge.studio.StudioChunkWorkerService2"
+            android:exported="false"
+            android:process=":studio_chunk_2" />
+        <service
+            android:name=".bridge.studio.StudioChunkWorkerService3"
+            android:exported="false"
+            android:process=":studio_chunk_3" />
+
     </application>
 
 </manifest>

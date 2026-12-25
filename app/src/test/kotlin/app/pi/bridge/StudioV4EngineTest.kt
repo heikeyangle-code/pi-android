@@ -1980,4 +1980,25 @@ class StudioV4EngineTest {
         assertTrue(shim.contains("__piTimedClipCacheRev !== __piClipStructRev"))
         assertTrue(shim.contains("__piImperativeCacheRev === __piChildListRev"))
     }
+
+    @Test
+    fun `clock shim runs post-seek image decode after seek hooks and wires __piStudioMsg bridge`() {
+        val shim = StudioGpuEffects.injectDeterministicClockShim(
+            html = "<html><head></head><body><img src=\"hero.png\"></body></html>",
+            authoredW = 1920,
+            authoredH = 1080,
+            renderW = 1920,
+            renderH = 1080,
+            transparentBg = false,
+        )
+        val seekToIdx = shim.indexOf("window.seekTo(sec);")
+        val hfSeekIdx = shim.indexOf("new CustomEvent('hf-seek'")
+        val postImgIdx = shim.indexOf("var pImgs = document.images;")
+        assertTrue("seekTo must exist in shim", seekToIdx > 0)
+        assertTrue("hf-seek must exist in shim", hfSeekIdx > 0)
+        assertTrue("post-seek document.images decode must exist in shim", postImgIdx > 0)
+        assertTrue("post-seek image decode must run AFTER hf-seek and seekTo", postImgIdx > hfSeekIdx && postImgIdx > seekToIdx)
+        assertTrue("incomplete image decode must wait for load/error before decode()", shim.contains("addEventListener('load', done)"))
+        assertTrue("WebMessageListener __piStudioMsg bridge must be wired", shim.contains("window.__piStudioMsg.postMessage('READY');"))
+    }
 }
