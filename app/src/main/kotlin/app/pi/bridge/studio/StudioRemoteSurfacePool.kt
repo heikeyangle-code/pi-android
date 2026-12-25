@@ -348,6 +348,9 @@ internal class StudioRemoteSurfacePool(
     private val inFlightBatches = HashMap<Int, AssignedBatch>()
     private val nextBatchId = AtomicInteger(1)
     private val released = AtomicBoolean(false)
+    private val peakActiveRemote = AtomicInteger(0)
+
+    fun peakWorkersUsed(): Int = 1 + peakActiveRemote.get()
 
     private val callbackThread = HandlerThread("PiStudioRemoteOesCb").apply { start() }
     private val callbackHandler = Handler(callbackThread.looper)
@@ -548,6 +551,13 @@ internal class StudioRemoteSurfacePool(
                     return
                 }
                 slot.ready = true
+                val liveRemote = synchronized(schedulerLock) {
+                    slots.count { it.ready && !it.dead && !it.retired }
+                }
+                while (true) {
+                    val prev = peakActiveRemote.get()
+                    if (liveRemote <= prev || peakActiveRemote.compareAndSet(prev, liveRemote)) break
+                }
                 assignNextBatch(slot)
             }
             StudioSurfaceRendererService.MSG_BATCH_DONE -> {
@@ -681,7 +691,7 @@ internal class StudioRemoteSurfacePool(
             return false
         }
         if (!batch.unchanged) {
-            val gotGpuFrame = slot.oesSync.awaitFrameAfter(batch.baselineSeq, 250L) {
+            val gotGpuFrame = slot.oesSync.awaitFrameAfter(batch.baselineSeq, 450L) {
                 released.get() || slot.dead
             }
             if (!gotGpuFrame) {

@@ -9,6 +9,7 @@ import android.graphics.Paint
 import android.graphics.SurfaceTexture
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
+import android.net.Uri
 import android.opengl.GLES11Ext
 import android.opengl.GLES20
 import android.opengl.GLUtils
@@ -23,6 +24,8 @@ import android.view.Surface
 import android.view.View
 import android.view.WindowManager
 import android.webkit.RenderProcessGoneDetail
+import android.webkit.WebMessage
+import android.webkit.WebMessagePort
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
@@ -56,11 +59,14 @@ import java.io.File
 import java.io.FileOutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicIntegerArray
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
@@ -483,6 +489,162 @@ void main() {
         }
     }
 
+    /**
+     * Persistent `WebMessagePort` IPC bridge eliminating per-frame `evaluateJavascript` compilation
+     * overhead for seek, tiled batch seek, and async pending checks, with transparent fallback to
+     * `evaluateJavascript` before handshake completion or if the port closes.
+     */
+    internal class StudioWebMessageChannel {
+        private val hostPortRef = AtomicReference<WebMessagePort?>(null)
+        private val portReady = AtomicBoolean(false)
+        private val closed = AtomicBoolean(false)
+        private val nextSeq = AtomicInteger(1)
+        private val pending = ConcurrentHashMap<Int, (String?) -> Unit>()
+
+        fun attach(wv: WebView, handler: Handler) {
+            if (closed.get() || hostPortRef.get() != null) return
+            runCatching {
+                val channel = wv.createWebMessageChannel()
+                if (channel.size < 2) return
+                val hostPort = channel[0]
+                val jsPort = channel[1]
+                hostPort.setWebMessageCallback(
+                    object : WebMessagePort.WebMessageCallback() {
+                        override fun onMessage(port: WebMessagePort?, message: WebMessage?) {
+                            val data = message?.data ?: return
+                            if (data == "READY") {
+                                portReady.set(true)
+                                return
+                            }
+                            if (data.startsWith("R:")) {
+                                val sep = data.indexOf(':', 2)
+                                if (sep > 2) {
+                                    val seq = data.substring(2, sep).toIntOrNull()
+                                    if (seq != null) {
+                                        val payload = data.substring(sep + 1)
+                                        pending.remove(seq)?.invoke(payload)
+                                    }
+                                }
+                            } else if (data.startsWith("E:")) {
+                                val sep = data.indexOf(':', 2)
+                                if (sep > 2) {
+                                    val seq = data.substring(2, sep).toIntOrNull()
+                                    if (seq != null) {
+                                        val err = data.substring(sep + 1)
+                                        pending.remove(seq)?.invoke("ERR:$err")
+                                    }
+                                }
+                            }
+                        }
+                    },
+                    handler,
+                )
+                if (!hostPortRef.compareAndSet(null, hostPort)) {
+                    runCatching { hostPort.close() }
+                    runCatching { jsPort.close() }
+                    return
+                }
+                wv.postWebMessage(WebMessage("pi-studio-port", arrayOf(jsPort)), Uri.parse("*"))
+            }
+        }
+
+        private fun formatMs(ms: Double): String {
+            val safe = if (ms.isFinite() && ms >= 0.0) ms else 0.0
+            return String.format(Locale.US, "%.3f", safe)
+        }
+
+        private fun postOrFallback(
+            msgBuilder: (Int) -> String,
+            fallback: () -> Unit,
+            onResult: (String?) -> Unit,
+        ) {
+            if (closed.get()) {
+                onResult(null)
+                return
+            }
+            val port = hostPortRef.get()
+            if (portReady.get() && port != null) {
+                val seq = nextSeq.getAndIncrement()
+                pending[seq] = onResult
+                val posted = runCatching {
+                    port.postMessage(WebMessage(msgBuilder(seq)))
+                    true
+                }.getOrDefault(false)
+                if (posted) return
+                pending.remove(seq)
+                portReady.set(false)
+            }
+            fallback()
+        }
+
+        fun seek(
+            wv: WebView,
+            targetMs: Double,
+            forceRepaint: Boolean,
+            onResult: (String?) -> Unit,
+        ) {
+            val msStr = formatMs(targetMs)
+            val forceBit = if (forceRepaint) 1 else 0
+            postOrFallback(
+                msgBuilder = { seq -> "S:$seq:$forceBit:$msStr" },
+                fallback = {
+                    val forceLit = if (forceRepaint) "true" else "false"
+                    wv.evaluateJavascript("window.__piStudioSeek ? window.__piStudioSeek($msStr, $forceLit) : '1';", onResult)
+                },
+                onResult = onResult,
+            )
+        }
+
+        fun seekBatch(
+            wv: WebView,
+            timesMs: DoubleArray,
+            forceRepaint: Boolean,
+            onResult: (String?) -> Unit,
+        ) {
+            val csv = buildString(timesMs.size * 10) {
+                for (i in timesMs.indices) {
+                    if (i > 0) append(',')
+                    append(formatMs(timesMs[i]))
+                }
+            }
+            val forceBit = if (forceRepaint) 1 else 0
+            postOrFallback(
+                msgBuilder = { seq -> "B:$seq:$forceBit:$csv" },
+                fallback = {
+                    val forceLit = if (forceRepaint) "true" else "false"
+                    wv.evaluateJavascript(
+                        "(function(){return window.__piStudioSeekBatch?window.__piStudioSeekBatch([$csv],$forceLit):'0';})()",
+                        onResult,
+                    )
+                },
+                onResult = onResult,
+            )
+        }
+
+        fun pollPending(
+            wv: WebView,
+            onResult: (String?) -> Unit,
+        ) {
+            postOrFallback(
+                msgBuilder = { seq -> "P:$seq:" },
+                fallback = {
+                    wv.evaluateJavascript("window.__piStudioSeekPending === 0 ? '1' : '0'", onResult)
+                },
+                onResult = onResult,
+            )
+        }
+
+        fun close() {
+            if (!closed.compareAndSet(false, true)) return
+            portReady.set(false)
+            runCatching { hostPortRef.getAndSet(null)?.close() }
+            val keys = pending.keys.toList()
+            for (k in keys) {
+                pending.remove(k)?.invoke(null)
+            }
+        }
+    }
+
     class WebViewOesCompositeEffect(
         private val html: String,
         private val baseDir: File?,
@@ -549,6 +711,7 @@ void main() {
                 }
                 private val fullUvBounds = floatArrayOf(0f, 0f, 1f, 1f)
                 private val oesSync = OesFrameSync()
+                private val msgChannel = StudioWebMessageChannel()
                 private val probeBaseSeq = AtomicLong(0L)
                 private val bitmapLock = Any()
                 private var overlayBitmap: Bitmap? = null
@@ -827,6 +990,7 @@ void main() {
 
                     fun waitAssetsReady(targetView: WebView) {
                         if (readySignaled.get() || released.get()) return
+                        msgChannel.attach(targetView, mainHandler)
                         postMainDelayed(10_000L) {
                             if (!readySignaled.get() && !released.get()) {
                                 loadError.compareAndSet(
@@ -927,6 +1091,7 @@ void main() {
                                     detail: RenderProcessGoneDetail?,
                                 ): Boolean {
                                     renderProcessDead.set(true)
+                                    msgChannel.close()
                                     oesSync.wakeAll()
                                     if (view != null && webViewRef.compareAndSet(view, null)) {
                                         runCatching { view.destroy() }
@@ -1266,6 +1431,7 @@ void main() {
 
                 private fun releaseWebViewOnMain() {
                     released.set(true)
+                    msgChannel.close()
                     oesSync.wakeAll()
                     mainHandler.removeCallbacksAndMessages(callbackToken)
                     val releaseLatch = CountDownLatch(1)
@@ -1399,7 +1565,8 @@ void main() {
                         state.doneLatch.countDown()
                         return state
                     }
-                    val js = buildLocalSeekBatchScript(startFrame, frameCount, exactSingleMs, forceRepaint)
+                    val needsNudge = !hasRenderedOverlayFrame || forceRepaint
+                    val js = if (needsNudge) buildLocalSeekBatchScript(startFrame, frameCount, exactSingleMs, forceRepaint) else ""
                     postMainDelayed(0L) {
                         if (released.get() || renderProcessDead.get()) {
                             if (renderProcessDead.get()) {
@@ -1408,13 +1575,18 @@ void main() {
                             state.doneLatch.countDown()
                             return@postMainDelayed
                         }
-                        wv.evaluateJavascript(js) { rawRes ->
+                        val onSeekResult: (String?) -> Unit = onSeek@{ rawRes ->
                             if (released.get() || renderProcessDead.get()) {
                                 if (renderProcessDead.get()) {
                                     state.error = IllegalStateException("WebView render process exited at frame $startFrame")
                                 }
                                 state.doneLatch.countDown()
-                                return@evaluateJavascript
+                                return@onSeek
+                            }
+                            if (rawRes != null && rawRes.startsWith("ERR:")) {
+                                state.error = IllegalStateException(rawRes.removePrefix("ERR:"))
+                                state.doneLatch.countDown()
+                                return@onSeek
                             }
                             val cleaned = rawRes?.trim()?.removeSurrounding("\"").orEmpty()
                             if (atlasLayout.isTiled && cleaned == "0") {
@@ -1424,14 +1596,14 @@ void main() {
                                     )
                                     state.doneLatch.countDown()
                                 }
-                                return@evaluateJavascript
+                                return@onSeek
                             }
                             val directive = parseSeekFrameDirective(rawRes, renderH)
                             state.videoTransform = directive.videoTransform
                             if (directive.statusCode == 3 && hasRenderedOverlayFrame && !forceRepaint) {
                                 state.unchanged = true
                                 state.doneLatch.countDown()
-                                return@evaluateJavascript
+                                return@onSeek
                             }
                             fun commitHw() {
                                 if (released.get() || renderProcessDead.get()) {
@@ -1480,7 +1652,7 @@ void main() {
                                         return
                                     }
                                     tries++
-                                    wv.evaluateJavascript("window.__piStudioSeekPending === 0 ? '1' : '0'") { doneStr ->
+                                    msgChannel.pollPending(wv) { doneStr ->
                                         if (doneStr?.contains("1") == true) {
                                             commitHw()
                                         } else {
@@ -1490,6 +1662,16 @@ void main() {
                                 }
                                 postMainDelayed(2L) { pollAsync() }
                             }
+                        }
+                        if (needsNudge) {
+                            wv.evaluateJavascript(js, onSeekResult)
+                        } else if (atlasLayout.isTiled) {
+                            val padTimes = DoubleArray(atlasLayout.batchSize) { i ->
+                                if (i < batchTimesMs.size) batchTimesMs[i] else batchTimesMs.last()
+                            }
+                            msgChannel.seekBatch(wv, padTimes, forceRepaint = false, onResult = onSeekResult)
+                        } else {
+                            msgChannel.seek(wv, batchTimesMs[0], forceRepaint = false, onResult = onSeekResult)
                         }
                     }
                     return state
@@ -1549,19 +1731,20 @@ void main() {
                             jsLatch.countDown()
                             return@postMainDelayed
                         }
-                        val js = if (!hasRenderedOverlayFrame && !useBitmapAlphaOverlay) {
-                            "(function(){if(window.__piStudioNudgeCompositor)window.__piStudioNudgeCompositor();return window.__piStudioSeek?window.__piStudioSeek($tLit):'1';})()"
-                        } else {
-                            "window.__piStudioSeek ? window.__piStudioSeek($tLit) : '1';"
-                        }
-                        wv.evaluateJavascript(js) { rawRes ->
+                        val needsNudge = !hasRenderedOverlayFrame && !useBitmapAlphaOverlay
+                        val onSeekResult: (String?) -> Unit = onSeek@{ rawRes ->
+                            if (rawRes != null && rawRes.startsWith("ERR:")) {
+                                frameError.compareAndSet(null, IllegalStateException(rawRes.removePrefix("ERR:")))
+                                jsLatch.countDown()
+                                return@onSeek
+                            }
                             val directive = parseSeekFrameDirective(rawRes, renderH)
                             directive.videoTransform?.let { currentVideoTransform = it }
                             if (directive.statusCode == 3 && hasRenderedOverlayFrame && (overlayTexUploadedW > 0 || !useBitmapAlphaOverlay)) {
                                 // Overlay DOM/animations did not change since previous frame — zero-cost GPU reuse!
                                 unchangedRef.set(true)
                                 jsLatch.countDown()
-                                return@evaluateJavascript
+                                return@onSeek
                             }
                             val hasAsyncWork = directive.statusCode == 2
                             fun finishRenderTick(useFullBand: Boolean) {
@@ -1642,7 +1825,7 @@ void main() {
                                         return
                                     }
                                     tries++
-                                    wv.evaluateJavascript("window.__piStudioSeekPending === 0 ? '1' : '0'") { doneStr ->
+                                    msgChannel.pollPending(wv) { doneStr ->
                                         if (doneStr?.contains("1") == true) {
                                             finishRenderTick(useFullBand = true)
                                         } else {
@@ -1652,6 +1835,14 @@ void main() {
                                 }
                                 postMainDelayed(2L) { pollAsync() }
                             }
+                        }
+                        if (needsNudge) {
+                            wv.evaluateJavascript(
+                                "(function(){if(window.__piStudioNudgeCompositor)window.__piStudioNudgeCompositor();return window.__piStudioSeek?window.__piStudioSeek($tLit):'1';})()",
+                                onSeekResult,
+                            )
+                        } else {
+                            msgChannel.seek(wv, targetMs, forceRepaint = false, onResult = onSeekResult)
                         }
                     }
                     val jsCompleted = jsLatch.await(6000, TimeUnit.MILLISECONDS)
@@ -3121,6 +3312,43 @@ ${willChangeRule}${transparentOverlayRules}.pi-hf-clip-hidden{display:none!impor
         });
       }
     } catch(e){}
+  });
+  window.addEventListener('message', function(ev){
+    if (!ev || ev.data !== 'pi-studio-port' || !ev.ports || !ev.ports[0]) return;
+    var port = ev.ports[0];
+    port.onmessage = function(me){
+      var raw = String((me && me.data) || '');
+      var c1 = raw.indexOf(':');
+      if (c1 < 0) return;
+      var cmd = raw.slice(0, c1);
+      var c2 = raw.indexOf(':', c1 + 1);
+      if (c2 < 0) return;
+      var seq = raw.slice(c1 + 1, c2);
+      try {
+        if (cmd === 'P') {
+          port.postMessage('R:' + seq + ':' + (window.__piStudioSeekPending === 0 ? '1' : '0'));
+          return;
+        }
+        var c3 = raw.indexOf(':', c2 + 1);
+        if (c3 < 0) return;
+        var force = raw.slice(c2 + 1, c3) === '1';
+        var payload = raw.slice(c3 + 1);
+        if (cmd === 'S') {
+          var sRes = window.__piStudioSeek ? window.__piStudioSeek(Number(payload), force) : '1';
+          port.postMessage('R:' + seq + ':' + String(sRes));
+        } else if (cmd === 'B') {
+          var parts = payload ? payload.split(',') : [];
+          var times = new Array(parts.length);
+          for (var i = 0; i < parts.length; i++) times[i] = Number(parts[i]);
+          var bRes = window.__piStudioSeekBatch ? window.__piStudioSeekBatch(times, force) : '0';
+          port.postMessage('R:' + seq + ':' + String(bRes));
+        }
+      } catch(err) {
+        port.postMessage('E:' + seq + ':' + String(err && err.message || err));
+      }
+    };
+    if (typeof port.start === 'function') port.start();
+    port.postMessage('READY');
   });
 })();
 </script>

@@ -58,6 +58,7 @@ abstract class StudioSurfaceRendererService(
     private var atlasLayout: StudioTileAtlas.AtlasLayout = StudioTileAtlas.AtlasLayout(1, 1, 1920, 1080)
     private var replyMessenger: Messenger? = null
     private var preparedTileHtml: String = ""
+    private val msgChannel = StudioGpuEffects.StudioWebMessageChannel()
 
     private val incomingHandler = object : Handler(Looper.getMainLooper()) {
         override fun handleMessage(msg: Message) {
@@ -276,6 +277,7 @@ abstract class StudioSurfaceRendererService(
                     detail: RenderProcessGoneDetail?,
                 ): Boolean {
                     renderProcessDead.set(true)
+                    msgChannel.close()
                     if (readySignaled.compareAndSet(false, true)) {
                         sendError(replyTo, "Remote WebView render process exited (didCrash=${detail?.didCrash() == true})")
                     }
@@ -346,6 +348,7 @@ abstract class StudioSurfaceRendererService(
         replyTo: Messenger?,
     ) {
         if (readySignaled.get() || disposed.get() || renderProcessDead.get()) return
+        msgChannel.attach(targetView, mainHandler)
         postDelayed(10_000L) {
             if (readySignaled.compareAndSet(false, true) && !disposed.get()) {
                 sendError(replyTo, "Remote WebView assets/fonts timed out after 10s")
@@ -474,18 +477,21 @@ abstract class StudioSurfaceRendererService(
             sendError(replyTo, "Renderer unavailable for batch $batchId", batchId = batchId)
             return
         }
-        val script = buildSeekScript(timesMs, forceRepaint = false)
-        wv.evaluateJavascript(script) { raw ->
+        val onSeekResult: (String?) -> Unit = onSeek@{ raw ->
             if (disposed.get() || renderProcessDead.get()) {
                 sendError(replyTo, "Renderer disposed during batch $batchId", batchId = batchId)
-                return@evaluateJavascript
+                return@onSeek
+            }
+            if (raw != null && raw.startsWith("ERR:")) {
+                sendError(replyTo, raw.removePrefix("ERR:"), batchId = batchId)
+                return@onSeek
             }
             val cleaned = raw?.trim()?.removeSurrounding("\"").orEmpty()
             if (cleaned == "0") {
                 wv.evaluateJavascript("window.__piBatchError || 'Batch seek failed'") { errRaw ->
                     sendError(replyTo, errRaw?.trim()?.removeSurrounding("\"") ?: "Batch seek failed", batchId = batchId)
                 }
-                return@evaluateJavascript
+                return@onSeek
             }
             val unchanged = cleaned == "3"
             val isAsync = cleaned == "2"
@@ -529,7 +535,7 @@ abstract class StudioSurfaceRendererService(
                         return
                     }
                     tries++
-                    wv.evaluateJavascript("window.__piStudioSeekPending === 0 ? '1' : '0'") { doneStr ->
+                    msgChannel.pollPending(wv) { doneStr ->
                         if (doneStr?.contains("1") == true) {
                             finishBatch(forceChanged = true)
                         } else {
@@ -540,10 +546,16 @@ abstract class StudioSurfaceRendererService(
                 postDelayed(2L) { pollAsync() }
             }
         }
+        if (atlasLayout.isTiled) {
+            msgChannel.seekBatch(wv, timesMs, forceRepaint = false, onResult = onSeekResult)
+        } else {
+            msgChannel.seek(wv, timesMs[0], forceRepaint = false, onResult = onSeekResult)
+        }
     }
 
     private fun teardownAll() {
         disposed.set(true)
+        msgChannel.close()
         mainHandler.removeCallbacksAndMessages(callbackToken)
         runCatching { presentation?.dismiss() }
         presentation = null

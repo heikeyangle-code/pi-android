@@ -1,9 +1,11 @@
 package app.pi.bridge
 
 import android.graphics.Color
+import app.pi.bridge.media.PiMuxerFactory
 import app.pi.bridge.studio.ClosedLoopScaler
 import app.pi.bridge.studio.ObservedCadencePredictor
 import app.pi.bridge.studio.PeerFrameScheduler
+import app.pi.bridge.studio.StudioDirectHtmlEncoder
 import app.pi.bridge.studio.StudioGpuEffects
 import app.pi.bridge.studio.StudioMedia3Effects
 import app.pi.bridge.studio.StudioMedia3Pipeline
@@ -679,8 +681,9 @@ class StudioSingleEncoderAtlasTest {
         assertEquals(1, dBand.statusCode)
         assertEquals(120, dBand.bandTop)
         assertEquals(480, dBand.bandBottom)
-        assertEquals(0.5f, dBand.videoTransform!!.opacity, 1e-4f)
-        assertTrue(dBand.videoTransform!!.hasColorFilter)
+        val dBandVt = dBand.videoTransform!!
+        assertEquals(0.5f, dBandVt.opacity, 1e-4f)
+        assertTrue(dBandVt.hasColorFilter)
     }
 
     @Test
@@ -732,5 +735,60 @@ class StudioSingleEncoderAtlasTest {
         val staticCaptionHtml = "<!doctype html><html><body><video src=\"a.mp4\" data-start=\"0\" data-duration=\"6\"></video><div data-start=\"0\" data-duration=\"3\">A</div><div data-start=\"3\" data-duration=\"3\">B</div></body></html>"
         val staticCaptionIr = StudioTimelineIr.compileHyperFramesHtml(staticCaptionHtml, overrides = JSONObject().put("width", 1920).put("height", 1080))
         assertNotNull("Plain timed captions over bare video should still use Tier 1.5", StudioVideoOverlayAccelerator.detectSegmentedStaticPlan(staticCaptionIr))
+    }
+
+    @Test
+    fun `StudioDirectHtmlEncoder gates eligibility strictly and computes exact CFR frame counts and PTS`() {
+        val baseIr = StudioTimelineIr.TimelineIr(
+            width = 1920,
+            height = 1080,
+            fps = 30,
+            durationMs = 10_000L,
+            assembledHtml = plainHtml,
+            hasHtmlGraphics = true,
+            htmlIsStaticPromotable = false,
+        )
+        assertTrue(StudioDirectHtmlEncoder.isEligible(baseIr, PiMuxerFactory.OutputContainer.MP4, emptyList()))
+        assertTrue(StudioDirectHtmlEncoder.isEligible(baseIr.copy(htmlIsStaticPromotable = true), PiMuxerFactory.OutputContainer.MP4, emptyList()))
+
+        // Disqualifying conditions must fall back to Media3
+        assertFalse(StudioDirectHtmlEncoder.isEligible(baseIr.copy(videoClips = listOf(StudioTimelineIr.VideoClipIr(id = "v", src = "a.mp4"))), PiMuxerFactory.OutputContainer.MP4, emptyList()))
+        assertFalse(StudioDirectHtmlEncoder.isEligible(baseIr.copy(audioTracks = listOf(StudioTimelineIr.AudioTrackIr(id = "a", src = "a.mp3"))), PiMuxerFactory.OutputContainer.MP4, emptyList()))
+        assertFalse(StudioDirectHtmlEncoder.isEligible(baseIr.copy(videoEffects = listOf(StudioMedia3Effects.VideoEffectSpec(type = "contrast", value = 0.2f))), PiMuxerFactory.OutputContainer.MP4, emptyList()))
+        assertFalse(StudioDirectHtmlEncoder.isEligible(baseIr.copy(targetSizeMb = 5.0), PiMuxerFactory.OutputContainer.MP4, emptyList()))
+        assertFalse(StudioDirectHtmlEncoder.isEligible(baseIr.copy(resumeFromPath = "/tmp/prev.mp4"), PiMuxerFactory.OutputContainer.MP4, emptyList()))
+        assertFalse(StudioDirectHtmlEncoder.isEligible(baseIr, PiMuxerFactory.OutputContainer.WEBM, emptyList()))
+        assertFalse(StudioDirectHtmlEncoder.isEligible(baseIr, PiMuxerFactory.OutputContainer.MP4, listOf(500L)))
+
+        assertEquals(300, StudioDirectHtmlEncoder.computeTotalFrames(10_000L, 30))
+        assertEquals(600, StudioDirectHtmlEncoder.computeTotalFrames(10_000L, 60))
+        assertEquals(1794, StudioDirectHtmlEncoder.computeTotalFrames(59_800L, 30))
+        assertEquals(0L, StudioDirectHtmlEncoder.framePtsUs(0, 30))
+        assertEquals(33_333L, StudioDirectHtmlEncoder.framePtsUs(1, 30))
+        assertEquals(1_000_000L, StudioDirectHtmlEncoder.framePtsUs(30, 30))
+    }
+
+    @Test
+    fun `clock shim and Atlas host expose pi-studio-port WebMessagePort listener`() {
+        val shim = StudioGpuEffects.injectDeterministicClockShim(
+            html = plainHtml,
+            authoredW = 1920,
+            authoredH = 1080,
+            renderW = 1920,
+            renderH = 1080,
+            transparentBg = false,
+            disableWillChange = false,
+            reportDirtyBand = false,
+        )
+        assertTrue("Shim must listen for pi-studio-port", shim.contains("'pi-studio-port'"))
+        assertTrue("Shim must acknowledge READY", shim.contains("port.postMessage('READY')"))
+
+        val atlasHtml = StudioTileAtlas.buildAtlasHostHtml(
+            StudioTileAtlas.AtlasLayout(2, 2, 960, 540),
+            "https://local/tile.html",
+            Color.BLACK,
+        )
+        assertTrue("Atlas host must listen for pi-studio-port", atlasHtml.contains("'pi-studio-port'"))
+        assertTrue("Atlas host must acknowledge READY", atlasHtml.contains("port.postMessage('READY')"))
     }
 }

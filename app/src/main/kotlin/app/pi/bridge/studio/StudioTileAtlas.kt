@@ -346,6 +346,44 @@ iframe{border:0;display:block;overflow:hidden;margin:0;padding:0;background:$rgb
     for (var i = 0; i < __piTileCount; i++) arr.push(ms);
     return window.__piStudioSeekBatch(arr, forceRepaint);
   };
+
+  window.addEventListener('message', function(ev){
+    if (!ev || ev.data !== 'pi-studio-port' || !ev.ports || !ev.ports[0]) return;
+    var port = ev.ports[0];
+    port.onmessage = function(me){
+      var raw = String((me && me.data) || '');
+      var c1 = raw.indexOf(':');
+      if (c1 < 0) return;
+      var cmd = raw.slice(0, c1);
+      var c2 = raw.indexOf(':', c1 + 1);
+      if (c2 < 0) return;
+      var seq = raw.slice(c1 + 1, c2);
+      try {
+        if (cmd === 'P') {
+          port.postMessage('R:' + seq + ':' + (window.__piStudioSeekPending === 0 ? '1' : '0'));
+          return;
+        }
+        var c3 = raw.indexOf(':', c2 + 1);
+        if (c3 < 0) return;
+        var force = raw.slice(c2 + 1, c3) === '1';
+        var payload = raw.slice(c3 + 1);
+        if (cmd === 'B') {
+          var parts = payload ? payload.split(',') : [];
+          var times = new Array(parts.length);
+          for (var i = 0; i < parts.length; i++) times[i] = Number(parts[i]);
+          var bRes = window.__piStudioSeekBatch ? window.__piStudioSeekBatch(times, force) : '0';
+          port.postMessage('R:' + seq + ':' + String(bRes));
+        } else if (cmd === 'S') {
+          var sRes = window.__piStudioSeek ? window.__piStudioSeek(Number(payload), force) : '1';
+          port.postMessage('R:' + seq + ':' + String(sRes));
+        }
+      } catch(err) {
+        port.postMessage('E:' + seq + ':' + String(err && err.message || err));
+      }
+    };
+    if (typeof port.start === 'function') port.start();
+    port.postMessage('READY');
+  });
 })();
 </script>
 </body>

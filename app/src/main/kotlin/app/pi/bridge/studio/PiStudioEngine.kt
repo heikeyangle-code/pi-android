@@ -753,19 +753,78 @@ object PiStudioEngine {
 
                     val runtimeWarnings = ArrayList<String>()
                     job.updateProgress(5, plan.tier.id)
-                    val capturedVerify = executeSinglePassRender(
-                        context = appContext,
-                        ir = ir,
-                        plan = plan,
-                        baseDir = compiled.baseDir,
-                        container = container,
-                        outFile = outFile,
-                        verifyTimesMs = verifyTimesMs,
-                        job = job,
-                        tempFiles = tempFiles,
-                        runtimeWarnings = runtimeWarnings,
-                    )
-                    val workersUsed = 1
+                    var capturedVerify: List<StudioGpuEffects.InPipelineFrameTapEffect.CapturedFrame> = emptyList()
+                    var workersUsed = 1
+                    var directSucceeded = false
+                    if (StudioDirectHtmlEncoder.isEligible(ir, container, verifyTimesMs)) {
+                        val (resolvedVideoMime, _) = PiMuxerFactory.resolveEffectiveMimes(
+                            container = container,
+                            requestedVideoMime = ir.videoMime,
+                            requestedAudioMime = ir.audioMime,
+                        )
+                        val directMime = resolvedVideoMime ?: "video/avc"
+                        val targetBps = StudioSmartPlanner.resolveTargetBitrate(
+                            width = ir.width,
+                            height = ir.height,
+                            fps = ir.fps,
+                            quality = ir.quality,
+                            explicitBitrate = ir.bitrate,
+                            targetSizeMb = null,
+                            durationMs = ir.durationMs,
+                            audioBitrate = 0,
+                            hasAudio = false,
+                            videoMime = directMime,
+                        )
+                        try {
+                            val directResult = StudioDirectHtmlEncoder.encodeDirect(
+                                context = appContext,
+                                params = StudioDirectHtmlEncoder.DirectEncodeParams(
+                                    html = ir.assembledHtml!!,
+                                    baseDir = compiled.baseDir,
+                                    authoredWidth = ir.authoredWidth,
+                                    authoredHeight = ir.authoredHeight,
+                                    width = ir.width,
+                                    height = ir.height,
+                                    fps = ir.fps,
+                                    durationMs = ir.durationMs,
+                                    videoMime = directMime,
+                                    bitrateBps = targetBps,
+                                    iFrameIntervalSec = ir.iFrameIntervalSec ?: 2.0f,
+                                    maxBFrames = ir.maxBFrames,
+                                    bgColorArgb = ir.backgroundColorArgb,
+                                    staticSingleFrame = ir.htmlIsStaticPromotable,
+                                    staticFadeInMs = ir.staticHtmlFadeInMs,
+                                    staticFadeOutMs = ir.staticHtmlFadeOutMs,
+                                    outputFile = outFile,
+                                    requestCwd = MediaPathResolver.currentRequestCwd(),
+                                    isCancelled = { job.isCancelled },
+                                    onProgress = { done, total ->
+                                        val pct = 5 + ((done.toLong() * 91L) / total.coerceAtLeast(1).toLong()).toInt()
+                                        job.updateProgress(pct.coerceIn(5, 96), "direct_html")
+                                    },
+                                ),
+                            )
+                            workersUsed = directResult.workersUsed
+                            directSucceeded = true
+                        } catch (unsupported: StudioDirectHtmlEncoder.DirectUnsupportedException) {
+                            runCatching { if (outFile.exists()) outFile.delete() }
+                            runtimeWarnings.add("[direct-html-fallback] 已自动回退至 Media3 管线：${unsupported.message}")
+                        }
+                    }
+                    if (!directSucceeded) {
+                        capturedVerify = executeSinglePassRender(
+                            context = appContext,
+                            ir = ir,
+                            plan = plan,
+                            baseDir = compiled.baseDir,
+                            container = container,
+                            outFile = outFile,
+                            verifyTimesMs = verifyTimesMs,
+                            job = job,
+                            tempFiles = tempFiles,
+                            runtimeWarnings = runtimeWarnings,
+                        )
+                    }
 
                     if (useCache && container == PiMuxerFactory.OutputContainer.MP4 && outFile.isFile && outFile.length() > 1024L) {
                         StudioSegmentCache.store(appContext, plan.segmentFingerprint, outFile)
