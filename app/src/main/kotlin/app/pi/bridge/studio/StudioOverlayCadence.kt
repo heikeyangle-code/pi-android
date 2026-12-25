@@ -122,7 +122,7 @@ internal class ObservedCadencePredictor {
  * extracted via header-only `MediaExtractor` scanning so transparent `<video>` overlays can
  * prefetch the exact next VFR / 29.97 / 59.94 / multi-clip frame timestamp with zero guessing.
  */
-internal class VideoPtsSchedule(
+class VideoPtsSchedule(
     val timesMs: DoubleArray,
 ) {
     fun nextAfter(currentGlobalMs: Double, matchToleranceMs: Double = 3.0): Double? {
