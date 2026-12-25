@@ -913,6 +913,55 @@ internal object StudioMedia3Pipeline {
         )
     }
 
+    /**
+     * Exports the continuous, uncut audio track for real-footage clip(s) plus any `ir.audioTracks`
+     * and global `ir.audioEffects` into a single `.m4a` file.
+     *
+     * Used by parallel real-footage video chunk transcoding so hardware AAC encoders never create
+     * mid-file priming/delay clicks or A/V drift at the chunk splice point.
+     */
+    internal fun exportClipAudioOnlyTrack(
+        context: Context,
+        ir: StudioTimelineIr.TimelineIr,
+        plan: StudioSmartPlanner.ExecutionPlan,
+        baseDir: File?,
+        outFile: File,
+        job: MediaJobManager.JobHandle,
+        progressMin: Int,
+        progressMax: Int,
+        onRawProgress: ((Int) -> Unit)? = null,
+    ): Boolean {
+        val audioSeqs = ArrayList<EditedMediaItemSequence>()
+        if (ir.videoClips.isNotEmpty()) {
+            val sortedPairs = ir.videoClips
+                .mapIndexed { idx, clip -> clip to plan.clipProbes.getOrNull(idx) }
+                .sortedBy { it.first.timelineStartMs }
+            appendDecoupledClipAudioSequences(context, baseDir, sortedPairs, audioSeqs)
+        }
+        appendAudioTrackSequences(context, ir, baseDir, audioSeqs)
+        if (audioSeqs.isEmpty()) return false
+        val globalAudioProcs = StudioMedia3Effects.buildAudioProcessors(ir.audioEffects)
+        val comp = Composition.Builder(audioSeqs)
+            .setEffects(Effects(globalAudioProcs, emptyList()))
+            .build()
+        runTransformerSync(
+            context = context,
+            composition = comp,
+            ir = ir.copy(hasHtmlGraphics = false, assembledHtml = null),
+            plan = plan.copy(
+                tier = StudioTimelineIr.RenderTier.TIER_1_MEDIA3_HARDWARE,
+                passthrough = plan.passthrough.copy(canTransmuxVideo = false, canTransmuxAudio = false),
+            ),
+            container = PiMuxerFactory.OutputContainer.M4A,
+            outFile = outFile,
+            job = job,
+            progressMin = progressMin,
+            progressMax = progressMax,
+            onRawProgress = onRawProgress,
+        )
+        return outFile.isFile && outFile.length() > 0L
+    }
+
     internal fun appendAudioTrackSequences(
         context: Context,
         ir: StudioTimelineIr.TimelineIr,
@@ -1138,17 +1187,14 @@ internal object StudioMedia3Pipeline {
                 val hasAudio = hasOutputAudio(ir, plan)
                 val needAudioEncoderSettings = !plan.passthrough.canTransmuxAudio || forceAudioReencode
                 if (!isPassthrough || needAudioEncoderSettings) {
-                    val useCodecDbLiteBitrate = !isPassthrough &&
-                        !container.isAudioOnly &&
-                        bitrateOverrideBps == null &&
-                        ir.bitrate <= 0 &&
-                        ir.targetSizeMb == null &&
-                        ir.quality.equals("balanced", ignoreCase = true)
+                    // Always apply our explicit quality/codec-aware bitrate ladder rather than
+                    // letting CodecDbLite silently downgrade bitrates on hardware encoders.
+                    val useCodecDbLiteBitrate = false
                     val encBuilder = DefaultEncoderFactory.Builder(context)
                         .setEnableFallback(true)
                         .setEnableFormatFallback(true)
                         .setEnableCodecDbLite(true)
-                        .setEnableCodecDbLiteBitrate(useCodecDbLiteBitrate)
+                        .setEnableCodecDbLiteBitrate(false)
                     val aBps = StudioSmartPlanner.resolveEffectiveAudioBitrate(
                         explicitAudioBitrate = ir.audioBitrate,
                         targetSizeMb = ir.targetSizeMb,

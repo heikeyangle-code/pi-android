@@ -29,6 +29,14 @@ internal object StudioChunkRemuxer {
         val reason: String,
     )
 
+    private fun extractCsdBytes(fmt: MediaFormat, key: String): ByteArray? {
+        val bb = runCatching { fmt.getByteBuffer(key) }.getOrNull() ?: return null
+        val dup = bb.duplicate()
+        val out = ByteArray(dup.remaining())
+        dup.get(out)
+        return out
+    }
+
     internal fun checkTrackFormatsCompatible(
         refMime: String?,
         refWidth: Int,
@@ -36,12 +44,33 @@ internal object StudioChunkRemuxer {
         otherMime: String?,
         otherWidth: Int,
         otherHeight: Int,
+        refCsd0: ByteArray? = null,
+        otherCsd0: ByteArray? = null,
+        refCsd1: ByteArray? = null,
+        otherCsd1: ByteArray? = null,
+        refCsd2: ByteArray? = null,
+        otherCsd2: ByteArray? = null,
     ): TrackCompatibility {
         if (refMime.isNullOrBlank() || !refMime.equals(otherMime, ignoreCase = true)) {
             return TrackCompatibility(false, "mime_mismatch:$refMime!=$otherMime")
         }
         if (refWidth != otherWidth || refHeight != otherHeight) {
             return TrackCompatibility(false, "size_mismatch:${refWidth}x${refHeight}!=${otherWidth}x${otherHeight}")
+        }
+        if (refCsd0 != null || otherCsd0 != null) {
+            if (refCsd0 == null || otherCsd0 == null || !refCsd0.contentEquals(otherCsd0)) {
+                return TrackCompatibility(false, "csd0_mismatch")
+            }
+        }
+        if (refCsd1 != null || otherCsd1 != null) {
+            if (refCsd1 == null || otherCsd1 == null || !refCsd1.contentEquals(otherCsd1)) {
+                return TrackCompatibility(false, "csd1_mismatch")
+            }
+        }
+        if (refCsd2 != null || otherCsd2 != null) {
+            if (refCsd2 == null || otherCsd2 == null || !refCsd2.contentEquals(otherCsd2)) {
+                return TrackCompatibility(false, "csd2_mismatch")
+            }
         }
         return TrackCompatibility(true, "ok")
     }
@@ -144,6 +173,9 @@ internal object StudioChunkRemuxer {
                 val refMime = videoFmt.getString(MediaFormat.KEY_MIME)
                 val refW = if (videoFmt.containsKey(MediaFormat.KEY_WIDTH)) videoFmt.getInteger(MediaFormat.KEY_WIDTH) else 0
                 val refH = if (videoFmt.containsKey(MediaFormat.KEY_HEIGHT)) videoFmt.getInteger(MediaFormat.KEY_HEIGHT) else 0
+                val refCsd0 = extractCsdBytes(videoFmt, "csd-0")
+                val refCsd1 = extractCsdBytes(videoFmt, "csd-1")
+                val refCsd2 = extractCsdBytes(videoFmt, "csd-2")
 
                 val buf = ByteBuffer.allocateDirect(SAMPLE_BUF_BYTES)
                 val info = MediaCodec.BufferInfo()
@@ -166,7 +198,20 @@ internal object StudioChunkRemuxer {
                             if (mime.startsWith("video/") && vIdx < 0) {
                                 val w = if (fmt.containsKey(MediaFormat.KEY_WIDTH)) fmt.getInteger(MediaFormat.KEY_WIDTH) else 0
                                 val h = if (fmt.containsKey(MediaFormat.KEY_HEIGHT)) fmt.getInteger(MediaFormat.KEY_HEIGHT) else 0
-                                val compat = checkTrackFormatsCompatible(refMime, refW, refH, mime, w, h)
+                                val compat = checkTrackFormatsCompatible(
+                                    refMime = refMime,
+                                    refWidth = refW,
+                                    refHeight = refH,
+                                    otherMime = mime,
+                                    otherWidth = w,
+                                    otherHeight = h,
+                                    refCsd0 = refCsd0,
+                                    otherCsd0 = extractCsdBytes(fmt, "csd-0"),
+                                    refCsd1 = refCsd1,
+                                    otherCsd1 = extractCsdBytes(fmt, "csd-1"),
+                                    refCsd2 = refCsd2,
+                                    otherCsd2 = extractCsdBytes(fmt, "csd-2"),
+                                )
                                 if (!compat.compatible) {
                                     throw IllegalStateException("Chunk $chunkIdx incompatible video track (${compat.reason})")
                                 }

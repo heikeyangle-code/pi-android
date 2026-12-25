@@ -709,11 +709,12 @@ object StudioSmartPlanner {
         }
         val pixelsPerSec = width.toDouble() * height.toDouble() * fps.coerceAtLeast(15).toDouble()
         val bpp = when (quality.lowercase()) {
-            "fast", "draft", "preview" -> 0.075
-            "high", "studio", "master" -> 0.165
-            else -> 0.115
+            "fast", "draft", "preview" -> 0.080
+            "high" -> 0.180
+            "studio", "master" -> 0.240
+            else -> 0.130
         }
-        // HEVC / AV1 achieve equivalent visual quality at ~28–38% lower bitrate than H.264,
+        // HEVC / AV1 achieve equivalent visual quality at ~28-38% lower bitrate than H.264,
         // relieving hardware encoder entropy pressure and flash write bandwidth at 4K60+.
         val codecFactor = when (videoMime?.lowercase()) {
             "video/hevc" -> 0.72
@@ -721,7 +722,7 @@ object StudioSmartPlanner {
             "video/x-vnd.on2.vp9" -> 0.75
             else -> 1.0
         }
-        return (pixelsPerSec * bpp * codecFactor).roundToInt().coerceIn(800_000, 50_000_000)
+        return (pixelsPerSec * bpp * codecFactor).roundToInt().coerceIn(800_000, 60_000_000)
     }
 
     /**

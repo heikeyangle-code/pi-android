@@ -295,16 +295,33 @@ void main() {
     internal class OesFrameSync {
         @Suppress("PLATFORM_CLASS_MAPPED_TO_KOTLIN")
         private val lock = Object()
-        private var frameSeq = 0L
+        private var producedSeq = 0L
+        private var consumedSeq = 0L
 
         fun onFrameAvailable() {
             synchronized(lock) {
-                frameSeq++
+                producedSeq++
                 lock.notifyAll()
             }
         }
 
-        fun currentSeq(): Long = synchronized(lock) { frameSeq }
+        fun currentSeq(): Long = synchronized(lock) { producedSeq }
+
+        fun currentProducedSeq(): Long = synchronized(lock) { producedSeq }
+
+        fun drainPending(consume: () -> Unit): Long {
+            val toDrain: Long
+            val baseline: Long
+            synchronized(lock) {
+                toDrain = (producedSeq - consumedSeq).coerceAtLeast(0L)
+                consumedSeq = producedSeq
+                baseline = producedSeq
+            }
+            for (i in 0L until toDrain) {
+                consume()
+            }
+            return baseline
+        }
 
         fun awaitFrameAfter(
             anchorSeq: Long,
@@ -313,14 +330,27 @@ void main() {
         ): Boolean {
             val deadlineNs = System.nanoTime() + timeoutMs.coerceAtLeast(1L) * 1_000_000L
             synchronized(lock) {
-                while (frameSeq <= anchorSeq && !isAborted()) {
+                while (producedSeq <= anchorSeq && !isAborted()) {
                     val remainingNs = deadlineNs - System.nanoTime()
                     if (remainingNs <= 0L) break
                     val waitMs = (remainingNs / 1_000_000L).coerceAtLeast(1L)
                     lock.wait(waitMs)
                 }
-                return frameSeq > anchorSeq
+                return producedSeq > anchorSeq
             }
+        }
+
+        fun consumeLatestAll(consumeEach: () -> Unit): Boolean {
+            val count: Long
+            synchronized(lock) {
+                count = (producedSeq - consumedSeq).coerceAtLeast(0L)
+                consumedSeq = producedSeq
+            }
+            if (count <= 0L) return false
+            for (i in 0L until count) {
+                consumeEach()
+            }
+            return true
         }
 
         fun wakeAll() {
@@ -379,9 +409,19 @@ void main() {
             }
         }
 
+        private fun formatMs(ms: Double): String {
+            val safe = if (ms.isFinite() && ms >= 0.0) ms else 0.0
+            val rounded = kotlin.math.round(safe * 1000.0) / 1000.0
+            return if (rounded == rounded.toLong().toDouble()) {
+                rounded.toLong().toString()
+            } else {
+                String.format(java.util.Locale.US, "%.3f", rounded)
+            }
+        }
+
         fun seek(
             wv: WebView,
-            targetMs: Long,
+            targetMs: Double,
             forceRepaint: Boolean = false,
             onResult: (String?) -> Unit,
         ) {
@@ -389,12 +429,13 @@ void main() {
                 onResult(null)
                 return
             }
+            val msStr = formatMs(targetMs)
             val hostPort = hostPortRef.get()
             if (portReady.get() && hostPort != null) {
                 val seq = nextSeq.getAndIncrement()
                 pendingCallbacks[seq] = onResult
                 val posted = runCatching {
-                    hostPort.postMessage(WebMessage("S:$seq:$targetMs:${if (forceRepaint) 1 else 0}"))
+                    hostPort.postMessage(WebMessage("S:$seq:$msStr:${if (forceRepaint) 1 else 0}"))
                     true
                 }.getOrDefault(false)
                 if (posted) return
@@ -402,10 +443,43 @@ void main() {
                 portReady.set(false)
             }
             val js = if (forceRepaint) {
-                "window.__piStudioSeek ? window.__piStudioSeek($targetMs, true) : '1';"
+                "window.__piStudioSeek ? window.__piStudioSeek($msStr, true) : '1';"
             } else {
-                "window.__piStudioSeek ? window.__piStudioSeek($targetMs) : '1';"
+                "window.__piStudioSeek ? window.__piStudioSeek($msStr) : '1';"
             }
+            wv.evaluateJavascript(js, onResult)
+        }
+
+        fun seekBatch(
+            wv: WebView,
+            timesMs: DoubleArray,
+            forceRepaint: Boolean = false,
+            onResult: (String?) -> Unit,
+        ) {
+            if (closed.get()) {
+                onResult(null)
+                return
+            }
+            val csv = buildString(timesMs.size * 10) {
+                for (i in timesMs.indices) {
+                    if (i > 0) append(',')
+                    append(formatMs(timesMs[i]))
+                }
+            }
+            val hostPort = hostPortRef.get()
+            if (portReady.get() && hostPort != null) {
+                val seq = nextSeq.getAndIncrement()
+                pendingCallbacks[seq] = onResult
+                val posted = runCatching {
+                    hostPort.postMessage(WebMessage("B:$seq:${if (forceRepaint) 1 else 0}:$csv"))
+                    true
+                }.getOrDefault(false)
+                if (posted) return
+                pendingCallbacks.remove(seq)
+                portReady.set(false)
+            }
+            val forceLit = if (forceRepaint) "true" else "false"
+            val js = "(function(){return window.__piStudioSeekBatch?window.__piStudioSeekBatch([$csv],$forceLit):'0';})()"
             wv.evaluateJavascript(js, onResult)
         }
 
@@ -1264,7 +1338,7 @@ void main() {
                         // arriving during Chromium commit or VisualStateCallback is guaranteed to satisfy
                         // `oesSync.awaitFrameAfter(anchorSeq)` with ZERO lost wakeups!
                         seek.anchorSeq.set(oesSync.currentSeq())
-                        seekBridge.seek(wv, targetMs, forceRepaint = false) { rawRes ->
+                        seekBridge.seek(wv, targetMsExact, forceRepaint = false) { rawRes ->
                             if (rawRes != null && rawRes.startsWith("ERR:")) {
                                 seek.frameError.compareAndSet(null, IllegalStateException(rawRes.removePrefix("ERR:")))
                                 seek.jsLatch.countDown()
@@ -1311,15 +1385,13 @@ void main() {
                                     val committed = AtomicBoolean(false)
                                     fun onCommitted() {
                                         if (committed.compareAndSet(false, true)) {
-                                            // Do NOT reset oesSync here: if SurfaceTexture already produced
-                                            // the committed frame before VisualStateCallback fired, keeping
-                                            // the monotonic sequence avoids a 350ms false timeout!
-                                            if (oesSync.currentSeq() <= seek.anchorSeq.get()) {
-                                                runCatching { wv.invalidate() }
-                                            }
                                             seek.jsLatch.countDown()
                                         }
                                     }
+                                    // CRITICAL: invalidate() MUST fire BEFORE postVisualStateCallback() so
+                                    // Chromium's BrowserViewRenderer immediately flushes DrawGL to VirtualDisplay
+                                    // on the very next VSync instead of stalling until the 180ms fallback timer!
+                                    runCatching { wv.invalidate() }
                                     postMainDelayed(180L) { onCommitted() }
                                     try {
                                         wv.postVisualStateCallback(
@@ -1391,9 +1463,16 @@ void main() {
                         oesSync.awaitFrameAfter(seek.anchorSeq.get(), timeoutMs) {
                             released.get() || renderProcessDead.get()
                         }
-                        runCatching {
-                            surfaceTexture.updateTexImage()
-                            surfaceTexture.getTransformMatrix(stMatrix)
+                        if (!oesSync.consumeLatestAll {
+                                runCatching {
+                                    surfaceTexture.updateTexImage()
+                                    surfaceTexture.getTransformMatrix(stMatrix)
+                                }
+                            }) {
+                            runCatching {
+                                surfaceTexture.updateTexImage()
+                                surfaceTexture.getTransformMatrix(stMatrix)
+                            }
                         }
                         hasRenderedOverlayFrame = true
                     }

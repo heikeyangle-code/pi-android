@@ -1,11 +1,17 @@
 package app.pi.bridge.studio
 
+import android.app.Presentation
 import android.app.Service
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
 import android.graphics.Color
+import android.graphics.SurfaceTexture
+import android.hardware.display.DisplayManager
+import android.hardware.display.VirtualDisplay
+import android.opengl.GLES20
+import android.opengl.Matrix
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -14,151 +20,534 @@ import android.os.IBinder
 import android.os.Looper
 import android.os.Message
 import android.os.Messenger
+import android.view.Surface
+import android.view.View
+import android.view.WindowManager
+import android.webkit.RenderProcessGoneDetail
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
+import android.webkit.WebSettings
 import android.webkit.WebView
-import app.pi.bridge.MediaPathResolver
+import android.webkit.WebViewClient
+import app.pi.bridge.WebViewLocalMediaResponder
+import app.pi.ui.render.rich.svg.PiWebViewBootstrap
+import java.io.ByteArrayInputStream
 import java.io.File
 import java.util.concurrent.CountDownLatch
-import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicIntegerArray
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
 /**
- * Isolated out-of-process worker service for parallel direct HTML chunk encoding.
+ * Isolated render-only Service (`:studio_worker_1`, `:studio_worker_2`) hosting a hardware-accelerated
+ * System [WebView] + [StudioTileAtlas] inside a [Presentation] backed by a cross-process [Surface]
+ * received from [StudioDirectHtmlEncoder]'s single EGL14 + MediaCodec pipeline.
  *
- * Each worker runs in its own Linux process (`:studio_worker_1`, `:studio_worker_2`) with its own
- * Chromium WebView data directory suffix, own VirtualDisplay (`TYPE_PRIVATE_PRESENTATION`, zero
- * special permission), own EGL14 context, and own hardware VPU MediaCodec instance.
+ * Strictly render-only (single-encoder architecture):
+ * - ZERO `MediaCodec` instances in workers.
+ * - ZERO MP4 files or disk splicing.
+ * - ZERO CPU pixel readback — GPU `AHardwareBuffer`s flow straight over Android's `BufferQueue`.
  */
 abstract class StudioHtmlChunkWorkerService(
     private val workerIndex: Int,
 ) : Service() {
 
-    private val cancelled = AtomicBoolean(false)
-    private val activeThread = AtomicReference<Thread?>(null)
-    private lateinit var messenger: Messenger
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val callbackToken = Any()
+    private val visualStateSeq = AtomicLong(0L)
+    private val disposed = AtomicBoolean(false)
+    private val renderProcessDead = AtomicBoolean(false)
+
+    private var webView: WebView? = null
+    private var presentation: Presentation? = null
+    private var virtualDisplay: VirtualDisplay? = null
+    private var targetSurface: Surface? = null
+    private var atlasLayout: StudioTileAtlas.AtlasLayout = StudioTileAtlas.AtlasLayout(1, 1, 1920, 1080)
+    private var replyMessenger: Messenger? = null
+    private var preparedTileHtml: String = ""
+    private var externalizedAssets: Map<String, Pair<String, ByteArray>> = emptyMap()
+    private var seekBridge: StudioGpuEffects.WebMessageSeekBridge = StudioGpuEffects.WebMessageSeekBridge()
+
+    private val incomingHandler = object : Handler(Looper.getMainLooper()) {
+        override fun handleMessage(msg: Message) {
+            when (msg.what) {
+                MSG_INIT -> handleInit(msg.data, msg.replyTo)
+                MSG_RENDER_BATCH -> handleRenderBatch(msg.data, msg.replyTo)
+                MSG_SHUTDOWN -> teardownAll()
+            }
+        }
+    }
+    private val messenger = Messenger(incomingHandler)
 
     override fun onCreate() {
         super.onCreate()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             runCatching { WebView.setDataDirectorySuffix("studio_w$workerIndex") }
         }
-        messenger = Messenger(IncomingHandler(this))
     }
 
     override fun onBind(intent: Intent?): IBinder = messenger.binder
 
+    override fun onUnbind(intent: Intent?): Boolean {
+        teardownAll()
+        return false
+    }
+
     override fun onDestroy() {
-        cancelled.set(true)
-        activeThread.getAndSet(null)?.interrupt()
+        teardownAll()
         super.onDestroy()
     }
 
-    private fun handleEncodeChunk(data: Bundle, replyTo: Messenger?) {
-        cancelled.set(false)
-        val workerThread = Thread(
-            {
-                try {
-                    val htmlPath = data.getString(KEY_HTML_PATH)
-                        ?: throw IllegalArgumentException("Missing htmlPath")
-                    val outPath = data.getString(KEY_OUT_PATH)
-                        ?: throw IllegalArgumentException("Missing outPath")
-                    val htmlFile = File(htmlPath)
-                    val html = htmlFile.readText(Charsets.UTF_8)
-                    val baseDir = data.getString(KEY_BASE_DIR)?.takeIf { it.isNotBlank() }?.let { File(it) }
-                    val maxB = data.getInt(KEY_MAX_B_FRAMES, -1).takeIf { it >= 0 }
+    private fun postDelayed(delayMs: Long, block: () -> Unit) {
+        if (disposed.get()) return
+        val msg = Message.obtain(mainHandler) {
+            if (!disposed.get()) block()
+        }
+        msg.obj = callbackToken
+        mainHandler.sendMessageDelayed(msg, delayMs.coerceAtLeast(0L))
+    }
 
-                    val params = StudioDirectHtmlEncoder.EncodeParams(
-                        html = html,
-                        baseDir = baseDir,
-                        authoredWidth = data.getInt(KEY_AUTHORED_W, 1080),
-                        authoredHeight = data.getInt(KEY_AUTHORED_H, 1920),
-                        width = data.getInt(KEY_WIDTH, 1080),
-                        height = data.getInt(KEY_HEIGHT, 1920),
-                        fps = data.getInt(KEY_FPS, 30),
-                        durationMs = data.getLong(KEY_DURATION_MS, 3000L),
-                        startFrame = data.getInt(KEY_START_FRAME, 0),
-                        endFrame = data.getInt(KEY_END_FRAME, 1),
-                        videoMime = data.getString(KEY_VIDEO_MIME) ?: "video/avc",
-                        bitrateBps = data.getInt(KEY_BITRATE_BPS, 6_000_000),
-                        iFrameIntervalSec = data.getFloat(KEY_IFRAME_SEC, 2.0f),
-                        maxBFrames = maxB,
-                        bgColorArgb = data.getInt(KEY_BG_COLOR, Color.BLACK),
-                        outputFile = File(outPath),
+    private fun sendReply(replyTo: Messenger?, what: Int, data: Bundle = Bundle()) {
+        val target = replyTo ?: replyMessenger ?: return
+        runCatching {
+            val out = Message.obtain(null, what)
+            out.arg1 = workerIndex
+            out.data = data
+            target.send(out)
+        }
+    }
+
+    private fun sendError(replyTo: Messenger?, error: String, batchId: Int = -1) {
+        val data = Bundle().apply {
+            putString(KEY_ERROR, error)
+            if (batchId >= 0) putInt(KEY_BATCH_ID, batchId)
+        }
+        sendReply(replyTo, MSG_ERROR, data)
+    }
+
+    private fun handleInit(data: Bundle?, replyTo: Messenger?) {
+        teardownAll()
+        disposed.set(false)
+        renderProcessDead.set(false)
+        seekBridge = StudioGpuEffects.WebMessageSeekBridge()
+        replyMessenger = replyTo
+        if (data == null) {
+            sendError(replyTo, "Missing init bundle")
+            return
+        }
+        val surface: Surface? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            data.getParcelable(KEY_SURFACE, Surface::class.java)
+        } else {
+            @Suppress("DEPRECATION")
+            data.getParcelable(KEY_SURFACE)
+        }
+        if (surface == null || !surface.isValid) {
+            sendError(replyTo, "Invalid cross-process Surface")
+            return
+        }
+        targetSurface = surface
+        val htmlPath = data.getString(KEY_HTML_PATH).orEmpty()
+        val rawHtml = runCatching {
+            val f = File(htmlPath)
+            if (!f.isFile) throw IllegalStateException("HTML cache file missing: $htmlPath")
+            f.readText(Charsets.UTF_8)
+        }.getOrElse { err ->
+            sendError(replyTo, "Failed to read HTML cache: ${err.message}")
+            return
+        }
+        val baseDir = data.getString(KEY_BASE_DIR)?.takeIf { it.isNotBlank() }?.let { File(it) }
+        val capturedCwd = data.getString(KEY_REQUEST_CWD)
+        val tileW = data.getInt(KEY_WIDTH, 1920).coerceIn(64, 4096)
+        val tileH = data.getInt(KEY_HEIGHT, 1080).coerceIn(64, 4096)
+        val authoredW = data.getInt(KEY_AUTHORED_W, tileW).coerceAtLeast(1)
+        val authoredH = data.getInt(KEY_AUTHORED_H, tileH).coerceAtLeast(1)
+        val cols = data.getInt(KEY_ATLAS_COLS, 1).coerceIn(1, 2)
+        val rows = data.getInt(KEY_ATLAS_ROWS, 1).coerceIn(1, 2)
+        val bgColor = data.getInt(KEY_BG_COLOR, Color.BLACK)
+        val layout = StudioTileAtlas.AtlasLayout(cols = cols, rows = rows, tileW = tileW, tileH = tileH)
+        atlasLayout = layout
+
+        val externalized = StudioGpuEffects.externalizeInlineBase64Images(rawHtml)
+        externalizedAssets = externalized.assets
+        preparedTileHtml = StudioGpuEffects.injectDeterministicClockShim(
+            html = externalized.html,
+            authoredW = authoredW,
+            authoredH = authoredH,
+            renderW = tileW,
+            renderH = tileH,
+            transparentBg = false,
+            disableWillChange = false,
+            reportDirtyBand = false,
+        )
+
+        val dm = getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager
+        if (dm == null) {
+            sendError(replyTo, "DisplayManager unavailable")
+            return
+        }
+        val maxHz = StudioHardwareOptimizer.queryMaxDisplayRefreshRate(this)
+        val vd = runCatching {
+            StudioGpuEffects.createRenderVirtualDisplay(
+                dm = dm,
+                name = "PiStudioW${workerIndex}_${System.nanoTime()}",
+                w = layout.atlasW,
+                h = layout.atlasH,
+                surface = surface,
+                requestedRefreshRateHz = maxHz,
+            )
+        }.getOrNull()
+        if (vd == null) {
+            sendError(replyTo, "createVirtualDisplay failed in :studio_worker_$workerIndex")
+            return
+        }
+        virtualDisplay = vd
+
+        val baseWindowCtx: Context = when {
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> runCatching {
+                createWindowContext(vd.display, WindowManager.LayoutParams.TYPE_PRIVATE_PRESENTATION, null)
+            }.getOrElse { createDisplayContext(vd.display) }
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.R -> runCatching {
+                createDisplayContext(vd.display).createWindowContext(
+                    WindowManager.LayoutParams.TYPE_PRIVATE_PRESENTATION,
+                    null,
+                )
+            }.getOrElse { createDisplayContext(vd.display) }
+            else -> createDisplayContext(vd.display)
+        }
+        val presCtx = StudioGpuEffects.create160DpiContext(baseWindowCtx)
+        val hwWvHolder = AtomicReference<WebView?>(null)
+        val pres = runCatching {
+            object : Presentation(
+                presCtx,
+                vd.display,
+                android.R.style.Theme_Translucent_NoTitleBar_Fullscreen,
+            ) {
+                override fun onCreate(savedInstanceState: Bundle?) {
+                    super.onCreate(savedInstanceState)
+                    val contentWv = hwWvHolder.get() ?: return
+                    setContentView(contentWv, android.view.ViewGroup.LayoutParams(layout.atlasW, layout.atlasH))
+                    StudioGpuEffects.configurePresentationWindow(
+                        window = window,
+                        w = layout.atlasW,
+                        h = layout.atlasH,
+                        translucent = false,
                         usePrivatePresentationType = true,
-                        requestCwd = data.getString(KEY_REQUEST_CWD),
-                        isCancelled = { cancelled.get() },
-                        onProgress = { rendered, total ->
-                            runCatching {
-                                replyTo?.send(Message.obtain(null, MSG_PROGRESS, rendered, total))
+                    )
+                }
+            }
+        }.getOrElse { err ->
+            teardownAll()
+            sendError(replyTo, "Presentation creation failed: ${err.message}")
+            return
+        }
+        presentation = pres
+        PiWebViewBootstrap.ensureWholeDocumentDraw()
+
+        val readySignaled = AtomicBoolean(false)
+        fun signalReadyOnce(wv: WebView) {
+            if (!readySignaled.compareAndSet(false, true) || disposed.get()) return
+            // Warm-up compositor prime BEFORE announcing MSG_READY so first stolen batch NEVER blanks!
+            val primeDone = AtomicBoolean(false)
+            fun finishPrime() {
+                if (primeDone.compareAndSet(false, true) && !disposed.get()) {
+                    sendReply(replyTo, MSG_READY)
+                }
+            }
+            wv.evaluateJavascript("window.__piStudioNudgeCompositor && window.__piStudioNudgeCompositor();") {
+                if (disposed.get()) return@evaluateJavascript
+                runCatching { wv.invalidate() }
+                postDelayed(180L) { finishPrime() }
+                try {
+                    wv.postVisualStateCallback(
+                        visualStateSeq.incrementAndGet(),
+                        object : WebView.VisualStateCallback() {
+                            override fun onComplete(requestId: Long) {
+                                finishPrime()
                             }
                         },
                     )
-                    val res = StudioDirectHtmlEncoder.encodeChunk(applicationContext, params)
-                    runCatching {
-                        replyTo?.send(Message.obtain(null, MSG_DONE, res.renderedFrames, res.skippedRepaintFrames))
+                } catch (_: Throwable) {
+                    finishPrime()
+                }
+            }
+        }
+
+        fun waitAssetsReady(targetView: WebView) {
+            if (readySignaled.get() || disposed.get()) return
+            seekBridge.attach(targetView, mainHandler)
+            postDelayed(10_000L) {
+                if (!readySignaled.get() && !disposed.get()) {
+                    sendError(replyTo, "Worker $workerIndex WebView assets timed out after 10s")
+                }
+            }
+            targetView.evaluateJavascript(
+                "(function(){try{window.__piStudioWaitReady&&window.__piStudioWaitReady();}catch(e){window.__hfStartupError=String(e&&e.message||e);}})();",
+            ) {
+                var tries = 0
+                fun pollOnce() {
+                    if (readySignaled.get() || disposed.get() || renderProcessDead.get()) return
+                    if (tries >= 260) {
+                        sendError(replyTo, "Worker $workerIndex WebView assets did not settle")
+                        return
                     }
-                } catch (t: Throwable) {
-                    runCatching {
-                        val errMsg = Message.obtain(null, MSG_ERROR).apply {
-                            this.data = Bundle().apply {
-                                putString(KEY_ERROR, t.message ?: t.javaClass.simpleName)
+                    tries++
+                    targetView.evaluateJavascript(
+                        "(function(){if(window.__hfStartupError)return 'ERR:'+String(window.__hfStartupError);return window.__piStudioAssetsReady===true?'1':'0';})()",
+                    ) { res ->
+                        val cleaned = res?.trim()?.removeSurrounding("\"").orEmpty()
+                        when {
+                            cleaned.startsWith("ERR:") -> {
+                                sendError(replyTo, "Worker $workerIndex startup error: ${cleaned.removePrefix("ERR:")}")
                             }
+                            cleaned == "1" -> postDelayed(12L) { signalReadyOnce(targetView) }
+                            else -> postDelayed(24L) { pollOnce() }
                         }
-                        replyTo?.send(errMsg)
                     }
                 }
-            },
-            "PiStudioHtmlWorker-$workerIndex",
-        ).apply {
-            isDaemon = true
+                postDelayed(16L) { pollOnce() }
+            }
         }
-        activeThread.set(workerThread)
-        workerThread.start()
-    }
 
-    private fun handleCancel() {
-        cancelled.set(true)
-        activeThread.get()?.interrupt()
-    }
+        val wv = WebView(StudioGpuEffects.presentationWebViewContext(pres)).apply {
+            setBackgroundColor(bgColor)
+            settings.javaScriptEnabled = true
+            settings.domStorageEnabled = true
+            settings.mediaPlaybackRequiresUserGesture = false
+            settings.allowFileAccess = false
+            settings.allowContentAccess = false
+            settings.useWideViewPort = false
+            settings.loadWithOverviewMode = false
+            settings.cacheMode = WebSettings.LOAD_NO_CACHE
+            settings.textZoom = 100
+            settings.offscreenPreRaster = true
+            setLayerType(View.LAYER_TYPE_NONE, null)
+            webViewClient = object : WebViewClient() {
+                override fun shouldInterceptRequest(
+                    view: WebView?,
+                    request: WebResourceRequest?,
+                ): WebResourceResponse? {
+                    val req = request ?: return null
+                    val urlStr = req.url?.toString()
+                    if (layout.isTiled && req.url?.path == StudioTileAtlas.ATLAS_TILE_PATH) {
+                        return WebResourceResponse(
+                            "text/html",
+                            "UTF-8",
+                            ByteArrayInputStream(preparedTileHtml.toByteArray(Charsets.UTF_8)),
+                        )
+                    }
+                    StudioGpuEffects.interceptExternalizedAsset(urlStr, externalizedAssets)?.let { return it }
+                    return WebViewLocalMediaResponder.intercept(
+                        applicationContext,
+                        req,
+                        baseDir,
+                        allowLocalMedia = true,
+                        requestCwd = capturedCwd,
+                    )
+                }
 
-    private class IncomingHandler(
-        private val service: StudioHtmlChunkWorkerService,
-    ) : Handler(Looper.getMainLooper()) {
-        override fun handleMessage(msg: Message) {
-            when (msg.what) {
-                MSG_ENCODE_CHUNK -> service.handleEncodeChunk(Bundle(msg.data), msg.replyTo)
-                MSG_CANCEL -> service.handleCancel()
-                else -> super.handleMessage(msg)
+                override fun onRenderProcessGone(
+                    view: WebView?,
+                    detail: RenderProcessGoneDetail?,
+                ): Boolean {
+                    renderProcessDead.set(true)
+                    sendError(replyTo, "Worker $workerIndex render process exited (didCrash=${detail?.didCrash() == true})")
+                    return true
+                }
+
+                override fun onPageCommitVisible(view: WebView?, url: String?) {
+                    val tv = view ?: return
+                    postDelayed(4500L) { waitAssetsReady(tv) }
+                }
+
+                override fun onPageFinished(view: WebView?, url: String?) {
+                    val tv = view ?: return
+                    waitAssetsReady(tv)
+                }
+            }
+        }
+        hwWvHolder.set(wv)
+        webView = wv
+
+        val shown = runCatching {
+            pres.show()
+            true
+        }.getOrElse { err ->
+            teardownAll()
+            sendError(replyTo, "Worker $workerIndex Presentation.show failed: ${err.message}")
+            false
+        }
+        if (!shown) return
+
+        StudioGpuEffects.awaitPresentationLayoutThen(
+            wv = wv,
+            targetW = layout.atlasW,
+            targetH = layout.atlasH,
+            mainHandler = mainHandler,
+            callbackToken = callbackToken,
+            isDisposed = { disposed.get() },
+        ) {
+            try {
+                if (layout.isTiled) {
+                    val tileUrl = "https://${WebViewLocalMediaResponder.LOCAL_ASSET_DOMAIN}${StudioTileAtlas.ATLAS_TILE_PATH}"
+                    val hostUrl = "https://${WebViewLocalMediaResponder.LOCAL_ASSET_DOMAIN}${StudioTileAtlas.ATLAS_HOST_PATH}"
+                    val hostHtml = StudioTileAtlas.buildAtlasHostHtml(layout, tileUrl, bgColor)
+                    wv.loadDataWithBaseURL(hostUrl, hostHtml, "text/html", "UTF-8", null)
+                } else {
+                    val baseUrl = "https://${WebViewLocalMediaResponder.LOCAL_ASSET_DOMAIN}${WebViewLocalMediaResponder.LOCAL_ASSET_PREFIX}index.html"
+                    wv.loadDataWithBaseURL(baseUrl, preparedTileHtml, "text/html", "UTF-8", null)
+                }
+            } catch (t: Throwable) {
+                sendError(replyTo, "Worker $workerIndex loadData failed: ${t.message}")
             }
         }
     }
 
+    private fun handleRenderBatch(data: Bundle?, replyTo: Messenger?) {
+        val wv = webView
+        if (disposed.get() || renderProcessDead.get() || wv == null || data == null) {
+            sendError(replyTo, "Worker $workerIndex unavailable", data?.getInt(KEY_BATCH_ID, -1) ?: -1)
+            return
+        }
+        val batchId = data.getInt(KEY_BATCH_ID, -1)
+        val timesMs = data.getDoubleArray(KEY_TIMES_MS) ?: doubleArrayOf(0.0)
+        val forceRepaint = data.getBoolean(KEY_FORCE_REPAINT, false)
+
+        val onSeekResult: (String?) -> Unit = { rawRes ->
+            if (disposed.get() || renderProcessDead.get()) {
+                sendError(replyTo, "Worker $workerIndex disposed during batch $batchId", batchId)
+            } else if (rawRes != null && rawRes.startsWith("ERR:")) {
+                sendError(replyTo, rawRes.removePrefix("ERR:"), batchId)
+            } else {
+                val directive = StudioGpuEffects.parseSeekFrameDirective(rawRes, atlasLayout.atlasH)
+                if (directive.statusCode == 0) {
+                    sendError(replyTo, "Worker $workerIndex batch seek returned error status 0", batchId)
+                } else if (directive.statusCode == 3 && !forceRepaint) {
+                    sendReply(
+                        replyTo,
+                        MSG_BATCH_DONE,
+                        Bundle().apply {
+                            putInt(KEY_BATCH_ID, batchId)
+                            putBoolean(KEY_UNCHANGED, true)
+                        },
+                    )
+                } else {
+                    fun commitHw() {
+                        if (disposed.get() || renderProcessDead.get()) {
+                            sendError(replyTo, "Worker $workerIndex exited before commit", batchId)
+                            return
+                        }
+                        val committed = AtomicBoolean(false)
+                        fun onCommitted() {
+                            if (committed.compareAndSet(false, true)) {
+                                sendReply(
+                                    replyTo,
+                                    MSG_BATCH_DONE,
+                                    Bundle().apply {
+                                        putInt(KEY_BATCH_ID, batchId)
+                                        putBoolean(KEY_UNCHANGED, false)
+                                    },
+                                )
+                            }
+                        }
+                        // CRITICAL: invalidate() MUST fire BEFORE postVisualStateCallback()!
+                        runCatching { wv.invalidate() }
+                        postDelayed(180L) { onCommitted() }
+                        try {
+                            wv.postVisualStateCallback(
+                                visualStateSeq.incrementAndGet(),
+                                object : WebView.VisualStateCallback() {
+                                    override fun onComplete(requestId: Long) {
+                                        onCommitted()
+                                    }
+                                },
+                            )
+                        } catch (_: Throwable) {
+                            onCommitted()
+                        }
+                    }
+
+                    if (directive.statusCode != 2) {
+                        commitHw()
+                    } else {
+                        var tries = 0
+                        fun pollAsync() {
+                            if (disposed.get() || renderProcessDead.get()) {
+                                sendError(replyTo, "Worker $workerIndex exited during async batch", batchId)
+                                return
+                            }
+                            if (tries >= 500) {
+                                sendError(replyTo, "Worker $workerIndex async batch timed out", batchId)
+                                return
+                            }
+                            tries++
+                            seekBridge.pollPending(wv) { doneStr ->
+                                if (doneStr?.contains("1") == true) {
+                                    commitHw()
+                                } else {
+                                    postDelayed(6L) { pollAsync() }
+                                }
+                            }
+                        }
+                        postDelayed(4L) { pollAsync() }
+                    }
+                }
+            }
+        }
+
+        if (atlasLayout.isTiled) {
+            seekBridge.seekBatch(wv, timesMs, forceRepaint = forceRepaint, onResult = onSeekResult)
+        } else {
+            seekBridge.seek(wv, timesMs.firstOrNull() ?: 0.0, forceRepaint = forceRepaint, onResult = onSeekResult)
+        }
+    }
+
+    private fun teardownAll() {
+        disposed.set(true)
+        seekBridge.close()
+        mainHandler.removeCallbacksAndMessages(callbackToken)
+        runCatching { presentation?.dismiss() }
+        presentation = null
+        runCatching {
+            webView?.let { wv ->
+                wv.stopLoading()
+                wv.onPause()
+                wv.destroy()
+            }
+        }
+        webView = null
+        runCatching { virtualDisplay?.release() }
+        virtualDisplay = null
+        runCatching { targetSurface?.release() }
+        targetSurface = null
+        externalizedAssets = emptyMap()
+    }
+
     companion object {
-        internal const val MSG_ENCODE_CHUNK = 1
-        internal const val MSG_CANCEL = 2
-        internal const val MSG_PROGRESS = 10
-        internal const val MSG_DONE = 11
+        internal const val MSG_INIT = 1
+        internal const val MSG_RENDER_BATCH = 2
+        internal const val MSG_SHUTDOWN = 3
+
+        internal const val MSG_READY = 10
+        internal const val MSG_BATCH_DONE = 11
         internal const val MSG_ERROR = 12
 
+        internal const val KEY_SURFACE = "surface"
         internal const val KEY_HTML_PATH = "html_path"
         internal const val KEY_BASE_DIR = "base_dir"
         internal const val KEY_AUTHORED_W = "authored_w"
         internal const val KEY_AUTHORED_H = "authored_h"
         internal const val KEY_WIDTH = "width"
         internal const val KEY_HEIGHT = "height"
-        internal const val KEY_FPS = "fps"
-        internal const val KEY_DURATION_MS = "duration_ms"
-        internal const val KEY_START_FRAME = "start_frame"
-        internal const val KEY_END_FRAME = "end_frame"
-        internal const val KEY_VIDEO_MIME = "video_mime"
-        internal const val KEY_BITRATE_BPS = "bitrate_bps"
-        internal const val KEY_IFRAME_SEC = "iframe_sec"
-        internal const val KEY_MAX_B_FRAMES = "max_b_frames"
+        internal const val KEY_ATLAS_COLS = "atlas_cols"
+        internal const val KEY_ATLAS_ROWS = "atlas_rows"
         internal const val KEY_BG_COLOR = "bg_color"
-        internal const val KEY_OUT_PATH = "out_path"
         internal const val KEY_REQUEST_CWD = "request_cwd"
+        internal const val KEY_BATCH_ID = "batch_id"
+        internal const val KEY_TIMES_MS = "times_ms"
+        internal const val KEY_FORCE_REPAINT = "force_repaint"
+        internal const val KEY_UNCHANGED = "unchanged"
         internal const val KEY_ERROR = "error"
     }
 }
@@ -168,361 +557,473 @@ class StudioHtmlChunkWorkerService1 : StudioHtmlChunkWorkerService(workerIndex =
 class StudioHtmlChunkWorkerService2 : StudioHtmlChunkWorkerService(workerIndex = 2)
 
 /**
- * Coordinates single- or multi-process direct HTML encoding across the main process (chunk 0)
- * and up to 2 isolated worker processes (`:studio_worker_1`, `:studio_worker_2`), then losslessly
- * stitches chunks via [StudioChunkRemuxer.concatMp4Chunks].
- *
- * If any remote worker fails (e.g. an OEM rejects `TYPE_PRIVATE_PRESENTATION` in a service),
- * its chunk is seamlessly re-encoded locally in the main process without throwing away completed work.
+ * Pure-JVM symmetric peer work-stealing scheduler guaranteeing zero gaps, zero duplicates,
+ * and automatic requeue recovery across `R0` (in-process Direct EGL14) and remote render-only
+ * `Surface` peers `R1` / `R2` feeding ONE single hardware `MediaCodec`.
  */
-internal object StudioHtmlChunkCoordinator {
+internal class PeerFrameScheduler(
+    private val totalFrames: Int,
+) {
+    private val lock = Any()
+    private var nextUnassignedFrame = 0
+    private val remoteCounts = HashMap<Int, Int>()
+    private val requeuedRanges = ArrayList<IntRange>()
 
-    internal data class ParallelEncodeOutcome(
-        val workersUsed: Int,
-        val renderedFrames: Int,
-    )
-
-    fun encodeVideoTrack(
-        context: Context,
-        ir: StudioTimelineIr.TimelineIr,
-        baseDir: File?,
-        videoMime: String,
-        bitrateBps: Int,
-        workerCount: Int,
-        outputFile: File,
-        tempFiles: MutableList<File>,
-        requestCwd: String? = MediaPathResolver.currentRequestCwd(),
-        isCancelled: () -> Boolean = { false },
-        onProgress: (renderedFrames: Int, totalFrames: Int) -> Unit = { _, _ -> },
-    ): ParallelEncodeOutcome {
-        val html = ir.assembledHtml
-            ?: throw IllegalArgumentException("assembledHtml is required for direct HTML encode")
-        val totalFrames = StudioDirectHtmlEncoder.computeTotalFrames(ir.durationMs, ir.fps)
-        val iFrameSec = ir.iFrameIntervalSec ?: 2.0f
-        val safeWorkers = workerCount.coerceIn(1, 3)
-
-        if (safeWorkers == 1) {
-            val res = StudioDirectHtmlEncoder.encodeChunk(
-                context = context,
-                params = StudioDirectHtmlEncoder.EncodeParams(
-                    html = html,
-                    baseDir = baseDir,
-                    authoredWidth = ir.authoredWidth,
-                    authoredHeight = ir.authoredHeight,
-                    width = ir.width,
-                    height = ir.height,
-                    fps = ir.fps,
-                    durationMs = ir.durationMs,
-                    startFrame = 0,
-                    endFrame = totalFrames,
-                    videoMime = videoMime,
-                    bitrateBps = bitrateBps,
-                    iFrameIntervalSec = iFrameSec,
-                    maxBFrames = ir.maxBFrames,
-                    bgColorArgb = ir.backgroundColorArgb,
-                    outputFile = outputFile,
-                    usePrivatePresentationType = false,
-                    requestCwd = requestCwd,
-                    isCancelled = isCancelled,
-                    onProgress = onProgress,
-                ),
-            )
-            return ParallelEncodeOutcome(workersUsed = 1, renderedFrames = res.renderedFrames)
+    fun seedInitialAssigned(frameCount: Int) {
+        synchronized(lock) {
+            nextUnassignedFrame = maxOf(nextUnassignedFrame, frameCount.coerceAtLeast(0))
         }
+    }
 
-        val ranges = StudioHardwareOptimizer.splitFrameRanges(totalFrames, safeWorkers)
-        if (ranges.size <= 1) {
-            return encodeVideoTrack(
-                context = context,
-                ir = ir,
-                baseDir = baseDir,
-                videoMime = videoMime,
-                bitrateBps = bitrateBps,
-                workerCount = 1,
-                outputFile = outputFile,
-                tempFiles = tempFiles,
-                requestCwd = requestCwd,
-                isCancelled = isCancelled,
-                onProgress = onProgress,
-            )
+    private fun popRequeuedLocked(desiredCount: Int): IntRange? {
+        if (requeuedRanges.isEmpty()) return null
+        val head = requeuedRanges.removeAt(0)
+        val count = minOf(desiredCount.coerceAtLeast(1), head.last - head.first + 1)
+        val splitStart = head.first + count
+        if (splitStart <= head.last) {
+            requeuedRanges.add(0, splitStart..head.last)
         }
+        return head.first until splitStart
+    }
 
-        val runTag = "html_par_${System.nanoTime()}"
-        val workDir = File(context.cacheDir, "studio_chunks").apply { mkdirs() }
-        val htmlTempFile = File(workDir, "${runTag}.html").apply {
-            writeText(html, Charsets.UTF_8)
+    fun claimNextForLocal(desiredCount: Int): IntRange? = synchronized(lock) {
+        popRequeuedLocked(desiredCount)?.let { return it }
+        if (nextUnassignedFrame >= totalFrames) return null
+        val start = nextUnassignedFrame
+        val count = minOf(desiredCount.coerceAtLeast(1), totalFrames - start)
+        nextUnassignedFrame = start + count
+        start until (start + count)
+    }
+
+    fun claimNextForRemote(desiredCount: Int): IntRange? = synchronized(lock) {
+        popRequeuedLocked(desiredCount)?.let { range ->
+            remoteCounts[range.first] = range.last - range.first + 1
+            return range
         }
-        synchronized(tempFiles) { tempFiles.add(htmlTempFile) }
+        if (nextUnassignedFrame >= totalFrames) return null
+        val start = nextUnassignedFrame
+        val count = minOf(desiredCount.coerceAtLeast(1), totalFrames - start)
+        nextUnassignedFrame = start + count
+        remoteCounts[start] = count
+        start until (start + count)
+    }
 
-        val chunkFiles = ranges.indices.map { idx ->
-            File(workDir, "${runTag}_c$idx.mp4").also { f ->
-                synchronized(tempFiles) { tempFiles.add(f) }
+    fun releaseRemoteOwnership(startFrame: Int) {
+        synchronized(lock) {
+            remoteCounts.remove(startFrame)
+        }
+    }
+
+    fun requeueRange(startFrame: Int, frameCount: Int) {
+        synchronized(lock) {
+            remoteCounts.remove(startFrame)
+            if (frameCount <= 0 || startFrame < 0 || startFrame >= totalFrames) return
+            val endExclusive = minOf(totalFrames, startFrame + frameCount)
+            if (endExclusive <= startFrame) return
+            requeuedRanges.add(startFrame until endExclusive)
+            requeuedRanges.sortBy { it.first }
+            val merged = ArrayList<IntRange>(requeuedRanges.size)
+            for (seg in requeuedRanges) {
+                val prev = merged.lastOrNull()
+                if (prev != null && prev.last + 1 >= seg.first) {
+                    merged[merged.lastIndex] = prev.first..maxOf(prev.last, seg.last)
+                } else {
+                    merged.add(seg)
+                }
+            }
+            requeuedRanges.clear()
+            requeuedRanges.addAll(merged)
+        }
+    }
+
+    fun maxFallbackSpanAt(frameIdx: Int, desiredCount: Int): Int = synchronized(lock) {
+        val safeDesired = desiredCount.coerceAtLeast(1)
+        val remaining = (totalFrames - frameIdx).coerceAtLeast(1)
+        var cap = minOf(safeDesired, remaining)
+        for ((rStart, _) in remoteCounts) {
+            if (rStart > frameIdx) {
+                cap = minOf(cap, rStart - frameIdx)
             }
         }
-        val chunkProgress = AtomicIntegerArray(ranges.size)
-        fun reportAggregatedProgress() {
-            var sum = 0
-            for (i in 0 until chunkProgress.length()) sum += chunkProgress.get(i)
-            onProgress(sum.coerceAtMost(totalFrames), totalFrames)
-        }
+        cap.coerceAtLeast(1)
+    }
 
-        val remoteWorkerClasses = listOf(
+    /**
+     * Atomically claims a contiguous fallback span starting at [frameIdx] for local synchronous
+     * rendering (never overlapping any active remote batch), removing it from [requeuedRanges] and
+     * advancing [nextUnassignedFrame] so no remote worker can duplicate those frames.
+     */
+    fun claimExplicitForLocal(frameIdx: Int, desiredCount: Int): IntRange = synchronized(lock) {
+        val cap = maxFallbackSpanAt(frameIdx, desiredCount)
+        val endExclusive = minOf(totalFrames, frameIdx + cap)
+        val updated = ArrayList<IntRange>(requeuedRanges.size)
+        for (seg in requeuedRanges) {
+            if (seg.last < frameIdx || seg.first >= endExclusive) {
+                updated.add(seg)
+            } else {
+                if (seg.first < frameIdx) updated.add(seg.first until frameIdx)
+                if (seg.last >= endExclusive) updated.add(endExclusive..seg.last)
+            }
+        }
+        requeuedRanges.clear()
+        requeuedRanges.addAll(updated)
+        if (nextUnassignedFrame < endExclusive) {
+            nextUnassignedFrame = endExclusive
+        }
+        frameIdx until endExclusive
+    }
+}
+
+/**
+ * Zero-copy cross-process `Surface` pool for [StudioDirectHtmlEncoder]'s single hardware encoder.
+ *
+ * Pre-allocates up to 2 EGL14 OES `SurfaceTexture`s on the direct encoder's GL thread and transfers
+ * their `Surface`s via Binder to `:studio_worker_1` and `:studio_worker_2`. Workers render full
+ * `StudioTileAtlas` batches directly into GPU `AHardwareBuffer`s consumed with zero CPU copy.
+ */
+internal class StudioHtmlSurfacePool(
+    private val appContext: Context,
+    private val strippedHtml: String,
+    private val baseDir: File?,
+    private val requestCwd: String?,
+    private val tileW: Int,
+    private val tileH: Int,
+    private val authoredW: Int,
+    private val authoredH: Int,
+    private val fps: Int,
+    private val totalFrames: Int,
+    private val bgColorArgb: Int,
+    private val maxRemoteWorkers: Int,
+) {
+    internal class AssignedBatch(
+        val batchId: Int,
+        val slot: RemoteSlot,
+        val startFrame: Int,
+        val frameCount: Int,
+        val baselineSeq: Long,
+        val doneLatch: CountDownLatch = CountDownLatch(1),
+        @Volatile var unchanged: Boolean = false,
+        @Volatile var errorMessage: String? = null,
+    )
+
+    internal class RemoteSlot(
+        val slotIndex: Int,
+        val serviceClass: Class<out StudioHtmlChunkWorkerService>,
+        val layout: StudioTileAtlas.AtlasLayout,
+        val oesTexId: Int,
+        val surfaceTexture: SurfaceTexture,
+        val surface: Surface,
+        val stMatrix: FloatArray,
+        val oesSync: StudioGpuEffects.OesFrameSync,
+    ) {
+        @Volatile var bound: Boolean = false
+        @Volatile var ready: Boolean = false
+        @Volatile var dead: Boolean = false
+        @Volatile var busy: Boolean = false
+        @Volatile var hasRendered: Boolean = false
+        @Volatile var messenger: Messenger? = null
+        @Volatile var connection: ServiceConnection? = null
+        @Volatile var currentBatch: AssignedBatch? = null
+    }
+
+    private val remoteLayout: StudioTileAtlas.AtlasLayout = StudioTileAtlas.selectAtlasLayout(
+        tileW = tileW,
+        tileH = tileH,
+        html = strippedHtml,
+        totalFrames = totalFrames,
+        staticSingleFrame = false,
+        transparentBackground = false,
+        maxTiles = 4,
+        availableRamBytes = StudioHardwareOptimizer.queryMemorySnapshot(appContext).effectiveAvailableBytes(),
+    )
+
+    private val scheduler = PeerFrameScheduler(totalFrames)
+    private val poolLock = Any()
+    private val slots = ArrayList<RemoteSlot>(2)
+    private val inFlightByStart = HashMap<Int, AssignedBatch>()
+    private val inFlightById = HashMap<Int, AssignedBatch>()
+    private val nextBatchId = AtomicInteger(1)
+    private val released = AtomicBoolean(false)
+    private val activeRemoteCountPeak = AtomicInteger(0)
+
+    private val callbackThread = HandlerThread("PiStudioRemoteOesCb").apply { start() }
+    private val callbackHandler = Handler(callbackThread.looper)
+    private val replyThread = HandlerThread("PiStudioRemoteReply").apply { start() }
+    private val replyHandler = Handler(replyThread.looper) { msg ->
+        handleReply(msg)
+        true
+    }
+    private val replyMessenger = Messenger(replyHandler)
+    @Volatile private var htmlCacheFile: File? = null
+
+    fun peakTotalRenderers(): Int = 1 + activeRemoteCountPeak.get()
+
+    fun seedInitialLocalBatch(frameCount: Int) {
+        scheduler.seedInitialAssigned(frameCount)
+    }
+
+    fun claimNextLocalBatch(desiredCount: Int): IntRange? =
+        scheduler.claimNextForLocal(desiredCount)
+
+    fun requeueLocalBatch(startFrame: Int, frameCount: Int) {
+        scheduler.requeueRange(startFrame, frameCount)
+    }
+
+    fun maxLocalFallbackSpan(frameIdx: Int, desiredCount: Int): Int =
+        scheduler.maxFallbackSpanAt(frameIdx, desiredCount)
+
+    fun claimLocalFallbackRange(frameIdx: Int, desiredCount: Int): IntRange =
+        scheduler.claimExplicitForLocal(frameIdx, desiredCount)
+
+    /**
+     * Allocates EGL OES `SurfaceTexture`s on [StudioDirectHtmlEncoder]'s GL thread and eagerly
+     * boots 1..2 remote render-only peers when video length & RAM/thermal headroom justify it.
+     */
+    fun allocateAndStartOnGlThread() {
+        val targetCount = maxRemoteWorkers.coerceIn(0, 2)
+        if (targetCount <= 0 || released.get()) return
+        val dir = File(appContext.cacheDir, "studio_chunks").apply { mkdirs() }
+        val htmlFile = File(dir, "pool_${System.nanoTime()}.html").apply {
+            writeText(strippedHtml, Charsets.UTF_8)
+        }
+        htmlCacheFile = htmlFile
+
+        val classes = listOf(
             StudioHtmlChunkWorkerService1::class.java,
             StudioHtmlChunkWorkerService2::class.java,
         )
-        val chunkErrors = arrayOfNulls<Throwable>(ranges.size)
-        val remoteSuccessCount = AtomicIntegerArray(ranges.size)
-        val pool = Executors.newFixedThreadPool(ranges.size) { r ->
-            Thread(r, "PiStudioChunkCoord").apply { isDaemon = true }
+        for (i in 0 until targetCount) {
+            val oesTexId = StudioGpuEffects.createOesTextureId(nearestFilter = remoteLayout.isTiled)
+            val st = SurfaceTexture(oesTexId)
+            st.setDefaultBufferSize(remoteLayout.atlasW, remoteLayout.atlasH)
+            val sync = StudioGpuEffects.OesFrameSync()
+            st.setOnFrameAvailableListener({ sync.onFrameAvailable() }, callbackHandler)
+            val surface = Surface(st)
+            val matrix = FloatArray(16).apply { Matrix.setIdentityM(this, 0) }
+            val slot = RemoteSlot(
+                slotIndex = i + 1,
+                serviceClass = classes[i],
+                layout = remoteLayout,
+                oesTexId = oesTexId,
+                surfaceTexture = st,
+                surface = surface,
+                stMatrix = matrix,
+                oesSync = sync,
+            )
+            synchronized(poolLock) { slots.add(slot) }
+            bindSlot(slot, htmlFile)
         }
-        val allDone = CountDownLatch(ranges.size)
-
-        try {
-            // Launch remote workers for chunks 1..N-1
-            for (chunkIdx in 1 until ranges.size) {
-                val range = ranges[chunkIdx]
-                val outChunk = chunkFiles[chunkIdx]
-                val svcClass = remoteWorkerClasses[chunkIdx - 1]
-                pool.submit {
-                    try {
-                        runRemoteChunk(
-                            context = context,
-                            serviceClass = svcClass,
-                            htmlFile = htmlTempFile,
-                            baseDir = baseDir,
-                            ir = ir,
-                            range = range,
-                            videoMime = videoMime,
-                            bitrateBps = bitrateBps,
-                            iFrameSec = iFrameSec,
-                            outputFile = outChunk,
-                            requestCwd = requestCwd,
-                            isCancelled = isCancelled,
-                            onChunkProgress = { rendered ->
-                                chunkProgress.set(chunkIdx, rendered)
-                                reportAggregatedProgress()
-                            },
-                        )
-                        remoteSuccessCount.set(chunkIdx, 1)
-                    } catch (t: Throwable) {
-                        chunkErrors[chunkIdx] = t
-                    } finally {
-                        allDone.countDown()
-                    }
-                }
-            }
-
-            // Launch chunk 0 directly in the main process
-            pool.submit {
-                try {
-                    val range0 = ranges[0]
-                    StudioDirectHtmlEncoder.encodeChunk(
-                        context = context,
-                        params = StudioDirectHtmlEncoder.EncodeParams(
-                            html = html,
-                            baseDir = baseDir,
-                            authoredWidth = ir.authoredWidth,
-                            authoredHeight = ir.authoredHeight,
-                            width = ir.width,
-                            height = ir.height,
-                            fps = ir.fps,
-                            durationMs = ir.durationMs,
-                            startFrame = range0.first,
-                            endFrame = range0.last + 1,
-                            videoMime = videoMime,
-                            bitrateBps = bitrateBps,
-                            iFrameIntervalSec = iFrameSec,
-                            maxBFrames = ir.maxBFrames,
-                            bgColorArgb = ir.backgroundColorArgb,
-                            outputFile = chunkFiles[0],
-                            usePrivatePresentationType = false,
-                            requestCwd = requestCwd,
-                            isCancelled = isCancelled,
-                            onProgress = { rendered, _ ->
-                                chunkProgress.set(0, rendered)
-                                reportAggregatedProgress()
-                            },
-                        ),
-                    )
-                    remoteSuccessCount.set(0, 1)
-                } catch (t: Throwable) {
-                    chunkErrors[0] = t
-                } finally {
-                    allDone.countDown()
-                }
-            }
-
-            allDone.await(15, TimeUnit.MINUTES)
-        } finally {
-            pool.shutdownNow()
-        }
-
-        if (isCancelled()) {
-            throw InterruptedException("Parallel direct HTML render cancelled")
-        }
-
-        // If main process chunk 0 failed, propagate immediately so caller can fall back to Media3
-        chunkErrors[0]?.let { throw it }
-
-        // If any remote worker failed (e.g. OEM blocked Presentation in service), seamlessly
-        // render its chunk locally in the main process without losing chunk 0's completed work!
-        var actualParallelWorkers = 1
-        for (chunkIdx in 1 until ranges.size) {
-            if (remoteSuccessCount.get(chunkIdx) == 1 && chunkFiles[chunkIdx].isFile && chunkFiles[chunkIdx].length() > 0L) {
-                actualParallelWorkers++
-            } else {
-                val range = ranges[chunkIdx]
-                if (chunkFiles[chunkIdx].exists()) chunkFiles[chunkIdx].delete()
-                StudioDirectHtmlEncoder.encodeChunk(
-                    context = context,
-                    params = StudioDirectHtmlEncoder.EncodeParams(
-                        html = html,
-                        baseDir = baseDir,
-                        authoredWidth = ir.authoredWidth,
-                        authoredHeight = ir.authoredHeight,
-                        width = ir.width,
-                        height = ir.height,
-                        fps = ir.fps,
-                        durationMs = ir.durationMs,
-                        startFrame = range.first,
-                        endFrame = range.last + 1,
-                        videoMime = videoMime,
-                        bitrateBps = bitrateBps,
-                        iFrameIntervalSec = iFrameSec,
-                        maxBFrames = ir.maxBFrames,
-                        bgColorArgb = ir.backgroundColorArgb,
-                        outputFile = chunkFiles[chunkIdx],
-                        usePrivatePresentationType = false,
-                        requestCwd = requestCwd,
-                        isCancelled = isCancelled,
-                        onProgress = { rendered, _ ->
-                            chunkProgress.set(chunkIdx, rendered)
-                            reportAggregatedProgress()
-                        },
-                    ),
-                )
-            }
-        }
-
-        StudioChunkRemuxer.concatMp4Chunks(
-            videoChunks = chunkFiles,
-            outputFile = outputFile,
-            externalAudioFile = null,
-            fpsHint = ir.fps,
-        )
-        return ParallelEncodeOutcome(workersUsed = actualParallelWorkers, renderedFrames = totalFrames)
     }
 
-    private fun runRemoteChunk(
-        context: Context,
-        serviceClass: Class<out StudioHtmlChunkWorkerService>,
-        htmlFile: File,
-        baseDir: File?,
-        ir: StudioTimelineIr.TimelineIr,
-        range: IntRange,
-        videoMime: String,
-        bitrateBps: Int,
-        iFrameSec: Float,
-        outputFile: File,
-        requestCwd: String?,
-        isCancelled: () -> Boolean,
-        onChunkProgress: (renderedFrames: Int) -> Unit,
-    ) {
-        val replyThread = HandlerThread("PiStudioWorkerReply").apply { start() }
-        val connectedLatch = CountDownLatch(1)
-        val doneLatch = CountDownLatch(1)
-        val remoteMessengerRef = AtomicReference<Messenger?>(null)
-        val remoteError = AtomicReference<Throwable?>(null)
-
-        val replyMessenger = Messenger(
-            object : Handler(replyThread.looper) {
-                override fun handleMessage(msg: Message) {
-                    when (msg.what) {
-                        StudioHtmlChunkWorkerService.MSG_PROGRESS -> onChunkProgress(msg.arg1)
-                        StudioHtmlChunkWorkerService.MSG_DONE -> {
-                            onChunkProgress(range.last - range.first + 1)
-                            doneLatch.countDown()
-                        }
-                        StudioHtmlChunkWorkerService.MSG_ERROR -> {
-                            val err = msg.data?.getString(StudioHtmlChunkWorkerService.KEY_ERROR) ?: "Remote worker error"
-                            remoteError.compareAndSet(null, IllegalStateException(err))
-                            doneLatch.countDown()
-                        }
-                    }
-                }
-            },
-        )
-
+    private fun bindSlot(slot: RemoteSlot, htmlFile: File) {
         val conn = object : ServiceConnection {
             override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
-                if (service != null) {
-                    remoteMessengerRef.set(Messenger(service))
+                if (released.get() || service == null) return
+                val remote = Messenger(service)
+                slot.messenger = remote
+                val initMsg = Message.obtain(null, StudioHtmlChunkWorkerService.MSG_INIT).apply {
+                    replyTo = replyMessenger
+                    data = Bundle().apply {
+                        putParcelable(StudioHtmlChunkWorkerService.KEY_SURFACE, slot.surface)
+                        putString(StudioHtmlChunkWorkerService.KEY_HTML_PATH, htmlFile.absolutePath)
+                        putString(StudioHtmlChunkWorkerService.KEY_BASE_DIR, baseDir?.absolutePath)
+                        putInt(StudioHtmlChunkWorkerService.KEY_AUTHORED_W, authoredW)
+                        putInt(StudioHtmlChunkWorkerService.KEY_AUTHORED_H, authoredH)
+                        putInt(StudioHtmlChunkWorkerService.KEY_WIDTH, tileW)
+                        putInt(StudioHtmlChunkWorkerService.KEY_HEIGHT, tileH)
+                        putInt(StudioHtmlChunkWorkerService.KEY_ATLAS_COLS, slot.layout.cols)
+                        putInt(StudioHtmlChunkWorkerService.KEY_ATLAS_ROWS, slot.layout.rows)
+                        putInt(StudioHtmlChunkWorkerService.KEY_BG_COLOR, bgColorArgb)
+                        putString(StudioHtmlChunkWorkerService.KEY_REQUEST_CWD, requestCwd)
+                    }
                 }
-                connectedLatch.countDown()
+                val sent = runCatching {
+                    remote.send(initMsg)
+                    true
+                }.getOrDefault(false)
+                if (!sent) {
+                    markSlotDead(slot, "Failed to send MSG_INIT")
+                }
             }
 
             override fun onServiceDisconnected(name: ComponentName?) {
-                remoteError.compareAndSet(null, IllegalStateException("Worker service disconnected unexpectedly"))
-                connectedLatch.countDown()
-                doneLatch.countDown()
+                markSlotDead(slot, "Worker disconnected")
             }
         }
-
-        val appCtx = context.applicationContext
-        val intent = Intent(appCtx, serviceClass)
+        slot.connection = conn
         val bound = runCatching {
-            appCtx.bindService(intent, conn, Context.BIND_AUTO_CREATE or Context.BIND_IMPORTANT)
+            appContext.bindService(
+                Intent(appContext, slot.serviceClass),
+                conn,
+                Context.BIND_AUTO_CREATE or Context.BIND_IMPORTANT,
+            )
         }.getOrDefault(false)
-
+        slot.bound = bound
         if (!bound) {
-            replyThread.quitSafely()
-            throw IllegalStateException("Failed to bind ${serviceClass.simpleName}")
+            slot.dead = true
         }
+    }
 
-        try {
-            if (!connectedLatch.await(4, TimeUnit.SECONDS)) {
-                throw IllegalStateException("Timed out binding ${serviceClass.simpleName}")
+    private fun handleReply(msg: Message) {
+        if (released.get()) return
+        val slotIdx = msg.arg1
+        val slot = synchronized(poolLock) { slots.firstOrNull { it.slotIndex == slotIdx } } ?: return
+        when (msg.what) {
+            StudioHtmlChunkWorkerService.MSG_READY -> {
+                if (slot.dead) return
+                slot.ready = true
+                val readyCount = synchronized(poolLock) { slots.count { it.ready && !it.dead } }
+                activeRemoteCountPeak.updateAndGet { prev -> maxOf(prev, readyCount) }
+                dispatchNextBatchToSlot(slot)
             }
-            val remote = remoteMessengerRef.get()
-                ?: throw IllegalStateException("Remote messenger null for ${serviceClass.simpleName}")
+            StudioHtmlChunkWorkerService.MSG_BATCH_DONE -> {
+                val batchId = msg.data?.getInt(StudioHtmlChunkWorkerService.KEY_BATCH_ID, -1) ?: -1
+                val unchanged = msg.data?.getBoolean(StudioHtmlChunkWorkerService.KEY_UNCHANGED, false) ?: false
+                val batch = synchronized(poolLock) { inFlightById[batchId] } ?: return
+                batch.unchanged = unchanged
+                batch.doneLatch.countDown()
+            }
+            StudioHtmlChunkWorkerService.MSG_ERROR -> {
+                val err = msg.data?.getString(StudioHtmlChunkWorkerService.KEY_ERROR) ?: "Remote render error"
+                markSlotDead(slot, err)
+            }
+        }
+    }
 
-            val req = Message.obtain(null, StudioHtmlChunkWorkerService.MSG_ENCODE_CHUNK).apply {
-                replyTo = replyMessenger
-                data = Bundle().apply {
-                    putString(StudioHtmlChunkWorkerService.KEY_HTML_PATH, htmlFile.absolutePath)
-                    putString(StudioHtmlChunkWorkerService.KEY_BASE_DIR, baseDir?.absolutePath)
-                    putInt(StudioHtmlChunkWorkerService.KEY_AUTHORED_W, ir.authoredWidth)
-                    putInt(StudioHtmlChunkWorkerService.KEY_AUTHORED_H, ir.authoredHeight)
-                    putInt(StudioHtmlChunkWorkerService.KEY_WIDTH, ir.width)
-                    putInt(StudioHtmlChunkWorkerService.KEY_HEIGHT, ir.height)
-                    putInt(StudioHtmlChunkWorkerService.KEY_FPS, ir.fps)
-                    putLong(StudioHtmlChunkWorkerService.KEY_DURATION_MS, ir.durationMs)
-                    putInt(StudioHtmlChunkWorkerService.KEY_START_FRAME, range.first)
-                    putInt(StudioHtmlChunkWorkerService.KEY_END_FRAME, range.last + 1)
-                    putString(StudioHtmlChunkWorkerService.KEY_VIDEO_MIME, videoMime)
-                    putInt(StudioHtmlChunkWorkerService.KEY_BITRATE_BPS, bitrateBps)
-                    putFloat(StudioHtmlChunkWorkerService.KEY_IFRAME_SEC, iFrameSec)
-                    putInt(StudioHtmlChunkWorkerService.KEY_MAX_B_FRAMES, ir.maxBFrames ?: -1)
-                    putInt(StudioHtmlChunkWorkerService.KEY_BG_COLOR, ir.backgroundColorArgb)
-                    putString(StudioHtmlChunkWorkerService.KEY_OUT_PATH, outputFile.absolutePath)
-                    putString(StudioHtmlChunkWorkerService.KEY_REQUEST_CWD, requestCwd)
+    private fun markSlotDead(slot: RemoteSlot, reason: String) {
+        slot.dead = true
+        slot.ready = false
+        slot.oesSync.wakeAll()
+        val failedBatch: AssignedBatch? = synchronized(poolLock) {
+            val b = slot.currentBatch
+            slot.currentBatch = null
+            slot.busy = false
+            if (b != null) {
+                inFlightByStart.remove(b.startFrame)
+                inFlightById.remove(b.batchId)
+            }
+            b
+        }
+        if (failedBatch != null) {
+            failedBatch.errorMessage = reason
+            scheduler.requeueRange(failedBatch.startFrame, failedBatch.frameCount)
+            failedBatch.doneLatch.countDown()
+        }
+    }
+
+    private fun dispatchNextBatchToSlot(slot: RemoteSlot) {
+        if (released.get() || slot.dead || !slot.ready) return
+        val remote = slot.messenger ?: return
+        val assigned: AssignedBatch = synchronized(poolLock) {
+            if (slot.busy || slot.dead || released.get()) return
+            val range = scheduler.claimNextForRemote(slot.layout.batchSize) ?: return
+            val count = range.last - range.first + 1
+            val batchId = nextBatchId.getAndIncrement()
+            val batch = AssignedBatch(
+                batchId = batchId,
+                slot = slot,
+                startFrame = range.first,
+                frameCount = count,
+                baselineSeq = slot.oesSync.currentProducedSeq(),
+            )
+            slot.busy = true
+            slot.currentBatch = batch
+            inFlightByStart[batch.startFrame] = batch
+            inFlightById[batchId] = batch
+            batch
+        }
+        val timesMs = DoubleArray(assigned.frameCount) { i ->
+            StudioTileAtlas.frameTimeMsExact(assigned.startFrame + i, fps)
+        }
+        val msg = Message.obtain(null, StudioHtmlChunkWorkerService.MSG_RENDER_BATCH).apply {
+            replyTo = replyMessenger
+            data = Bundle().apply {
+                putInt(StudioHtmlChunkWorkerService.KEY_BATCH_ID, assigned.batchId)
+                putDoubleArray(StudioHtmlChunkWorkerService.KEY_TIMES_MS, timesMs)
+                putBoolean(StudioHtmlChunkWorkerService.KEY_FORCE_REPAINT, !slot.hasRendered)
+            }
+        }
+        val sent = runCatching {
+            remote.send(msg)
+            true
+        }.getOrDefault(false)
+        if (!sent) {
+            markSlotDead(slot, "Failed to send MSG_RENDER_BATCH")
+        }
+    }
+
+    fun findInFlightBatchStartingAt(frameIdx: Int): AssignedBatch? = synchronized(poolLock) {
+        inFlightByStart[frameIdx]
+    }
+
+    fun awaitAndLatchRemoteBatch(batch: AssignedBatch, isCancelled: () -> Boolean): Boolean {
+        val completed = batch.doneLatch.await(3_500L, TimeUnit.MILLISECONDS)
+        if (!completed || batch.errorMessage != null || batch.slot.dead || isCancelled()) {
+            markSlotDead(batch.slot, batch.errorMessage ?: "Remote batch timeout")
+            return false
+        }
+        if (!batch.unchanged || !batch.slot.hasRendered) {
+            val budgetMs = if (!batch.slot.hasRendered) 1200L else 350L
+            batch.slot.oesSync.awaitFrameAfter(batch.baselineSeq, budgetMs) {
+                released.get() || batch.slot.dead || isCancelled()
+            }
+            if (!batch.slot.oesSync.consumeLatestAll {
+                    runCatching {
+                        batch.slot.surfaceTexture.updateTexImage()
+                        batch.slot.surfaceTexture.getTransformMatrix(batch.slot.stMatrix)
+                    }
+                }) {
+                runCatching {
+                    batch.slot.surfaceTexture.updateTexImage()
+                    batch.slot.surfaceTexture.getTransformMatrix(batch.slot.stMatrix)
                 }
             }
-            remote.send(req)
-
-            while (!doneLatch.await(250, TimeUnit.MILLISECONDS)) {
-                if (isCancelled()) {
-                    runCatching { remote.send(Message.obtain(null, StudioHtmlChunkWorkerService.MSG_CANCEL)) }
-                    throw InterruptedException("Remote HTML chunk cancelled")
-                }
-            }
-            remoteError.get()?.let { throw it }
-            if (!outputFile.isFile || outputFile.length() <= 0L) {
-                throw IllegalStateException("Remote worker produced empty output file")
-            }
-        } finally {
-            runCatching { appCtx.unbindService(conn) }
-            replyThread.quitSafely()
+            batch.slot.hasRendered = true
         }
+        return true
+    }
+
+    fun onRemoteBatchConsumed(batch: AssignedBatch) {
+        val slot = batch.slot
+        synchronized(poolLock) {
+            inFlightByStart.remove(batch.startFrame)
+            inFlightById.remove(batch.batchId)
+            if (slot.currentBatch === batch) {
+                slot.currentBatch = null
+                slot.busy = false
+            }
+        }
+        scheduler.releaseRemoteOwnership(batch.startFrame)
+        dispatchNextBatchToSlot(slot)
+    }
+
+    fun releaseOnGlThread() {
+        if (!released.compareAndSet(false, true)) return
+        val snapshot = synchronized(poolLock) {
+            val copy = ArrayList(slots)
+            slots.clear()
+            inFlightByStart.clear()
+            inFlightById.clear()
+            copy
+        }
+        for (slot in snapshot) {
+            slot.dead = true
+            slot.oesSync.wakeAll()
+            slot.currentBatch?.doneLatch?.countDown()
+            runCatching { slot.messenger?.send(Message.obtain(null, StudioHtmlChunkWorkerService.MSG_SHUTDOWN)) }
+            if (slot.bound) {
+                slot.connection?.let { c -> runCatching { appContext.unbindService(c) } }
+            }
+            runCatching { slot.surfaceTexture.setOnFrameAvailableListener(null) }
+            runCatching { slot.surface.release() }
+            runCatching { slot.surfaceTexture.release() }
+            if (slot.oesTexId != 0) {
+                runCatching { GLES20.glDeleteTextures(1, intArrayOf(slot.oesTexId), 0) }
+            }
+        }
+        runCatching { callbackThread.quitSafely() }
+        runCatching { replyThread.quitSafely() }
+        runCatching { htmlCacheFile?.let { if (it.exists()) it.delete() } }
+        htmlCacheFile = null
     }
 }

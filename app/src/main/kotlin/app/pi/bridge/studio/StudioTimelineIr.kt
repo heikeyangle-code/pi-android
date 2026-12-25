@@ -125,7 +125,7 @@ object StudioTimelineIr {
         val hasExplicitContainer: Boolean = false,
         val videoMime: String? = null,
         val audioMime: String? = null,
-        val quality: String = "balanced",
+        val quality: String = "high",
         val bitrate: Int = 0,
         val audioBitrate: Int = 0,
         val targetSizeMb: Double? = null,
@@ -587,7 +587,7 @@ object StudioTimelineIr {
         val rawContainer = optNonNullString(outObj, "container") ?: optNonNullString(overrides, "container")
         val container = rawContainer.orEmpty().ifBlank { "mp4" }.lowercase(Locale.US)
         val quality = (optNonNullString(outObj, "quality") ?: optNonNullString(overrides, "quality")).orEmpty()
-            .ifBlank { "balanced" }.lowercase(Locale.US)
+            .ifBlank { "high" }.lowercase(Locale.US)
         val rawVideoMime = (optNonNullString(outObj, "videoMime") ?: optNonNullString(overrides, "videoMime")).orEmpty().trim()
         val normVideoMime = normalizeVideoMime(rawVideoMime)
         if (rawVideoMime.isNotEmpty() && !rawVideoMime.equals("auto", ignoreCase = true) && normVideoMime == null) {

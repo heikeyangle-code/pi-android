@@ -85,7 +85,7 @@ internal object StudioHardwareOptimizer {
     private val vpuCache = ConcurrentHashMap<String, VpuCapabilities>()
 
     private val NON_DETERMINISTIC_HTML_REGEX = Regex(
-        """(?:data-non-deterministic\s*=\s*(?:"true"|'true'|true\b)|\bMath\.random\s*\(|\bwindow\.top\b|\bwindow\.parent\b|\blocalStorage\b|\bsessionStorage\b|\bBroadcastChannel\b|\bSharedWorker\b|\bindexedDB\b|\brequestAnimationFrame\s*\()""",
+        """(?:data-non-deterministic\s*=\s*(?:"true"|'true'|true\b)|Math\.random\s*\(|crypto\.getRandomValues\s*\(|\blocalStorage\b|\bsessionStorage\b|\bindexedDB\b|\bBroadcastChannel\b|\bSharedWorker\b)""",
         RegexOption.IGNORE_CASE,
     )
 
@@ -388,9 +388,11 @@ internal object StudioHardwareOptimizer {
         if (htmlIsChunkParallelIneligible(html)) return 1
 
         val totalFrames = max(1, ((ir.durationMs * ir.fps.coerceIn(1, 120) + 500L) / 1000L).toInt())
-        if (totalFrames < 150 || ir.durationMs < 5_000L) return 1
+        if (totalFrames < 120 || ir.durationMs < 4_000L) return 1
 
-        if (!vpu.hasHardwareEncoder || vpu.maxEncoderInstances < 2) return 1
+        // Cross-process render-only SurfacePool shares ONE hardware MediaCodec encoder in the host
+        // process, so it only needs a working hardware encoder (not multiple VPU encoder instances).
+        if (!vpu.hasHardwareEncoder) return 1
         if (memory.isLowMemory || memory.thermalStatus >= THERMAL_SEVERE) return 1
         val effAvail = memory.effectiveAvailableBytes()
         if (effAvail in 1L until MIN_PARALLEL_AVAIL_BYTES) return 1
@@ -405,9 +407,8 @@ internal object StudioHardwareOptimizer {
             1
         }
         val extraByThermal = if (memory.thermalStatus >= THERMAL_MODERATE) 1 else 2
-        val extraByVpu = (vpu.maxEncoderInstances - 1).coerceIn(0, 2)
-        val extraByLength = if (totalFrames >= 300) 2 else 1
-        val extra = min(min(extraByRam, extraByThermal), min(extraByVpu, extraByLength))
+        val extraByLength = if (totalFrames >= 240) 2 else 1
+        val extra = min(min(extraByRam, extraByThermal), extraByLength)
         return (1 + extra).coerceIn(1, maxWorkers)
     }
 

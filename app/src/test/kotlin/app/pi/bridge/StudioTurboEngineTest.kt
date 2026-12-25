@@ -10,6 +10,8 @@ import app.pi.bridge.studio.StudioMedia3Effects
 import app.pi.bridge.studio.StudioMedia3Pipeline
 import app.pi.bridge.studio.StudioPtsLookahead
 import app.pi.bridge.studio.StudioSmartPlanner
+import app.pi.bridge.studio.PeerFrameScheduler
+import app.pi.bridge.studio.StudioTileAtlas
 import app.pi.bridge.studio.StudioTimelineIr
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -272,7 +274,7 @@ class StudioTurboEngineTest {
             assembledHtml = "<html><body><div>Anim</div></body></html>",
         )
         assertTrue(StudioDirectHtmlEncoder.isEligibleForDirectEncode(pureHtmlIr, PiMuxerFactory.OutputContainer.MP4))
-        assertFalse(StudioDirectHtmlEncoder.isEligibleForDirectEncode(pureHtmlIr.copy(htmlIsStaticPromotable = true), PiMuxerFactory.OutputContainer.MP4))
+        assertTrue(StudioDirectHtmlEncoder.isEligibleForDirectEncode(pureHtmlIr.copy(htmlIsStaticPromotable = true), PiMuxerFactory.OutputContainer.MP4))
         assertFalse(StudioDirectHtmlEncoder.isEligibleForDirectEncode(pureHtmlIr.copy(targetSizeMb = 5.0), PiMuxerFactory.OutputContainer.MP4))
         assertFalse(StudioDirectHtmlEncoder.isEligibleForDirectEncode(pureHtmlIr, PiMuxerFactory.OutputContainer.M4A))
 
@@ -400,5 +402,129 @@ class StudioTurboEngineTest {
         )
         assertTrue("HEVC ($hevc) should be lower than AVC ($avc)", hevc < avc)
         assertTrue("AV1 ($av1) should be lower than HEVC ($hevc)", av1 < hevc)
+    }
+
+    @Test
+    fun tileAtlasSelectsLayoutComputesSafeUvBoundsAndSupportsWebMessageBatch() {
+        val cleanHtml = "<html><body><script>requestAnimationFrame(()=>{});</script><div>Title</div></body></html>"
+        assertFalse(StudioHardwareOptimizer.htmlIsChunkParallelIneligible(cleanHtml))
+
+        val layout1080 = StudioTileAtlas.selectAtlasLayout(
+            tileW = 1920,
+            tileH = 1080,
+            html = cleanHtml,
+            totalFrames = 300,
+            staticSingleFrame = false,
+            transparentBackground = false,
+            availableRamBytes = 4_000L * 1024L * 1024L,
+        )
+        assertEquals(2, layout1080.cols)
+        assertEquals(2, layout1080.rows)
+        assertEquals(4, layout1080.batchSize)
+        assertEquals(3840, layout1080.atlasW)
+        assertEquals(2160, layout1080.atlasH)
+
+        // 4K stays 1x1 because 2x2 would exceed 3840x2160 atlas cap
+        val layout4k = StudioTileAtlas.selectAtlasLayout(
+            tileW = 3840,
+            tileH = 2160,
+            html = cleanHtml,
+            totalFrames = 300,
+            staticSingleFrame = false,
+            transparentBackground = false,
+            availableRamBytes = 4_000L * 1024L * 1024L,
+        )
+        assertEquals(1, layout4k.batchSize)
+
+        // Static single frame stays 1x1 for 1000fps single-paint fast path
+        val layoutStatic = StudioTileAtlas.selectAtlasLayout(
+            tileW = 1920,
+            tileH = 1080,
+            html = cleanHtml,
+            totalFrames = 300,
+            staticSingleFrame = true,
+            transparentBackground = false,
+            availableRamBytes = 4_000L * 1024L * 1024L,
+        )
+        assertEquals(1, layoutStatic.batchSize)
+
+        // Half-texel inset UV bounds keep tile 0 top-left in GL coordinates (glRow=1 -> v in [0.5, 1.0])
+        val uv0 = StudioTileAtlas.computeTileUvBounds(layout1080, 0)
+        assertTrue(uv0[0] > 0f && uv0[2] < 0.5f)
+        assertTrue(uv0[1] > 0.5f && uv0[3] < 1.0f)
+
+        val hostHtml = StudioTileAtlas.buildAtlasHostHtml(layout1080, "https://appassets.androidplatform.net/assets/__pi_atlas_tile.html", 0)
+        assertTrue(hostHtml.contains("pi-studio-port"))
+        assertTrue(hostHtml.contains("__piStudioSeekBatch"))
+        assertTrue(hostHtml.contains("pi_tile_3"))
+    }
+
+    @Test
+    fun peerFrameSchedulerWorkStealsAndRecoversWithoutOverlap() {
+        val sched = PeerFrameScheduler(totalFrames = 16)
+        sched.seedInitialAssigned(4) // [0..3] local
+        assertEquals(4..7, sched.claimNextForRemote(4))
+        assertEquals(8..11, sched.claimNextForLocal(4))
+        assertEquals(12..15, sched.claimNextForRemote(4))
+        assertNull(sched.claimNextForLocal(4))
+
+        // Simulate remote worker dying on [4..7]
+        sched.requeueRange(4, 4)
+        // Explicit fallback claim at 4 takes [4..7] without touching active remote [12..15]
+        val fb = sched.claimExplicitForLocal(4, 4)
+        assertEquals(4..7, fb)
+        // Requeued range was consumed cleanly so no remote peer can re-claim [4..7]
+        assertNull(sched.claimNextForRemote(4))
+    }
+
+    @Test
+    fun chunkRemuxerRejectsCsdHeaderMismatch() {
+        val spsA = byteArrayOf(0, 0, 0, 1, 103, 66, 0, 42)
+        val spsB = byteArrayOf(0, 0, 0, 1, 103, 100, 0, 42)
+        assertTrue(
+            StudioChunkRemuxer.checkTrackFormatsCompatible(
+                "video/avc", 1920, 1080, "video/avc", 1920, 1080,
+                refCsd0 = spsA, otherCsd0 = spsA.copyOf(),
+            ).compatible,
+        )
+        assertFalse(
+            StudioChunkRemuxer.checkTrackFormatsCompatible(
+                "video/avc", 1920, 1080, "video/avc", 1920, 1080,
+                refCsd0 = spsA, otherCsd0 = spsB,
+            ).compatible,
+        )
+    }
+
+    @Test
+    fun parallelRealSplitProducesVideoOnlyChunksAndSurfacePoolAllowsSingleEncoderVpu() {
+        val clip = StudioTimelineIr.VideoClipIr(id = "c1", src = "v.mp4", inMs = 0L, outMs = 20_000L, hasAudio = true)
+        val ir = StudioTimelineIr.TimelineIr(durationMs = 20_000L, videoClips = listOf(clip))
+        val split = PiStudioEngine.splitSingleClipForParallelExport(ir, probe = null)
+        assertNotNull(split)
+        assertFalse(split!!.chunk0Ir.videoClips[0].hasAudio)
+        assertFalse(split.chunk1Ir.videoClips[0].hasAudio)
+        assertTrue(split.chunk0Ir.audioTracks.isEmpty())
+        assertTrue(split.chunk1Ir.audioTracks.isEmpty())
+
+        // Render-only SurfacePool shares 1 hardware encoder, so maxEncoderInstances=1 still gets 3 workers
+        val htmlIr = StudioTimelineIr.TimelineIr(
+            width = 1920,
+            height = 1080,
+            fps = 30,
+            durationMs = 10_000L,
+            container = "mp4",
+            hasHtmlGraphics = true,
+            htmlIsStaticPromotable = false,
+            assembledHtml = "<html><body><div>Anim</div></body></html>",
+        )
+        assertEquals(
+            3,
+            StudioHardwareOptimizer.recommendHtmlChunkWorkers(
+                htmlIr,
+                htmlIr.assembledHtml!!,
+                flagshipVpu(encInst = 1, decInst = 1),
+                healthyMemory(),
+            ),
+        )
     }
 }

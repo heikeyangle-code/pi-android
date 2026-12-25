@@ -837,11 +837,13 @@ object PiStudioEngine {
         val srcSplit = srcIn0 + (midOutMs.toDouble() * speed).roundToLong()
         val srcOut1 = clip.outMs ?: (srcIn0 + (effDurMs.toDouble() * speed).roundToLong())
         if (srcSplit <= srcIn0 + 100L || srcOut1 <= srcSplit + 100L) return null
-        val clip0 = clip.copy(inMs = srcIn0, outMs = srcSplit, durationMs = midOutMs, timelineStartMs = 0L)
-        val clip1 = clip.copy(inMs = srcSplit, outMs = srcOut1, durationMs = remOutMs, timelineStartMs = 0L)
+        // Video-only parallel chunks: audio is exported ONCE uncut via exportClipAudioOnlyTrack()
+        // so hardware AAC encoders never introduce mid-file priming clicks or A/V drift at the join.
+        val clip0 = clip.copy(inMs = srcIn0, outMs = srcSplit, durationMs = midOutMs, timelineStartMs = 0L, hasAudio = false)
+        val clip1 = clip.copy(inMs = srcSplit, outMs = srcOut1, durationMs = remOutMs, timelineStartMs = 0L, hasAudio = false)
         return ParallelRealFootageSplit(
-            chunk0Ir = ir.copy(durationMs = midOutMs, videoClips = listOf(clip0)),
-            chunk1Ir = ir.copy(durationMs = remOutMs, videoClips = listOf(clip1)),
+            chunk0Ir = ir.copy(durationMs = midOutMs, videoClips = listOf(clip0), audioTracks = emptyList()),
+            chunk1Ir = ir.copy(durationMs = remOutMs, videoClips = listOf(clip1), audioTracks = emptyList()),
             splitOutMs = midOutMs,
         )
     }
@@ -871,14 +873,19 @@ object PiStudioEngine {
             requestedAudioMime = ir.audioMime,
         ).first ?: "video/avc"
 
-        // Path A: 1-Pass Direct Hardware HTML Encoder (bypasses Media3 16x16 PNG + FBO overhead)
+        // Path A: Single-Encoder 1-Pass Direct Hardware HTML Encoder
+        // (covers BOTH static Tier 1 1000fps fast path AND dynamic Tier 2 2x2 Tile Atlas + Cross-Process SurfacePool)
         if (StudioDirectHtmlEncoder.isEligibleForDirectEncode(ir, container)) {
             val html = ir.assembledHtml
             if (!html.isNullOrBlank()) {
                 val directAttempt = runCatching {
                     val vpu = StudioHardwareOptimizer.probeVpuCapabilities(resolvedVideoMime, ir.width, ir.height, ir.fps)
                     val mem = StudioHardwareOptimizer.queryMemorySnapshot(context)
-                    val workers = StudioHardwareOptimizer.recommendHtmlChunkWorkers(ir, html, vpu, mem)
+                    val recommendedWorkers = if (ir.htmlIsStaticPromotable) {
+                        1
+                    } else {
+                        StudioHardwareOptimizer.recommendHtmlChunkWorkers(ir, html, vpu, mem)
+                    }
                     val targetBps = StudioSmartPlanner.resolveTargetBitrate(
                         width = ir.width,
                         height = ir.height,
@@ -899,24 +906,41 @@ object PiStudioEngine {
                     } else {
                         outFile
                     }
-                    val stageTag = if (workers > 1) "direct_html_parallel_${workers}x" else "direct_html_1pass"
+                    val stageTag = when {
+                        ir.htmlIsStaticPromotable -> "direct_html_static_1pass"
+                        recommendedWorkers > 1 -> "direct_html_pool_${recommendedWorkers}x"
+                        else -> "direct_html_atlas_1pass"
+                    }
                     val videoMaxProgress = if (hasAudioTracks) 86 else 95
-                    val outcome = StudioHtmlChunkCoordinator.encodeVideoTrack(
+                    val outcome = StudioDirectHtmlEncoder.encodeDirect(
                         context = context,
-                        ir = ir,
-                        baseDir = baseDir,
-                        videoMime = resolvedVideoMime,
-                        bitrateBps = targetBps,
-                        workerCount = workers,
-                        outputFile = videoTarget,
-                        tempFiles = tempFiles,
-                        requestCwd = MediaPathResolver.currentRequestCwd(),
-                        isCancelled = { job.isCancelled },
-                        onProgress = { rendered, total ->
-                            val frac = if (total > 0) rendered.toDouble() / total.toDouble() else 0.0
-                            val pct = (5 + (frac * (videoMaxProgress - 5)).roundToInt()).coerceIn(5, videoMaxProgress)
-                            job.updateProgress(pct, stageTag)
-                        },
+                        params = StudioDirectHtmlEncoder.EncodeParams(
+                            html = html,
+                            baseDir = baseDir,
+                            authoredWidth = ir.authoredWidth,
+                            authoredHeight = ir.authoredHeight,
+                            width = ir.width,
+                            height = ir.height,
+                            fps = ir.fps,
+                            durationMs = ir.durationMs,
+                            videoMime = resolvedVideoMime,
+                            bitrateBps = targetBps,
+                            iFrameIntervalSec = ir.iFrameIntervalSec ?: 2.0f,
+                            maxBFrames = ir.maxBFrames,
+                            bgColorArgb = ir.backgroundColorArgb,
+                            staticSingleFrame = ir.htmlIsStaticPromotable,
+                            staticFadeInMs = ir.staticHtmlFadeInMs,
+                            staticFadeOutMs = ir.staticHtmlFadeOutMs,
+                            maxRemoteWorkers = (recommendedWorkers - 1).coerceIn(0, 2),
+                            outputFile = videoTarget,
+                            requestCwd = MediaPathResolver.currentRequestCwd(),
+                            isCancelled = { job.isCancelled },
+                            onProgress = { rendered, total ->
+                                val frac = if (total > 0) rendered.toDouble() / total.toDouble() else 0.0
+                                val pct = (5 + (frac * (videoMaxProgress - 5)).roundToInt()).coerceIn(5, videoMaxProgress)
+                                job.updateProgress(pct, stageTag)
+                            },
+                        ),
                     )
                     if (hasAudioTracks) {
                         val audioFile = File(context.cacheDir, "studio_direct_a_${System.nanoTime()}.m4a").also {
@@ -987,11 +1011,22 @@ object PiStudioEngine {
                             segmentOffsetMs = split.splitOutMs,
                             segmentDurationMs = split.chunk1Ir.durationMs,
                         )
+                        val origClip = ir.videoClips[0]
+                        val origProbe = plan.clipProbes.firstOrNull()
+                        val needsUncutAudio = (origClip.hasAudio && (origProbe == null || !origProbe.valid || origProbe.hasAudio)) ||
+                            ir.audioTracks.isNotEmpty()
+                        val uncutAudioFile = if (needsUncutAudio) {
+                            File(workDir, "${tag}_audio.m4a").also { synchronized(tempFiles) { tempFiles.add(it) } }
+                        } else {
+                            null
+                        }
                         val chunkPct = AtomicIntegerArray(2)
                         val err0 = AtomicReference<Throwable?>(null)
                         val err1 = AtomicReference<Throwable?>(null)
-                        val latch = CountDownLatch(2)
-                        val pool = Executors.newFixedThreadPool(2) { r ->
+                        val errAudio = AtomicReference<Throwable?>(null)
+                        val taskCount = if (uncutAudioFile != null) 3 else 2
+                        val latch = CountDownLatch(taskCount)
+                        val pool = Executors.newFixedThreadPool(taskCount) { r ->
                             Thread(r, "PiStudioRealPar").apply { isDaemon = true }
                         }
                         try {
@@ -1043,16 +1078,38 @@ object PiStudioEngine {
                                     latch.countDown()
                                 }
                             }
+                            if (uncutAudioFile != null) {
+                                pool.submit {
+                                    try {
+                                        StudioMedia3Pipeline.exportClipAudioOnlyTrack(
+                                            context = context,
+                                            ir = ir,
+                                            plan = plan,
+                                            baseDir = baseDir,
+                                            outFile = uncutAudioFile,
+                                            job = job,
+                                            progressMin = 5,
+                                            progressMax = 92,
+                                            onRawProgress = {},
+                                        )
+                                    } catch (t: Throwable) {
+                                        errAudio.set(t)
+                                    } finally {
+                                        latch.countDown()
+                                    }
+                                }
+                            }
                             latch.await(15, TimeUnit.MINUTES)
                         } finally {
                             pool.shutdownNow()
                         }
                         err0.get()?.let { throw it }
                         err1.get()?.let { throw it }
+                        errAudio.get()?.let { throw it }
                         StudioChunkRemuxer.concatMp4Chunks(
                             videoChunks = listOf(chunk0File, chunk1File),
                             outputFile = outFile,
-                            externalAudioFile = null,
+                            externalAudioFile = uncutAudioFile?.takeIf { it.isFile && it.length() > 0L },
                             fpsHint = ir.fps,
                         )
                         val verify = backfillVerifyFrames(context, outFile, verifyTimesMs, job.id, emptyMap())
