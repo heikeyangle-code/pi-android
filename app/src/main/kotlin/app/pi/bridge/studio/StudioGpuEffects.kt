@@ -432,6 +432,7 @@ void main() {
         private val fps: Int = 30,
         private val totalFrames: Int = 0,
         private val bgColorArgb: Int = Color.BLACK,
+        private val videoPtsSchedule: VideoPtsSchedule? = null,
     ) : GlEffect {
 
         override fun toGlShaderProgram(context: Context, useHdr: Boolean): GlShaderProgram {
@@ -524,10 +525,9 @@ void main() {
                 private var overlayKickNs = 0L
                 private val cadencePredictor = ObservedCadencePredictor()
                 private var lastOverlayRenderedMs = Double.NaN
-                private var consecutiveOesTimeouts = 0
-
-                private fun steadyOesWaitBudgetMs(): Long =
-                    if (consecutiveOesTimeouts >= 2) 40L else 200L
+                private var ptsScheduleDisabled = false
+                private var ptsScheduleHits = 0
+                private var ptsScheduleMisses = 0
 
                 private inner class LocalBatchState(
                     val startFrame: Int,
@@ -1429,13 +1429,8 @@ void main() {
                         throw VideoFrameProcessingException("WebView render process exited after batch at frame ${state.startFrame}")
                     }
                     if (!state.unchanged) {
-                        val gotFrame = oesSync.awaitFrameAfter(state.baselineSeq, waitBudgetMs) {
+                        oesSync.awaitFrameAfter(state.baselineSeq, waitBudgetMs) {
                             released.get() || renderProcessDead.get()
-                        }
-                        if (gotFrame) {
-                            consecutiveOesTimeouts = 0
-                        } else if (hasRenderedOverlayFrame) {
-                            consecutiveOesTimeouts = (consecutiveOesTimeouts + 1).coerceAtMost(10)
                         }
                         oesSync.consumeLatestAll {
                             runCatching {
@@ -1592,14 +1587,9 @@ void main() {
                     if (useBitmapAlphaOverlay) {
                         uploadBitmapTo2dTextureIfDirty()
                     } else if (!unchangedRef.get()) {
-                        val waitBudgetMs = if (!hasRenderedOverlayFrame) 1500L else steadyOesWaitBudgetMs()
-                        val gotFrame = oesSync.awaitFrameAfter(baselineSeq, waitBudgetMs) {
+                        val waitBudgetMs = if (!hasRenderedOverlayFrame) 1500L else 200L
+                        oesSync.awaitFrameAfter(baselineSeq, waitBudgetMs) {
                             released.get() || renderProcessDead.get()
-                        }
-                        if (gotFrame) {
-                            consecutiveOesTimeouts = 0
-                        } else if (hasRenderedOverlayFrame) {
-                            consecutiveOesTimeouts = (consecutiveOesTimeouts + 1).coerceAtMost(10)
                         }
                         oesSync.consumeLatestAll {
                             runCatching {
@@ -1798,13 +1788,13 @@ void main() {
                         matchesPlannedTime(inflight, inflightOffset, globalMsExact)
                     ) {
                         inFlightLocalBatch = null
-                        awaitAndLatchLocalBatch(inflight, waitBudgetMs = steadyOesWaitBudgetMs())
+                        awaitAndLatchLocalBatch(inflight, waitBudgetMs = 200L)
                         nextLocal = inflight
                     } else {
                         var requeuedFuture = false
                         if (inflight != null) {
                             inFlightLocalBatch = null
-                            awaitAndLatchLocalBatch(inflight, waitBudgetMs = steadyOesWaitBudgetMs())
+                            awaitAndLatchLocalBatch(inflight, waitBudgetMs = 200L)
                             if (inflight.startFrame > frameIdx) {
                                 if (remotePool != null) {
                                     remotePool?.requeueLocalBatch(inflight.startFrame, inflight.frameCount)
@@ -1835,7 +1825,7 @@ void main() {
                             exactSingleMs = exactOverride,
                             forceRepaint = false,
                         )
-                        awaitAndLatchLocalBatch(nextLocal, waitBudgetMs = steadyOesWaitBudgetMs())
+                        awaitAndLatchLocalBatch(nextLocal, waitBudgetMs = 200L)
                     }
                     if (lastBatchKickNs > 0L) {
                         boostSession.reportWorkDurationNs(
@@ -1858,11 +1848,12 @@ void main() {
                     }
                 }
 
-                // Branch 2B: Hardware transparent <video> + HTML overlay (isolated state + observed-dt prefetch).
+                // Branch 2B: Hardware transparent <video> + HTML overlay (isolated state + exact PTS schedule / observed-dt fallback).
                 private fun drawTransparentVideoOverlayFrame(
                     inputTexId: Int,
                     globalMsExact: Double,
                 ) {
+                    val activeSchedule = if (!ptsScheduleDisabled) videoPtsSchedule else null
                     val cur0 = overlayPrimeBatch
                     if (cur0 != null) {
                         overlayPrimeBatch = null
@@ -1878,10 +1869,19 @@ void main() {
                     val inflight = inFlightOverlayPrefetch
                     if (inflight != null) {
                         inFlightOverlayPrefetch = null
-                        if (cadencePredictor.matchesPrediction(globalMsExact, inflight.batchTimesMs[0])) {
-                            cadencePredictor.onPrefetchHit()
+                        val matched = if (activeSchedule != null) {
+                            activeSchedule.matchesExact(globalMsExact, inflight.batchTimesMs[0])
+                        } else {
+                            cadencePredictor.matchesPrediction(globalMsExact, inflight.batchTimesMs[0])
+                        }
+                        if (matched) {
+                            if (activeSchedule != null) {
+                                ptsScheduleHits++
+                            } else {
+                                cadencePredictor.onPrefetchHit()
+                            }
                             val t0 = System.nanoTime()
-                            awaitAndLatchLocalBatch(inflight, waitBudgetMs = steadyOesWaitBudgetMs())
+                            awaitAndLatchLocalBatch(inflight, waitBudgetMs = 200L)
                             val finishNs = System.nanoTime()
                             // Measure total end-to-end render time from prefetch kick, not just leftover wait time.
                             val totalRenderNs = if (overlayKickNs > 0L) {
@@ -1901,7 +1901,9 @@ void main() {
                             )
                             drawQuad(inputTexId, oesTexId, stMatrix, fullUvBounds, 1f)
                             if (!inflight.unchanged) {
-                                cadencePredictor.predictNextTargetMs(globalMsExact)?.let { nextMs ->
+                                val nextMs = activeSchedule?.nextAfter(globalMsExact)
+                                    ?: cadencePredictor.predictNextTargetMs(globalMsExact)
+                                if (nextMs != null && nextMs > globalMsExact + 0.5) {
                                     overlayKickNs = System.nanoTime()
                                     inFlightOverlayPrefetch = startLocalBatchAsync(
                                         startFrame = 0,
@@ -1914,9 +1916,16 @@ void main() {
                             return
                         } else {
                             missedPrefetch = true
-                            cadencePredictor.onPrefetchMiss()
+                            if (activeSchedule != null) {
+                                ptsScheduleMisses++
+                                if (ptsScheduleMisses >= 4 && ptsScheduleHits < ptsScheduleMisses * 2) {
+                                    ptsScheduleDisabled = true
+                                }
+                            } else {
+                                cadencePredictor.onPrefetchMiss()
+                            }
                             // Drain cleanly so WebView JS queue stays serialized before exact-timestamp seek.
-                            awaitAndLatchLocalBatch(inflight, waitBudgetMs = steadyOesWaitBudgetMs())
+                            awaitAndLatchLocalBatch(inflight, waitBudgetMs = 200L)
                         }
                     }
 
@@ -1935,7 +1944,7 @@ void main() {
                         exactSingleMs = globalMsExact,
                         forceRepaint = false,
                     )
-                    awaitAndLatchLocalBatch(batch, waitBudgetMs = steadyOesWaitBudgetMs())
+                    awaitAndLatchLocalBatch(batch, waitBudgetMs = 200L)
                     val elapsedNs = System.nanoTime() - startNs
                     val elapsedMs = elapsedNs.toDouble() / 1_000_000.0
                     if (!batch.unchanged) {
@@ -1949,7 +1958,10 @@ void main() {
                     )
                     drawQuad(inputTexId, oesTexId, stMatrix, fullUvBounds, 1f)
                     if (!batch.unchanged && !missedPrefetch) {
-                        cadencePredictor.predictNextTargetMs(globalMsExact)?.let { nextMs ->
+                        val nextSchedule = if (!ptsScheduleDisabled) videoPtsSchedule else null
+                        val nextMs = nextSchedule?.nextAfter(globalMsExact)
+                            ?: cadencePredictor.predictNextTargetMs(globalMsExact)
+                        if (nextMs != null && nextMs > globalMsExact + 0.5) {
                             overlayKickNs = System.nanoTime()
                             inFlightOverlayPrefetch = startLocalBatchAsync(
                                 startFrame = 0,

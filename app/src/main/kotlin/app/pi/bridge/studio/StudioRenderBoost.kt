@@ -12,6 +12,9 @@ import java.io.BufferedReader
 import java.io.Closeable
 import java.io.File
 import java.io.FileReader
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.min
 
 /**
@@ -75,6 +78,36 @@ internal object StudioRenderBoost {
                 closeFn = { session.close() },
             )
         }.getOrDefault(BoostSession.NO_OP)
+    }
+
+    /**
+     * Single-thread high-priority GL executor (`Process.THREAD_PRIORITY_DISPLAY`) with automatic
+     * ADPF hint session binding on the Media3 video-frame-processor thread.
+     */
+    fun createHighPriorityGlExecutor(
+        context: Context,
+        fps: Int,
+        threadName: String = "PiStudioGl",
+    ): Pair<ExecutorService, Closeable> {
+        val appContext = context.applicationContext
+        val boostRef = AtomicReference<BoostSession>(BoostSession.NO_OP)
+        val executor = Executors.newSingleThreadExecutor { r ->
+            Thread({
+                runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_DISPLAY) }
+                val session = beginBoost(appContext, fps)
+                boostRef.getAndSet(session).close()
+                try {
+                    r.run()
+                } finally {
+                    boostRef.getAndSet(BoostSession.NO_OP).close()
+                }
+            }, threadName).apply { isDaemon = true }
+        }
+        val cleanup = Closeable {
+            runCatching { boostRef.getAndSet(BoostSession.NO_OP).close() }
+            runCatching { executor.shutdown() }
+        }
+        return executor to cleanup
     }
 
     internal fun parseProcMeminfoLineBytes(line: String, prefix: String): Long? {

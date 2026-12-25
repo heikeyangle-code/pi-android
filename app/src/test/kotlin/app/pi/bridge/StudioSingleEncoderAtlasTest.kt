@@ -5,10 +5,13 @@ import app.pi.bridge.studio.ClosedLoopScaler
 import app.pi.bridge.studio.ObservedCadencePredictor
 import app.pi.bridge.studio.PeerFrameScheduler
 import app.pi.bridge.studio.StudioGpuEffects
+import app.pi.bridge.studio.StudioMedia3Effects
+import app.pi.bridge.studio.StudioMedia3Pipeline
 import app.pi.bridge.studio.StudioRenderBoost
 import app.pi.bridge.studio.StudioSmartPlanner
 import app.pi.bridge.studio.StudioTileAtlas
 import app.pi.bridge.studio.StudioTimelineIr
+import app.pi.bridge.studio.StudioVideoOverlayAccelerator
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -351,9 +354,10 @@ class StudioSingleEncoderAtlasTest {
         }
         val pred30 = ntsc30.predictNextTargetMs(4 * dt30)
         assertTrue("Expected 29.97fps prediction near ${5 * dt30} (got $pred30)", pred30 != null && kotlin.math.abs(pred30 - 5 * dt30) < 0.5)
-        assertTrue(ntsc30.matchesPrediction(5 * dt30, pred30!!))
-        assertFalse(ntsc30.matchesPrediction(5 * dt30 + 10.0, pred30))
-        var nextPred = pred30
+        val firstPred = pred30!!
+        assertTrue(ntsc30.matchesPrediction(5 * dt30, firstPred))
+        assertFalse(ntsc30.matchesPrediction(5 * dt30 + 10.0, firstPred))
+        var nextPred: Double = firstPred
         for (i in 5..19) {
             val actualMs = i * dt30
             assertTrue("Expected hit at i=$i", ntsc30.matchesPrediction(actualMs, nextPred))
@@ -412,5 +416,155 @@ class StudioSingleEncoderAtlasTest {
         assertEquals(16..17, nextClaim)
         val after = scheduler.claimNextForLocal(4)!!
         assertEquals(18..21, after)
+    }
+
+    @Test
+    fun `VideoPtsSchedule sorts B-frames handles VFR trim speed and matches exact sub-ms timestamps`() {
+        // Out-of-order B-frame decode PTS (us) at ~29.97fps
+        val rawUs = longArrayOf(0L, 100_100L, 33_367L, 66_733L, 133_467L, 200_200L, 166_833L)
+        val mapped = StudioVideoOverlayAccelerator.mapRawPtsToTimelineMs(
+            rawSourcePtsUs = rawUs,
+            inMs = 0L,
+            outMs = null,
+            explicitDurationMs = null,
+            baseSpeed = 1f,
+            speedSegments = emptyList(),
+            timelineCursorMs = 1000.0,
+        )
+        assertEquals(7, mapped.size)
+        assertEquals(1000.0, mapped[0], 0.01)
+        assertEquals(1033.367, mapped[1], 0.01)
+        assertEquals(1166.833, mapped[5], 0.01)
+
+        // 2x speed with trim [30ms..170ms]
+        val trimmed = StudioVideoOverlayAccelerator.mapRawPtsToTimelineMs(
+            rawSourcePtsUs = rawUs,
+            inMs = 30L,
+            outMs = 170L,
+            explicitDurationMs = null,
+            baseSpeed = 2f,
+            speedSegments = emptyList(),
+            timelineCursorMs = 0.0,
+        )
+        assertTrue(trimmed.isNotEmpty())
+        assertTrue(trimmed.first() >= 0.0 && trimmed.last() <= 75.0)
+
+        // VFR schedule exact next-frame lookup and tolerance
+        val vfr = StudioVideoOverlayAccelerator.buildSortedDeduplicatedSchedule(
+            listOf(0.0, 33.0, 74.0, 101.0, 148.0, 148.05),
+        )!!
+        assertEquals(5, vfr.timesMs.size)
+        assertEquals(74.0, vfr.nextAfter(33.0)!!, 0.001)
+        assertEquals(148.0, vfr.nextAfter(101.2)!!, 0.001)
+        assertNull(vfr.nextAfter(148.0))
+        assertTrue(vfr.matchesExact(74.4, 74.0))
+        assertFalse(vfr.matchesExact(75.5, 74.0))
+    }
+
+    @Test
+    fun `detectSegmentedStaticPlan promotes discrete static captions and rejects animated or oversized HTML`() {
+        val clip = StudioTimelineIr.VideoClipIr(id = "v0", src = "a.mp4", durationMs = 6000L)
+        val staticCaptionsHtml = """
+            <html><body>
+              <div class="clip" data-start="0s" data-duration="2s">Caption 1</div>
+              <div class="clip" data-start="2s" data-duration="2s">Caption 2</div>
+              <div class="clip" data-start="4s" data-end="6s">Caption 3</div>
+            </body></html>
+        """.trimIndent()
+        val irOk = StudioTimelineIr.TimelineIr(
+            width = 1080,
+            height = 1920,
+            durationMs = 6000L,
+            videoClips = listOf(clip),
+            hasHtmlGraphics = true,
+            htmlIsStaticPromotable = false,
+            assembledHtml = staticCaptionsHtml,
+        )
+        val plan = StudioVideoOverlayAccelerator.detectSegmentedStaticPlan(irOk)
+        assertTrue("Expected discrete static captions to promote to Tier 1.5", plan != null)
+        assertEquals(3, plan!!.segmentCount)
+        assertEquals(0L, plan.boundariesMs[0])
+        assertEquals(2000L, plan.boundariesMs[1])
+        assertEquals(4000L, plan.boundariesMs[2])
+        assertEquals(6000L, plan.boundariesMs[3])
+
+        // Reject animated / script / canvas HTML
+        val badHtmls = listOf(
+            staticCaptionsHtml + "<style>@keyframes x{from{opacity:0}to{opacity:1}}</style>",
+            staticCaptionsHtml + "<script>window.foo=1;</script>",
+            staticCaptionsHtml + "<canvas></canvas>",
+            staticCaptionsHtml + "<!-- gsap -->",
+        )
+        for (bad in badHtmls) {
+            assertNull(
+                StudioVideoOverlayAccelerator.detectSegmentedStaticPlan(irOk.copy(assembledHtml = bad)),
+            )
+        }
+
+        // Budget check rejects huge 4K segment counts
+        assertTrue(StudioVideoOverlayAccelerator.isWithinSegmentedBitmapBudget(3, 1920, 1080))
+        assertFalse(StudioVideoOverlayAccelerator.isWithinSegmentedBitmapBudget(1, 1920, 1080))
+        assertFalse(StudioVideoOverlayAccelerator.isWithinSegmentedBitmapBudget(4, 3840, 2160))
+    }
+
+    @Test
+    fun `Presentation optimization skips 1to1 rotated footage and downscales 4K before color effects`() {
+        val clip = StudioTimelineIr.VideoClipIr(id = "v0", src = "cam.mp4", durationMs = 5000L)
+        val probePortraitRotated = StudioSmartPlanner.StreamProbe(
+            hasVideo = true, videoMime = "video/hevc", width = 1920, height = 1080, rotation = 90, valid = true,
+        )
+        val probe4k = StudioSmartPlanner.StreamProbe(
+            hasVideo = true, videoMime = "video/hevc", width = 3840, height = 2160, rotation = 0, valid = true,
+        )
+        val dummyPassthrough = StudioSmartPlanner.PassthroughDecision(false, false, false, "test")
+
+        val irPortrait = StudioTimelineIr.TimelineIr(
+            width = 1080, height = 1920, durationMs = 5000L, videoClips = listOf(clip),
+        )
+        val planPortrait = StudioSmartPlanner.ExecutionPlan(
+            StudioTimelineIr.RenderTier.TIER_1_MEDIA3_HARDWARE, dummyPassthrough, 1, false, "fp", listOf(probePortraitRotated), emptyList(),
+        )
+        assertTrue(
+            StudioMedia3Pipeline.canSkipIdentityPresentation(
+                irPortrait, planPortrait, useMultiTrackCompositor = false, globalChangesSize = false,
+                endsWithExactCanvasLanczos = false, hasGapsOrImages = false,
+            ),
+        )
+        assertFalse(
+            StudioMedia3Pipeline.canSkipIdentityPresentation(
+                irPortrait, planPortrait, useMultiTrackCompositor = false, globalChangesSize = false,
+                endsWithExactCanvasLanczos = false, hasGapsOrImages = true,
+            ),
+        )
+
+        val ir1080 = StudioTimelineIr.TimelineIr(
+            width = 1920, height = 1080, durationMs = 5000L, videoClips = listOf(clip),
+        )
+        val plan4k = StudioSmartPlanner.ExecutionPlan(
+            StudioTimelineIr.RenderTier.TIER_1_MEDIA3_HARDWARE, dummyPassthrough, 1, false, "fp", listOf(probe4k), emptyList(),
+        )
+        val lutFx = listOf(StudioMedia3Effects.VideoEffectSpec(type = "contrast", value = 0.2f))
+        val cropFx = listOf(StudioMedia3Effects.VideoEffectSpec(type = "crop", left = -0.8f, right = 0.8f))
+        assertTrue(
+            StudioMedia3Pipeline.shouldDownscaleBeforeEffects(
+                ir1080, plan4k, lutFx, useMultiTrackCompositor = false, endsWithExactCanvasLanczos = false,
+            ),
+        )
+        assertFalse(
+            StudioMedia3Pipeline.shouldDownscaleBeforeEffects(
+                ir1080, plan4k, cropFx, useMultiTrackCompositor = false, endsWithExactCanvasLanczos = false,
+            ),
+        )
+    }
+
+    @Test
+    fun `resolveTargetBitrate applies codec efficiency factor for HEVC and AV1`() {
+        val avc = StudioSmartPlanner.resolveTargetBitrate(1920, 1080, 30, "high", videoMime = "video/avc")
+        val hevc = StudioSmartPlanner.resolveTargetBitrate(1920, 1080, 30, "high", videoMime = "video/hevc")
+        val av1 = StudioSmartPlanner.resolveTargetBitrate(1920, 1080, 30, "high", videoMime = "video/av01")
+        assertTrue("Expected HEVC ($hevc) < AVC ($avc)", hevc < avc)
+        assertTrue("Expected AV1 ($av1) < HEVC ($hevc)", av1 < hevc)
+        assertEquals((avc * 0.78).toInt().toDouble(), hevc.toDouble(), 2.0)
+        assertEquals((avc * 0.68).toInt().toDouble(), av1.toDouble(), 2.0)
     }
 }
