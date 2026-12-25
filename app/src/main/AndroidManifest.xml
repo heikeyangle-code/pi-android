@@ -132,6 +132,19 @@
                 android:value="Runs a local AI coding agent (pi) whose tool calls and media renders run while backgrounded" />
         </service>
 
+        <!-- Isolated pure-renderer WebView nodes (zero MediaCodec, zero MP4 splicing) -->
+        <service
+            android:name=".bridge.studio.StudioSurfaceRendererService1"
+            android:process=":studio_render_1"
+            android:exported="false"
+            android:stopWithTask="true" />
+
+        <service
+            android:name=".bridge.studio.StudioSurfaceRendererService2"
+            android:process=":studio_render_2"
+            android:exported="false"
+            android:stopWithTask="true" />
+
     </application>
 
 </manifest>

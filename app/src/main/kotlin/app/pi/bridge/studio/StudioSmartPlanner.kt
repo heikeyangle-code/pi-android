@@ -708,11 +708,12 @@ object StudioSmartPlanner {
         }
         val pixelsPerSec = width.toDouble() * height.toDouble() * fps.coerceAtLeast(15).toDouble()
         val bpp = when (quality.lowercase()) {
-            "fast", "draft", "preview" -> 0.075
-            "high", "studio", "master" -> 0.165
-            else -> 0.115
+            "fast", "draft", "preview" -> 0.080
+            "high" -> 0.180
+            "studio", "master" -> 0.240
+            else -> 0.130
         }
-        return (pixelsPerSec * bpp).roundToInt().coerceIn(800_000, 50_000_000)
+        return (pixelsPerSec * bpp).roundToInt().coerceIn(800_000, 60_000_000)
     }
 
     /**

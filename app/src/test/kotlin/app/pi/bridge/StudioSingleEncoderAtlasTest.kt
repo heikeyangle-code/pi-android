@@ -1,0 +1,204 @@
+package app.pi.bridge
+
+import android.graphics.Color
+import app.pi.bridge.studio.StudioGpuEffects
+import app.pi.bridge.studio.StudioRemoteSurfacePool
+import app.pi.bridge.studio.StudioRenderBoost
+import app.pi.bridge.studio.StudioSmartPlanner
+import app.pi.bridge.studio.StudioTileAtlas
+import app.pi.bridge.studio.StudioTimelineIr
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class StudioSingleEncoderAtlasTest {
+
+    private val plainHtml = "<!doctype html><html><body><div>Hello</div></body></html>"
+
+    @Test
+    fun `selectAtlasLayout respects 3840x2160 budget across all resolutions and orientations`() {
+        val l720 = StudioTileAtlas.selectAtlasLayout(1280, 720, plainHtml, 300, false, false)
+        assertEquals(2, l720.cols)
+        assertEquals(2, l720.rows)
+        assertEquals(2560, l720.atlasW)
+        assertEquals(1440, l720.atlasH)
+
+        val l1080 = StudioTileAtlas.selectAtlasLayout(1920, 1080, plainHtml, 300, false, false)
+        assertEquals(2, l1080.cols)
+        assertEquals(2, l1080.rows)
+        assertEquals(3840, l1080.atlasW)
+        assertEquals(2160, l1080.atlasH)
+
+        val p1080 = StudioTileAtlas.selectAtlasLayout(1080, 1920, plainHtml, 300, false, false)
+        assertEquals(2, p1080.cols)
+        assertEquals(2, p1080.rows)
+        assertEquals(2160, p1080.atlasW)
+        assertEquals(3840, p1080.atlasH)
+
+        // 1440p landscape must pick 1x2 (2560x2880), NEVER 5120x2880
+        val l1440 = StudioTileAtlas.selectAtlasLayout(2560, 1440, plainHtml, 300, false, false)
+        assertEquals(1, l1440.cols)
+        assertEquals(2, l1440.rows)
+        assertEquals(2560, l1440.atlasW)
+        assertEquals(2880, l1440.atlasH)
+
+        // 1440p portrait must pick 2x1 (2880x2560)
+        val p1440 = StudioTileAtlas.selectAtlasLayout(1440, 2560, plainHtml, 300, false, false)
+        assertEquals(2, p1440.cols)
+        assertEquals(1, p1440.rows)
+        assertEquals(2880, p1440.atlasW)
+        assertEquals(2560, p1440.atlasH)
+
+        // 4K stays 1x1
+        val l4k = StudioTileAtlas.selectAtlasLayout(3840, 2160, plainHtml, 300, false, false)
+        assertEquals(1, l4k.batchSize)
+        assertFalse(l4k.isTiled)
+    }
+
+    @Test
+    fun `selectAtlasLayout caps WebGL contexts and rejects ineligible compositions`() {
+        val singleWebgl = "<html><body><canvas></canvas><script>c.getContext('webgl2');</script></body></html>"
+        assertEquals(2, StudioTileAtlas.selectAtlasLayout(1920, 1080, singleWebgl, 300, false, false).batchSize)
+
+        val multiWebgl = "<html><body><canvas></canvas><canvas></canvas><script>new THREE.WebGLRenderer();</script></body></html>"
+        assertEquals(1, StudioTileAtlas.selectAtlasLayout(1920, 1080, multiWebgl, 300, false, false).batchSize)
+
+        val ineligibleCases = listOf(
+            "<html data-non-deterministic=\"true\"><body></body></html>",
+            "<html><body><script>window.top.postMessage('x','*');</script></body></html>",
+            "<html><body><script>window.parent.foo();</script></body></html>",
+            "<html><body><script>localStorage.getItem('k');</script></body></html>",
+            "<html><body><script>sessionStorage.setItem('k','v');</script></body></html>",
+            "<html><body><script>new BroadcastChannel('c');</script></body></html>",
+        )
+        for (html in ineligibleCases) {
+            assertEquals(1, StudioTileAtlas.selectAtlasLayout(1920, 1080, html, 300, false, false).batchSize)
+        }
+
+        assertEquals(1, StudioTileAtlas.selectAtlasLayout(1920, 1080, plainHtml, 300, staticSinglePaint = true, transparentBackground = false).batchSize)
+        assertEquals(1, StudioTileAtlas.selectAtlasLayout(1920, 1080, plainHtml, 300, staticSinglePaint = false, transparentBackground = true).batchSize)
+        assertEquals(1, StudioTileAtlas.selectAtlasLayout(1920, 1080, plainHtml, 3, staticSinglePaint = false, transparentBackground = false).batchSize)
+    }
+
+    @Test
+    fun `computeTileUvBounds insets edges by half texel and maps top HTML row to GL upper half`() {
+        val layout2x2 = StudioTileAtlas.AtlasLayout(2, 2, 1920, 1080)
+        val halfU = 0.5f / 3840f
+        val halfV = 0.5f / 2160f
+
+        val t0 = StudioTileAtlas.computeTileUvBounds(layout2x2, 0) // top-left
+        assertEquals(halfU, t0[0], 1e-6f)
+        assertEquals(0.5f + halfV, t0[1], 1e-6f)
+        assertEquals(0.5f - halfU, t0[2], 1e-6f)
+        assertEquals(1.0f - halfV, t0[3], 1e-6f)
+
+        val t1 = StudioTileAtlas.computeTileUvBounds(layout2x2, 1) // top-right
+        assertEquals(0.5f + halfU, t1[0], 1e-6f)
+        assertEquals(0.5f + halfV, t1[1], 1e-6f)
+        assertEquals(1.0f - halfU, t1[2], 1e-6f)
+        assertEquals(1.0f - halfV, t1[3], 1e-6f)
+
+        val t2 = StudioTileAtlas.computeTileUvBounds(layout2x2, 2) // bottom-left
+        assertEquals(halfU, t2[0], 1e-6f)
+        assertEquals(halfV, t2[1], 1e-6f)
+        assertEquals(0.5f - halfU, t2[2], 1e-6f)
+        assertEquals(0.5f - halfV, t2[3], 1e-6f)
+
+        val t3 = StudioTileAtlas.computeTileUvBounds(layout2x2, 3) // bottom-right
+        assertEquals(0.5f + halfU, t3[0], 1e-6f)
+        assertEquals(halfV, t3[1], 1e-6f)
+        assertEquals(1.0f - halfU, t3[2], 1e-6f)
+        assertEquals(0.5f - halfV, t3[3], 1e-6f)
+
+        val layout1x2 = StudioTileAtlas.AtlasLayout(1, 2, 2560, 1440)
+        val top1x2 = StudioTileAtlas.computeTileUvBounds(layout1x2, 0)
+        assertTrue(top1x2[1] > 0.5f && top1x2[3] < 1.0f)
+
+        val layout1x1 = StudioTileAtlas.AtlasLayout(1, 1, 3840, 2160)
+        val single = StudioTileAtlas.computeTileUvBounds(layout1x1, 0)
+        assertEquals(0f, single[0], 1e-6f)
+        assertEquals(0f, single[1], 1e-6f)
+        assertEquals(1f, single[2], 1e-6f)
+        assertEquals(1f, single[3], 1e-6f)
+    }
+
+    @Test
+    fun `buildAtlasHostHtml embeds same-origin iframe grid and batch seek runtime`() {
+        val layout = StudioTileAtlas.AtlasLayout(2, 2, 1920, 1080)
+        val tileUrl = "https://pi-local.androidplatform.net/local/index.html"
+        val host = StudioTileAtlas.buildAtlasHostHtml(layout, tileUrl, Color.BLACK)
+        assertTrue(host.contains("grid-template-columns:repeat(2,1920px)"))
+        assertTrue(host.contains("grid-template-rows:repeat(2,1080px)"))
+        assertEquals(4, Regex("""<iframe\s+id="pi_tile_""").findAll(host).count())
+        assertTrue(host.contains("src=\"$tileUrl\""))
+        assertTrue(host.contains("window.__piStudioSeekBatch = function"))
+        assertTrue(host.contains("window.__piStudioWaitReady = function"))
+    }
+
+    @Test
+    fun `StudioRenderBoost memory and swap guards block unsafe remote Chromium spawns`() {
+        val mb = 1024L * 1024L
+        assertEquals(2_048L * mb, StudioRenderBoost.parseProcMeminfoLineBytes("MemAvailable:   2097152 kB", "MemAvailable:"))
+
+        // Low memory flag always returns 0
+        assertEquals(0, StudioRenderBoost.safeExtraChromiumWorkers(StudioRenderBoost.MemorySnapshot(3000L * mb, 3000L * mb, 4096L * mb, 4096L * mb, true)))
+        // Below 1050 MB effective free RAM returns 0
+        assertEquals(0, StudioRenderBoost.safeExtraChromiumWorkers(StudioRenderBoost.MemorySnapshot(1000L * mb, 1000L * mb, 4096L * mb, 4096L * mb, false)))
+        // Tight swap (< 256MB free) + < 1400MB RAM returns 0
+        assertEquals(0, StudioRenderBoost.safeExtraChromiumWorkers(StudioRenderBoost.MemorySnapshot(1250L * mb, 1250L * mb, 4096L * mb, 128L * mb, false)))
+        // Healthy 1600 MB RAM -> 1 remote node
+        assertEquals(1, StudioRenderBoost.safeExtraChromiumWorkers(StudioRenderBoost.MemorySnapshot(1600L * mb, 1600L * mb, 4096L * mb, 2048L * mb, false)))
+        // Healthy 2400 MB RAM -> capped at 2 remote nodes
+        assertEquals(2, StudioRenderBoost.safeExtraChromiumWorkers(StudioRenderBoost.MemorySnapshot(2400L * mb, 2400L * mb, 4096L * mb, 2048L * mb, false)))
+    }
+
+    @Test
+    fun `decideExtraNodes activates remote nodes only when calibration proves net speedup`() {
+        // Fast single-process atlas (>= 74 fps) stays at 0 remote processes
+        assertEquals(0, StudioRemoteSurfacePool.decideExtraNodes(measuredMsPerFrame = 11.0, remainingFrames = 1000, safeRamNodes = 2, is4K = false))
+        // Short remaining duration (< 4s) stays at 0
+        assertEquals(0, StudioRemoteSurfacePool.decideExtraNodes(measuredMsPerFrame = 25.0, remainingFrames = 100, safeRamNodes = 2, is4K = false))
+        // Zero safe RAM nodes stays at 0
+        assertEquals(0, StudioRemoteSurfacePool.decideExtraNodes(measuredMsPerFrame = 30.0, remainingFrames = 1000, safeRamNodes = 0, is4K = false))
+        // Slow 4K caps at 1 remote pure-renderer node feeding the single 4K encoder
+        assertEquals(1, StudioRemoteSurfacePool.decideExtraNodes(measuredMsPerFrame = 30.0, remainingFrames = 300, safeRamNodes = 2, is4K = true))
+        // Heavy long render (emu-war-like) with RAM headroom scales to 2 remote nodes
+        assertEquals(2, StudioRemoteSurfacePool.decideExtraNodes(measuredMsPerFrame = 28.0, remainingFrames = 1700, safeRamNodes = 2, is4K = false))
+        // Moderate heavy render (4s..10s remaining) uses 1 remote node
+        assertEquals(1, StudioRemoteSurfacePool.decideExtraNodes(measuredMsPerFrame = 25.0, remainingFrames = 240, safeRamNodes = 2, is4K = false))
+    }
+
+    @Test
+    fun `bitrate ladder orders fast balanced high master and defaults TimelineIr quality to master`() {
+        val brFast = StudioSmartPlanner.resolveTargetBitrate(1920, 1080, 30, "fast")
+        val brBalanced = StudioSmartPlanner.resolveTargetBitrate(1920, 1080, 30, "balanced")
+        val brHigh = StudioSmartPlanner.resolveTargetBitrate(1920, 1080, 30, "high")
+        val brMaster = StudioSmartPlanner.resolveTargetBitrate(1920, 1080, 30, "master")
+        assertTrue(brFast < brBalanced && brBalanced < brHigh && brHigh < brMaster)
+
+        val br4kMaster = StudioSmartPlanner.resolveTargetBitrate(3840, 2160, 30, "master")
+        assertTrue("Expected 4K master bitrate > 40 Mbps (got $br4kMaster)", br4kMaster > 40_000_000)
+        assertTrue("Expected 4K master bitrate <= 60 Mbps (got $br4kMaster)", br4kMaster <= 60_000_000)
+
+        val parsedDefault = StudioTimelineIr.compileHyperFramesHtml(plainHtml, overrides = JSONObject().put("width", 1920).put("height", 1080))
+        assertEquals("master", parsedDefault.quality)
+    }
+
+    @Test
+    fun `clock shim tracks img src changes and sweeps visible images after seekTo`() {
+        val shim = StudioGpuEffects.injectDeterministicClockShim(
+            html = "<html><head></head><body><img src=\"a.png\"></body></html>",
+            authoredW = 1920,
+            authoredH = 1080,
+            renderW = 1920,
+            renderH = 1080,
+            transparentBg = false,
+        )
+        assertTrue(shim.contains("im.__piDecodedSrc = srcKey"))
+        val seekToPos = shim.indexOf("window.seekTo === 'function'")
+        val postSweepPos = shim.indexOf("var postImgs = document.querySelectorAll('img')")
+        assertTrue("Expected post-seek img sweep after window.seekTo", seekToPos >= 0 && postSweepPos > seekToPos)
+    }
+}

@@ -649,7 +649,12 @@ internal object StudioMedia3Pipeline {
                 lastSizing.startMs == null &&
                 lastSizing.endMs == null
             val globalChangesSize = lastSizing != null
-            if ((!useMultiTrackCompositor || globalChangesSize) && !endsWithExactCanvasLanczos) {
+            val pureOpaqueTier2Html = ir.videoClips.isEmpty() &&
+                ir.hasHtmlGraphics &&
+                ir.assembledHtml != null &&
+                !ir.htmlIsStaticPromotable &&
+                globalPreEffects.isEmpty()
+            if ((!useMultiTrackCompositor || globalChangesSize) && !endsWithExactCanvasLanczos && !pureOpaqueTier2Html) {
                 globalVideoEffects.add(
                     Presentation.createForWidthAndHeight(
                         ir.width,
@@ -684,6 +689,10 @@ internal object StudioMedia3Pipeline {
                         ),
                     )
                 } else {
+                    val estTotalFrames = max(
+                        1,
+                        ((segmentDurationMs.coerceAtLeast(100L) * ir.fps.coerceIn(1, 120) + 500L) / 1000L).toInt(),
+                    )
                     globalVideoEffects.add(
                         StudioGpuEffects.WebViewOesCompositeEffect(
                             html = ir.assembledHtml,
@@ -696,6 +705,11 @@ internal object StudioMedia3Pipeline {
                             staticFadeInMs = 0L,
                             staticFadeOutMs = 0L,
                             transparentBackground = ir.videoClips.isNotEmpty(),
+                            targetWidth = ir.width,
+                            targetHeight = ir.height,
+                            fps = ir.fps,
+                            totalFrames = estTotalFrames,
+                            bgColorArgb = ir.backgroundColorArgb,
                         ),
                     )
                 }
@@ -916,17 +930,11 @@ internal object StudioMedia3Pipeline {
                 val hasAudio = hasOutputAudio(ir, plan)
                 val needAudioEncoderSettings = !plan.passthrough.canTransmuxAudio || forceAudioReencode
                 if (!isPassthrough || needAudioEncoderSettings) {
-                    val useCodecDbLiteBitrate = !isPassthrough &&
-                        !container.isAudioOnly &&
-                        bitrateOverrideBps == null &&
-                        ir.bitrate <= 0 &&
-                        ir.targetSizeMb == null &&
-                        ir.quality.equals("balanced", ignoreCase = true)
                     val encBuilder = DefaultEncoderFactory.Builder(context)
                         .setEnableFallback(true)
                         .setEnableFormatFallback(true)
                         .setEnableCodecDbLite(true)
-                        .setEnableCodecDbLiteBitrate(useCodecDbLiteBitrate)
+                        .setEnableCodecDbLiteBitrate(false)
                     val aBps = StudioSmartPlanner.resolveEffectiveAudioBitrate(
                         explicitAudioBitrate = ir.audioBitrate,
                         targetSizeMb = ir.targetSizeMb,
@@ -937,20 +945,18 @@ internal object StudioMedia3Pipeline {
                         val iFrameSec = ir.iFrameIntervalSec ?: if (ir.targetSizeMb != null) 4.0f else 2.0f
                         val vSettingsBuilder = VideoEncoderSettings.Builder()
                             .setiFrameIntervalSeconds(iFrameSec)
-                        if (!useCodecDbLiteBitrate) {
-                            val targetBps = bitrateOverrideBps ?: StudioSmartPlanner.resolveTargetBitrate(
-                                width = ir.width,
-                                height = ir.height,
-                                fps = ir.fps,
-                                quality = ir.quality,
-                                explicitBitrate = ir.bitrate,
-                                targetSizeMb = ir.targetSizeMb,
-                                durationMs = ir.durationMs,
-                                audioBitrate = aBps,
-                                hasAudio = hasAudio,
-                            )
-                            vSettingsBuilder.setBitrate(targetBps)
-                        }
+                        val targetBps = bitrateOverrideBps ?: StudioSmartPlanner.resolveTargetBitrate(
+                            width = ir.width,
+                            height = ir.height,
+                            fps = ir.fps,
+                            quality = ir.quality,
+                            explicitBitrate = ir.bitrate,
+                            targetSizeMb = ir.targetSizeMb,
+                            durationMs = ir.durationMs,
+                            audioBitrate = aBps,
+                            hasAudio = hasAudio,
+                        )
+                        vSettingsBuilder.setBitrate(targetBps)
                         ir.maxBFrames?.let { vSettingsBuilder.setMaxBFrames(it) }
                         if (ir.targetSizeMb != null && isCbrBitrateModeSupported(resolvedVideoMime ?: "video/avc")) {
                             vSettingsBuilder.setBitrateMode(MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR)

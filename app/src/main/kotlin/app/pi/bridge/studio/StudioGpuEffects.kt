@@ -85,11 +85,32 @@ object StudioGpuEffects {
 
     private const val VERTEX_SHADER = """
 #version 100
+precision highp float;
 attribute vec4 aFramePosition;
 varying vec2 vTexSamplingCoord;
 void main() {
     gl_Position = aFramePosition;
     vTexSamplingCoord = aFramePosition.xy * 0.5 + 0.5;
+}
+"""
+
+    private const val OES_OPAQUE_TILE_FRAG_SHADER = """
+#version 100
+#extension GL_OES_EGL_image_external : require
+#ifdef GL_FRAGMENT_PRECISION_HIGH
+precision highp float;
+#else
+precision mediump float;
+#endif
+uniform samplerExternalOES uOverlaySampler;
+uniform mat4 uOverlayMatrix;
+uniform vec4 uTileBounds;
+varying vec2 vTexSamplingCoord;
+
+void main() {
+    vec2 tileUv = mix(uTileBounds.xy, uTileBounds.zw, vTexSamplingCoord);
+    vec2 ovUv = (uOverlayMatrix * vec4(tileUv, 0.0, 1.0)).xy;
+    gl_FragColor = vec4(texture2D(uOverlaySampler, clamp(ovUv, 0.0, 1.0)).rgb, 1.0);
 }
 """
 
@@ -145,13 +166,14 @@ void main() {
     @Volatile
     private var cachedVirtualDisplayPreservesAlpha: Boolean? = null
 
-    private fun createOesTextureId(): Int {
+    internal fun createOesTextureId(nearestFilter: Boolean = false): Int {
         val ids = IntArray(1)
         GLES20.glGenTextures(1, ids, 0)
         val texId = ids[0]
+        val filter = if (nearestFilter) GLES20.GL_NEAREST else GLES20.GL_LINEAR
         GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, texId)
-        GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
-        GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
+        GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MIN_FILTER, filter)
+        GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MAG_FILTER, filter)
         GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
         GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
         GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, 0)
@@ -197,10 +219,12 @@ void main() {
         w: Int,
         h: Int,
         surface: Surface,
+        requestedRefreshRateHz: Float = 120f,
     ): VirtualDisplay? {
         val flags = DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY or
             DisplayManager.VIRTUAL_DISPLAY_FLAG_PRESENTATION
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            val safeHz = requestedRefreshRateHz.coerceIn(30f, 144f)
             val configured = runCatching {
                 val cfg = android.hardware.display.VirtualDisplayConfig.Builder(
                     name,
@@ -210,7 +234,7 @@ void main() {
                 )
                     .setSurface(surface)
                     .setFlags(flags)
-                    .setRequestedRefreshRate(120f)
+                    .setRequestedRefreshRate(safeHz)
                     .build()
                 dm.createVirtualDisplay(cfg)
             }.getOrNull()
@@ -378,6 +402,17 @@ void main() {
             }
             return false
         }
+
+        fun consumeLatestAll(consumeEach: () -> Unit): Boolean {
+            val latest = synchronized(lock) { producedSeq }
+            val delta = (latest - consumedSeq).coerceIn(0L, 4L)
+            if (delta <= 0L) return false
+            for (i in 0L until delta) {
+                consumeEach()
+            }
+            consumedSeq = latest
+            return true
+        }
     }
 
     class WebViewOesCompositeEffect(
@@ -392,15 +427,32 @@ void main() {
         private val staticFadeOutMs: Long = 0L,
         private val transparentBackground: Boolean = true,
         private val requestCwd: String? = MediaPathResolver.currentRequestCwd(),
+        private val targetWidth: Int = 0,
+        private val targetHeight: Int = 0,
+        private val fps: Int = 30,
+        private val totalFrames: Int = 0,
+        private val bgColorArgb: Int = Color.BLACK,
     ) : GlEffect {
 
         override fun toGlShaderProgram(context: Context, useHdr: Boolean): GlShaderProgram {
             val appContext = context.applicationContext
             val capturedCwd = requestCwd ?: MediaPathResolver.currentRequestCwd()
-            return object : BaseGlShaderProgram(
-                useHdr,
-                if (authoredWidth <= 2048 && authoredHeight <= 2048) 3 else 2,
+            val safeFps = fps.coerceIn(1, 120)
+            val effectiveTotalFrames = if (totalFrames > 0) {
+                totalFrames
+            } else {
+                kotlin.math.max(1, ((durationMs.coerceAtLeast(100L) * safeFps + 500L) / 1000L).toInt())
+            }
+            val useOpaqueTileShader = !transparentBackground && staticFadeInMs == 0L && staticFadeOutMs == 0L
+            val poolCapacity = if (
+                (if (targetWidth > 0) targetWidth else authoredWidth) <= 2048 &&
+                (if (targetHeight > 0) targetHeight else authoredHeight) <= 2048
             ) {
+                3
+            } else {
+                2
+            }
+            return object : BaseGlShaderProgram(useHdr, poolCapacity) {
                 private val mainHandler = Handler(Looper.getMainLooper())
                 private val callbackToken = Any()
                 private val released = AtomicBoolean(false)
@@ -408,20 +460,25 @@ void main() {
                 // on Looper-less GL threads or competing with UI/WebView work on the main Looper.
                 private val oesCallbackThread = HandlerThread("PiStudioOesCallback").apply { start() }
                 private val oesCallbackHandler = Handler(oesCallbackThread.looper)
-                private val program = GlProgram(VERTEX_SHADER, OES_COMPOSITE_FRAG_SHADER).apply {
+                private var program = GlProgram(
+                    VERTEX_SHADER,
+                    if (useOpaqueTileShader) OES_OPAQUE_TILE_FRAG_SHADER else OES_COMPOSITE_FRAG_SHADER,
+                ).apply {
                     setBufferAttribute(
                         "aFramePosition",
                         GlUtil.getNormalizedCoordinateBounds(),
                         GlUtil.HOMOGENEOUS_COORDINATE_VECTOR_SIZE,
                     )
                 }
-                private val oesTexId = createOesTextureId()
+                private var usingOpaqueProgram = useOpaqueTileShader
+                private var oesTexId = createOesTextureId(nearestFilter = false)
                 private val overlay2dTexId = create2dTextureId()
-                private val surfaceTexture = SurfaceTexture(oesTexId)
-                private val surface = Surface(surfaceTexture)
+                private var surfaceTexture = SurfaceTexture(oesTexId)
+                private var surface = Surface(surfaceTexture)
                 private val stMatrix = FloatArray(16).apply {
                     android.opengl.Matrix.setIdentityM(this, 0)
                 }
+                private val fullUvBounds = floatArrayOf(0f, 0f, 1f, 1f)
                 private val oesSync = OesFrameSync()
                 private val probeBaseSeq = AtomicLong(0L)
                 private val bitmapLock = Any()
@@ -445,8 +502,29 @@ void main() {
                 private var initialized = false
                 private var staticPainted = false
                 private var lastSeekMs = Long.MIN_VALUE
-                private var renderW = authoredWidth.coerceIn(64, 4096)
-                private var renderH = authoredHeight.coerceIn(64, 4096)
+                private var renderW = (if (targetWidth > 0) targetWidth else authoredWidth).coerceIn(64, 4096)
+                private var renderH = (if (targetHeight > 0) targetHeight else authoredHeight).coerceIn(64, 4096)
+                private var atlasLayout = StudioTileAtlas.AtlasLayout(1, 1, renderW, renderH)
+                private var preparedTileHtml: String = ""
+                private var strippedHtmlCache: String = ""
+                private var boostSession: StudioRenderBoost.BoostSession = StudioRenderBoost.BoostSession.NO_OP
+                private var remotePool: StudioRemoteSurfacePool? = null
+                private var activeLocalBatch: LocalBatchState? = null
+                private var inFlightLocalBatch: LocalBatchState? = null
+                private var activeRemoteBatch: StudioRemoteSurfacePool.AssignedBatch? = null
+                private var calibrationDone = false
+                private var calibrationStartNs = 0L
+                private var calibrationStartFrame = -1
+                private var lastBatchKickNs = 0L
+
+                private inner class LocalBatchState(
+                    val startFrame: Int,
+                    val frameCount: Int,
+                    val baselineSeq: Long,
+                    val doneLatch: CountDownLatch = CountDownLatch(1),
+                    @Volatile var unchanged: Boolean = false,
+                    @Volatile var error: Throwable? = null,
+                )
 
                 init {
                     surfaceTexture.setOnFrameAvailableListener(
@@ -468,12 +546,63 @@ void main() {
                 }
 
                 override fun configure(inputWidth: Int, inputHeight: Int): Size {
-                    renderW = inputWidth.coerceIn(64, 4096)
-                    renderH = inputHeight.coerceIn(64, 4096)
-                    surfaceTexture.setDefaultBufferSize(renderW, renderH)
+                    renderW = (if (targetWidth > 0) targetWidth else inputWidth).coerceIn(64, 4096)
+                    renderH = (if (targetHeight > 0) targetHeight else inputHeight).coerceIn(64, 4096)
                     if (!initialized) {
                         initialized = true
+                        atlasLayout = StudioTileAtlas.selectAtlasLayout(
+                            tileW = renderW,
+                            tileH = renderH,
+                            html = html,
+                            totalFrames = effectiveTotalFrames,
+                            staticSinglePaint = staticSinglePaint,
+                            transparentBackground = transparentBackground,
+                        )
+                        if (atlasLayout.isTiled) {
+                            GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, oesTexId)
+                            GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_NEAREST)
+                            GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_NEAREST)
+                            GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, 0)
+                        }
+                        surfaceTexture.setDefaultBufferSize(atlasLayout.atlasW, atlasLayout.atlasH)
+                        boostSession = StudioRenderBoost.beginBoost(appContext, safeFps)
                         initOffscreenWebView(appContext, renderW, renderH)
+                        if (usingOpaqueProgram && useBitmapAlphaOverlay) {
+                            runCatching { program.delete() }
+                            program = GlProgram(VERTEX_SHADER, OES_COMPOSITE_FRAG_SHADER).apply {
+                                setBufferAttribute(
+                                    "aFramePosition",
+                                    GlUtil.getNormalizedCoordinateBounds(),
+                                    GlUtil.HOMOGENEOUS_COORDINATE_VECTOR_SIZE,
+                                )
+                            }
+                            usingOpaqueProgram = false
+                        }
+                        if (
+                            !useBitmapAlphaOverlay &&
+                            !transparentBackground &&
+                            !staticSinglePaint &&
+                            effectiveTotalFrames >= 120 &&
+                            StudioRemoteSurfacePool.crossProcessSurfaceSupported &&
+                            !StudioTileAtlas.htmlIsAtlasIneligible(html)
+                        ) {
+                            remotePool = StudioRemoteSurfacePool(
+                                appContext = appContext,
+                                strippedHtml = strippedHtmlCache,
+                                baseDir = baseDir,
+                                capturedCwd = capturedCwd,
+                                tileW = renderW,
+                                tileH = renderH,
+                                authoredW = authoredWidth,
+                                authoredH = authoredHeight,
+                                fps = safeFps,
+                                timeOffsetMs = timeOffsetMs,
+                                totalFrames = effectiveTotalFrames,
+                                bgColorArgb = bgColorArgb,
+                            ).also { it.allocateSlotsOnGlThread() }
+                        }
+                    } else {
+                        surfaceTexture.setDefaultBufferSize(atlasLayout.atlasW, atlasLayout.atlasH)
                     }
                     return Size(renderW, renderH)
                 }
@@ -580,6 +709,17 @@ void main() {
                         stripVideo = transparentBackground,
                         stripAudio = true,
                     )
+                    strippedHtmlCache = strippedHtml
+                    preparedTileHtml = injectDeterministicClockShim(
+                        html = strippedHtml,
+                        authoredW = authoredWidth,
+                        authoredH = authoredHeight,
+                        renderW = w,
+                        renderH = h,
+                        transparentBg = transparentBackground,
+                        disableWillChange = false,
+                        reportDirtyBand = false,
+                    )
 
                     fun signalReady() {
                         if (readySignaled.compareAndSet(false, true)) {
@@ -639,7 +779,7 @@ void main() {
 
                     fun createConfiguredWebView(hostCtx: Context, software: Boolean): WebView =
                         WebView(hostCtx).apply {
-                            setBackgroundColor(if (transparentBackground) Color.TRANSPARENT else Color.BLACK)
+                            setBackgroundColor(if (transparentBackground) Color.TRANSPARENT else bgColorArgb)
                             settings.javaScriptEnabled = true
                             settings.domStorageEnabled = true
                             settings.mediaPlaybackRequiresUserGesture = false
@@ -665,6 +805,22 @@ void main() {
                                     request: WebResourceRequest?,
                                 ): WebResourceResponse? {
                                     val req = request ?: return null
+                                    val reqUrl = req.url
+                                    if (
+                                        !useBitmapAlphaOverlay &&
+                                        atlasLayout.isTiled &&
+                                        reqUrl?.host == WebViewLocalMediaResponder.LOCAL_ASSET_DOMAIN &&
+                                        reqUrl.path == StudioTileAtlas.ATLAS_TILE_PATH
+                                    ) {
+                                        return WebResourceResponse(
+                                            "text/html",
+                                            "UTF-8",
+                                            200,
+                                            "OK",
+                                            mapOf("Cache-Control" to "no-store"),
+                                            java.io.ByteArrayInputStream(preparedTileHtml.toByteArray(Charsets.UTF_8)),
+                                        )
+                                    }
                                     return WebViewLocalMediaResponder.intercept(ctx, req, baseDir, allowLocalMedia = true, requestCwd = capturedCwd)
                                 }
 
@@ -728,6 +884,12 @@ void main() {
                     // Step 1: Hardware-first VirtualDisplay + Presentation setup on UI thread
                     val setupLatch = CountDownLatch(1)
                     val needsAlphaProbe = AtomicBoolean(false)
+                    val maxDisplayHz = StudioRenderBoost.queryMaxDisplayRefreshRate(ctx)
+                    val dispW = atlasLayout.atlasW
+                    val dispH = atlasLayout.atlasH
+                    val tileUrl = "https://${WebViewLocalMediaResponder.LOCAL_ASSET_DOMAIN}${StudioTileAtlas.ATLAS_TILE_PATH}"
+                    val hostUrl = "https://${WebViewLocalMediaResponder.LOCAL_ASSET_DOMAIN}${StudioTileAtlas.ATLAS_HOST_PATH}"
+
                     fun loadInitialDocument(targetWv: WebView) {
                         try {
                             // If first transparent render in process on Hardware VirtualDisplay, run 1ms GPU alpha probe.
@@ -744,6 +906,13 @@ void main() {
                                     "UTF-8",
                                     null,
                                 )
+                            } else if (!useBitmapAlphaOverlay && atlasLayout.isTiled) {
+                                val hostHtml = StudioTileAtlas.buildAtlasHostHtml(
+                                    layout = atlasLayout,
+                                    tileUrl = tileUrl,
+                                    bgColorArgb = bgColorArgb,
+                                )
+                                targetWv.loadDataWithBaseURL(hostUrl, hostHtml, "text/html", "UTF-8", null)
                             } else {
                                 val preparedHtml = injectDeterministicClockShim(
                                     html = strippedHtml,
@@ -771,7 +940,14 @@ void main() {
                             val preferAlphaBitmap = shouldUseSoftwareAlphaSurface(transparentBackground)
                             val dm = if (preferAlphaBitmap) null else ctx.getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager
                             val vd = if (dm != null) {
-                                createRenderVirtualDisplay(dm, "PiStudioOes_${System.nanoTime()}", w, h, surface)
+                                createRenderVirtualDisplay(
+                                    dm = dm,
+                                    name = "PiStudioOes_${System.nanoTime()}",
+                                    w = dispW,
+                                    h = dispH,
+                                    surface = surface,
+                                    requestedRefreshRateHz = maxDisplayHz,
+                                )
                             } else {
                                 null
                             }
@@ -794,8 +970,8 @@ void main() {
                                     override fun onCreate(savedInstanceState: android.os.Bundle?) {
                                         super.onCreate(savedInstanceState)
                                         val contentWv = hwWvHolder.get() ?: return
-                                        setContentView(contentWv, android.view.ViewGroup.LayoutParams(w, h))
-                                        configurePresentationWindow(window, w, h, translucent = true)
+                                        setContentView(contentWv, android.view.ViewGroup.LayoutParams(dispW, dispH))
+                                        configurePresentationWindow(window, dispW, dispH, translucent = transparentBackground)
                                     }
                                 }
                                 val hwWv = createConfiguredWebView(presentationWebViewContext(pres), software = false)
@@ -807,6 +983,8 @@ void main() {
                                     hwWv
                                 } catch (_: Throwable) {
                                     useBitmapAlphaOverlay = true
+                                    atlasLayout = StudioTileAtlas.AtlasLayout(1, 1, w, h)
+                                    surfaceTexture.setDefaultBufferSize(w, h)
                                     runCatching { pres.dismiss() }
                                     presentationRef.set(null)
                                     runCatching { hwWv.destroy() }
@@ -818,6 +996,8 @@ void main() {
                             } else {
                                 vd?.release()
                                 useBitmapAlphaOverlay = true
+                                atlasLayout = StudioTileAtlas.AtlasLayout(1, 1, w, h)
+                                surfaceTexture.setDefaultBufferSize(w, h)
                                 wv = createConfiguredWebView(create160DpiContext(ctx), software = true).also { swWv ->
                                     layoutSoftwareWebView(swWv, w, h)
                                 }
@@ -828,8 +1008,8 @@ void main() {
                                 deferredLoad = true
                                 awaitPresentationLayoutThen(
                                     wv = wv,
-                                    targetW = w,
-                                    targetH = h,
+                                    targetW = dispW,
+                                    targetH = dispH,
                                     mainHandler = mainHandler,
                                     callbackToken = callbackToken,
                                     isDisposed = { released.get() },
@@ -877,6 +1057,8 @@ void main() {
                                 val targetWv = if (!supportsAlpha) {
                                     // OEM SurfaceFlinger forces opaque VirtualDisplay -> safe Software Bitmap fallback
                                     useBitmapAlphaOverlay = true
+                                    atlasLayout = StudioTileAtlas.AtlasLayout(1, 1, w, h)
+                                    surfaceTexture.setDefaultBufferSize(w, h)
                                     runCatching { presentationRef.getAndSet(null)?.dismiss() }
                                     runCatching { webViewRef.getAndSet(null)?.let { it.stopLoading(); it.onPause(); it.destroy() } }
                                     runCatching { virtualDisplayRef.getAndSet(null)?.release() }
@@ -921,10 +1103,60 @@ void main() {
                         releaseWebViewOnMain()
                         throw VideoFrameProcessingException("WebViewOesCompositeEffect init failed: ${err.message}", err)
                     }
-                    waitJsFrame(timeOffsetMs)
-                    lastSeekMs = timeOffsetMs
-                    if (staticSinglePaint) {
-                        staticPainted = true
+                    if (!useBitmapAlphaOverlay && !transparentBackground && !staticSinglePaint) {
+                        // Double-barrier prime on Batch 0 eliminates cold-start checkerboard/blank first frames.
+                        val initCount = min(atlasLayout.batchSize, effectiveTotalFrames.coerceAtLeast(1))
+                        val batch0 = startLocalBatchAsync(
+                            startFrame = 0,
+                            frameCount = initCount,
+                            exactSingleMs = null,
+                            forceRepaint = true,
+                        )
+                        awaitAndLatchLocalBatch(batch0, waitBudgetMs = 1500L)
+                        activeLocalBatch = batch0
+                        val nudgeLatch = CountDownLatch(1)
+                        val nudgeBaseSeq = oesSync.currentProducedSeq()
+                        postMainDelayed(0L) {
+                            val wv = webViewRef.get()
+                            if (wv == null || released.get() || renderProcessDead.get()) {
+                                nudgeLatch.countDown()
+                                return@postMainDelayed
+                            }
+                            wv.evaluateJavascript(
+                                "(function(){if(window.__piStudioNudgeCompositor)window.__piStudioNudgeCompositor();return '1';})()",
+                            ) {
+                                val done = AtomicBoolean(false)
+                                fun finish() { if (done.compareAndSet(false, true)) nudgeLatch.countDown() }
+                                runCatching { wv.invalidate() }
+                                postMainDelayed(250L) { finish() }
+                                try {
+                                    wv.postVisualStateCallback(
+                                        visualStateSeq.incrementAndGet(),
+                                        object : WebView.VisualStateCallback() {
+                                            override fun onComplete(requestId: Long) { finish() }
+                                        },
+                                    )
+                                } catch (_: Throwable) {
+                                    finish()
+                                }
+                            }
+                        }
+                        nudgeLatch.await(500L, TimeUnit.MILLISECONDS)
+                        if (oesSync.awaitFrameAfter(nudgeBaseSeq, 250L) { released.get() || renderProcessDead.get() }) {
+                            oesSync.consumeLatestAll {
+                                runCatching {
+                                    surfaceTexture.updateTexImage()
+                                    surfaceTexture.getTransformMatrix(stMatrix)
+                                }
+                            }
+                        }
+                        hasRenderedOverlayFrame = true
+                    } else {
+                        waitJsFrame(timeOffsetMs.toDouble())
+                        lastSeekMs = timeOffsetMs
+                        if (staticSinglePaint) {
+                            staticPainted = true
+                        }
                     }
                 }
 
@@ -1002,7 +1234,184 @@ void main() {
                     }
                 }
 
-                private fun waitJsFrame(targetMs: Long) {
+                private fun buildLocalSeekBatchScript(
+                    startFrame: Int,
+                    frameCount: Int,
+                    exactSingleMs: Double?,
+                    forceRepaint: Boolean,
+                ): String {
+                    val forceLit = if (forceRepaint) "true" else "false"
+                    return if (atlasLayout.isTiled) {
+                        val safeCount = frameCount.coerceAtLeast(1)
+                        val lastIdx = startFrame + safeCount - 1
+                        val lastMs = StudioTileAtlas.frameTimeMs(lastIdx, safeFps, timeOffsetMs)
+                        val arrLit = (0 until atlasLayout.batchSize).joinToString(
+                            prefix = "[",
+                            postfix = "]",
+                            separator = ",",
+                        ) { i ->
+                            val t = if (i < safeCount) {
+                                exactSingleMs ?: StudioTileAtlas.frameTimeMs(startFrame + i, safeFps, timeOffsetMs)
+                            } else {
+                                exactSingleMs ?: lastMs
+                            }
+                            String.format(java.util.Locale.US, "%.3f", t)
+                        }
+                        "(function(){if(window.__piStudioNudgeCompositor)window.__piStudioNudgeCompositor();return window.__piStudioSeekBatch?window.__piStudioSeekBatch($arrLit,$forceLit):'0';})()"
+                    } else {
+                        val t = exactSingleMs ?: StudioTileAtlas.frameTimeMs(startFrame, safeFps, timeOffsetMs)
+                        val tLit = String.format(java.util.Locale.US, "%.3f", t)
+                        val nudge = if (!hasRenderedOverlayFrame || forceRepaint) {
+                            "if(window.__piStudioNudgeCompositor)window.__piStudioNudgeCompositor();"
+                        } else {
+                            ""
+                        }
+                        "(function(){${nudge}return window.__piStudioSeek?window.__piStudioSeek($tLit,$forceLit):'1';})()"
+                    }
+                }
+
+                private fun startLocalBatchAsync(
+                    startFrame: Int,
+                    frameCount: Int,
+                    exactSingleMs: Double?,
+                    forceRepaint: Boolean,
+                ): LocalBatchState {
+                    val baselineSeq = oesSync.currentProducedSeq()
+                    val state = LocalBatchState(
+                        startFrame = startFrame,
+                        frameCount = frameCount.coerceAtLeast(1),
+                        baselineSeq = baselineSeq,
+                    )
+                    val wv = webViewRef.get()
+                    if (released.get() || renderProcessDead.get() || wv == null) {
+                        if (renderProcessDead.get() || wv == null) {
+                            state.error = IllegalStateException("WebView unavailable for batch at frame $startFrame")
+                        }
+                        state.doneLatch.countDown()
+                        return state
+                    }
+                    val js = buildLocalSeekBatchScript(startFrame, frameCount, exactSingleMs, forceRepaint)
+                    postMainDelayed(0L) {
+                        if (released.get() || renderProcessDead.get()) {
+                            if (renderProcessDead.get()) {
+                                state.error = IllegalStateException("WebView render process exited at frame $startFrame")
+                            }
+                            state.doneLatch.countDown()
+                            return@postMainDelayed
+                        }
+                        wv.evaluateJavascript(js) { rawRes ->
+                            if (released.get() || renderProcessDead.get()) {
+                                if (renderProcessDead.get()) {
+                                    state.error = IllegalStateException("WebView render process exited at frame $startFrame")
+                                }
+                                state.doneLatch.countDown()
+                                return@evaluateJavascript
+                            }
+                            val cleaned = rawRes?.trim()?.removeSurrounding("\"").orEmpty()
+                            if (atlasLayout.isTiled && cleaned == "0") {
+                                wv.evaluateJavascript("window.__piBatchError || 'Atlas batch seek failed'") { errRaw ->
+                                    state.error = IllegalStateException(
+                                        errRaw?.trim()?.removeSurrounding("\"") ?: "Atlas batch seek failed at frame $startFrame",
+                                    )
+                                    state.doneLatch.countDown()
+                                }
+                                return@evaluateJavascript
+                            }
+                            val directive = parseSeekFrameDirective(rawRes, renderH)
+                            if (directive.statusCode == 3 && hasRenderedOverlayFrame && !forceRepaint) {
+                                state.unchanged = true
+                                state.doneLatch.countDown()
+                                return@evaluateJavascript
+                            }
+                            fun commitHw() {
+                                if (released.get() || renderProcessDead.get()) {
+                                    if (renderProcessDead.get()) {
+                                        state.error = IllegalStateException("WebView render process exited at frame $startFrame")
+                                    }
+                                    state.doneLatch.countDown()
+                                    return
+                                }
+                                val committed = AtomicBoolean(false)
+                                fun onCommitted() {
+                                    if (committed.compareAndSet(false, true)) {
+                                        state.doneLatch.countDown()
+                                    }
+                                }
+                                runCatching { wv.invalidate() }
+                                postMainDelayed(150L) { onCommitted() }
+                                try {
+                                    wv.postVisualStateCallback(
+                                        visualStateSeq.incrementAndGet(),
+                                        object : WebView.VisualStateCallback() {
+                                            override fun onComplete(requestId: Long) {
+                                                onCommitted()
+                                            }
+                                        },
+                                    )
+                                } catch (_: Throwable) {
+                                    onCommitted()
+                                }
+                            }
+                            if (directive.statusCode != 2) {
+                                commitHw()
+                            } else {
+                                var tries = 0
+                                fun pollAsync() {
+                                    if (released.get() || renderProcessDead.get()) {
+                                        if (renderProcessDead.get()) {
+                                            state.error = IllegalStateException("WebView exited during async batch at frame $startFrame")
+                                        }
+                                        state.doneLatch.countDown()
+                                        return
+                                    }
+                                    if (tries >= 2500) {
+                                        state.error = IllegalStateException("Async hf-seek waitUntil() timed out after 5s at frame $startFrame")
+                                        state.doneLatch.countDown()
+                                        return
+                                    }
+                                    tries++
+                                    wv.evaluateJavascript("window.__piStudioSeekPending === 0 ? '1' : '0'") { doneStr ->
+                                        if (doneStr?.contains("1") == true) {
+                                            commitHw()
+                                        } else {
+                                            postMainDelayed(2L) { pollAsync() }
+                                        }
+                                    }
+                                }
+                                postMainDelayed(2L) { pollAsync() }
+                            }
+                        }
+                    }
+                    return state
+                }
+
+                private fun awaitAndLatchLocalBatch(state: LocalBatchState, waitBudgetMs: Long = 200L) {
+                    val jsCompleted = state.doneLatch.await(6000, TimeUnit.MILLISECONDS)
+                    if (released.get()) return
+                    state.error?.let { err ->
+                        throw VideoFrameProcessingException("WebView batch seek failed at frame ${state.startFrame}: ${err.message}", err)
+                    }
+                    if (!jsCompleted) {
+                        throw VideoFrameProcessingException("WebView batch seek timed out after 6s at frame ${state.startFrame}")
+                    }
+                    if (renderProcessDead.get()) {
+                        throw VideoFrameProcessingException("WebView render process exited after batch at frame ${state.startFrame}")
+                    }
+                    if (!state.unchanged) {
+                        oesSync.awaitFrameAfter(state.baselineSeq, waitBudgetMs) {
+                            released.get() || renderProcessDead.get()
+                        }
+                        oesSync.consumeLatestAll {
+                            runCatching {
+                                surfaceTexture.updateTexImage()
+                                surfaceTexture.getTransformMatrix(stMatrix)
+                            }
+                        }
+                        hasRenderedOverlayFrame = true
+                    }
+                }
+
+                private fun waitJsFrame(targetMs: Double) {
                     if (released.get()) return
                     if (renderProcessDead.get()) {
                         throw VideoFrameProcessingException("WebView render process exited during frame seek at ${targetMs}ms")
@@ -1020,6 +1429,7 @@ void main() {
                     } else {
                         0L
                     }
+                    val tLit = String.format(java.util.Locale.US, "%.3f", targetMs)
                     postMainDelayed(0L) {
                         if (renderProcessDead.get() || released.get()) {
                             if (renderProcessDead.get()) {
@@ -1029,9 +1439,9 @@ void main() {
                             return@postMainDelayed
                         }
                         val js = if (!hasRenderedOverlayFrame && !useBitmapAlphaOverlay) {
-                            "(function(){if(window.__piStudioNudgeCompositor)window.__piStudioNudgeCompositor();return window.__piStudioSeek?window.__piStudioSeek($targetMs):'1';})()"
+                            "(function(){if(window.__piStudioNudgeCompositor)window.__piStudioNudgeCompositor();return window.__piStudioSeek?window.__piStudioSeek($tLit):'1';})()"
                         } else {
-                            "window.__piStudioSeek ? window.__piStudioSeek($targetMs) : '1';"
+                            "window.__piStudioSeek ? window.__piStudioSeek($tLit) : '1';"
                         }
                         wv.evaluateJavascript(js) { rawRes ->
                             val directive = parseSeekFrameDirective(rawRes, renderH)
@@ -1150,7 +1560,7 @@ void main() {
                         oesSync.awaitFrameAfter(baselineSeq, waitBudgetMs) {
                             released.get() || renderProcessDead.get()
                         }
-                        oesSync.consumeLatest {
+                        oesSync.consumeLatestAll {
                             runCatching {
                                 surfaceTexture.updateTexImage()
                                 surfaceTexture.getTransformMatrix(stMatrix)
@@ -1160,18 +1570,171 @@ void main() {
                     }
                 }
 
-                override fun drawFrame(inputTexId: Int, presentationTimeUs: Long) {
-                    val localMs = (presentationTimeUs / 1000L).coerceAtLeast(0L)
-                    val globalMs = localMs + timeOffsetMs
+                private fun drawQuad(
+                    inputTexId: Int,
+                    overlayOesTexId: Int,
+                    matrix: FloatArray,
+                    tileBounds: FloatArray,
+                    alpha: Float,
+                ) {
+                    try {
+                        program.use()
+                        if (usingOpaqueProgram) {
+                            program.setSamplerTexIdUniform("uOverlaySampler", overlayOesTexId, 0)
+                            program.setFloatsUniform("uOverlayMatrix", matrix)
+                            program.setFloatsUniform("uTileBounds", tileBounds)
+                        } else {
+                            program.setSamplerTexIdUniform("uTexSampler", inputTexId, 0)
+                            program.setSamplerTexIdUniform("uOverlaySampler", overlayOesTexId, 1)
+                            program.setSamplerTexIdUniform("uOverlay2dSampler", overlay2dTexId, 2)
+                            program.setFloatsUniform("uOverlayMatrix", matrix)
+                            program.setFloatUniform("uOverlayAlpha", alpha)
+                            program.setFloatUniform("uUse2dOverlay", if (useBitmapAlphaOverlay) 1f else 0f)
+                        }
+                        program.bindAttributesAndUniforms()
+                        GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+                        GlUtil.checkGlError()
+                    } catch (err: Exception) {
+                        throw VideoFrameProcessingException("WebViewOesCompositeEffect draw failed: ${err.message}", err)
+                    }
+                }
 
+                private fun maybeScheduleLocalPrefetch(currentBatch: LocalBatchState) {
+                    if (inFlightLocalBatch != null) return
+                    val nextStart = currentBatch.startFrame + currentBatch.frameCount
+                    if (effectiveTotalFrames > 0 && nextStart >= effectiveTotalFrames) return
+                    if (remotePool?.findInFlightBatchStartingAt(nextStart) != null) return
+                    val count = if (effectiveTotalFrames > 0) {
+                        min(atlasLayout.batchSize, effectiveTotalFrames - nextStart)
+                    } else {
+                        atlasLayout.batchSize
+                    }
+                    if (count <= 0) return
+                    val allowed = remotePool?.tryReserveLocalBatch(nextStart, count) ?: count
+                    if (allowed <= 0) return
+                    remotePool?.updateLocalCursor(currentBatch.startFrame, atlasLayout.batchSize + allowed)
+                    lastBatchKickNs = System.nanoTime()
+                    inFlightLocalBatch = startLocalBatchAsync(
+                        startFrame = nextStart,
+                        frameCount = allowed,
+                        exactSingleMs = null,
+                        forceRepaint = false,
+                    )
+                }
+
+                override fun drawFrame(inputTexId: Int, presentationTimeUs: Long) {
+                    val localMsExact = (presentationTimeUs.toDouble() / 1000.0).coerceAtLeast(0.0)
+                    val localMs = localMsExact.toLong()
+                    val globalMsExact = localMsExact + timeOffsetMs.toDouble()
+
+                    if (!useBitmapAlphaOverlay && !transparentBackground && !staticSinglePaint) {
+                        val frameIdx = kotlin.math.round((presentationTimeUs.toDouble() / 1_000_000.0) * safeFps).toInt().coerceAtLeast(0)
+
+                        if (calibrationStartFrame < 0 && frameIdx > 0) {
+                            calibrationStartFrame = frameIdx
+                            calibrationStartNs = System.nanoTime()
+                        }
+
+                        // 1. Check active remote batch
+                        val curRemote = activeRemoteBatch
+                        if (curRemote != null && frameIdx >= curRemote.startFrame && frameIdx < curRemote.startFrame + curRemote.frameCount) {
+                            val tileIdx = frameIdx - curRemote.startFrame
+                            val uv = StudioTileAtlas.computeTileUvBounds(curRemote.slot.layout, tileIdx)
+                            drawQuad(inputTexId, curRemote.slot.oesTexId, curRemote.slot.stMatrix, uv, 1f)
+                            if (frameIdx == curRemote.startFrame + curRemote.frameCount - 1) {
+                                activeRemoteBatch = null
+                                remotePool?.onRemoteBatchConsumed(curRemote)
+                            }
+                            return
+                        }
+
+                        // 2. Check active local batch
+                        val curLocal = activeLocalBatch
+                        if (curLocal != null && frameIdx >= curLocal.startFrame && frameIdx < curLocal.startFrame + curLocal.frameCount) {
+                            val tileIdx = frameIdx - curLocal.startFrame
+                            val uv = StudioTileAtlas.computeTileUvBounds(atlasLayout, tileIdx)
+                            if (tileIdx == 0) {
+                                maybeScheduleLocalPrefetch(curLocal)
+                            }
+                            drawQuad(inputTexId, oesTexId, stMatrix, uv, 1f)
+                            return
+                        }
+
+                        // 3. Transition to next batch (remote work-stolen OR local prefetched OR synchronous fallback)
+                        val pendingRemote = remotePool?.findInFlightBatchStartingAt(frameIdx)
+                        if (pendingRemote != null && remotePool?.awaitAndLatchRemoteBatch(pendingRemote) == true) {
+                            val uv = StudioTileAtlas.computeTileUvBounds(pendingRemote.slot.layout, 0)
+                            drawQuad(inputTexId, pendingRemote.slot.oesTexId, pendingRemote.slot.stMatrix, uv, 1f)
+                            if (pendingRemote.frameCount > 1) {
+                                activeRemoteBatch = pendingRemote
+                            } else {
+                                remotePool?.onRemoteBatchConsumed(pendingRemote)
+                            }
+                            return
+                        }
+
+                        val inflight = inFlightLocalBatch
+                        val nextLocal: LocalBatchState
+                        if (inflight != null && frameIdx >= inflight.startFrame && frameIdx < inflight.startFrame + inflight.frameCount) {
+                            inFlightLocalBatch = null
+                            awaitAndLatchLocalBatch(inflight, waitBudgetMs = 200L)
+                            nextLocal = inflight
+                        } else {
+                            if (inflight != null) {
+                                inFlightLocalBatch = null
+                                awaitAndLatchLocalBatch(inflight, waitBudgetMs = 200L)
+                            }
+                            val remaining = if (effectiveTotalFrames > frameIdx) {
+                                min(atlasLayout.batchSize, effectiveTotalFrames - frameIdx)
+                            } else {
+                                1
+                            }
+                            val exactOverride = if (remaining == 1 && !atlasLayout.isTiled) globalMsExact else null
+                            lastBatchKickNs = System.nanoTime()
+                            nextLocal = startLocalBatchAsync(
+                                startFrame = frameIdx,
+                                frameCount = remaining,
+                                exactSingleMs = exactOverride,
+                                forceRepaint = false,
+                            )
+                            awaitAndLatchLocalBatch(nextLocal, waitBudgetMs = 200L)
+                        }
+                        if (lastBatchKickNs > 0L) {
+                            boostSession.reportWorkDurationNs(System.nanoTime() - lastBatchKickNs)
+                        }
+                        activeLocalBatch = nextLocal
+                        remotePool?.updateLocalCursor(nextLocal.startFrame, atlasLayout.batchSize)
+
+                        if (!calibrationDone && calibrationStartFrame >= 0) {
+                            val elapsedFrames = frameIdx - calibrationStartFrame
+                            val minCalibFrames = max(6, atlasLayout.batchSize * 2)
+                            if (elapsedFrames >= minCalibFrames) {
+                                calibrationDone = true
+                                val elapsedMs = (System.nanoTime() - calibrationStartNs).toDouble() / 1_000_000.0
+                                val msPerFrame = elapsedMs / elapsedFrames.toDouble()
+                                val remainingFrames = (effectiveTotalFrames - frameIdx).coerceAtLeast(0)
+                                remotePool?.maybeActivateAsync(msPerFrame, remainingFrames)
+                            }
+                        }
+
+                        val tileIdx = (frameIdx - nextLocal.startFrame).coerceIn(0, atlasLayout.batchSize - 1)
+                        if (tileIdx == 0) {
+                            maybeScheduleLocalPrefetch(nextLocal)
+                        }
+                        val uv = StudioTileAtlas.computeTileUvBounds(atlasLayout, tileIdx)
+                        drawQuad(inputTexId, oesTexId, stMatrix, uv, 1f)
+                        return
+                    }
+
+                    // Software bitmap / transparent overlay / staticSinglePaint path
                     if (staticSinglePaint) {
                         if (!staticPainted) {
-                            waitJsFrame(globalMs)
+                            waitJsFrame(globalMsExact)
                             staticPainted = true
                         }
-                    } else if (globalMs != lastSeekMs) {
-                        waitJsFrame(globalMs)
-                        lastSeekMs = globalMs
+                    } else if (localMs + timeOffsetMs != lastSeekMs) {
+                        waitJsFrame(globalMsExact)
+                        lastSeekMs = localMs + timeOffsetMs
                     }
 
                     var alpha = 1f
@@ -1183,25 +1746,15 @@ void main() {
                             alpha *= ((durationMs - localMs).toFloat() / staticFadeOutMs.toFloat()).coerceIn(0f, 1f)
                         }
                     }
-
-                    try {
-                        program.use()
-                        program.setSamplerTexIdUniform("uTexSampler", inputTexId, 0)
-                        program.setSamplerTexIdUniform("uOverlaySampler", oesTexId, 1)
-                        program.setSamplerTexIdUniform("uOverlay2dSampler", overlay2dTexId, 2)
-                        program.setFloatsUniform("uOverlayMatrix", stMatrix)
-                        program.setFloatUniform("uOverlayAlpha", alpha)
-                        program.setFloatUniform("uUse2dOverlay", if (useBitmapAlphaOverlay) 1f else 0f)
-                        program.bindAttributesAndUniforms()
-                        GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
-                        GlUtil.checkGlError()
-                    } catch (err: Exception) {
-                        throw VideoFrameProcessingException("WebViewOesCompositeEffect draw failed: ${err.message}", err)
-                    }
+                    drawQuad(inputTexId, oesTexId, stMatrix, fullUvBounds, alpha)
                 }
 
                 override fun release() {
                     super.release()
+                    runCatching { remotePool?.releaseOnGlThread() }
+                    remotePool = null
+                    runCatching { boostSession.close() }
+                    boostSession = StudioRenderBoost.BoostSession.NO_OP
                     releaseWebViewOnMain()
                     runCatching { surfaceTexture.setOnFrameAvailableListener(null) }
                     runCatching { oesCallbackThread.quitSafely() }
@@ -1465,12 +2018,21 @@ ${willChangeRule}${transparentOverlayRules}.pi-hf-clip-hidden{display:none!impor
     ]);
   }
   function __piDecodeImg(im, ms, force){
-    if (!im || (!force && __piDecodedImgs && __piDecodedImgs.has(im))) return null;
-    if (!im.currentSrc && !im.getAttribute('src')) return null;
+    if (!im) return null;
+    var srcKey = String(im.currentSrc || im.getAttribute('src') || '');
+    if (!srcKey) return null;
+    if (!force && im.__piDecodedSrc === srcKey && im.complete && im.naturalWidth > 0) return null;
     try { if (im.loading === 'lazy') im.loading = 'eager'; } catch(_){}
     if (typeof im.decode !== 'function') return null;
     var p = __piBounded(im.decode(), ms || 6000);
-    if (__piDecodedImgs) p.then(function(){ try { if (im.complete && im.naturalWidth > 0) __piDecodedImgs.add(im); } catch(_){} });
+    p.then(function(){
+      try {
+        if (im.complete && im.naturalWidth > 0) {
+          im.__piDecodedSrc = srcKey;
+          if (__piDecodedImgs) __piDecodedImgs.add(im);
+        }
+      } catch(_){}
+    });
     return p;
   }
   window.__piStudioNudgeCompositor = function(){
@@ -1866,6 +2428,16 @@ ${willChangeRule}${transparentOverlayRules}.pi-hf-clip-hidden{display:none!impor
     try { if (window.__hyperframes && typeof window.__hyperframes.seek === 'function') window.__hyperframes.seek(ms); } catch(e){}
     try { if (typeof window.__hyperframesSeek === 'function') window.__hyperframesSeek(ms); } catch(e){}
     try { if (typeof window.seekTo === 'function') window.seekTo(sec); } catch(e){}
+    // Post-seek image decode sweep catches images newly revealed or src-swapped by GSAP / hf-seek / seekTo.
+    try {
+      var postImgs = document.querySelectorAll('img');
+      for (var pvi = 0; pvi < postImgs.length; pvi++) {
+        var pim = postImgs[pvi];
+        if (pim.closest && pim.closest('.pi-hf-clip-hidden')) continue;
+        var pdp = __piDecodeImg(pim, 4000, false);
+        if (pdp) pendingPromises.push(pdp);
+      }
+    } catch(e){}
     try {
       if (document.fonts && document.fonts.status === 'loading' && document.fonts.ready) {
         pendingPromises.push(document.fonts.ready);
