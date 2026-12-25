@@ -1,0 +1,404 @@
+package app.pi.bridge
+
+import app.pi.bridge.media.PiMuxerFactory
+import app.pi.bridge.studio.PiStudioEngine
+import app.pi.bridge.studio.StudioChunkRemuxer
+import app.pi.bridge.studio.StudioDirectHtmlEncoder
+import app.pi.bridge.studio.StudioGpuEffects
+import app.pi.bridge.studio.StudioHardwareOptimizer
+import app.pi.bridge.studio.StudioMedia3Effects
+import app.pi.bridge.studio.StudioMedia3Pipeline
+import app.pi.bridge.studio.StudioPtsLookahead
+import app.pi.bridge.studio.StudioSmartPlanner
+import app.pi.bridge.studio.StudioTimelineIr
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.util.Base64
+
+class StudioTurboEngineTest {
+
+    private fun healthyMemory() = StudioHardwareOptimizer.MemorySnapshot(
+        availBytes = 4_000L * 1024L * 1024L,
+        memAvailableBytes = 3_800L * 1024L * 1024L,
+        swapTotalBytes = 2_048L * 1024L * 1024L,
+        swapFreeBytes = 1_800L * 1024L * 1024L,
+        isLowMemory = false,
+        thermalStatus = 0,
+    )
+
+    private fun flagshipVpu(encInst: Int = 8, decInst: Int = 8) = StudioHardwareOptimizer.VpuCapabilities(
+        mime = "video/avc",
+        hasHardwareEncoder = true,
+        hasHardwareDecoder = true,
+        maxEncoderInstances = encInst,
+        maxDecoderInstances = decInst,
+        supportsSizeAndRate = true,
+    )
+
+    private fun samplePlan(
+        tier: StudioTimelineIr.RenderTier = StudioTimelineIr.RenderTier.TIER_1_MEDIA3_HARDWARE,
+        probes: List<StudioSmartPlanner.StreamProbe> = emptyList(),
+    ) = StudioSmartPlanner.ExecutionPlan(
+        tier = tier,
+        passthrough = StudioSmartPlanner.PassthroughDecision(
+            canTransmuxVideo = false,
+            canTransmuxAudio = false,
+            canSmartTrim = false,
+            reason = "reencode",
+        ),
+        parallelWorkers = 1,
+        estimatedCacheHit = false,
+        segmentFingerprint = "test_fp",
+        clipProbes = probes,
+        warnings = emptyList(),
+    )
+
+    @Test
+    fun operatingRateMatchesMedia3ChipsetSafetyRules() {
+        assertEquals(30, StudioHardwareOptimizer.selectOptimalOperatingRate(sdkInt = 26, socModel = "SM8550"))
+        assertEquals(1000, StudioHardwareOptimizer.selectOptimalOperatingRate(sdkInt = 34, socModel = "SM8550"))
+        assertEquals(1000, StudioHardwareOptimizer.selectOptimalOperatingRate(sdkInt = 33, socModel = "T612"))
+        assertEquals(Int.MAX_VALUE, StudioHardwareOptimizer.selectOptimalOperatingRate(sdkInt = 35, socModel = "SM8750"))
+        assertEquals(Int.MAX_VALUE, StudioHardwareOptimizer.selectOptimalOperatingRate(sdkInt = 34, socModel = "SM8650"))
+    }
+
+    @Test
+    fun parseMeminfoAndMemorySnapshotEffectiveAvailable() {
+        val parsed = StudioHardwareOptimizer.parseProcMeminfoLineBytes("MemAvailable:    3145728 kB", "MemAvailable:")
+        assertEquals(3145728L * 1024L, parsed)
+        assertNull(StudioHardwareOptimizer.parseProcMeminfoLineBytes("SwapFree: 100 kB", "MemAvailable:"))
+
+        val snap = StudioHardwareOptimizer.MemorySnapshot(
+            availBytes = 3_000_000_000L,
+            memAvailableBytes = 2_400_000_000L,
+            swapTotalBytes = 0L,
+            swapFreeBytes = 0L,
+            isLowMemory = false,
+        )
+        assertEquals(2_400_000_000L, snap.effectiveAvailableBytes())
+    }
+
+    @Test
+    fun htmlChunkParallelismGatesNonDeterministicAndShortVideos() {
+        val cleanHtml = "<html><body><div class='clip' data-start='0' data-duration='12'>Hi</div></body></html>"
+        val randomHtml = "<html><body><script>const x = Math.random();</script></body></html>"
+        assertFalse(StudioHardwareOptimizer.htmlIsChunkParallelIneligible(cleanHtml))
+        assertTrue(StudioHardwareOptimizer.htmlIsChunkParallelIneligible(randomHtml))
+
+        val longIr = StudioTimelineIr.TimelineIr(
+            width = 1080,
+            height = 1920,
+            fps = 30,
+            durationMs = 12_000L,
+            container = "mp4",
+            hasHtmlGraphics = true,
+            htmlIsStaticPromotable = false,
+            assembledHtml = cleanHtml,
+        )
+        val workers = StudioHardwareOptimizer.recommendHtmlChunkWorkers(longIr, cleanHtml, flagshipVpu(), healthyMemory())
+        assertEquals(3, workers)
+        assertEquals(1, StudioHardwareOptimizer.recommendHtmlChunkWorkers(longIr, randomHtml, flagshipVpu(), healthyMemory()))
+
+        val shortIr = longIr.copy(durationMs = 3_000L)
+        assertEquals(1, StudioHardwareOptimizer.recommendHtmlChunkWorkers(shortIr, cleanHtml, flagshipVpu(), healthyMemory()))
+
+        val hotMem = healthyMemory().copy(thermalStatus = 3)
+        assertEquals(1, StudioHardwareOptimizer.recommendHtmlChunkWorkers(longIr, cleanHtml, flagshipVpu(), hotMem))
+    }
+
+    @Test
+    fun realFootageParallelChunksRequiresCleanLongClipAndHeadroom() {
+        val clip = StudioTimelineIr.VideoClipIr(id = "c1", src = "a.mp4", durationMs = 24_000L)
+        val ir = StudioTimelineIr.TimelineIr(
+            width = 1920,
+            height = 1080,
+            fps = 30,
+            durationMs = 24_000L,
+            container = "mp4",
+            videoClips = listOf(clip),
+        )
+        val plan = samplePlan()
+        assertEquals(2, StudioHardwareOptimizer.recommendRealFootageParallelChunks(ir, plan, flagshipVpu(8, 8), healthyMemory()))
+        // Short clip stays single pass
+        assertEquals(1, StudioHardwareOptimizer.recommendRealFootageParallelChunks(ir.copy(durationMs = 10_000L), plan, flagshipVpu(8, 8), healthyMemory()))
+        // Limited VPU stays single pass
+        assertEquals(1, StudioHardwareOptimizer.recommendRealFootageParallelChunks(ir, plan, flagshipVpu(2, 2), healthyMemory()))
+        // Fade/temporal effect stays single pass
+        val withFade = ir.copy(videoEffects = listOf(StudioMedia3Effects.VideoEffectSpec(type = "fade")))
+        assertEquals(1, StudioHardwareOptimizer.recommendRealFootageParallelChunks(withFade, plan, flagshipVpu(8, 8), healthyMemory()))
+    }
+
+    @Test
+    fun splitFrameRangesCoversExactTotalFramesWithoutGaps() {
+        val ranges = StudioHardwareOptimizer.splitFrameRanges(totalFrames = 100, workerCount = 3)
+        assertEquals(3, ranges.size)
+        assertEquals(0..33, ranges[0])
+        assertEquals(34..66, ranges[1])
+        assertEquals(67..99, ranges[2])
+        assertEquals(100, ranges.sumOf { it.last - it.first + 1 })
+    }
+
+    @Test
+    fun chunkRemuxerValidatesTrackFormatsAndMonotonicPts() {
+        assertTrue(StudioChunkRemuxer.checkTrackFormatsCompatible("video/avc", 1080, 1920, "video/avc", 1080, 1920).compatible)
+        assertFalse(StudioChunkRemuxer.checkTrackFormatsCompatible("video/avc", 1080, 1920, "video/hevc", 1080, 1920).compatible)
+        assertFalse(StudioChunkRemuxer.checkTrackFormatsCompatible("video/avc", 1080, 1920, "video/avc", 1920, 1080).compatible)
+
+        val p0 = StudioChunkRemuxer.computeMonotonicSampleTimeUs(0L, 1000L, 1000L, Long.MIN_VALUE)
+        assertEquals(0L, p0)
+        val p1 = StudioChunkRemuxer.computeMonotonicSampleTimeUs(0L, 34_333L, 1000L, p0)
+        assertEquals(33_333L, p1)
+        // Duplicate or slightly backwards PTS is forced strictly forward
+        val p2 = StudioChunkRemuxer.computeMonotonicSampleTimeUs(0L, 34_000L, 1000L, p1)
+        assertTrue(p2 > p1)
+    }
+
+    @Test
+    fun ptsLookaheadHandlesNtscAndVfrExactOverlapMatching() {
+        // Simulated VFR / NTSC 29.97fps timestamps
+        val ptsList = listOf(0.0, 33.367, 66.733, 112.5, 145.867, 179.233)
+        val table = StudioPtsLookahead.buildSortedDeduplicatedTable(ptsList)
+        assertNotNull(table)
+        val t = table!!
+        assertEquals(33.367, t.nextAfter(0.0)!!, 0.001)
+        assertEquals(112.5, t.nextAfter(66.733)!!, 0.001)
+        assertNull(t.nextAfter(179.233))
+        assertTrue(t.matchesExact(66.733, 66.9))
+        assertFalse(t.matchesExact(112.5, 100.1))
+    }
+
+    @Test
+    fun ptsLookaheadMapsClipTrimsAndSpeedAccurately() {
+        val rawUs = longArrayOf(1_000_000L, 2_000_000L, 4_000_000L, 6_000_000L, 7_000_000L)
+        val mapped = StudioPtsLookahead.mapClipPtsToTimelineMs(
+            rawSourcePtsUs = rawUs,
+            inMs = 2_000L,
+            outMs = 6_000L,
+            explicitDurationMs = null,
+            baseSpeed = 2.0f,
+            speedSegments = emptyList(),
+            timelineCursorMs = 1_000.0,
+        )
+        // 2000ms -> timeline 1000ms; 4000ms -> timeline 1000 + (2000 / 2.0) = 2000ms; 6000ms excluded/edge
+        assertTrue(mapped.any { kotlin.math.abs(it - 1000.0) < 0.01 })
+        assertTrue(mapped.any { kotlin.math.abs(it - 2000.0) < 0.01 })
+        assertFalse(mapped.any { it < 999.0 })
+    }
+
+    @Test
+    fun segmentedStaticHtmlPromotionDetectsTimedSubtitlesAndRejectsAnimatedOverlays() {
+        val clip = StudioTimelineIr.VideoClipIr(id = "v1", src = "a.mp4", durationMs = 10_000L)
+        val subtitleHtml = """
+            <html><body>
+              <div class="clip" data-start="0s" data-duration="3s">Title 1</div>
+              <div class="clip" data-start="3s" data-duration="4s">Title 2</div>
+              <div class="clip" data-start="7s" data-duration="3s">Title 3</div>
+            </body></html>
+        """.trimIndent()
+        val ir = StudioTimelineIr.TimelineIr(
+            durationMs = 10_000L,
+            videoClips = listOf(clip),
+            hasHtmlGraphics = true,
+            htmlIsStaticPromotable = false,
+            assembledHtml = subtitleHtml,
+        )
+        val seg = StudioPtsLookahead.extractSegmentedStaticKeyframes(ir)
+        assertNotNull(seg)
+        assertEquals(3, seg!!.segmentCount)
+        assertEquals(0L, seg.boundariesMs[0])
+        assertEquals(3000L, seg.boundariesMs[1])
+        assertEquals(7000L, seg.boundariesMs[2])
+        assertEquals(10000L, seg.boundariesMs[3])
+
+        val animatedHtml = subtitleHtml.replace("</body>", "<style>@keyframes k{from{opacity:0}to{opacity:1}}</style></body>")
+        assertNull(StudioPtsLookahead.extractSegmentedStaticKeyframes(ir.copy(assembledHtml = animatedHtml)))
+    }
+
+    @Test
+    fun oesFrameSyncNeverDropsPreCommittedFrame() {
+        val sync = StudioGpuEffects.OesFrameSync()
+        val anchor = sync.currentSeq()
+        // Simulate Chromium delivering frame BEFORE VisualStateCallback.onComplete() returns
+        sync.onFrameAvailable()
+        assertTrue(sync.awaitFrameAfter(anchor, 50L))
+        val anchor2 = sync.currentSeq()
+        assertFalse(sync.awaitFrameAfter(anchor2, 15L))
+    }
+
+    @Test
+    fun externalizeInlineBase64ImagesRewritesLargeBlobsOnly() {
+        val payload = ByteArray(256) { it.toByte() }
+        val b64 = Base64.getEncoder().encodeToString(payload)
+        val html = "<img src=\"data:image/png;base64,$b64\" />"
+        val res = StudioGpuEffects.externalizeInlineBase64Images(html, minBase64Chars = 64)
+        assertEquals(1, res.assets.size)
+        assertTrue(res.html.contains("__pi_inline_blob_0.png"))
+        assertFalse(res.html.contains("data:image/png;base64,"))
+
+        val untouched = StudioGpuEffects.externalizeInlineBase64Images(html, minBase64Chars = 65_536)
+        assertTrue(untouched.assets.isEmpty())
+        assertEquals(html, untouched.html)
+    }
+
+    @Test
+    fun clockShimIncludesWebMessagePortAndCachedDirtyBand() {
+        val out = StudioGpuEffects.injectDeterministicClockShim(
+            html = "<html><head></head><body><div>Hello</div></body></html>",
+            authoredW = 1080,
+            authoredH = 1920,
+            renderW = 1080,
+            renderH = 1920,
+            transparentBg = false,
+        )
+        assertTrue(out.contains("pi-studio-port"))
+        assertTrue(out.contains("__piBandCacheEls"))
+        assertTrue(out.contains("ensureObserverMode"))
+    }
+
+    @Test
+    fun directHtmlEncoderEligibilityAndTimestampsAreExact() {
+        val pureHtmlIr = StudioTimelineIr.TimelineIr(
+            width = 1080,
+            height = 1920,
+            fps = 60,
+            durationMs = 5_000L,
+            container = "mp4",
+            hasHtmlGraphics = true,
+            htmlIsStaticPromotable = false,
+            assembledHtml = "<html><body><div>Anim</div></body></html>",
+        )
+        assertTrue(StudioDirectHtmlEncoder.isEligibleForDirectEncode(pureHtmlIr, PiMuxerFactory.OutputContainer.MP4))
+        assertFalse(StudioDirectHtmlEncoder.isEligibleForDirectEncode(pureHtmlIr.copy(htmlIsStaticPromotable = true), PiMuxerFactory.OutputContainer.MP4))
+        assertFalse(StudioDirectHtmlEncoder.isEligibleForDirectEncode(pureHtmlIr.copy(targetSizeMb = 5.0), PiMuxerFactory.OutputContainer.MP4))
+        assertFalse(StudioDirectHtmlEncoder.isEligibleForDirectEncode(pureHtmlIr, PiMuxerFactory.OutputContainer.M4A))
+
+        assertEquals(300, StudioDirectHtmlEncoder.computeTotalFrames(5_000L, 60))
+        assertEquals(0L, StudioDirectHtmlEncoder.frameTimestampUs(0, 60))
+        assertEquals(1_000_000L, StudioDirectHtmlEncoder.frameTimestampUs(60, 60))
+        assertEquals(500L, StudioDirectHtmlEncoder.frameTimestampMs(30, 60))
+    }
+
+    @Test
+    fun gpuPassEliminationAndEarlyDownscaleDecisions() {
+        val probe1080Portrait = StudioSmartPlanner.StreamProbe(
+            valid = true,
+            hasVideo = true,
+            width = 1920,
+            height = 1080,
+            rotation = 90,
+            durationMs = 10_000L,
+        )
+        val probe4k = StudioSmartPlanner.StreamProbe(
+            valid = true,
+            hasVideo = true,
+            width = 3840,
+            height = 2160,
+            rotation = 0,
+            durationMs = 10_000L,
+        )
+        val clip = StudioTimelineIr.VideoClipIr(id = "c1", src = "v.mp4", durationMs = 10_000L)
+
+        // Same display resolution (1920x1080 rotated 90 == 1080x1920) -> skip identity Presentation
+        val irPortrait = StudioTimelineIr.TimelineIr(width = 1080, height = 1920, durationMs = 10_000L, videoClips = listOf(clip))
+        assertTrue(
+            StudioMedia3Pipeline.canSkipIdentityPresentation(
+                ir = irPortrait,
+                plan = samplePlan(probes = listOf(probe1080Portrait)),
+                useMultiTrackCompositor = false,
+                globalChangesSize = false,
+                endsWithExactCanvasLanczos = false,
+            ),
+        )
+
+        // 4K -> 1080p with LUT -> downscale BEFORE LUT
+        val ir4kTo1080 = StudioTimelineIr.TimelineIr(width = 1920, height = 1080, durationMs = 10_000L, videoClips = listOf(clip))
+        val lutFx = listOf(StudioMedia3Effects.VideoEffectSpec(type = "color_adjust"))
+        assertTrue(
+            StudioMedia3Pipeline.shouldDownscaleBeforeEffects(
+                ir = ir4kTo1080,
+                plan = samplePlan(probes = listOf(probe4k)),
+                globalPreEffects = lutFx,
+                useMultiTrackCompositor = false,
+            ),
+        )
+        // 4K -> 1080p with crop -> must NOT downscale before crop
+        val cropFx = listOf(StudioMedia3Effects.VideoEffectSpec(type = "crop"))
+        assertFalse(
+            StudioMedia3Pipeline.shouldDownscaleBeforeEffects(
+                ir = ir4kTo1080,
+                plan = samplePlan(probes = listOf(probe4k)),
+                globalPreEffects = cropFx,
+                useMultiTrackCompositor = false,
+            ),
+        )
+
+        // Segmented static bitmap memory cap
+        assertTrue(StudioMedia3Pipeline.isWithinSegmentedBitmapBudget(segmentCount = 12, width = 1080, height = 1920))
+        assertFalse(StudioMedia3Pipeline.isWithinSegmentedBitmapBudget(segmentCount = 10, width = 3840, height = 2160))
+    }
+
+    @Test
+    fun splitSingleClipForParallelExportHandlesTrimAndSpeed() {
+        val clip = StudioTimelineIr.VideoClipIr(
+            id = "c1",
+            src = "v.mp4",
+            inMs = 2_000L,
+            outMs = 22_000L,
+            speed = 2.0f,
+        )
+        val ir = StudioTimelineIr.TimelineIr(durationMs = 10_000L, videoClips = listOf(clip))
+        val split = PiStudioEngine.splitSingleClipForParallelExport(ir, probe = null)
+        assertNotNull(split)
+        assertEquals(5_000L, split!!.splitOutMs)
+        assertEquals(2_000L, split.chunk0Ir.videoClips[0].inMs)
+        assertEquals(12_000L, split.chunk0Ir.videoClips[0].outMs)
+        assertEquals(12_000L, split.chunk1Ir.videoClips[0].inMs)
+        assertEquals(22_000L, split.chunk1Ir.videoClips[0].outMs)
+    }
+
+    @Test
+    fun codecAwareBitrateScalesHevcAndAv1Cleanly() {
+        val avc = StudioSmartPlanner.resolveTargetBitrate(
+            width = 1920,
+            height = 1080,
+            fps = 30,
+            quality = "balanced",
+            explicitBitrate = 0,
+            targetSizeMb = null,
+            durationMs = 10_000L,
+            audioBitrate = 0,
+            hasAudio = false,
+            videoMime = "video/avc",
+        )
+        val hevc = StudioSmartPlanner.resolveTargetBitrate(
+            width = 1920,
+            height = 1080,
+            fps = 30,
+            quality = "balanced",
+            explicitBitrate = 0,
+            targetSizeMb = null,
+            durationMs = 10_000L,
+            audioBitrate = 0,
+            hasAudio = false,
+            videoMime = "video/hevc",
+        )
+        val av1 = StudioSmartPlanner.resolveTargetBitrate(
+            width = 1920,
+            height = 1080,
+            fps = 30,
+            quality = "balanced",
+            explicitBitrate = 0,
+            targetSizeMb = null,
+            durationMs = 10_000L,
+            audioBitrate = 0,
+            hasAudio = false,
+            videoMime = "video/av01",
+        )
+        assertTrue("HEVC ($hevc) should be lower than AVC ($avc)", hevc < avc)
+        assertTrue("AV1 ($av1) should be lower than HEVC ($hevc)", av1 < hevc)
+    }
+}

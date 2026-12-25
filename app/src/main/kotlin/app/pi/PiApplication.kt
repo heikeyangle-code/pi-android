@@ -33,6 +33,12 @@ class PiApplication : Application() {
     override fun onCreate() {
         super.onCreate()
         instance = this
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val procName = getProcessName()
+            if (procName.endsWith(":studio_worker_1") || procName.endsWith(":studio_worker_2")) {
+                return
+            }
+        }
         PiActivityTracker.install(this)
         PiCrashStore.installUncaughtExceptionHandler(this)
         // PiLocale.init() invokes the callback once synchronously when ready.

@@ -132,6 +132,19 @@
                 android:value="Runs a local AI coding agent (pi) whose tool calls and media renders run while backgrounded" />
         </service>
 
+        <!-- Isolated HTML direct-encode chunk workers (TYPE_PRIVATE_PRESENTATION, zero permission) -->
+        <service
+            android:name=".bridge.studio.StudioHtmlChunkWorkerService1"
+            android:process=":studio_worker_1"
+            android:exported="false"
+            android:stopWithTask="true" />
+
+        <service
+            android:name=".bridge.studio.StudioHtmlChunkWorkerService2"
+            android:process=":studio_worker_2"
+            android:exported="false"
+            android:stopWithTask="true" />
+
     </application>
 
 </manifest>

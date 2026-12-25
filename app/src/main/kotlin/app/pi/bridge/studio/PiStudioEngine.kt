@@ -22,8 +22,12 @@ import java.io.File
 import java.io.FileOutputStream
 import java.util.Collections
 import java.util.Locale
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.Semaphore
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicIntegerArray
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
@@ -753,7 +757,7 @@ object PiStudioEngine {
 
                     val runtimeWarnings = ArrayList<String>()
                     job.updateProgress(5, plan.tier.id)
-                    val capturedVerify = executeSinglePassRender(
+                    val (capturedVerify, workersUsed) = executeTurboRender(
                         context = appContext,
                         ir = ir,
                         plan = plan,
@@ -765,7 +769,6 @@ object PiStudioEngine {
                         tempFiles = tempFiles,
                         runtimeWarnings = runtimeWarnings,
                     )
-                    val workersUsed = 1
 
                     if (useCache && container == PiMuxerFactory.OutputContainer.MP4 && outFile.isFile && outFile.length() > 1024L) {
                         StudioSegmentCache.store(appContext, plan.segmentFingerprint, outFile)
@@ -806,6 +809,328 @@ object PiStudioEngine {
             .put("tier", plan.tier.id)
             .put("outputPath", MediaPathResolver.toGuestPath(appContext, outFile))
             .put("plan", plan.toJson())
+    }
+
+    internal data class ParallelRealFootageSplit(
+        val chunk0Ir: StudioTimelineIr.TimelineIr,
+        val chunk1Ir: StudioTimelineIr.TimelineIr,
+        val splitOutMs: Long,
+    )
+
+    /**
+     * Pure-JVM splitter dividing a single real-footage clip into two exact contiguous time windows
+     * `[0, splitOutMs)` and `[splitOutMs, totalDurMs)` (handling both trims and constant speed).
+     */
+    internal fun splitSingleClipForParallelExport(
+        ir: StudioTimelineIr.TimelineIr,
+        probe: StudioSmartPlanner.StreamProbe?,
+    ): ParallelRealFootageSplit? {
+        if (ir.videoClips.size != 1) return null
+        val clip = ir.videoClips[0]
+        if (clip.isImage || clip.speedSegments.isNotEmpty()) return null
+        val effDurMs = StudioMedia3Pipeline.effectiveClipDurationMs(clip, probe)
+        if (effDurMs < 4_000L) return null
+        val midOutMs = (effDurMs / 2L).coerceAtLeast(1_000L)
+        val remOutMs = (effDurMs - midOutMs).coerceAtLeast(1_000L)
+        val speed = clip.speed.coerceIn(0.1f, 16f).toDouble()
+        val srcIn0 = clip.inMs.coerceAtLeast(0L)
+        val srcSplit = srcIn0 + (midOutMs.toDouble() * speed).roundToLong()
+        val srcOut1 = clip.outMs ?: (srcIn0 + (effDurMs.toDouble() * speed).roundToLong())
+        if (srcSplit <= srcIn0 + 100L || srcOut1 <= srcSplit + 100L) return null
+        val clip0 = clip.copy(inMs = srcIn0, outMs = srcSplit, durationMs = midOutMs, timelineStartMs = 0L)
+        val clip1 = clip.copy(inMs = srcSplit, outMs = srcOut1, durationMs = remOutMs, timelineStartMs = 0L)
+        return ParallelRealFootageSplit(
+            chunk0Ir = ir.copy(durationMs = midOutMs, videoClips = listOf(clip0)),
+            chunk1Ir = ir.copy(durationMs = remOutMs, videoClips = listOf(clip1)),
+            splitOutMs = midOutMs,
+        )
+    }
+
+    /**
+     * Unified hardware-maximizing render router:
+     * - Path A: 1-Pass Direct Hardware HTML Encoder (single or 2-3 process parallel) for pure Tier 2 HTML.
+     * - Path B: Dual Concurrent Media3 Transformer parallel chunks for long pure real-footage re-encodes.
+     * - Path C: Upgraded Media3 Transformer (dedicated Looper, ADPF GL executor, downscale-early,
+     *           Tier 1.5 segmented-static HTML, exact-PTS async overlap) for everything else + automatic fallback.
+     */
+    private fun executeTurboRender(
+        context: Context,
+        ir: StudioTimelineIr.TimelineIr,
+        plan: StudioSmartPlanner.ExecutionPlan,
+        baseDir: File?,
+        container: PiMuxerFactory.OutputContainer,
+        outFile: File,
+        verifyTimesMs: List<Long>,
+        job: MediaJobManager.JobHandle,
+        tempFiles: MutableList<File>,
+        runtimeWarnings: MutableList<String>,
+    ): Pair<List<StudioGpuEffects.InPipelineFrameTapEffect.CapturedFrame>, Int> {
+        val resolvedVideoMime = PiMuxerFactory.resolveEffectiveMimes(
+            container = container,
+            requestedVideoMime = ir.videoMime,
+            requestedAudioMime = ir.audioMime,
+        ).first ?: "video/avc"
+
+        // Path A: 1-Pass Direct Hardware HTML Encoder (bypasses Media3 16x16 PNG + FBO overhead)
+        if (StudioDirectHtmlEncoder.isEligibleForDirectEncode(ir, container)) {
+            val html = ir.assembledHtml
+            if (!html.isNullOrBlank()) {
+                val directAttempt = runCatching {
+                    val vpu = StudioHardwareOptimizer.probeVpuCapabilities(resolvedVideoMime, ir.width, ir.height, ir.fps)
+                    val mem = StudioHardwareOptimizer.queryMemorySnapshot(context)
+                    val workers = StudioHardwareOptimizer.recommendHtmlChunkWorkers(ir, html, vpu, mem)
+                    val targetBps = StudioSmartPlanner.resolveTargetBitrate(
+                        width = ir.width,
+                        height = ir.height,
+                        fps = ir.fps,
+                        quality = ir.quality,
+                        explicitBitrate = ir.bitrate,
+                        targetSizeMb = null,
+                        durationMs = ir.durationMs,
+                        audioBitrate = 0,
+                        hasAudio = false,
+                        videoMime = resolvedVideoMime,
+                    )
+                    val hasAudioTracks = ir.audioTracks.isNotEmpty()
+                    val videoTarget = if (hasAudioTracks) {
+                        File(context.cacheDir, "studio_direct_v_${System.nanoTime()}.mp4").also {
+                            synchronized(tempFiles) { tempFiles.add(it) }
+                        }
+                    } else {
+                        outFile
+                    }
+                    val stageTag = if (workers > 1) "direct_html_parallel_${workers}x" else "direct_html_1pass"
+                    val videoMaxProgress = if (hasAudioTracks) 86 else 95
+                    val outcome = StudioHtmlChunkCoordinator.encodeVideoTrack(
+                        context = context,
+                        ir = ir,
+                        baseDir = baseDir,
+                        videoMime = resolvedVideoMime,
+                        bitrateBps = targetBps,
+                        workerCount = workers,
+                        outputFile = videoTarget,
+                        tempFiles = tempFiles,
+                        requestCwd = MediaPathResolver.currentRequestCwd(),
+                        isCancelled = { job.isCancelled },
+                        onProgress = { rendered, total ->
+                            val frac = if (total > 0) rendered.toDouble() / total.toDouble() else 0.0
+                            val pct = (5 + (frac * (videoMaxProgress - 5)).roundToInt()).coerceIn(5, videoMaxProgress)
+                            job.updateProgress(pct, stageTag)
+                        },
+                    )
+                    if (hasAudioTracks) {
+                        val audioFile = File(context.cacheDir, "studio_direct_a_${System.nanoTime()}.m4a").also {
+                            synchronized(tempFiles) { tempFiles.add(it) }
+                        }
+                        StudioMedia3Pipeline.exportAudioOnlyTrack(
+                            context = context,
+                            ir = ir,
+                            plan = plan,
+                            baseDir = baseDir,
+                            outFile = audioFile,
+                            job = job,
+                            progressMin = 87,
+                            progressMax = 94,
+                        )
+                        StudioChunkRemuxer.concatMp4Chunks(
+                            videoChunks = listOf(videoTarget),
+                            outputFile = outFile,
+                            externalAudioFile = audioFile.takeIf { it.isFile && it.length() > 0L },
+                            fpsHint = ir.fps,
+                        )
+                    }
+                    val verify = backfillVerifyFrames(context, outFile, verifyTimesMs, job.id, emptyMap())
+                    verify to outcome.workersUsed
+                }
+                directAttempt.onSuccess { return it }
+                val err = directAttempt.exceptionOrNull()
+                if (job.isCancelled || err is InterruptedException) {
+                    runCatching { if (outFile.exists()) outFile.delete() }
+                    throw DeviceActionException(DeviceDenial(DeviceDenial.BAD_REQUEST, "渲染任务已取消。", stage = "render"))
+                }
+                // Any OEM direct-encode refusal seamlessly falls back to Media3 Transformer below
+                runCatching { if (outFile.exists()) outFile.delete() }
+            }
+        }
+
+        // Path B: Dual Concurrent Media3 Transformer parallel re-encode for long pure real footage
+        if (!ir.hasHtmlGraphics && ir.videoClips.size == 1 && plan.tier == StudioTimelineIr.RenderTier.TIER_1_MEDIA3_HARDWARE && container == PiMuxerFactory.OutputContainer.MP4) {
+            val vpu = StudioHardwareOptimizer.probeVpuCapabilities(resolvedVideoMime, ir.width, ir.height, ir.fps)
+            val mem = StudioHardwareOptimizer.queryMemorySnapshot(context)
+            if (StudioHardwareOptimizer.recommendRealFootageParallelChunks(ir, plan, vpu, mem) == 2) {
+                val split = splitSingleClipForParallelExport(ir, plan.clipProbes.firstOrNull())
+                if (split != null) {
+                    val parAttempt = runCatching {
+                        val workDir = File(context.cacheDir, "studio_chunks").apply { mkdirs() }
+                        val tag = "real_par_${System.nanoTime()}"
+                        val chunk0File = File(workDir, "${tag}_0.mp4").also { synchronized(tempFiles) { tempFiles.add(it) } }
+                        val chunk1File = File(workDir, "${tag}_1.mp4").also { synchronized(tempFiles) { tempFiles.add(it) } }
+                        val comp0 = StudioMedia3Pipeline.buildMedia3Composition(
+                            context = context,
+                            ir = split.chunk0Ir,
+                            plan = plan,
+                            baseDir = baseDir,
+                            container = container,
+                            tempFiles = tempFiles,
+                            frameTap = null,
+                            segmentOffsetMs = 0L,
+                            segmentDurationMs = split.chunk0Ir.durationMs,
+                        )
+                        val comp1 = StudioMedia3Pipeline.buildMedia3Composition(
+                            context = context,
+                            ir = split.chunk1Ir,
+                            plan = plan,
+                            baseDir = baseDir,
+                            container = container,
+                            tempFiles = tempFiles,
+                            frameTap = null,
+                            segmentOffsetMs = split.splitOutMs,
+                            segmentDurationMs = split.chunk1Ir.durationMs,
+                        )
+                        val chunkPct = AtomicIntegerArray(2)
+                        val err0 = AtomicReference<Throwable?>(null)
+                        val err1 = AtomicReference<Throwable?>(null)
+                        val latch = CountDownLatch(2)
+                        val pool = Executors.newFixedThreadPool(2) { r ->
+                            Thread(r, "PiStudioRealPar").apply { isDaemon = true }
+                        }
+                        try {
+                            pool.submit {
+                                try {
+                                    StudioMedia3Pipeline.runTransformerSync(
+                                        context = context,
+                                        composition = comp0,
+                                        ir = split.chunk0Ir,
+                                        plan = plan,
+                                        container = container,
+                                        outFile = chunk0File,
+                                        job = job,
+                                        progressMin = 5,
+                                        progressMax = 92,
+                                        onRawProgress = { p ->
+                                            chunkPct.set(0, p)
+                                            val avg = (chunkPct.get(0) + chunkPct.get(1)) / 2
+                                            job.updateProgress((5 + avg * 87 / 100).coerceIn(5, 92), "media3_parallel_2x")
+                                        },
+                                    )
+                                } catch (t: Throwable) {
+                                    err0.set(t)
+                                } finally {
+                                    latch.countDown()
+                                }
+                            }
+                            pool.submit {
+                                try {
+                                    StudioMedia3Pipeline.runTransformerSync(
+                                        context = context,
+                                        composition = comp1,
+                                        ir = split.chunk1Ir,
+                                        plan = plan,
+                                        container = container,
+                                        outFile = chunk1File,
+                                        job = job,
+                                        progressMin = 5,
+                                        progressMax = 92,
+                                        onRawProgress = { p ->
+                                            chunkPct.set(1, p)
+                                            val avg = (chunkPct.get(0) + chunkPct.get(1)) / 2
+                                            job.updateProgress((5 + avg * 87 / 100).coerceIn(5, 92), "media3_parallel_2x")
+                                        },
+                                    )
+                                } catch (t: Throwable) {
+                                    err1.set(t)
+                                } finally {
+                                    latch.countDown()
+                                }
+                            }
+                            latch.await(15, TimeUnit.MINUTES)
+                        } finally {
+                            pool.shutdownNow()
+                        }
+                        err0.get()?.let { throw it }
+                        err1.get()?.let { throw it }
+                        StudioChunkRemuxer.concatMp4Chunks(
+                            videoChunks = listOf(chunk0File, chunk1File),
+                            outputFile = outFile,
+                            externalAudioFile = null,
+                            fpsHint = ir.fps,
+                        )
+                        val verify = backfillVerifyFrames(context, outFile, verifyTimesMs, job.id, emptyMap())
+                        verify to 2
+                    }
+                    parAttempt.onSuccess { return it }
+                    val err = parAttempt.exceptionOrNull()
+                    if (job.isCancelled || err is InterruptedException) {
+                        runCatching { if (outFile.exists()) outFile.delete() }
+                        throw DeviceActionException(DeviceDenial(DeviceDenial.BAD_REQUEST, "渲染任务已取消。", stage = "render"))
+                    }
+                    runCatching { if (outFile.exists()) outFile.delete() }
+                }
+            }
+        }
+
+        // Path C: Upgraded Media3 Transformer single-pass pipeline
+        val captured = executeSinglePassRender(
+            context = context,
+            ir = ir,
+            plan = plan,
+            baseDir = baseDir,
+            container = container,
+            outFile = outFile,
+            verifyTimesMs = verifyTimesMs,
+            job = job,
+            tempFiles = tempFiles,
+            runtimeWarnings = runtimeWarnings,
+        )
+        return captured to 1
+    }
+
+    private fun backfillVerifyFrames(
+        context: Context,
+        outFile: File,
+        verifyTimesMs: List<Long>,
+        jobId: String,
+        existing: Map<Long, StudioGpuEffects.InPipelineFrameTapEffect.CapturedFrame>,
+    ): List<StudioGpuEffects.InPipelineFrameTapEffect.CapturedFrame> {
+        val capturedByReq = LinkedHashMap<Long, StudioGpuEffects.InPipelineFrameTapEffect.CapturedFrame>(existing)
+        if (verifyTimesMs.isEmpty() || !outFile.isFile) {
+            return capturedByReq.values.sortedBy { it.requestedMs }
+        }
+        val tapDir = File(context.cacheDir, "studio_verify/$jobId").apply { mkdirs() }
+        val targets = verifyTimesMs.distinct().sorted()
+        val missingTargets = targets.filter { !capturedByReq.containsKey(it) }
+        val extracted = if (missingTargets.isNotEmpty()) {
+            StudioStillAndPdfRenderer.extractVerifyFramesBatch(context, outFile, missingTargets, maxWidth = 480)
+        } else {
+            emptyMap()
+        }
+        for ((idx, reqMs) in targets.withIndex()) {
+            if (capturedByReq.containsKey(reqMs)) continue
+            val bmp = extracted[reqMs] ?: continue
+            try {
+                val targetW = min(bmp.width, 480).coerceAtLeast(64)
+                val targetH = ((bmp.height.toDouble() * targetW) / bmp.width.coerceAtLeast(1).toDouble())
+                    .roundToInt().coerceAtLeast(64)
+                val scaled = if (bmp.width == targetW && bmp.height == targetH) {
+                    bmp
+                } else {
+                    Bitmap.createScaledBitmap(bmp, targetW, targetH, true)
+                }
+                val f = File(tapDir, "verify_${idx}_${reqMs}ms.jpg")
+                FileOutputStream(f).use { fos -> scaled.compress(Bitmap.CompressFormat.JPEG, 82, fos) }
+                if (scaled !== bmp) scaled.recycle()
+                capturedByReq[reqMs] = StudioGpuEffects.InPipelineFrameTapEffect.CapturedFrame(
+                    requestedMs = reqMs,
+                    actualMs = reqMs,
+                    file = f,
+                    width = targetW,
+                    height = targetH,
+                )
+            } finally {
+                runCatching { if (!bmp.isRecycled) bmp.recycle() }
+            }
+        }
+        return capturedByReq.values.sortedBy { it.requestedMs }
     }
 
     private fun executeSinglePassRender(
@@ -898,6 +1223,11 @@ object PiStudioEngine {
                 durationMs = ir.durationMs,
                 hasAudio = hasAudio,
             )
+            val retryVideoMime = PiMuxerFactory.resolveEffectiveMimes(
+                container = container,
+                requestedVideoMime = ir.videoMime,
+                requestedAudioMime = ir.audioMime,
+            ).first
             var currentVideoBps = StudioSmartPlanner.resolveTargetBitrate(
                 width = ir.width,
                 height = ir.height,
@@ -908,6 +1238,7 @@ object PiStudioEngine {
                 durationMs = ir.durationMs,
                 audioBitrate = aBps,
                 hasAudio = hasAudio,
+                videoMime = retryVideoMime,
             )
             val maxRetries = 2
             for (attempt in 1..maxRetries) {

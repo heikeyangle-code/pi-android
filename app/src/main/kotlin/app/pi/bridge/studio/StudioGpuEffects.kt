@@ -9,6 +9,8 @@ import android.graphics.Paint
 import android.graphics.SurfaceTexture
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
+import android.hardware.display.VirtualDisplayConfig
+import android.net.Uri
 import android.opengl.GLES11Ext
 import android.opengl.GLES20
 import android.opengl.GLUtils
@@ -23,6 +25,8 @@ import android.view.Surface
 import android.view.View
 import android.view.WindowManager
 import android.webkit.RenderProcessGoneDetail
+import android.webkit.WebMessage
+import android.webkit.WebMessagePort
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
@@ -52,10 +56,13 @@ import app.pi.PiActivityTracker
 import app.pi.bridge.MediaPathResolver
 import app.pi.bridge.WebViewLocalMediaResponder
 import app.pi.ui.render.rich.svg.PiWebViewBootstrap
+import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.Base64
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
@@ -68,6 +75,7 @@ import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
+import kotlin.math.roundToLong
 
 /**
  * Pi Media Architecture v4 — Native Hardware GPU Primitives:
@@ -126,6 +134,26 @@ void main() {
 }
 """
 
+    private const val OES_OPAQUE_FRAG_SHADER = """
+#version 100
+#extension GL_OES_EGL_image_external : require
+#ifdef GL_FRAGMENT_PRECISION_HIGH
+precision highp float;
+#else
+precision mediump float;
+#endif
+uniform samplerExternalOES uOverlaySampler;
+uniform mat4 uOverlayMatrix;
+uniform float uOverlayAlpha;
+varying vec2 vTexSamplingCoord;
+
+void main() {
+    vec2 ovUv = (uOverlayMatrix * vec4(vTexSamplingCoord, 0.0, 1.0)).xy;
+    vec4 ov = texture2D(uOverlaySampler, clamp(ovUv, 0.0, 1.0));
+    gl_FragColor = vec4(ov.rgb * uOverlayAlpha, 1.0);
+}
+"""
+
     private const val OES_PROBE_FRAG_SHADER = """
 #version 100
 #extension GL_OES_EGL_image_external : require
@@ -145,13 +173,14 @@ void main() {
     @Volatile
     private var cachedVirtualDisplayPreservesAlpha: Boolean? = null
 
-    private fun createOesTextureId(): Int {
+    internal fun createOesTextureId(nearestFilter: Boolean = false): Int {
         val ids = IntArray(1)
         GLES20.glGenTextures(1, ids, 0)
         val texId = ids[0]
+        val filter = if (nearestFilter) GLES20.GL_NEAREST else GLES20.GL_LINEAR
         GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, texId)
-        GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
-        GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
+        GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MIN_FILTER, filter)
+        GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MAG_FILTER, filter)
         GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
         GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
         GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, 0)
@@ -197,23 +226,45 @@ void main() {
         w: Int,
         h: Int,
         surface: Surface,
-    ): VirtualDisplay? = dm.createVirtualDisplay(
-        name,
-        w,
-        h,
-        DisplayMetrics.DENSITY_MEDIUM,
-        surface,
-        DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY or
-            DisplayManager.VIRTUAL_DISPLAY_FLAG_PRESENTATION,
-    )
+        requestedRefreshRateHz: Float = 0f,
+    ): VirtualDisplay? {
+        val flags = DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY or
+            DisplayManager.VIRTUAL_DISPLAY_FLAG_PRESENTATION
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE && requestedRefreshRateHz > 0f) {
+            val safeHz = requestedRefreshRateHz.coerceIn(60f, 144f)
+            val created = runCatching {
+                val cfg = VirtualDisplayConfig.Builder(name, w, h, DisplayMetrics.DENSITY_MEDIUM)
+                    .setSurface(surface)
+                    .setFlags(flags)
+                    .setRequestedRefreshRate(safeHz)
+                    .build()
+                dm.createVirtualDisplay(cfg)
+            }.getOrNull()
+            if (created != null) return created
+        }
+        return dm.createVirtualDisplay(
+            name,
+            w,
+            h,
+            DisplayMetrics.DENSITY_MEDIUM,
+            surface,
+            flags,
+        )
+    }
 
     internal fun configurePresentationWindow(
         window: android.view.Window?,
         w: Int,
         h: Int,
         translucent: Boolean,
+        usePrivatePresentationType: Boolean = false,
     ) {
         if (window == null) return
+        if (usePrivatePresentationType) {
+            runCatching {
+                window.setType(WindowManager.LayoutParams.TYPE_PRIVATE_PRESENTATION)
+            }
+        }
         if (translucent) {
             window.setFormat(android.graphics.PixelFormat.TRANSLUCENT)
             window.decorView.setBackgroundColor(Color.TRANSPARENT)
@@ -233,6 +284,236 @@ void main() {
         }
         window.setGravity(Gravity.TOP or Gravity.START)
         window.setLayout(w, h)
+    }
+
+    /**
+     * Race-free monotonic OES SurfaceTexture frame synchronizer.
+     * Anchors a sequence number right before issuing a WebView seek so frames delivered
+     * before or during `VisualStateCallback.onComplete()` are NEVER discarded (eliminating
+     * false 300ms stalls caused by clearing a boolean flag inside `onCommitted()`).
+     */
+    internal class OesFrameSync {
+        @Suppress("PLATFORM_CLASS_MAPPED_TO_KOTLIN")
+        private val lock = Object()
+        private var frameSeq = 0L
+
+        fun onFrameAvailable() {
+            synchronized(lock) {
+                frameSeq++
+                lock.notifyAll()
+            }
+        }
+
+        fun currentSeq(): Long = synchronized(lock) { frameSeq }
+
+        fun awaitFrameAfter(
+            anchorSeq: Long,
+            timeoutMs: Long,
+            isAborted: () -> Boolean = { false },
+        ): Boolean {
+            val deadlineNs = System.nanoTime() + timeoutMs.coerceAtLeast(1L) * 1_000_000L
+            synchronized(lock) {
+                while (frameSeq <= anchorSeq && !isAborted()) {
+                    val remainingNs = deadlineNs - System.nanoTime()
+                    if (remainingNs <= 0L) break
+                    val waitMs = (remainingNs / 1_000_000L).coerceAtLeast(1L)
+                    lock.wait(waitMs)
+                }
+                return frameSeq > anchorSeq
+            }
+        }
+
+        fun wakeAll() {
+            synchronized(lock) {
+                lock.notifyAll()
+            }
+        }
+    }
+
+    /**
+     * Sub-millisecond native WebMessagePort IPC channel for WebView seek & async-poll commands.
+     * Avoids Chromium JS script parsing/compilation overhead on every frame while automatically
+     * falling back to `evaluateJavascript` before the port handshake completes or on error.
+     */
+    internal class WebMessageSeekBridge {
+        private val hostPortRef = AtomicReference<WebMessagePort?>(null)
+        private val portReady = AtomicBoolean(false)
+        private val closed = AtomicBoolean(false)
+        private val nextSeq = AtomicLong(1L)
+        private val pendingCallbacks = ConcurrentHashMap<Long, (String?) -> Unit>()
+
+        fun attach(wv: WebView, mainHandler: Handler) {
+            if (closed.get() || hostPortRef.get() != null) return
+            runCatching {
+                val ports = wv.createWebMessageChannel()
+                if (ports.size < 2) return
+                val hostPort = ports[0]
+                val jsPort = ports[1]
+                hostPort.setWebMessageCallback(
+                    object : WebMessagePort.WebMessageCallback() {
+                        override fun onMessage(port: WebMessagePort?, message: WebMessage?) {
+                            if (closed.get()) return
+                            val data = message?.data ?: return
+                            if (data == "READY") {
+                                portReady.set(true)
+                                return
+                            }
+                            if (data.startsWith("R:") || data.startsWith("P:")) {
+                                val secondColon = data.indexOf(':', 2)
+                                if (secondColon > 2) {
+                                    val seq = data.substring(2, secondColon).toLongOrNull() ?: return
+                                    val payload = data.substring(secondColon + 1)
+                                    pendingCallbacks.remove(seq)?.invoke(payload)
+                                }
+                            }
+                        }
+                    },
+                    mainHandler,
+                )
+                if (hostPortRef.compareAndSet(null, hostPort)) {
+                    wv.postWebMessage(WebMessage("pi-studio-port", arrayOf(jsPort)), Uri.parse("*"))
+                } else {
+                    runCatching { hostPort.close() }
+                    runCatching { jsPort.close() }
+                }
+            }
+        }
+
+        fun seek(
+            wv: WebView,
+            targetMs: Long,
+            forceRepaint: Boolean = false,
+            onResult: (String?) -> Unit,
+        ) {
+            if (closed.get()) {
+                onResult(null)
+                return
+            }
+            val hostPort = hostPortRef.get()
+            if (portReady.get() && hostPort != null) {
+                val seq = nextSeq.getAndIncrement()
+                pendingCallbacks[seq] = onResult
+                val posted = runCatching {
+                    hostPort.postMessage(WebMessage("S:$seq:$targetMs:${if (forceRepaint) 1 else 0}"))
+                    true
+                }.getOrDefault(false)
+                if (posted) return
+                pendingCallbacks.remove(seq)
+                portReady.set(false)
+            }
+            val js = if (forceRepaint) {
+                "window.__piStudioSeek ? window.__piStudioSeek($targetMs, true) : '1';"
+            } else {
+                "window.__piStudioSeek ? window.__piStudioSeek($targetMs) : '1';"
+            }
+            wv.evaluateJavascript(js, onResult)
+        }
+
+        fun pollPending(wv: WebView, onResult: (String?) -> Unit) {
+            if (closed.get()) {
+                onResult("1")
+                return
+            }
+            val hostPort = hostPortRef.get()
+            if (portReady.get() && hostPort != null) {
+                val seq = nextSeq.getAndIncrement()
+                pendingCallbacks[seq] = onResult
+                val posted = runCatching {
+                    hostPort.postMessage(WebMessage("P:$seq"))
+                    true
+                }.getOrDefault(false)
+                if (posted) return
+                pendingCallbacks.remove(seq)
+                portReady.set(false)
+            }
+            wv.evaluateJavascript("window.__piStudioSeekPending === 0 ? '1' : '0'", onResult)
+        }
+
+        fun close() {
+            if (!closed.compareAndSet(false, true)) return
+            portReady.set(false)
+            runCatching { hostPortRef.getAndSet(null)?.close() }
+            val iter = pendingCallbacks.entries.iterator()
+            while (iter.hasNext()) {
+                val entry = iter.next()
+                iter.remove()
+                runCatching { entry.value.invoke(null) }
+            }
+        }
+    }
+
+    internal data class ExternalizedHtmlAssets(
+        val html: String,
+        val assets: Map<String, Pair<String, ByteArray>>,
+    )
+
+    private val LARGE_DATA_URI_IMAGE_REGEX = Regex(
+        """data:image/(png|jpeg|jpg|webp|gif);base64,([A-Za-z0-9+/=\r\n]{65536,})""",
+        RegexOption.IGNORE_CASE,
+    )
+
+    /**
+     * Replaces huge (>64 KB) inline `data:image/...;base64,...` blobs with synthetic local asset URLs
+     * served straight from memory in `shouldInterceptRequest`, avoiding multi-megabyte HTML parser stalls.
+     */
+    internal fun externalizeInlineBase64Images(
+        html: String,
+        minBase64Chars: Int = 65_536,
+    ): ExternalizedHtmlAssets {
+        if (!html.contains("data:image/", ignoreCase = true)) {
+            return ExternalizedHtmlAssets(html, emptyMap())
+        }
+        val regex = if (minBase64Chars == 65_536) {
+            LARGE_DATA_URI_IMAGE_REGEX
+        } else {
+            val safeMin = minBase64Chars.coerceAtLeast(16)
+            Regex(
+                """data:image/(png|jpeg|jpg|webp|gif);base64,([A-Za-z0-9+/=\r\n]{$safeMin,})""",
+                RegexOption.IGNORE_CASE,
+            )
+        }
+        val assets = HashMap<String, Pair<String, ByteArray>>()
+        var counter = 0
+        val rewritten = regex.replace(html) { match ->
+            val rawExt = match.groupValues[1].lowercase()
+            val b64 = match.groupValues[2]
+            val decoded = runCatching { Base64.getMimeDecoder().decode(b64) }.getOrNull()
+            if (decoded == null || decoded.isEmpty()) {
+                match.value
+            } else {
+                val mime = if (rawExt == "jpg") "image/jpeg" else "image/$rawExt"
+                val key = "__pi_inline_blob_${counter++}.$rawExt"
+                assets[key] = mime to decoded
+                "https://${WebViewLocalMediaResponder.LOCAL_ASSET_DOMAIN}${WebViewLocalMediaResponder.LOCAL_ASSET_PREFIX}$key"
+            }
+        }
+        return ExternalizedHtmlAssets(rewritten, assets)
+    }
+
+    internal fun interceptExternalizedAsset(
+        url: String?,
+        assets: Map<String, Pair<String, ByteArray>>,
+    ): WebResourceResponse? {
+        if (url.isNullOrEmpty() || assets.isEmpty()) return null
+        val marker = "${WebViewLocalMediaResponder.LOCAL_ASSET_PREFIX}__pi_inline_blob_"
+        val idx = url.indexOf(marker)
+        if (idx < 0) return null
+        val rawKey = url.substring(idx + WebViewLocalMediaResponder.LOCAL_ASSET_PREFIX.length)
+            .substringBefore('?')
+            .substringBefore('#')
+        val entry = assets[rawKey] ?: return null
+        val headers = HashMap<String, String>(2).apply {
+            put("Access-Control-Allow-Origin", "*")
+            put("Cache-Control", "public, max-age=3600")
+        }
+        return WebResourceResponse(
+            entry.first,
+            null,
+            200,
+            "OK",
+            headers,
+            ByteArrayInputStream(entry.second),
+        )
     }
 
     /**
@@ -315,7 +596,19 @@ void main() {
         private val staticFadeOutMs: Long = 0L,
         private val transparentBackground: Boolean = true,
         private val requestCwd: String? = MediaPathResolver.currentRequestCwd(),
+        private val fps: Int = 30,
+        private val bgColorArgb: Int = Color.BLACK,
+        private val exactPtsTable: StudioPtsLookahead.PtsTable? = null,
     ) : GlEffect {
+
+        private class InFlightSeek(
+            val targetMsExact: Double,
+            val targetMsLong: Long,
+            val anchorSeq: AtomicLong,
+            val jsLatch: CountDownLatch,
+            val unchanged: AtomicBoolean,
+            val frameError: AtomicReference<Throwable?>,
+        )
 
         override fun toGlShaderProgram(context: Context, useHdr: Boolean): GlShaderProgram {
             val appContext = context.applicationContext
@@ -335,6 +628,17 @@ void main() {
                         GlUtil.HOMOGENEOUS_COORDINATE_VECTOR_SIZE,
                     )
                 }
+                private val opaqueProgram: GlProgram? = if (!transparentBackground) {
+                    GlProgram(VERTEX_SHADER, OES_OPAQUE_FRAG_SHADER).apply {
+                        setBufferAttribute(
+                            "aFramePosition",
+                            GlUtil.getNormalizedCoordinateBounds(),
+                            GlUtil.HOMOGENEOUS_COORDINATE_VECTOR_SIZE,
+                        )
+                    }
+                } else {
+                    null
+                }
                 private val oesTexId = createOesTextureId()
                 private val overlay2dTexId = create2dTextureId()
                 private val surfaceTexture = SurfaceTexture(oesTexId)
@@ -342,9 +646,8 @@ void main() {
                 private val stMatrix = FloatArray(16).apply {
                     android.opengl.Matrix.setIdentityM(this, 0)
                 }
-                private val frameAvailable = AtomicBoolean(false)
-                @Suppress("PLATFORM_CLASS_MAPPED_TO_KOTLIN")
-                private val frameLock = Object()
+                private val oesSync = OesFrameSync()
+                private val seekBridge = WebMessageSeekBridge()
                 private val bitmapLock = Any()
                 private var overlayBitmap: Bitmap? = null
                 private var overlayBitmapMaxW = 0
@@ -362,21 +665,19 @@ void main() {
                 private val webViewRef = AtomicReference<WebView?>(null)
                 private val virtualDisplayRef = AtomicReference<VirtualDisplay?>(null)
                 private val presentationRef = AtomicReference<android.app.Presentation?>(null)
+                private var externalizedAssets: Map<String, Pair<String, ByteArray>> = emptyMap()
+                private var adpfSession: StudioHardwareOptimizer.BoostSession? = null
+                private var pendingPrefetch: InFlightSeek? = null
                 private var useBitmapAlphaOverlay = false
                 private var initialized = false
                 private var staticPainted = false
-                private var lastSeekMs = Long.MIN_VALUE
+                private var lastSeekMsExact = Double.NaN
                 private var renderW = authoredWidth.coerceIn(64, 4096)
                 private var renderH = authoredHeight.coerceIn(64, 4096)
 
                 init {
                     surfaceTexture.setOnFrameAvailableListener(
-                        {
-                            synchronized(frameLock) {
-                                frameAvailable.set(true)
-                                frameLock.notifyAll()
-                            }
-                        },
+                        { oesSync.onFrameAvailable() },
                         oesCallbackHandler,
                     )
                 }
@@ -399,6 +700,7 @@ void main() {
                     surfaceTexture.setDefaultBufferSize(renderW, renderH)
                     if (!initialized) {
                         initialized = true
+                        adpfSession = StudioHardwareOptimizer.beginBoost(appContext, fps)
                         initOffscreenWebView(appContext, renderW, renderH)
                     }
                     return Size(renderW, renderH)
@@ -426,7 +728,7 @@ void main() {
 
                 /**
                  * 1ms GPU FBO self-probe (runs at most ONCE per process on the Media3 GL thread):
-                 * renders a blank transparent VirtualDisplay OES frame into a 4×4 RGBA FBO (cleared
+                 * renders a blank transparent VirtualDisplay OES frame into a 4x4 RGBA FBO (cleared
                  * to opaque magenta first so any draw failure safely returns false) and reads back 64 bytes.
                  */
                 private fun probeOesAlphaTransparent(): Boolean {
@@ -494,10 +796,11 @@ void main() {
                 private fun initOffscreenWebView(ctx: Context, w: Int, h: Int) {
                     PiWebViewBootstrap.ensureWholeDocumentDraw()
                     val readyLatch = CountDownLatch(1)
-                    val loadError = AtomicReference<Throwable?>(null)
                     val readySignaled = AtomicBoolean(false)
+                    val loadError = AtomicReference<Throwable?>(null)
                     val probePhase = AtomicBoolean(false)
                     val probePageLatch = CountDownLatch(1)
+                    val probeAnchorSeq = AtomicLong(0L)
                     val baseUrl = "https://${WebViewLocalMediaResponder.LOCAL_ASSET_DOMAIN}${WebViewLocalMediaResponder.LOCAL_ASSET_PREFIX}index.html"
                     // Strip <video>/<audio> src & poster when Media3 owns those streams so Chromium never
                     // fetches video bytes or competes for hardware MediaCodec decoder slots!
@@ -506,6 +809,10 @@ void main() {
                         stripVideo = transparentBackground,
                         stripAudio = true,
                     )
+                    val externalized = externalizeInlineBase64Images(strippedHtml)
+                    externalizedAssets = externalized.assets
+                    val effectiveHtml = externalized.html
+                    val targetRefreshHz = StudioHardwareOptimizer.queryMaxDisplayRefreshRate(ctx)
 
                     fun signalReady() {
                         if (readySignaled.compareAndSet(false, true)) {
@@ -515,6 +822,7 @@ void main() {
 
                     fun waitAssetsReady(targetView: WebView) {
                         if (readySignaled.get() || released.get()) return
+                        seekBridge.attach(targetView, mainHandler)
                         postMainDelayed(10_000L) {
                             if (!readySignaled.get() && !released.get()) {
                                 loadError.compareAndSet(
@@ -565,22 +873,17 @@ void main() {
 
                     fun createConfiguredWebView(hostCtx: Context, software: Boolean): WebView =
                         WebView(hostCtx).apply {
-                            setBackgroundColor(if (transparentBackground) Color.TRANSPARENT else Color.BLACK)
+                            setBackgroundColor(if (transparentBackground) Color.TRANSPARENT else bgColorArgb)
                             settings.javaScriptEnabled = true
                             settings.domStorageEnabled = true
                             settings.mediaPlaybackRequiresUserGesture = false
                             settings.allowFileAccess = false
                             settings.allowContentAccess = false
-                            // useWideViewPort=false guarantees Chromium's AdjustForAndroidWebViewQuirks
-                            // resolves layout viewport identically to (w, h) with 1 CSS px == 1 output px
-                            // (no 980px fallback width, no <meta viewport> clamping to 1920x1080).
                             settings.useWideViewPort = false
                             settings.loadWithOverviewMode = false
                             settings.cacheMode = WebSettings.LOAD_NO_CACHE
                             settings.textZoom = 100
                             settings.offscreenPreRaster = true
-                            // LAYER_TYPE_NONE on Presentation renders straight to the VirtualDisplay surface
-                            // without an extra 33MB+ 4K HWUI offscreen FBO (which can clip or clear to black).
                             setLayerType(
                                 if (software) View.LAYER_TYPE_SOFTWARE else View.LAYER_TYPE_NONE,
                                 null,
@@ -591,6 +894,7 @@ void main() {
                                     request: WebResourceRequest?,
                                 ): WebResourceResponse? {
                                     val req = request ?: return null
+                                    interceptExternalizedAsset(req.url?.toString(), externalizedAssets)?.let { return it }
                                     return WebViewLocalMediaResponder.intercept(ctx, req, baseDir, allowLocalMedia = true, requestCwd = capturedCwd)
                                 }
 
@@ -599,6 +903,7 @@ void main() {
                                     detail: RenderProcessGoneDetail?,
                                 ): Boolean {
                                     renderProcessDead.set(true)
+                                    oesSync.wakeAll()
                                     if (view != null && webViewRef.compareAndSet(view, null)) {
                                         runCatching { view.destroy() }
                                     }
@@ -614,17 +919,13 @@ void main() {
                                 override fun onPageCommitVisible(view: WebView?, url: String?) {
                                     if (probePhase.get()) return
                                     val tv = view ?: return
-                                    // Safety fallback ONLY if an external subresource stalls onPageFinished;
-                                    // 5s avoids racing ahead of stylesheet / @font-face parsing.
                                     postMainDelayed(5000L) { waitAssetsReady(tv) }
                                 }
 
                                 override fun onPageFinished(view: WebView?, url: String?) {
                                     if (probePhase.get()) {
                                         if (view != null) {
-                                            postMainDelayed(120L) { probePageLatch.countDown() }
                                             try {
-                                                view.invalidate()
                                                 view.postVisualStateCallback(
                                                     visualStateSeq.incrementAndGet(),
                                                     object : WebView.VisualStateCallback() {
@@ -655,13 +956,10 @@ void main() {
                     val needsAlphaProbe = AtomicBoolean(false)
                     fun loadInitialDocument(targetWv: WebView) {
                         try {
-                            // If first transparent render in process on Hardware VirtualDisplay, run 1ms GPU alpha probe.
-                            // A 2x2 corner dot guarantees a non-empty Chromium damage rect (so SurfaceTexture ALWAYS
-                            // delivers a frame) while sitting far outside the 4x4 FBO GL_NEAREST sample points (12.5%+).
                             if (transparentBackground && !useBitmapAlphaOverlay && cachedVirtualDisplayPreservesAlpha == null) {
                                 needsAlphaProbe.set(true)
                                 probePhase.set(true)
-                                synchronized(frameLock) { frameAvailable.set(false) }
+                                probeAnchorSeq.set(oesSync.currentSeq())
                                 targetWv.loadDataWithBaseURL(
                                     baseUrl,
                                     "<!doctype html><html><head><style>html,body{margin:0;padding:0;width:100%;height:100%;background:transparent!important;}</style></head><body><div style=\"position:fixed;left:0;top:0;width:2px;height:2px;background:#0f0;\"></div></body></html>",
@@ -671,7 +969,7 @@ void main() {
                                 )
                             } else {
                                 val preparedHtml = injectDeterministicClockShim(
-                                    html = strippedHtml,
+                                    html = effectiveHtml,
                                     authoredW = authoredWidth,
                                     authoredH = authoredHeight,
                                     renderW = w,
@@ -696,21 +994,30 @@ void main() {
                             val preferAlphaBitmap = shouldUseSoftwareAlphaSurface(transparentBackground)
                             val dm = if (preferAlphaBitmap) null else ctx.getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager
                             val vd = if (dm != null) {
-                                createRenderVirtualDisplay(dm, "PiStudioOes_${System.nanoTime()}", w, h, surface)
+                                createRenderVirtualDisplay(
+                                    dm = dm,
+                                    name = "PiStudioOes_${System.nanoTime()}",
+                                    w = w,
+                                    h = h,
+                                    surface = surface,
+                                    requestedRefreshRateHz = targetRefreshHz,
+                                )
                             } else {
                                 null
                             }
                             val activity = PiActivityTracker.currentActivity()
+                            val hasLiveActivity = activity != null && !activity.isFinishing && !activity.isDestroyed
                             val presContext: Context? = when {
                                 vd == null -> null
-                                activity != null && !activity.isFinishing && !activity.isDestroyed -> activity
-                                else -> null
+                                hasLiveActivity -> activity
+                                else -> runCatching { ctx.createDisplayContext(vd.display) }.getOrNull()
                             }
                             var wv: WebView
                             var usingPresentation = false
                             if (!preferAlphaBitmap && vd != null && presContext != null) {
                                 virtualDisplayRef.set(vd)
                                 val hwWvHolder = AtomicReference<WebView?>(null)
+                                val usePrivateType = !hasLiveActivity
                                 val pres = object : android.app.Presentation(
                                     presContext,
                                     vd.display,
@@ -720,13 +1027,18 @@ void main() {
                                         super.onCreate(savedInstanceState)
                                         val contentWv = hwWvHolder.get() ?: return
                                         setContentView(contentWv, android.view.ViewGroup.LayoutParams(w, h))
-                                        configurePresentationWindow(window, w, h, translucent = true)
+                                        configurePresentationWindow(
+                                            window = window,
+                                            w = w,
+                                            h = h,
+                                            translucent = true,
+                                            usePrivatePresentationType = usePrivateType,
+                                        )
                                     }
                                 }
                                 val hwWv = createConfiguredWebView(presentationWebViewContext(pres), software = false)
                                 hwWvHolder.set(hwWv)
                                 presentationRef.set(pres)
-                                synchronized(frameLock) { frameAvailable.set(false) }
                                 wv = try {
                                     pres.show()
                                     usingPresentation = true
@@ -778,12 +1090,9 @@ void main() {
                     if (needsAlphaProbe.get() && loadError.get() == null && !released.get()) {
                         probePageLatch.await(1000, TimeUnit.MILLISECONDS)
                         postMainDelayed(0L) { runCatching { webViewRef.get()?.invalidate() } }
-                        synchronized(frameLock) {
-                            if (!frameAvailable.get()) {
-                                frameLock.wait(250)
-                            }
+                        val gotFrame = oesSync.awaitFrameAfter(probeAnchorSeq.get(), 300L) {
+                            released.get() || renderProcessDead.get()
                         }
-                        val gotFrame = frameAvailable.getAndSet(false)
                         val supportsAlpha = if (gotFrame) {
                             runCatching {
                                 surfaceTexture.updateTexImage()
@@ -800,7 +1109,6 @@ void main() {
                         postMainDelayed(0L) {
                             try {
                                 val targetWv = if (!supportsAlpha) {
-                                    // OEM SurfaceFlinger forces opaque VirtualDisplay -> safe Software Bitmap fallback
                                     useBitmapAlphaOverlay = true
                                     runCatching { presentationRef.getAndSet(null)?.dismiss() }
                                     runCatching { webViewRef.getAndSet(null)?.let { it.stopLoading(); it.onPause(); it.destroy() } }
@@ -814,7 +1122,7 @@ void main() {
                                 }
                                 if (targetWv != null) {
                                     val preparedHtml = injectDeterministicClockShim(
-                                        html = strippedHtml,
+                                        html = effectiveHtml,
                                         authoredW = authoredWidth,
                                         authoredH = authoredHeight,
                                         renderW = w,
@@ -846,8 +1154,8 @@ void main() {
                         releaseWebViewOnMain()
                         throw VideoFrameProcessingException("WebViewOesCompositeEffect init failed: ${err.message}", err)
                     }
-                    waitJsFrame(timeOffsetMs)
-                    lastSeekMs = timeOffsetMs
+                    waitJsFrame(timeOffsetMs.toDouble())
+                    lastSeekMsExact = timeOffsetMs.toDouble()
                     if (staticSinglePaint) {
                         staticPainted = true
                     }
@@ -855,6 +1163,8 @@ void main() {
 
                 private fun releaseWebViewOnMain() {
                     released.set(true)
+                    oesSync.wakeAll()
+                    seekBridge.close()
                     mainHandler.removeCallbacksAndMessages(callbackToken)
                     val releaseLatch = CountDownLatch(1)
                     mainHandler.post {
@@ -895,7 +1205,7 @@ void main() {
                         if (transparentBackground) {
                             bmp.eraseColor(Color.TRANSPARENT)
                         } else {
-                            bmp.eraseColor(Color.BLACK)
+                            bmp.eraseColor(bgColorArgb)
                         }
                         val canvas = Canvas(bmp)
                         if (safeTop > 0) {
@@ -926,44 +1236,53 @@ void main() {
                     }
                 }
 
-                private fun waitJsFrame(targetMs: Long) {
-                    if (released.get()) return
-                    if (renderProcessDead.get()) {
-                        throw VideoFrameProcessingException("WebView render process exited during frame seek at ${targetMs}ms")
-                    }
+                private fun dispatchSeekAsync(targetMsExact: Double): InFlightSeek {
+                    val targetMs = targetMsExact.roundToLong().coerceAtLeast(0L)
+                    val seek = InFlightSeek(
+                        targetMsExact = targetMsExact,
+                        targetMsLong = targetMs,
+                        anchorSeq = AtomicLong(oesSync.currentSeq()),
+                        jsLatch = CountDownLatch(1),
+                        unchanged = AtomicBoolean(false),
+                        frameError = AtomicReference<Throwable?>(null),
+                    )
                     val wv = webViewRef.get()
-                        ?: throw VideoFrameProcessingException("WebView unavailable during frame seek at ${targetMs}ms")
-                    val jsLatch = CountDownLatch(1)
-                    val unchangedRef = AtomicBoolean(false)
-                    val frameError = AtomicReference<Throwable?>(null)
-                    if (!useBitmapAlphaOverlay && frameAvailable.getAndSet(false)) {
-                        // Drain any stale OES frame on the GL thread BEFORE issuing next seek
-                        runCatching { surfaceTexture.updateTexImage() }
+                    if (wv == null) {
+                        seek.frameError.set(IllegalStateException("WebView unavailable during frame seek at ${targetMs}ms"))
+                        seek.jsLatch.countDown()
+                        return seek
                     }
                     postMainDelayed(0L) {
                         if (renderProcessDead.get() || released.get()) {
                             if (renderProcessDead.get()) {
-                                frameError.compareAndSet(null, IllegalStateException("WebView render process exited at ${targetMs}ms"))
+                                seek.frameError.compareAndSet(null, IllegalStateException("WebView render process exited at ${targetMs}ms"))
                             }
-                            jsLatch.countDown()
+                            seek.jsLatch.countDown()
                             return@postMainDelayed
                         }
-                        val js = "window.__piStudioSeek ? window.__piStudioSeek($targetMs) : '1';"
-                        wv.evaluateJavascript(js) { rawRes ->
+                        // Anchor OES sequence RIGHT BEFORE issuing JS seek on main thread so any frame
+                        // arriving during Chromium commit or VisualStateCallback is guaranteed to satisfy
+                        // `oesSync.awaitFrameAfter(anchorSeq)` with ZERO lost wakeups!
+                        seek.anchorSeq.set(oesSync.currentSeq())
+                        seekBridge.seek(wv, targetMs, forceRepaint = false) { rawRes ->
+                            if (rawRes != null && rawRes.startsWith("ERR:")) {
+                                seek.frameError.compareAndSet(null, IllegalStateException(rawRes.removePrefix("ERR:")))
+                                seek.jsLatch.countDown()
+                                return@seek
+                            }
                             val directive = parseSeekFrameDirective(rawRes, renderH)
                             if (directive.statusCode == 3 && hasRenderedOverlayFrame && (overlayTexUploadedW > 0 || !useBitmapAlphaOverlay)) {
-                                // Overlay DOM/animations did not change since previous frame — zero-cost GPU reuse!
-                                unchangedRef.set(true)
-                                jsLatch.countDown()
-                                return@evaluateJavascript
+                                seek.unchanged.set(true)
+                                seek.jsLatch.countDown()
+                                return@seek
                             }
                             val hasAsyncWork = directive.statusCode == 2
                             fun finishRenderTick(useFullBand: Boolean) {
                                 if (released.get() || renderProcessDead.get()) {
                                     if (renderProcessDead.get()) {
-                                        frameError.compareAndSet(null, IllegalStateException("WebView render process exited at ${targetMs}ms"))
+                                        seek.frameError.compareAndSet(null, IllegalStateException("WebView render process exited at ${targetMs}ms"))
                                     }
-                                    jsLatch.countDown()
+                                    seek.jsLatch.countDown()
                                     return
                                 }
                                 if (useBitmapAlphaOverlay) {
@@ -987,20 +1306,21 @@ void main() {
                                         }
                                     }
                                     hasRenderedOverlayFrame = true
-                                    jsLatch.countDown()
+                                    seek.jsLatch.countDown()
                                 } else {
-                                    // Hardware VirtualDisplay: wait for Chromium compositor activation
-                                    // (`DidActivate()`), then clear any pre-commit OES flag and trigger
-                                    // `wv.invalidate()` so SurfaceTexture delivers the newly activated frame.
                                     val committed = AtomicBoolean(false)
                                     fun onCommitted() {
                                         if (committed.compareAndSet(false, true)) {
-                                            frameAvailable.set(false)
-                                            runCatching { wv.invalidate() }
-                                            jsLatch.countDown()
+                                            // Do NOT reset oesSync here: if SurfaceTexture already produced
+                                            // the committed frame before VisualStateCallback fired, keeping
+                                            // the monotonic sequence avoids a 350ms false timeout!
+                                            if (oesSync.currentSeq() <= seek.anchorSeq.get()) {
+                                                runCatching { wv.invalidate() }
+                                            }
+                                            seek.jsLatch.countDown()
                                         }
                                     }
-                                    postMainDelayed(150L) { onCommitted() }
+                                    postMainDelayed(180L) { onCommitted() }
                                     try {
                                         wv.postVisualStateCallback(
                                             visualStateSeq.incrementAndGet(),
@@ -1022,54 +1342,55 @@ void main() {
                                 fun pollAsync() {
                                     if (released.get() || renderProcessDead.get()) {
                                         if (renderProcessDead.get()) {
-                                            frameError.compareAndSet(null, IllegalStateException("WebView render process exited during async seek at ${targetMs}ms"))
+                                            seek.frameError.compareAndSet(null, IllegalStateException("WebView render process exited during async seek at ${targetMs}ms"))
                                         }
-                                        jsLatch.countDown()
+                                        seek.jsLatch.countDown()
                                         return
                                     }
                                     if (tries >= 500) {
-                                        frameError.compareAndSet(
+                                        seek.frameError.compareAndSet(
                                             null,
                                             IllegalStateException("Async hf-seek waitUntil() timed out after 5s at ${targetMs}ms"),
                                         )
-                                        jsLatch.countDown()
+                                        seek.jsLatch.countDown()
                                         return
                                     }
                                     tries++
-                                    wv.evaluateJavascript("window.__piStudioSeekPending === 0 ? '1' : '0'") { doneStr ->
+                                    seekBridge.pollPending(wv) { doneStr ->
                                         if (doneStr?.contains("1") == true) {
                                             finishRenderTick(useFullBand = true)
                                         } else {
-                                            postMainDelayed(10L) { pollAsync() }
+                                            postMainDelayed(8L) { pollAsync() }
                                         }
                                     }
                                 }
-                                postMainDelayed(8L) { pollAsync() }
+                                postMainDelayed(6L) { pollAsync() }
                             }
                         }
                     }
-                    val jsCompleted = jsLatch.await(6000, TimeUnit.MILLISECONDS)
+                    return seek
+                }
+
+                private fun awaitSeekAndUpdateTexture(seek: InFlightSeek) {
+                    val jsCompleted = seek.jsLatch.await(6000, TimeUnit.MILLISECONDS)
                     if (released.get()) return
-                    frameError.get()?.let { err ->
-                        throw VideoFrameProcessingException("WebView frame seek failed at ${targetMs}ms: ${err.message}", err)
+                    seek.frameError.get()?.let { err ->
+                        throw VideoFrameProcessingException("WebView frame seek failed at ${seek.targetMsLong}ms: ${err.message}", err)
                     }
                     if (!jsCompleted) {
-                        throw VideoFrameProcessingException("WebView frame seek timed out after 6s at ${targetMs}ms")
+                        throw VideoFrameProcessingException("WebView frame seek timed out after 6s at ${seek.targetMsLong}ms")
                     }
                     if (renderProcessDead.get()) {
-                        throw VideoFrameProcessingException("WebView render process exited after frame seek at ${targetMs}ms")
+                        throw VideoFrameProcessingException("WebView render process exited after frame seek at ${seek.targetMsLong}ms")
                     }
                     if (useBitmapAlphaOverlay) {
                         uploadBitmapTo2dTextureIfDirty()
-                    } else if (!unchangedRef.get()) {
-                        synchronized(frameLock) {
-                            if (!frameAvailable.get()) {
-                                // Wakes immediately (2-15ms) via SurfaceTexture.onFrameAvailable;
-                                // give cold-start frame 0 extra room for Skia filter/blend shader compile.
-                                frameLock.wait(if (!hasRenderedOverlayFrame) 1500 else 300)
-                            }
+                    } else if (!seek.unchanged.get()) {
+                        // Safe steady-state timeout (350ms, cold first frame 1500ms); normal path wakes in 1-8ms!
+                        val timeoutMs = if (!hasRenderedOverlayFrame) 1500L else 350L
+                        oesSync.awaitFrameAfter(seek.anchorSeq.get(), timeoutMs) {
+                            released.get() || renderProcessDead.get()
                         }
-                        frameAvailable.set(false)
                         runCatching {
                             surfaceTexture.updateTexImage()
                             surfaceTexture.getTransformMatrix(stMatrix)
@@ -1078,18 +1399,46 @@ void main() {
                     }
                 }
 
+                private fun waitJsFrame(targetMsExact: Double) {
+                    if (released.get()) return
+                    if (renderProcessDead.get()) {
+                        throw VideoFrameProcessingException("WebView render process exited during frame seek at ${targetMsExact.roundToLong()}ms")
+                    }
+                    val seek = dispatchSeekAsync(targetMsExact)
+                    awaitSeekAndUpdateTexture(seek)
+                }
+
                 override fun drawFrame(inputTexId: Int, presentationTimeUs: Long) {
-                    val localMs = (presentationTimeUs / 1000L).coerceAtLeast(0L)
-                    val globalMs = localMs + timeOffsetMs
+                    val frameStartNs = System.nanoTime()
+                    val localMsExact = (presentationTimeUs.toDouble() / 1000.0).coerceAtLeast(0.0)
+                    val localMs = localMsExact.roundToLong()
+                    val globalMsExact = localMsExact + timeOffsetMs.toDouble()
+                    val table = exactPtsTable
 
                     if (staticSinglePaint) {
                         if (!staticPainted) {
-                            waitJsFrame(globalMs)
+                            waitJsFrame(globalMsExact)
                             staticPainted = true
                         }
-                    } else if (globalMs != lastSeekMs) {
-                        waitJsFrame(globalMs)
-                        lastSeekMs = globalMs
+                    } else if (lastSeekMsExact.isNaN() || abs(globalMsExact - lastSeekMsExact) >= 0.4) {
+                        val prefetched = pendingPrefetch
+                        pendingPrefetch = null
+                        if (prefetched != null && table != null && table.matchesExact(globalMsExact, prefetched.targetMsExact)) {
+                            awaitSeekAndUpdateTexture(prefetched)
+                        } else {
+                            if (prefetched != null) {
+                                // Cleanly drain mismatched prefetch before issuing exact synchronous seek
+                                prefetched.jsLatch.await(1000, TimeUnit.MILLISECONDS)
+                                if (!useBitmapAlphaOverlay && !prefetched.unchanged.get()) {
+                                    oesSync.awaitFrameAfter(prefetched.anchorSeq.get(), 80L) {
+                                        released.get() || renderProcessDead.get()
+                                    }
+                                    runCatching { surfaceTexture.updateTexImage() }
+                                }
+                            }
+                            waitJsFrame(globalMsExact)
+                        }
+                        lastSeekMsExact = globalMsExact
                     }
 
                     var alpha = 1f
@@ -1103,23 +1452,48 @@ void main() {
                     }
 
                     try {
-                        program.use()
-                        program.setSamplerTexIdUniform("uTexSampler", inputTexId, 0)
-                        program.setSamplerTexIdUniform("uOverlaySampler", oesTexId, 1)
-                        program.setSamplerTexIdUniform("uOverlay2dSampler", overlay2dTexId, 2)
-                        program.setFloatsUniform("uOverlayMatrix", stMatrix)
-                        program.setFloatUniform("uOverlayAlpha", alpha)
-                        program.setFloatUniform("uUse2dOverlay", if (useBitmapAlphaOverlay) 1f else 0f)
-                        program.bindAttributesAndUniforms()
+                        val opProg = opaqueProgram
+                        if (!useBitmapAlphaOverlay && opProg != null) {
+                            opProg.use()
+                            opProg.setSamplerTexIdUniform("uOverlaySampler", oesTexId, 0)
+                            opProg.setFloatsUniform("uOverlayMatrix", stMatrix)
+                            opProg.setFloatUniform("uOverlayAlpha", alpha)
+                            opProg.bindAttributesAndUniforms()
+                        } else {
+                            program.use()
+                            program.setSamplerTexIdUniform("uTexSampler", inputTexId, 0)
+                            program.setSamplerTexIdUniform("uOverlaySampler", oesTexId, 1)
+                            program.setSamplerTexIdUniform("uOverlay2dSampler", overlay2dTexId, 2)
+                            program.setFloatsUniform("uOverlayMatrix", stMatrix)
+                            program.setFloatUniform("uOverlayAlpha", alpha)
+                            program.setFloatUniform("uUse2dOverlay", if (useBitmapAlphaOverlay) 1f else 0f)
+                            program.bindAttributesAndUniforms()
+                        }
                         GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
                         GlUtil.checkGlError()
                     } catch (err: Exception) {
                         throw VideoFrameProcessingException("WebViewOesCompositeEffect draw failed: ${err.message}", err)
                     }
+
+                    // Exact-PTS Async Overlap: immediately kick off Chromium rendering for the EXACT
+                    // next video frame timestamp into SurfaceTexture's back buffer while the GPU/VPU
+                    // encodes frame i and decodes video frame i+1!
+                    if (transparentBackground && !useBitmapAlphaOverlay && !staticSinglePaint && table != null && !released.get()) {
+                        GLES20.glFlush()
+                        val nextPts = table.nextAfter(globalMsExact)
+                        if (nextPts != null && nextPts > globalMsExact + 0.5) {
+                            pendingPrefetch = dispatchSeekAsync(nextPts)
+                        }
+                    }
+
+                    adpfSession?.reportWorkDurationNs(System.nanoTime() - frameStartNs)
                 }
 
                 override fun release() {
                     super.release()
+                    pendingPrefetch = null
+                    runCatching { adpfSession?.close() }
+                    adpfSession = null
                     releaseWebViewOnMain()
                     runCatching { surfaceTexture.setOnFrameAvailableListener(null) }
                     runCatching { oesCallbackThread.quitSafely() }
@@ -1128,6 +1502,7 @@ void main() {
                     runCatching { GLES20.glDeleteTextures(1, intArrayOf(oesTexId), 0) }
                     runCatching { GLES20.glDeleteTextures(1, intArrayOf(overlay2dTexId), 0) }
                     runCatching { program.delete() }
+                    runCatching { opaqueProgram?.delete() }
                 }
             }
         }
@@ -1297,7 +1672,11 @@ ${willChangeRule}${transparentOverlayRules}.pi-hf-clip-hidden{display:none!impor
   var __piLastClipSig = null;
   var __piLastVisualSig = null;
   var __piDomRev = 0;
+  var __piChildListRev = 0;
   var __piDomObserver = null;
+  var __piObserverLightMode = false;
+  var __piBandCacheEls = null;
+  var __piBandCacheRev = -1;
   var __piSilencingMedia = false;
   window.__piStudioTimeMs = 0;
   window.__piStudioAssetsReady = false;
@@ -1515,6 +1894,7 @@ ${willChangeRule}${transparentOverlayRules}.pi-hf-clip-hidden{display:none!impor
         var removed = rec.removedNodes;
         if ((!added || added.length === 0) && (!removed || removed.length === 0)) continue;
         effectiveChanges++;
+        __piChildListRev++;
         if (added && added.length > 0 && !hasNewMedia) {
           for (var j = 0; j < added.length; j++) {
             var nd = added[j];
@@ -1534,12 +1914,23 @@ ${willChangeRule}${transparentOverlayRules}.pi-hf-clip-hidden{display:none!impor
   function computeVisibleVerticalBand(){
     try {
       if (document.querySelector('svg filter')) return '0:' + __piRenderH;
-      var els = document.querySelectorAll('body *');
+      var els = __piBandCacheEls;
+      if (!els || __piBandCacheRev !== __piChildListRev) {
+        var rawEls = document.querySelectorAll('body *');
+        els = [];
+        for (var bi = 0; bi < rawEls.length; bi++) {
+          var bEl = rawEls[bi];
+          var bTag = bEl.tagName;
+          if (bTag === 'SCRIPT' || bTag === 'STYLE' || bTag === 'META' || bTag === 'LINK' || bTag === 'VIDEO' || bTag === 'AUDIO' || bTag === 'SOURCE') continue;
+          els.push(bEl);
+        }
+        __piBandCacheEls = els;
+        __piBandCacheRev = __piChildListRev;
+      }
       var minY = 1e9, maxY = -1e9;
       for (var i = 0; i < els.length; i++) {
         var el = els[i];
         var tag = el.tagName;
-        if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'META' || tag === 'LINK' || tag === 'VIDEO' || tag === 'AUDIO' || tag === 'SOURCE') continue;
         var cs = window.getComputedStyle(el);
         if (!cs || cs.display === 'none' || cs.visibility === 'hidden') continue;
         var op = parseFloat(cs.opacity);
@@ -1579,15 +1970,44 @@ ${willChangeRule}${transparentOverlayRules}.pi-hf-clip-hidden{display:none!impor
       return '0:' + __piRenderH;
     }
   }
+  function ensureObserverMode(lightMode){
+    if (!__piDomObserver || __piObserverLightMode === lightMode) return;
+    try {
+      __piDomObserver.disconnect();
+      if (lightMode) {
+        __piDomObserver.observe(document.documentElement, {
+          childList: true,
+          subtree: true
+        });
+      } else {
+        __piDomObserver.observe(document.documentElement, {
+          childList: true,
+          subtree: true,
+          attributes: true,
+          attributeOldValue: true,
+          characterData: true,
+          characterDataOldValue: true
+        });
+      }
+      __piObserverLightMode = lightMode;
+    } catch(e){}
+  }
   function computeVisualFrameSig(clipSig){
     try {
       // Never skip when imperative pixel buffers, SMIL/Lottie/Anime, or registered frame sources are present
-      if (document.querySelector('canvas, animate, animateTransform, animateMotion')) return null;
-      if (Array.isArray(window.__hfLottie) && window.__hfLottie.length > 0) return null;
-      if (window.lottie && typeof window.lottie.getRegisteredAnimations === 'function' && window.lottie.getRegisteredAnimations().length > 0) return null;
-      if (Array.isArray(window.__hfAnime) && window.__hfAnime.length > 0) return null;
-      if (window.anime && Array.isArray(window.anime.running) && window.anime.running.length > 0) return null;
-      if (window.__hfHasFrameSources && window.__hfHasFrameSources()) return null;
+      var hasImperative = Boolean(
+        document.querySelector('canvas, animate, animateTransform, animateMotion') ||
+        (Array.isArray(window.__hfLottie) && window.__hfLottie.length > 0) ||
+        (window.lottie && typeof window.lottie.getRegisteredAnimations === 'function' && window.lottie.getRegisteredAnimations().length > 0) ||
+        (Array.isArray(window.__hfAnime) && window.__hfAnime.length > 0) ||
+        (window.anime && Array.isArray(window.anime.running) && window.anime.running.length > 0) ||
+        (window.__hfHasFrameSources && window.__hfHasFrameSources())
+      );
+      if (hasImperative) {
+        ensureObserverMode(true);
+        return null;
+      }
+      if (__piObserverLightMode) ensureObserverMode(false);
       if (__piDomObserver) {
         drainDomMutations(__piDomObserver.takeRecords());
       }
@@ -1800,6 +2220,32 @@ ${willChangeRule}${transparentOverlayRules}.pi-hf-clip-hidden{display:none!impor
       __piSilencingMedia = false;
     }
   }
+  window.addEventListener('message', function(ev){
+    try {
+      if (!ev || ev.data !== 'pi-studio-port' || !ev.ports || !ev.ports[0]) return;
+      var port = ev.ports[0];
+      port.onmessage = function(msgEv){
+        var txt = String((msgEv && msgEv.data) || '');
+        if (txt.indexOf('S:') === 0) {
+          var parts = txt.split(':');
+          var seq = parts[1];
+          var targetMs = Number(parts[2]);
+          var force = parts[3] === '1';
+          var res = '1';
+          try {
+            res = window.__piStudioSeek ? String(window.__piStudioSeek(targetMs, force)) : '1';
+          } catch(e) {
+            res = 'ERR:' + String((e && e.message) || e);
+          }
+          port.postMessage('R:' + seq + ':' + res);
+        } else if (txt.indexOf('P:') === 0) {
+          var pseq = txt.split(':')[1];
+          port.postMessage('P:' + pseq + ':' + (window.__piStudioSeekPending === 0 ? '1' : '0'));
+        }
+      };
+      port.postMessage('READY');
+    } catch(e){}
+  });
   document.addEventListener('DOMContentLoaded', function(){
     silenceDomMedia();
     syncTimedClips(window.__piStudioTimeMs / 1000.0);

@@ -8,7 +8,9 @@ import android.media.MediaCodecList
 import android.net.Uri
 import android.os.Build
 import android.os.Handler
+import android.os.HandlerThread
 import android.os.Looper
+import android.os.Process
 import android.webkit.WebView
 import androidx.annotation.OptIn
 import androidx.media3.common.C
@@ -22,6 +24,7 @@ import androidx.media3.common.util.Clock
 import androidx.media3.common.util.ExperimentalApi
 import androidx.media3.common.util.Size as Media3Size
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.effect.DefaultVideoFrameProcessor
 import androidx.media3.effect.Presentation
 import androidx.media3.effect.StaticOverlaySettings
 import androidx.media3.transformer.AudioEncoderSettings
@@ -637,9 +640,6 @@ internal object StudioMedia3Pipeline {
             val globalVideoEffects = ArrayList<Effect>()
             val globalPreEffects = ir.videoEffects.filter { !it.isOverlay() }
             val globalOverlays = ir.videoEffects.filter { it.isOverlay() }
-            if (globalPreEffects.isNotEmpty()) {
-                globalVideoEffects.addAll(StudioMedia3Effects.buildVideoEffects(context, globalPreEffects, baseDir, sourceFps = globalSourceFps))
-            }
             val globalSizingTypes = setOf("crop", "scale_rotate", "blur_bg", "lanczos")
             val lastSizing = globalPreEffects.lastOrNull { it.type in globalSizingTypes }
             val endsWithExactCanvasLanczos = lastSizing != null &&
@@ -649,7 +649,33 @@ internal object StudioMedia3Pipeline {
                 lastSizing.startMs == null &&
                 lastSizing.endMs == null
             val globalChangesSize = lastSizing != null
-            if ((!useMultiTrackCompositor || globalChangesSize) && !endsWithExactCanvasLanczos) {
+
+            val downscaleEarly = shouldDownscaleBeforeEffects(
+                ir = ir,
+                plan = plan,
+                globalPreEffects = globalPreEffects,
+                useMultiTrackCompositor = useMultiTrackCompositor,
+            )
+            if (downscaleEarly) {
+                globalVideoEffects.add(
+                    Presentation.createForWidthAndHeight(
+                        ir.width,
+                        ir.height,
+                        Presentation.LAYOUT_SCALE_TO_FIT,
+                    ),
+                )
+            }
+            if (globalPreEffects.isNotEmpty()) {
+                globalVideoEffects.addAll(StudioMedia3Effects.buildVideoEffects(context, globalPreEffects, baseDir, sourceFps = globalSourceFps))
+            }
+            val skipIdentityPres = downscaleEarly || canSkipIdentityPresentation(
+                ir = ir,
+                plan = plan,
+                useMultiTrackCompositor = useMultiTrackCompositor,
+                globalChangesSize = globalChangesSize,
+                endsWithExactCanvasLanczos = endsWithExactCanvasLanczos,
+            )
+            if (!skipIdentityPres) {
                 globalVideoEffects.add(
                     Presentation.createForWidthAndHeight(
                         ir.width,
@@ -684,20 +710,83 @@ internal object StudioMedia3Pipeline {
                         ),
                     )
                 } else {
-                    globalVideoEffects.add(
-                        StudioGpuEffects.WebViewOesCompositeEffect(
-                            html = ir.assembledHtml,
-                            baseDir = baseDir,
-                            authoredWidth = ir.authoredWidth,
-                            authoredHeight = ir.authoredHeight,
-                            durationMs = segmentDurationMs,
-                            timeOffsetMs = segmentOffsetMs,
-                            staticSinglePaint = false,
-                            staticFadeInMs = 0L,
-                            staticFadeOutMs = 0L,
-                            transparentBackground = ir.videoClips.isNotEmpty(),
-                        ),
-                    )
+                    // Tier 1.5 Segmented-Static HTML Promotion: if the overlay consists of discrete timed
+                    // cards/subtitles without continuous animations or scripts, rasterize its K keyframes
+                    // once in a single WebView batch and feed native Media3 BitmapOverlay (ZERO live WebView!).
+                    val segSpec = StudioPtsLookahead.extractSegmentedStaticKeyframes(ir)
+                        ?.takeIf { isWithinSegmentedBitmapBudget(it.segmentCount, ir.width, ir.height) }
+                    val promotedEffect = if (segSpec != null) {
+                        runCatching {
+                            val bitmaps = arrayOfNulls<android.graphics.Bitmap>(segSpec.segmentCount)
+                            StudioStillAndPdfRenderer.captureHtmlStillBatch(
+                                context = context,
+                                html = ir.assembledHtml,
+                                baseDir = baseDir,
+                                authoredW = ir.authoredWidth,
+                                authoredH = ir.authoredHeight,
+                                outW = ir.width,
+                                outH = ir.height,
+                                timesMs = segSpec.sampleTimesMs.toList(),
+                                transparentBg = true,
+                            ) { idx, _, bmp ->
+                                bitmaps[idx] = bmp
+                            }
+                            val segments = ArrayList<StudioPtsLookahead.TimedBitmapSegment>(segSpec.segmentCount)
+                            for (i in 0 until segSpec.segmentCount) {
+                                val bmp = bitmaps[i]
+                                    ?: throw IllegalStateException("Missing segmented keyframe bitmap #$i")
+                                segments.add(
+                                    StudioPtsLookahead.TimedBitmapSegment(
+                                        startMs = segSpec.boundariesMs[i],
+                                        endMs = segSpec.boundariesMs[i + 1],
+                                        bitmap = bmp,
+                                    ),
+                                )
+                            }
+                            StudioPtsLookahead.createSegmentedStaticOverlayEffect(
+                                segments = segments,
+                                timeOffsetMs = segmentOffsetMs,
+                            )
+                        }.getOrNull()
+                    } else {
+                        null
+                    }
+
+                    if (promotedEffect != null) {
+                        globalVideoEffects.add(promotedEffect)
+                    } else {
+                        val exactPtsTable = if (ir.videoClips.isNotEmpty()) {
+                            runCatching {
+                                StudioPtsLookahead.extractTimelinePtsTable(
+                                    context = context,
+                                    ir = ir,
+                                    baseDir = baseDir,
+                                    segmentOffsetMs = segmentOffsetMs,
+                                    segmentDurationMs = segmentDurationMs,
+                                    useMultiTrackCompositor = useMultiTrackCompositor,
+                                )
+                            }.getOrNull()
+                        } else {
+                            null
+                        }
+                        globalVideoEffects.add(
+                            StudioGpuEffects.WebViewOesCompositeEffect(
+                                html = ir.assembledHtml,
+                                baseDir = baseDir,
+                                authoredWidth = ir.authoredWidth,
+                                authoredHeight = ir.authoredHeight,
+                                durationMs = segmentDurationMs,
+                                timeOffsetMs = segmentOffsetMs,
+                                staticSinglePaint = false,
+                                staticFadeInMs = 0L,
+                                staticFadeOutMs = 0L,
+                                transparentBackground = ir.videoClips.isNotEmpty(),
+                                fps = ir.fps,
+                                bgColorArgb = ir.backgroundColorArgb,
+                                exactPtsTable = exactPtsTable,
+                            ),
+                        )
+                    }
                 }
             }
 
@@ -715,6 +804,113 @@ internal object StudioMedia3Pipeline {
         }
 
         return compBuilder.build()
+    }
+
+    private val SIZING_EFFECT_TYPES = setOf("crop", "scale_rotate", "blur_bg", "lanczos")
+    private val DOWNSCALE_BLOCKING_EFFECT_TYPES = setOf("crop", "scale_rotate", "blur_bg", "lanczos", "frame_drop")
+
+    /**
+     * Pure-JVM check: returns true when a trailing global `Presentation` shader pass would be an
+     * identity 1:1 no-op blit and can be safely omitted to eliminate an extra full-frame GPU pass.
+     */
+    internal fun canSkipIdentityPresentation(
+        ir: StudioTimelineIr.TimelineIr,
+        plan: StudioSmartPlanner.ExecutionPlan,
+        useMultiTrackCompositor: Boolean,
+        globalChangesSize: Boolean,
+        endsWithExactCanvasLanczos: Boolean,
+    ): Boolean {
+        if (useMultiTrackCompositor && !globalChangesSize) return true
+        if (endsWithExactCanvasLanczos) return true
+        if (globalChangesSize) return false
+        if (ir.videoClips.size != 1) return false
+        val clip = ir.videoClips[0]
+        if (clip.isImage || clip.timelineStartMs > 0L) return false
+        if (!isFullFrameRect(clip.rect)) return false
+        if (clip.videoEffects.any { it.type in SIZING_EFFECT_TYPES }) return false
+        val probe = plan.clipProbes.firstOrNull() ?: return false
+        if (!probe.valid || !probe.hasVideo) return false
+        val (dispW, dispH) = probeDisplayDimensions(probe)
+        if (dispW != ir.width || dispH != ir.height) return false
+        val effDur = effectiveClipDurationMs(clip, probe)
+        return effDur >= (ir.durationMs - 50L).coerceAtLeast(1L)
+    }
+
+    internal fun probeDisplayDimensions(probe: StudioSmartPlanner.StreamProbe): Pair<Int, Int> {
+        val rot = ((probe.rotation % 360) + 360) % 360
+        return if (rot == 90 || rot == 270) probe.height to probe.width else probe.width to probe.height
+    }
+
+    /**
+     * Pure-JVM check: when downscaling high-resolution footage (e.g. 4K -> 1080p) with global
+     * pixel effects (LUT, blur, color grading, vignette), downscale BEFORE those effects so the
+     * fragment shaders process 1/4 the pixels with identical visual output.
+     */
+    internal fun shouldDownscaleBeforeEffects(
+        ir: StudioTimelineIr.TimelineIr,
+        plan: StudioSmartPlanner.ExecutionPlan,
+        globalPreEffects: List<StudioMedia3Effects.VideoEffectSpec>,
+        useMultiTrackCompositor: Boolean,
+    ): Boolean {
+        if (globalPreEffects.isEmpty() || useMultiTrackCompositor) return false
+        if (ir.videoClips.isEmpty()) return false
+        if (globalPreEffects.any { it.type in DOWNSCALE_BLOCKING_EFFECT_TYPES }) return false
+        val targetPixels = ir.width.toLong() * ir.height.toLong()
+        if (targetPixels <= 0L) return false
+        val hasSignificantlyLargerSource = plan.clipProbes.any { p ->
+            if (!p.valid || !p.hasVideo) return@any false
+            val (dw, dh) = probeDisplayDimensions(p)
+            (dw.toLong() * dh.toLong()) > (targetPixels * 115L / 100L)
+        }
+        return hasSignificantlyLargerSource
+    }
+
+    internal fun isWithinSegmentedBitmapBudget(
+        segmentCount: Int,
+        width: Int,
+        height: Int,
+        maxBytes: Long = 128L * 1024L * 1024L,
+    ): Boolean {
+        if (segmentCount <= 0 || width <= 0 || height <= 0) return false
+        val totalBytes = segmentCount.toLong() * width.toLong() * height.toLong() * 4L
+        return totalBytes in 1L..maxBytes
+    }
+
+    /**
+     * Lightweight audio-only export used to render `ir.audioTracks` + `ir.audioEffects` into an
+     * AAC `.m4a` file that [StudioChunkRemuxer.concatMp4Chunks] losslessly muxes with direct HTML video.
+     */
+    internal fun exportAudioOnlyTrack(
+        context: Context,
+        ir: StudioTimelineIr.TimelineIr,
+        plan: StudioSmartPlanner.ExecutionPlan,
+        baseDir: File?,
+        outFile: File,
+        job: MediaJobManager.JobHandle,
+        progressMin: Int,
+        progressMax: Int,
+    ) {
+        val audioSeqs = ArrayList<EditedMediaItemSequence>()
+        appendAudioTrackSequences(context, ir, baseDir, audioSeqs)
+        if (audioSeqs.isEmpty()) return
+        val globalAudioProcs = StudioMedia3Effects.buildAudioProcessors(ir.audioEffects)
+        val comp = Composition.Builder(audioSeqs)
+            .setEffects(Effects(globalAudioProcs, emptyList()))
+            .build()
+        runTransformerSync(
+            context = context,
+            composition = comp,
+            ir = ir.copy(videoClips = emptyList(), hasHtmlGraphics = false, assembledHtml = null),
+            plan = plan.copy(
+                tier = StudioTimelineIr.RenderTier.TIER_1_MEDIA3_HARDWARE,
+                passthrough = plan.passthrough.copy(canTransmuxVideo = false, canTransmuxAudio = false),
+            ),
+            container = PiMuxerFactory.OutputContainer.M4A,
+            outFile = outFile,
+            job = job,
+            progressMin = progressMin,
+            progressMax = progressMax,
+        )
     }
 
     internal fun appendAudioTrackSequences(
@@ -833,26 +1029,17 @@ internal object StudioMedia3Pipeline {
         progressMax: Int,
         bitrateOverrideBps: Int? = null,
         resumeFromFile: File? = null,
+        onRawProgress: ((Int) -> Unit)? = null,
     ) {
-        val mainHandler = Handler(Looper.getMainLooper())
+        // Dedicated high-priority HandlerThread for Media3 Transformer: eliminates ALL MainLooper
+        // contention with UI / WebView IPC and enables safe concurrent dual-Transformer execution!
+        val txThread = HandlerThread("PiStudioTransformer", Process.THREAD_PRIORITY_DISPLAY).apply { start() }
+        val txHandler = Handler(txThread.looper)
         val doneLatch = CountDownLatch(1)
         val errorRef = AtomicReference<Throwable?>(null)
         val transformerRef = AtomicReference<Transformer?>(null)
         val pollerRef = AtomicReference<Runnable?>(null)
         val cancelled = AtomicBoolean(job.isCancelled)
-
-        job.addCancelHook {
-            cancelled.set(true)
-            mainHandler.post {
-                pollerRef.getAndSet(null)?.let { mainHandler.removeCallbacks(it) }
-                runCatching { transformerRef.get()?.cancel() }
-                doneLatch.countDown()
-            }
-        }
-
-        if (cancelled.get()) {
-            throw DeviceActionException(DeviceDenial(DeviceDenial.BAD_REQUEST, "渲染任务已取消。", stage = "render"))
-        }
 
         val (resolvedVideoMime, resolvedAudioMime) = PiMuxerFactory.resolveEffectiveMimes(
             container = container,
@@ -860,8 +1047,33 @@ internal object StudioMedia3Pipeline {
             requestedAudioMime = ir.audioMime,
         )
         val isPassthrough = plan.tier == StudioTimelineIr.RenderTier.TIER_0_PASSTHROUGH
+        val glBundle = if (!isPassthrough && !container.isAudioOnly) {
+            StudioHardwareOptimizer.createHighPriorityGlExecutor(context, ir.fps, "PiStudioGL")
+        } else {
+            null
+        }
+        val glExecutor = glBundle?.first
+        val glCloseable = glBundle?.second
 
-        mainHandler.post {
+        job.addCancelHook {
+            cancelled.set(true)
+            if (txThread.isAlive) {
+                txHandler.post {
+                    pollerRef.getAndSet(null)?.let { txHandler.removeCallbacks(it) }
+                    runCatching { transformerRef.get()?.cancel() }
+                    doneLatch.countDown()
+                }
+            }
+        }
+
+        if (cancelled.get()) {
+            runCatching { glCloseable?.close() }
+            runCatching { glExecutor?.shutdownNow() }
+            runCatching { txThread.quitSafely() }
+            throw DeviceActionException(DeviceDenial(DeviceDenial.BAD_REQUEST, "渲染任务已取消。", stage = "render"))
+        }
+
+        txHandler.post {
             try {
                 if (cancelled.get()) {
                     doneLatch.countDown()
@@ -878,6 +1090,8 @@ internal object StudioMedia3Pipeline {
                     /* logSessionId= */ null,
                 )
                 val builder = Transformer.Builder(context)
+                    .setLooper(txThread.looper)
+                    .setUsePlatformDiagnostics(false)
                     .setAssetLoaderFactory(assetLoaderFactory)
                     .setMaxDelayBetweenMuxerSamplesMs(60_000L)
                     .setMuxerFactory(PiMuxerFactory.createTransformerMuxerFactory(container, isPassthrough = isPassthrough))
@@ -904,6 +1118,14 @@ internal object StudioMedia3Pipeline {
                             }
                         },
                     )
+
+                if (glExecutor != null) {
+                    builder.setVideoFrameProcessorFactory(
+                        DefaultVideoFrameProcessor.Factory.Builder()
+                            .setExecutorService(glExecutor)
+                            .build(),
+                    )
+                }
 
                 val forceAudioReencode = ir.targetSizeMb != null
                 if (!container.isAudioOnly && resolvedVideoMime != null && !isPassthrough) {
@@ -948,6 +1170,7 @@ internal object StudioMedia3Pipeline {
                                 durationMs = ir.durationMs,
                                 audioBitrate = aBps,
                                 hasAudio = hasAudio,
+                                videoMime = resolvedVideoMime,
                             )
                             vSettingsBuilder.setBitrate(targetBps)
                         }
@@ -994,14 +1217,18 @@ internal object StudioMedia3Pipeline {
                         if (doneLatch.count == 0L || cancelled.get()) return
                         val state = runCatching { transformer.getProgress(holder) }.getOrDefault(Transformer.PROGRESS_STATE_NOT_STARTED)
                         if (state == Transformer.PROGRESS_STATE_AVAILABLE) {
-                            val mapped = progressMin + ((progressMax - progressMin) * holder.progress / 100)
-                            job.updateProgress(mapped.coerceIn(progressMin, progressMax), plan.tier.id)
+                            if (onRawProgress != null) {
+                                onRawProgress.invoke(holder.progress.coerceIn(0, 100))
+                            } else {
+                                val mapped = progressMin + ((progressMax - progressMin) * holder.progress / 100)
+                                job.updateProgress(mapped.coerceIn(progressMin, progressMax), plan.tier.id)
+                            }
                         }
-                        mainHandler.postDelayed(this, 350L)
+                        txHandler.postDelayed(this, 300L)
                     }
                 }
                 pollerRef.set(poller)
-                mainHandler.postDelayed(poller, 350L)
+                txHandler.postDelayed(poller, 300L)
             } catch (t: Throwable) {
                 errorRef.set(t)
                 doneLatch.countDown()
@@ -1009,20 +1236,36 @@ internal object StudioMedia3Pipeline {
         }
 
         val completed = try {
-            doneLatch.await(15, TimeUnit.MINUTES)
+            val finished = doneLatch.await(15, TimeUnit.MINUTES)
+            if (!finished) {
+                cancelled.set(true)
+                val cancelLatch = CountDownLatch(1)
+                txHandler.post {
+                    runCatching { transformerRef.get()?.cancel() }
+                    cancelLatch.countDown()
+                }
+                cancelLatch.await(1500, TimeUnit.MILLISECONDS)
+            }
+            finished
         } catch (ie: InterruptedException) {
             cancelled.set(true)
-            mainHandler.post { runCatching { transformerRef.get()?.cancel() } }
+            val cancelLatch = CountDownLatch(1)
+            txHandler.post {
+                runCatching { transformerRef.get()?.cancel() }
+                cancelLatch.countDown()
+            }
+            cancelLatch.await(1500, TimeUnit.MILLISECONDS)
             runCatching { if (outFile.exists()) outFile.delete() }
             Thread.currentThread().interrupt()
             throw DeviceActionException(DeviceDenial(DeviceDenial.BAD_REQUEST, "渲染线程被中断，任务已中止。", stage = "render"))
         } finally {
-            pollerRef.getAndSet(null)?.let { mainHandler.removeCallbacks(it) }
+            pollerRef.getAndSet(null)?.let { txHandler.removeCallbacks(it) }
+            runCatching { glCloseable?.close() }
+            runCatching { glExecutor?.shutdown() }
+            runCatching { txThread.quitSafely() }
         }
 
         if (!completed) {
-            cancelled.set(true)
-            mainHandler.post { runCatching { transformerRef.get()?.cancel() } }
             runCatching { if (outFile.exists()) outFile.delete() }
             throw DeviceActionException(DeviceDenial(DeviceDenial.ERROR, "视频渲染超时。", stage = "render"))
         }
