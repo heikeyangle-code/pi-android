@@ -82,21 +82,28 @@ private val NAMED_KEY_MAP: Map<String, Triple<String, String, Int>> = mapOf(
  * `"Shift+Enter"`, `"Alt+ArrowLeft"`, or single keys like `"Enter"`, `"Space"`, `"/"`.
  */
 internal fun parseBrowserKeyCombo(rawKey: String): ParsedKeyCombo {
+    if (rawKey == " ") {
+        return ParsedKeyCombo(key = " ", code = "Space", keyCode = 32)
+    }
     val trimmed = rawKey.trim()
     if (trimmed == "+") {
         return ParsedKeyCombo(key = "+", code = "Equal", keyCode = 187, shiftKey = true)
     }
-    val parts = trimmed.split('+').map { it.trim() }.filter { it.isNotEmpty() }
-    if (parts.isEmpty()) {
+    val rawParts = if (rawKey.endsWith("+ ")) {
+        rawKey.dropLast(2).split('+').map { it.trim() }.filter { it.isNotEmpty() } + " "
+    } else {
+        trimmed.split('+').map { it.trim() }.filter { it.isNotEmpty() }
+    }
+    if (rawParts.isEmpty()) {
         return ParsedKeyCombo(key = "", code = "", keyCode = 0)
     }
     var ctrl = false
     var alt = false
     var shift = false
     var meta = false
-    val mainToken = parts.last()
-    for (i in 0 until parts.size - 1) {
-        when (parts[i].lowercase(Locale.US)) {
+    val mainToken = rawParts.last()
+    for (i in 0 until rawParts.size - 1) {
+        when (rawParts[i].lowercase(Locale.US)) {
             "control", "ctrl" -> ctrl = true
             "alt", "option" -> alt = true
             "shift" -> shift = true
@@ -149,6 +156,7 @@ internal fun parseBrowserKeyCombo(rawKey: String): ParsedKeyCombo {
  * `isTrusted=true` key dispatch into Chromium WebView.
  */
 internal fun mapBrowserKeyToAndroidKeyCode(key: String): Int? {
+    if (key == " ") return KeyEvent.KEYCODE_SPACE
     val trimmed = key.trim()
     if (trimmed.isEmpty()) return null
     return when (trimmed.lowercase(Locale.US)) {
@@ -340,18 +348,15 @@ internal fun buildBrowserRuntimeInitScript(
 
 internal fun HeadlessBrowserEngine.dispatchNativeWebViewDrag(
     session: BrowserSession,
-    fromX: Double,
-    fromY: Double,
-    toX: Double,
-    toY: Double,
+    points: List<Pair<Double, Double>>,
     viewportWidth: Double,
     viewportHeight: Double,
+    vpOffsetX: Double = 0.0,
+    vpOffsetY: Double = 0.0,
     steps: Int = 12,
     durationMs: Long = 320L,
 ) {
-    if (session.destroyed || session.renderProcessGone) return
-    val clampedSteps = steps.coerceIn(4, 40)
-    val stepDelayMs = (durationMs.coerceIn(80L, 2_000L) / clampedSteps).coerceAtLeast(8L)
+    if (session.destroyed || session.renderProcessGone || points.size < 2) return
     val viewDims = IntArray(2)
     val dimLatch = CountDownLatch(1)
     mainHandler.post {
@@ -361,22 +366,48 @@ internal fun HeadlessBrowserEngine.dispatchNativeWebViewDrag(
         dimLatch.countDown()
     }
     dimLatch.await(1_000L, TimeUnit.MILLISECONDS)
-    val vw = viewportWidth.coerceAtLeast(1.0)
-    val vh = viewportHeight.coerceAtLeast(1.0)
-    val maxX = (viewDims[0] - 1).coerceAtLeast(0).toFloat()
-    val maxY = (viewDims[1] - 1).coerceAtLeast(0).toFloat()
-    val sx = (fromX * viewDims[0] / vw).toFloat().coerceIn(0f, maxX)
-    val sy = (fromY * viewDims[1] / vh).toFloat().coerceIn(0f, maxY)
-    val ex = (toX * viewDims[0] / vw).toFloat().coerceIn(0f, maxX)
-    val ey = (toY * viewDims[1] / vh).toFloat().coerceIn(0f, maxY)
+
+    val pixelPoints = points.map { (vx, vy) ->
+        projectViewportPointToPixels(
+            vpX = vx,
+            vpY = vy,
+            vvpW = viewportWidth,
+            vvpH = viewportHeight,
+            vvpOffX = vpOffsetX,
+            vvpOffY = vpOffsetY,
+            viewW = viewDims[0],
+            viewH = viewDims[1],
+        )
+    }
+    val segments = (pixelPoints.size - 1).coerceAtLeast(1)
+    val stepsPerSeg = if (pixelPoints.size == 2) steps.coerceIn(4, 40) else (steps / segments).coerceIn(2, 16)
+    val totalSteps = (segments * stepsPerSeg).coerceAtLeast(1)
+    val stepDelayMs = (durationMs.coerceIn(80L, 2_000L) / totalSteps).coerceAtLeast(8L)
 
     val downTime = SystemClock.uptimeMillis()
-    fun sendEvent(action: Int, x: Float, y: Float) {
+    val props = arrayOf(
+        MotionEvent.PointerProperties().apply {
+            id = 0
+            toolType = MotionEvent.TOOL_TYPE_FINGER
+        },
+    )
+    fun sendEvent(action: Int, px: Float, py: Float) {
         val latch = CountDownLatch(1)
         mainHandler.post {
             try {
                 if (!session.destroyed && !session.renderProcessGone) {
-                    val ev = MotionEvent.obtain(downTime, SystemClock.uptimeMillis(), action, x, y, 0)
+                    val coords = arrayOf(
+                        MotionEvent.PointerCoords().apply {
+                            x = px
+                            y = py
+                            pressure = 1.0f
+                            size = 1.0f
+                        },
+                    )
+                    val ev = MotionEvent.obtain(
+                        downTime, SystemClock.uptimeMillis(), action, 1, props, coords,
+                        0, 0, 1.0f, 1.0f, 0, 0, android.view.InputDevice.SOURCE_TOUCHSCREEN, 0,
+                    )
                     session.syntheticTouchInFlight = true
                     try {
                         session.webView.dispatchTouchEvent(ev)
@@ -392,13 +423,24 @@ internal fun HeadlessBrowserEngine.dispatchNativeWebViewDrag(
         latch.await(1_000L, TimeUnit.MILLISECONDS)
     }
 
-    sendEvent(MotionEvent.ACTION_DOWN, sx, sy)
-    for (i in 1..clampedSteps) {
-        if (!awaitSessionPause(session, stepDelayMs)) break
-        val t = i.toFloat() / clampedSteps.toFloat()
-        sendEvent(MotionEvent.ACTION_MOVE, sx + (ex - sx) * t, sy + (ey - sy) * t)
+    var lastX = pixelPoints.first().first
+    var lastY = pixelPoints.first().second
+    sendEvent(MotionEvent.ACTION_DOWN, lastX, lastY)
+    try {
+        outer@ for (seg in 0 until segments) {
+            val (ax, ay) = pixelPoints[seg]
+            val (bx, by) = pixelPoints[seg + 1]
+            for (i in 1..stepsPerSeg) {
+                if (!awaitSessionPause(session, stepDelayMs)) break@outer
+                val t = i.toFloat() / stepsPerSeg.toFloat()
+                lastX = ax + (bx - ax) * t
+                lastY = ay + (by - ay) * t
+                sendEvent(MotionEvent.ACTION_MOVE, lastX, lastY)
+            }
+        }
+    } finally {
+        sendEvent(MotionEvent.ACTION_UP, lastX, lastY)
     }
-    sendEvent(MotionEvent.ACTION_UP, ex, ey)
 }
 
 // ------------------------------------------------ Advanced Agent Actions ----
@@ -406,6 +448,8 @@ internal fun HeadlessBrowserEngine.dispatchNativeWebViewDrag(
 internal fun HeadlessBrowserEngine.dragImpl(spec: JSONObject): JSONObject {
     requireBackgroundThread("drag")
     val session = requireSession(spec.optString("sessionId"))
+    val rawPointsArr = spec.optJSONArray("points")
+    val hasPoints = rawPointsArr != null && rawPointsArr.length() >= 2
     val srcParsed = parseBrowserRef(spec.optString("ref"))
     val srcSel = spec.optString("selector").trim().takeIf { it.isNotEmpty() }
     val srcRole = spec.optString("role").trim().takeIf { it.isNotEmpty() }
@@ -413,9 +457,9 @@ internal fun HeadlessBrowserEngine.dragImpl(spec: JSONObject): JSONObject {
     val dstParsed = parseBrowserRef(spec.optString("targetRef"))
     val dstSel = spec.optString("targetSelector").trim().takeIf { it.isNotEmpty() }
     val hasCoords = spec.has("fromX") && spec.has("fromY") && spec.has("toX") && spec.has("toY")
-    if (srcParsed == null && srcSel == null && srcRole == null && srcName == null && !hasCoords) {
+    if (!hasPoints && srcParsed == null && srcSel == null && srcRole == null && srcName == null && !hasCoords) {
         throw DeviceActionException(
-            DeviceDenial(DeviceDenial.BAD_REQUEST, "drag 需要提供 (ref/selector/role+name + targetRef/targetSelector) 或 (fromX, fromY, toX, toY)。"),
+            DeviceDenial(DeviceDenial.BAD_REQUEST, "drag 需要提供 (ref/selector/role+name + targetRef/targetSelector)、(fromX, fromY, toX, toY) 或 points 折线数组（至少 2 个点）。"),
         )
     }
     val nativeTouch = spec.optBoolean("nativeTouch", false)
@@ -432,7 +476,7 @@ internal fun HeadlessBrowserEngine.dragImpl(spec: JSONObject): JSONObject {
     val srcEpoch = parseSnapshotEpochParam(spec, srcParsed)
     val dstEpoch = dstParsed?.epoch
 
-    return withSessionLock(session, actionLabel = "正在拖拽页面元素…") {
+    return withSessionLock(session, actionLabel = "正在拖拽页面元素…", guardPageChangeDuringTakeover = true) {
         val beforeUrl = session.currentUrl
         val beforeTitle = session.title
         val beforeDialogs = synchronized(session.dialogLog) { session.dialogLog.size }
@@ -443,12 +487,28 @@ internal fun HeadlessBrowserEngine.dragImpl(spec: JSONObject): JSONObject {
         val vpMeta = readPageMeta(session)
         val liveVw = vpMeta.optInt("vw", session.width).coerceAtLeast(1)
         val liveVh = vpMeta.optInt("vh", session.height).coerceAtLeast(1)
+        val vvpW = vpMeta.optDouble("vvpW", liveVw.toDouble()).coerceAtLeast(1.0)
+        val vvpH = vpMeta.optDouble("vvpH", liveVh.toDouble()).coerceAtLeast(1.0)
+        val offX = vpMeta.optDouble("vvpOffX", vpMeta.optDouble("offX", 0.0))
+        val offY = vpMeta.optDouble("vvpOffY", vpMeta.optDouble("offY", 0.0))
 
-        var sx = 0.0
-        var sy = 0.0
-        var ex = 0.0
-        var ey = 0.0
-        if (hasCoords) {
+        val mappedPoints = ArrayList<Pair<Double, Double>>()
+        if (hasPoints && rawPointsArr != null) {
+            for (i in 0 until rawPointsArr.length()) {
+                val p = rawPointsArr.optJSONObject(i) ?: continue
+                val (px, py) = mapBrowserClickCoords(
+                    p.optDouble("x", 0.0), p.optDouble("y", 0.0),
+                    coordSpace, session.lastScreenshotWidth, session.lastScreenshotHeight, liveVw, liveVh,
+                )
+                mappedPoints.add(px to py)
+            }
+        }
+
+        var sx = mappedPoints.firstOrNull()?.first ?: 0.0
+        var sy = mappedPoints.firstOrNull()?.second ?: 0.0
+        var ex = mappedPoints.lastOrNull()?.first ?: 0.0
+        var ey = mappedPoints.lastOrNull()?.second ?: 0.0
+        if (!hasPoints && hasCoords) {
             val (fx, fy) = mapBrowserClickCoords(
                 spec.optDouble("fromX", 0.0), spec.optDouble("fromY", 0.0),
                 coordSpace, session.lastScreenshotWidth, session.lastScreenshotHeight, liveVw, liveVh,
@@ -460,36 +520,51 @@ internal fun HeadlessBrowserEngine.dragImpl(spec: JSONObject): JSONObject {
             sx = fx; sy = fy; ex = tx; ey = ty
         }
 
-        val res: JSONObject = if (nativeTouch && hasCoords && srcParsed == null && srcSel == null && srcRole == null && srcName == null) {
+        val pureCoordsDrag = (mappedPoints.size >= 2) ||
+            (hasCoords && srcParsed == null && srcSel == null && srcRole == null && srcName == null)
+
+        val res: JSONObject = if (nativeTouch && pureCoordsDrag) {
+            val nativePts = if (mappedPoints.size >= 2) mappedPoints else listOf(sx to sy, ex to ey)
             emitAgentVisualEvent(
                 session = session,
                 kind = "drag",
                 label = "Drag",
                 vpX = ex,
                 vpY = ey,
-                vpW = liveVw.toDouble(),
-                vpH = liveVh.toDouble(),
+                vpW = vvpW,
+                vpH = vvpH,
+                vvpOffX = offX,
+                vvpOffY = offY,
             )
-            dispatchNativeWebViewDrag(session, sx, sy, ex, ey, liveVw.toDouble(), liveVh.toDouble(), steps)
+            dispatchNativeWebViewDrag(session, nativePts, vvpW, vvpH, offX, offY, steps)
             JSONObject().put("dragged", true).put("nativeTouch", true)
                 .put("fromX", Math.round(sx)).put("fromY", Math.round(sy))
                 .put("toX", Math.round(ex)).put("toY", Math.round(ey))
+                .apply { if (mappedPoints.size >= 2) put("pointCount", mappedPoints.size) }
         } else {
             val args = JSONObject().apply {
-                if (srcParsed != null) put("ref", srcParsed.ref)
-                if (srcEpoch != null) put("expectedEpoch", srcEpoch)
-                if (srcSel != null) put("selector", srcSel)
-                if (srcRole != null) put("role", srcRole)
-                if (srcName != null) put("name", srcName)
-                if (dstParsed != null) put("targetRef", dstParsed.ref)
-                if (dstEpoch != null) put("targetExpectedEpoch", dstEpoch)
-                if (dstSel != null) put("targetSelector", dstSel)
-                put("hasCoords", hasCoords)
-                if (hasCoords) {
-                    put("fromX", sx)
-                    put("fromY", sy)
-                    put("toX", ex)
-                    put("toY", ey)
+                if (mappedPoints.size >= 2) {
+                    val ptsJson = JSONArray()
+                    for ((px, py) in mappedPoints) {
+                        ptsJson.put(JSONObject().put("x", px).put("y", py))
+                    }
+                    put("points", ptsJson)
+                } else {
+                    if (srcParsed != null) put("ref", srcParsed.ref)
+                    if (srcEpoch != null) put("expectedEpoch", srcEpoch)
+                    if (srcSel != null) put("selector", srcSel)
+                    if (srcRole != null) put("role", srcRole)
+                    if (srcName != null) put("name", srcName)
+                    if (dstParsed != null) put("targetRef", dstParsed.ref)
+                    if (dstEpoch != null) put("targetExpectedEpoch", dstEpoch)
+                    if (dstSel != null) put("targetSelector", dstSel)
+                    put("hasCoords", hasCoords)
+                    if (hasCoords) {
+                        put("fromX", sx)
+                        put("fromY", sy)
+                        put("toX", ex)
+                        put("toY", ey)
+                    }
                 }
                 put("steps", steps)
                 put("nativeTouch", nativeTouch)
@@ -500,18 +575,35 @@ internal fun HeadlessBrowserEngine.dragImpl(spec: JSONObject): JSONObject {
                 val nsy = raw.optDouble("sy", sy)
                 val nex = raw.optDouble("ex", ex)
                 val ney = raw.optDouble("ey", ey)
-                val vw = raw.optDouble("vw", liveVw.toDouble()).coerceAtLeast(1.0)
-                val vh = raw.optDouble("vh", liveVh.toDouble()).coerceAtLeast(1.0)
+                val rVvpW = raw.optDouble("vvpW", raw.optDouble("vw", vvpW)).coerceAtLeast(1.0)
+                val rVvpH = raw.optDouble("vvpH", raw.optDouble("vh", vvpH)).coerceAtLeast(1.0)
+                val rOffX = raw.optDouble("vvpOffX", raw.optDouble("vpOffsetX", offX))
+                val rOffY = raw.optDouble("vvpOffY", raw.optDouble("vpOffsetY", offY))
+                val rawPts = raw.optJSONArray("points")
+                val nativePts = ArrayList<Pair<Double, Double>>()
+                if (rawPts != null && rawPts.length() >= 2) {
+                    for (i in 0 until rawPts.length()) {
+                        val p = rawPts.optJSONObject(i) ?: continue
+                        nativePts.add(p.optDouble("x", 0.0) to p.optDouble("y", 0.0))
+                    }
+                }
+                if (nativePts.size < 2) {
+                    nativePts.clear()
+                    nativePts.add(nsx to nsy)
+                    nativePts.add(nex to ney)
+                }
                 emitAgentVisualEvent(
                     session = session,
                     kind = "drag",
                     label = "Drag",
                     vpX = nex,
                     vpY = ney,
-                    vpW = vw,
-                    vpH = vh,
+                    vpW = rVvpW,
+                    vpH = rVvpH,
+                    vvpOffX = rOffX,
+                    vvpOffY = rOffY,
                 )
-                dispatchNativeWebViewDrag(session, nsx, nsy, nex, ney, vw, vh, steps)
+                dispatchNativeWebViewDrag(session, nativePts, rVvpW, rVvpH, rOffX, rOffY, steps)
                 JSONObject().put("dragged", true).put("nativeTouch", true)
                     .put("fromX", Math.round(nsx)).put("fromY", Math.round(nsy))
                     .put("toX", Math.round(nex)).put("toY", Math.round(ney))
@@ -523,8 +615,10 @@ internal fun HeadlessBrowserEngine.dragImpl(spec: JSONObject): JSONObject {
                         label = "Drag",
                         vpX = raw.optDouble("toX", ex),
                         vpY = raw.optDouble("toY", ey),
-                        vpW = liveVw.toDouble(),
-                        vpH = liveVh.toDouble(),
+                        vpW = raw.optDouble("vvpW", vvpW),
+                        vpH = raw.optDouble("vvpH", vvpH),
+                        vvpOffX = raw.optDouble("vvpOffX", offX),
+                        vvpOffY = raw.optDouble("vvpOffY", offY),
                     )
                 }
                 raw
@@ -544,7 +638,7 @@ internal fun HeadlessBrowserEngine.dragImpl(spec: JSONObject): JSONObject {
             beforeDownloads = beforeDownloads,
             spec = spec,
             actionName = "drag",
-            actionDetail = srcParsed?.ref ?: srcSel ?: "coords",
+            actionDetail = if (mappedPoints.size >= 2) "points(${mappedPoints.size})" else (srcParsed?.ref ?: srcSel ?: "coords"),
         )
     }
 }
@@ -580,7 +674,7 @@ internal fun HeadlessBrowserEngine.fillFormImpl(spec: JSONObject): JSONObject {
         normalizedFields.put(copy)
     }
 
-    return withSessionLock(session, actionLabel = "正在批量填写表单…") {
+    return withSessionLock(session, actionLabel = "正在批量填写表单…", guardPageChangeDuringTakeover = true) {
         val beforeUrl = session.currentUrl
         val beforeTitle = session.title
         val beforeDialogs = synchronized(session.dialogLog) { session.dialogLog.size }
@@ -920,9 +1014,9 @@ internal fun HeadlessBrowserEngine.offlineImpl(spec: JSONObject): JSONObject {
 }
 
 /**
- * Multi-step sequential batch execution (`batch`): executes up to 20 browser sub-actions in a
+ * Multi-step sequential batch execution (`batch`): executes up to 50 browser sub-actions in a
  * single LLM tool call, propagating `sessionId` across steps, suppressing intermediate auto-diffs
- * for maximum speed, and stopping early on error when `bail=true`.
+ * for maximum speed, honoring mid-flight abort signals, and stopping early on error when `bail=true`.
  */
 internal fun HeadlessBrowserEngine.batchImpl(context: Context, spec: JSONObject): JSONObject {
     requireBackgroundThread("batch")
@@ -930,8 +1024,8 @@ internal fun HeadlessBrowserEngine.batchImpl(context: Context, spec: JSONObject)
     if (stepsArr == null || stepsArr.length() == 0) {
         throw DeviceActionException(DeviceDenial(DeviceDenial.BAD_REQUEST, "batch 需要提供非空的 steps 数组（每项包含 action 和参数）。"))
     }
-    if (stepsArr.length() > 20) {
-        throw DeviceActionException(DeviceDenial(DeviceDenial.BAD_REQUEST, "batch 单次最多支持 20 步操作。"))
+    if (stepsArr.length() > 50) {
+        throw DeviceActionException(DeviceDenial(DeviceDenial.BAD_REQUEST, "batch 单次最多支持 50 步操作。"))
     }
     val bail = spec.optBoolean("bail", true)
     var currentSessionId = spec.optString("sessionId").trim()
@@ -939,9 +1033,28 @@ internal fun HeadlessBrowserEngine.batchImpl(context: Context, spec: JSONObject)
     var succeeded = 0
     var failed = 0
     var bailedAt = -1
+    var aborted = false
     val lastIdx = stepsArr.length() - 1
+    val watchedAbortSeqs = HashMap<String, Long>()
+    fun recordOrCheckAborted(sid: String): Boolean {
+        val sess = if (sid.isNotEmpty()) sessions[sid] else resolveActiveSessionOrNull()
+        if (sess == null) return false
+        val prev = watchedAbortSeqs[sess.id]
+        val cur = sess.operationAbortSeq.get()
+        if (prev == null) {
+            watchedAbortSeqs[sess.id] = cur
+            return false
+        }
+        return cur != prev
+    }
+    recordOrCheckAborted(currentSessionId)
 
     for (i in 0 until stepsArr.length()) {
+        if (recordOrCheckAborted(currentSessionId)) {
+            aborted = true
+            bailedAt = i
+            break
+        }
         val rawStep = stepsArr.optJSONObject(i) ?: continue
         val stepAction = rawStep.optString("action").trim().lowercase(Locale.US)
         if (stepAction.isEmpty() || stepAction == "batch" || stepAction == "request_user") {
@@ -1009,7 +1122,12 @@ internal fun HeadlessBrowserEngine.batchImpl(context: Context, spec: JSONObject)
         if (stepOutcome.isSuccess) {
             val resObj = stepOutcome.getOrThrow()
             val sid = resObj.optString("sessionId").trim()
-            if (sid.isNotEmpty()) currentSessionId = sid
+            if (sid.isNotEmpty()) {
+                currentSessionId = sid
+                if (!watchedAbortSeqs.containsKey(sid)) {
+                    sessions[sid]?.let { watchedAbortSeqs[sid] = it.operationAbortSeq.get() }
+                }
+            }
             val softFail = (resObj.has("clicked") && !resObj.optBoolean("clicked", true)) ||
                 (resObj.has("typed") && !resObj.optBoolean("typed", true)) ||
                 (resObj.has("selected") && !resObj.optBoolean("selected", true)) ||
@@ -1058,7 +1176,8 @@ internal fun HeadlessBrowserEngine.batchImpl(context: Context, spec: JSONObject)
 
     return JSONObject().apply {
         if (currentSessionId.isNotEmpty()) put("sessionId", currentSessionId)
-        put("ok", failed == 0)
+        put("ok", failed == 0 && !aborted)
+        if (aborted) put("aborted", true)
         put("completedSteps", succeeded)
         put("failedSteps", failed)
         put("totalSteps", stepsArr.length())

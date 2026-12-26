@@ -23,6 +23,9 @@ data class BrowserTabSummary(
     val isolatedProfile: Boolean = false,
     val userOpened: Boolean = false,
     val audioMuted: Boolean = false,
+    val hardware: Boolean = false,
+    val width: Int = 1280,
+    val height: Int = 800,
     val httpStatus: Int = 0,
     val fcpMs: Long = 0L,
     val lcpMs: Long = 0L,
@@ -61,6 +64,8 @@ data class BrowserAgentVisualEvent(
     val rectHeight: Float = 0f,
     val viewportWidth: Float = 1280f,
     val viewportHeight: Float = 800f,
+    val vvpOffsetX: Float = 0f,
+    val vvpOffsetY: Float = 0f,
     val ts: Long = System.currentTimeMillis(),
 )
 
@@ -249,26 +254,65 @@ internal fun normalizeSnapshotScope(raw: String?, viewportOnly: Boolean): String
 }
 
 /**
- * Decides whether `screenshot` on a currently headed tab should capture at the session's full
- * configured viewport (`session.width × session.height`, e.g. `1280×800`) via its hardware
- * [android.hardware.display.VirtualDisplay] (with a zero-flicker frozen frame in the floating
- * window) rather than copying the live on-screen floating rectangle via `PixelCopy`.
+ * Projects a CSS visual-viewport coordinate `(vpX, vpY)` into Android `WebView` pixel coordinates
+ * using the exact visual-viewport box (`vvpOffX..vvpOffX+vvpW`, `vvpOffY..vvpOffY+vvpH`).
+ * Avoids `vpScale` double-multiplication and `outerWidth/innerWidth` drift.
  */
-internal fun shouldUseOffscreenFullViewportCapture(
-    isHeaded: Boolean,
-    hasVirtualDisplay: Boolean,
+internal fun projectViewportPointToPixels(
+    vpX: Double,
+    vpY: Double,
+    vvpW: Double,
+    vvpH: Double,
+    vvpOffX: Double = 0.0,
+    vvpOffY: Double = 0.0,
+    viewW: Int,
+    viewH: Int,
+): Pair<Float, Float> {
+    val safeW = if (vvpW > 0.0) vvpW else viewW.coerceAtLeast(1).toDouble()
+    val safeH = if (vvpH > 0.0) vvpH else viewH.coerceAtLeast(1).toDouble()
+    val maxX = (viewW - 1).coerceAtLeast(0).toFloat()
+    val maxY = (viewH - 1).coerceAtLeast(0).toFloat()
+    val px = (((vpX - vvpOffX) / safeW) * viewW.toDouble()).toFloat().coerceIn(0f, maxX)
+    val py = (((vpY - vvpOffY) / safeH) * viewH.toDouble()).toFloat().coerceIn(0f, maxY)
+    return px to py
+}
+
+/**
+ * Checks whether a CSS coordinate `(vpX, vpY)` lies within the current visual viewport bounds.
+ */
+internal fun isPointInVisualViewport(
+    vpX: Double,
+    vpY: Double,
+    vvpW: Double,
+    vvpH: Double,
+    vvpOffX: Double = 0.0,
+    vvpOffY: Double = 0.0,
+): Boolean {
+    if (vvpW <= 0.0 || vvpH <= 0.0) return true
+    return vpX >= vvpOffX && vpY >= vvpOffY && vpX < (vvpOffX + vvpW) && vpY < (vvpOffY + vvpH)
+}
+
+/**
+ * Decides whether the Floating browser window should display a zero-copy GPU `VirtualDisplay`
+ * watch mirror (`TextureView`) rather than reparenting the real [android.webkit.WebView].
+ *
+ * Keeping the real WebView locked inside its offscreen `VirtualDisplay` (`1280×800`) during
+ * passive Floating observation prevents user drag/resize gestures from triggering `window.resize`,
+ * layout reflows, or screenshot/snapshot viewport mismatches. As soon as the user takes over,
+ * answers `request_user`, opens a tab manually, or expands to FullScreen, the real WebView
+ * attaches directly for native touch/IME/scroll.
+ */
+internal fun shouldUseFloatingWatchMirror(
+    overlayMode: BrowserOverlayMode,
+    hasHardwareVirtualDisplay: Boolean,
     userTakeover: Boolean,
     hasPendingUserRequest: Boolean,
-    overlayMode: BrowserOverlayMode,
-    currentViewWidth: Int,
-    currentViewHeight: Int,
-    targetWidth: Int,
-    targetHeight: Int,
+    userOpened: Boolean,
 ): Boolean {
-    if (!isHeaded || !hasVirtualDisplay) return false
-    if (userTakeover || hasPendingUserRequest) return false
-    if (overlayMode == BrowserOverlayMode.Floating) return true
-    return currentViewWidth != targetWidth || currentViewHeight != targetHeight
+    if (overlayMode != BrowserOverlayMode.Floating) return false
+    if (!hasHardwareVirtualDisplay) return false
+    if (userTakeover || hasPendingUserRequest || userOpened) return false
+    return true
 }
 
 /**
@@ -282,6 +326,17 @@ internal data class BrowserSnapshotDiff(
 )
 
 private val SNAPSHOT_REF_PREFIX_REGEX = Regex("""^(\s*)(?:s\d+:)?(?:e|sc)\d+\s+""")
+private val SNAPSHOT_TRAILING_FLAGS_REGEX = Regex("""\s+\[([^\]]+)]$""")
+
+private fun stripTransientSnapshotFlags(line: String): String {
+    val m = SNAPSHOT_TRAILING_FLAGS_REGEX.find(line) ?: return line
+    val kept = m.groupValues[1]
+        .split(',')
+        .map { it.trim() }
+        .filter { it.isNotEmpty() && it != "offscreen" && it != "focused" }
+    val prefix = line.substring(0, m.range.first)
+    return if (kept.isEmpty()) prefix else "$prefix [${kept.joinToString(",")}]"
+}
 
 private fun isSnapshotGroupHeader(line: String): Boolean {
     if (line.startsWith("  ")) return false
@@ -325,7 +380,7 @@ private fun parseScopedSnapshotLines(tree: String): List<ScopedSnapshotLine> {
         if (!indented) {
             currentGroup = ""
         }
-        val stripped = SNAPSHOT_REF_PREFIX_REGEX.replaceFirst(line, "$1")
+        val stripped = stripTransientSnapshotFlags(SNAPSHOT_REF_PREFIX_REGEX.replaceFirst(line, "$1"))
         val scopePrefix = buildString {
             if (currentFrame.isNotEmpty()) append(currentFrame).append('\u0000')
             if (indented && currentGroup.isNotEmpty()) append(currentGroup).append('\u0000')
@@ -569,6 +624,7 @@ data class BrowserUiState(
     val blankTabActive: Boolean = false,
     val overlayMode: BrowserOverlayMode = BrowserOverlayMode.Hidden,
     val userTakeover: Boolean = false,
+    val aiWaitingOnTakeover: Boolean = false,
     val touchToTakeover: Boolean = true,
     val searchEngine: BrowserSearchEngine = BrowserSearchEngine.Bing,
     val agentActionLabel: String? = null,
@@ -741,4 +797,341 @@ internal fun normalizeBrowserUrlForViewMode(rawUrl: String, toDesktop: Boolean):
             uri.rawFragment,
         ).toASCIIString()
     }.getOrDefault(trimmed)
+}
+
+/**
+ * Deterministic JS script classification for `web_browser(action="eval")` so we never have to
+ * trial-compile an expression wrapper first (which triggers `window.onerror` error dialogs on pages).
+ */
+internal enum class EvalScriptKind {
+    Expression,
+    Statements,
+}
+
+private val JS_STATEMENT_START_KEYWORDS = setOf(
+    "var", "let", "const", "function", "class", "if", "for", "while", "do",
+    "switch", "try", "throw", "return", "break", "continue", "debugger", "with",
+    "import", "export",
+)
+
+private fun isJsIdentStart(c: Char): Boolean =
+    c == '_' || c == '$' || c.isLetter()
+
+private fun isJsIdentPart(c: Char): Boolean =
+    c == '_' || c == '$' || c.isLetterOrDigit()
+
+private fun skipJsWhitespaceAndComments(s: String, start: Int): Int {
+    var i = start
+    val n = s.length
+    while (i < n) {
+        val c = s[i]
+        when {
+            c.isWhitespace() -> i++
+            c == '/' && i + 1 < n && s[i + 1] == '/' -> {
+                i += 2
+                while (i < n && s[i] != '\n') i++
+            }
+            c == '/' && i + 1 < n && s[i + 1] == '*' -> {
+                i += 2
+                while (i + 1 < n && !(s[i] == '*' && s[i + 1] == '/')) i++
+                i = (i + 2).coerceAtMost(n)
+            }
+            else -> break
+        }
+    }
+    return i
+}
+
+private fun readJsLeadingKeyword(s: String, start: Int): Pair<String, Int>? {
+    val i = skipJsWhitespaceAndComments(s, start)
+    if (i >= s.length || !isJsIdentStart(s[i])) return null
+    var j = i + 1
+    while (j < s.length && isJsIdentPart(s[j])) j++
+    return s.substring(i, j) to j
+}
+
+private data class TopLevelJsScan(
+    val hasTopLevelReturn: Boolean,
+    val hasMultipleTopLevelStatements: Boolean,
+    val lastStatementStart: Int,
+)
+
+private fun scanTopLevelJs(raw: String): TopLevelJsScan {
+    val n = raw.length
+    var i = skipJsWhitespaceAndComments(raw, 0)
+    var depth = 0
+    var hasTopReturn = false
+    var stmtCount = if (i < n) 1 else 0
+    var lastStmtStart = i
+    val templateExprDepths = ArrayDeque<Int>()
+    var prevSigChar = '\u0000'
+    var prevIdent = ""
+
+    fun advanceStmtBoundary(nextIdx: Int) {
+        val nextNonWs = skipJsWhitespaceAndComments(raw, nextIdx)
+        if (nextNonWs < n) {
+            stmtCount++
+            lastStmtStart = nextNonWs
+        }
+    }
+
+    while (i < n) {
+        val c = raw[i]
+        // Comments
+        if (c == '/' && i + 1 < n && raw[i + 1] == '/') {
+            i += 2
+            while (i < n && raw[i] != '\n') i++
+            continue
+        }
+        if (c == '/' && i + 1 < n && raw[i + 1] == '*') {
+            i += 2
+            while (i + 1 < n && !(raw[i] == '*' && raw[i + 1] == '/')) i++
+            i = (i + 2).coerceAtMost(n)
+            continue
+        }
+        // Quoted strings
+        if (c == '\'' || c == '"') {
+            val q = c
+            i++
+            while (i < n) {
+                if (raw[i] == '\\') { i += 2; continue }
+                if (raw[i] == q) { i++; break }
+                i++
+            }
+            prevSigChar = q
+            prevIdent = ""
+            continue
+        }
+        // Template literals (handling `${...}` nesting)
+        if (c == '`') {
+            i++
+            while (i < n) {
+                if (raw[i] == '\\') { i += 2; continue }
+                if (raw[i] == '`') { i++; break }
+                if (raw[i] == '$' && i + 1 < n && raw[i + 1] == '{') {
+                    templateExprDepths.addLast(depth)
+                    depth++
+                    i += 2
+                    break
+                }
+                i++
+            }
+            prevSigChar = '`'
+            prevIdent = ""
+            continue
+        }
+        // Regex literal heuristic after operator/delimiter/keyword
+        if (c == '/' && (
+                prevSigChar == '\u0000' ||
+                prevSigChar in "=(,[!&|?:;{" ||
+                prevIdent in setOf("return", "throw", "case", "in", "of", "typeof", "void", "delete", "new")
+            )
+        ) {
+            i++
+            var inClass = false
+            while (i < n && raw[i] != '\n') {
+                val ch = raw[i]
+                if (ch == '\\') { i += 2; continue }
+                if (ch == '[') inClass = true
+                else if (ch == ']') inClass = false
+                else if (ch == '/' && !inClass) { i++; break }
+                i++
+            }
+            while (i < n && raw[i].isLetter()) i++
+            prevSigChar = '/'
+            prevIdent = ""
+            continue
+        }
+        // Identifiers / keywords
+        if (isJsIdentStart(c)) {
+            val start = i
+            i++
+            while (i < n && isJsIdentPart(raw[i])) i++
+            val word = raw.substring(start, i)
+            if (depth == 0 && word == "return") {
+                hasTopReturn = true
+            }
+            prevSigChar = 'a'
+            prevIdent = word
+            continue
+        }
+        // Grouping delimiters
+        if (c == '(' || c == '[' || c == '{') {
+            depth++
+            prevSigChar = c
+            prevIdent = ""
+            i++
+            continue
+        }
+        if (c == ')' || c == ']' || c == '}') {
+            if (depth > 0) depth--
+            if (c == '}' && templateExprDepths.isNotEmpty() && depth == templateExprDepths.last()) {
+                templateExprDepths.removeLast()
+                i++
+                // Continue scanning the enclosing template literal
+                while (i < n) {
+                    if (raw[i] == '\\') { i += 2; continue }
+                    if (raw[i] == '`') { i++; break }
+                    if (raw[i] == '$' && i + 1 < n && raw[i + 1] == '{') {
+                        templateExprDepths.addLast(depth)
+                        depth++
+                        i += 2
+                        break
+                    }
+                    i++
+                }
+                prevSigChar = '`'
+                prevIdent = ""
+                continue
+            }
+            prevSigChar = c
+            prevIdent = ""
+            i++
+            // Top-level closing `}` of a function/if/for block followed by another statement
+            if (c == '}' && depth == 0) {
+                val nextIdx = skipJsWhitespaceAndComments(raw, i)
+                if (nextIdx < n && raw[nextIdx] !in ".,);:?+-*/%&|^!=<>]}[" && !raw.startsWith("else", nextIdx) && !raw.startsWith("catch", nextIdx) && !raw.startsWith("finally", nextIdx) && !raw.startsWith("while", nextIdx)) {
+                    // Only count as a new statement if the block started with a statement keyword
+                    val leadKw = readJsLeadingKeyword(raw, lastStmtStart)?.first
+                    if (leadKw != null && leadKw in JS_STATEMENT_START_KEYWORDS) {
+                        advanceStmtBoundary(nextIdx)
+                    }
+                }
+            }
+            continue
+        }
+        // Top-level semicolon
+        if (c == ';' && depth == 0) {
+            prevSigChar = ';'
+            prevIdent = ""
+            i++
+            advanceStmtBoundary(i)
+            continue
+        }
+        // Top-level newline ASI boundary when current statement starts with a statement keyword (e.g. `const a = 1\na + 1`)
+        if (c == '\n' && depth == 0 && prevSigChar != '\u0000' && prevSigChar !in "=,([!&|?:;+-*/%<>") {
+            val nextIdx = skipJsWhitespaceAndComments(raw, i + 1)
+            if (nextIdx < n && raw[nextIdx] !in ".,);:?+-*/%&|^!=<>]}[") {
+                val leadKw = readJsLeadingKeyword(raw, lastStmtStart)?.first
+                if (leadKw != null && leadKw in setOf("var", "let", "const", "return", "throw", "break", "continue", "debugger")) {
+                    advanceStmtBoundary(nextIdx)
+                }
+            }
+            i++
+            continue
+        }
+        if (!c.isWhitespace()) {
+            prevSigChar = c
+            prevIdent = ""
+        }
+        i++
+    }
+    return TopLevelJsScan(
+        hasTopLevelReturn = hasTopReturn,
+        hasMultipleTopLevelStatements = stmtCount > 1,
+        lastStatementStart = lastStmtStart,
+    )
+}
+
+/**
+ * Classifies a JS snippet as a single [EvalScriptKind.Expression] or [EvalScriptKind.Statements]
+ * purely via lexical top-level scanning (never running trial `eval` against the live page).
+ */
+internal fun classifyEvalScript(raw: String): EvalScriptKind {
+    val trimmed = raw.trim()
+    if (trimmed.isEmpty()) return EvalScriptKind.Expression
+    val lead = readJsLeadingKeyword(trimmed, 0)
+    if (lead != null) {
+        val (kw, afterIdx) = lead
+        if (kw in JS_STATEMENT_START_KEYWORDS) {
+            // `function() {}` or `function foo() {}` at top level is a statement/declaration.
+            return EvalScriptKind.Statements
+        }
+        if (kw == "async") {
+            val nextKw = readJsLeadingKeyword(trimmed, afterIdx)?.first
+            if (nextKw == "function") return EvalScriptKind.Statements
+        }
+    }
+    val scan = scanTopLevelJs(trimmed)
+    if (scan.hasTopLevelReturn || scan.hasMultipleTopLevelStatements) {
+        return EvalScriptKind.Statements
+    }
+    return EvalScriptKind.Expression
+}
+
+/**
+ * For multi-statement scripts without an explicit top-level `return`, rewrites the trailing
+ * expression statement into `return (<expr>);` so scripts like `var x = 1; x + 2` return `3`
+ * instead of silently returning `null`. Leaves statement-only endings (`var y = 2;`, `if (...) {}`)
+ * untouched so they never trigger a `SyntaxError`.
+ */
+internal fun injectImplicitReturnIfNeeded(raw: String): String {
+    val trimmed = raw.trim()
+    if (trimmed.isEmpty()) return trimmed
+    val scan = scanTopLevelJs(trimmed)
+    if (scan.hasTopLevelReturn) return trimmed
+    val start = scan.lastStatementStart.coerceIn(0, trimmed.length)
+    val lastRaw = trimmed.substring(start).trim().trimEnd(';').trim()
+    if (lastRaw.isEmpty()) return trimmed
+    if (lastRaw.startsWith("{") || lastRaw.startsWith("}")) return trimmed
+    val lead = readJsLeadingKeyword(lastRaw, 0)
+    if (lead != null) {
+        val (kw, afterIdx) = lead
+        if (kw in JS_STATEMENT_START_KEYWORDS) return trimmed
+        if (kw == "async" && readJsLeadingKeyword(lastRaw, afterIdx)?.first == "function") return trimmed
+    }
+    val prefix = trimmed.substring(0, start)
+    return "${prefix}return ($lastRaw);"
+}
+
+/**
+ * Sniffs common file formats from the leading magic bytes (first 16..64 bytes) of a downloaded file.
+ * Returns `(mimeType, extension)` or `null` when unrecognized.
+ */
+internal fun sniffMagicMimeAndExt(header: ByteArray, length: Int = header.size): Pair<String, String>? {
+    val n = length.coerceAtMost(header.size)
+    if (n < 2) return null
+    fun u(idx: Int): Int = header[idx].toInt() and 0xFF
+    // PNG: 89 50 4E 47 0D 0A 1A 0A
+    if (n >= 8 && u(0) == 0x89 && u(1) == 0x50 && u(2) == 0x4E && u(3) == 0x47 &&
+        u(4) == 0x0D && u(5) == 0x0A && u(6) == 0x1A && u(7) == 0x0A
+    ) return "image/png" to "png"
+    // JPEG: FF D8 FF
+    if (n >= 3 && u(0) == 0xFF && u(1) == 0xD8 && u(2) == 0xFF) return "image/jpeg" to "jpg"
+    // GIF: GIF87a / GIF89a
+    if (n >= 6 && u(0) == 0x47 && u(1) == 0x49 && u(2) == 0x46 && u(3) == 0x38 &&
+        (u(4) == 0x37 || u(4) == 0x39) && u(5) == 0x61
+    ) return "image/gif" to "gif"
+    // WebP: RIFF....WEBP
+    if (n >= 12 && u(0) == 0x52 && u(1) == 0x49 && u(2) == 0x46 && u(3) == 0x46 &&
+        u(8) == 0x57 && u(9) == 0x45 && u(10) == 0x42 && u(11) == 0x50
+    ) return "image/webp" to "webp"
+    // PDF: %PDF-
+    if (n >= 5 && u(0) == 0x25 && u(1) == 0x50 && u(2) == 0x44 && u(3) == 0x46 && u(4) == 0x2D) {
+        return "application/pdf" to "pdf"
+    }
+    // ZIP: PK\x03\x04 or PK\x05\x06
+    if (n >= 4 && u(0) == 0x50 && u(1) == 0x4B &&
+        ((u(2) == 0x03 && u(3) == 0x04) || (u(2) == 0x05 && u(3) == 0x06))
+    ) return "application/zip" to "zip"
+    // GZIP: 1F 8B
+    if (u(0) == 0x1F && u(1) == 0x8B) return "application/gzip" to "gz"
+    // MP4 / ISO BMFF: ....ftyp
+    if (n >= 8 && u(4) == 0x66 && u(5) == 0x74 && u(6) == 0x79 && u(7) == 0x70) {
+        return "video/mp4" to "mp4"
+    }
+    // WebM / EBML: 1A 45 DF A3
+    if (n >= 4 && u(0) == 0x1A && u(1) == 0x45 && u(2) == 0xDF && u(3) == 0xA3) {
+        return "video/webm" to "webm"
+    }
+    // BMP: BM (require >= 14 bytes BMP header to reduce false positives on plain ASCII)
+    if (n >= 14 && u(0) == 0x42 && u(1) == 0x4D && u(6) == 0 && u(7) == 0 && u(8) == 0 && u(9) == 0) {
+        return "image/bmp" to "bmp"
+    }
+    // SVG text sniffing (first 256 bytes)
+    val ascii = String(header, 0, n.coerceAtMost(256), Charsets.UTF_8).trimStart('\uFEFF', ' ', '\t', '\r', '\n')
+    if (ascii.startsWith("<svg", ignoreCase = true) ||
+        (ascii.startsWith("<?xml", ignoreCase = true) && ascii.contains("<svg", ignoreCase = true))
+    ) return "image/svg+xml" to "svg"
+    return null
 }

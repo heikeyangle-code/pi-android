@@ -221,6 +221,16 @@ class HeadlessBrowserCapabilitiesTest {
         val f5 = parseBrowserKeyCombo("F5")
         assertEquals("F5", f5.key)
         assertEquals(116, f5.keyCode)
+
+        val spaceLit = parseBrowserKeyCombo(" ")
+        assertEquals(" ", spaceLit.key)
+        assertEquals("Space", spaceLit.code)
+        assertEquals(32, spaceLit.keyCode)
+
+        val ctrlSpace = parseBrowserKeyCombo("Control+ ")
+        assertEquals(" ", ctrlSpace.key)
+        assertEquals("Space", ctrlSpace.code)
+        assertTrue(ctrlSpace.ctrlKey)
     }
 
     @Test
@@ -294,6 +304,8 @@ class HeadlessBrowserCapabilitiesTest {
         assertEquals(android.view.KeyEvent.KEYCODE_ENTER, mapBrowserKeyToAndroidKeyCode("Enter"))
         assertEquals(android.view.KeyEvent.KEYCODE_ESCAPE, mapBrowserKeyToAndroidKeyCode("Escape"))
         assertEquals(android.view.KeyEvent.KEYCODE_TAB, mapBrowserKeyToAndroidKeyCode("Tab"))
+        assertEquals(android.view.KeyEvent.KEYCODE_SPACE, mapBrowserKeyToAndroidKeyCode("Space"))
+        assertEquals(android.view.KeyEvent.KEYCODE_SPACE, mapBrowserKeyToAndroidKeyCode(" "))
         assertEquals(android.view.KeyEvent.KEYCODE_DPAD_DOWN, mapBrowserKeyToAndroidKeyCode("ArrowDown"))
         assertEquals(android.view.KeyEvent.KEYCODE_A, mapBrowserKeyToAndroidKeyCode("a"))
         assertEquals(android.view.KeyEvent.KEYCODE_Z, mapBrowserKeyToAndroidKeyCode("Z"))
@@ -311,7 +323,7 @@ class HeadlessBrowserCapabilitiesTest {
 
     @Test
     fun buildBrowserRuntimeInitScript_wiresZeroLeakStealthAndFallbackHooks() {
-        // Isolated-world mode: zero window.__pi* globals, native masking, stealth enabled
+        // Isolated-world mode: zero window.__pi* globals, native masking, hardened minimal stealth enabled
         val isolatedStealth = buildBrowserRuntimeInitScript(
             bridgeName = "__piBridge",
             secret = "sec-123",
@@ -323,10 +335,12 @@ class HeadlessBrowserCapabilitiesTest {
         assertTrue(isolatedStealth.contains("\"sec-123\""))
         assertTrue(isolatedStealth.contains("\"pi_ev_sec\""))
         assertTrue(isolatedStealth.contains("maskNative"))
-        assertTrue(isolatedStealth.contains("PluginArray.prototype"))
+        assertFalse(isolatedStealth.contains("fakePlugins"))
         assertTrue(isolatedStealth.contains("'webdriver'"))
         assertTrue(isolatedStealth.contains("Linux x86_64"))
         assertTrue(isolatedStealth.contains("net_resp"))
+        assertTrue(isolatedStealth.contains("text/event-stream"))
+        assertTrue(isolatedStealth.contains("unhandledrejection"))
         assertTrue(isolatedStealth.contains("http_download_intent"))
         assertTrue(isolatedStealth.contains("data_download"))
         assertTrue(isolatedStealth.contains("HTMLAnchorElement.prototype.click"))
@@ -336,7 +350,6 @@ class HeadlessBrowserCapabilitiesTest {
         assertFalse(isolatedStealth.contains("__g_pi_ev_sec"))
         assertTrue(isolatedStealth.contains("\"guardKey\""))
         assertTrue(isolatedStealth.contains("Navigator.prototype"))
-        assertTrue(isolatedStealth.contains("Symbol.iterator"))
 
         val mobileStealth = buildBrowserRuntimeInitScript(
             bridgeName = "__piBridge",
@@ -355,7 +368,6 @@ class HeadlessBrowserCapabilitiesTest {
             eventChannel = null,
         )
         assertFalse(plainScript.contains("'webdriver'"))
-        assertFalse(plainScript.contains("PluginArray.prototype"))
         assertTrue(plainScript.contains("net_resp"))
         assertTrue(plainScript.contains("PIBC"))
     }
@@ -372,6 +384,11 @@ class HeadlessBrowserCapabilitiesTest {
         assertTrue(script.contains("\"world-sec-99\""))
         assertTrue(script.contains("\"pi_ev_99\""))
         assertTrue(script.contains("world_ready"))
+        assertTrue(script.contains("bfcache_restore"))
+        assertTrue(script.contains("readVisualViewport"))
+        assertTrue(script.contains("stableRefIds"))
+        assertTrue(script.contains("elementRect"))
+        assertTrue(script.contains("hideFixedForCapture"))
         assertTrue(script.contains("checkVisibility"))
         assertTrue(script.contains("fillForm"))
         assertTrue(script.contains("smartSettle"))

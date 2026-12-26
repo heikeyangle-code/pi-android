@@ -3,6 +3,7 @@ package app.pi.ui.browser
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
+import android.view.TextureView
 import android.view.ViewGroup
 import android.widget.FrameLayout
 import androidx.compose.animation.AnimatedVisibility
@@ -11,13 +12,19 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -39,6 +46,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.pi.bridge.BrowserDisplayMode
@@ -47,9 +55,11 @@ import app.pi.bridge.BrowserSearchEngine
 import app.pi.bridge.BrowserUiState
 import app.pi.bridge.DeviceCapabilityStore
 import app.pi.bridge.HeadlessBrowserEngine
+import app.pi.bridge.shouldUseFloatingWatchMirror
 import app.pi.i18n.tr
 import app.pi.ui.components.PiHaptic
 import app.pi.ui.components.PiIcons
+import app.pi.ui.components.PiType
 import app.pi.ui.components.piClickable
 import app.pi.ui.theme.PiMotion
 import app.pi.ui.theme.PiPredictiveBackHandler
@@ -62,8 +72,9 @@ import kotlinx.coroutines.delay
  *  - Syncs persisted display mode, Touch-to-Takeover, and default search engine on start.
  *  - Shows a single magnetic edge-docked bubble when background/minimized tabs are alive on Chat
  *    (or anywhere when AI requests user login/CAPTCHA assistance).
- *  - Switches cleanly between `Floating` (draggable/resizable PiP) and `FullScreen` via a single
- *    `movableContentOf` WebView slot with zero page reload.
+ *  - Uses a zero-copy GPU VirtualDisplay -> TextureView watch mirror while floating and observing
+ *    AI so dragging/resizing the floating window NEVER distorts AI viewport coordinates, and
+ *    switches seamlessly to a live interactive `movableContentOf` WebView on tap/takeover/FullScreen.
  *  - Hosts native zero-DOM AI cursor/highlight overlay, live timeline, Find-in-Page, Downloads
  *    Manager, DevTools Lite, Search Engine picker, and HTML5 full-screen video overlay.
  */
@@ -162,7 +173,7 @@ private fun ActiveBrowserOverlay(
     val activeTab = uiState.activeTab
     val pendingReq = uiState.pendingUserRequest
 
-    var urlDraft by remember(activeTab?.id, activeTab?.url) {
+    var urlDraft by remember(activeTab?.id) {
         mutableStateOf(activeTab?.url.orEmpty())
     }
     var urlFocused by remember { mutableStateOf(false) }
@@ -190,9 +201,25 @@ private fun ActiveBrowserOverlay(
     var floatingOffsetXDp by remember { mutableFloatStateOf(14f) }
     var floatingOffsetYDp by remember { mutableFloatStateOf(96f) }
 
+    val useWatchMirror = activeTab != null && shouldUseFloatingWatchMirror(
+        overlayMode = uiState.overlayMode,
+        hasHardwareVirtualDisplay = activeTab.hardware,
+        userTakeover = uiState.userTakeover,
+        hasPendingUserRequest = pendingReq != null,
+        userOpened = activeTab.userOpened,
+    )
+
     LaunchedEffect(activeTab?.url, urlFocused) {
         if (!urlFocused) {
             urlDraft = activeTab?.url.orEmpty()
+        }
+    }
+
+    LaunchedEffect(activeTab?.id, uiState.overlayMode, floatingWidthDp, floatingHeightDp, useWatchMirror) {
+        val tabId = activeTab?.id ?: return@LaunchedEffect
+        if (!useWatchMirror) {
+            delay(150L)
+            HeadlessBrowserEngine.refreshHeadedViewport(tabId)
         }
     }
 
@@ -289,6 +316,7 @@ private fun ActiveBrowserOverlay(
     }
 
     val currentUiState by rememberUpdatedState(uiState)
+    val currentUseWatchMirror by rememberUpdatedState(useWatchMirror)
     val currentOnWebTouch by rememberUpdatedState { sessionId: String ->
         if (urlFocused) {
             focusManager.clearFocus(force = true)
@@ -297,21 +325,37 @@ private fun ActiveBrowserOverlay(
         }
         HeadlessBrowserEngine.onUserTouchWebView(sessionId)
     }
+    val currentOnWatchMirrorTap by rememberUpdatedState {
+        focusManager.clearFocus(force = true)
+        keyboardController?.hide()
+        HeadlessBrowserEngine.setUserTakeover(true)
+    }
 
-    // Single live WebView + Zero-DOM AI visual overlay moved intact across Floating <-> FullScreen
+    // Single viewport slot: zero-copy GPU watch mirror while floating & observing AI;
+    // live interactive movableContentOf WebView on takeover, user-opened tab, or FullScreen.
     val webViewSlot = remember(activeTab?.id, activity) {
         movableContentOf {
             if (activeTab != null) {
-                Box(modifier = Modifier.fillMaxSize()) {
-                    BrowserWebViewSlot(
+                if (currentUseWatchMirror) {
+                    BrowserWatchMirrorSlot(
                         sessionId = activeTab.id,
-                        activity = activity,
-                        onUserTouch = { currentOnWebTouch(activeTab.id) },
-                    )
-                    BrowserAgentVisualOverlay(
+                        viewportWidth = activeTab.width,
+                        viewportHeight = activeTab.height,
                         uiState = currentUiState,
-                        sessionId = activeTab.id,
+                        onTapToTakeOver = { currentOnWatchMirrorTap() },
                     )
+                } else {
+                    Box(modifier = Modifier.fillMaxSize()) {
+                        BrowserWebViewSlot(
+                            sessionId = activeTab.id,
+                            activity = activity,
+                            onUserTouch = { currentOnWebTouch(activeTab.id) },
+                        )
+                        BrowserAgentVisualOverlay(
+                            uiState = currentUiState,
+                            sessionId = activeTab.id,
+                        )
+                    }
                 }
             }
         }
@@ -474,6 +518,75 @@ private fun ActiveBrowserOverlay(
             },
             onDismiss = { searchEngineSheetOpen = false },
         )
+    }
+}
+
+@Composable
+private fun BrowserWatchMirrorSlot(
+    sessionId: String,
+    viewportWidth: Int,
+    viewportHeight: Int,
+    uiState: BrowserUiState,
+    onTapToTakeOver: () -> Unit,
+) {
+    val context = LocalContext.current
+    val currentOnTap by rememberUpdatedState(onTapToTakeOver)
+    val aspect = remember(viewportWidth, viewportHeight) {
+        val w = viewportWidth.coerceAtLeast(1).toFloat()
+        val h = viewportHeight.coerceAtLeast(1).toFloat()
+        (w / h).coerceIn(0.4f, 3.0f)
+    }
+
+    key(sessionId) {
+        val textureView = remember(sessionId) {
+            TextureView(context).apply {
+                isOpaque = true
+            }
+        }
+        DisposableEffect(sessionId, textureView) {
+            HeadlessBrowserEngine.attachSessionToWatchMirror(sessionId, textureView)
+            onDispose {
+                HeadlessBrowserEngine.detachSessionFromWatchMirror(sessionId, textureView)
+            }
+        }
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(MaterialTheme.colorScheme.surfaceContainerLowest)
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = { currentOnTap() },
+                ),
+            contentAlignment = Alignment.Center,
+        ) {
+            Box(modifier = Modifier.aspectRatio(aspect)) {
+                AndroidView(
+                    factory = { textureView },
+                    modifier = Modifier.fillMaxSize(),
+                )
+                BrowserAgentVisualOverlay(
+                    uiState = uiState,
+                    sessionId = sessionId,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(8.dp)
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(Color.Black.copy(alpha = 0.56f))
+                    .padding(horizontal = 8.dp, vertical = 3.dp),
+            ) {
+                Text(
+                    text = tr("观战 · 点击接管", "Watching · Tap to control"),
+                    style = PiType.label.copy(fontSize = 10.sp),
+                    color = Color.White.copy(alpha = 0.92f),
+                    maxLines = 1,
+                )
+            }
+        }
     }
 }
 

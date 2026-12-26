@@ -136,12 +136,12 @@ internal fun BrowserAgentVisualOverlay(
 
     val ev = visibleEvent
     val targetNormX = if (ev != null && ev.viewportWidth > 0f) {
-        (ev.vpX / ev.viewportWidth).coerceIn(0.02f, 0.98f)
+        ((ev.vpX - ev.vvpOffsetX) / ev.viewportWidth).coerceIn(0.02f, 0.98f)
     } else {
         0.5f
     }
     val targetNormY = if (ev != null && ev.viewportHeight > 0f) {
-        (ev.vpY / ev.viewportHeight).coerceIn(0.02f, 0.98f)
+        ((ev.vpY - ev.vvpOffsetY) / ev.viewportHeight).coerceIn(0.02f, 0.98f)
     } else {
         0.5f
     }
@@ -182,8 +182,8 @@ internal fun BrowserAgentVisualOverlay(
 
                 // 2. Target bounding box highlight (when element rect is known).
                 if (ev.rectWidth > 1f && ev.rectHeight > 1f) {
-                    val left = (ev.rectLeft / vw) * size.width
-                    val top = (ev.rectTop / vh) * size.height
+                    val left = ((ev.rectLeft - ev.vvpOffsetX) / vw) * size.width
+                    val top = ((ev.rectTop - ev.vvpOffsetY) / vh) * size.height
                     val w = ((ev.rectWidth / vw) * size.width).coerceAtLeast(8.dp.toPx())
                     val h = ((ev.rectHeight / vh) * size.height).coerceAtLeast(8.dp.toPx())
                     val radius = CornerRadius(6.dp.toPx(), 6.dp.toPx())

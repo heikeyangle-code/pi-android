@@ -1150,7 +1150,11 @@ internal fun BrowserStatusStrip(
                             tint = palette.accent,
                         )
                         Text(
-                            text = tr("已暂停 AI · 正在人工接管", "AI paused · You have control"),
+                            text = if (uiState.aiWaitingOnTakeover) {
+                                tr("AI 等待中 · 操作完点击「交还 AI」继续", "AI waiting · Tap Hand back to resume")
+                            } else {
+                                tr("已暂停 AI · 正在人工接管", "AI paused · You have control")
+                            },
                             style = PiType.label.copy(fontWeight = FontWeight.Medium),
                             color = palette.text,
                             modifier = Modifier.weight(1f),
@@ -1248,8 +1252,11 @@ internal fun BrowserPermissionBanner(
         } else {
             prompt.resources.joinToString(" / ") { res ->
                 when {
-                    res.contains("VIDEO", ignoreCase = true) -> tr("摄像头", "Camera")
-                    res.contains("AUDIO", ignoreCase = true) -> tr("麦克风", "Microphone")
+                    res.equals("camera", ignoreCase = true) || res.contains("VIDEO", ignoreCase = true) -> tr("摄像头", "Camera")
+                    res.equals("microphone", ignoreCase = true) || res.contains("AUDIO", ignoreCase = true) -> tr("麦克风", "Microphone")
+                    res.equals("drm", ignoreCase = true) || res.contains("PROTECTED_MEDIA", ignoreCase = true) -> tr("受保护媒体 (DRM)", "Protected media (DRM)")
+                    res.equals("midi", ignoreCase = true) || res.contains("MIDI", ignoreCase = true) -> tr("MIDI 设备", "MIDI device")
+                    res.equals("location", ignoreCase = true) -> tr("位置信息", "Location")
                     else -> res.substringAfterLast('.')
                 }
             }.ifBlank { tr("设备权限", "Device access") }

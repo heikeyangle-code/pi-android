@@ -797,6 +797,11 @@ class DeviceBridgeRouter(
                     val closed = HeadlessBrowserEngine.closeAllSessions()
                     BridgeHttpResponse.okRaw(JSONObject().put("closed", closed))
                 }
+                "/app/browser/abort" -> {
+                    val sid = optNullableString(params, "sessionId")
+                    val abortedCount = HeadlessBrowserEngine.abortActiveOperations(sid)
+                    BridgeHttpResponse.okRaw(JSONObject().put("aborted", abortedCount))
+                }
 
                 // --- Shizuku Official UserService (uid=2000 / root) ---
                 "/app/shizuku/status" -> BridgeHttpResponse.okRaw(DeviceShizuku.status(context))
@@ -1035,6 +1040,7 @@ class DeviceBridgeRouter(
             "/app/browser/freeze",
             "/app/browser/session_switch",
             "/app/browser/close_all",
+            "/app/browser/abort",
             "/app/shizuku/status",
             "/app/shizuku/exec",
             "/app/shizuku/packages",

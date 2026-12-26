@@ -13,12 +13,15 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedOutputStream
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URI
 import java.net.URL
 import java.net.URLDecoder
+import java.security.SecureRandom
+import java.security.cert.X509Certificate
 import java.util.Base64
 import java.util.Locale
 import java.util.UUID
@@ -26,6 +29,11 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
+import javax.net.ssl.HostnameVerifier
+import javax.net.ssl.HttpsURLConnection
+import javax.net.ssl.SSLContext
+import javax.net.ssl.TrustManager
+import javax.net.ssl.X509TrustManager
 
 /**
  * Unified AI-first streaming download & file-upload subsystem for [HeadlessBrowserEngine]:
@@ -202,36 +210,38 @@ internal fun computeSafeMaxDownloadBytes(targetDir: File?): Long {
     }.getOrDefault(2L * 1024L * 1024L * 1024L)
 }
 
+internal fun extractFilenameFromContentDisposition(contentDisposition: String?): String? {
+    if (contentDisposition.isNullOrBlank()) return null
+    // RFC 5987 filename*=UTF-8''... takes precedence over filename="..."
+    val extMatch = Regex("""filename\*\s*=\s*(?:[^']*'[^']*')([^;\r\n]+)""", RegexOption.IGNORE_CASE)
+        .find(contentDisposition)
+    if (extMatch != null) {
+        val encoded = extMatch.groupValues[1].trim().trim('"', '\'')
+        val decoded = runCatching { URLDecoder.decode(encoded, "UTF-8") }.getOrDefault(encoded)
+        if (decoded.isNotBlank()) return decoded
+    }
+    val quotedMatch = Regex("""filename\s*=\s*"([^"\r\n]+)"""", RegexOption.IGNORE_CASE)
+        .find(contentDisposition)
+    if (quotedMatch != null) {
+        val v = quotedMatch.groupValues[1].trim()
+        if (v.isNotBlank()) return v
+    }
+    val bareMatch = Regex("""filename\s*=\s*([^;\r\n]+)""", RegexOption.IGNORE_CASE)
+        .find(contentDisposition)
+    if (bareMatch != null) {
+        val v = bareMatch.groupValues[1].trim().trim('"', '\'')
+        if (v.isNotBlank()) return v
+    }
+    return null
+}
+
 internal fun inferDownloadFilename(
     url: String,
     contentDisposition: String?,
     mimeType: String?,
     fallbackPrefix: String = "download",
 ): String {
-    var candidate: String? = null
-    if (!contentDisposition.isNullOrBlank()) {
-        // RFC 5987 filename*=UTF-8''... takes precedence over filename="..."
-        val extMatch = Regex("""filename\*\s*=\s*(?:[^']*'[^']*')([^;\r\n]+)""", RegexOption.IGNORE_CASE)
-            .find(contentDisposition)
-        if (extMatch != null) {
-            val encoded = extMatch.groupValues[1].trim().trim('"', '\'')
-            candidate = runCatching { URLDecoder.decode(encoded, "UTF-8") }.getOrDefault(encoded)
-        }
-        if (candidate.isNullOrBlank()) {
-            val quotedMatch = Regex("""filename\s*=\s*"([^"\r\n]+)"""", RegexOption.IGNORE_CASE)
-                .find(contentDisposition)
-            if (quotedMatch != null) {
-                candidate = quotedMatch.groupValues[1].trim()
-            }
-        }
-        if (candidate.isNullOrBlank()) {
-            val bareMatch = Regex("""filename\s*=\s*([^;\r\n]+)""", RegexOption.IGNORE_CASE)
-                .find(contentDisposition)
-            if (bareMatch != null) {
-                candidate = bareMatch.groupValues[1].trim().trim('"', '\'')
-            }
-        }
-    }
+    var candidate: String? = extractFilenameFromContentDisposition(contentDisposition)
     if (candidate.isNullOrBlank() && !url.startsWith("data:", ignoreCase = true) && !url.startsWith("blob:", ignoreCase = true)) {
         val rawPath = runCatching { URI(url).rawPath }.getOrNull().orEmpty()
         val lastSeg = rawPath.substringAfterLast('/').trim()
@@ -567,15 +577,18 @@ internal fun HeadlessBrowserEngine.onWebViewDownloadTriggered(
     if (!isAllowedDownloadScheme(url)) return
 
     if (url.startsWith("blob:", ignoreCase = true)) {
-        val suggested = inferDownloadFilename(url, contentDisposition, mimeType, fallbackPrefix = "blob")
+        val cdName = extractFilenameFromContentDisposition(contentDisposition).orEmpty()
+        val cleanMime = mimeType?.substringBefore(';')?.trim()
+            ?.takeIf { it.isNotEmpty() && it != "*/*" && !it.equals("text/plain", ignoreCase = true) }
+            .orEmpty()
         if (!session.destroyed && !session.renderProcessGone) {
             callAgentOpFireAndForget(
                 session,
                 "fetchBlob",
                 JSONObject()
                     .put("url", url)
-                    .put("filename", suggested)
-                    .put("mimeType", mimeType.orEmpty()),
+                    .put("filename", cdName)
+                    .put("mimeType", cleanMime),
             )
         }
         return
@@ -589,6 +602,7 @@ internal fun HeadlessBrowserEngine.onWebViewDownloadTriggered(
     )
     val requestCwd = pendingTarget?.requestCwd ?: session.requestCwd
 
+    val hasExplicitCdName = !extractFilenameFromContentDisposition(contentDisposition).isNullOrBlank()
     val suggestedName = inferDownloadFilename(url, contentDisposition, mimeType)
     val effectiveMime = mimeType?.substringBefore(';')?.trim()
         ?.takeIf { it.isNotEmpty() && it != "*/*" }
@@ -601,6 +615,10 @@ internal fun HeadlessBrowserEngine.onWebViewDownloadTriggered(
         filename = suggestedName,
         mimeType = effectiveMime,
         target = "workspace",
+        explicitOutputPath = explicitOutputPath,
+        alsoExportToPublic = saveToPublic,
+        downloadRequestCwd = requestCwd,
+        autoGeneratedName = !hasExplicitCdName,
     )
     recordDownload(session, record)
 
@@ -692,13 +710,21 @@ internal fun HeadlessBrowserEngine.onBlobStreamStart(
     val totalBytes = msg.optLong("totalBytes", -1L)
     val existingRecordId = msg.optString("recordId").trim().takeIf { it.isNotEmpty() }
 
-    val pendingTarget = consumePendingDownloadTarget(session)
-    val explicitOutputPath = pendingTarget?.outputPath
-    val saveToPublic = shouldSaveDownloadToPublicDir(
-        explicitSaveToPublic = pendingTarget?.saveToPublicDownload,
-        explicitOutputPath = explicitOutputPath,
-    )
-    val requestCwd = pendingTarget?.requestCwd ?: session.requestCwd
+    val existingRecord = existingRecordId?.let { findDownloadRecordById(it) }
+    val pendingTarget = if (existingRecord == null) consumePendingDownloadTarget(session) else null
+    val explicitOutputPath = pendingTarget?.outputPath ?: existingRecord?.explicitOutputPath
+    val saveToPublic = if (existingRecord != null) {
+        existingRecord.alsoExportToPublic || shouldSaveDownloadToPublicDir(
+            explicitSaveToPublic = pendingTarget?.saveToPublicDownload,
+            explicitOutputPath = explicitOutputPath,
+        )
+    } else {
+        shouldSaveDownloadToPublicDir(
+            explicitSaveToPublic = pendingTarget?.saveToPublicDownload,
+            explicitOutputPath = explicitOutputPath,
+        )
+    }
+    val requestCwd = pendingTarget?.requestCwd ?: existingRecord?.downloadRequestCwd ?: session.requestCwd
 
     val safeName = inferDownloadFilename(
         url = url,
@@ -712,7 +738,7 @@ internal fun HeadlessBrowserEngine.onBlobStreamStart(
         rawMime
     }
 
-    val record = existingRecordId?.let { findDownloadRecordById(it) } ?: BrowserDownloadRecord(
+    val record = existingRecord ?: BrowserDownloadRecord(
         id = "dl_${UUID.randomUUID().toString().replace("-", "").take(8)}",
         sessionId = session.id,
         url = url,
@@ -720,15 +746,22 @@ internal fun HeadlessBrowserEngine.onBlobStreamStart(
         mimeType = effectiveMime,
         totalBytes = totalBytes,
         target = "workspace",
+        explicitOutputPath = explicitOutputPath,
+        alsoExportToPublic = saveToPublic,
+        downloadRequestCwd = requestCwd,
+        autoGeneratedName = rawName.isEmpty(),
     ).also { rec ->
         rec.activeTransferId = transferId
         recordDownload(session, rec)
     }
 
-    if (existingRecordId != null) {
+    if (existingRecord != null) {
         record.activeTransferId = transferId
         if (totalBytes > 0L) record.totalBytes = totalBytes
-        if (rawName.isNotEmpty()) record.filename = safeName
+        if (rawName.isNotEmpty()) {
+            record.filename = safeName
+            record.autoGeneratedName = false
+        }
         if (effectiveMime != "application/octet-stream") record.mimeType = effectiveMime
         record.bytes = 0L
         record.status = "downloading"
@@ -870,6 +903,38 @@ private fun HeadlessBrowserEngine.failBlobStream(
     }
 }
 
+/**
+ * Inspects the magic bytes of a completed download and corrects mismatched generic MIME/extensions
+ * (such as Chromium WebView guessing `text/plain` -> `blob_xxx.txt` for an actual PNG image).
+ */
+private fun maybeFixDownloadByMagicBytes(record: BrowserDownloadRecord, file: File): File {
+    if (!file.isFile || file.length() <= 0L) return file
+    val header = ByteArray(256)
+    val n = runCatching {
+        FileInputStream(file).use { it.read(header) }
+    }.getOrDefault(0)
+    if (n <= 0) return file
+    val (sniffedMime, sniffedExt) = sniffMagicMimeAndExt(header, n) ?: return file
+    val curExt = file.extension.lowercase(Locale.US)
+    val genericExt = curExt.isEmpty() || curExt == "txt" || curExt == "bin" || curExt == "dat" || curExt == "tmp"
+    val genericMime = record.mimeType.isBlank() ||
+        record.mimeType.equals("application/octet-stream", ignoreCase = true) ||
+        record.mimeType.equals("text/plain", ignoreCase = true)
+    if (genericMime || (record.autoGeneratedName && curExt != sniffedExt)) {
+        record.mimeType = sniffedMime
+    }
+    if (record.explicitOutputPath.isNullOrBlank() && (record.autoGeneratedName || genericExt) && curExt != sniffedExt) {
+        val parent = file.parentFile ?: return file
+        val base = file.nameWithoutExtension.ifBlank { "download" }
+        val target = resolveUniqueDownloadFile(parent, "$base.$sniffedExt")
+        if (file.renameTo(target)) {
+            record.filename = target.name
+            return target
+        }
+    }
+    return file
+}
+
 internal fun HeadlessBrowserEngine.onBlobStreamEnd(
     appContext: Context,
     session: BrowserSession,
@@ -888,7 +953,7 @@ internal fun HeadlessBrowserEngine.onBlobStreamEnd(
                 runCatching { if (stream.partFile.exists()) stream.partFile.delete() }
                 return@execute
             }
-            val finalFile = stream.targetFile
+            var finalFile = stream.targetFile
             if (!stream.partFile.renameTo(finalFile)) {
                 stream.partFile.inputStream().use { inp ->
                     BufferedOutputStream(FileOutputStream(finalFile), FILE_BUFFER_BYTES).use { out ->
@@ -897,6 +962,7 @@ internal fun HeadlessBrowserEngine.onBlobStreamEnd(
                 }
                 runCatching { stream.partFile.delete() }
             }
+            finalFile = maybeFixDownloadByMagicBytes(record, finalFile)
             val finalSize = finalFile.length()
             record.bytes = finalSize
             if (record.totalBytes <= 0L) record.totalBytes = finalSize
@@ -1060,7 +1126,7 @@ private fun HeadlessBrowserEngine.commitBytesToRecord(
     alsoExportToPublic: Boolean,
 ) {
     MediaPathResolver.withRequestCwd(appContext, requestCwd) {
-        val outFile = if (!explicitOutputPath.isNullOrBlank()) {
+        var outFile = if (!explicitOutputPath.isNullOrBlank()) {
             MediaPathResolver.resolveOutputFile(appContext, explicitOutputPath, record.filename)
         } else {
             val dlDir = MediaPathResolver.resolveOutputDir(appContext, null, "downloads")
@@ -1082,6 +1148,7 @@ private fun HeadlessBrowserEngine.commitBytesToRecord(
             runCatching { if (partFile.exists()) partFile.delete() }
             throw t
         }
+        outFile = maybeFixDownloadByMagicBytes(record, outFile)
         val size = outFile.length()
         record.bytes = size
         record.totalBytes = size
@@ -1123,6 +1190,25 @@ private fun persistResponseCookies(cm: android.webkit.CookieManager, url: String
         }
         cm.flush()
     }
+}
+
+private fun urlOriginKey(rawUrl: String): String = runCatching {
+    val u = URL(rawUrl)
+    val port = if (u.port > 0) u.port else u.defaultPort
+    "${u.protocol.lowercase(Locale.US)}://${u.host.lowercase(Locale.US)}:$port"
+}.getOrDefault("")
+
+private val permissiveSslContext: SSLContext? by lazy {
+    runCatching {
+        val trustAll = arrayOf<TrustManager>(
+            object : X509TrustManager {
+                override fun checkClientTrusted(chain: Array<X509Certificate>?, authType: String?) = Unit
+                override fun checkServerTrusted(chain: Array<X509Certificate>?, authType: String?) = Unit
+                override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
+            },
+        )
+        SSLContext.getInstance("TLS").apply { init(null, trustAll, SecureRandom()) }
+    }.getOrNull()
 }
 
 private fun HeadlessBrowserEngine.triggerInPageFetchFallback(
@@ -1178,6 +1264,7 @@ private fun HeadlessBrowserEngine.executeDownloadToRecord(
         }
 
         var currentUrl = record.url
+        val initialOrigin = urlOriginKey(currentUrl)
         var conn: HttpURLConnection? = null
         val cm = session.cookieManager()
         val extraHeadersSnapshot = HashMap(session.extraHeaders)
@@ -1189,17 +1276,28 @@ private fun HeadlessBrowserEngine.executeDownloadToRecord(
             ) {
                 throw IOException("拒绝重定向到非 HTTP(S) 协议：$currentUrl")
             }
-            val c = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
+            val parsedUrl = URL(currentUrl)
+            val sameOriginAsInitial = initialOrigin.isNotEmpty() && urlOriginKey(currentUrl) == initialOrigin
+            val c = (parsedUrl.openConnection() as HttpURLConnection).apply {
                 instanceFollowRedirects = false
                 connectTimeout = DOWNLOAD_CONNECT_TIMEOUT_MS
                 readTimeout = DOWNLOAD_READ_TIMEOUT_MS
                 requestMethod = "GET"
+                if (this is HttpsURLConnection && (session.ignoreHttpsErrors || isLocalDevHttpsHost(parsedUrl.host))) {
+                    permissiveSslContext?.let { ctx ->
+                        sslSocketFactory = ctx.socketFactory
+                        hostnameVerifier = HostnameVerifier { _, _ -> true }
+                    }
+                }
                 if (!userAgent.isNullOrBlank()) setRequestProperty("User-Agent", userAgent)
                 if (!referer.isNullOrBlank()) setRequestProperty("Referer", referer)
                 for ((hk, hv) in extraHeadersSnapshot) {
-                    if (hk.isNotBlank() && !hk.equals("Cookie", ignoreCase = true)) {
-                        setRequestProperty(hk, hv)
-                    }
+                    if (hk.isBlank() || hk.equals("Cookie", ignoreCase = true)) continue
+                    val isSensitive = hk.equals("Authorization", ignoreCase = true) ||
+                        hk.equals("Proxy-Authorization", ignoreCase = true) ||
+                        hk.equals("X-Api-Key", ignoreCase = true)
+                    if (isSensitive && !sameOriginAsInitial) continue
+                    setRequestProperty(hk, hv)
                 }
                 val cookieHeader = runCatching { cm.getCookie(currentUrl) }.getOrNull()
                 if (!cookieHeader.isNullOrBlank()) setRequestProperty("Cookie", cookieHeader)
@@ -1212,7 +1310,7 @@ private fun HeadlessBrowserEngine.executeDownloadToRecord(
                 c.disconnect()
                 record.activeConnection = null
                 if (loc.isEmpty()) throw IOException("重定向缺少 Location 头（HTTP $code）。")
-                currentUrl = URL(URL(currentUrl), loc).toString()
+                currentUrl = URL(parsedUrl, loc).toString()
                 hops++
                 continue
             }
@@ -1239,6 +1337,9 @@ private fun HeadlessBrowserEngine.executeDownloadToRecord(
                 record.mimeType = serverMime
             }
             if (!serverDisposition.isNullOrBlank() || currentUrl != record.url) {
+                if (!extractFilenameFromContentDisposition(serverDisposition).isNullOrBlank()) {
+                    record.autoGeneratedName = false
+                }
                 record.filename = inferDownloadFilename(currentUrl, serverDisposition, record.mimeType)
             }
             val expectedLen = activeConn.contentLengthLong
@@ -1248,7 +1349,7 @@ private fun HeadlessBrowserEngine.executeDownloadToRecord(
 
             // Resolve final destination upfront so we stream directly to `.part` on the target filesystem
             // with zero temp-cache double-copy!
-            val (outFile, maxBytes) = MediaPathResolver.withRequestCwd(appContext, requestCwd) {
+            val (destFile, maxBytes) = MediaPathResolver.withRequestCwd(appContext, requestCwd) {
                 val dest = if (!explicitOutputPath.isNullOrBlank()) {
                     MediaPathResolver.resolveOutputFile(appContext, explicitOutputPath, record.filename)
                 } else {
@@ -1258,6 +1359,7 @@ private fun HeadlessBrowserEngine.executeDownloadToRecord(
                 dest.parentFile?.mkdirs()
                 dest to computeSafeMaxDownloadBytes(dest.parentFile)
             }
+            var outFile = destFile
             if (expectedLen > 0L && expectedLen > maxBytes) {
                 throw IOException("文件大小（${expectedLen / (1024 * 1024)} MB）超过当前可用空间安全上限（${maxBytes / (1024 * 1024)} MB）。")
             }
@@ -1307,6 +1409,7 @@ private fun HeadlessBrowserEngine.executeDownloadToRecord(
             }
             partFile = null
 
+            outFile = maybeFixDownloadByMagicBytes(record, outFile)
             val finalSize = outFile.length()
             record.bytes = finalSize
             if (record.totalBytes <= 0L) record.totalBytes = finalSize
@@ -1401,7 +1504,7 @@ internal fun HeadlessBrowserEngine.downloadImpl(context: Context, spec: JSONObje
                     "fetchBlob",
                     JSONObject()
                         .put("url", rawUrl)
-                        .put("filename", suggestedName)
+                        .put("filename", "")
                         .put("mimeType", ""),
                 )
             }
@@ -1437,6 +1540,10 @@ internal fun HeadlessBrowserEngine.downloadImpl(context: Context, spec: JSONObje
             filename = suggestedName,
             mimeType = AppFileExport.mimeTypeForFileName(suggestedName),
             target = "workspace",
+            explicitOutputPath = outputPath,
+            alsoExportToPublic = saveToPublic,
+            downloadRequestCwd = requestCwd,
+            autoGeneratedName = true,
         )
         recordDownload(session, record)
         val referer = session.currentUrl.takeIf { it.startsWith("http://", true) || it.startsWith("https://", true) }
@@ -1650,7 +1757,7 @@ internal fun HeadlessBrowserEngine.uploadImpl(context: Context, spec: JSONObject
     session.pendingUploadConsumedLatch.set(consumedLatch)
 
     return try {
-        withSessionLock(session, actionLabel = "正在上传文件…") {
+        withSessionLock(session, actionLabel = "正在上传文件…", guardPageChangeDuringTakeover = true) {
             val beforeUrl = session.currentUrl
             val beforeTitle = session.title
             val beforeDialogs = synchronized(session.dialogLog) { session.dialogLog.size }
@@ -1675,11 +1782,10 @@ internal fun HeadlessBrowserEngine.uploadImpl(context: Context, spec: JSONObject
                     session = session,
                     vpX = prep.optDouble("topX", 40.0),
                     vpY = prep.optDouble("topY", 40.0),
-                    viewportWidth = prep.optDouble("vw", session.width.toDouble()).coerceAtLeast(1.0),
-                    viewportHeight = prep.optDouble("vh", session.height.toDouble()).coerceAtLeast(1.0),
-                    vpOffsetX = prep.optDouble("vpOffsetX", 0.0),
-                    vpOffsetY = prep.optDouble("vpOffsetY", 0.0),
-                    vpScale = prep.optDouble("vpScale", 1.0),
+                    viewportWidth = prep.optDouble("vvpW", prep.optDouble("vw", session.width.toDouble())).coerceAtLeast(1.0),
+                    viewportHeight = prep.optDouble("vvpH", prep.optDouble("vh", session.height.toDouble())).coerceAtLeast(1.0),
+                    vpOffsetX = prep.optDouble("vvpOffX", prep.optDouble("vpOffsetX", 0.0)),
+                    vpOffsetY = prep.optDouble("vvpOffY", prep.optDouble("vpOffsetY", 0.0)),
                 )
             }
 
@@ -1695,8 +1801,10 @@ internal fun HeadlessBrowserEngine.uploadImpl(context: Context, spec: JSONObject
                     label = "${resolvedUris.size} file(s)",
                     vpX = prep.optDouble("topX", 40.0),
                     vpY = prep.optDouble("topY", 40.0),
-                    vpW = prep.optDouble("vw", session.width.toDouble()),
-                    vpH = prep.optDouble("vh", session.height.toDouble()),
+                    vpW = prep.optDouble("vvpW", prep.optDouble("vw", session.width.toDouble())),
+                    vpH = prep.optDouble("vvpH", prep.optDouble("vh", session.height.toDouble())),
+                    vvpOffX = prep.optDouble("vvpOffX", prep.optDouble("vpOffsetX", 0.0)),
+                    vvpOffY = prep.optDouble("vvpOffY", prep.optDouble("vpOffsetY", 0.0)),
                 )
                 tapPrepared(prep)
                 consumed = consumedLatch.await(1_800L, TimeUnit.MILLISECONDS)

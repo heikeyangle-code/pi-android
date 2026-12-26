@@ -16,18 +16,6 @@
  */
 ((cfg) => {
   'use strict';
-  // Guard key is independent from eventChannel so page scripts inspecting document keys cannot discover EVENT_CH.
-  const guardKey = cfg.guardKey
-    ? String(cfg.guardKey)
-    : (cfg.eventChannel ? ('__g_' + Math.random().toString(36).slice(2) + Date.now().toString(36)) : '__piRuntimeInstalled');
-  const guardHost = cfg.eventChannel ? document : window;
-  if (guardHost[guardKey]) return;
-  try {
-    Object.defineProperty(guardHost, guardKey, { value: true, configurable: true, enumerable: false });
-  } catch (_) {
-    guardHost[guardKey] = true;
-  }
-
   const SECRET = String(cfg.secret || '');
   const BRIDGE = String(cfg.bridgeName || '__piBrowserMsg');
   const EVENT_CH = cfg.eventChannel ? String(cfg.eventChannel) : '';
@@ -35,6 +23,17 @@
   const BINARY = Boolean(cfg.binary) && !EVENT_CH;
   const STEALTH = Boolean(cfg.stealth);
   const DESKTOP = cfg.desktop !== false;
+  const GUARD_KEY = cfg.guardKey ? String(cfg.guardKey) : '';
+
+  // In isolated-world mode DOCUMENT_START runs exactly once per document — leave ZERO own properties
+  // on document/window (Object.getOwnPropertyNames(document/window) stays completely untouched).
+  if (!EVENT_CH && typeof Symbol === 'function') {
+    const guardSym = Symbol.for(GUARD_KEY || '__rt_init__');
+    if (document && document[guardSym]) return;
+    try {
+      if (document) Object.defineProperty(document, guardSym, { value: true, configurable: true, enumerable: false });
+    } catch (_) {}
+  }
 
   // Snapshot native primitives at document_start before page scripts can monkey-patch them.
   const OrigCustomEvent = typeof CustomEvent === 'function' ? CustomEvent : null;
@@ -61,6 +60,9 @@
 
   const maskNative = (fn, name) => {
     if (typeof fn === 'function') {
+      try {
+        if (name) Object.defineProperty(fn, 'name', { value: name, configurable: true });
+      } catch (_) {}
       nativeToStringMap.set(fn, 'function ' + (name || '') + '() { [native code] }');
     }
     return fn;
@@ -109,7 +111,7 @@
   };
 
   /*__PI_STEALTH_START__*/
-  // ------------------------------------------------ Hardened Stealth Patches ----
+  // ------------------------------------------------ Minimal Self-Consistent Stealth ----
   if (STEALTH) {
     const platformStr = DESKTOP ? 'Linux x86_64' : 'Linux armv8l';
     const maxTouch = DESKTOP ? 0 : 5;
@@ -128,15 +130,16 @@
         Object.defineProperty(navigator, prop, desc);
       } catch (_) {}
     };
-    defineNavGetter('webdriver', () => undefined);
+    // Real Chrome exposes navigator.webdriver === false (returning undefined is an outdated bot tell).
+    defineNavGetter('webdriver', function webdriver() { return false; });
     try {
       if (!window.chrome) {
         Object.defineProperty(window, 'chrome', {
           value: {
             runtime: {},
             app: { isInstalled: false },
-            loadTimes: maskNative(() => ({}), 'loadTimes'),
-            csi: maskNative(() => ({}), 'csi'),
+            loadTimes: maskNative(function loadTimes() { return {}; }, 'loadTimes'),
+            csi: maskNative(function csi() { return {}; }, 'csi'),
           },
           configurable: true,
           writable: true,
@@ -145,55 +148,27 @@
     } catch (_) {}
     try {
       if (!navigator.languages || navigator.languages.length === 0) {
-        defineNavGetter('languages', () => ['zh-CN', 'zh', 'en-US', 'en']);
+        defineNavGetter('languages', function languages() { return ['zh-CN', 'zh', 'en-US', 'en']; });
       }
     } catch (_) {}
-    defineNavGetter('platform', () => platformStr);
-    defineNavGetter('maxTouchPoints', () => maxTouch);
+    defineNavGetter('platform', function platform() { return platformStr; });
+    defineNavGetter('maxTouchPoints', function maxTouchPoints() { return maxTouch; });
     try {
       if (!navigator.hardwareConcurrency || navigator.hardwareConcurrency < 2) {
-        defineNavGetter('hardwareConcurrency', () => 8);
+        defineNavGetter('hardwareConcurrency', function hardwareConcurrency() { return 8; });
       }
     } catch (_) {}
     try {
       if (!('deviceMemory' in navigator) || !navigator.deviceMemory) {
-        defineNavGetter('deviceMemory', () => 8);
-      }
-    } catch (_) {}
-    try {
-      if (DESKTOP && (!navigator.plugins || navigator.plugins.length === 0)) {
-        const pluginProto = typeof PluginArray !== 'undefined' ? PluginArray.prototype : Array.prototype;
-        const fakePlugins = Object.create(pluginProto);
-        const defs = [
-          { name: 'PDF Viewer', filename: 'internal-pdf-viewer', description: 'Portable Document Format' },
-          { name: 'Chrome PDF Viewer', filename: 'internal-pdf-viewer', description: 'Portable Document Format' },
-          { name: 'Chromium PDF Viewer', filename: 'internal-pdf-viewer', description: 'Portable Document Format' },
-        ];
-        defs.forEach((d, idx) => {
-          Object.defineProperty(fakePlugins, idx, { value: d, enumerable: true });
-        });
-        Object.defineProperty(fakePlugins, 'length', { value: defs.length });
-        Object.defineProperty(fakePlugins, 'item', { value: maskNative((i) => defs[i] || null, 'item') });
-        Object.defineProperty(fakePlugins, 'namedItem', { value: maskNative((n) => defs.find((d) => d.name === n) || null, 'namedItem') });
-        if (typeof Symbol !== 'undefined' && Symbol.iterator) {
-          Object.defineProperty(fakePlugins, Symbol.iterator, {
-            value: maskNative(function values() {
-              let idx = 0;
-              return {
-                next: () => (idx < defs.length ? { value: defs[idx++], done: false } : { value: undefined, done: true }),
-              };
-            }, 'values'),
-          });
-        }
-        defineNavGetter('plugins', () => fakePlugins);
+        defineNavGetter('deviceMemory', function deviceMemory() { return 8; });
       }
     } catch (_) {}
     try {
       if (!window.outerWidth && window.innerWidth) {
-        Object.defineProperty(window, 'outerWidth', { get: maskNative(() => window.innerWidth, 'get outerWidth'), configurable: true });
+        Object.defineProperty(window, 'outerWidth', { get: maskNative(function outerWidth() { return window.innerWidth; }, 'get outerWidth'), configurable: true });
       }
       if (!window.outerHeight && window.innerHeight) {
-        Object.defineProperty(window, 'outerHeight', { get: maskNative(() => window.innerHeight, 'get outerHeight'), configurable: true });
+        Object.defineProperty(window, 'outerHeight', { get: maskNative(function outerHeight() { return window.innerHeight; }, 'get outerHeight'), configurable: true });
       }
     } catch (_) {}
     try {
@@ -220,8 +195,28 @@
 
   const isTextLike = (ct) => {
     const c = String(ct || '').toLowerCase();
+    if (!c || c.includes('text/event-stream')) return false;
     return c.includes('json') || c.includes('text/') || c.includes('xml') || c.includes('javascript') || c.includes('x-www-form-urlencoded') || c.includes('graphql');
   };
+
+  // Capture unhandled Promise rejections (Android WebView onConsoleMessage often drops them).
+  try {
+    window.addEventListener('unhandledrejection', (ev) => {
+      try {
+        const reason = ev && ev.reason;
+        const msg = reason && reason.stack
+          ? String(reason.stack).slice(0, 400)
+          : String(reason && reason.message ? reason.message : reason);
+        post({
+          kind: 'console_err',
+          level: 'error',
+          message: 'UnhandledRejection: ' + msg.slice(0, 400),
+          source: location.href,
+          line: 0,
+        });
+      } catch (_) {}
+    });
+  } catch (_) {}
   const redactHeaders = (pairs) => {
     const out = {};
     let n = 0;
@@ -265,6 +260,39 @@
     } catch (_) { return ''; }
   };
 
+  const readBoundedResponseText = async (clonedResp, limitBytes) => {
+    if (clonedResp.body && typeof clonedResp.body.getReader === 'function' && typeof TextDecoder !== 'undefined') {
+      const reader = clonedResp.body.getReader();
+      const decoder = new TextDecoder('utf-8', { fatal: false });
+      let text = '';
+      let bytesRead = 0;
+      let truncated = false;
+      try {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (value && value.byteLength > 0) {
+            const remain = limitBytes - bytesRead;
+            if (value.byteLength > remain) {
+              text += decoder.decode(value.subarray(0, remain), { stream: false });
+              truncated = true;
+              try { await reader.cancel(); } catch (_) {}
+              break;
+            }
+            bytesRead += value.byteLength;
+            text += decoder.decode(value, { stream: true });
+          }
+        }
+        if (!truncated) text += decoder.decode();
+      } catch (_) {
+        try { await reader.cancel(); } catch (__) {}
+      }
+      return { text: text.slice(0, MAX_CAPTURE_BODY), truncated: truncated || text.length > MAX_CAPTURE_BODY };
+    }
+    const raw = String(await clonedResp.text() || '');
+    return { text: raw.slice(0, MAX_CAPTURE_BODY), truncated: raw.length > MAX_CAPTURE_BODY };
+  };
+
   try {
     const origFetch = window.fetch;
     if (typeof origFetch === 'function') {
@@ -277,7 +305,7 @@
           try {
             const ct = resp.headers ? (resp.headers.get('content-type') || '') : '';
             const clRaw = resp.headers ? resp.headers.get('content-length') : null;
-            const cl = clRaw ? parseInt(clRaw, 10) : 0;
+            const cl = clRaw ? parseInt(clRaw, 10) : -1;
             const hdrs = resp.headers ? redactHeaders(resp.headers.entries()) : {};
             const emit = (fullBody, trunc) => post({
               kind: 'net_resp',
@@ -294,11 +322,11 @@
               bodyTruncated: Boolean(trunc),
               bodyPreview: (fullBody || '').slice(0, 4096),
             });
-            if (isTextLike(ct) && resp.clone && (!Number.isFinite(cl) || cl <= MAX_CLONE_CONTENT_LEN)) {
-              resp.clone().text().then((t) => {
-                const s = String(t || '');
-                emit(s.slice(0, MAX_CAPTURE_BODY), s.length > MAX_CAPTURE_BODY);
-              }).catch(() => emit('', false));
+            const canClone = isTextLike(ct) && resp.clone && resp.status !== 204 && resp.type !== 'opaque';
+            if (canClone && (cl < 0 || cl <= MAX_CLONE_CONTENT_LEN)) {
+              readBoundedResponseText(resp.clone(), MAX_CAPTURE_BODY)
+                .then((r) => emit(r.text, r.truncated))
+                .catch(() => emit('', false));
             } else {
               emit('', cl > MAX_CLONE_CONTENT_LEN);
             }
@@ -422,7 +450,7 @@
       recordId: meta.recordId || '',
       url: meta.url || 'blob:',
       filename: meta.filename || '',
-      mimeType: meta.mimeType || blob.type || 'application/octet-stream',
+      mimeType: blob.type || meta.mimeType || 'application/octet-stream',
       totalBytes: typeof blob.size === 'number' ? blob.size : -1,
     });
     let offset = 0;
@@ -463,7 +491,7 @@
         if (!resp.ok) throw new Error('HTTP ' + resp.status);
         blob = await resp.blob();
       }
-      await streamBlobChunks(blob, { transferId, url: blobUrl, filename: filename || '', mimeType: mimeType || blob.type || '' });
+      await streamBlobChunks(blob, { transferId, url: blobUrl, filename: filename || '', mimeType: blob.type || mimeType || '' });
     } catch (e) {
       post({ kind: 'blob_error', transferId, url: blobUrl, filename: filename || '', error: String(e && e.message ? e.message : e) });
     }

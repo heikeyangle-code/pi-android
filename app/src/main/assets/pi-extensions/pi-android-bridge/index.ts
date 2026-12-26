@@ -706,8 +706,17 @@ const WebBrowserParams = Type.Object({
 	fromY: Type.Optional(Type.Number({ description: "drag: start Y" })),
 	toX: Type.Optional(Type.Number({ description: "drag: end X" })),
 	toY: Type.Optional(Type.Number({ description: "drag: end Y" })),
+	points: Type.Optional(
+		Type.Array(
+			Type.Object({
+				x: Type.Number({ description: "Point X" }),
+				y: Type.Number({ description: "Point Y" }),
+			}),
+			{ description: "drag: multi-point polyline path (>=2 points)" },
+		),
+	),
 	dragSteps: Type.Optional(Type.Number({ description: "drag: pointer interpolation steps 4..40 (def 12)" })),
-	steps: Type.Optional(Type.Array(BrowserBatchStepSpec, { description: "batch: up to 20 sequential action objects" })),
+	steps: Type.Optional(Type.Array(BrowserBatchStepSpec, { description: "batch: up to 50 sequential action objects" })),
 	bail: Type.Optional(Type.Boolean({ description: "batch: stop on first error (def true)" })),
 	tabAction: Type.Optional(StringEnum(["list", "new", "switch", "close"] as const, { description: "tab: operation" })),
 	targetSessionId: Type.Optional(Type.String({ description: "tab: target sessionId" })),
@@ -717,17 +726,25 @@ const WebBrowserParams = Type.Object({
 	slowly: Type.Optional(Type.Boolean({ description: "type: char-by-char events" })),
 	value: Type.Optional(Type.String({ description: "select/storage: option or item value" })),
 	label: Type.Optional(Type.String({ description: "select: visible option label" })),
-	key: Type.Optional(Type.String({ description: "press_key: key/chord (Enter, Escape, Control+a); storage: key" })),
+	key: Type.Optional(Type.String({ description: "press_key: key/chord (Enter, Escape, Space, Control+a); storage: key" })),
 	nativeKey: Type.Optional(Type.Boolean({ description: "press_key: real Android KeyEvent (def true)" })),
 	submit: Type.Optional(Type.Boolean({ description: "type/fill_form: press Enter / submit form" })),
+	button: Type.Optional(StringEnum(["left", "right", "middle"] as const, { description: "click: mouse button (def left; right triggers contextmenu)" })),
+	modifiers: Type.Optional(
+		Type.Array(StringEnum(["Shift", "Control", "Alt", "Meta"] as const), {
+			description: "click: modifier keys held during click",
+		}),
+	),
 	doubleClick: Type.Optional(Type.Boolean({ description: "click: double-click" })),
 	force: Type.Optional(Type.Boolean({ description: "click: bypass occlusion check" })),
-	x: Type.Optional(Type.Number({ description: "click/scroll: X coordinate" })),
-	y: Type.Optional(Type.Number({ description: "click/scroll: Y coordinate" })),
-	coordSpace: Type.Optional(StringEnum(["viewport", "image"] as const, { description: "click/drag: viewport CSS px (def) or image px" })),
+	x: Type.Optional(Type.Number({ description: "click/type/scroll: X coordinate" })),
+	y: Type.Optional(Type.Number({ description: "click/type/scroll: Y coordinate" })),
+	coordSpace: Type.Optional(StringEnum(["viewport", "image"] as const, { description: "click/type/drag: viewport CSS px (def) or image px" })),
 	nativeTouch: Type.Optional(Type.Boolean({ description: "click/drag: native Android touch" })),
 	deltaX: Type.Optional(Type.Number({ description: "scroll: horizontal delta px" })),
 	deltaY: Type.Optional(Type.Number({ description: "scroll: vertical delta px" })),
+	wheel: Type.Optional(Type.Boolean({ description: "scroll: dispatch WheelEvent (for canvas/map zoom or pan)" })),
+	ctrlKey: Type.Optional(Type.Boolean({ description: "scroll: hold Ctrl during WheelEvent (pinch/zoom)" })),
 	position: Type.Optional(StringEnum(["top", "bottom"] as const, { description: "scroll: jump to top/bottom" })),
 	file: Type.Optional(Type.String({ description: "upload: local file path" })),
 	files: Type.Optional(Type.Array(Type.String(), { description: "upload: local file paths" })),
@@ -757,11 +774,13 @@ const WebBrowserParams = Type.Object({
 	offline: Type.Optional(Type.Boolean({ description: "offline: true=offline, false=online" })),
 	stealth: Type.Optional(Type.Boolean({ description: "open: stealth patches (def true)" })),
 	ignoreHttpsErrors: Type.Optional(Type.Boolean({ description: "open: ignore non-local SSL errors" })),
-	waitForSelector: Type.Optional(Type.String({ description: "open/wait: selector appears" })),
+	waitForSelector: Type.Optional(Type.String({ description: "open/wait: visible selector appears" })),
 	waitForSelectorGone: Type.Optional(Type.String({ description: "wait: selector disappears" })),
-	waitForText: Type.Optional(Type.String({ description: "wait: text appears" })),
+	waitForText: Type.Optional(Type.String({ description: "wait: visible text appears" })),
 	waitForTextGone: Type.Optional(Type.String({ description: "wait: text disappears" })),
 	waitForUrl: Type.Optional(Type.String({ description: "wait: URL contains substring" })),
+	waitForResponse: Type.Optional(Type.String({ description: "wait: completed network response URL substring" })),
+	waitForFunction: Type.Optional(Type.String({ description: "wait: main-world JS predicate returns truthy" })),
 	networkIdleMs: Type.Optional(Type.Number({ description: "wait: network quiet duration ms" })),
 	waitMs: Type.Optional(Type.Number({ description: "Extra settle delay ms (def 0)" })),
 	timeoutMs: Type.Optional(Type.Number({ description: "Timeout ms" })),
@@ -1475,58 +1494,72 @@ export default async function (pi: ExtensionAPI) {
 		outputSchema: WebOutputSchema,
 		prepareArguments(raw) {
 			if (!raw || typeof raw !== "object") return raw as Static<typeof WebBrowserParams>;
-			const obj = normalizePathFields(raw as Record<string, unknown>, [
-				"outputPath",
-				"htmlPath",
-				"url",
-				"file",
-				"statePath",
-			]);
-			if (Array.isArray(obj.files)) {
-				obj.files = obj.files.map((v) => (typeof v === "string" ? v.trim().replace(/^@+/, "") : v));
+			const pathFields = ["outputPath", "htmlPath", "url", "file", "statePath"];
+			const normalizeObj = (input: Record<string, unknown>): Record<string, unknown> => {
+				const out = normalizePathFields(input, pathFields);
+				if (Array.isArray(out.files)) {
+					out.files = out.files.map((v) => (typeof v === "string" ? v.trim().replace(/^@+/, "") : v));
+				}
+				return out;
+			};
+			const obj = normalizeObj(raw as Record<string, unknown>);
+			if (Array.isArray(obj.steps)) {
+				obj.steps = obj.steps.map((step) =>
+					step && typeof step === "object" ? normalizeObj(step as Record<string, unknown>) : step,
+				);
 			}
 			return obj as Static<typeof WebBrowserParams>;
 		},
 		renderCall(args, theme) {
 			const action = typeof args?.action === "string" ? args.action : "…";
 			const headedTag = args?.headed === true ? ` ${theme.fg("muted", "[live]")}` : "";
+			const clickMods = Array.isArray(args?.modifiers) && args.modifiers.length > 0 ? `${args.modifiers.join("+")}+` : "";
+			const clickBtn = typeof args?.button === "string" && args.button !== "left" ? `[${args.button}] ` : "";
 			const target = action === "request_user"
 				? (args?.reason ?? args?.url ?? "")
 				: action === "press_key"
-					? (args?.key ?? "")
+					? (args?.key === " " ? "Space" : (args?.key ?? ""))
 					: action === "upload"
 						? (Array.isArray(args?.files) ? `${args.files.length} file(s)` : (args?.file ?? args?.ref ?? ""))
 						: action === "fill_form"
 							? (Array.isArray(args?.fields) ? `${args.fields.length} field(s)` : "")
 							: action === "batch"
 								? (Array.isArray(args?.steps) ? `${args.steps.length} step(s)` : "")
-								: action === "extract"
-									? (args?.extractMode ?? "markdown")
-									: action === "tab"
-										? ([args?.tabAction, args?.targetSessionId ?? args?.url ?? (typeof args?.tabIndex === "number" ? `#${args.tabIndex}` : "")].filter(Boolean).join(" "))
-										: action === "route"
-											? (args?.pattern ?? args?.routeAction ?? "")
-											: action === "offline"
-												? (args?.offline === false ? "online" : "offline")
-												: (
-													args?.requestId ??
-													args?.downloadId ??
-													args?.query ??
-													(args?.role || args?.name ? [args?.role, args?.name ? `"${args.name}"` : ""].filter(Boolean).join(" ") : undefined) ??
-													args?.url ??
-													args?.ref ??
-													args?.selector ??
-													args?.statePath ??
-													args?.dialogAction ??
-													args?.waitForText ??
-													args?.waitForTextGone ??
-													args?.waitForSelector ??
-													args?.waitForSelectorGone ??
-													(args?.diff === true ? "[diff]" : undefined) ??
-													(typeof args?.networkIdleMs === "number" ? `idle ${args.networkIdleMs}ms` : undefined) ??
-													args?.sessionId ??
-													""
-												);
+								: action === "drag" && Array.isArray(args?.points) && args.points.length >= 2
+									? `${args.points.length} pts`
+									: action === "extract"
+										? (args?.extractMode ?? "markdown")
+										: action === "tab"
+											? ([args?.tabAction, args?.targetSessionId ?? args?.url ?? (typeof args?.tabIndex === "number" ? `#${args.tabIndex}` : "")].filter(Boolean).join(" "))
+											: action === "route"
+												? (args?.pattern ?? args?.routeAction ?? "")
+												: action === "offline"
+													? (args?.offline === false ? "online" : "offline")
+													: (
+														(clickBtn || clickMods ? `${clickBtn}${clickMods}` : "") +
+														String(
+															args?.requestId ??
+															args?.downloadId ??
+															args?.query ??
+															(args?.role || args?.name ? [args?.role, args?.name ? `"${args.name}"` : ""].filter(Boolean).join(" ") : undefined) ??
+															args?.url ??
+															args?.ref ??
+															args?.selector ??
+															args?.statePath ??
+															args?.dialogAction ??
+															args?.waitForResponse ??
+															args?.waitForFunction ??
+															args?.waitForText ??
+															args?.waitForTextGone ??
+															args?.waitForSelector ??
+															args?.waitForSelectorGone ??
+															(args?.diff === true ? "[diff]" : undefined) ??
+															(typeof args?.networkIdleMs === "number" ? `idle ${args.networkIdleMs}ms` : undefined) ??
+															(typeof args?.x === "number" && typeof args?.y === "number" ? `(${Math.round(args.x)}, ${Math.round(args.y)})` : undefined) ??
+															args?.sessionId ??
+															"",
+														)
+													);
 			return textComponent([`${theme.bold("web_browser")} ${theme.fg("accent", action)}${headedTag}${target ? ` ${theme.fg("muted", String(target).slice(0, 64))}` : ""}`]);
 		},
 		renderResult(result, opts, theme) {
@@ -1534,7 +1567,9 @@ export default async function (pi: ExtensionAPI) {
 			let summary = theme.fg("muted", "ok");
 			const snapTag = typeof d.snapshotId === "string" && d.snapshotId ? ` [${d.snapshotId}]` : "";
 			const challengeTag = d.challengeDetected && typeof d.challengeDetected === "object" ? " [challenge]" : "";
-			if (typeof d.completed === "boolean" || typeof d.cancelled === "boolean" || typeof d.timedOut === "boolean") {
+			if (d.aborted === true) {
+				summary = theme.fg("warning", "Aborted");
+			} else if (typeof d.completed === "boolean" || typeof d.cancelled === "boolean" || typeof d.timedOut === "boolean") {
 				const status = d.completed
 					? theme.fg("success", "User completed")
 					: d.cancelled
@@ -1561,9 +1596,9 @@ export default async function (pi: ExtensionAPI) {
 					? theme.fg("success", `Filled ${d.filledCount} field(s)${snapTag}`)
 					: theme.fg("warning", `Filled ${d.filledCount}, failed ${d.failedCount}`);
 			} else if (d.path) {
-				const som = d.annotated === true ? "[SoM] " : "";
+				const prefixTag = d.cropped === true ? "[el] " : d.annotated === true ? "[SoM] " : "";
 				const dims = typeof d.width === "number" && typeof d.height === "number" ? ` ${d.width}×${d.height}` : "";
-				summary = theme.fg("success", `${som}${d.path}${dims} ${formatBytesShort(d.bytes)}${snapTag}`.trim());
+				summary = theme.fg("success", `${prefixTag}${d.path}${dims} ${formatBytesShort(d.bytes)}${snapTag}`.trim());
 			} else if (typeof d.changed === "boolean" && typeof d.addedCount === "number") {
 				const delta = d.changed ? `+${d.addedCount}/-${d.removedCount ?? 0}` : "no changes";
 				const modalTag = d.modalActive === true ? " [modal]" : "";
@@ -1650,19 +1685,32 @@ export default async function (pi: ExtensionAPI) {
 					: params.action === "batch"
 						? Math.min(Math.max((typeof params.timeoutMs === "number" ? params.timeoutMs : 120_000) + 15_000, 60_000), 195_000)
 						: Math.min(Math.max((typeof params.timeoutMs === "number" ? params.timeoutMs : 45_000) + 15_000, 60_000), 90_000);
-			let res = await bridgeCall<Record<string, unknown>>(
-				endpoint,
-				withRequestCwd(params as unknown as Record<string, unknown>, ctx),
-				signal,
-				timeoutMs,
-			);
-			const images: InlineImageContent[] = [];
-			if (params.action === "screenshot" && params.inlineImage) {
-				const loaded = await collectInlineImages([typeof res.path === "string" ? res.path : undefined], 1);
-				images.push(...loaded.images);
-				res = withInlineSkipWarnings(res, loaded.skipReasons);
+			const onAbort = () => {
+				void bridgeCall(
+					"/app/browser/abort",
+					params.sessionId ? { sessionId: params.sessionId } : {},
+					undefined,
+					5_000,
+				).catch(() => {});
+			};
+			signal?.addEventListener("abort", onAbort, { once: true });
+			try {
+				let res = await bridgeCall<Record<string, unknown>>(
+					endpoint,
+					withRequestCwd(params as unknown as Record<string, unknown>, ctx),
+					signal,
+					timeoutMs,
+				);
+				const images: InlineImageContent[] = [];
+				if (params.action === "screenshot" && params.inlineImage) {
+					const loaded = await collectInlineImages([typeof res.path === "string" ? res.path : undefined], 1);
+					images.push(...loaded.images);
+					res = withInlineSkipWarnings(res, loaded.skipReasons);
+				}
+				return buildResultWithImages(res, images, "web_browser");
+			} finally {
+				signal?.removeEventListener("abort", onAbort);
 			}
-			return buildResultWithImages(res, images, "web_browser");
 		},
 	});
 

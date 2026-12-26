@@ -228,6 +228,7 @@ class DeviceBridgeHttpServer(
         path == "/app/health" ||
             path == "/app/capabilities" ||
             path == "/app/audit" ||
+            path == "/app/browser/abort" ||
             path.startsWith("/app/jobs")
 
     private fun isFastPath(path: String): Boolean =

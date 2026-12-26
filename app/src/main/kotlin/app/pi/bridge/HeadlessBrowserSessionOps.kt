@@ -422,6 +422,9 @@ internal fun HeadlessBrowserEngine.publishUiState() {
             isolatedProfile = s.isolatedProfile,
             userOpened = s.userOpened,
             audioMuted = s.audioMuted,
+            hardware = s.hardware && s.virtualDisplay != null,
+            width = s.width,
+            height = s.height,
             httpStatus = s.lastHttpStatus,
             fcpMs = s.fcpMs,
             lcpMs = s.lcpMs,
@@ -447,6 +450,7 @@ internal fun HeadlessBrowserEngine.publishUiState() {
         blankTabActive = blankTabActive && tabs.isNotEmpty(),
         overlayMode = overlayMode,
         userTakeover = userTakeover,
+        aiWaitingOnTakeover = aiWaitingOnTakeover,
         touchToTakeover = touchToTakeoverEnabled,
         searchEngine = currentSearchEngine,
         agentActionLabel = effectiveActionLabel,
@@ -484,7 +488,7 @@ internal fun HeadlessBrowserEngine.evictOldestIfAtCapacity() {
     if (sessions.size < MAX_SESSIONS) return
     val pendingSessionId = pendingUserRequestHolder?.info?.sessionId
     val candidate = sessions.values
-        .filter { !it.isHeaded && it.id != pendingSessionId }
+        .filter { !it.isHeaded && !it.watchMirrorActive && it.id != pendingSessionId }
         .minByOrNull { it.lastUsedMs }
         ?: sessions.values.minByOrNull { it.lastUsedMs }
     if (candidate != null) destroySession(candidate.id)
@@ -497,7 +501,7 @@ internal fun HeadlessBrowserEngine.cancelIdleFreeze(session: BrowserSession) {
 }
 
 internal fun HeadlessBrowserEngine.scheduleIdleFreeze(session: BrowserSession) {
-    if (session.destroyed || session.renderProcessGone || session.isHeaded) return
+    if (session.destroyed || session.renderProcessGone || session.isHeaded || session.watchMirrorActive) return
     cancelIdleFreeze(session)
     val r = Runnable {
         session.freezeRunnable = null
@@ -508,7 +512,7 @@ internal fun HeadlessBrowserEngine.scheduleIdleFreeze(session: BrowserSession) {
 }
 
 internal fun HeadlessBrowserEngine.freezeSessionOnMain(session: BrowserSession) {
-    if (session.destroyed || session.renderProcessGone || session.isHeaded || session.frozen) return
+    if (session.destroyed || session.renderProcessGone || session.isHeaded || session.watchMirrorActive || session.frozen) return
     if (pendingUserRequestHolder?.info?.sessionId == session.id) return
     runCatching { session.webView.onPause() }
     runCatching { session.presentation?.hide() }
@@ -577,10 +581,13 @@ internal fun <T> HeadlessBrowserEngine.withSessionLock(
     session: BrowserSession,
     actionLabel: String? = null,
     allowDuringUserTakeover: Boolean = false,
+    guardPageChangeDuringTakeover: Boolean = false,
     block: () -> T,
 ): T {
-    fun assertNotTakenOver() {
-        if (!allowDuringUserTakeover && userTakeover && session.isHeaded && pendingUserRequestHolder == null) {
+    fun awaitUserTakeoverIfNeeded() {
+        if (allowDuringUserTakeover) return
+        if (!(userTakeover && (session.isHeaded || activeOverlaySessionId == session.id) && pendingUserRequestHolder == null)) return
+        if (isMainThread()) {
             throw DeviceActionException(
                 DeviceDenial(
                     code = DeviceDenial.BUSY,
@@ -590,13 +597,74 @@ internal fun <T> HeadlessBrowserEngine.withSessionLock(
                 ),
             )
         }
+        val urlBefore = session.currentUrl
+        val navSeqBefore = session.pageNavSeq.get()
+        val abortSeqBefore = session.operationAbortSeq.get()
+        val deadline = System.currentTimeMillis() + 120_000L
+        aiWaitingOnTakeover = true
+        publishUiState()
+        try {
+            while (userTakeover && pendingUserRequestHolder == null &&
+                !session.destroyed && !session.renderProcessGone &&
+                session.operationAbortSeq.get() == abortSeqBefore &&
+                System.currentTimeMillis() < deadline
+            ) {
+                val latch = takeoverWaitLatch.get()
+                if (latch != null) {
+                    runCatching { latch.await(250L, TimeUnit.MILLISECONDS) }
+                } else {
+                    if (!awaitSessionPause(session, 150L)) break
+                }
+            }
+        } finally {
+            aiWaitingOnTakeover = false
+            publishUiState()
+        }
+        if (session.operationAbortSeq.get() != abortSeqBefore) {
+            throw DeviceActionException(
+                DeviceDenial(
+                    code = DeviceDenial.ERROR,
+                    reason = "等待用户交还浏览器期间操作已被取消。",
+                ),
+            )
+        }
+        if (userTakeover && pendingUserRequestHolder == null) {
+            throw DeviceActionException(
+                DeviceDenial(
+                    code = DeviceDenial.BUSY,
+                    reason = "用户正在手动操作浏览器页面，等待交还超时（120s）。",
+                    hint = "请等待用户在浏览器中点击「交还 AI」后再重试。",
+                    retryable = true,
+                ),
+            )
+        }
+        if (guardPageChangeDuringTakeover &&
+            (session.currentUrl != urlBefore || session.pageNavSeq.get() != navSeqBefore)
+        ) {
+            throw DeviceActionException(
+                DeviceDenial(
+                    code = DeviceDenial.BUSY,
+                    reason = "用户在接管期间切换了页面（从 $urlBefore 变为 ${session.currentUrl}），本次操作已取消以防误点。",
+                    hint = "请先调用 web_browser(action=\"snapshot\") 重新确认页面状态后再继续操作。",
+                    retryable = true,
+                ),
+            )
+        }
     }
-    assertNotTakenOver()
+
+    awaitUserTakeoverIfNeeded()
     session.opLock.lock()
     val prevLabel = session.activeActionLabel
     try {
-        // Re-check takeover inside opLock to close the TOCTOU window.
-        assertNotTakenOver()
+        // Re-check takeover inside opLock to close the TOCTOU window (release lock while waiting!).
+        while (!allowDuringUserTakeover && userTakeover && (session.isHeaded || activeOverlaySessionId == session.id) && pendingUserRequestHolder == null) {
+            session.opLock.unlock()
+            try {
+                awaitUserTakeoverIfNeeded()
+            } finally {
+                session.opLock.lock()
+            }
+        }
         if (session.destroyed || session.renderProcessGone) {
             throw DeviceActionException(
                 DeviceDenial(
@@ -620,7 +688,7 @@ internal fun <T> HeadlessBrowserEngine.withSessionLock(
             publishUiState()
         }
         session.touch()
-        if (!session.isHeaded && !session.destroyed && !session.renderProcessGone) {
+        if (!session.isHeaded && !session.watchMirrorActive && !session.destroyed && !session.renderProcessGone) {
             scheduleIdleFreeze(session)
         }
         session.opLock.unlock()
@@ -716,7 +784,14 @@ internal fun HeadlessBrowserEngine.updateExistingSessionConfig(
                             frameWaitLatch = session.frameWaitLatch,
                         )
                         session.virtualDisplay.resize(w, h, session.densityDpi)
-                        session.virtualDisplay.setSurface(newReader.surface)
+                        val mirrorTv = session.watchMirrorTextureView?.get()
+                        val mirrorSt = if (session.watchMirrorActive) mirrorTv?.surfaceTexture else null
+                        if (mirrorSt != null && session.watchMirrorSurface != null) {
+                            runCatching { mirrorSt.setDefaultBufferSize(w, h) }
+                            session.virtualDisplay.setSurface(session.watchMirrorSurface)
+                        } else {
+                            session.virtualDisplay.setSurface(newReader.surface)
+                        }
                         val oldReader = session.imageReader
                         session.imageReader = newReader
                         session.width = w
@@ -739,6 +814,7 @@ internal fun HeadlessBrowserEngine.updateExistingSessionConfig(
                                 runCatching { if (!it.isRecycled) it.recycle() }
                             }
                         }
+                        publishUiState()
                     }
                 } else {
                     session.width = w
@@ -746,6 +822,7 @@ internal fun HeadlessBrowserEngine.updateExistingSessionConfig(
                     if (!session.isHeaded) {
                         layoutOffscreenWebView(session.webView, w, h)
                     }
+                    publishUiState()
                 }
             }
         }
@@ -812,6 +889,60 @@ internal fun HeadlessBrowserEngine.attachImageReaderListener(
     }, handler)
 }
 
+private fun createPinned160DpiContext(base: Context, darkMode: Boolean?): Context {
+    val pinnedCfg = Configuration(base.resources.configuration).apply {
+        this.densityDpi = 160
+        this.fontScale = 1.0f
+        if (darkMode == true) {
+            this.uiMode = (this.uiMode and Configuration.UI_MODE_NIGHT_MASK.inv()) or Configuration.UI_MODE_NIGHT_YES
+        } else if (darkMode == false) {
+            this.uiMode = (this.uiMode and Configuration.UI_MODE_NIGHT_MASK.inv()) or Configuration.UI_MODE_NIGHT_NO
+        }
+    }
+    return runCatching { base.createConfigurationContext(pinnedCfg) }.getOrDefault(base)
+}
+
+private fun enqueuePendingNet(session: BrowserSession, key: String, entry: NetworkLogEntry) {
+    val q = session.pendingNetByKey.computeIfAbsent(key) { ArrayDeque(4) }
+    synchronized(q) {
+        if (q.size >= 16) q.removeFirst()
+        q.addLast(entry)
+    }
+}
+
+private fun dequeuePendingNet(session: BrowserSession, key: String): NetworkLogEntry? {
+    val q = session.pendingNetByKey[key] ?: return null
+    val entry = synchronized(q) {
+        if (q.isEmpty()) null else q.removeFirst()
+    }
+    if (entry != null) {
+        synchronized(q) {
+            if (q.isEmpty()) session.pendingNetByKey.remove(key, q)
+        }
+    }
+    return entry
+}
+
+private fun removePendingNet(session: BrowserSession?, key: String, entry: NetworkLogEntry) {
+    val q = session?.pendingNetByKey?.get(key) ?: return
+    synchronized(q) {
+        q.remove(entry)
+        if (q.isEmpty()) session.pendingNetByKey.remove(key, q)
+    }
+}
+
+private fun HeadlessBrowserEngine.releaseIsolatedProfileRefOnMain(profileName: String?) {
+    if (profileName.isNullOrBlank()) return
+    val counter = isolatedProfileRefCounts[profileName]
+    val remaining = counter?.decrementAndGet() ?: 0
+    if (remaining <= 0) {
+        if (counter != null) isolatedProfileRefCounts.remove(profileName, counter)
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
+            runCatching { ProfileStore.getInstance().deleteProfile(profileName) }
+        }
+    }
+}
+
 @androidx.annotation.OptIn(markerClass = [Profile.ExperimentalWarmUpRendererProcess::class])
 @SuppressLint("SetJavaScriptEnabled")
 internal fun HeadlessBrowserEngine.createSession(
@@ -832,6 +963,7 @@ internal fun HeadlessBrowserEngine.createSession(
     ignoreHttpsErrors: Boolean = false,
     parentSessionId: String? = null,
     userOpened: Boolean = false,
+    sharedProfileName: String? = null,
 ): BrowserSession {
     BrowserScriptLoader.init(appContext)
     ensureActivityDestroyHook()
@@ -849,6 +981,7 @@ internal fun HeadlessBrowserEngine.createSession(
         var wv: WebView? = null
         var createdProfileName: String? = null
         var createdProfile: Profile? = null
+        var incrementedIsolatedProfileRef = false
         var initScriptAppliedFlag = false
         var createdInitScriptHandler: ScriptHandler? = null
         var createdRuntimeInitHandler: ScriptHandler? = null
@@ -886,7 +1019,8 @@ internal fun HeadlessBrowserEngine.createSession(
             ""
         }
         val activeActivity = PiActivityTracker.currentActivity()
-        var hostContext: Context = appContext
+        val softwarePinnedCtx = createPinned160DpiContext(appContext, darkMode)
+        var hostContext: Context = softwarePinnedCtx
 
         try {
             if (preferHardware && activeActivity != null) {
@@ -914,16 +1048,7 @@ internal fun HeadlessBrowserEngine.createSession(
                     )
                     val vd = tmpDisplay ?: error("createVirtualDisplay returned null")
                     val rawDisplayCtx = activeActivity.createDisplayContext(vd.display)
-                    val pinnedCfg = Configuration(rawDisplayCtx.resources.configuration).apply {
-                        this.densityDpi = densityDpi
-                        this.fontScale = 1.0f
-                        if (darkMode == true) {
-                            this.uiMode = (this.uiMode and Configuration.UI_MODE_NIGHT_MASK.inv()) or Configuration.UI_MODE_NIGHT_YES
-                        } else if (darkMode == false) {
-                            this.uiMode = (this.uiMode and Configuration.UI_MODE_NIGHT_MASK.inv()) or Configuration.UI_MODE_NIGHT_NO
-                        }
-                    }
-                    hostContext = rawDisplayCtx.createConfigurationContext(pinnedCfg)
+                    hostContext = createPinned160DpiContext(rawDisplayCtx, darkMode)
                 }.isSuccess
                 if (hwOk && tmpDisplay != null && tmpReader != null) {
                     vDisplay = tmpDisplay
@@ -932,7 +1057,7 @@ internal fun HeadlessBrowserEngine.createSession(
                     runCatching { tmpDisplay?.release() }
                     runCatching { tmpReader?.setOnImageAvailableListener(null, null) }
                     runCatching { tmpReader?.close() }
-                    hostContext = appContext
+                    hostContext = softwarePinnedCtx
                 }
             }
 
@@ -958,15 +1083,45 @@ internal fun HeadlessBrowserEngine.createSession(
                                 s.isolatedWorldReadyLatch.getAndSet(null)?.countDown()
                             }
                         }
+                        "bfcache_restore" -> {
+                            if (isMainFrame) {
+                                msg.optString("url").takeIf { it.isNotBlank() }?.let { s.currentUrl = it }
+                                msg.optString("title").takeIf { it.isNotBlank() }?.let { s.title = it }
+                                s.loading = false
+                                s.progress = 100
+                                val waiter = s.activeNav.get()
+                                if (waiter != null && waiter.generation == s.navGeneration.get()) {
+                                    waiter.dclLatch.countDown()
+                                    waiter.latch.countDown()
+                                }
+                                mainHandler.post { syncNavFlagsOnMain(s) }
+                            }
+                        }
+                        "console_err" -> {
+                            val errMsg = msg.optString("message").trim()
+                            if (errMsg.isNotEmpty()) {
+                                synchronized(conLog) {
+                                    if (conLog.size >= MAX_CONSOLE_LOG) conLog.removeFirst()
+                                    conLog.addLast(
+                                        JSONObject()
+                                            .put("level", msg.optString("level", "error").lowercase())
+                                            .put("message", errMsg)
+                                            .put("source", msg.optString("source"))
+                                            .put("line", msg.optInt("line", 0))
+                                            .put("ts", System.currentTimeMillis()),
+                                    )
+                                }
+                            }
+                        }
                         "net_resp" -> {
                             val respUrl = msg.optString("url").trim()
                             val respMethod = msg.optString("method").trim().uppercase()
                             val nowTs = System.currentTimeMillis()
                             s.lastNetworkEventMs = nowTs
                             val key = "${respMethod.ifEmpty { "GET" }}|$respUrl"
-                            var matched = s.pendingNetByKey.remove(key)
+                            var matched = dequeuePendingNet(s, key)
                             if (matched == null && respMethod.isEmpty()) {
-                                matched = s.pendingNetByKey.remove("GET|$respUrl")
+                                matched = dequeuePendingNet(s, "GET|$respUrl")
                             }
                             synchronized(netLog) {
                                 if (matched == null) {
@@ -993,7 +1148,7 @@ internal fun HeadlessBrowserEngine.createSession(
                                 ).also { fresh ->
                                     if (netLog.size >= MAX_NETWORK_LOG) {
                                         val evicted = netLog.removeFirst()
-                                        s.pendingNetByKey.remove("${evicted.method}|${evicted.url}", evicted)
+                                        removePendingNet(s, "${evicted.method}|${evicted.url}", evicted)
                                     }
                                     netLog.addLast(fresh)
                                 }
@@ -1038,12 +1193,22 @@ internal fun HeadlessBrowserEngine.createSession(
             fun configureBrowserWebView(target: WebView, isSoftware: Boolean): Boolean {
                 if (WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
                     runCatching {
-                        val pName = if (isolatedProfile) "pi_br_$id" else PERSISTENT_PROFILE_NAME
+                        val pName = if (isolatedProfile) {
+                            sharedProfileName?.takeIf { it.isNotBlank() } ?: "pi_br_$id"
+                        } else {
+                            PERSISTENT_PROFILE_NAME
+                        }
                         val store = ProfileStore.getInstance()
                         val p = store.getOrCreateProfile(pName)
                         WebViewCompat.setProfile(target, pName)
                         createdProfileName = pName
                         createdProfile = p
+                        if (isolatedProfile && !incrementedIsolatedProfileRef) {
+                            isolatedProfileRefCounts
+                                .computeIfAbsent(pName) { java.util.concurrent.atomic.AtomicInteger(0) }
+                                .incrementAndGet()
+                            incrementedIsolatedProfileRef = true
+                        }
                         if (WebViewFeature.isFeatureSupported(WebViewFeature.WARM_UP_RENDERER_PROCESS)) {
                             runCatching { p.warmUpRendererProcess() }
                         }
@@ -1123,7 +1288,8 @@ internal fun HeadlessBrowserEngine.createSession(
                             override fun onNavigationStarted(navigation: Navigation) {
                                 val s = sessionHolder.get() ?: return
                                 if (!navigation.isSameDocument) {
-                                    s.isolatedReplyProxy.set(null)
+                                    // Do NOT clear isolatedReplyProxy here: non-committed navigations (204/download)
+                                    // and BFCache restores keep the existing document & isolated world alive!
                                     s.pageNavSeq.incrementAndGet()
                                     s.loading = true
                                     s.progress = 10
@@ -1428,6 +1594,8 @@ internal fun HeadlessBrowserEngine.createSession(
                                 JSONObject()
                                     .put("level", msg.messageLevel().name.lowercase())
                                     .put("message", msg.message())
+                                    .put("source", msg.sourceId().orEmpty())
+                                    .put("line", msg.lineNumber())
                                     .put("ts", System.currentTimeMillis()),
                             )
                         }
@@ -1578,6 +1746,7 @@ internal fun HeadlessBrowserEngine.createSession(
                                 ignoreHttpsErrors = parent.ignoreHttpsErrors,
                                 parentSessionId = parent.id,
                                 userOpened = parent.userOpened,
+                                sharedProfileName = if (parent.isolatedProfile) parent.profileName else null,
                             )
                         }.getOrNull() ?: return false
                         child.desktopMode = parent.desktopMode
@@ -1590,6 +1759,7 @@ internal fun HeadlessBrowserEngine.createSession(
                         }
                         if (parent.extraHeaders.isNotEmpty()) {
                             child.extraHeaders.putAll(parent.extraHeaders)
+                            applyProfileCustomHeadersOnMain(child, parent.extraHeaders, parent.currentUrl)
                         }
                         val prev = sessions.put(childId, child)
                         if (prev != null && prev !== child) teardownSession(prev)
@@ -1687,12 +1857,14 @@ internal fun HeadlessBrowserEngine.createSession(
                             synchronized(netLog) {
                                 if (netLog.size >= MAX_NETWORK_LOG) {
                                     val evicted = netLog.removeFirst()
-                                    sess?.pendingNetByKey?.remove("${evicted.method}|${evicted.url}", evicted)
+                                    removePendingNet(sess, "${evicted.method}|${evicted.url}", evicted)
                                 }
                                 netLog.addLast(mockedEntry)
                             }
                             return if (matchedRule.abort) {
-                                WebResourceResponse("text/plain", "UTF-8", 502, "Aborted", emptyMap(), ByteArrayInputStream(ByteArray(0)))
+                                // Empty WebResourceResponse with null InputStream makes Chromium emit net::ERR_FAILED
+                                // so fetch()/XHR genuinely reject instead of resolving with a synthetic 502.
+                                WebResourceResponse("", "", null)
                             } else {
                                 val reason = when (matchedRule.status) {
                                     in 200..299 -> "OK"
@@ -1702,8 +1874,19 @@ internal fun HeadlessBrowserEngine.createSession(
                                     else -> "Server Error"
                                 }
                                 val respHeaders = LinkedHashMap<String, String>(matchedRule.headers)
+                                val reqOrigin = request.requestHeaders?.entries
+                                    ?.firstOrNull { it.key.equals("Origin", ignoreCase = true) }
+                                    ?.value
+                                    ?.takeIf { it.isNotBlank() }
                                 if (respHeaders.keys.none { it.equals("Access-Control-Allow-Origin", ignoreCase = true) }) {
-                                    respHeaders["Access-Control-Allow-Origin"] = "*"
+                                    if (reqOrigin != null) {
+                                        respHeaders["Access-Control-Allow-Origin"] = reqOrigin
+                                        if (respHeaders.keys.none { it.equals("Access-Control-Allow-Credentials", ignoreCase = true) }) {
+                                            respHeaders["Access-Control-Allow-Credentials"] = "true"
+                                        }
+                                    } else {
+                                        respHeaders["Access-Control-Allow-Origin"] = "*"
+                                    }
                                 }
                                 WebResourceResponse(
                                     matchedRule.contentType,
@@ -1725,17 +1908,18 @@ internal fun HeadlessBrowserEngine.createSession(
                                 ts = nowTs,
                                 blocked = true,
                                 offlineBlocked = true,
+                                error = "net::ERR_INTERNET_DISCONNECTED",
                                 hasStatus = true,
-                                status = 503,
+                                status = 0,
                             )
                             synchronized(netLog) {
                                 if (netLog.size >= MAX_NETWORK_LOG) {
                                     val evicted = netLog.removeFirst()
-                                    sess.pendingNetByKey.remove("${evicted.method}|${evicted.url}", evicted)
+                                    removePendingNet(sess, "${evicted.method}|${evicted.url}", evicted)
                                 }
                                 netLog.addLast(offlineEntry)
                             }
-                            return WebResourceResponse("text/plain", "UTF-8", 503, "Offline", emptyMap(), ByteArrayInputStream(ByteArray(0)))
+                            return WebResourceResponse("", "", null)
                         }
 
                         val blocked = if (!request.isForMainFrame && sess != null) {
@@ -1766,12 +1950,12 @@ internal fun HeadlessBrowserEngine.createSession(
                         synchronized(netLog) {
                             if (netLog.size >= MAX_NETWORK_LOG) {
                                 val evicted = netLog.removeFirst()
-                                sess?.pendingNetByKey?.remove("${evicted.method}|${evicted.url}", evicted)
+                                removePendingNet(sess, "${evicted.method}|${evicted.url}", evicted)
                             }
                             netLog.addLast(entry)
                         }
                         if (!blocked && sess != null) {
-                            sess.pendingNetByKey["$reqMethod|$reqUrl"] = entry
+                            enqueuePendingNet(sess, "$reqMethod|$reqUrl", entry)
                         }
                         if (blocked) {
                             return WebResourceResponse("text/plain", "UTF-8", 204, "Blocked", emptyMap(), ByteArrayInputStream(ByteArray(0)))
@@ -1785,8 +1969,9 @@ internal fun HeadlessBrowserEngine.createSession(
                             s.currentUrl = startedUrl
                             s.recordVisitedOrigin(startedUrl)
                         }
+                        // Clear previous document's isolated reply proxy right as the new document commits.
+                        s.isolatedReplyProxy.set(null)
                         if (s.navigationListener == null) {
-                            s.isolatedReplyProxy.set(null)
                             s.pageNavSeq.incrementAndGet()
                         }
                         s.lastError = null
@@ -1979,8 +2164,8 @@ internal fun HeadlessBrowserEngine.createSession(
                     reader = null
                     presentation = null
                     headlessContainer = null
-                    headlessContext = appContext
-                    contextWrapper.baseContext = appContext
+                    headlessContext = softwarePinnedCtx
+                    contextWrapper.baseContext = softwarePinnedCtx
 
                     webView = WebView(contextWrapper)
                     wv = webView
@@ -2049,9 +2234,8 @@ internal fun HeadlessBrowserEngine.createSession(
                 lastHardwareFrame.getAndSet(null)?.let { runCatching { if (!it.isRecycled) it.recycle() } }
             }
             runCatching { wv?.destroy() }
-            val orphanProfile = createdProfileName
-            if (isolatedProfile && orphanProfile != null && WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
-                runCatching { ProfileStore.getInstance().deleteProfile(orphanProfile) }
+            if (isolatedProfile && incrementedIsolatedProfileRef) {
+                releaseIsolatedProfileRefOnMain(createdProfileName)
             }
             throw t
         }
@@ -2232,6 +2416,7 @@ internal fun HeadlessBrowserEngine.teardownSession(s: BrowserSession) {
     s.destroyed = true
     s.abortLatch.countDown()
     s.isHeaded = false
+    s.watchMirrorActive = false
     s.attachedHostContainer = null
     s.activeActionLabel = null
     cancelIdleFreeze(s)
@@ -2250,6 +2435,11 @@ internal fun HeadlessBrowserEngine.teardownSession(s: BrowserSession) {
     s.favicon = null
     val releaseOnMain: () -> Unit = {
         clearProfileCustomHeadersOnMain(s)
+        runCatching { s.watchMirrorTextureView?.get()?.surfaceTextureListener = null }
+        s.watchMirrorTextureView = null
+        runCatching { s.virtualDisplay?.setSurface(null) }
+        runCatching { s.watchMirrorSurface?.release() }
+        s.watchMirrorSurface = null
         runCatching { s.webView.stopLoading() }
         runCatching { s.initScriptHandler?.remove() }
         runCatching { s.runtimeInitScriptHandler?.remove() }
@@ -2274,8 +2464,8 @@ internal fun HeadlessBrowserEngine.teardownSession(s: BrowserSession) {
             s.lastHardwareFrame.getAndSet(null)?.let { runCatching { if (!it.isRecycled) it.recycle() } }
         }
         runCatching { s.webView.destroy() }
-        if (s.isolatedProfile && s.profileName != null && WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
-            runCatching { ProfileStore.getInstance().deleteProfile(s.profileName) }
+        if (s.isolatedProfile) {
+            releaseIsolatedProfileRefOnMain(s.profileName)
         }
     }
     if (isMainThread()) {
@@ -2289,7 +2479,7 @@ internal fun HeadlessBrowserEngine.pruneIdleSessions() {
     val now = System.currentTimeMillis()
     val pendingSessionId = pendingUserRequestHolder?.info?.sessionId
     for (s in sessions.values.toList()) {
-        if (s.isHeaded || s.id == pendingSessionId) continue
+        if (s.isHeaded || s.watchMirrorActive || s.id == pendingSessionId) continue
         if (s.destroyed || s.renderProcessGone || now - s.lastUsedMs > IDLE_TTL_MS) {
             destroySession(s.id)
         }

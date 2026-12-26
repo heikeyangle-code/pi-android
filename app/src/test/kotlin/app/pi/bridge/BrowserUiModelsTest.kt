@@ -206,105 +206,196 @@ class BrowserUiModelsTest {
     }
 
     @Test
-    fun shouldUseOffscreenFullViewportCapture_normalizesFloatingWithoutDisturbingUser() {
-        // Floating window while AI drives -> ALWAYS capture at full session viewport via VirtualDisplay
+    fun shouldUseFloatingWatchMirror_enablesZeroCopyMirrorOnlyWhenFloatingAndAiOwns() {
+        // Floating window + hardware VirtualDisplay + AI-owned + no takeover/request -> watch mirror!
         assertTrue(
-            shouldUseOffscreenFullViewportCapture(
-                isHeaded = true,
-                hasVirtualDisplay = true,
+            shouldUseFloatingWatchMirror(
+                overlayMode = BrowserOverlayMode.Floating,
+                hasHardwareVirtualDisplay = true,
                 userTakeover = false,
                 hasPendingUserRequest = false,
-                overlayMode = BrowserOverlayMode.Floating,
-                currentViewWidth = 420,
-                currentViewHeight = 520,
-                targetWidth = 1280,
-                targetHeight = 800,
+                userOpened = false,
             ),
         )
-
-        // Never detach while user is actively interacting (takeover or request_user) so IME/focus stays intact
+        // User takeover / pending request / user-opened tab / FullScreen / no hardware -> interactive WebView
         assertFalse(
-            shouldUseOffscreenFullViewportCapture(
-                isHeaded = true,
-                hasVirtualDisplay = true,
+            shouldUseFloatingWatchMirror(
+                overlayMode = BrowserOverlayMode.Floating,
+                hasHardwareVirtualDisplay = true,
                 userTakeover = true,
                 hasPendingUserRequest = false,
-                overlayMode = BrowserOverlayMode.Floating,
-                currentViewWidth = 420,
-                currentViewHeight = 520,
-                targetWidth = 1280,
-                targetHeight = 800,
+                userOpened = false,
             ),
         )
         assertFalse(
-            shouldUseOffscreenFullViewportCapture(
-                isHeaded = true,
-                hasVirtualDisplay = true,
+            shouldUseFloatingWatchMirror(
+                overlayMode = BrowserOverlayMode.Floating,
+                hasHardwareVirtualDisplay = true,
                 userTakeover = false,
                 hasPendingUserRequest = true,
+                userOpened = false,
+            ),
+        )
+        assertFalse(
+            shouldUseFloatingWatchMirror(
                 overlayMode = BrowserOverlayMode.Floating,
-                currentViewWidth = 420,
-                currentViewHeight = 520,
-                targetWidth = 1280,
-                targetHeight = 800,
-            ),
-        )
-
-        // Headless or missing VirtualDisplay -> false (standard path handles it)
-        assertFalse(
-            shouldUseOffscreenFullViewportCapture(
-                isHeaded = false,
-                hasVirtualDisplay = true,
+                hasHardwareVirtualDisplay = true,
                 userTakeover = false,
                 hasPendingUserRequest = false,
-                overlayMode = BrowserOverlayMode.Hidden,
-                currentViewWidth = 1280,
-                currentViewHeight = 800,
-                targetWidth = 1280,
-                targetHeight = 800,
+                userOpened = true,
             ),
         )
         assertFalse(
-            shouldUseOffscreenFullViewportCapture(
-                isHeaded = true,
-                hasVirtualDisplay = false,
+            shouldUseFloatingWatchMirror(
+                overlayMode = BrowserOverlayMode.FullScreen,
+                hasHardwareVirtualDisplay = true,
                 userTakeover = false,
                 hasPendingUserRequest = false,
+                userOpened = false,
+            ),
+        )
+        assertFalse(
+            shouldUseFloatingWatchMirror(
                 overlayMode = BrowserOverlayMode.Floating,
-                currentViewWidth = 420,
-                currentViewHeight = 520,
-                targetWidth = 1280,
-                targetHeight = 800,
+                hasHardwareVirtualDisplay = false,
+                userTakeover = false,
+                hasPendingUserRequest = false,
+                userOpened = false,
             ),
         )
+    }
 
-        // FullScreen with matching dimensions stays on PixelCopy; mismatched dimensions normalizes offscreen
-        assertFalse(
-            shouldUseOffscreenFullViewportCapture(
-                isHeaded = true,
-                hasVirtualDisplay = true,
-                userTakeover = false,
-                hasPendingUserRequest = false,
-                overlayMode = BrowserOverlayMode.FullScreen,
-                currentViewWidth = 1280,
-                currentViewHeight = 800,
-                targetWidth = 1280,
-                targetHeight = 800,
-            ),
+    @Test
+    fun projectViewportPointToPixels_and_isPointInVisualViewport_handleZoomAndOffsets() {
+        // 1:1 unzoomed desktop VirtualDisplay (1280x800)
+        val (px1, py1) = projectViewportPointToPixels(
+            vpX = 640.0,
+            vpY = 400.0,
+            vvpW = 1280.0,
+            vvpH = 800.0,
+            vvpOffX = 0.0,
+            vvpOffY = 0.0,
+            viewW = 1280,
+            viewH = 800,
         )
-        assertTrue(
-            shouldUseOffscreenFullViewportCapture(
-                isHeaded = true,
-                hasVirtualDisplay = true,
-                userTakeover = false,
-                hasPendingUserRequest = false,
-                overlayMode = BrowserOverlayMode.FullScreen,
-                currentViewWidth = 1080,
-                currentViewHeight = 2160,
-                targetWidth = 1280,
-                targetHeight = 800,
-            ),
+        assertEquals(640f, px1, 0.01f)
+        assertEquals(400f, py1, 0.01f)
+
+        // Zoomed & panned VisualViewport: vvpW=640, vvpH=400, offset=(100, 50) -> center (420, 250) maps to view center (640, 400)
+        val (px2, py2) = projectViewportPointToPixels(
+            vpX = 420.0,
+            vpY = 250.0,
+            vvpW = 640.0,
+            vvpH = 400.0,
+            vvpOffX = 100.0,
+            vvpOffY = 50.0,
+            viewW = 1280,
+            viewH = 800,
         )
+        assertEquals(640f, px2, 0.01f)
+        assertEquals(400f, py2, 0.01f)
+
+        // Clamped within view bounds [0, viewW-1] x [0, viewH-1]
+        val (px3, py3) = projectViewportPointToPixels(
+            vpX = 5000.0,
+            vpY = -200.0,
+            vvpW = 1280.0,
+            vvpH = 800.0,
+            vvpOffX = 0.0,
+            vvpOffY = 0.0,
+            viewW = 1280,
+            viewH = 800,
+        )
+        assertEquals(1279f, px3, 0.01f)
+        assertEquals(0f, py3, 0.01f)
+
+        // Viewport bounds check (consistent across single & double click)
+        assertTrue(isPointInVisualViewport(0.0, 0.0, 1280.0, 800.0))
+        assertTrue(isPointInVisualViewport(1279.9, 799.9, 1280.0, 800.0))
+        assertFalse(isPointInVisualViewport(1280.0, 400.0, 1280.0, 800.0))
+        assertFalse(isPointInVisualViewport(500.0, 971.0, 1280.0, 800.0))
+        assertTrue(isPointInVisualViewport(150.0, 100.0, 640.0, 400.0, vvpOffX = 100.0, vvpOffY = 50.0))
+        assertFalse(isPointInVisualViewport(50.0, 100.0, 640.0, 400.0, vvpOffX = 100.0, vvpOffY = 50.0))
+    }
+
+    @Test
+    fun classifyEvalScript_and_injectImplicitReturnIfNeeded_handleAllJsFormsCleanly() {
+        // Simple expression
+        assertEquals(EvalScriptKind.Expression, classifyEvalScript("document.title"))
+        assertEquals(EvalScriptKind.Expression, classifyEvalScript("({ a: 1, b: 2 })"))
+        assertEquals(EvalScriptKind.Expression, classifyEvalScript("(() => { const arr = [...document.querySelectorAll('a')]; return arr.length; })()"))
+        assertEquals(EvalScriptKind.Expression, classifyEvalScript("[...document.querySelectorAll('div')].map(el => el.tagName)"))
+        assertEquals(EvalScriptKind.Expression, classifyEvalScript("await fetch('/api').then(r => r.json())"))
+
+        // Explicit top-level return -> Statements (never wrapped as expression)
+        assertEquals(EvalScriptKind.Statements, classifyEvalScript("const x = 1; return x + 2;"))
+        // Leading declaration / control flow -> Statements
+        assertEquals(EvalScriptKind.Statements, classifyEvalScript("var x = document.querySelectorAll('button').length; x"))
+        assertEquals(EvalScriptKind.Statements, classifyEvalScript("const a = 1;\nconst b = 2;\na + b"))
+        assertEquals(EvalScriptKind.Statements, classifyEvalScript("for (let i = 0; i < 3; i++) { console.log(i); }"))
+
+        // Implicit return injection on last expression statement
+        assertEquals(
+            "var x = 1; return (x + 2);",
+            injectImplicitReturnIfNeeded("var x = 1; x + 2"),
+        )
+        assertEquals(
+            "const a = 1;\nreturn (a * 3);",
+            injectImplicitReturnIfNeeded("const a = 1;\na * 3;"),
+        )
+        // Leaves explicit top-level return untouched
+        assertEquals(
+            "const x = 1; return x;",
+            injectImplicitReturnIfNeeded("const x = 1; return x;"),
+        )
+        // Leaves statement-only endings untouched
+        val loopCode = "let s = 0; for (let i = 0; i < 3; i++) { s += i; }"
+        assertEquals(loopCode, injectImplicitReturnIfNeeded(loopCode))
+    }
+
+    @Test
+    fun sniffMagicMimeAndExt_identifiesCommonBinaryAndSvgHeaders() {
+        val png = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00)
+        assertEquals("image/png" to "png", sniffMagicMimeAndExt(png, png.size))
+
+        val jpg = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xE0.toByte())
+        assertEquals("image/jpeg" to "jpg", sniffMagicMimeAndExt(jpg, jpg.size))
+
+        val gif = "GIF89a...".toByteArray()
+        assertEquals("image/gif" to "gif", sniffMagicMimeAndExt(gif, gif.size))
+
+        val webp = "RIFF\u0000\u0000\u0000\u0000WEBP".toByteArray()
+        assertEquals("image/webp" to "webp", sniffMagicMimeAndExt(webp, webp.size))
+
+        val pdf = "%PDF-1.7\n".toByteArray()
+        assertEquals("application/pdf" to "pdf", sniffMagicMimeAndExt(pdf, pdf.size))
+
+        val zip = byteArrayOf(0x50, 0x4B, 0x03, 0x04, 0x14, 0x00)
+        assertEquals("application/zip" to "zip", sniffMagicMimeAndExt(zip, zip.size))
+
+        val svg = "  <svg xmlns=\"http://www.w3.org/2000/svg\"></svg>".toByteArray()
+        assertEquals("image/svg+xml" to "svg", sniffMagicMimeAndExt(svg, svg.size))
+
+        val plain = "hello world".toByteArray()
+        assertNull(sniffMagicMimeAndExt(plain, plain.size))
+    }
+
+    @Test
+    fun computeBrowserSnapshotDiff_ignoresTransientOffscreenAndFocusedFlags() {
+        val before = """
+            e1 button "Save" [focused]
+            e2 link "Docs" [offscreen]
+            e3 checkbox "Auto" [unchecked]
+        """.trimIndent()
+        val after = """
+            e1 button "Save"
+            e2 link "Docs"
+            e3 checkbox "Auto" [unchecked]
+        """.trimIndent()
+        val diff = computeBrowserSnapshotDiff(before, after)
+        assertFalse(diff.changed)
+        assertEquals(0, diff.addedCount)
+        assertEquals(0, diff.removedCount)
     }
 
     @Test

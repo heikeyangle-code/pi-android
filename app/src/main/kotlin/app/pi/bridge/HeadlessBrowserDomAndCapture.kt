@@ -89,7 +89,7 @@ internal object BrowserScriptLoader {
 
 /**
  * Dispatches a real native Android touch tap (`ACTION_DOWN` -> `ACTION_UP`) directly to
- * [BrowserSession.webView] mapped from CSS viewport coordinates `(vpX, vpY)`. Works across
+ * [BrowserSession.webView] mapped from CSS visual-viewport coordinates `(vpX, vpY)`. Works across
  * cross-origin `<iframe>`s, WebGL canvases, and `isTrusted`-checked controls.
  */
 internal fun HeadlessBrowserEngine.dispatchNativeWebViewTap(
@@ -100,7 +100,6 @@ internal fun HeadlessBrowserEngine.dispatchNativeWebViewTap(
     viewportHeight: Double,
     vpOffsetX: Double = 0.0,
     vpOffsetY: Double = 0.0,
-    vpScale: Double = 1.0,
 ) {
     if (session.destroyed || session.renderProcessGone) return
     val latch = CountDownLatch(1)
@@ -113,11 +112,16 @@ internal fun HeadlessBrowserEngine.dispatchNativeWebViewTap(
             val wv = session.webView
             val viewW = (if (session.isHeaded) wv.width.takeIf { it > 0 } else null) ?: session.width
             val viewH = (if (session.isHeaded) wv.height.takeIf { it > 0 } else null) ?: session.height
-            val scale = vpScale.takeIf { it.isFinite() && it > 0.05 } ?: 1.0
-            val adjX = (vpX - vpOffsetX) * scale
-            val adjY = (vpY - vpOffsetY) * scale
-            val px = (adjX * viewW.toDouble() / viewportWidth.coerceAtLeast(1.0)).toFloat().coerceIn(0f, (viewW - 1).coerceAtLeast(0).toFloat())
-            val py = (adjY * viewH.toDouble() / viewportHeight.coerceAtLeast(1.0)).toFloat().coerceIn(0f, (viewH - 1).coerceAtLeast(0).toFloat())
+            val (px, py) = projectViewportPointToPixels(
+                vpX = vpX,
+                vpY = vpY,
+                vvpW = viewportWidth,
+                vvpH = viewportHeight,
+                vvpOffX = vpOffsetX,
+                vvpOffY = vpOffsetY,
+                viewW = viewW,
+                viewH = viewH,
+            )
             val downTime = SystemClock.uptimeMillis()
             val props = arrayOf(
                 MotionEvent.PointerProperties().apply {
@@ -170,6 +174,70 @@ internal fun HeadlessBrowserEngine.dispatchNativeWebViewTap(
         }
     }
     latch.await(2_000L, TimeUnit.MILLISECONDS)
+}
+
+/**
+ * Dispatches a genuine Chromium mouse hover event (`ACTION_HOVER_MOVE` / `SOURCE_MOUSE`) so CSS
+ * `:hover` pseudo-classes, pure-CSS dropdown menus, and tooltip triggers activate faithfully.
+ */
+internal fun HeadlessBrowserEngine.dispatchNativeWebViewHover(
+    session: BrowserSession,
+    vpX: Double,
+    vpY: Double,
+    viewportWidth: Double,
+    viewportHeight: Double,
+    vpOffsetX: Double = 0.0,
+    vpOffsetY: Double = 0.0,
+) {
+    if (session.destroyed || session.renderProcessGone) return
+    val latch = CountDownLatch(1)
+    mainHandler.post {
+        try {
+            if (!session.destroyed && !session.renderProcessGone) {
+                val wv = session.webView
+                val viewW = (if (session.isHeaded) wv.width.takeIf { it > 0 } else null) ?: session.width
+                val viewH = (if (session.isHeaded) wv.height.takeIf { it > 0 } else null) ?: session.height
+                val (px, py) = projectViewportPointToPixels(
+                    vpX = vpX,
+                    vpY = vpY,
+                    vvpW = viewportWidth,
+                    vvpH = viewportHeight,
+                    vvpOffX = vpOffsetX,
+                    vvpOffY = vpOffsetY,
+                    viewW = viewW,
+                    viewH = viewH,
+                )
+                val now = SystemClock.uptimeMillis()
+                val props = arrayOf(
+                    MotionEvent.PointerProperties().apply {
+                        id = 0
+                        toolType = MotionEvent.TOOL_TYPE_MOUSE
+                    },
+                )
+                val coords = arrayOf(
+                    MotionEvent.PointerCoords().apply {
+                        x = px
+                        y = py
+                        pressure = 0f
+                        size = 0f
+                    },
+                )
+                val hover = MotionEvent.obtain(
+                    now, now, MotionEvent.ACTION_HOVER_MOVE, 1, props, coords,
+                    0, 0, 1.0f, 1.0f, 0, 0, InputDevice.SOURCE_MOUSE, 0,
+                )
+                try {
+                    wv.dispatchGenericMotionEvent(hover)
+                } finally {
+                    hover.recycle()
+                }
+            }
+        } catch (_: Throwable) {
+        } finally {
+            latch.countDown()
+        }
+    }
+    latch.await(1_000L, TimeUnit.MILLISECONDS)
 }
 
 /**
@@ -336,11 +404,11 @@ internal fun HeadlessBrowserEngine.evalInternalJsFireAndForget(
     }
 }
 
-private fun buildResidentBootJs(session: BrowserSession): String =
+private fun buildResidentBootJs(session: BrowserSession, forMainWorldFallback: Boolean = false): String =
     buildBrowserIsolatedWorldInitScript(
         bridgeName = HeadlessBrowserEngine.WEB_MSG_BRIDGE_NAME,
         secret = session.msgBridge.secret,
-        eventChannel = if (session.supportsIsolatedWorld) session.customEventChannel else null,
+        eventChannel = if (session.supportsIsolatedWorld && !forMainWorldFallback) session.customEventChannel else null,
         binary = session.supportsBinaryWebMessage,
     )
 
@@ -363,7 +431,8 @@ internal fun HeadlessBrowserEngine.callAgentOp(
     var raw = evalInternalJsSync(session, fastCall, timeoutMs)
     if (raw == "\"__NO_AGENT__\"" || raw == "\"\\\"__NO_AGENT__\\\"\"" || raw == "null") {
         // Lazy one-time resident injection (about:blank, data:, or early race before document_start).
-        val bootScript = "(() => {\n${buildResidentBootJs(session)}\nreturn globalThis.__piAgent ? __piAgent.exec($opQ, $argsJson) : '{}';\n})()"
+        val isFallback = session.isolatedReplyProxy.get() == null
+        val bootScript = "(() => {\n${buildResidentBootJs(session, forMainWorldFallback = isFallback)}\nreturn globalThis.__piAgent ? __piAgent.exec($opQ, $argsJson) : '{}';\n})()"
         raw = evalInternalJsSync(session, bootScript, timeoutMs)
     }
     return parseJson(raw)
@@ -381,6 +450,7 @@ private fun HeadlessBrowserEngine.callAgentOpAsyncViaPoll(
     timeoutMs: Long,
 ): JSONObject {
     val deadlineMs = System.currentTimeMillis() + timeoutMs
+    val abortSeq0 = session.operationAbortSeq.get()
     val token = "slot_${System.nanoTime()}"
     val opQ = JSONObject.quote(op)
     val tokQ = JSONObject.quote(token)
@@ -388,7 +458,7 @@ private fun HeadlessBrowserEngine.callAgentOpAsyncViaPoll(
     val startJs = "globalThis.__piAgent ? __piAgent.execAsyncSlot($tokQ, $opQ, $argsJson) : '__NO_AGENT__'"
     var started = evalJsSync(session, startJs, timeoutMs.coerceAtMost(3_000L))
     if (started == "\"__NO_AGENT__\"" || started == "__NO_AGENT__" || started == "null") {
-        val bootJs = "(() => {\n${buildResidentBootJs(session)}\nreturn globalThis.__piAgent ? __piAgent.execAsyncSlot($tokQ, $opQ, $argsJson) : '{}';\n})()"
+        val bootJs = "(() => {\n${buildResidentBootJs(session, forMainWorldFallback = true)}\nreturn globalThis.__piAgent ? __piAgent.execAsyncSlot($tokQ, $opQ, $argsJson) : '{}';\n})()"
         started = evalJsSync(session, bootJs, timeoutMs.coerceAtMost(3_000L))
     }
     if (started != "\"__pi_slot_started__\"" && started != "__pi_slot_started__") {
@@ -396,6 +466,9 @@ private fun HeadlessBrowserEngine.callAgentOpAsyncViaPoll(
     }
     val pollJs = "globalThis.__piAgent ? __piAgent.pollAsyncSlot($tokQ) : '__pi_slot_missing__'"
     while (System.currentTimeMillis() < deadlineMs && !session.destroyed && !session.renderProcessGone) {
+        if (session.operationAbortSeq.get() != abortSeq0) {
+            return JSONObject().put("error", "aborted")
+        }
         val rem = (deadlineMs - System.currentTimeMillis()).coerceAtLeast(100L)
         val polled = evalJsSync(session, pollJs, rem.coerceAtMost(2_000L))
         when (polled) {
@@ -449,7 +522,7 @@ internal fun HeadlessBrowserEngine.callAgentOpAsync(
                     when {
                         rv == "\"__pi_async_pending__\"" || rv == "__pi_async_pending__" -> Unit
                         rv == "\"__NO_AGENT__\"" || rv == "__NO_AGENT__" || rv == "null" -> {
-                            val bootJs = "(() => {\n${buildResidentBootJs(session)}\nreturn globalThis.__piAgent ? __piAgent.execAsync($tokQ, $opQ, $argsJson) : '{}';\n})()"
+                            val bootJs = "(() => {\n${buildResidentBootJs(session, forMainWorldFallback = proxy == null)}\nreturn globalThis.__piAgent ? __piAgent.execAsync($tokQ, $opQ, $argsJson) : '{}';\n})()"
                             if (proxy != null) {
                                 runCatching {
                                     proxy.executeJavaScript(
@@ -501,8 +574,8 @@ internal fun HeadlessBrowserEngine.callAgentOpAsync(
                                         latch.countDown()
                                         return
                                     }
-                                    // Non-navigation execution failure: relay via main world with CustomEvent fallback.
-                                    val bootJs = "(() => {\n${buildResidentBootJs(session)}\nreturn globalThis.__piAgent ? __piAgent.execAsync($tokQ, $opQ, $argsJson) : '{}';\n})()"
+                                    // Non-navigation execution failure: fall back safely without EVENT_CH loop.
+                                    val bootJs = "(() => {\n${buildResidentBootJs(session, forMainWorldFallback = true)}\nreturn globalThis.__piAgent ? __piAgent.execAsync($tokQ, $opQ, $argsJson) : '{}';\n})()"
                                     runCatching {
                                         session.webView.evaluateJavascript(bootJs) { r2 ->
                                             if (r2 != "\"__pi_async_pending__\"" && r2 != "__pi_async_pending__") {
@@ -547,7 +620,7 @@ internal fun HeadlessBrowserEngine.callAgentOpFireAndForget(
     val js = if (session.supportsIsolatedWorld && session.isolatedReplyProxy.get() != null) {
         "if (globalThis.__piAgent) { __piAgent.exec($opQ, $argsJson); }"
     } else {
-        "(() => { if (!globalThis.__piAgent) { ${buildResidentBootJs(session)} } if (globalThis.__piAgent) { __piAgent.exec($opQ, $argsJson); } })()"
+        "(() => { if (!globalThis.__piAgent) { ${buildResidentBootJs(session, forMainWorldFallback = true)} } if (globalThis.__piAgent) { __piAgent.exec($opQ, $argsJson); } })()"
     }
     evalInternalJsFireAndForget(session, js)
 }
@@ -655,179 +728,23 @@ internal fun HeadlessBrowserEngine.recentDialogs(session: BrowserSession): JSONA
 
 // ------------------------------------------------ Capture & Visual State Sync ----
 
-internal fun <T> HeadlessBrowserEngine.withFullViewportCaptureScope(
-    session: BrowserSession,
-    block: (useOffscreenCapture: Boolean) -> T,
-): T {
-    if (isMainThread() || session.destroyed || session.renderProcessGone) {
-        return block(false)
-    }
-    val sizeRef = AtomicReference(0 to 0)
-    val probeLatch = CountDownLatch(1)
-    mainHandler.post {
-        try {
-            if (!session.destroyed && !session.renderProcessGone) {
-                sizeRef.set(session.webView.width to session.webView.height)
-            }
-        } finally {
-            probeLatch.countDown()
-        }
-    }
-    probeLatch.await(1_000L, TimeUnit.MILLISECONDS)
-    val (wvW, wvH) = sizeRef.get()
-    val hasVd = session.hardware &&
-        session.virtualDisplay != null &&
-        session.headlessContainer != null &&
-        session.presentation != null &&
-        session.imageReader != null
-    val useOffscreen = shouldUseOffscreenFullViewportCapture(
-        isHeaded = session.isHeaded,
-        hasVirtualDisplay = hasVd,
-        userTakeover = userTakeover,
-        hasPendingUserRequest = pendingUserRequestHolder != null,
-        overlayMode = overlayMode,
-        currentViewWidth = wvW,
-        currentViewHeight = wvH,
-        targetWidth = session.width,
-        targetHeight = session.height,
-    )
-    if (!useOffscreen) return block(false)
-
-    val freezeBmp = captureHeadedPixelCopy(session)
-    val savedHostRef = AtomicReference<FrameLayout?>(null)
-    val placeholderRef = AtomicReference<ImageView?>(null)
-    val movedToOffscreen = AtomicBoolean(false)
-    val moveLatch = CountDownLatch(1)
-    mainHandler.post {
-        try {
-            val headlessBox = session.headlessContainer
-            val presentation = session.presentation
-            if (!session.destroyed && !session.renderProcessGone && session.isHeaded && headlessBox != null && presentation != null) {
-                val wv = session.webView
-                val host = session.attachedHostContainer?.get()
-                savedHostRef.set(host)
-                if (session.desktopMode) restoreHeadedViewportOverrideOnMain(session)
-                (wv.parent as? ViewGroup)?.removeView(wv)
-                if (host != null && freezeBmp != null && !freezeBmp.isRecycled) {
-                    val iv = ImageView(host.context).apply {
-                        setImageBitmap(freezeBmp)
-                        scaleType = ImageView.ScaleType.FIT_XY
-                    }
-                    host.removeAllViews()
-                    host.addView(
-                        iv,
-                        FrameLayout.LayoutParams(
-                            ViewGroup.LayoutParams.MATCH_PARENT,
-                            ViewGroup.LayoutParams.MATCH_PARENT,
-                        ),
-                    )
-                    placeholderRef.set(iv)
-                }
-                synchronized(session.readerLock) {
-                    session.lastHardwareFrame.getAndSet(null)?.let { old ->
-                        runCatching { if (!old.isRecycled) old.recycle() }
-                    }
-                }
-                session.contextWrapper.baseContext = session.headlessContext
-                wv.settings.apply {
-                    useWideViewPort = false
-                    loadWithOverviewMode = false
-                }
-                wv.setInitialScale(0)
-                headlessBox.removeAllViews()
-                headlessBox.addView(wv, FrameLayout.LayoutParams(session.width, session.height))
-                runCatching { presentation.show() }
-                runCatching {
-                    wv.onResume()
-                    wv.resumeTimers()
-                    wv.invalidate()
-                }
-                movedToOffscreen.set(true)
-            }
-        } finally {
-            moveLatch.countDown()
-        }
-    }
-    moveLatch.await(2_000L, TimeUnit.MILLISECONDS)
-    if (!movedToOffscreen.get()) {
-        freezeBmp?.let { if (!it.isRecycled) runCatching { it.recycle() } }
-        return block(false)
-    }
-
-    return try {
-        waitRafSettle(session)
-        awaitVisualStateCommit(session, 900L)
-        block(true)
-    } finally {
-        val restoreLatch = CountDownLatch(1)
-        mainHandler.post {
-            try {
-                runCatching { session.presentation?.hide() }
-                val wv = session.webView
-                val placeholder = placeholderRef.get()
-                if (!session.destroyed && !session.renderProcessGone && session.isHeaded) {
-                    val restoreHost = session.attachedHostContainer?.get() ?: savedHostRef.get()
-                    if (restoreHost != null && restoreHost.isAttachedToWindow) {
-                        (wv.parent as? ViewGroup)?.removeView(wv)
-                        val activity = PiActivityTracker.currentActivity()
-                        if (activity != null) {
-                            session.contextWrapper.baseContext = activity
-                        }
-                        wv.settings.apply {
-                            useWideViewPort = true
-                            loadWithOverviewMode = true
-                        }
-                        wv.setInitialScale(0)
-                        restoreHost.removeAllViews()
-                        restoreHost.addView(
-                            wv,
-                            FrameLayout.LayoutParams(
-                                ViewGroup.LayoutParams.MATCH_PARENT,
-                                ViewGroup.LayoutParams.MATCH_PARENT,
-                            ),
-                        )
-                        runCatching {
-                            wv.onResume()
-                            wv.resumeTimers()
-                            wv.invalidate()
-                        }
-                        if (session.desktopMode) {
-                            applyHeadedViewportOverrideOnMain(session)
-                        }
-                    } else if (placeholder != null) {
-                        (placeholder.parent as? ViewGroup)?.removeView(placeholder)
-                    }
-                } else if (placeholder != null) {
-                    (placeholder.parent as? ViewGroup)?.removeView(placeholder)
-                }
-            } finally {
-                freezeBmp?.let { if (!it.isRecycled) runCatching { it.recycle() } }
-                restoreLatch.countDown()
-            }
-        }
-        restoreLatch.await(2_000L, TimeUnit.MILLISECONDS)
-    }
-}
-
 internal fun HeadlessBrowserEngine.captureFullPageBitmap(
     session: BrowserSession,
     maxHeightPx: Int,
-    forceOffscreen: Boolean = false,
 ): FullPageCapture {
     requireBackgroundThread("captureFullPageBitmap")
     val metrics = readPageMeta(session)
     val scrollH = metrics.optDouble("scrollH", session.height.toDouble())
     val viewH = metrics.optDouble("vh", session.height.toDouble()).coerceAtLeast(1.0)
     val origScrollY = metrics.optInt("scrollY", 0)
-    val useHeadedDims = session.isHeaded && !forceOffscreen
-    val tileW = if (useHeadedDims) session.webView.width.takeIf { it > 0 } ?: session.width else session.width
-    val tileH = if (useHeadedDims) session.webView.height.takeIf { it > 0 } ?: session.height else session.height
+    val tileW = if (session.isHeaded) session.webView.width.takeIf { it > 0 } ?: session.width else session.width
+    val tileH = if (session.isHeaded) session.webView.height.takeIf { it > 0 } ?: session.height else session.height
     val scale = tileH.toDouble() / viewH
     val fullScrollHeightPx = Math.round(scrollH * scale).toInt().coerceAtLeast(tileH)
     val targetHeightPx = fullScrollHeightPx.coerceIn(tileH, maxHeightPx.coerceAtLeast(tileH))
     val truncated = fullScrollHeightPx > targetHeightPx
     if (targetHeightPx <= tileH) {
-        val single = captureSessionBitmap(session, forceOffscreen = forceOffscreen)
+        val single = captureSessionBitmap(session)
         return FullPageCapture(single.bitmap, truncated = false, scrollHeightPx = fullScrollHeightPx, captureMethod = single.method)
     }
 
@@ -835,18 +752,23 @@ internal fun HeadlessBrowserEngine.captureFullPageBitmap(
     val fullCanvas = Canvas(fullBmp)
     fullBmp.eraseColor(if (session.darkMode) Color.BLACK else Color.WHITE)
     var succeeded = false
+    var fixedHidden = false
     var lastMethod = "software_canvas"
     try {
         var yPx = 0
         var tiles = 0
         val maxTiles = (targetHeightPx / tileH.coerceAtLeast(1)) + 3
         while (yPx < targetHeightPx && tiles < maxTiles && !session.destroyed && !session.renderProcessGone) {
+            if (tiles == 1 && !fixedHidden) {
+                runCatching { callAgentOp(session, "hideFixedForCapture", timeoutMs = 2_000L) }
+                fixedHidden = true
+            }
             val targetCssY = Math.round(yPx / scale).toInt()
             val scrolled = callAgentOp(session, "scrollToY", JSONObject().put("y", targetCssY), timeoutMs = 3_000L)
             val actualCssY = scrolled.optDouble("scrollY", targetCssY.toDouble())
             val actualYPx = Math.round(actualCssY * scale).toInt().coerceIn(0, (targetHeightPx - 1).coerceAtLeast(0))
             waitRafSettle(session)
-            val tileRes = captureSessionBitmap(session, softwareScrollOffsetY = actualYPx, forceOffscreen = forceOffscreen)
+            val tileRes = captureSessionBitmap(session, softwareScrollOffsetY = actualYPx)
             lastMethod = tileRes.method
             val tile = tileRes.bitmap
             try {
@@ -866,6 +788,9 @@ internal fun HeadlessBrowserEngine.captureFullPageBitmap(
         succeeded = true
         return FullPageCapture(fullBmp, truncated = truncated, scrollHeightPx = fullScrollHeightPx, captureMethod = lastMethod)
     } finally {
+        if (fixedHidden) {
+            runCatching { callAgentOp(session, "restoreFixedForCapture", timeoutMs = 2_000L) }
+        }
         runCatching { callAgentOp(session, "scrollToY", JSONObject().put("y", origScrollY), timeoutMs = 2_000L) }
         if (!succeeded) fullBmp.recycle()
     }
@@ -958,12 +883,33 @@ internal fun HeadlessBrowserEngine.captureHeadedPixelCopy(session: BrowserSessio
     return null
 }
 
+private fun HeadlessBrowserEngine.captureWatchMirrorBitmap(session: BrowserSession): Bitmap? {
+    if (isMainThread() || session.destroyed || session.renderProcessGone || !session.watchMirrorActive) return null
+    val outRef = AtomicReference<Bitmap?>(null)
+    val latch = CountDownLatch(1)
+    mainHandler.post {
+        try {
+            val tv = session.watchMirrorTextureView?.get()
+            if (tv != null && tv.isAvailable && !session.destroyed && !session.renderProcessGone && !session.isHeaded) {
+                runCatching { session.webView.invalidate() }
+                val bmp = runCatching { tv.getBitmap(session.width, session.height) }.getOrNull()
+                if (bmp != null && !bmp.isRecycled && bmp.width > 0 && bmp.height > 0) {
+                    outRef.set(bmp)
+                }
+            }
+        } finally {
+            latch.countDown()
+        }
+    }
+    latch.await(1_500L, TimeUnit.MILLISECONDS)
+    return outRef.get()
+}
+
 internal fun HeadlessBrowserEngine.captureSessionBitmap(
     session: BrowserSession,
     softwareScrollOffsetY: Int? = null,
-    forceOffscreen: Boolean = false,
 ): CaptureBitmapResult {
-    if (session.isHeaded && !forceOffscreen && !isMainThread()) {
+    if (session.isHeaded && !isMainThread()) {
         waitRafSettle(session)
         awaitVisualStateCommit(session, 1_000L)
         captureHeadedPixelCopy(session)?.let { gpuBmp ->
@@ -971,7 +917,15 @@ internal fun HeadlessBrowserEngine.captureSessionBitmap(
         }
     }
 
-    if ((!session.isHeaded || forceOffscreen) && session.hardware && session.virtualDisplay != null && session.imageReader != null) {
+    if (!session.isHeaded && session.watchMirrorActive && !isMainThread()) {
+        waitRafSettle(session)
+        awaitVisualStateCommit(session, 1_000L)
+        captureWatchMirrorBitmap(session)?.let { mirrorBmp ->
+            return CaptureBitmapResult(mirrorBmp, "texture_mirror")
+        }
+    }
+
+    if (!session.isHeaded && session.hardware && session.virtualDisplay != null && session.imageReader != null) {
         requireBackgroundThread("captureSessionBitmap")
         val frameLatch = CountDownLatch(1)
         session.captureRequested.set(true)
@@ -986,6 +940,9 @@ internal fun HeadlessBrowserEngine.captureSessionBitmap(
                             if (session.presentation?.isShowing == false) {
                                 session.presentation.show()
                             }
+                        }
+                        if (!session.watchMirrorActive) {
+                            runCatching { session.virtualDisplay.setSurface(session.imageReader?.surface) }
                         }
                         session.webView.invalidate()
                     }
@@ -1022,9 +979,8 @@ internal fun HeadlessBrowserEngine.captureSessionBitmap(
     }
 
     awaitVisualStateCommit(session)
-    val useHeadedDims = session.isHeaded && !forceOffscreen
-    val targetW = if (useHeadedDims) session.webView.width.takeIf { it > 0 } ?: session.width else session.width
-    val targetH = if (useHeadedDims) session.webView.height.takeIf { it > 0 } ?: session.height else session.height
+    val targetW = if (session.isHeaded) session.webView.width.takeIf { it > 0 } ?: session.width else session.width
+    val targetH = if (session.isHeaded) session.webView.height.takeIf { it > 0 } ?: session.height else session.height
     val bmp = Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888)
     val canvas = Canvas(bmp)
     val drawOnMain: () -> Unit = {
@@ -1204,37 +1160,42 @@ internal fun HeadlessBrowserEngine.evalJsSync(session: BrowserSession, script: S
     return out.get()
 }
 
+private fun buildDeterministicEvalBody(script: String): String {
+    return when (classifyEvalScript(script)) {
+        EvalScriptKind.Expression -> {
+            val trimmedExpr = script.trim().trimEnd(';').trim()
+            if (trimmedExpr.isEmpty()) "return null;" else "return (\n$trimmedExpr\n);"
+        }
+        EvalScriptKind.Statements -> injectImplicitReturnIfNeeded(script)
+    }
+}
+
 /**
  * Evaluates user JS (`action="eval"`) in the page's MAIN world AND awaits Promises without
- * `new Function`/`eval` (strict CSP safe). Relays async results via the per-session random
- * `CustomEvent` channel when isolated world is active so zero `window.__pi*` globals exist.
+ * `new Function`/`eval` (strict CSP safe). Uses deterministic lexical classification
+ * ([classifyEvalScript] + [injectImplicitReturnIfNeeded]) so scripts compile in a single shot
+ * without trial-and-error SyntaxErrors triggering page `window.onerror` handlers.
  */
 internal fun HeadlessBrowserEngine.evalJsAsyncAware(session: BrowserSession, script: String, timeoutMs: Long): String {
     requireBackgroundThread("evalJsAsyncAware")
     if (timeoutMs <= 0L || session.destroyed || session.renderProcessGone) return "null"
+    val bodyJs = buildDeterministicEvalBody(script)
     if (!session.supportsWebMessageForCurrentOrigin()) {
-        return evalJsSync(session, script, timeoutMs)
+        val syncIife = "(() => { try { $bodyJs } catch (__e) { return { error: String(__e && __e.message ? __e.message : __e) }; } })()"
+        return evalJsSync(session, syncIife, timeoutMs)
     }
     val isolatedProxy = if (session.supportsIsolatedWorld) awaitIsolatedReplyProxy(session, 400L) else null
     if (session.supportsIsolatedWorld && isolatedProxy == null) {
-        return evalJsSync(session, script, timeoutMs)
+        val syncIife = "(() => { try { $bodyJs } catch (__e) { return { error: String(__e && __e.message ? __e.message : __e) }; } })()"
+        return evalJsSync(session, syncIife, timeoutMs)
     }
     val channel = if (session.supportsIsolatedWorld) session.customEventChannel else null
     val (token, latch, valueRef) = session.msgBridge.register()
-    val trimmedExpr = script.trimEnd().removeSuffix(";").trimEnd()
-    val exprWrapper = buildCspSafeAsyncEvalWrapper(
+    val wrapper = buildCspSafeAsyncEvalWrapper(
         bridgeName = WEB_MSG_BRIDGE_NAME,
         secret = session.msgBridge.secret,
         token = token,
-        bodyJs = "return (\n$trimmedExpr\n);",
-        eventChannel = channel,
-    )
-    val hasReturnOrAwait = Regex("""\b(return|await)\b""").containsMatchIn(script)
-    val stmtWrapper = buildCspSafeAsyncEvalWrapper(
-        bridgeName = WEB_MSG_BRIDGE_NAME,
-        secret = session.msgBridge.secret,
-        token = token,
-        bodyJs = script,
+        bodyJs = bodyJs,
         eventChannel = channel,
     )
     return try {
@@ -1244,25 +1205,10 @@ internal fun HeadlessBrowserEngine.evalJsAsyncAware(session: BrowserSession, scr
                 return@post
             }
             val started = runCatching {
-                session.webView.evaluateJavascript(exprWrapper) { rv ->
-                    if (rv == "\"__pi_async_pending__\"") return@evaluateJavascript
-                    if (!hasReturnOrAwait) {
-                        val blockScript = "try {\n$script\n} catch (__e) { ({ error: String(__e && __e.message ? __e.message : __e) }) }"
-                        runCatching {
-                            session.webView.evaluateJavascript(blockScript) { blockRv ->
-                                valueRef.set(blockRv ?: "null")
-                                latch.countDown()
-                            }
-                        }.onFailure { latch.countDown() }
-                    } else {
-                        runCatching {
-                            session.webView.evaluateJavascript(stmtWrapper) { rv2 ->
-                                if (rv2 != "\"__pi_async_pending__\"") {
-                                    valueRef.set(JSONObject().put("error", "SyntaxError: 无法解析传入的 JavaScript 脚本。").toString())
-                                    latch.countDown()
-                                }
-                            }
-                        }.onFailure { latch.countDown() }
+                session.webView.evaluateJavascript(wrapper) { rv ->
+                    if (rv != "\"__pi_async_pending__\"") {
+                        valueRef.set(JSONObject().put("error", "SyntaxError: 无法解析传入的 JavaScript 脚本。").toString())
+                        latch.countDown()
                     }
                 }
             }

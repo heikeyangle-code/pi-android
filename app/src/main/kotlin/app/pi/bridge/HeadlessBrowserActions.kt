@@ -47,9 +47,13 @@ internal fun HeadlessBrowserEngine.emitVisualFromAgentResult(
     label: String,
     raw: JSONObject,
 ) {
-    if (!session.isHeaded) return
+    if (!session.isHeaded && !session.watchMirrorActive) return
     if (!raw.has("topX") || !raw.has("topY")) return
     val rect = raw.optJSONObject("rect")
+    val vpW = raw.optDouble("vvpW", raw.optDouble("vw", session.width.toDouble()))
+    val vpH = raw.optDouble("vvpH", raw.optDouble("vh", session.height.toDouble()))
+    val vvpOffX = raw.optDouble("vvpOffX", raw.optDouble("vpOffsetX", 0.0))
+    val vvpOffY = raw.optDouble("vvpOffY", raw.optDouble("vpOffsetY", 0.0))
     emitAgentVisualEvent(
         session = session,
         kind = kind,
@@ -60,8 +64,10 @@ internal fun HeadlessBrowserEngine.emitVisualFromAgentResult(
         rectTop = rect?.optDouble("top", 0.0) ?: 0.0,
         rectW = rect?.optDouble("width", 0.0) ?: 0.0,
         rectH = rect?.optDouble("height", 0.0) ?: 0.0,
-        vpW = raw.optDouble("vw", session.width.toDouble()),
-        vpH = raw.optDouble("vh", session.height.toDouble()),
+        vpW = vpW,
+        vpH = vpH,
+        vvpOffX = vvpOffX,
+        vvpOffY = vvpOffY,
     )
 }
 
@@ -75,6 +81,10 @@ private fun stripVisualTelemetryFields(obj: JSONObject) {
     obj.remove("rect")
     obj.remove("vw")
     obj.remove("vh")
+    obj.remove("vvpW")
+    obj.remove("vvpH")
+    obj.remove("vvpOffX")
+    obj.remove("vvpOffY")
     obj.remove("vpOffsetX")
     obj.remove("vpOffsetY")
     obj.remove("vpScale")
@@ -601,12 +611,15 @@ internal fun HeadlessBrowserEngine.clickImpl(spec: JSONObject): JSONObject {
     val explicitNativeTouch = spec.has("nativeTouch")
     val doubleClick = spec.optBoolean("doubleClick", false)
     val force = spec.optBoolean("force", false)
-    val wantNativeTouch = spec.optBoolean("nativeTouch", !force && !doubleClick)
+    val button = spec.optString("button", "left").trim().lowercase().ifEmpty { "left" }
+    val modifiers = spec.optJSONArray("modifiers")
+    val isPlainLeft = button == "left" && (modifiers == null || modifiers.length() == 0)
+    val wantNativeTouch = isPlainLeft && spec.optBoolean("nativeTouch", !force && !doubleClick)
     val canAttemptNative = wantNativeTouch && (session.isHeaded || (session.hardware && session.presentation != null))
     val coordSpace = spec.optString("coordSpace").trim().takeIf { it.isNotEmpty() }
     val expectedEpoch = parseSnapshotEpochParam(spec, parsedRef)
 
-    return withSessionLock(session, actionLabel = "正在点击页面元素…") {
+    return withSessionLock(session, actionLabel = "正在点击页面元素…", guardPageChangeDuringTakeover = true) {
         val beforeUrl = session.currentUrl
         val beforeTitle = session.title
         val beforeNavGen = session.navGeneration.get()
@@ -623,58 +636,78 @@ internal fun HeadlessBrowserEngine.clickImpl(spec: JSONObject): JSONObject {
                 synchronized(session.openedChildSessionIds) { session.openedChildSessionIds.size > beforeChildren } ||
                 synchronized(session.downloads) { session.downloads.size > beforeDownloads }
 
-        val res: JSONObject = if (parsedRef != null || selector != null || role != null || name != null) {
-            val baseArgs = buildTargetArgs(parsedRef, expectedEpoch, selector, role, name).apply {
-                put("force", force)
-                put("doubleClick", doubleClick)
-                put("allowNative", canAttemptNative)
-                put("autoWaitMs", if (force) 0 else 1200)
+        fun awaitNativeDelivery(hitLatch: CountDownLatch?, skipCheck: Boolean): Boolean {
+            if (skipCheck) return true
+            if (hitLatch != null) {
+                if (hitLatch.await(250L, TimeUnit.MILLISECONDS)) return true
+                return hasSideEffect() || callAgentOp(session, "checkNativeHit", timeoutMs = 1_500L).optBoolean("hit", false)
             }
-            val raw = callAgentOpAsync(session, "click", baseArgs, timeoutMs = 6_000L)
-            if (raw.optBoolean("needNativeTouch", false)) {
-                val clickLabel = raw.optString("text").ifEmpty { parsedRef?.ref ?: name ?: selector ?: "Click" }
-                emitVisualFromAgentResult(session, "click", clickLabel, raw)
-                val vw = raw.optDouble("vw", session.width.toDouble()).coerceAtLeast(1.0)
-                val vh = raw.optDouble("vh", session.height.toDouble()).coerceAtLeast(1.0)
-                val offX = raw.optDouble("vpOffsetX", 0.0)
-                val offY = raw.optDouble("vpOffsetY", 0.0)
-                val vpScale = raw.optDouble("vpScale", 1.0)
-                dispatchNativeWebViewTap(session, raw.optDouble("topX", 0.0), raw.optDouble("topY", 0.0), vw, vh, offX, offY, vpScale)
-                if (doubleClick) {
-                    if (!awaitSessionPause(session, 55L)) return@withSessionLock raw
-                    dispatchNativeWebViewTap(session, raw.optDouble("topX", 0.0), raw.optDouble("topY", 0.0), vw, vh, offX, offY, vpScale)
-                }
-                val delivered = if (explicitNativeTouch) {
-                    true
-                } else {
-                    awaitSessionPause(session, 40L)
-                    hasSideEffect() || callAgentOp(session, "checkNativeHit", timeoutMs = 1_500L).optBoolean("hit", false)
-                }
-                if (delivered) {
-                    raw.remove("needNativeTouch")
-                    raw.put("clicked", true).put("nativeTouch", true)
-                } else {
-                    val fallbackArgs = JSONObject(baseArgs.toString())
-                        .put("allowNative", false)
-                        .put("autoWaitMs", 0)
-                    callAgentOpAsync(session, "click", fallbackArgs, timeoutMs = 5_000L)
-                }
+            awaitSessionPause(session, 40L)
+            return hasSideEffect() || callAgentOp(session, "checkNativeHit", timeoutMs = 1_500L).optBoolean("hit", false)
+        }
+
+        val res: JSONObject = if (parsedRef != null || selector != null || role != null || name != null) {
+            val reg = if (canAttemptNative && !explicitNativeTouch && session.supportsWebMessageForCurrentOrigin()) {
+                session.msgBridge.register()
             } else {
-                if (raw.optBoolean("clicked", false)) {
+                null
+            }
+            var locatorRes: JSONObject
+            try {
+                val baseArgs = buildTargetArgs(parsedRef, expectedEpoch, selector, role, name).apply {
+                    put("force", force)
+                    put("doubleClick", doubleClick)
+                    put("button", button)
+                    if (modifiers != null && modifiers.length() > 0) put("modifiers", modifiers)
+                    put("allowNative", canAttemptNative)
+                    put("autoWaitMs", if (force) 0 else 1200)
+                    if (reg != null) put("hitToken", reg.first)
+                }
+                val raw = callAgentOpAsync(session, "click", baseArgs, timeoutMs = 6_000L)
+                locatorRes = if (raw.optBoolean("needNativeTouch", false)) {
                     val clickLabel = raw.optString("text").ifEmpty { parsedRef?.ref ?: name ?: selector ?: "Click" }
                     emitVisualFromAgentResult(session, "click", clickLabel, raw)
+                    val vvpW = raw.optDouble("vvpW", raw.optDouble("vw", session.width.toDouble())).coerceAtLeast(1.0)
+                    val vvpH = raw.optDouble("vvpH", raw.optDouble("vh", session.height.toDouble())).coerceAtLeast(1.0)
+                    val offX = raw.optDouble("vvpOffX", raw.optDouble("vpOffsetX", 0.0))
+                    val offY = raw.optDouble("vvpOffY", raw.optDouble("vpOffsetY", 0.0))
+                    dispatchNativeWebViewTap(session, raw.optDouble("topX", 0.0), raw.optDouble("topY", 0.0), vvpW, vvpH, offX, offY)
+                    if (doubleClick) {
+                        if (!awaitSessionPause(session, 55L)) return@withSessionLock raw
+                        dispatchNativeWebViewTap(session, raw.optDouble("topX", 0.0), raw.optDouble("topY", 0.0), vvpW, vvpH, offX, offY)
+                    }
+                    val delivered = awaitNativeDelivery(reg?.second, skipCheck = explicitNativeTouch)
+                    if (delivered) {
+                        raw.remove("needNativeTouch")
+                        raw.put("clicked", true).put("nativeTouch", true)
+                    } else {
+                        val fallbackArgs = JSONObject(baseArgs.toString())
+                            .put("allowNative", false)
+                            .put("autoWaitMs", 0)
+                        fallbackArgs.remove("hitToken")
+                        callAgentOpAsync(session, "click", fallbackArgs, timeoutMs = 5_000L)
+                    }
+                } else {
+                    if (raw.optBoolean("clicked", false)) {
+                        val clickLabel = raw.optString("text").ifEmpty { parsedRef?.ref ?: name ?: selector ?: "Click" }
+                        emitVisualFromAgentResult(session, "click", clickLabel, raw)
+                    }
+                    raw
                 }
-                raw
+            } finally {
+                if (reg != null) session.msgBridge.remove(reg.first)
             }
+            locatorRes
         } else {
             val rawX = spec.optDouble("x", 0.0)
             val rawY = spec.optDouble("y", 0.0)
             val vpMeta = readPageMeta(session)
             val liveVw = vpMeta.optInt("vw", session.lastViewportWidth.takeIf { it > 0 } ?: session.width).coerceAtLeast(1)
             val liveVh = vpMeta.optInt("vh", session.lastViewportHeight.takeIf { it > 0 } ?: session.height).coerceAtLeast(1)
-            val offX = vpMeta.optDouble("offX", 0.0)
-            val offY = vpMeta.optDouble("offY", 0.0)
-            val vpScale = vpMeta.optDouble("scale", 1.0)
+            val vvpW = vpMeta.optDouble("vvpW", liveVw.toDouble()).coerceAtLeast(1.0)
+            val vvpH = vpMeta.optDouble("vvpH", liveVh.toDouble()).coerceAtLeast(1.0)
+            val offX = vpMeta.optDouble("vvpOffX", vpMeta.optDouble("offX", 0.0))
+            val offY = vpMeta.optDouble("vvpOffY", vpMeta.optDouble("offY", 0.0))
             val (vx, vy) = mapBrowserClickCoords(
                 x = rawX,
                 y = rawY,
@@ -684,60 +717,98 @@ internal fun HeadlessBrowserEngine.clickImpl(spec: JSONObject): JSONObject {
                 viewportWidth = liveVw,
                 viewportHeight = liveVh,
             )
-            emitAgentVisualEvent(
-                session = session,
-                kind = "click",
-                label = "(${Math.round(vx)}, ${Math.round(vy)})",
-                vpX = vx,
-                vpY = vy,
-                vpW = liveVw.toDouble(),
-                vpH = liveVh.toDouble(),
-            )
-            var nativeCoordRes: JSONObject? = null
-            if (canAttemptNative) {
-                val probe = if (explicitNativeTouch) {
-                    JSONObject()
-                } else {
-                    callAgentOp(session, "probePoint", JSONObject().put("x", vx).put("y", vy), timeoutMs = 2_000L)
+            if (!isPointInVisualViewport(vx, vy, vvpW, vvpH, offX, offY)) {
+                JSONObject().apply {
+                    put("clicked", false)
+                    put("reason", "out_of_viewport")
+                    put("x", Math.round(vx))
+                    put("y", Math.round(vy))
+                    put("viewportWidth", liveVw)
+                    put("viewportHeight", liveVh)
+                    put("hint", "坐标 (${Math.round(vx)}, ${Math.round(vy)}) 超出当前可见视口（${Math.round(vvpW)}×${Math.round(vvpH)}），请先 scroll 或改用 ref/selector 定位。")
                 }
-                dispatchNativeWebViewTap(session, vx, vy, liveVw.toDouble(), liveVh.toDouble(), offX, offY, vpScale)
-                if (doubleClick) {
-                    awaitSessionPause(session, 55L)
-                    dispatchNativeWebViewTap(session, vx, vy, liveVw.toDouble(), liveVh.toDouble(), offX, offY, vpScale)
-                }
-                val delivered = explicitNativeTouch ||
-                    probe.optBoolean("isIframe", false) ||
-                    run {
-                        awaitSessionPause(session, 40L)
-                        hasSideEffect() || callAgentOp(session, "checkNativeHit", timeoutMs = 1_500L).optBoolean("hit", false)
-                    }
-                if (delivered) {
-                    nativeCoordRes = JSONObject()
-                        .put("clicked", true)
-                        .put("nativeTouch", true)
-                        .put("x", Math.round(vx))
-                        .put("y", Math.round(vy))
-                        .apply {
-                            probe.optString("tagName").takeIf { it.isNotEmpty() }?.let { put("tagName", it) }
-                            probe.optString("text").takeIf { it.isNotEmpty() }?.let { put("text", it) }
-                        }
-                }
-            }
-            if (nativeCoordRes != null) {
-                nativeCoordRes
             } else {
-                val raw = callAgentOp(
-                    session,
-                    "clickAtPoint",
-                    JSONObject().put("x", vx).put("y", vy).put("doubleClick", doubleClick),
-                    timeoutMs = 5_000L,
+                emitAgentVisualEvent(
+                    session = session,
+                    kind = "click",
+                    label = "(${Math.round(vx)}, ${Math.round(vy)})",
+                    vpX = vx,
+                    vpY = vy,
+                    vpW = vvpW,
+                    vpH = vvpH,
+                    vvpOffX = offX,
+                    vvpOffY = offY,
                 )
-                if (raw.optBoolean("needNativeTouch", false)) {
-                    dispatchNativeWebViewTap(session, vx, vy, liveVw.toDouble(), liveVh.toDouble(), offX, offY, vpScale)
-                    raw.remove("needNativeTouch")
-                    raw.put("clicked", true).put("nativeTouch", true).put("x", Math.round(vx)).put("y", Math.round(vy))
+                var nativeCoordRes: JSONObject? = null
+                if (canAttemptNative) {
+                    val reg = if (!explicitNativeTouch && session.supportsWebMessageForCurrentOrigin()) {
+                        session.msgBridge.register()
+                    } else {
+                        null
+                    }
+                    try {
+                        val probe = if (explicitNativeTouch) {
+                            JSONObject()
+                        } else {
+                            callAgentOp(
+                                session,
+                                "probePoint",
+                                JSONObject().put("x", vx).put("y", vy).apply {
+                                    if (reg != null) put("hitToken", reg.first)
+                                },
+                                timeoutMs = 2_000L,
+                            )
+                        }
+                        dispatchNativeWebViewTap(session, vx, vy, vvpW, vvpH, offX, offY)
+                        if (doubleClick) {
+                            awaitSessionPause(session, 55L)
+                            dispatchNativeWebViewTap(session, vx, vy, vvpW, vvpH, offX, offY)
+                        }
+                        val delivered = awaitNativeDelivery(
+                            reg?.second,
+                            skipCheck = explicitNativeTouch || probe.optBoolean("isIframe", false),
+                        )
+                        if (delivered) {
+                            nativeCoordRes = JSONObject()
+                                .put("clicked", true)
+                                .put("nativeTouch", true)
+                                .put("x", Math.round(vx))
+                                .put("y", Math.round(vy))
+                                .apply {
+                                    probe.optString("tagName").takeIf { it.isNotEmpty() }?.let { put("tagName", it) }
+                                    probe.optString("text").takeIf { it.isNotEmpty() }?.let { put("text", it) }
+                                }
+                        }
+                    } finally {
+                        if (reg != null) session.msgBridge.remove(reg.first)
+                    }
+                }
+                if (nativeCoordRes != null) {
+                    nativeCoordRes
                 } else {
-                    raw
+                    val raw = callAgentOp(
+                        session,
+                        "clickAtPoint",
+                        JSONObject().apply {
+                            put("x", vx)
+                            put("y", vy)
+                            put("doubleClick", doubleClick)
+                            put("button", button)
+                            if (modifiers != null && modifiers.length() > 0) put("modifiers", modifiers)
+                        },
+                        timeoutMs = 5_000L,
+                    )
+                    if (raw.optBoolean("needNativeTouch", false)) {
+                        dispatchNativeWebViewTap(session, vx, vy, vvpW, vvpH, offX, offY)
+                        if (doubleClick) {
+                            awaitSessionPause(session, 55L)
+                            dispatchNativeWebViewTap(session, vx, vy, vvpW, vvpH, offX, offY)
+                        }
+                        raw.remove("needNativeTouch")
+                        raw.put("clicked", true).put("nativeTouch", true).put("x", Math.round(vx)).put("y", Math.round(vy))
+                    } else {
+                        raw
+                    }
                 }
             }
         }
@@ -788,6 +859,13 @@ internal fun HeadlessBrowserEngine.hoverImpl(spec: JSONObject): JSONObject {
         val res = callAgentOp(session, "hover", args, timeoutMs = 5_000L)
         if (res.optBoolean("hovered", false)) {
             emitVisualFromAgentResult(session, "hover", res.optString("text").ifEmpty { parsedRef?.ref ?: name ?: "Hover" }, res)
+            if ((session.isHeaded || (session.hardware && session.presentation != null)) && res.has("topX") && res.has("topY")) {
+                val vvpW = res.optDouble("vvpW", res.optDouble("vw", session.width.toDouble())).coerceAtLeast(1.0)
+                val vvpH = res.optDouble("vvpH", res.optDouble("vh", session.height.toDouble())).coerceAtLeast(1.0)
+                val offX = res.optDouble("vvpOffX", res.optDouble("vpOffsetX", 0.0))
+                val offY = res.optDouble("vvpOffY", res.optDouble("vpOffsetY", 0.0))
+                dispatchNativeWebViewHover(session, res.optDouble("topX", 0.0), res.optDouble("topY", 0.0), vvpW, vvpH, offX, offY)
+            }
         }
         if (waitMs > 0L) awaitSessionPause(session, waitMs)
         waitSmartSettle(session)
@@ -821,7 +899,7 @@ internal fun HeadlessBrowserEngine.checkUncheckImpl(spec: JSONObject, wantChecke
     val waitMs = spec.optLong("waitMs", 0L).coerceIn(0L, 15_000L)
     val args = buildTargetArgs(parsedRef, parseSnapshotEpochParam(spec, parsedRef), selector, role, name)
         .put("wantChecked", wantChecked)
-    return withSessionLock(session, actionLabel = if (wantChecked) "正在勾选选项…" else "正在取消勾选…") {
+    return withSessionLock(session, actionLabel = if (wantChecked) "正在勾选选项…" else "正在取消勾选…", guardPageChangeDuringTakeover = true) {
         val beforeUrl = session.currentUrl
         val beforeTitle = session.title
         val beforeDialogs = synchronized(session.dialogLog) { session.dialogLog.size }
@@ -855,49 +933,66 @@ internal fun HeadlessBrowserEngine.typeImpl(spec: JSONObject): JSONObject {
     val selector = spec.optString("selector").trim().takeIf { it.isNotEmpty() }
     val role = spec.optString("role").trim().takeIf { it.isNotEmpty() }
     val name = spec.optString("name").trim().takeIf { it.isNotEmpty() }
-    if (parsedRef == null && selector == null && role == null && name == null) {
-        throw DeviceActionException(DeviceDenial(DeviceDenial.BAD_REQUEST, "type 需要提供 ref、selector 或 role/name 参数。"))
+    val hasCoords = spec.has("x") && spec.has("y")
+    val hasLocator = parsedRef != null || selector != null || role != null || name != null
+    if (!hasLocator && !hasCoords) {
+        throw DeviceActionException(DeviceDenial(DeviceDenial.BAD_REQUEST, "type 需要提供 ref、selector、role/name 或 (x, y) 坐标参数。"))
     }
     val text = spec.optString("text", "")
     val clear = spec.optBoolean("clear", true)
     val submit = spec.optBoolean("submit", false)
     val slowly = spec.optBoolean("slowly", false)
     val waitMs = spec.optLong("waitMs", 0L).coerceIn(0L, 30_000L)
+    val coordSpace = spec.optString("coordSpace").trim().takeIf { it.isNotEmpty() }
     val canAttemptNativeIme = text.isNotEmpty() && (session.isHeaded || (session.hardware && session.presentation != null))
     val expectedEpoch = parseSnapshotEpochParam(spec, parsedRef)
     val targetArgs = buildTargetArgs(parsedRef, expectedEpoch, selector, role, name)
-    val typeArgs = JSONObject(targetArgs.toString()).apply {
-        put("text", text)
-        put("clear", clear)
-        put("submit", submit)
-        put("slowly", slowly)
-        put("canAttemptNativeIme", canAttemptNativeIme)
-        put("autoWaitMs", 1000)
-    }
     val opTimeoutMs = (5_000L + if (slowly) text.length * 25L else 0L).coerceAtMost(20_000L)
 
-    return withSessionLock(session, actionLabel = "正在输入内容…") {
+    return withSessionLock(session, actionLabel = "正在输入内容…", guardPageChangeDuringTakeover = true) {
         val beforeUrl = session.currentUrl
         val beforeTitle = session.title
         val beforePageNavSeq = session.pageNavSeq.get()
         val beforeDialogs = synchronized(session.dialogLog) { session.dialogLog.size }
         val beforeConsoleErr = countConsoleErrors(session)
+        if (!hasLocator && hasCoords) {
+            val vpMeta = readPageMeta(session)
+            val liveVw = vpMeta.optInt("vw", session.lastViewportWidth.takeIf { it > 0 } ?: session.width).coerceAtLeast(1)
+            val liveVh = vpMeta.optInt("vh", session.lastViewportHeight.takeIf { it > 0 } ?: session.height).coerceAtLeast(1)
+            val (vx, vy) = mapBrowserClickCoords(
+                x = spec.optDouble("x", 0.0),
+                y = spec.optDouble("y", 0.0),
+                coordSpace = coordSpace,
+                lastImageWidth = session.lastScreenshotWidth,
+                lastImageHeight = session.lastScreenshotHeight,
+                viewportWidth = liveVw,
+                viewportHeight = liveVh,
+            )
+            targetArgs.put("hasCoords", true).put("x", vx).put("y", vy)
+        }
+        val typeArgs = JSONObject(targetArgs.toString()).apply {
+            put("text", text)
+            put("clear", clear)
+            put("submit", submit)
+            put("slowly", slowly)
+            put("canAttemptNativeIme", canAttemptNativeIme)
+            put("autoWaitMs", 1000)
+        }
         val res = callAgentOpAsync(session, "type", typeArgs, timeoutMs = opTimeoutMs)
         val isPasswordField = res.optBoolean("isPassword", false)
         val visualLabel = if (isPasswordField) "••••" else text.take(24)
         if (res.optBoolean("needNativeIme", false)) {
             emitVisualFromAgentResult(session, "type", visualLabel, res)
-            val vw = res.optDouble("vw", session.width.toDouble()).coerceAtLeast(1.0)
-            val vh = res.optDouble("vh", session.height.toDouble()).coerceAtLeast(1.0)
+            val vvpW = res.optDouble("vvpW", res.optDouble("vw", session.width.toDouble())).coerceAtLeast(1.0)
+            val vvpH = res.optDouble("vvpH", res.optDouble("vh", session.height.toDouble())).coerceAtLeast(1.0)
             dispatchNativeWebViewTap(
                 session,
                 res.optDouble("topX", 0.0),
                 res.optDouble("topY", 0.0),
-                vw,
-                vh,
-                res.optDouble("vpOffsetX", 0.0),
-                res.optDouble("vpOffsetY", 0.0),
-                res.optDouble("vpScale", 1.0),
+                vvpW,
+                vvpH,
+                res.optDouble("vvpOffX", res.optDouble("vpOffsetX", 0.0)),
+                res.optDouble("vvpOffY", res.optDouble("vpOffsetY", 0.0)),
             )
             awaitSessionPause(session, 45L)
             callAgentOp(session, "selectContentEditable", JSONObject(targetArgs.toString()).put("clear", clear), timeoutMs = 2_000L)
@@ -936,7 +1031,7 @@ internal fun HeadlessBrowserEngine.typeImpl(spec: JSONObject): JSONObject {
             beforeConsoleErrors = beforeConsoleErr,
             spec = spec,
             actionName = "type",
-            actionDetail = (parsedRef?.ref ?: name ?: selector ?: "input") + " (${text.length}c)",
+            actionDetail = (parsedRef?.ref ?: name ?: selector ?: "coords") + " (${text.length}c)",
             actionStartMs = startMs,
         )
     }
@@ -962,7 +1057,7 @@ internal fun HeadlessBrowserEngine.selectImpl(spec: JSONObject): JSONObject {
         if (targetValue != null) put("value", targetValue)
         if (targetLabel != null) put("label", targetLabel)
     }
-    return withSessionLock(session, actionLabel = "正在选择下拉项…") {
+    return withSessionLock(session, actionLabel = "正在选择下拉项…", guardPageChangeDuringTakeover = true) {
         val beforeUrl = session.currentUrl
         val beforeTitle = session.title
         val beforeDialogs = synchronized(session.dialogLog) { session.dialogLog.size }
@@ -992,9 +1087,10 @@ internal fun HeadlessBrowserEngine.selectImpl(spec: JSONObject): JSONObject {
 internal fun HeadlessBrowserEngine.pressKeyImpl(spec: JSONObject): JSONObject {
     val session = requireSession(spec.optString("sessionId"))
     val startMs = System.currentTimeMillis()
-    val rawKey = spec.optString("key").trim()
+    val rawKeyRaw = spec.optString("key")
+    val rawKey = if (rawKeyRaw == " ") " " else rawKeyRaw.trim()
     if (rawKey.isEmpty()) {
-        throw DeviceActionException(DeviceDenial(DeviceDenial.BAD_REQUEST, "press_key 需要提供 key 参数（如 Enter / Escape / Tab / Control+a / Shift+Enter）。"))
+        throw DeviceActionException(DeviceDenial(DeviceDenial.BAD_REQUEST, "press_key 需要提供 key 参数（如 Enter / Escape / Tab / Space / Control+a / Shift+Enter）。"))
     }
     val combo = parseBrowserKeyCombo(rawKey)
     val parsedRef = parseBrowserRef(spec.optString("ref"))
@@ -1005,7 +1101,7 @@ internal fun HeadlessBrowserEngine.pressKeyImpl(spec: JSONObject): JSONObject {
     val waitMs = spec.optLong("waitMs", 0L).coerceIn(0L, 30_000L)
     val targetArgs = buildTargetArgs(parsedRef, parseSnapshotEpochParam(spec, parsedRef), selector, role, name)
 
-    return withSessionLock(session, actionLabel = "正在发送按键…") {
+    return withSessionLock(session, actionLabel = "正在发送按键…", guardPageChangeDuringTakeover = true) {
         val beforeUrl = session.currentUrl
         val beforeTitle = session.title
         val beforeNavGen = session.navGeneration.get()
@@ -1021,30 +1117,43 @@ internal fun HeadlessBrowserEngine.pressKeyImpl(spec: JSONObject): JSONObject {
 
         var res: JSONObject? = null
         if (canAttemptNative) {
-            val prep = callAgentOp(session, "prepNativeKey", targetArgs, timeoutMs = 3_000L)
-            val hasExplicitTarget = parsedRef != null || selector != null || role != null || name != null
-            if (!prep.optBoolean("ready", false) && hasExplicitTarget) {
-                res = prep
-            } else if (dispatchNativeWebViewKeyEvent(session, combo)) {
-                awaitSessionPause(session, 40L)
-                val delivered = callAgentOp(session, "checkNativeHit", timeoutMs = 1_500L).optBoolean("hit", false)
-                if (delivered || session.loading || session.pageNavSeq.get() > beforePageNavSeq || session.navGeneration.get() > beforeNavGen) {
-                    res = JSONObject().apply {
-                        put("pressed", true)
-                        put("nativeKey", true)
-                        put("key", combo.key)
-                        put("code", combo.code)
-                        put(
-                            "modifiers",
-                            JSONObject()
-                                .put("ctrl", combo.ctrlKey)
-                                .put("alt", combo.altKey)
-                                .put("shift", combo.shiftKey)
-                                .put("meta", combo.metaKey),
-                        )
-                        put("targetTag", prep.optString("targetTag"))
+            val reg = if (session.supportsWebMessageForCurrentOrigin()) session.msgBridge.register() else null
+            try {
+                val prepArgs = JSONObject(targetArgs.toString()).apply {
+                    if (reg != null) put("hitToken", reg.first)
+                }
+                val prep = callAgentOp(session, "prepNativeKey", prepArgs, timeoutMs = 3_000L)
+                val hasExplicitTarget = parsedRef != null || selector != null || role != null || name != null
+                if (!prep.optBoolean("ready", false) && hasExplicitTarget) {
+                    res = prep
+                } else if (dispatchNativeWebViewKeyEvent(session, combo)) {
+                    val delivered = if (reg != null) {
+                        reg.second.await(250L, TimeUnit.MILLISECONDS) ||
+                            callAgentOp(session, "checkNativeHit", timeoutMs = 1_500L).optBoolean("hit", false)
+                    } else {
+                        awaitSessionPause(session, 40L)
+                        callAgentOp(session, "checkNativeHit", timeoutMs = 1_500L).optBoolean("hit", false)
+                    }
+                    if (delivered || session.loading || session.pageNavSeq.get() > beforePageNavSeq || session.navGeneration.get() > beforeNavGen) {
+                        res = JSONObject().apply {
+                            put("pressed", true)
+                            put("nativeKey", true)
+                            put("key", combo.key)
+                            put("code", combo.code)
+                            put(
+                                "modifiers",
+                                JSONObject()
+                                    .put("ctrl", combo.ctrlKey)
+                                    .put("alt", combo.altKey)
+                                    .put("shift", combo.shiftKey)
+                                    .put("meta", combo.metaKey),
+                            )
+                            put("targetTag", prep.optString("targetTag"))
+                        }
                     }
                 }
+            } finally {
+                if (reg != null) session.msgBridge.remove(reg.first)
             }
         }
         val finalRes = res ?: callAgentOp(
@@ -1081,7 +1190,7 @@ internal fun HeadlessBrowserEngine.pressKeyImpl(spec: JSONObject): JSONObject {
             beforeDownloads = beforeDownloads,
             spec = spec,
             actionName = "press_key",
-            actionDetail = rawKey,
+            actionDetail = if (rawKey == " ") "Space" else rawKey,
             actionStartMs = startMs,
         )
     }
@@ -1097,15 +1206,19 @@ internal fun HeadlessBrowserEngine.waitImpl(spec: JSONObject): JSONObject {
     val waitForText = spec.optString("waitForText").trim().ifEmpty { spec.optString("text").trim() }.takeIf { it.isNotEmpty() }
     val waitForTextGone = spec.optString("waitForTextGone").trim().takeIf { it.isNotEmpty() }
     val waitForUrl = spec.optString("waitForUrl").trim().ifEmpty { spec.optString("url").trim() }.takeIf { it.isNotEmpty() }
+    val waitForResponse = spec.optString("waitForResponse").trim().takeIf { it.isNotEmpty() }
+    val waitForFunction = spec.optString("waitForFunction").trim().takeIf { it.isNotEmpty() }
     val networkIdleMs = spec.optLong("networkIdleMs", 0L).coerceIn(0L, 10_000L)
     val waitMs = spec.optLong("waitMs", 0L).coerceIn(0L, 30_000L)
     val timeoutMs = spec.optLong("timeoutMs", 10_000L).coerceIn(500L, 30_000L)
     val startMs = System.currentTimeMillis()
     val hasDomCondition = waitForSelector != null || waitForSelectorGone != null ||
         waitForText != null || waitForTextGone != null || waitForUrl != null
+    val hasAnyCondition = hasDomCondition || networkIdleMs > 0L || waitForResponse != null || waitForFunction != null
 
     return withSessionLock(session, actionLabel = "正在等待页面就绪…") {
-        if (!hasDomCondition && networkIdleMs <= 0L) {
+        val abortSeq0 = session.operationAbortSeq.get()
+        if (!hasAnyCondition) {
             val sleepMs = if (waitMs > 0L) waitMs else 1_000L
             awaitSessionPause(session, sleepMs)
             val meta = readPageMeta(session)
@@ -1124,6 +1237,8 @@ internal fun HeadlessBrowserEngine.waitImpl(spec: JSONObject): JSONObject {
         val deadline = startMs + timeoutMs
         var lastMeta = JSONObject()
         var matched = true
+        var matchedResponseJson: JSONObject? = null
+        var aborted = false
 
         if (hasDomCondition) {
             val waitArgs = JSONObject().apply {
@@ -1136,11 +1251,73 @@ internal fun HeadlessBrowserEngine.waitImpl(spec: JSONObject): JSONObject {
             }
             lastMeta = callAgentOpAsync(session, "wait", waitArgs, timeoutMs = timeoutMs + 350L)
             matched = lastMeta.optBoolean("matched", false)
+            if (session.operationAbortSeq.get() != abortSeq0) {
+                aborted = true
+                matched = false
+            }
+        }
+
+        if (matched && waitForResponse != null) {
+            var foundResp: JSONObject? = null
+            val needle = waitForResponse.lowercase()
+            while (System.currentTimeMillis() < deadline && !session.destroyed && !session.renderProcessGone) {
+                if (session.operationAbortSeq.get() != abortSeq0) {
+                    aborted = true
+                    break
+                }
+                val hit = synchronized(session.networkLog) {
+                    session.networkLog.lastOrNull { entry ->
+                        val isDone = entry.hasStatus || entry.blocked || entry.offlineBlocked || !entry.error.isNullOrEmpty()
+                        entry.ts >= startMs - 250L &&
+                            isDone &&
+                            (entry.url.lowercase().contains(needle) || entry.method.lowercase() == needle)
+                    }?.toSummaryJson(includeBodies = false)
+                }
+                if (hit != null) {
+                    foundResp = hit
+                    break
+                }
+                val pause = (deadline - System.currentTimeMillis()).coerceIn(0L, 60L)
+                if (pause > 0L && !awaitSessionPause(session, pause)) break
+            }
+            matchedResponseJson = foundResp
+            matched = foundResp != null
+        }
+
+        if (matched && waitForFunction != null) {
+            var fnTruthy = false
+            while (System.currentTimeMillis() < deadline && !session.destroyed && !session.renderProcessGone) {
+                if (session.operationAbortSeq.get() != abortSeq0) {
+                    aborted = true
+                    break
+                }
+                val rem = (deadline - System.currentTimeMillis()).coerceIn(300L, 4_000L)
+                val rawVal = runCatching { evalJsAsyncAware(session, waitForFunction, rem) }.getOrDefault("null")
+                val decoded = decodeJsValue(rawVal)
+                val truthy = when (decoded) {
+                    null, JSONObject.NULL -> false
+                    is Boolean -> decoded
+                    is Number -> decoded.toDouble() != 0.0 && !decoded.toDouble().isNaN()
+                    is String -> decoded.isNotEmpty()
+                    else -> true
+                }
+                if (truthy) {
+                    fnTruthy = true
+                    break
+                }
+                val pause = (deadline - System.currentTimeMillis()).coerceIn(0L, 120L)
+                if (pause > 0L && !awaitSessionPause(session, pause)) break
+            }
+            matched = fnTruthy
         }
 
         if (matched && networkIdleMs > 0L) {
             var netIdleReached = false
             while (System.currentTimeMillis() < deadline && !session.destroyed && !session.renderProcessGone) {
+                if (session.operationAbortSeq.get() != abortSeq0) {
+                    aborted = true
+                    break
+                }
                 val now = System.currentTimeMillis()
                 if (!session.loading && (now - session.lastNetworkEventMs) >= networkIdleMs) {
                     netIdleReached = true
@@ -1165,7 +1342,7 @@ internal fun HeadlessBrowserEngine.waitImpl(spec: JSONObject): JSONObject {
         recordTimelineEntry(
             session = session,
             action = "wait",
-            detail = waitForSelector ?: waitForText ?: waitForUrl ?: "networkIdle",
+            detail = waitForSelector ?: waitForText ?: waitForResponse ?: waitForFunction ?: waitForUrl ?: "networkIdle",
             ok = matched,
             durationMs = elapsed,
         )
@@ -1173,6 +1350,8 @@ internal fun HeadlessBrowserEngine.waitImpl(spec: JSONObject): JSONObject {
             put("sessionId", session.id)
             put("matched", matched)
             if (!matched) put("ok", false)
+            if (aborted) put("aborted", true)
+            matchedResponseJson?.let { put("matchedResponse", it) }
             put("elapsedMs", elapsed)
             put("url", url)
             put("title", title)
@@ -1245,7 +1424,15 @@ internal fun HeadlessBrowserEngine.navigateHistoryImpl(spec: JSONObject, action:
         val title = meta.optString("title").ifEmpty { session.title }
         if (url.isNotEmpty()) session.currentUrl = url
         if (title.isNotEmpty()) session.title = title
-        mainHandler.post { syncNavFlagsOnMain(session) }
+        val navSyncLatch = CountDownLatch(1)
+        mainHandler.post {
+            try {
+                syncNavFlagsOnMain(session)
+            } finally {
+                navSyncLatch.countDown()
+            }
+        }
+        navSyncLatch.await(1_000L, TimeUnit.MILLISECONDS)
         recordTimelineEntry(
             session = session,
             action = action,
@@ -1276,11 +1463,17 @@ internal fun HeadlessBrowserEngine.scrollImpl(spec: JSONObject): JSONObject {
     val hasDelta = spec.has("deltaX") || spec.has("deltaY")
     val dx = spec.optInt("deltaX", 0)
     val dy = spec.optInt("deltaY", 0)
+    val wheel = spec.optBoolean("wheel", false)
+    val ctrlKey = spec.optBoolean("ctrlKey", false)
+    val hasCoords = spec.has("x") && spec.has("y")
     val args = buildTargetArgs(parsedRef, parseSnapshotEpochParam(spec, parsedRef), selector, role, name).apply {
         if (position.isNotEmpty()) put("position", position)
         put("hasDelta", hasDelta)
         put("deltaX", dx)
         put("deltaY", dy)
+        put("wheel", wheel)
+        put("ctrlKey", ctrlKey)
+        put("hasCoords", hasCoords)
         if (spec.has("x")) put("x", spec.optInt("x", 0))
         if (spec.has("y")) put("y", spec.optInt("y", 0))
     }
@@ -1317,20 +1510,37 @@ internal fun HeadlessBrowserEngine.pdfImpl(context: Context, spec: JSONObject): 
     )
     val options = WebViewPdfExporter.parseOptions(spec)
     val meta = withSessionLock(session, actionLabel = "正在导出 PDF…") {
+        val viewDims = intArrayOf(session.width, session.height)
+        if (session.isHeaded) {
+            val dimLatch = CountDownLatch(1)
+            mainHandler.post {
+                try {
+                    if (!session.destroyed && !session.renderProcessGone) {
+                        session.webView.width.takeIf { it > 0 }?.let { viewDims[0] = it }
+                        session.webView.height.takeIf { it > 0 }?.let { viewDims[1] = it }
+                    }
+                } finally {
+                    dimLatch.countDown()
+                }
+            }
+            dimLatch.await(1_000L, TimeUnit.MILLISECONDS)
+        }
+        val vpW = viewDims[0].coerceAtLeast(1)
+        val vpH = viewDims[1].coerceAtLeast(1)
         val metrics = readPageMeta(session)
-        val scrollH = metrics.optDouble("scrollH", session.height.toDouble())
-        val viewH = metrics.optDouble("vh", session.height.toDouble()).coerceAtLeast(1.0)
+        val scrollH = metrics.optDouble("scrollH", vpH.toDouble())
+        val viewH = metrics.optDouble("vh", vpH.toDouble()).coerceAtLeast(1.0)
         val origScrollCssY = metrics.optInt("scrollY", 0)
-        val pxPerCss = session.height.toDouble() / viewH
-        val docHeightPx = Math.round(scrollH * pxPerCss).toInt().coerceAtLeast(session.height)
+        val pxPerCss = vpH.toDouble() / viewH
+        val docHeightPx = Math.round(scrollH * pxPerCss).toInt().coerceAtLeast(vpH)
         try {
             WebViewPdfExporter.export(
                 webView = session.webView,
-                viewportWidthPx = session.width,
+                viewportWidthPx = vpW,
                 documentHeightPx = docHeightPx,
                 outFile = outFile,
                 options = options,
-                viewportHeightPx = session.height,
+                viewportHeightPx = vpH,
                 scrollToY = { targetYPx ->
                     val targetCssY = Math.round(targetYPx / pxPerCss).toInt()
                     callAgentOp(session, "scrollToY", JSONObject().put("y", targetCssY), timeoutMs = 3_000L)
@@ -1391,6 +1601,11 @@ internal fun HeadlessBrowserEngine.screenshotImpl(context: Context, spec: JSONOb
     val format = spec.optString("format", "png").trim().lowercase()
     val fullPage = spec.optBoolean("fullPage", false)
     val annotate = spec.optBoolean("annotate", false)
+    val parsedRef = parseBrowserRef(spec.optString("ref"))
+    val selector = spec.optString("selector").trim().takeIf { it.isNotEmpty() }
+    val role = spec.optString("role").trim().takeIf { it.isNotEmpty() }
+    val name = spec.optString("name").trim().takeIf { it.isNotEmpty() }
+    val hasElementTarget = !fullPage && (parsedRef != null || selector != null || role != null || name != null)
     val maxHeight = spec.optInt("maxHeight", DEFAULT_FULL_PAGE_MAX_HEIGHT)
         .coerceIn(session.height, HARD_FULL_PAGE_MAX_HEIGHT)
     val (ext, compressFmt, defaultQuality) = when (format) {
@@ -1420,52 +1635,94 @@ internal fun HeadlessBrowserEngine.screenshotImpl(context: Context, spec: JSONOb
     var viewportW = session.width
     var viewportH = session.height
     var captureMethod = "software_canvas"
-    val bmp = withSessionLock(session, actionLabel = if (annotate) "正在标注并截取网页…" else "正在截取网页…") {
-        withFullViewportCaptureScope(session) { useOffscreen ->
-            val vpMeta = readPageMeta(session)
-            viewportW = vpMeta.optInt("vw", session.width).coerceAtLeast(1)
-            viewportH = vpMeta.optInt("vh", session.height).coerceAtLeast(1)
-            if (annotate && !fullPage) {
-                val annMaxEl = spec.optInt("maxElements", 80).coerceIn(10, 200)
-                val snap = runInteractiveSnapshot(
-                    session = session,
-                    maxElements = annMaxEl,
-                    maxChars = 0,
-                    scope = "viewport",
-                    selector = null,
-                    query = null,
-                    drawSomBadges = true,
-                    includeElementsJson = false,
+    var croppedElement = false
+    val bmp: Bitmap = withSessionLock<Bitmap>(session, actionLabel = if (annotate) "正在标注并截取网页…" else "正在截取网页…") {
+        val elemRectInfo: JSONObject? = if (hasElementTarget) {
+            val rectArgs = buildTargetArgs(parsedRef, parseSnapshotEpochParam(spec, parsedRef), selector, role, name)
+            val info = callAgentOp(session, "elementRect", rectArgs, timeoutMs = 4_000L)
+            if (!info.optBoolean("ok", false)) {
+                throw DeviceActionException(
+                    DeviceDenial(
+                        DeviceDenial.NOT_FOUND,
+                        info.optString("hint").ifEmpty { "无法定位要截取的目标元素（${info.optString("reason", "not_found")}）。" },
+                    ),
                 )
-                val tree = snap.optString("tree")
-                if (tree.isNotBlank()) {
-                    annotatedTree = tree
-                    session.lastSnapshotTree = tree
-                    session.lastSnapshotScope = "viewport"
-                    session.lastSnapshotMaxElements = annMaxEl
-                }
-                annotatedSnapshotId = snap.optString("snapshotId").takeIf { it.isNotBlank() }
-                annotatedCount = snap.optInt("elementCount", 0)
-                waitRafSettle(session)
             }
-            try {
-                if (fullPage) {
-                    val res = captureFullPageBitmap(session, maxHeight, forceOffscreen = useOffscreen)
-                    truncated = res.truncated
-                    fullScrollHeightPx = res.scrollHeightPx
-                    captureMethod = res.captureMethod
-                    res.bitmap
+            waitRafSettle(session)
+            info
+        } else {
+            null
+        }
+        val vpMeta = readPageMeta(session)
+        viewportW = vpMeta.optInt("vw", session.width).coerceAtLeast(1)
+        viewportH = vpMeta.optInt("vh", session.height).coerceAtLeast(1)
+        if (annotate && !fullPage && !hasElementTarget) {
+            val annMaxEl = spec.optInt("maxElements", 80).coerceIn(10, 200)
+            val snap = runInteractiveSnapshot(
+                session = session,
+                maxElements = annMaxEl,
+                maxChars = 0,
+                scope = "viewport",
+                selector = null,
+                query = null,
+                drawSomBadges = true,
+                includeElementsJson = false,
+            )
+            val tree = snap.optString("tree")
+            if (tree.isNotBlank()) {
+                annotatedTree = tree
+                session.lastSnapshotTree = tree
+                session.lastSnapshotScope = "viewport"
+                session.lastSnapshotMaxElements = annMaxEl
+            }
+            annotatedSnapshotId = snap.optString("snapshotId").takeIf { it.isNotBlank() }
+            annotatedCount = snap.optInt("elementCount", 0)
+            waitRafSettle(session)
+        }
+        val capturedBmp: Bitmap
+        try {
+            capturedBmp = if (fullPage) {
+                val res = captureFullPageBitmap(session, maxHeight)
+                truncated = res.truncated
+                fullScrollHeightPx = res.scrollHeightPx
+                captureMethod = res.captureMethod
+                res.bitmap
+            } else {
+                val res = captureSessionBitmap(session)
+                captureMethod = res.method
+                val fullBmp = res.bitmap
+                val rectObj = elemRectInfo?.optJSONObject("rect")
+                if (rectObj != null) {
+                    val vvpW = elemRectInfo.optDouble("vvpW", viewportW.toDouble()).coerceAtLeast(1.0)
+                    val vvpH = elemRectInfo.optDouble("vvpH", viewportH.toDouble()).coerceAtLeast(1.0)
+                    val vvpOffX = elemRectInfo.optDouble("vvpOffX", elemRectInfo.optDouble("vpOffsetX", 0.0))
+                    val vvpOffY = elemRectInfo.optDouble("vvpOffY", elemRectInfo.optDouble("vpOffsetY", 0.0))
+                    val leftCss = rectObj.optDouble("left", 0.0)
+                    val topCss = rectObj.optDouble("top", 0.0)
+                    val rightCss = leftCss + rectObj.optDouble("width", 0.0)
+                    val bottomCss = topCss + rectObj.optDouble("height", 0.0)
+                    val (px0, py0) = projectViewportPointToPixels(leftCss, topCss, vvpW, vvpH, vvpOffX, vvpOffY, fullBmp.width, fullBmp.height)
+                    val (px1, py1) = projectViewportPointToPixels(rightCss, bottomCss, vvpW, vvpH, vvpOffX, vvpOffY, fullBmp.width, fullBmp.height)
+                    val cropX = Math.floor(px0.toDouble()).toInt().coerceIn(0, (fullBmp.width - 1).coerceAtLeast(0))
+                    val cropY = Math.floor(py0.toDouble()).toInt().coerceIn(0, (fullBmp.height - 1).coerceAtLeast(0))
+                    val cropR = Math.ceil(px1.toDouble()).toInt().coerceIn(cropX + 1, fullBmp.width)
+                    val cropB = Math.ceil(py1.toDouble()).toInt().coerceIn(cropY + 1, fullBmp.height)
+                    val cropW = (cropR - cropX).coerceAtLeast(1)
+                    val cropH = (cropB - cropY).coerceAtLeast(1)
+                    val cropped = Bitmap.createBitmap(fullBmp, cropX, cropY, cropW, cropH)
+                    fullBmp.recycle()
+                    croppedElement = true
+                    cropped
                 } else {
-                    val res = captureSessionBitmap(session, forceOffscreen = useOffscreen)
-                    captureMethod = res.method
-                    res.bitmap
+                    fullBmp
                 }
-            } finally {
-                if (annotate && !fullPage) {
-                    clearSomBadges(session)
-                }
+            }
+        } finally {
+            if (annotate && !fullPage && !hasElementTarget) {
+                clearSomBadges(session)
             }
         }
+        capturedBmp
     }
     val outWidth: Int
     val outHeight: Int
@@ -1478,7 +1735,7 @@ internal fun HeadlessBrowserEngine.screenshotImpl(context: Context, spec: JSONOb
     } finally {
         bmp.recycle()
     }
-    if (!fullPage) {
+    if (!fullPage && !croppedElement) {
         session.lastScreenshotWidth = outWidth
         session.lastScreenshotHeight = outHeight
         session.lastViewportWidth = viewportW
@@ -1488,17 +1745,18 @@ internal fun HeadlessBrowserEngine.screenshotImpl(context: Context, spec: JSONOb
     recordTimelineEntry(
         session = session,
         action = "screenshot",
-        detail = if (annotate) "SoM ($annotatedCount)" else if (fullPage) "fullPage" else "${outWidth}x${outHeight}",
+        detail = if (croppedElement) "element ${outWidth}x${outHeight}" else if (annotate) "SoM ($annotatedCount)" else if (fullPage) "fullPage" else "${outWidth}x${outHeight}",
         ok = true,
         durationMs = (System.currentTimeMillis() - startMs).coerceAtLeast(0L),
     )
     return JSONObject().apply {
         put("sessionId", session.id)
-        put("hardware", captureMethod == "pixel_copy" || captureMethod == "virtual_display")
+        put("hardware", captureMethod == "pixel_copy" || captureMethod == "virtual_display" || captureMethod == "texture_mirror")
         put("captureMethod", captureMethod)
         put("format", ext)
         put("fullPage", fullPage)
-        if (annotate && !fullPage) {
+        if (croppedElement) put("cropped", true)
+        if (annotate && !fullPage && !croppedElement) {
             put("annotated", true)
             annotatedSnapshotId?.let { put("snapshotId", it) }
             put("elementCount", annotatedCount)
@@ -1514,7 +1772,7 @@ internal fun HeadlessBrowserEngine.screenshotImpl(context: Context, spec: JSONOb
         put("height", outHeight)
         put("viewportWidth", viewportW)
         put("viewportHeight", viewportH)
-        if (!fullPage && outWidth > 0 && outHeight > 0) {
+        if (!fullPage && !croppedElement && outWidth > 0 && outHeight > 0) {
             put("coordScaleX", Math.round(viewportW * 1000.0 / outWidth) / 1000.0)
             put("coordScaleY", Math.round(viewportH * 1000.0 / outHeight) / 1000.0)
         }
@@ -1597,7 +1855,7 @@ internal fun HeadlessBrowserEngine.cookiesImpl(spec: JSONObject): JSONObject {
 /**
  * Human-in-the-loop handoff: opens the live headed browser overlay for the user to solve
  * login / CAPTCHA / 2FA, waits until the user taps Done or Cancel (or timeout),
- * then returns the updated page URL, title, and distilled summary to the AI.
+ * then returns the updated page URL, title, compact snapshot, and distilled summary to the AI.
  */
 internal fun HeadlessBrowserEngine.requestUserImpl(context: Context, spec: JSONObject): JSONObject {
     requireBackgroundThread("requestUser")
@@ -1661,7 +1919,7 @@ internal fun HeadlessBrowserEngine.requestUserImpl(context: Context, spec: JSONO
         overlayMode = autoOverlayMode
     }
     restoreModeOnChatReturn = null
-    userTakeover = true
+    setTakeoverState(true)
     lastActiveSessionId = session.id
     publishUiState()
 
@@ -1671,7 +1929,7 @@ internal fun HeadlessBrowserEngine.requestUserImpl(context: Context, spec: JSONO
         if (pendingUserRequestHolder === holder) {
             pendingUserRequestHolder = null
         }
-        userTakeover = false
+        setTakeoverState(false)
         val keepFloatingInFollowMode = displayMode == BrowserDisplayMode.Floating &&
             !holder.cancelled.get() &&
             chatForeground &&
@@ -1692,10 +1950,13 @@ internal fun HeadlessBrowserEngine.requestUserImpl(context: Context, spec: JSONO
     var finalUrl = session.currentUrl
     var finalTitle = session.title
     var textSnippet = ""
+    var snapId: String? = null
+    var snapTree: String? = null
+    var snapCount = 0
     if (!session.destroyed && !session.renderProcessGone) {
         runCatching {
-            val info = withSessionLock(session, actionLabel = "正在读取页面状态…", allowDuringUserTakeover = true) {
-                extractDom(
+            withSessionLock(session, actionLabel = "正在读取页面状态…", allowDuringUserTakeover = true) {
+                val info = extractDom(
                     session = session,
                     includeHtml = false,
                     maxLinks = 20,
@@ -1704,12 +1965,33 @@ internal fun HeadlessBrowserEngine.requestUserImpl(context: Context, spec: JSONO
                     mode = "markdown",
                     maxChars = 3_000,
                 )
+                finalUrl = info.optString("url").ifEmpty { finalUrl }
+                finalTitle = info.optString("title").ifEmpty { finalTitle }
+                textSnippet = info.optString("markdown").ifEmpty { info.optString("text") }.take(3_000)
+                if (finalUrl.isNotEmpty()) session.currentUrl = finalUrl
+                if (finalTitle.isNotEmpty()) session.title = finalTitle
+                if (completed) {
+                    val snap = runInteractiveSnapshot(
+                        session = session,
+                        maxElements = 80,
+                        maxChars = 0,
+                        scope = "auto",
+                        selector = null,
+                        query = null,
+                        drawSomBadges = false,
+                        includeElementsJson = false,
+                    )
+                    val tree = snap.optString("tree")
+                    if (tree.isNotBlank()) {
+                        snapTree = tree
+                        snapId = snap.optString("snapshotId").takeIf { it.isNotBlank() }
+                        snapCount = snap.optInt("elementCount", 0)
+                        session.lastSnapshotTree = tree
+                        session.lastSnapshotScope = "auto"
+                        session.lastSnapshotMaxElements = 80
+                    }
+                }
             }
-            finalUrl = info.optString("url").ifEmpty { finalUrl }
-            finalTitle = info.optString("title").ifEmpty { finalTitle }
-            textSnippet = info.optString("markdown").ifEmpty { info.optString("text") }.take(3_000)
-            if (finalUrl.isNotEmpty()) session.currentUrl = finalUrl
-            if (finalTitle.isNotEmpty()) session.title = finalTitle
         }
     }
     recordTimelineEntry(
@@ -1729,5 +2011,10 @@ internal fun HeadlessBrowserEngine.requestUserImpl(context: Context, spec: JSONO
         put("url", finalUrl)
         put("title", finalTitle)
         if (textSnippet.isNotEmpty()) put("text", textSnippet)
+        snapId?.let { put("snapshotId", it) }
+        snapTree?.let {
+            put("tree", it)
+            put("elementCount", snapCount)
+        }
     }
 }

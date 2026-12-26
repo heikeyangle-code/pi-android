@@ -69,6 +69,9 @@ object HeadlessBrowserEngine {
     }
 
     internal val sessions = ConcurrentHashMap<String, BrowserSession>()
+    internal val isolatedProfileRefCounts = ConcurrentHashMap<String, java.util.concurrent.atomic.AtomicInteger>()
+    internal val takeoverWaitLatch = java.util.concurrent.atomic.AtomicReference<java.util.concurrent.CountDownLatch?>(null)
+    @Volatile internal var aiWaitingOnTakeover: Boolean = false
     @Volatile internal var lastActiveSessionId: String? = null
     @Volatile internal var activeOverlaySessionId: String? = null
     @Volatile internal var blankTabActive: Boolean = false
@@ -186,6 +189,40 @@ object HeadlessBrowserEngine {
     fun batch(context: Context, spec: JSONObject): JSONObject = batchImpl(context, spec)
 
     fun tab(context: Context, spec: JSONObject): JSONObject = tabImpl(context, spec)
+
+    /**
+     * Cooperatively aborts in-flight browser operations (e.g., when the user cancels a Pi tool turn).
+     * Unblocks pending waits, takeover barriers, navigations, and `request_user` handoffs immediately.
+     */
+    fun abortActiveOperations(sessionId: String? = null): JSONObject {
+        val targetId = sessionId?.trim().orEmpty()
+        var count = 0
+        if (targetId.isNotEmpty()) {
+            sessions[targetId]?.let { s ->
+                s.cancelActiveOperations()
+                count++
+            }
+            val pending = pendingUserRequestHolder
+            if (pending != null && pending.info.sessionId == targetId) {
+                pending.cancelled.set(true)
+                pending.latch.countDown()
+            }
+        } else {
+            for (s in sessions.values.toList()) {
+                s.cancelActiveOperations()
+                count++
+            }
+            val pending = pendingUserRequestHolder
+            if (pending != null) {
+                pending.cancelled.set(true)
+                pending.latch.countDown()
+            }
+        }
+        aiWaitingOnTakeover = false
+        takeoverWaitLatch.getAndSet(null)?.countDown()
+        publishUiState()
+        return JSONObject().put("aborted", count)
+    }
 
     // -------------------------------------------------------- Downloads, Visuals & DevTools ----
 
@@ -305,8 +342,10 @@ object HeadlessBrowserEngine {
         rectH: Double = 0.0,
         vpW: Double = session.width.toDouble(),
         vpH: Double = session.height.toDouble(),
+        vvpOffX: Double = 0.0,
+        vvpOffY: Double = 0.0,
     ) {
-        if (!session.isHeaded) return
+        if (!session.isHeaded && !session.watchMirrorActive) return
         val safeVw = vpW.takeIf { it.isFinite() && it >= 1.0 } ?: session.width.toDouble().coerceAtLeast(1.0)
         val safeVh = vpH.takeIf { it.isFinite() && it >= 1.0 } ?: session.height.toDouble().coerceAtLeast(1.0)
         latestVisualEvent = BrowserAgentVisualEvent(
@@ -322,6 +361,8 @@ object HeadlessBrowserEngine {
             rectHeight = rectH.toFloat(),
             viewportWidth = safeVw.toFloat(),
             viewportHeight = safeVh.toFloat(),
+            vvpOffsetX = if (vvpOffX.isFinite()) vvpOffX.toFloat() else 0f,
+            vvpOffsetY = if (vvpOffY.isFinite()) vvpOffY.toFloat() else 0f,
             ts = System.currentTimeMillis(),
         )
         publishUiState()
@@ -366,7 +407,7 @@ object HeadlessBrowserEngine {
         var count = 0
         val pendingSessionId = pendingUserRequestHolder?.info?.sessionId
         for (s in sessions.values.toList()) {
-            if (s.destroyed || s.renderProcessGone || s.isHeaded || s.frozen) continue
+            if (s.destroyed || s.renderProcessGone || s.isHeaded || s.watchMirrorActive || s.frozen) continue
             if (s.id == pendingSessionId) continue
             count++
             mainHandler.post { freezeSessionOnMain(s) }
@@ -382,7 +423,7 @@ object HeadlessBrowserEngine {
     fun onChatSessionSwitched(): Int {
         cancelPendingUserRequest()
         denyPendingPermission()
-        userTakeover = false
+        setTakeoverState(false)
         blankTabActive = false
         latestVisualEvent = null
         synchronized(recentTimeline) { recentTimeline.clear() }
@@ -404,6 +445,17 @@ object HeadlessBrowserEngine {
     }
 
     // -------------------------------------------------------- Headed UI Controls ----
+
+    internal fun setTakeoverState(enabled: Boolean) {
+        if (enabled) {
+            userTakeover = true
+            takeoverWaitLatch.compareAndSet(null, java.util.concurrent.CountDownLatch(1))
+        } else {
+            userTakeover = false
+            aiWaitingOnTakeover = false
+            takeoverWaitLatch.getAndSet(null)?.countDown()
+        }
+    }
 
     /**
      * Tracks whether the user is currently on the main Chat screen (no Settings/Workbench/Terminal/
@@ -495,31 +547,33 @@ object HeadlessBrowserEngine {
         }
     }
 
+    /**
+     * Minimizes the browser overlay to the unified magnetic edge bubble.
+     * Deliberately keeps any pending `request_user` handoff alive so the user can check chat
+     * messages or copy an OTP/2FA code and tap the pulsing edge bubble to return!
+     */
     fun hideOverlay() {
-        val pending = pendingUserRequestHolder
-        if (pending != null) {
-            pending.cancelled.set(true)
-            pending.latch.countDown()
-        }
         denyPendingPermission()
         exitFullScreenVideo()
         overlayMode = BrowserOverlayMode.Hidden
         restoreModeOnChatReturn = null
-        userTakeover = false
+        if (pendingUserRequestHolder == null) {
+            setTakeoverState(false)
+        }
         blankTabActive = false
         publishUiState()
     }
 
     fun setUserTakeover(enabled: Boolean) {
         if (pendingUserRequestHolder != null && !enabled) return
-        userTakeover = enabled
+        setTakeoverState(enabled)
         publishUiState()
     }
 
     /**
-     * Touch-to-Takeover hook invoked when the user physically touches the headed WebView:
-     * if AI is actively driving this tab and Touch-to-Takeover is enabled, smoothly pauses AI
-     * into takeover mode so user gestures never fight automated actions.
+     * Touch-to-Takeover hook invoked when the user physically touches the headed WebView or
+     * watch mirror: if AI is actively driving this tab and Touch-to-Takeover is enabled, smoothly
+     * pauses AI into takeover mode so user gestures never fight automated actions.
      */
     fun onUserTouchWebView(sessionId: String): Boolean {
         if (!touchToTakeoverEnabled || userTakeover || pendingUserRequestHolder != null) return false
@@ -527,7 +581,7 @@ object HeadlessBrowserEngine {
         val aiActiveNow = s.activeActionLabel != null ||
             (lastAgentActionMs > 0L && System.currentTimeMillis() - lastAgentActionMs < 8_000L && !s.userOpened)
         if (!aiActiveNow) return false
-        userTakeover = true
+        setTakeoverState(true)
         publishUiState()
         return true
     }
@@ -778,7 +832,7 @@ object HeadlessBrowserEngine {
         if (sessions.isEmpty()) {
             overlayMode = BrowserOverlayMode.Hidden
             restoreModeOnChatReturn = null
-            userTakeover = false
+            setTakeoverState(false)
             blankTabActive = false
             publishUiState()
         }
@@ -807,6 +861,109 @@ object HeadlessBrowserEngine {
     }
 
     /**
+     * Binds a session's hardware [android.hardware.display.VirtualDisplay] directly onto a
+     * Floating-window [android.view.TextureView] surface (60fps zero-copy GPU composition).
+     * The real [WebView] stays untouched inside its offscreen `1280×800` [android.app.Presentation]
+     * so dragging or resizing the Floating window triggers ZERO `window.resize` and ZERO reflow.
+     */
+    fun attachSessionToWatchMirror(sessionId: String, textureView: android.view.TextureView) {
+        val s = sessions[sessionId] ?: return
+        if (s.destroyed || s.renderProcessGone || !s.hardware || s.virtualDisplay == null) return
+        if (s.isHeaded) return
+        cancelIdleFreeze(s)
+        resumeSessionOnMain(s)
+        runCatching {
+            if (s.presentation?.isShowing == false) {
+                s.presentation.show()
+            }
+        }
+        s.watchMirrorTextureView = WeakReference(textureView)
+
+        fun bindSurface(st: android.graphics.SurfaceTexture) {
+            if (s.destroyed || s.renderProcessGone || s.isHeaded) return
+            if (s.watchMirrorTextureView?.get() !== textureView) return
+            runCatching { st.setDefaultBufferSize(s.width, s.height) }
+            val newSurface = android.view.Surface(st)
+            val oldSurface = s.watchMirrorSurface
+            s.watchMirrorSurface = newSurface
+            s.watchMirrorActive = true
+            runCatching { s.virtualDisplay.setSurface(newSurface) }
+            runCatching { oldSurface?.release() }
+            runCatching {
+                s.webView.onResume()
+                s.webView.resumeTimers()
+                s.webView.invalidate()
+            }
+        }
+
+        textureView.surfaceTextureListener = object : android.view.TextureView.SurfaceTextureListener {
+            override fun onSurfaceTextureAvailable(surface: android.graphics.SurfaceTexture, width: Int, height: Int) {
+                bindSurface(surface)
+            }
+
+            override fun onSurfaceTextureSizeChanged(surface: android.graphics.SurfaceTexture, width: Int, height: Int) {
+                // Keep buffer locked to session.width x session.height — GPU scales cleanly to TextureView.
+                runCatching { surface.setDefaultBufferSize(s.width, s.height) }
+            }
+
+            override fun onSurfaceTextureDestroyed(surface: android.graphics.SurfaceTexture): Boolean {
+                if (s.watchMirrorTextureView?.get() === textureView) {
+                    s.watchMirrorTextureView = null
+                    s.watchMirrorActive = false
+                    if (!s.destroyed) {
+                        runCatching { s.virtualDisplay.setSurface(s.imageReader?.surface) }
+                    }
+                    runCatching { s.watchMirrorSurface?.release() }
+                    s.watchMirrorSurface = null
+                    if (!s.isHeaded && !s.destroyed && !s.renderProcessGone) {
+                        scheduleIdleFreeze(s)
+                    }
+                }
+                return true
+            }
+
+            override fun onSurfaceTextureUpdated(surface: android.graphics.SurfaceTexture) = Unit
+        }
+        if (textureView.isAvailable) {
+            textureView.surfaceTexture?.let { bindSurface(it) }
+        }
+    }
+
+    /**
+     * Detaches the Floating watch mirror and restores the [android.hardware.display.VirtualDisplay]
+     * output surface back to [BrowserSession.imageReader].
+     */
+    fun detachSessionFromWatchMirror(sessionId: String, textureView: android.view.TextureView? = null) {
+        val s = sessions[sessionId] ?: return
+        val current = s.watchMirrorTextureView?.get()
+        if (textureView != null && current != null && current !== textureView) return
+        runCatching { (textureView ?: current)?.surfaceTextureListener = null }
+        s.watchMirrorTextureView = null
+        s.watchMirrorActive = false
+        if (!s.destroyed && s.virtualDisplay != null) {
+            runCatching { s.virtualDisplay.setSurface(s.imageReader?.surface) }
+        }
+        runCatching { s.watchMirrorSurface?.release() }
+        s.watchMirrorSurface = null
+        if (!s.isHeaded && !s.destroyed && !s.renderProcessGone) {
+            scheduleIdleFreeze(s)
+        }
+    }
+
+    /**
+     * Re-evaluates the headed desktop viewport scale after an interactive container resize or
+     * Floating <-> FullScreen toggle.
+     */
+    fun refreshHeadedViewport(sessionId: String) {
+        val s = sessions[sessionId] ?: return
+        mainHandler.post {
+            if (!s.destroyed && !s.renderProcessGone && s.isHeaded && s.desktopMode) {
+                applyHeadedViewportOverrideOnMain(s)
+            }
+        }
+    }
+
+    /**
      * Moves a live session's single [WebView] from its offscreen container into the foreground
      * Compose [FrameLayout] host, switching its [android.content.MutableContextWrapper] to [activity]
      * so IME, `<select>` dialogs, and touch zoom work natively without reloading the page.
@@ -820,6 +977,9 @@ object HeadlessBrowserEngine {
     ) {
         val s = sessions[sessionId] ?: return
         if (s.destroyed || s.renderProcessGone) return
+        if (s.watchMirrorActive || s.watchMirrorSurface != null) {
+            detachSessionFromWatchMirror(sessionId)
+        }
         cancelIdleFreeze(s)
         resumeSessionOnMain(s)
         val wv = s.webView
@@ -969,7 +1129,7 @@ object HeadlessBrowserEngine {
         activeOverlaySessionId = null
         overlayMode = BrowserOverlayMode.Hidden
         restoreModeOnChatReturn = null
-        userTakeover = false
+        setTakeoverState(false)
         blankTabActive = false
         latestVisualEvent = null
         publishUiState()

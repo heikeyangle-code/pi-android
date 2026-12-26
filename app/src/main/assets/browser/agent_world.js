@@ -27,19 +27,17 @@
   const CMD_CH = EVENT_CH ? (EVENT_CH + '_cmd') : '';
   const BINARY = Boolean(cfg.binary);
   const STREAM_CHUNK = 512 * 1024;
+  const CAN_BRIDGE = Boolean(window[BRIDGE] && typeof window[BRIDGE].postMessage === 'function');
 
+  // Never dispatch EVENT_CH from agent_world (agent_world is the listener, not the sender).
+  // This structurally eliminates any possibility of main-world fallback infinite recursion.
   const postBridge = (obj) => {
     try {
-      const payload = typeof obj === 'string' ? obj : JSON.stringify(Object.assign({ secret: SECRET }, obj));
       const b = window[BRIDGE];
-      if (b && typeof b.postMessage === 'function') {
-        b.postMessage(payload);
-        return true;
-      }
-      if (EVENT_CH && typeof CustomEvent === 'function') {
-        document.dispatchEvent(new CustomEvent(EVENT_CH, { detail: payload }));
-        return true;
-      }
+      if (!b || typeof b.postMessage !== 'function') return false;
+      const payload = typeof obj === 'string' ? obj : JSON.stringify(Object.assign({ secret: SECRET }, obj));
+      b.postMessage(payload);
+      return true;
     } catch (_) {}
     return false;
   };
@@ -51,6 +49,15 @@
     sendWorldReady();
     return;
   }
+
+  // Notify native side when a document is restored from Chromium BFCache (no DCL/Load fires).
+  try {
+    window.addEventListener('pageshow', (ev) => {
+      if (ev && ev.persisted) {
+        postBridge({ kind: 'bfcache_restore', url: location.href, title: document.title || '' });
+      }
+    });
+  } catch (_) {}
 
   // Relay main-world CustomEvent telemetry/downloads to isolated-world WebMessageListener.
   const cancelledBinary = new Set();
@@ -112,7 +119,7 @@
         recordId: '',
         url: blobUrl,
         filename: filename || '',
-        mimeType: mimeType || blob.type || 'application/octet-stream',
+        mimeType: blob.type || mimeType || 'application/octet-stream',
         totalBytes: typeof blob.size === 'number' ? blob.size : -1,
       });
       let offset = 0;
@@ -242,7 +249,7 @@
     }
   };
 
-  if (EVENT_CH) {
+  if (EVENT_CH && CAN_BRIDGE) {
     document.addEventListener(EVENT_CH, (ev) => {
       try {
         const raw = ev && typeof ev.detail === 'string' ? ev.detail : '';
@@ -265,6 +272,39 @@
   let scrollRefMap = new Map();
   let currentEpoch = 0;
   let nativeHitFlag = false;
+  let nextStableRefNum = 1;
+  const stableRefIds = new WeakMap();
+
+  const readVisualViewport = () => {
+    const vw = window.innerWidth || document.documentElement.clientWidth || 1280;
+    const vh = window.innerHeight || document.documentElement.clientHeight || 800;
+    const vvp = window.visualViewport;
+    const vvpW = (vvp && vvp.width > 0) ? vvp.width : vw;
+    const vvpH = (vvp && vvp.height > 0) ? vvp.height : vh;
+    const vvpOffX = vvp ? (vvp.offsetLeft || 0) : 0;
+    const vvpOffY = vvp ? (vvp.offsetTop || 0) : 0;
+    const vpScale = vvp ? (vvp.scale || 1) : 1;
+    return { vw, vh, vvpW, vvpH, vvpOffX, vvpOffY, vpOffsetX: vvpOffX, vpOffsetY: vvpOffY, vpScale };
+  };
+
+  const computeFrameOffset = (el) => {
+    let ox = 0;
+    let oy = 0;
+    try {
+      let win = (el && el.ownerDocument && el.ownerDocument.defaultView) || window;
+      let hops = 0;
+      while (win && win !== window && hops < 8) {
+        const fe = win.frameElement;
+        if (!fe) break;
+        const fr = fe.getBoundingClientRect();
+        ox += fr.left + (fe.clientLeft || 0);
+        oy += fr.top + (fe.clientTop || 0);
+        win = win.parent;
+        hops++;
+      }
+    } catch (_) {}
+    return { ox, oy };
+  };
 
   const INTERACTIVE_ROLES = new Set([
     'button', 'link', 'textbox', 'searchbox', 'checkbox', 'radio', 'combobox', 'listbox',
@@ -476,6 +516,12 @@
       }
     }
 
+    if (el) {
+      const freshOff = computeFrameOffset(el);
+      ox = freshOff.ox;
+      oy = freshOff.oy;
+    }
+
     return { el, ox, oy, frame, rebound, reason, hint };
   };
 
@@ -600,6 +646,37 @@
   };
 
   // ------------------------------------------------ Fast Single-Pass Snapshot ----
+  // 13-point viewport grid probe catches nested React/Tailwind modals, sticky toolbars,
+  // and Shadow DOM overlays that aren't direct children of document.body.
+  const probeViewportOverlays = (doc, win, vw, vh, visitor) => {
+    if (!doc || typeof doc.elementFromPoint !== 'function') return;
+    const pts = [
+      [0.15, 0.15], [0.50, 0.15], [0.85, 0.15],
+      [0.15, 0.50], [0.50, 0.50], [0.85, 0.50],
+      [0.15, 0.85], [0.50, 0.85], [0.85, 0.85],
+      [0.50, 0.04], [0.50, 0.96], [0.04, 0.50], [0.96, 0.50],
+    ];
+    const visited = new Set();
+    for (let i = 0; i < pts.length; i++) {
+      const px = Math.max(1, Math.min(vw - 2, Math.round(vw * pts[i][0])));
+      const py = Math.max(1, Math.min(vh - 2, Math.round(vh * pts[i][1])));
+      let cur = deepElementFromPoint(doc, px, py);
+      let hops = 0;
+      while (cur && cur !== doc.body && cur !== doc.documentElement && hops < 18) {
+        if (visited.has(cur)) break;
+        visited.add(cur);
+        visitor(cur);
+        if (cur.parentElement) {
+          cur = cur.parentElement;
+        } else {
+          const rn = cur.getRootNode ? cur.getRootNode() : null;
+          cur = (rn && rn.host && rn.host !== cur) ? rn.host : null;
+        }
+        hops++;
+      }
+    }
+  };
+
   const findTopModal = (doc, win, vw, vh) => {
     const modalSel = 'dialog[open],[role="dialog"],[role="alertdialog"],[aria-modal="true"]';
     let best = null;
@@ -618,29 +695,32 @@
       if (score >= bestZ) { bestZ = score; best = m; }
     }
     if (best) return best;
+    const dw = win.innerWidth || vw;
+    const dh = win.innerHeight || vh;
+    const checked = new Set();
+    const considerModal = (el) => {
+      if (!el || checked.has(el) || el.id === '__pi_som_overlay') return;
+      checked.add(el);
+      const cs = win.getComputedStyle(el);
+      if (cs.position !== 'fixed') return;
+      const z = parseInt(cs.zIndex, 10);
+      if (!Number.isFinite(z) || z < 100) return;
+      const r = el.getBoundingClientRect();
+      if (!isVisible(el, r, cs)) return;
+      if (r.width < 220 || r.height < 120) return;
+      if (r.width > dw * 0.85 && r.height < dh * 0.22 && (r.top <= 12 || r.bottom >= dh - 12)) return;
+      const isBackdrop = r.width >= dw * 0.92 && r.height >= dh * 0.92;
+      if (!el.querySelector('a[href],button,input,textarea,select,[role="button"]')) return;
+      if (isBackdrop) {
+        const bg = cs.backgroundColor || '';
+        if (!(bg.includes('rgba') && !bg.endsWith(', 0)'))) return;
+      }
+      if (z >= bestZ) { bestZ = z; best = el; }
+    };
     try {
       const bodyKids = doc.body ? Array.from(doc.body.children) : [];
-      const dw = win.innerWidth || vw;
-      const dh = win.innerHeight || vh;
-      for (let i = 0; i < bodyKids.length && i < 40; i++) {
-        const el = bodyKids[i];
-        if (!el || el.id === '__pi_som_overlay') continue;
-        const cs = win.getComputedStyle(el);
-        if (cs.position !== 'fixed') continue;
-        const z = parseInt(cs.zIndex, 10);
-        if (!Number.isFinite(z) || z < 100) continue;
-        const r = el.getBoundingClientRect();
-        if (!isVisible(el, r, cs)) continue;
-        if (r.width < 220 || r.height < 120) continue;
-        if (r.width > dw * 0.85 && r.height < dh * 0.22 && (r.top <= 12 || r.bottom >= dh - 12)) continue;
-        const isBackdrop = r.width >= dw * 0.92 && r.height >= dh * 0.92;
-        if (!el.querySelector('a[href],button,input,textarea,select,[role="button"]')) continue;
-        if (isBackdrop) {
-          const bg = cs.backgroundColor || '';
-          if (!(bg.includes('rgba') && !bg.endsWith(', 0)'))) continue;
-        }
-        if (z >= bestZ) { bestZ = z; best = el; }
-      }
+      for (let i = 0; i < bodyKids.length && i < 40; i++) considerModal(bodyKids[i]);
+      probeViewportOverlays(doc, win, dw, dh, considerModal);
     } catch (_) {}
     return best;
   };
@@ -665,6 +745,7 @@
       for (let i = 0; i < topKids.length && i < 48; i++) consider(topKids[i]);
       const sticky = doc.querySelectorAll('header, nav, dialog[open], [role="dialog"], [aria-modal="true"], [style*="fixed"], [style*="sticky"]');
       for (let i = 0; i < sticky.length && i < 32; i++) consider(sticky[i]);
+      probeViewportOverlays(doc, win, vw, vh, consider);
     } catch (_) {}
     return rects;
   };
@@ -951,6 +1032,7 @@
               if (!vpOnly || inVp) {
                 interactiveSet.add(el);
                 candidates.push({
+                  domOrder: candidates.length,
                   el, doc: ownerDoc, win: ownerWin, ox, oy, frame: frameLabel,
                   tag, role, isEditable, rawRect: r,
                   r: { left: topLeft, top: topTop, width: r.width, height: r.height },
@@ -1036,7 +1118,7 @@
       if (prepared[i].inVp) inVpList.push(prepared[i]);
       else outVpList.push(prepared[i]);
     }
-    const selected = inVpList.concat(outVpList).slice(0, maxEl);
+    const selected = inVpList.concat(outVpList).slice(0, maxEl).sort((a, b) => a.domOrder - b.domOrder);
 
     const nextRefMap = new Map();
     const elements = includeElements ? [] : null;
@@ -1076,7 +1158,11 @@
     for (let i = 0; i < selected.length; i++) {
       const p = selected[i];
       const { el, doc, win, ox, oy, frame, tag, normRole, name, inputType, val, placeholder, href, r, inVp, occluded, group } = p;
-      const ref = 'e' + (i + 1);
+      let ref = stableRefIds.get(el);
+      if (!ref) {
+        ref = 'e' + (nextStableRefNum++);
+        stableRefIds.set(el, ref);
+      }
       nextRefMap.set(ref, { el, doc, win, ox, oy, frame, role: normRole, name, tag });
 
       if (frame !== lastFrameHeader) {
@@ -1149,7 +1235,17 @@
       }
     }
 
-    refMap = nextRefMap;
+    if (queryFilter || roleFilter) {
+      // Non-destructive merge so filtered snapshots don't discard existing valid refs!
+      for (const [k, v] of refMap.entries()) {
+        if (!v || !v.el || !v.el.isConnected) refMap.delete(k);
+      }
+      for (const [k, v] of nextRefMap.entries()) {
+        refMap.set(k, v);
+      }
+    } else {
+      refMap = nextRefMap;
+    }
     scrollRefMap = nextScrollMap;
     currentEpoch = snapshotEpoch;
 
@@ -1216,9 +1312,7 @@
 
   // ------------------------------------------------ Meta & Native Hit Probe ----
   const opMeta = () => {
-    const vw = window.innerWidth || document.documentElement.clientWidth || 1280;
-    const vh = window.innerHeight || document.documentElement.clientHeight || 800;
-    const vvp = window.visualViewport;
+    const vp = readVisualViewport();
     let modal = false;
     try {
       const cands = document.querySelectorAll('dialog[open],[role="dialog"],[role="alertdialog"],[aria-modal="true"]');
@@ -1230,36 +1324,135 @@
     } catch (_) {}
     const de = document.documentElement;
     const b = document.body;
-    const scrollH = Math.max(de ? de.scrollHeight : 0, b ? b.scrollHeight : 0, vh);
+    const scrollH = Math.max(de ? de.scrollHeight : 0, b ? b.scrollHeight : 0, vp.vh);
     return {
       url: location.href,
       title: document.title || '',
       modalActive: modal,
-      vw,
-      vh,
+      vw: vp.vw,
+      vh: vp.vh,
+      vvpW: vp.vvpW,
+      vvpH: vp.vvpH,
+      vvpOffX: vp.vvpOffX,
+      vvpOffY: vp.vvpOffY,
       scrollH,
       scrollY: Math.round(window.scrollY || 0),
-      offX: vvp ? (vvp.offsetLeft || 0) : 0,
-      offY: vvp ? (vvp.offsetTop || 0) : 0,
-      scale: vvp ? (vvp.scale || 1) : 1,
+      offX: vp.vvpOffX,
+      offY: vp.vvpOffY,
+      scale: vp.vpScale,
     };
   };
 
-  const armNativeProbe = (kind, winList) => {
+  const armNativeProbe = (kind, winList, hitToken) => {
     nativeHitFlag = false;
-    const onHit = () => { nativeHitFlag = true; };
+    let notified = false;
     const evts = kind === 'key' ? ['keydown'] : ['pointerdown', 'mousedown', 'touchstart', 'click'];
     const targets = winList && winList.length > 0 ? winList : [window];
-    for (const w of targets) {
-      for (const ev of evts) w.addEventListener(ev, onHit, { capture: true, once: true });
-    }
-    setTimeout(() => {
+    const cleanup = () => {
       for (const w of targets) {
         for (const ev of evts) {
           try { w.removeEventListener(ev, onHit, true); } catch (_) {}
         }
       }
-    }, 500);
+    };
+    const onHit = () => {
+      nativeHitFlag = true;
+      if (!notified && hitToken) {
+        notified = true;
+        postBridge({ token: String(hitToken), payload: JSON.stringify({ hit: true }) });
+      }
+      cleanup();
+    };
+    for (const w of targets) {
+      for (const ev of evts) {
+        try { w.addEventListener(ev, onHit, { capture: true, once: true }); } catch (_) {}
+      }
+    }
+    setTimeout(cleanup, 600);
+  };
+
+  const parseMouseButton = (raw) => {
+    const b = String(raw || 'left').trim().toLowerCase();
+    if (b === 'right') return { name: 'right', button: 2, buttons: 2 };
+    if (b === 'middle') return { name: 'middle', button: 1, buttons: 4 };
+    return { name: 'left', button: 0, buttons: 1 };
+  };
+
+  const parseMouseModifiers = (mods) => {
+    const out = { shiftKey: false, ctrlKey: false, altKey: false, metaKey: false };
+    if (!Array.isArray(mods)) return out;
+    for (let i = 0; i < mods.length; i++) {
+      const m = String(mods[i] || '').trim().toLowerCase();
+      if (m === 'shift') out.shiftKey = true;
+      else if (m === 'control' || m === 'ctrl') out.ctrlKey = true;
+      else if (m === 'alt' || m === 'option') out.altKey = true;
+      else if (m === 'meta' || m === 'cmd' || m === 'command' || m === 'super') out.metaKey = true;
+    }
+    return out;
+  };
+
+  const dispatchPointerClickSequence = (el, elWin, cx, cy, btnInfo, modInfo, doubleClick) => {
+    const PtrEvt = elWin.PointerEvent || elWin.MouseEvent || MouseEvent;
+    const MouseEvt = elWin.MouseEvent || MouseEvent;
+    const fireSingle = (detailCount) => {
+      const baseInit = {
+        bubbles: true,
+        cancelable: true,
+        composed: true,
+        view: elWin,
+        clientX: cx,
+        clientY: cy,
+        button: btnInfo.button,
+        buttons: btnInfo.buttons,
+        detail: detailCount,
+        shiftKey: modInfo.shiftKey,
+        ctrlKey: modInfo.ctrlKey,
+        altKey: modInfo.altKey,
+        metaKey: modInfo.metaKey,
+      };
+      el.dispatchEvent(new PtrEvt('pointerover', { ...baseInit, pointerId: 1, pointerType: 'mouse' }));
+      el.dispatchEvent(new MouseEvt('mouseover', baseInit));
+      el.dispatchEvent(new PtrEvt('pointerenter', { ...baseInit, bubbles: false, pointerId: 1, pointerType: 'mouse' }));
+      el.dispatchEvent(new MouseEvt('mouseenter', { ...baseInit, bubbles: false }));
+      el.dispatchEvent(new MouseEvt('mousemove', baseInit));
+      el.dispatchEvent(new PtrEvt('pointerdown', { ...baseInit, pointerId: 1, pointerType: 'mouse' }));
+      el.dispatchEvent(new MouseEvt('mousedown', baseInit));
+      if (typeof el.focus === 'function') {
+        try { el.focus({ preventScroll: true }); } catch (_) { el.focus(); }
+      }
+      el.dispatchEvent(new PtrEvt('pointerup', { ...baseInit, buttons: 0, pointerId: 1, pointerType: 'mouse' }));
+      el.dispatchEvent(new MouseEvt('mouseup', { ...baseInit, buttons: 0 }));
+      if (btnInfo.name === 'right') {
+        el.dispatchEvent(new MouseEvt('contextmenu', { ...baseInit, buttons: 0 }));
+      } else if (btnInfo.name === 'middle') {
+        el.dispatchEvent(new MouseEvt('auxclick', { ...baseInit, buttons: 0 }));
+      } else {
+        const hasMods = modInfo.shiftKey || modInfo.ctrlKey || modInfo.altKey || modInfo.metaKey;
+        if (detailCount === 1 && !hasMods && typeof el.click === 'function') {
+          el.click();
+        } else {
+          el.dispatchEvent(new MouseEvt('click', { ...baseInit, buttons: 0 }));
+        }
+      }
+    };
+    fireSingle(1);
+    if (doubleClick && btnInfo.name === 'left') {
+      fireSingle(2);
+      el.dispatchEvent(new MouseEvt('dblclick', {
+        bubbles: true,
+        cancelable: true,
+        composed: true,
+        view: elWin,
+        clientX: cx,
+        clientY: cy,
+        button: 0,
+        detail: 2,
+        shiftKey: modInfo.shiftKey,
+        ctrlKey: modInfo.ctrlKey,
+        altKey: modInfo.altKey,
+        metaKey: modInfo.metaKey,
+      }));
+    }
   };
 
   // ------------------------------------------------ Auto-Wait Click ----
@@ -1281,7 +1474,10 @@
   const opClick = async (opts) => {
     const force = Boolean(opts.force);
     const doubleClick = Boolean(opts.doubleClick);
-    const allowNative = Boolean(opts.allowNative);
+    const btnInfo = parseMouseButton(opts.button);
+    const modInfo = parseMouseModifiers(opts.modifiers);
+    const hasMods = modInfo.shiftKey || modInfo.ctrlKey || modInfo.altKey || modInfo.metaKey;
+    const allowNative = Boolean(opts.allowNative) && btnInfo.name === 'left' && !hasMods;
     const autoWaitMs = force ? 0 : Math.min(Math.max(typeof opts.autoWaitMs === 'number' ? opts.autoWaitMs : 1200, 0), 3000);
     const deadline = performance.now() + autoWaitMs;
 
@@ -1384,93 +1580,69 @@
       rect = r1;
     }
 
+    const fOff = computeFrameOffset(el);
     const finalHitX = moved
       ? (rect.left + rect.width * 0.5)
       : Math.max(rect.left + 1, Math.min(rect.right - 1, hitX));
     const finalHitY = moved
       ? (rect.top + rect.height * 0.5)
       : Math.max(rect.top + 1, Math.min(rect.bottom - 1, hitY));
-    const topCx = resolved.ox + finalHitX;
-    const topCy = resolved.oy + finalHitY;
-    const vw = window.innerWidth || document.documentElement.clientWidth || 1280;
-    const vh = window.innerHeight || document.documentElement.clientHeight || 800;
-    const vvp = window.visualViewport;
-    const rectOut = { left: resolved.ox + rect.left, top: resolved.oy + rect.top, width: rect.width, height: rect.height };
+    const topCx = fOff.ox + finalHitX;
+    const topCy = fOff.oy + finalHitY;
+    const vp = readVisualViewport();
+    const rectOut = { left: fOff.ox + rect.left, top: fOff.oy + rect.top, width: rect.width, height: rect.height };
     const textLabel = labelOf(el, elDoc).slice(0, 120);
 
     if (allowNative) {
-      armNativeProbe('tap', elWin === window ? [window] : [elWin, window]);
-      return {
+      armNativeProbe('tap', elWin === window ? [window] : [elWin, window], opts.hitToken || '');
+      return Object.assign({
         needNativeTouch: true,
         topX: topCx,
         topY: topCy,
         rect: rectOut,
-        vw,
-        vh,
-        vpOffsetX: vvp ? (vvp.offsetLeft || 0) : 0,
-        vpOffsetY: vvp ? (vvp.offsetTop || 0) : 0,
-        vpScale: vvp ? (vvp.scale || 1) : 1,
         rebound: resolved.rebound,
         tagName: el.tagName || '',
         frame: resolved.frame || '',
         text: textLabel,
-      };
+      }, vp);
     }
 
-    const PtrEvt = elWin.PointerEvent || elWin.MouseEvent || MouseEvent;
-    const MouseEvt = elWin.MouseEvent || MouseEvent;
-    const fireSingle = (detailCount) => {
-      const baseInit = { bubbles: true, cancelable: true, composed: true, view: elWin, clientX: finalHitX, clientY: finalHitY, button: 0, buttons: 1, detail: detailCount };
-      el.dispatchEvent(new PtrEvt('pointerover', { ...baseInit, pointerId: 1, pointerType: 'mouse' }));
-      el.dispatchEvent(new MouseEvt('mouseover', baseInit));
-      el.dispatchEvent(new PtrEvt('pointerenter', { ...baseInit, bubbles: false, pointerId: 1, pointerType: 'mouse' }));
-      el.dispatchEvent(new MouseEvt('mouseenter', { ...baseInit, bubbles: false }));
-      el.dispatchEvent(new MouseEvt('mousemove', baseInit));
-      el.dispatchEvent(new PtrEvt('pointerdown', { ...baseInit, pointerId: 1, pointerType: 'mouse' }));
-      el.dispatchEvent(new MouseEvt('mousedown', baseInit));
-      if (typeof el.focus === 'function') {
-        try { el.focus({ preventScroll: true }); } catch (_) { el.focus(); }
-      }
-      el.dispatchEvent(new PtrEvt('pointerup', { ...baseInit, buttons: 0, pointerId: 1, pointerType: 'mouse' }));
-      el.dispatchEvent(new MouseEvt('mouseup', { ...baseInit, buttons: 0 }));
-      if (detailCount === 1 && typeof el.click === 'function') el.click();
-      else el.dispatchEvent(new MouseEvt('click', { ...baseInit, buttons: 0 }));
-    };
-    fireSingle(1);
-    if (doubleClick) {
-      fireSingle(2);
-      el.dispatchEvent(new MouseEvt('dblclick', { bubbles: true, cancelable: true, composed: true, view: elWin, clientX: finalHitX, clientY: finalHitY, button: 0, detail: 2 }));
-    }
-    return {
+    dispatchPointerClickSequence(el, elWin, finalHitX, finalHitY, btnInfo, modInfo, doubleClick);
+    return Object.assign({
       clicked: true,
       doubleClick,
+      button: btnInfo.name,
       topX: topCx,
       topY: topCy,
       rect: rectOut,
-      vw,
-      vh,
       rebound: resolved.rebound,
       tagName: el.tagName || '',
       frame: resolved.frame || '',
       text: textLabel,
-    };
+    }, vp);
   };
 
   const opProbePoint = (opts) => {
     const x = opts.x || 0;
     const y = opts.y || 0;
-    armNativeProbe('tap', [window]);
+    const vp = readVisualViewport();
+    const inViewport = x >= vp.vvpOffX && y >= vp.vvpOffY && x < (vp.vvpOffX + vp.vvpW) && y < (vp.vvpOffY + vp.vvpH);
+    if (opts.armProbe !== false) {
+      armNativeProbe('tap', [window], opts.hitToken || '');
+    }
     const el = document.elementFromPoint ? document.elementFromPoint(x, y) : null;
     const r = el ? el.getBoundingClientRect() : null;
-    return {
+    return Object.assign({
+      inViewport,
       isIframe: Boolean(el && (el.tagName === 'IFRAME' || el.tagName === 'FRAME')),
       tagName: el ? (el.tagName || '') : '',
       text: el ? labelOf(el, document).slice(0, 120) : '',
       rect: r ? { left: r.left, top: r.top, width: r.width, height: r.height } : null,
-    };
+    }, vp);
   };
 
   const opClickAtPoint = (opts) => {
+    const vp = readVisualViewport();
     let doc = document;
     let win = window;
     let lx = opts.x || 0;
@@ -1499,31 +1671,31 @@
       }
       break;
     }
-    if (crossOriginIframe) return { needNativeTouch: true, crossOriginIframe: true, tagName: 'IFRAME' };
-    if (!el) return { clicked: false, reason: 'no_element_at_point' };
-    const PtrEvt = win.PointerEvent || win.MouseEvent || MouseEvent;
-    const MouseEvt = win.MouseEvent || MouseEvent;
-    const init = { bubbles: true, cancelable: true, composed: true, view: win, clientX: lx, clientY: ly, button: 0, buttons: 1, detail: 1 };
-    el.dispatchEvent(new PtrEvt('pointerover', { ...init, pointerId: 1, pointerType: 'mouse' }));
-    el.dispatchEvent(new MouseEvt('mouseover', init));
-    el.dispatchEvent(new PtrEvt('pointerdown', { ...init, pointerId: 1, pointerType: 'mouse' }));
-    el.dispatchEvent(new MouseEvt('mousedown', init));
-    if (typeof el.focus === 'function') {
-      try { el.focus({ preventScroll: true }); } catch (_) { el.focus(); }
+    if (crossOriginIframe) return Object.assign({ needNativeTouch: true, crossOriginIframe: true, tagName: 'IFRAME' }, vp);
+    if (!el) {
+      const inVp = (opts.x || 0) >= vp.vvpOffX && (opts.y || 0) >= vp.vvpOffY
+        && (opts.x || 0) < (vp.vvpOffX + vp.vvpW) && (opts.y || 0) < (vp.vvpOffY + vp.vvpH);
+      return Object.assign({
+        clicked: false,
+        reason: inVp ? 'no_element_at_point' : 'out_of_viewport',
+        hint: inVp
+          ? 'No element found at the specified viewport coordinates.'
+          : ('Coordinates (' + Math.round(opts.x || 0) + ',' + Math.round(opts.y || 0) + ') are outside the visual viewport (' + Math.round(vp.vvpW) + 'x' + Math.round(vp.vvpH) + '). Scroll first or check viewport bounds.'),
+      }, vp);
     }
-    el.dispatchEvent(new PtrEvt('pointerup', { ...init, buttons: 0, pointerId: 1, pointerType: 'mouse' }));
-    el.dispatchEvent(new MouseEvt('mouseup', { ...init, buttons: 0 }));
-    if (typeof el.click === 'function') el.click();
-    else el.dispatchEvent(new MouseEvt('click', { ...init, buttons: 0 }));
-    if (opts.doubleClick) el.dispatchEvent(new MouseEvt('dblclick', { ...init, buttons: 0, detail: 2 }));
-    return {
+    const btnInfo = parseMouseButton(opts.button);
+    const modInfo = parseMouseModifiers(opts.modifiers);
+    dispatchPointerClickSequence(el, win, lx, ly, btnInfo, modInfo, Boolean(opts.doubleClick));
+    return Object.assign({
       clicked: true,
+      doubleClick: Boolean(opts.doubleClick),
+      button: btnInfo.name,
       tagName: el.tagName || '',
       frame: frameLabel,
       x: Math.round(opts.x || 0),
       y: Math.round(opts.y || 0),
       text: labelOf(el, doc).slice(0, 120),
-    };
+    }, vp);
   };
 
   // ------------------------------------------------ Hover / Check / Select / Type / FillForm ----
@@ -1533,6 +1705,7 @@
     if (!el) return { hovered: false, reason: resolved.reason, hint: resolved.hint };
     if (typeof el.scrollIntoView === 'function') el.scrollIntoView({ behavior: 'instant', block: 'center', inline: 'center' });
     const elWin = (el.ownerDocument && el.ownerDocument.defaultView) || window;
+    const fOff = computeFrameOffset(el);
     const r = el.getBoundingClientRect();
     const cx = r.left + r.width * 0.5;
     const cy = r.top + r.height * 0.5;
@@ -1544,18 +1717,16 @@
     el.dispatchEvent(new PtrEvt('pointerenter', { ...init, bubbles: false, pointerId: 1, pointerType: 'mouse' }));
     el.dispatchEvent(new MouseEvt('mouseenter', { ...init, bubbles: false }));
     el.dispatchEvent(new MouseEvt('mousemove', init));
-    return {
+    return Object.assign({
       hovered: true,
-      topX: resolved.ox + cx,
-      topY: resolved.oy + cy,
-      rect: { left: resolved.ox + r.left, top: resolved.oy + r.top, width: r.width, height: r.height },
-      vw: window.innerWidth || 1280,
-      vh: window.innerHeight || 800,
+      topX: fOff.ox + cx,
+      topY: fOff.oy + cy,
+      rect: { left: fOff.ox + r.left, top: fOff.oy + r.top, width: r.width, height: r.height },
       rebound: resolved.rebound,
       tagName: el.tagName || '',
       frame: resolved.frame || '',
       text: labelOf(el, el.ownerDocument).slice(0, 120),
-    };
+    }, readVisualViewport());
   };
 
   const opCheck = (opts) => {
@@ -1578,9 +1749,10 @@
     const before = readState();
     if (before === null) return { ok: false, reason: 'not_checkable', tagName: el.tagName || '', role };
     const want = Boolean(opts.wantChecked);
+    const fOff0 = computeFrameOffset(el);
     const r = el.getBoundingClientRect();
     if (before === want) {
-      return { ok: true, checked: before, changed: false, rebound: resolved.rebound, frame: resolved.frame || '', topX: resolved.ox + r.left + r.width * 0.5, topY: resolved.oy + r.top + r.height * 0.5 };
+      return Object.assign({ ok: true, checked: before, changed: false, rebound: resolved.rebound, frame: resolved.frame || '', topX: fOff0.ox + r.left + r.width * 0.5, topY: fOff0.oy + r.top + r.height * 0.5 }, readVisualViewport());
     }
     if (typeof el.scrollIntoView === 'function') el.scrollIntoView({ behavior: 'instant', block: 'center', inline: 'center' });
     const elWin = (el.ownerDocument && el.ownerDocument.defaultView) || window;
@@ -1595,19 +1767,18 @@
       el.dispatchEvent(new Evt('change', { bubbles: true, composed: true }));
       after = readState();
     }
+    const fOff = computeFrameOffset(el);
     const r2 = el.getBoundingClientRect();
-    return {
+    return Object.assign({
       ok: after === want,
       checked: after,
       changed: before !== after,
-      topX: resolved.ox + r2.left + r2.width * 0.5,
-      topY: resolved.oy + r2.top + r2.height * 0.5,
-      rect: { left: resolved.ox + r2.left, top: resolved.oy + r2.top, width: r2.width, height: r2.height },
-      vw: window.innerWidth || 1280,
-      vh: window.innerHeight || 800,
+      topX: fOff.ox + r2.left + r2.width * 0.5,
+      topY: fOff.oy + r2.top + r2.height * 0.5,
+      rect: { left: fOff.ox + r2.left, top: fOff.oy + r2.top, width: r2.width, height: r2.height },
       rebound: resolved.rebound,
       frame: resolved.frame || '',
-    };
+    }, readVisualViewport());
   };
 
   const setNativeControlValue = (elWin, node, val) => {
@@ -1633,13 +1804,60 @@
     return null;
   };
 
+  const resolveElementAtPoint = (vx, vy) => {
+    let doc = document;
+    let lx = vx;
+    let ly = vy;
+    let frameLabel = '';
+    let el = null;
+    for (let depth = 0; depth < 6; depth++) {
+      el = deepElementFromPoint(doc, lx, ly);
+      if (!el) break;
+      if (el.tagName === 'IFRAME' || el.tagName === 'FRAME') {
+        const r = el.getBoundingClientRect();
+        let childDoc = null;
+        try { childDoc = el.contentDocument; } catch (_) {}
+        if (childDoc && childDoc.elementFromPoint) {
+          lx = lx - r.left - (el.clientLeft || 0);
+          ly = ly - r.top - (el.clientTop || 0);
+          doc = childDoc;
+          frameLabel = el.id ? ('#' + el.id) : (el.name ? ('iframe[name="' + el.name + '"]') : 'iframe');
+          continue;
+        }
+      }
+      break;
+    }
+    if (el) {
+      const tag = (el.tagName || '').toUpperCase();
+      if (tag !== 'INPUT' && tag !== 'TEXTAREA' && !el.isContentEditable && el.closest) {
+        const editable = el.closest('input,textarea,[contenteditable="true"],[contenteditable=""]');
+        if (editable) el = editable;
+      }
+    }
+    const fOff = el ? computeFrameOffset(el) : { ox: 0, oy: 0 };
+    return {
+      el,
+      ox: fOff.ox,
+      oy: fOff.oy,
+      frame: frameLabel,
+      rebound: false,
+      reason: 'no_element_at_point',
+      hint: 'No element found at the specified (x, y) coordinates.',
+    };
+  };
+
   const opType = async (opts) => {
+    const hasCoords = Boolean(opts.hasCoords);
+    const hasLocator = Boolean(opts.ref || opts.selector || opts.role || opts.name);
     const autoWaitMs = Math.min(Math.max(typeof opts.autoWaitMs === 'number' ? opts.autoWaitMs : 1000, 0), 3000);
     const deadline = performance.now() + autoWaitMs;
-    let resolved = resolveTarget(opts);
+    const findNow = () => (hasCoords && !hasLocator)
+      ? resolveElementAtPoint(opts.x || 0, opts.y || 0)
+      : resolveTarget(opts);
+    let resolved = findNow();
     while ((!resolved.el || Boolean(resolved.el.disabled) || resolved.el.getAttribute?.('aria-disabled') === 'true') && resolved.reason !== 'stale_ref' && performance.now() < deadline) {
       await new Promise((r) => setTimeout(r, 60));
-      resolved = resolveTarget(opts);
+      resolved = findNow();
     }
     const el = resolved.el;
     if (!el) return { typed: false, reason: resolved.reason, hint: resolved.hint };
@@ -1660,16 +1878,19 @@
       if (badFmt) return { typed: false, reason: 'invalid_input_format', hint: badFmt };
     }
 
-    if (typeof el.scrollIntoView === 'function') el.scrollIntoView({ behavior: 'instant', block: 'center', inline: 'center' });
+    if (!hasCoords && typeof el.scrollIntoView === 'function') {
+      el.scrollIntoView({ behavior: 'instant', block: 'center', inline: 'center' });
+    }
     const elDoc = el.ownerDocument || document;
     const elWin = elDoc.defaultView || window;
     const MouseEvt = elWin.MouseEvent || MouseEvent;
     const Evt = elWin.Event || Event;
     const InputEvt = elWin.InputEvent || Evt;
     const KbdEvt = elWin.KeyboardEvent || KeyboardEvent;
+    const fOff = computeFrameOffset(el);
     const r = el.getBoundingClientRect();
-    const cx = r.left + r.width * 0.5;
-    const cy = r.top + r.height * 0.5;
+    const cx = hasCoords ? ((opts.x || 0) - fOff.ox) : (r.left + r.width * 0.5);
+    const cy = hasCoords ? ((opts.y || 0) - fOff.oy) : (r.top + r.height * 0.5);
     el.dispatchEvent(new MouseEvt('mousedown', { bubbles: true, cancelable: true, view: elWin, clientX: cx, clientY: cy }));
     if (typeof el.focus === 'function') {
       try { el.focus({ preventScroll: true }); } catch (_) { el.focus(); }
@@ -1730,21 +1951,16 @@
       const wantNorm = norm(textStr);
       if (canAttemptNativeIme && wantNorm.length > 0 && !norm(actualVal).includes(wantNorm)) {
         const rr = el.getBoundingClientRect();
-        const vvp = window.visualViewport;
-        return {
+        const fOff2 = computeFrameOffset(el);
+        return Object.assign({
           needNativeIme: true,
-          topX: resolved.ox + rr.left + rr.width * 0.5,
-          topY: resolved.oy + rr.top + rr.height * 0.5,
-          rect: { left: resolved.ox + rr.left, top: resolved.oy + rr.top, width: rr.width, height: rr.height },
-          vw: window.innerWidth || document.documentElement.clientWidth || 1280,
-          vh: window.innerHeight || document.documentElement.clientHeight || 800,
-          vpOffsetX: vvp ? (vvp.offsetLeft || 0) : 0,
-          vpOffsetY: vvp ? (vvp.offsetTop || 0) : 0,
-          vpScale: vvp ? (vvp.scale || 1) : 1,
+          topX: fOff2.ox + rr.left + rr.width * 0.5,
+          topY: fOff2.oy + rr.top + rr.height * 0.5,
+          rect: { left: fOff2.ox + rr.left, top: fOff2.oy + rr.top, width: rr.width, height: rr.height },
           rebound: resolved.rebound,
           frame: resolved.frame || '',
           isPassword,
-        };
+        }, readVisualViewport());
       }
     } else if (wantSlowly && textStr.length > 0 && textStr.length <= 200) {
       if (wantClear) {
@@ -1799,18 +2015,17 @@
       }
     }
 
-    const out = {
+    const out = Object.assign({
       typed: true,
       slowly: wantSlowly,
-      topX: resolved.ox + cx,
-      topY: resolved.oy + cy,
-      rect: { left: resolved.ox + r.left, top: resolved.oy + r.top, width: r.width, height: r.height },
-      vw: window.innerWidth || 1280,
-      vh: window.innerHeight || 800,
+      topX: fOff.ox + cx,
+      topY: fOff.oy + cy,
+      rect: { left: fOff.ox + r.left, top: fOff.oy + r.top, width: r.width, height: r.height },
       rebound: resolved.rebound,
       frame: resolved.frame || '',
+      tagName: el.tagName || '',
       valueLength: actualVal.length,
-    };
+    }, readVisualViewport());
     if (isPassword) out.isPassword = true;
     else out.value = actualVal.slice(0, 120);
     return out;
@@ -1854,19 +2069,18 @@
     match.selected = true;
     el.dispatchEvent(new Evt('input', { bubbles: true, composed: true }));
     el.dispatchEvent(new Evt('change', { bubbles: true, composed: true }));
+    const fOff = computeFrameOffset(el);
     const r = el.getBoundingClientRect();
-    return {
+    return Object.assign({
       selected: true,
-      topX: resolved.ox + r.left + r.width * 0.5,
-      topY: resolved.oy + r.top + r.height * 0.5,
-      rect: { left: resolved.ox + r.left, top: resolved.oy + r.top, width: r.width, height: r.height },
-      vw: window.innerWidth || 1280,
-      vh: window.innerHeight || 800,
+      topX: fOff.ox + r.left + r.width * 0.5,
+      topY: fOff.oy + r.top + r.height * 0.5,
+      rect: { left: fOff.ox + r.left, top: fOff.oy + r.top, width: r.width, height: r.height },
       rebound: resolved.rebound,
       frame: resolved.frame || '',
       value: match.value,
       label: (match.text || '').trim(),
-    };
+    }, readVisualViewport());
   };
 
   // Single-IPC atomic batch form fill (was N roundtrips + N*10KB V8 compiles!).
@@ -1892,6 +2106,16 @@
       if (!el) {
         failedCount++;
         results.push({ index: i, ref: f.ref || undefined, selector: f.selector || undefined, ok: false, reason: res.reason, hint: res.hint });
+        continue;
+      }
+      if (Boolean(el.disabled) || el.getAttribute?.('aria-disabled') === 'true') {
+        failedCount++;
+        results.push({ index: i, ref: f.ref || undefined, selector: f.selector || undefined, ok: false, reason: 'element_disabled' });
+        continue;
+      }
+      if (Boolean(el.readOnly) || el.getAttribute?.('aria-readonly') === 'true') {
+        failedCount++;
+        results.push({ index: i, ref: f.ref || undefined, selector: f.selector || undefined, ok: false, reason: 'element_readonly' });
         continue;
       }
       if (typeof el.scrollIntoView === 'function') el.scrollIntoView({ behavior: 'instant', block: 'center' });
@@ -1924,7 +2148,7 @@
           }
         }
         const after = isNative ? Boolean(el.checked) : (el.getAttribute('aria-checked') === 'true');
-        itemOk = after === want || !isNative;
+        itemOk = after === want;
         if (!itemOk) itemReason = 'check_failed';
       } else if (isSelect) {
         if (tag !== 'select') {
@@ -1968,20 +2192,22 @@
           itemOk = true;
         } else if (el.isContentEditable) {
           el.focus();
+          let usedExec = false;
           if (clear) {
             try {
               const sel = win.getSelection && win.getSelection();
               const rng = el.ownerDocument.createRange();
               rng.selectNodeContents(el);
               if (sel) { sel.removeAllRanges(); sel.addRange(rng); }
-              if (!el.ownerDocument.execCommand || !el.ownerDocument.execCommand('insertText', false, textVal)) {
-                el.textContent = textVal;
-              }
+              usedExec = Boolean(el.ownerDocument.execCommand && el.ownerDocument.execCommand('insertText', false, textVal));
+              if (!usedExec) el.textContent = textVal;
             } catch (_) { el.textContent = textVal; }
           } else {
             el.textContent = (el.textContent || '') + textVal;
           }
-          el.dispatchEvent(new (win.InputEvent || Evt)('input', { bubbles: true, composed: true, data: textVal, inputType: 'insertText' }));
+          if (!usedExec) {
+            el.dispatchEvent(new (win.InputEvent || Evt)('input', { bubbles: true, composed: true, data: textVal, inputType: 'insertText' }));
+          }
           itemOk = true;
         } else {
           itemReason = 'not_editable';
@@ -1991,9 +2217,10 @@
       if (itemOk) {
         filledCount++;
         lastFilledEl = el;
+        const fOff = computeFrameOffset(el);
         lastRect = el.getBoundingClientRect();
-        lastOx = res.ox;
-        lastOy = res.oy;
+        lastOx = fOff.ox;
+        lastOy = fOff.oy;
       } else {
         failedCount++;
       }
@@ -2017,13 +2244,11 @@
       }
     }
 
-    const out = { ok: failedCount === 0, filledCount, failedCount, results };
+    const out = Object.assign({ ok: failedCount === 0, filledCount, failedCount, results }, readVisualViewport());
     if (lastRect) {
       out.topX = lastOx + lastRect.left + lastRect.width * 0.5;
       out.topY = lastOy + lastRect.top + lastRect.height * 0.5;
       out.rect = { left: lastOx + lastRect.left, top: lastOy + lastRect.top, width: lastRect.width, height: lastRect.height };
-      out.vw = window.innerWidth || 1280;
-      out.vh = window.innerHeight || 800;
     }
     return out;
   };
@@ -2051,7 +2276,7 @@
   const opPrepNativeKey = (opts) => {
     const t = resolveActiveOrTarget(opts);
     if (!t.el) return { ready: false, pressed: false, reason: t.reason, hint: t.hint };
-    armNativeProbe('key', [window]);
+    armNativeProbe('key', [window], opts.hitToken || '');
     return { ready: true, targetTag: t.el.tagName || '' };
   };
 
@@ -2135,11 +2360,40 @@
   const opScroll = (opts) => {
     const position = String(opts.position || '').toLowerCase();
     const hasDelta = Boolean(opts.hasDelta);
+    const wantWheel = Boolean(opts.wheel);
+    const ctrlKey = Boolean(opts.ctrlKey);
     const dx = opts.deltaX || 0;
     const dy = opts.deltaY || 0;
+    const hasCoords = Boolean(opts.hasCoords);
     const x = opts.x || 0;
     const y = opts.y || 0;
     const hasTarget = Boolean(opts.ref || opts.selector || opts.role || opts.name);
+
+    const dispatchWheel = (targetEl, cx, cy) => {
+      const vw = window.innerWidth || 1280;
+      const vh = window.innerHeight || 800;
+      const wx = Number.isFinite(cx) ? cx : (hasCoords ? x : vw * 0.5);
+      const wy = Number.isFinite(cy) ? cy : (hasCoords ? y : vh * 0.5);
+      const hitEl = targetEl || deepElementFromPoint(document, wx, wy) || document.body || document.documentElement;
+      const elWin = (hitEl && hitEl.ownerDocument && hitEl.ownerDocument.defaultView) || window;
+      const WheelEvt = elWin.WheelEvent || WheelEvent;
+      if (hitEl && typeof WheelEvt === 'function') {
+        hitEl.dispatchEvent(new WheelEvt('wheel', {
+          bubbles: true,
+          cancelable: true,
+          composed: true,
+          view: elWin,
+          clientX: wx,
+          clientY: wy,
+          deltaX: dx,
+          deltaY: dy,
+          deltaMode: 0,
+          ctrlKey,
+        }));
+        return true;
+      }
+      return false;
+    };
 
     const isScrollable = (el) => {
       if (!el || el === document.body || el === document.documentElement) return false;
@@ -2159,6 +2413,22 @@
       return { container: false, scrollX: Math.round(window.scrollX || 0), scrollY: sy, scrollHeight: h, pixelsAbove: sy, pixelsBelow: Math.max(0, h - sy - vh) };
     };
 
+    if (wantWheel) {
+      let targetEl = null;
+      let cx = NaN;
+      let cy = NaN;
+      if (hasTarget) {
+        const res = resolveTarget(opts);
+        if (!res.el) return { found: false, reason: res.reason, hint: res.hint };
+        targetEl = res.el;
+        const r = targetEl.getBoundingClientRect();
+        cx = r.left + r.width * 0.5;
+        cy = r.top + r.height * 0.5;
+      }
+      const dispatched = dispatchWheel(targetEl, cx, cy);
+      return Object.assign({ found: true, wheelDispatched: dispatched }, windowMetrics());
+    }
+
     if (hasTarget) {
       const res = resolveTarget(opts);
       const el = res.el;
@@ -2174,12 +2444,20 @@
       }
       const target = (box && box !== document.body && box !== document.documentElement) ? box : null;
       if (target) {
+        const beforeX = target.scrollLeft || 0;
+        const beforeY = target.scrollTop || 0;
         if (position === 'bottom') target.scrollTop = target.scrollHeight;
         else if (position === 'top') target.scrollTop = 0;
         else target.scrollBy({ left: dx, top: dy, behavior: 'instant' });
+        let wheelDispatched = false;
+        if (hasDelta && (dx !== 0 || dy !== 0) && Math.abs((target.scrollTop || 0) - beforeY) < 1 && Math.abs((target.scrollLeft || 0) - beforeX) < 1) {
+          const r = el.getBoundingClientRect();
+          wheelDispatched = dispatchWheel(el, r.left + r.width * 0.5, r.top + r.height * 0.5);
+        }
         return {
           found: true,
           container: true,
+          wheelDispatched,
           scrollX: Math.round(target.scrollLeft || 0),
           scrollY: Math.round(target.scrollTop || 0),
           scrollHeight: Math.round(target.scrollHeight || 0),
@@ -2187,10 +2465,17 @@
           pixelsBelow: Math.max(0, Math.round((target.scrollHeight || 0) - (target.scrollTop || 0) - (target.clientHeight || 0))),
         };
       }
+      const bwX = window.scrollX || 0;
+      const bwY = window.scrollY || 0;
       if (position === 'bottom') window.scrollTo({ left: 0, top: document.documentElement.scrollHeight, behavior: 'instant' });
       else if (position === 'top') window.scrollTo({ left: 0, top: 0, behavior: 'instant' });
       else window.scrollBy({ left: dx, top: dy, behavior: 'instant' });
-      return Object.assign({ found: true }, windowMetrics());
+      let wheelDispatched = false;
+      if (hasDelta && (dx !== 0 || dy !== 0) && Math.abs((window.scrollY || 0) - bwY) < 1 && Math.abs((window.scrollX || 0) - bwX) < 1) {
+        const r = el.getBoundingClientRect();
+        wheelDispatched = dispatchWheel(el, r.left + r.width * 0.5, r.top + r.height * 0.5);
+      }
+      return Object.assign({ found: true, wheelDispatched }, windowMetrics());
     }
 
     const mode = position === 'bottom' ? 'bottom' : position === 'top' ? 'top' : (hasDelta ? 'delta' : 'to');
@@ -2226,12 +2511,19 @@
       }
     }
     if (box) {
+      const bx0 = box.scrollLeft || 0;
+      const by0 = box.scrollTop || 0;
       if (mode === 'bottom') box.scrollTop = box.scrollHeight;
       else if (mode === 'top') box.scrollTop = 0;
       else if (mode === 'delta') box.scrollBy({ left: dx, top: dy, behavior: 'instant' });
       else box.scrollTo({ left: x, top: y, behavior: 'instant' });
+      let wheelDispatched = false;
+      if (mode === 'delta' && (dx !== 0 || dy !== 0) && Math.abs((box.scrollTop || 0) - by0) < 1 && Math.abs((box.scrollLeft || 0) - bx0) < 1) {
+        wheelDispatched = dispatchWheel(null, NaN, NaN);
+      }
       return {
         container: true,
+        wheelDispatched,
         scrollX: Math.round(box.scrollLeft || 0),
         scrollY: Math.round(box.scrollTop || 0),
         scrollHeight: Math.round(box.scrollHeight || 0),
@@ -2239,41 +2531,80 @@
         pixelsBelow: Math.max(0, Math.round((box.scrollHeight || 0) - (box.scrollTop || 0) - (box.clientHeight || 0))),
       };
     }
-    return windowMetrics();
+    let wheelDispatched = false;
+    if (mode === 'delta' && (dx !== 0 || dy !== 0) && Math.abs((window.scrollY || 0) - beforeWinY) < 1 && Math.abs((window.scrollX || 0) - beforeWinX) < 1) {
+      wheelDispatched = dispatchWheel(null, NaN, NaN);
+    }
+    return Object.assign({ wheelDispatched }, windowMetrics());
   };
 
   const opDrag = async (opts) => {
-    const hasSrc = Boolean(opts.ref || opts.selector || opts.role || opts.name);
-    const hasDst = Boolean(opts.targetRef || opts.targetSelector);
-    const srcRes = hasSrc
-      ? resolveTarget({ ref: opts.ref, expectedEpoch: opts.expectedEpoch, selector: opts.selector, role: opts.role, name: opts.name })
-      : { el: document.elementFromPoint(opts.fromX || 0, opts.fromY || 0), ox: 0, oy: 0, reason: 'no_source', hint: '' };
+    const rawPoints = Array.isArray(opts.points) && opts.points.length >= 2
+      ? opts.points.map((p) => ({ x: Number(p && p.x) || 0, y: Number(p && p.y) || 0 }))
+      : null;
+    const hasPoints = Boolean(rawPoints);
+    const hasSrc = !hasPoints && Boolean(opts.ref || opts.selector || opts.role || opts.name);
+    const hasDst = !hasPoints && Boolean(opts.targetRef || opts.targetSelector);
+
+    let srcRes;
+    if (hasPoints) {
+      const hit0 = deepElementFromPoint(document, rawPoints[0].x, rawPoints[0].y) || document.body || document.documentElement;
+      srcRes = { el: hit0, ox: 0, oy: 0, reason: 'no_source', hint: '' };
+    } else if (hasSrc) {
+      srcRes = resolveTarget({ ref: opts.ref, expectedEpoch: opts.expectedEpoch, selector: opts.selector, role: opts.role, name: opts.name });
+    } else {
+      const hit0 = deepElementFromPoint(document, opts.fromX || 0, opts.fromY || 0) || document.body || document.documentElement;
+      srcRes = { el: hit0, ox: 0, oy: 0, reason: 'no_source', hint: '' };
+    }
     const el = srcRes.el;
     if (!el) return { dragged: false, reason: srcRes.reason, hint: srcRes.hint };
-    if (typeof el.scrollIntoView === 'function') el.scrollIntoView({ behavior: 'instant', block: 'center', inline: 'center' });
+    // Never scrollIntoView on pure-coordinate drags (shifts canvas coordinates unexpectedly!).
+    if (hasSrc && typeof el.scrollIntoView === 'function') {
+      el.scrollIntoView({ behavior: 'instant', block: 'center', inline: 'center' });
+    }
+    const srcOff = hasSrc ? computeFrameOffset(el) : { ox: 0, oy: 0 };
     const sr = el.getBoundingClientRect();
-    const sx = (!hasSrc && opts.hasCoords) ? opts.fromX : (sr.left + sr.width * 0.5);
-    const sy = (!hasSrc && opts.hasCoords) ? opts.fromY : (sr.top + sr.height * 0.5);
+    const sx = hasPoints ? rawPoints[0].x : ((!hasSrc && opts.hasCoords) ? opts.fromX : (sr.left + sr.width * 0.5));
+    const sy = hasPoints ? rawPoints[0].y : ((!hasSrc && opts.hasCoords) ? opts.fromY : (sr.top + sr.height * 0.5));
 
-    const dstRes = hasDst
-      ? resolveTarget({ ref: opts.targetRef, expectedEpoch: opts.targetExpectedEpoch, selector: opts.targetSelector })
-      : { el: document.elementFromPoint(opts.toX || 0, opts.toY || 0), ox: 0, oy: 0 };
+    let dstRes;
+    if (hasPoints) {
+      const lastPt = rawPoints[rawPoints.length - 1];
+      dstRes = { el: deepElementFromPoint(document, lastPt.x, lastPt.y) || el, ox: 0, oy: 0 };
+    } else if (hasDst) {
+      dstRes = resolveTarget({ ref: opts.targetRef, expectedEpoch: opts.targetExpectedEpoch, selector: opts.targetSelector });
+    } else {
+      dstRes = { el: deepElementFromPoint(document, opts.toX || 0, opts.toY || 0) || el, ox: 0, oy: 0 };
+    }
     const dstEl = dstRes.el;
-    if (dstEl && typeof dstEl.scrollIntoView === 'function') dstEl.scrollIntoView({ behavior: 'instant', block: 'center', inline: 'center' });
+    if (hasDst && dstEl && typeof dstEl.scrollIntoView === 'function') {
+      dstEl.scrollIntoView({ behavior: 'instant', block: 'center', inline: 'center' });
+    }
+    const dstOff = (hasDst && dstEl) ? computeFrameOffset(dstEl) : { ox: 0, oy: 0 };
     const dr = dstEl ? dstEl.getBoundingClientRect() : null;
-    const ex = hasDst && dr ? (dr.left + dr.width * 0.5) : (opts.toX || 0);
-    const ey = hasDst && dr ? (dr.top + dr.height * 0.5) : (opts.toY || 0);
+    const ex = hasPoints
+      ? rawPoints[rawPoints.length - 1].x
+      : (hasDst && dr ? (dr.left + dr.width * 0.5) : (opts.toX || 0));
+    const ey = hasPoints
+      ? rawPoints[rawPoints.length - 1].y
+      : (hasDst && dr ? (dr.top + dr.height * 0.5) : (opts.toY || 0));
+
+    const pathPoints = hasPoints
+      ? rawPoints
+      : [{ x: sx, y: sy }, { x: ex, y: ey }];
 
     if (opts.nativeTouch) {
-      return {
+      const topPoints = hasPoints
+        ? rawPoints
+        : [{ x: srcOff.ox + sx, y: srcOff.oy + sy }, { x: dstOff.ox + ex, y: dstOff.oy + ey }];
+      return Object.assign({
         needNativeDrag: true,
-        sx: srcRes.ox + sx,
-        sy: srcRes.oy + sy,
-        ex: dstRes.ox + ex,
-        ey: dstRes.oy + ey,
-        vw: window.innerWidth || 1280,
-        vh: window.innerHeight || 800,
-      };
+        sx: srcOff.ox + sx,
+        sy: srcOff.oy + sy,
+        ex: dstOff.ox + ex,
+        ey: dstOff.oy + ey,
+        points: topPoints,
+      }, readVisualViewport());
     }
 
     const win = (el.ownerDocument && el.ownerDocument.defaultView) || window;
@@ -2287,39 +2618,73 @@
         return e;
       }
     };
+
+    const startMs = performance.now();
+    const maxDragBudgetMs = 2500;
+    const totalSteps = Math.max(4, Math.min(40, opts.steps || 12));
+    const segCount = Math.max(1, pathPoints.length - 1);
+    const stepsPerSeg = Math.max(1, Math.round(totalSteps / segCount));
+    let lastX = sx;
+    let lastY = sy;
+    let truncatedByBudget = false;
+
     el.dispatchEvent(new PtrEvt('pointerdown', { bubbles: true, cancelable: true, composed: true, clientX: sx, clientY: sy, button: 0, buttons: 1, pointerId: 1, pointerType: 'mouse' }));
     el.dispatchEvent(new MouseEvt('mousedown', { bubbles: true, cancelable: true, composed: true, clientX: sx, clientY: sy, button: 0, buttons: 1 }));
-    el.dispatchEvent(mkDrag('dragstart', sx, sy));
-    const steps = Math.max(4, Math.min(40, opts.steps || 12));
-    for (let i = 1; i <= steps; i++) {
-      await nextFrame(win);
-      const t = i / steps;
-      const cx = sx + (ex - sx) * t;
-      const cy = sy + (ey - sy) * t;
-      const over = (el.ownerDocument && el.ownerDocument.elementFromPoint ? el.ownerDocument.elementFromPoint(cx, cy) : null) || dstEl || el;
-      over.dispatchEvent(new PtrEvt('pointermove', { bubbles: true, cancelable: true, composed: true, clientX: cx, clientY: cy, button: 0, buttons: 1, pointerId: 1, pointerType: 'mouse' }));
-      over.dispatchEvent(new MouseEvt('mousemove', { bubbles: true, cancelable: true, composed: true, clientX: cx, clientY: cy, button: 0, buttons: 1 }));
-      if (i === steps) {
-        over.dispatchEvent(mkDrag('dragenter', cx, cy));
-        over.dispatchEvent(mkDrag('dragover', cx, cy));
+    if (!hasPoints) el.dispatchEvent(mkDrag('dragstart', sx, sy));
+
+    try {
+      for (let seg = 0; seg < segCount; seg++) {
+        const p0 = pathPoints[seg];
+        const p1 = pathPoints[seg + 1];
+        for (let i = 1; i <= stepsPerSeg; i++) {
+          if (performance.now() - startMs >= maxDragBudgetMs) {
+            truncatedByBudget = true;
+            break;
+          }
+          await nextFrame(win);
+          const t = i / stepsPerSeg;
+          const cx = p0.x + (p1.x - p0.x) * t;
+          const cy = p0.y + (p1.y - p0.y) * t;
+          lastX = cx;
+          lastY = cy;
+          const over = (el.ownerDocument && el.ownerDocument.elementFromPoint ? el.ownerDocument.elementFromPoint(cx, cy) : null) || dstEl || el;
+          over.dispatchEvent(new PtrEvt('pointermove', { bubbles: true, cancelable: true, composed: true, clientX: cx, clientY: cy, button: 0, buttons: 1, pointerId: 1, pointerType: 'mouse' }));
+          over.dispatchEvent(new MouseEvt('mousemove', { bubbles: true, cancelable: true, composed: true, clientX: cx, clientY: cy, button: 0, buttons: 1 }));
+          if (!hasPoints && seg === segCount - 1 && i === stepsPerSeg) {
+            over.dispatchEvent(mkDrag('dragenter', cx, cy));
+            over.dispatchEvent(mkDrag('dragover', cx, cy));
+          }
+        }
+        if (truncatedByBudget) break;
       }
+      if (truncatedByBudget && (Math.abs(lastX - ex) > 1 || Math.abs(lastY - ey) > 1)) {
+        lastX = ex;
+        lastY = ey;
+        const overEnd = (el.ownerDocument && el.ownerDocument.elementFromPoint ? el.ownerDocument.elementFromPoint(ex, ey) : null) || dstEl || el;
+        overEnd.dispatchEvent(new PtrEvt('pointermove', { bubbles: true, cancelable: true, composed: true, clientX: ex, clientY: ey, button: 0, buttons: 1, pointerId: 1, pointerType: 'mouse' }));
+        overEnd.dispatchEvent(new MouseEvt('mousemove', { bubbles: true, cancelable: true, composed: true, clientX: ex, clientY: ey, button: 0, buttons: 1 }));
+      }
+    } finally {
+      // Always release pointer/mouse so canvases (e.g. jspaint polygons) never get stuck in drag state!
+      const dropTarget = dstEl || (el.ownerDocument && el.ownerDocument.elementFromPoint ? el.ownerDocument.elementFromPoint(lastX, lastY) : null) || el;
+      if (!hasPoints) {
+        try { dropTarget.dispatchEvent(mkDrag('drop', lastX, lastY)); } catch (_) {}
+        try { el.dispatchEvent(mkDrag('dragend', lastX, lastY)); } catch (_) {}
+      }
+      try { dropTarget.dispatchEvent(new PtrEvt('pointerup', { bubbles: true, cancelable: true, composed: true, clientX: lastX, clientY: lastY, button: 0, buttons: 0, pointerId: 1, pointerType: 'mouse' })); } catch (_) {}
+      try { dropTarget.dispatchEvent(new MouseEvt('mouseup', { bubbles: true, cancelable: true, composed: true, clientX: lastX, clientY: lastY, button: 0, buttons: 0 })); } catch (_) {}
     }
-    const dropTarget = dstEl || (el.ownerDocument && el.ownerDocument.elementFromPoint ? el.ownerDocument.elementFromPoint(ex, ey) : null) || el;
-    dropTarget.dispatchEvent(mkDrag('drop', ex, ey));
-    el.dispatchEvent(mkDrag('dragend', ex, ey));
-    dropTarget.dispatchEvent(new PtrEvt('pointerup', { bubbles: true, cancelable: true, composed: true, clientX: ex, clientY: ey, button: 0, buttons: 0, pointerId: 1, pointerType: 'mouse' }));
-    dropTarget.dispatchEvent(new MouseEvt('mouseup', { bubbles: true, cancelable: true, composed: true, clientX: ex, clientY: ey, button: 0, buttons: 0 }));
-    return {
+
+    return Object.assign({
       dragged: true,
       fromX: Math.round(sx),
       fromY: Math.round(sy),
       toX: Math.round(ex),
       toY: Math.round(ey),
-      topX: dstRes.ox + ex,
-      topY: dstRes.oy + ey,
-      vw: window.innerWidth || 1280,
-      vh: window.innerHeight || 800,
-    };
+      pointCount: pathPoints.length,
+      topX: dstOff.ox + ex,
+      topY: dstOff.oy + ey,
+    }, readVisualViewport());
   };
 
   // ------------------------------------------------ Clean Readability Markdown Extractor ----
@@ -2410,7 +2775,8 @@
 
     if (mode === 'markdown' || mode === 'article') {
       const mainRoot = pickMainRoot();
-      const skipTags = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'SVG', 'CANVAS', 'IFRAME', 'AUDIO', 'VIDEO', 'NAV', 'FOOTER', 'ASIDE', 'BUTTON', 'FORM']);
+      const skipTags = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'SVG', 'CANVAS', 'IFRAME', 'AUDIO', 'VIDEO', 'NAV', 'FOOTER', 'ASIDE', 'BUTTON']);
+      const inlineTags = new Set(['A', 'SPAN', 'STRONG', 'B', 'EM', 'I', 'CODE', 'IMG', 'SMALL', 'SUB', 'SUP', 'ABBR', 'TIME', 'MARK', 'Q', 'S', 'U', 'DEL', 'INS', 'BR', 'LABEL', 'CITE', 'KBD', 'VAR', 'WBR']);
       const skipNoiseRe = /(^|\s)(ad|ads|advert|cookie-banner|newsletter|sidebar|breadcrumb|share-buttons|social-share|related-posts|comment-form)(\s|$)/i;
       const parts = [];
       let charCount = 0;
@@ -2448,6 +2814,9 @@
           return alt ? ('[img: ' + alt.slice(0, 80) + ']') : '';
         }
         let acc = '';
+        if (node.shadowRoot) {
+          for (const sc of node.shadowRoot.childNodes) acc += renderInline(sc);
+        }
         for (const c of node.childNodes) acc += renderInline(c);
         if (tg === 'STRONG' || tg === 'B') return acc.trim() ? ('**' + acc.trim() + '**') : '';
         if (tg === 'EM' || tg === 'I') return acc.trim() ? ('*' + acc.trim() + '*') : '';
@@ -2459,6 +2828,29 @@
         if (!t || charCount >= maxChars) return;
         parts.push(t);
         charCount += t.length + 2;
+      };
+
+      const walkChildNodes = (children, depth) => {
+        let inlineBuf = '';
+        const flushInline = () => {
+          const cleaned = inlineBuf.replace(/[ \t]+\n/g, '\n').replace(/\n[ \t]+/g, '\n').replace(/[ \t]{2,}/g, ' ').trim();
+          inlineBuf = '';
+          if (cleaned) pushLine(cleaned);
+        };
+        for (const child of children) {
+          if (charCount >= maxChars) break;
+          if (child.nodeType === 3) {
+            inlineBuf += (child.nodeValue || '').replace(/\s+/g, ' ');
+            continue;
+          }
+          if (child.nodeType === 1 && inlineTags.has(child.tagName)) {
+            if (!isHiddenNode(child)) inlineBuf += renderInline(child);
+            continue;
+          }
+          flushInline();
+          walkMd(child, depth + 1);
+        }
+        flushInline();
       };
 
       const walkMd = (node, depth) => {
@@ -2508,7 +2900,8 @@
           if (txt) pushLine(txt);
           return;
         }
-        for (const child of node.childNodes) walkMd(child, depth + 1);
+        if (node.shadowRoot) walkChildNodes(node.shadowRoot.childNodes, depth);
+        walkChildNodes(node.childNodes, depth);
       };
 
       walkMd(mainRoot, 0);
@@ -2553,6 +2946,42 @@
   };
 
   // ------------------------------------------------ Zero-Polling Event-Driven Wait & Smart Settle ----
+  const visibleTextContains = (rootNode, needle, depth = 0) => {
+    if (!rootNode || !needle || depth > 5) return false;
+    const chunks = [];
+    let totalLen = 0;
+    const MAX_LEN = 250000;
+    const collect = (node, d) => {
+      if (!node || d > 5 || totalLen >= MAX_LEN) return;
+      if (node.nodeType === 3) {
+        const v = node.nodeValue;
+        if (v) { chunks.push(v); totalLen += v.length; }
+        return;
+      }
+      if (node.nodeType === 1) {
+        if (SKIP_WALK_TAGS.has(node.tagName)) return;
+        if (node.hidden || (node.style && node.style.display === 'none')) return;
+        if (typeof node.checkVisibility === 'function') {
+          try { if (!node.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })) return; } catch (_) {}
+        }
+        if (node.tagName === 'IFRAME' || node.tagName === 'FRAME') {
+          try {
+            const cd = node.contentDocument;
+            if (cd && cd.body) { chunks.push('\n'); collect(cd.body, d + 1); }
+          } catch (_) {}
+          return;
+        }
+        if (node.shadowRoot) collect(node.shadowRoot, d + 1);
+      }
+      const cn = node.childNodes;
+      if (cn) {
+        for (let i = 0; i < cn.length && totalLen < MAX_LEN; i++) collect(cn[i], d);
+      }
+    };
+    collect(rootNode, depth);
+    return chunks.join('').includes(needle);
+  };
+
   const opWait = (opts) => new Promise((resolve) => {
     const sel = opts.waitForSelector || null;
     const selGone = opts.waitForSelectorGone || null;
@@ -2563,26 +2992,18 @@
 
     const checkNow = () => {
       if (u && !location.href.includes(u)) return false;
-      if (sel && !findBySelector(sel)?.el) return false;
+      if (sel) {
+        const hit = findBySelector(sel)?.el;
+        if (!hit || !isVisible(hit, hit.getBoundingClientRect(), null)) return false;
+      }
       if (selGone) {
         const hit = findBySelector(selGone)?.el;
         if (hit && isVisible(hit, hit.getBoundingClientRect(), null)) return false;
       }
       if (txt || txtGone) {
-        const pageTxt = (document.body ? document.body.textContent : '') || '';
-        const hasTxt = (needle) => {
-          if (pageTxt.includes(needle)) return true;
-          const iframes = document.querySelectorAll('iframe, frame');
-          for (let i = 0; i < iframes.length; i++) {
-            try {
-              const cd = iframes[i].contentDocument;
-              if (cd && cd.body && (cd.body.textContent || '').includes(needle)) return true;
-            } catch (_) {}
-          }
-          return false;
-        };
-        if (txt && !hasTxt(txt)) return false;
-        if (txtGone && hasTxt(txtGone)) return false;
+        const bodyRoot = document.body || document.documentElement;
+        if (txt && !visibleTextContains(bodyRoot, txt, 0)) return false;
+        if (txtGone && visibleTextContains(bodyRoot, txtGone, 0)) return false;
       }
       return true;
     };
@@ -2594,13 +3015,13 @@
 
     let finished = false;
     let debounceTimer = null;
-    let urlInterval = null;
+    let fallbackInterval = null;
     const finish = (matched) => {
       if (finished) return;
       finished = true;
       try { obs.disconnect(); } catch (_) {}
       if (debounceTimer) clearTimeout(debounceTimer);
-      if (urlInterval) clearInterval(urlInterval);
+      if (fallbackInterval) clearInterval(fallbackInterval);
       clearTimeout(hardTimer);
       resolve({ matched, url: location.href, title: document.title || '' });
     };
@@ -2615,11 +3036,10 @@
 
     const obs = new MutationObserver(scheduleCheck);
     try {
-      obs.observe(document.documentElement || document, { childList: true, subtree: true, attributes: Boolean(sel || selGone), characterData: Boolean(txt || txtGone) });
+      obs.observe(document.documentElement || document, { childList: true, subtree: true, attributes: Boolean(sel || selGone || txt || txtGone), characterData: Boolean(txt || txtGone) });
     } catch (_) {}
-    if (u) {
-      urlInterval = setInterval(() => { if (!finished && checkNow()) finish(true); }, 100);
-    }
+    // Fallback timer catches URL changes, Shadow DOM mutations, and same-origin iframe updates.
+    fallbackInterval = setInterval(() => { if (!finished && checkNow()) finish(true); }, u ? 100 : 150);
     const hardTimer = setTimeout(() => finish(checkNow()), timeoutMs);
   });
 
@@ -2788,11 +3208,12 @@
     if (typeof target.scrollIntoView === 'function') {
       target.scrollIntoView({ behavior: 'instant', block: 'center', inline: 'center' });
     }
+    const fOff = computeFrameOffset(target);
     const r = target.getBoundingClientRect();
     const cs = elWin.getComputedStyle(target);
     const hidden = !r || r.width < 2 || r.height < 2 || cs.display === 'none' || cs.visibility === 'hidden' || parseFloat(cs.opacity || '1') <= 0.01;
-    let hitX = res.ox + (r ? r.left + r.width * 0.5 : 0);
-    let hitY = res.oy + (r ? r.top + r.height * 0.5 : 0);
+    let hitX = fOff.ox + (r ? r.left + r.width * 0.5 : 0);
+    let hitY = fOff.oy + (r ? r.top + r.height * 0.5 : 0);
     const pinTarget = (hidden || forcePin) ? (innerFile || target) : null;
     if (pinTarget && isFileInput(pinTarget)) {
       const prevCss = pinTarget.style.cssText;
@@ -2809,29 +3230,86 @@
         for (const [a, d] of hiddenAncs) { try { a.style.display = d; } catch (_) {} }
         uploadRestoreFn = null;
       };
-      hitX = res.ox + 40;
-      hitY = res.oy + 40;
+      hitX = fOff.ox + 40;
+      hitY = fOff.oy + 40;
     }
-    const vvp = window.visualViewport;
-    return {
+    return Object.assign({
       triggered: true,
       topX: hitX,
       topY: hitY,
-      vw: window.innerWidth || document.documentElement.clientWidth || 1280,
-      vh: window.innerHeight || document.documentElement.clientHeight || 800,
-      vpOffsetX: vvp ? (vvp.offsetLeft || 0) : 0,
-      vpOffsetY: vvp ? (vvp.offsetTop || 0) : 0,
-      vpScale: vvp ? (vvp.scale || 1) : 1,
       canRetryInnerFile: Boolean(innerFile) && !forcePin && !(pinTarget && isFileInput(pinTarget)),
       tagName: target.tagName || '',
       rebound: res.rebound,
       frame: res.frame || '',
-    };
+    }, readVisualViewport());
   };
 
   const opRestoreUploadTarget = () => {
     if (uploadRestoreFn) { try { uploadRestoreFn(); } catch (_) {} uploadRestoreFn = null; }
     return { ok: true };
+  };
+
+  const opElementRect = (opts) => {
+    const res = resolveTarget(opts);
+    const el = res.el;
+    if (!el) return { ok: false, reason: res.reason, hint: res.hint };
+    if (opts.scrollIntoView !== false && typeof el.scrollIntoView === 'function') {
+      el.scrollIntoView({ behavior: 'instant', block: 'center', inline: 'center' });
+    }
+    const fOff = computeFrameOffset(el);
+    const r = el.getBoundingClientRect();
+    if (!r || r.width < 1 || r.height < 1) {
+      return { ok: false, reason: 'element_hidden_or_zero_size', tagName: el.tagName || '' };
+    }
+    return Object.assign({
+      ok: true,
+      rect: { left: fOff.ox + r.left, top: fOff.oy + r.top, width: r.width, height: r.height },
+      tagName: el.tagName || '',
+      frame: res.frame || '',
+      rebound: res.rebound,
+    }, readVisualViewport());
+  };
+
+  let hiddenFixedForCapture = [];
+  const opHideFixedForCapture = () => {
+    if (hiddenFixedForCapture.length > 0) return { ok: true, hiddenCount: hiddenFixedForCapture.length };
+    const seenFixed = new Set();
+    const vw = window.innerWidth || document.documentElement.clientWidth || 1280;
+    const vh = window.innerHeight || document.documentElement.clientHeight || 800;
+    const consider = (el) => {
+      if (!el || seenFixed.has(el) || el.id === '__pi_som_overlay' || el === document.body || el === document.documentElement) return;
+      seenFixed.add(el);
+      try {
+        const cs = window.getComputedStyle(el);
+        if (cs.position !== 'fixed' && cs.position !== 'sticky') return;
+        if (cs.visibility === 'hidden' || cs.display === 'none') return;
+        const r = el.getBoundingClientRect();
+        if (r.width < 16 || r.height < 16) return;
+        hiddenFixedForCapture.push([el, el.style.getPropertyValue('visibility'), el.style.getPropertyPriority('visibility')]);
+        el.style.setProperty('visibility', 'hidden', 'important');
+      } catch (_) {}
+    };
+    try {
+      const topKids = document.body ? document.body.children : [];
+      for (let i = 0; i < topKids.length && i < 64; i++) consider(topKids[i]);
+      const sticky = document.querySelectorAll('header, nav, footer, [style*="fixed"], [style*="sticky"]');
+      for (let i = 0; i < sticky.length && i < 48; i++) consider(sticky[i]);
+      probeViewportOverlays(document, window, vw, vh, consider);
+    } catch (_) {}
+    return { ok: true, hiddenCount: hiddenFixedForCapture.length };
+  };
+
+  const opRestoreFixedForCapture = () => {
+    for (let i = 0; i < hiddenFixedForCapture.length; i++) {
+      const [el, prevVal, prevPrio] = hiddenFixedForCapture[i];
+      try {
+        if (prevVal) el.style.setProperty('visibility', prevVal, prevPrio || '');
+        else el.style.removeProperty('visibility');
+      } catch (_) {}
+    }
+    const restored = hiddenFixedForCapture.length;
+    hiddenFixedForCapture = [];
+    return { ok: true, restoredCount: restored };
   };
 
   // ------------------------------------------------ Command Dispatcher ----
@@ -2858,6 +3336,9 @@
     scrollToY: opScrollToY,
     prepUploadTarget: opPrepUploadTarget,
     restoreUploadTarget: opRestoreUploadTarget,
+    elementRect: opElementRect,
+    hideFixedForCapture: opHideFixedForCapture,
+    restoreFixedForCapture: opRestoreFixedForCapture,
     triggerUpload: (opts) => {
       const res = resolveTarget(opts);
       const el = res.el;
