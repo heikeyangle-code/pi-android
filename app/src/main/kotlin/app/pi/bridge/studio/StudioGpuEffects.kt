@@ -1562,7 +1562,6 @@ void main() {
                                 if (!usedPrefetch) {
                                     waitJsBatch(batchStart, atlasLayout.batchSize)
                                 }
-                                }
                                 loadedBatchStartFrame = batchStart
                                 kickBatchPrefetch(batchStart + atlasLayout.batchSize)
                             }
