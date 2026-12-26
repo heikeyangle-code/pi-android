@@ -263,7 +263,7 @@ abstract class StudioHtmlChunkWorkerService(
                     mainHandler = mainHandler,
                     callbackToken = callbackToken,
                     isDisposed = { disposed.get() || renderProcessDead.get() },
-                    onVisualStateReady = {},
+                    hasNewFrame = { false },
                     onFrameSubmitted = { finishPrime() },
                 )
             }
@@ -442,7 +442,7 @@ abstract class StudioHtmlChunkWorkerService(
                             mainHandler = mainHandler,
                             callbackToken = callbackToken,
                             isDisposed = { disposed.get() || renderProcessDead.get() },
-                            onVisualStateReady = {},
+                            hasNewFrame = { false },
                             onFrameSubmitted = {
                                 sendReply(
                                     replyTo,
@@ -974,9 +974,11 @@ internal class StudioHtmlSurfacePool(
             return false
         }
         if (!batch.unchanged || !batch.slot.hasRendered) {
-            val budgetMs = if (!batch.slot.hasRendered) 1200L else 350L
-            batch.slot.oesSync.awaitFrameAfter(batch.baselineSeq, budgetMs) {
-                released.get() || batch.slot.dead || isCancelled()
+            if (batch.slot.oesSync.currentProducedSeq() <= batch.baselineSeq) {
+                val budgetMs = if (!batch.slot.hasRendered) 1200L else 180L
+                batch.slot.oesSync.awaitFrameAfter(batch.baselineSeq, budgetMs) {
+                    released.get() || batch.slot.dead || isCancelled()
+                }
             }
             if (!batch.slot.oesSync.consumeLatestAll {
                     runCatching {

@@ -391,7 +391,7 @@ void main() {
         mainHandler: Handler,
         callbackToken: Any,
         isDisposed: () -> Boolean,
-        onVisualStateReady: () -> Unit,
+        hasNewFrame: () -> Boolean = { false },
         onFrameSubmitted: () -> Unit,
     ) {
         val done = AtomicBoolean(false)
@@ -409,58 +409,46 @@ void main() {
                 onFrameSubmitted()
             }
         }
-        fun triggerHardwareDrawAfterCommit() {
+        fun onVisualStateCommitted() {
             if (!visualReady.compareAndSet(false, true)) return
             if (isDisposed()) {
                 finishOnce()
                 return
             }
-            onVisualStateReady()
-            runCatching { wv.invalidate() }
-            postTimed(120L) { finishOnce() }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                val registered = runCatching {
-                    val vto = wv.viewTreeObserver
-                    if (vto != null && vto.isAlive) {
-                        vto.registerFrameCommitCallback { finishOnce() }
-                        true
-                    } else {
-                        false
-                    }
-                }.getOrDefault(false)
-                if (!registered) {
-                    runCatching { wv.postOnAnimation { finishOnce() } }.onFailure { finishOnce() }
-                }
-            } else {
-                runCatching { wv.postOnAnimation { finishOnce() } }.onFailure { finishOnce() }
+            // Fast 1-VSync path: because we never called wv.invalidate() before VisualStateCallback,
+            // any SurfaceTexture frame delivered after baselineSeq is guaranteed to be the newly
+            // committed Chromium frame — finish immediately with ZERO extra VSync or timeout!
+            if (hasNewFrame()) {
+                finishOnce()
+                return
             }
+            // Deferred HWUI flush: Chromium committed internally, trigger ONE invalidate so
+            // RenderThread flushes the already-committed new compositor tree immediately.
+            runCatching { wv.invalidate() }
+            finishOnce()
         }
 
         // Defensive nudge ONLY if an OEM WebView stalls VisualStateCallback without an explicit View draw
-        postTimed(36L) {
+        postTimed(40L) {
             if (!visualReady.get() && !done.get()) {
                 runCatching { wv.invalidate() }
             }
         }
         // Hard upper bound so no OEM quirk can ever hang a render
-        postTimed(220L) {
-            if (!visualReady.get()) {
-                triggerHardwareDrawAfterCommit()
-            } else {
-                finishOnce()
-            }
+        postTimed(180L) {
+            onVisualStateCommitted()
         }
         try {
             wv.postVisualStateCallback(
                 visualStateSeq.incrementAndGet(),
                 object : WebView.VisualStateCallback() {
                     override fun onComplete(requestId: Long) {
-                        triggerHardwareDrawAfterCommit()
+                        onVisualStateCommitted()
                     }
                 },
             )
         } catch (_: Throwable) {
-            triggerHardwareDrawAfterCommit()
+            onVisualStateCommitted()
         }
     }
 
@@ -672,7 +660,7 @@ void main() {
                 pendingCallbacks.remove(seq)
                 portReady.set(false)
             }
-            wv.evaluateJavascript("window.__piStudioSeekPending === 0 ? '1' : '0'", onResult)
+            wv.evaluateJavascript("(function(){if(window.__piStudioSeekPending!==0)return '0';return '1'+(window.__piStudioVideoFx?window.__piStudioVideoFx():'');})()", onResult)
         }
 
         fun close() {
@@ -1142,7 +1130,11 @@ void main() {
                             settings.textZoom = 100
                             settings.offscreenPreRaster = true
                             setLayerType(
-                                if (software) View.LAYER_TYPE_SOFTWARE else View.LAYER_TYPE_NONE,
+                                when {
+                                    software -> View.LAYER_TYPE_SOFTWARE
+                                    transparentBackground -> View.LAYER_TYPE_HARDWARE
+                                    else -> View.LAYER_TYPE_NONE
+                                },
                                 null,
                             )
                             webViewClient = object : WebViewClient() {
@@ -1616,7 +1608,7 @@ void main() {
                                         mainHandler = mainHandler,
                                         callbackToken = callbackToken,
                                         isDisposed = { released.get() || renderProcessDead.get() },
-                                        onVisualStateReady = { seek.anchorSeq.set(oesSync.currentSeq()) },
+                                        hasNewFrame = { oesSync.currentProducedSeq() > seek.anchorSeq.get() },
                                         onFrameSubmitted = { seek.jsLatch.countDown() },
                                     )
                                 }
@@ -1643,10 +1635,15 @@ void main() {
                                     }
                                     tries++
                                     seekBridge.pollPending(wv) { doneStr ->
-                                        if (doneStr?.contains("1") == true) {
+                                        val cleanedPoll = doneStr?.trim()?.removeSurrounding("\"").orEmpty()
+                                        if (cleanedPoll.startsWith("1")) {
+                                            if (cleanedPoll.contains("|V:")) {
+                                                val refreshed = parseSeekFrameDirective(cleanedPoll, renderH)
+                                                seek.videoEffect.set(refreshed.videoEffect)
+                                            }
                                             finishRenderTick(useFullBand = true)
                                         } else {
-                                            postMainDelayed(8L) { pollAsync() }
+                                            postMainDelayed(6L) { pollAsync() }
                                         }
                                     }
                                 }
@@ -1673,10 +1670,11 @@ void main() {
                     if (useBitmapAlphaOverlay) {
                         uploadBitmapTo2dTextureIfDirty()
                     } else if (!seek.unchanged.get()) {
-                        // Safe steady-state timeout (350ms, cold first frame 1500ms); normal path wakes in 1-8ms!
-                        val timeoutMs = if (!hasRenderedOverlayFrame) 1500L else 350L
-                        oesSync.awaitFrameAfter(seek.anchorSeq.get(), timeoutMs) {
-                            released.get() || renderProcessDead.get()
+                        if (oesSync.currentProducedSeq() <= seek.anchorSeq.get()) {
+                            val timeoutMs = if (!hasRenderedOverlayFrame) 1200L else 150L
+                            oesSync.awaitFrameAfter(seek.anchorSeq.get(), timeoutMs) {
+                                released.get() || renderProcessDead.get()
+                            }
                         }
                         if (!oesSync.consumeLatestAll {
                                 runCatching {
@@ -1723,13 +1721,17 @@ void main() {
                         } else {
                             if (prefetched != null) {
                                 cadencePredictor.recordObserved(globalMsExact, prefetchHit = false)
-                                // Cleanly drain mismatched prefetch before issuing exact synchronous seek
-                                prefetched.jsLatch.await(1000, TimeUnit.MILLISECONDS)
+                                // Cleanly drain mismatched prefetch without stalling the pipeline
+                                prefetched.jsLatch.await(150, TimeUnit.MILLISECONDS)
                                 if (!useBitmapAlphaOverlay && !prefetched.unchanged.get()) {
-                                    oesSync.awaitFrameAfter(prefetched.anchorSeq.get(), 80L) {
-                                        released.get() || renderProcessDead.get()
+                                    if (oesSync.currentProducedSeq() <= prefetched.anchorSeq.get()) {
+                                        oesSync.awaitFrameAfter(prefetched.anchorSeq.get(), 40L) {
+                                            released.get() || renderProcessDead.get()
+                                        }
                                     }
-                                    runCatching { surfaceTexture.updateTexImage() }
+                                    oesSync.consumeLatestAll {
+                                        runCatching { surfaceTexture.updateTexImage() }
+                                    }
                                 }
                             } else {
                                 cadencePredictor.recordObserved(globalMsExact, prefetchHit = null)
@@ -2033,7 +2035,7 @@ void main() {
         val sy = renderH.toDouble() / authoredH.coerceAtLeast(1).toDouble()
         val bgCss = if (transparentBg) "background:transparent!important;background-color:transparent!important;background-image:none!important;" else ""
         val transparentOverlayRules = if (transparentBg) {
-            "[data-composition-id]{background:transparent!important;background-color:transparent!important;background-image:none!important;}\nvideo{visibility:hidden!important;background:transparent!important;}\n"
+            "[data-composition-id]{background:transparent!important;background-color:transparent!important;background-image:none!important;}\n:where(video){display:block;width:100%;height:100%;}\nvideo{visibility:hidden!important;background:transparent!important;}\n"
         } else {
             ""
         }
@@ -2712,7 +2714,7 @@ ${willChangeRule}${transparentOverlayRules}.pi-hf-clip-hidden{display:none!impor
       return '2';
     }
     window.__piStudioSeekPending = 0;
-    var videoFxSuffix = __piTransparentBg ? computeVideoDomEffectSuffix() : '';
+    var videoFxSuffix = __piTransparentBg ? computeVideoDomEffectSuffix(sec) : '';
     var visualSig = computeVisualFrameSig(clipSig);
     if (!forceRepaint && __piPaintedOnce && visualSig !== null && visualSig === __piLastVisualSig) {
       return '3' + videoFxSuffix;
@@ -2720,7 +2722,9 @@ ${willChangeRule}${transparentOverlayRules}.pi-hf-clip-hidden{display:none!impor
     __piPaintedOnce = true;
     __piLastClipSig = clipSig;
     __piLastVisualSig = visualSig;
-    try { if (document.body) void document.body.offsetHeight; } catch(e){}
+    if (!__piTransparentBg) {
+      try { if (document.body) void document.body.offsetHeight; } catch(e){}
+    }
     if (__piReportDirtyBand) {
       return '1:' + computeVisibleVerticalBand() + videoFxSuffix;
     }
@@ -2796,9 +2800,28 @@ ${willChangeRule}${transparentOverlayRules}.pi-hf-clip-hidden{display:none!impor
     }
     return L.translate(-ori[0], -ori[1]);
   }
-  function computeVideoDomEffectSuffix(){
+  function __piVideoMatchesTimeWindow(el, sec){
+    if (typeof sec !== 'number' || !isFinite(sec)) return 0;
+    var p = el;
+    while (p && p !== document.body && p !== document.documentElement) {
+      if (p.hasAttribute && !p.hasAttribute('data-composition-id')) {
+        var st = parseSec(p.getAttribute('data-start'));
+        var dur = parseSec(p.getAttribute('data-duration'));
+        var en = parseSec(p.getAttribute('data-end'));
+        if (st !== null || dur !== null || en !== null) {
+          var s0 = st !== null ? st : 0.0;
+          var e0 = en !== null ? en : (dur !== null ? (s0 + dur) : null);
+          return (sec >= s0 - 0.005 && (e0 === null || sec <= e0 + 0.005)) ? 1 : -1;
+        }
+      }
+      p = p.parentElement;
+    }
+    return 0;
+  }
+  function computeVideoDomEffectSuffix(sec){
     if (!__piTransparentBg) return '';
     try {
+      var curSec = (typeof sec === 'number' && isFinite(sec)) ? sec : ((window.__piStudioTimeMs || 0) / 1000.0);
       var videos = __piVideoCacheEls;
       if (!videos || __piVideoCacheRev !== __piChildListRev) {
         videos = Array.prototype.slice.call(document.querySelectorAll('video'));
@@ -2806,30 +2829,60 @@ ${willChangeRule}${transparentOverlayRules}.pi-hf-clip-hidden{display:none!impor
         __piVideoCacheRev = __piChildListRev;
       }
       if (!videos || videos.length === 0) return '';
-      var activeVideo = null;
+      var bestVideo = null;
+      var bestChain = null;
+      var bestStyles = null;
+      var bestScore = -1e9;
       for (var vi = videos.length - 1; vi >= 0; vi--) {
         var cand = videos[vi];
         if (cand.closest && cand.closest('.pi-hf-clip-hidden')) continue;
         var hidden = false;
+        var candChain = [];
+        var candStyles = [];
+        var effOp = 1.0;
+        var topZ = 0;
         var p = cand;
         while (p && p !== document.documentElement) {
           var pcs = window.getComputedStyle(p);
-          if (pcs && (pcs.display === 'none' || (p !== cand && pcs.visibility === 'hidden'))) { hidden = true; break; }
+          if (pcs) {
+            if (pcs.display === 'none' || (p !== cand && pcs.visibility === 'hidden')) { hidden = true; break; }
+            var opv = parseFloat(pcs.opacity);
+            if (isFinite(opv)) {
+              effOp *= Math.max(0.0, Math.min(1.0, opv));
+              if (effOp <= 0.001) { hidden = true; break; }
+            }
+            var zv = parseInt(pcs.zIndex, 10);
+            if (isFinite(zv) && zv > topZ) topZ = zv;
+          }
+          candChain.push(p);
+          candStyles.push(pcs);
+          if (p === document.body) break;
           p = p.parentElement;
         }
-        if (!hidden) { activeVideo = cand; break; }
+        if (hidden) continue;
+        var timeMatch = __piVideoMatchesTimeWindow(cand, curSec);
+        var score = (timeMatch > 0 ? 100000 : (timeMatch < 0 ? -100000 : 0)) + effOp * 1000 + topZ * 10 + vi * 0.01;
+        if (score > bestScore) {
+          bestScore = score;
+          bestVideo = cand;
+          bestChain = candChain;
+          bestStyles = candStyles;
+        }
       }
-      if (!activeVideo) return '|V:I';
-      var chain = [];
-      var cur = activeVideo;
-      while (cur && cur !== document.documentElement) {
-        chain.push(cur);
-        if (cur === document.body) break;
-        cur = cur.parentElement;
-      }
+      if (!bestVideo || !bestChain || !bestStyles) return '|V:I';
+      var activeVideo = bestVideo;
+      var chain = bestChain;
+      var styles = bestStyles;
       var hasDomMatrix = typeof DOMMatrix === 'function';
-      var vw = activeVideo.offsetWidth || __piAuthoredW;
-      var vh = activeVideo.offsetHeight || __piAuthoredH;
+      var vw = activeVideo.offsetWidth || 0;
+      var vh = activeVideo.offsetHeight || 0;
+      if ((vw <= 0 || vh <= 0) || (vw === 300 && vh === 150 && !activeVideo.videoWidth)) {
+        var parEl = activeVideo.parentElement;
+        var pw = (parEl && parEl.offsetWidth > 0 && !(parEl.offsetWidth === 300 && parEl.offsetHeight === 150)) ? parEl.offsetWidth : __piAuthoredW;
+        var ph = (parEl && parEl.offsetHeight > 0 && !(parEl.offsetWidth === 300 && parEl.offsetHeight === 150)) ? parEl.offsetHeight : __piAuthoredH;
+        vw = pw || __piAuthoredW;
+        vh = ph || __piAuthoredH;
+      }
       var M = hasDomMatrix ? new DOMMatrix().scale(vw, vh) : null;
       var opacity = 1.0;
       var clipL = 0.0, clipT = 0.0, clipR = 1.0, clipB = 1.0;
@@ -2837,7 +2890,7 @@ ${willChangeRule}${transparentOverlayRules}.pi-hf-clip-hidden{display:none!impor
       var filters = [];
       for (var i = 0; i < chain.length; i++) {
         var el = chain[i];
-        var cs = window.getComputedStyle(el);
+        var cs = styles[i];
         if (!cs) continue;
         var opVal = parseFloat(cs.opacity);
         if (isFinite(opVal)) opacity *= Math.max(0.0, Math.min(1.0, opVal));
@@ -2859,15 +2912,13 @@ ${willChangeRule}${transparentOverlayRules}.pi-hf-clip-hidden{display:none!impor
               dy = el.offsetTop || 0;
             }
             if (dx !== 0 || dy !== 0) M = new DOMMatrix().translate(dx, dy).multiply(M);
-            if (par) {
-              var csP = window.getComputedStyle(par);
-              if (csP && csP.perspective && csP.perspective !== 'none') {
-                var persp = parseFloat(csP.perspective);
-                if (isFinite(persp) && persp > 0.0) {
-                  var po = __piParseOriginPair(csP.perspectiveOrigin, (par.offsetWidth || __piAuthoredW) * 0.5, (par.offsetHeight || __piAuthoredH) * 0.5);
-                  var P = new DOMMatrix([1,0,0,0, 0,1,0,0, 0,0,1,-1.0/persp, 0,0,0,1]);
-                  M = new DOMMatrix().translate(po[0], po[1]).multiply(P).translate(-po[0], -po[1]).multiply(M);
-                }
+            var csP = (i + 1 < styles.length) ? styles[i + 1] : null;
+            if (par && csP && csP.perspective && csP.perspective !== 'none') {
+              var persp = parseFloat(csP.perspective);
+              if (isFinite(persp) && persp > 0.0) {
+                var po = __piParseOriginPair(csP.perspectiveOrigin, (par.offsetWidth || __piAuthoredW) * 0.5, (par.offsetHeight || __piAuthoredH) * 0.5);
+                var P = new DOMMatrix([1,0,0,0, 0,1,0,0, 0,0,1,-1.0/persp, 0,0,0,1]);
+                M = new DOMMatrix().translate(po[0], po[1]).multiply(P).translate(-po[0], -po[1]).multiply(M);
               }
             }
           }
@@ -2935,6 +2986,7 @@ ${willChangeRule}${transparentOverlayRules}.pi-hf-clip-hidden{display:none!impor
       return '';
     }
   }
+  window.__piStudioVideoFx = computeVideoDomEffectSuffix;
   function transparentizeVideoAncestors(){
     if (!__piTransparentBg) return;
     try {
@@ -2994,7 +3046,8 @@ ${willChangeRule}${transparentOverlayRules}.pi-hf-clip-hidden{display:none!impor
           port.postMessage('R:' + seq + ':' + res);
         } else if (txt.indexOf('P:') === 0) {
           var pseq = txt.split(':')[1];
-          port.postMessage('P:' + pseq + ':' + (window.__piStudioSeekPending === 0 ? '1' : '0'));
+          var pres = (window.__piStudioSeekPending === 0) ? ('1' + (window.__piStudioVideoFx ? window.__piStudioVideoFx() : '')) : '0';
+          port.postMessage('P:' + pseq + ':' + pres);
         }
       };
       port.postMessage('READY');

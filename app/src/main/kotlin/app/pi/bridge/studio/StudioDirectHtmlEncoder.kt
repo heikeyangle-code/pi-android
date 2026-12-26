@@ -258,6 +258,22 @@ void main() {
         return (frameIndex.toLong().coerceAtLeast(0L) * 1_000_000L) / safeFps
     }
 
+    /**
+     * Pure-JVM AAC direct-mux timestamp normalizer:
+     * FFmpeg/Apple `.m4a` files routinely carry an MP4 edit-list priming delay causing Android's
+     * `MediaExtractor.getSampleTime()` to return negative timestamps (e.g. `-21333us`) on sample 0.
+     * Subtracting `audioPtsBaseUs` (first negative sample's PTS, or 0) preserves exact A/V sync
+     * and guarantees monotonic `>= 0` muxer timestamps without mistaking priming packets for EOF.
+     */
+    internal fun normalizeDirectAudioSamplePtsUs(
+        rawSampleTimeUs: Long,
+        audioPtsBaseUs: Long,
+        lastOutputPtsUs: Long,
+    ): Long {
+        val shifted = (rawSampleTimeUs - audioPtsBaseUs).coerceAtLeast(0L)
+        return if (shifted <= lastOutputPtsUs) lastOutputPtsUs + 1L else shifted
+    }
+
     internal fun frameTimestampMs(frameIndex: Int, fps: Int): Long {
         val safeFps = fps.coerceAtLeast(1).toLong()
         return (frameIndex.toLong().coerceAtLeast(0L) * 1000L + safeFps / 2L) / safeFps
@@ -420,6 +436,8 @@ void main() {
                     var audioTrackIdx = -1
                     var lastPtsUs = -1L
                     var lastAudioPtsUs = -1L
+                    var seenFirstAudioSample = false
+                    var audioPtsBaseUs = 0L
                     var audioDone = activeAudioExt == null
 
                     fun pumpAudioUpTo(limitPtsUs: Long) {
@@ -427,12 +445,21 @@ void main() {
                         val buf = audioBuf ?: return
                         if (audioDone || audioTrackIdx < 0 || !muxerStarted.get()) return
                         while (!audioDone) {
-                            val sampleTimeUs = ext.sampleTime
-                            if (sampleTimeUs < 0L || sampleTimeUs > maxAudioPtsUs) {
+                            if (ext.sampleTrackIndex < 0) {
                                 audioDone = true
                                 break
                             }
-                            if (sampleTimeUs > limitPtsUs) break
+                            val rawSampleTimeUs = ext.sampleTime
+                            if (!seenFirstAudioSample) {
+                                seenFirstAudioSample = true
+                                audioPtsBaseUs = if (rawSampleTimeUs < 0L) rawSampleTimeUs else 0L
+                            }
+                            val normPtsUs = (rawSampleTimeUs - audioPtsBaseUs).coerceAtLeast(0L)
+                            if (normPtsUs > maxAudioPtsUs) {
+                                audioDone = true
+                                break
+                            }
+                            if (normPtsUs > limitPtsUs) break
                             buf.clear()
                             val n = ext.readSampleData(buf, 0)
                             if (n < 0) {
@@ -440,7 +467,11 @@ void main() {
                                 break
                             }
                             if (n > 0) {
-                                val monoPts = if (sampleTimeUs <= lastAudioPtsUs) lastAudioPtsUs + 1L else sampleTimeUs
+                                val monoPts = normalizeDirectAudioSamplePtsUs(
+                                    rawSampleTimeUs = rawSampleTimeUs,
+                                    audioPtsBaseUs = audioPtsBaseUs,
+                                    lastOutputPtsUs = lastAudioPtsUs,
+                                )
                                 lastAudioPtsUs = monoPts
                                 val rawFlags = ext.sampleFlags
                                 var muxFlags = 0
@@ -616,6 +647,20 @@ void main() {
             val targetLocalLanes = execPlan.localLanes
             val requestedRemote = execPlan.remoteWorkers
             if (requestedRemote > 0) {
+                val remotePreferredLayout = if (StudioTileAtlas.htmlIsHeavyDom(strippedHtml) && atlasLayout.batchSize > 2) {
+                    StudioTileAtlas.selectAtlasLayout(
+                        tileW = params.width,
+                        tileH = params.height,
+                        html = strippedHtml,
+                        totalFrames = totalFrames,
+                        staticSingleFrame = false,
+                        transparentBackground = false,
+                        maxTiles = 2,
+                        availableRamBytes = memSnap.effectiveAvailableBytes(),
+                    )
+                } else {
+                    atlasLayout
+                }
                 surfacePool = StudioHtmlSurfacePool(
                     appContext = appContext,
                     strippedHtml = strippedHtml,
@@ -629,7 +674,7 @@ void main() {
                     totalFrames = totalFrames,
                     bgColorArgb = params.bgColorArgb,
                     maxRemoteWorkers = requestedRemote,
-                    preferredLayout = atlasLayout,
+                    preferredLayout = remotePreferredLayout,
                 ).apply {
                     seedInitialLocalBatch(min(atlasLayout.batchSize, totalFrames))
                     allocateAndStartOnGlThread()
@@ -871,13 +916,12 @@ void main() {
                 }
             }
 
-            // Helper: strict zero-lag, zero-flicker hardware draw commit on the Main Looper.
-            // Waits for Chromium VisualStateCallback.onComplete() FIRST, captures [onVisualStateReady]
-            // (anchoring OesFrameSync AFTER any stale pre-commit frames!), THEN invalidates and waits
-            // for RenderThread FrameCommitCallback before opening the batch latch.
+            // Helper: strict 1-VSync zero-lag, zero-discard hardware commit on the Main Looper.
+            // Never calls wv.invalidate() before VisualStateCallback.onComplete() (preventing stale
+            // pre-commit frames!), and finishes immediately when Chromium's commit already landed.
             fun commitLaneHw(
                 lane: LocalRenderLane,
-                onVisualStateReady: () -> Unit = {},
+                baselineSeq: Long,
                 onDone: () -> Unit,
             ) {
                 val wv = lane.webViewRef.get()
@@ -891,7 +935,7 @@ void main() {
                     mainHandler = mainHandler,
                     callbackToken = callbackToken,
                     isDisposed = { released.get() || renderProcessDead.get() },
-                    onVisualStateReady = onVisualStateReady,
+                    hasNewFrame = { lane.oesSync.currentProducedSeq() > baselineSeq },
                     onFrameSubmitted = onDone,
                 )
             }
@@ -931,17 +975,14 @@ void main() {
                             batch.latch.countDown()
                         } else {
                             fun finishCommit() {
-                                val anchorPostCommit = {
-                                    batch.baselineSeq = lane.oesSync.currentProducedSeq()
-                                }
                                 if (nudgeBeforeCommit) {
                                     wv.evaluateJavascript(
                                         "(function(){try{window.__piStudioNudgeCompositor&&window.__piStudioNudgeCompositor();}catch(e){}return '1';})()",
                                     ) {
-                                        commitLaneHw(lane, onVisualStateReady = anchorPostCommit) { batch.latch.countDown() }
+                                        commitLaneHw(lane, batch.baselineSeq) { batch.latch.countDown() }
                                     }
                                 } else {
-                                    commitLaneHw(lane, onVisualStateReady = anchorPostCommit) { batch.latch.countDown() }
+                                    commitLaneHw(lane, batch.baselineSeq) { batch.latch.countDown() }
                                 }
                             }
                             if (directive.statusCode == 2) {
@@ -981,6 +1022,7 @@ void main() {
                         batch.latch.countDown()
                         return@postMainDelayed
                     }
+                    batch.baselineSeq = lane.oesSync.currentProducedSeq()
                     if (atlasLayout.isTiled) {
                         lane.seekBridge.seekBatch(wv, timesMs, forceRepaint, onSeekResult)
                     } else {
@@ -1016,9 +1058,11 @@ void main() {
                 }
                 batch.errorMessage?.let { throw IllegalStateException(it) }
                 if (!batch.unchanged || firstFrame) {
-                    val budgetMs = if (firstFrame) firstFrameBudgetMs else 350L
-                    lane.oesSync.awaitFrameAfter(batch.baselineSeq, budgetMs) {
-                        released.get() || renderProcessDead.get() || params.isCancelled()
+                    if (lane.oesSync.currentProducedSeq() <= batch.baselineSeq) {
+                        val budgetMs = if (firstFrame) firstFrameBudgetMs else 180L
+                        lane.oesSync.awaitFrameAfter(batch.baselineSeq, budgetMs) {
+                            released.get() || renderProcessDead.get() || params.isCancelled()
+                        }
                     }
                     latchLaneOesTexture(lane)
                 }
@@ -1082,9 +1126,10 @@ void main() {
                         wv.evaluateJavascript(
                             "(function(){try{window.__piStudioNudgeCompositor&&window.__piStudioNudgeCompositor();}catch(e){}return '1';})()",
                         ) {
+                            primeBaselines[idx] = lane.oesSync.currentProducedSeq()
                             commitLaneHw(
                                 lane = lane,
-                                onVisualStateReady = { primeBaselines[idx] = lane.oesSync.currentProducedSeq() },
+                                baselineSeq = primeBaselines[idx],
                             ) {
                                 primeLatch.countDown()
                             }

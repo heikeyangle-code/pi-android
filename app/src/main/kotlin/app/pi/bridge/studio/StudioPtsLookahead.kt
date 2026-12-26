@@ -73,11 +73,12 @@ object StudioPtsLookahead {
         }
 
         /**
-         * Returns true when [actualGlobalMs] matches the [prefetchedMs] timestamp within exact
-         * hardware frame tolerance (`<= 0.75ms`, preventing NTSC/VFR animation drift).
+         * Returns true when [actualGlobalMs] matches the [prefetchedMs] timestamp within hardware
+         * frame tolerance (`<= 2.0ms`, avoiding false prefetch misses across multi-clip cuts while
+         * staying <5% of a 24/30fps frame).
          */
         fun matchesExact(actualGlobalMs: Double, prefetchedMs: Double): Boolean =
-            abs(actualGlobalMs - prefetchedMs) <= 0.75
+            abs(actualGlobalMs - prefetchedMs) <= 2.0
     }
 
     internal data class SegmentedStaticKeyframes(

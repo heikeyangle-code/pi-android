@@ -41,8 +41,10 @@ internal object StudioHardwareOptimizer {
     private const val TIGHT_SWAP_FREE_BYTES = 96L * 1024L * 1024L
     private const val TIGHT_SWAP_MIN_AVAIL_BYTES = 640L * 1024L * 1024L
     private const val EXTRA_WORKER_BASE_RESERVE_BYTES = 350L * 1024L * 1024L
-    private const val EXTRA_WORKER_STEP_BYTES = 260L * 1024L * 1024L
-    private const val EXTRA_WORKER_HEAVY_STEP_BYTES = 380L * 1024L * 1024L
+    private const val EXTRA_WORKER_STEP_BYTES = 240L * 1024L * 1024L
+    // Remote workers cap heavy-DOM pages to 2x1 tiles (half the DOM/bitmap footprint of 2x2),
+    // so each heavy-DOM remote process cleanly fits within ~250MB on 0.9-1.0GB free-RAM phones.
+    private const val EXTRA_WORKER_HEAVY_STEP_BYTES = 250L * 1024L * 1024L
     private const val DUAL_LOCAL_NORMAL_FLOOR_BYTES = 320L * 1024L * 1024L
     private const val DUAL_LOCAL_HEAVY_FLOOR_BYTES = 448L * 1024L * 1024L
     private const val SIX_GB_BYTES = 5_500L * 1024L * 1024L
@@ -486,9 +488,12 @@ internal object StudioHardwareOptimizer {
             return DirectHtmlExecutionPlan(localLanes = localLanes, remoteWorkers = 0, estimatedSingleMs = estimatedSingleMs)
         }
 
+        // Only pay cross-process Chromium cold-boot (~2s) when single-process wall time is long
+        // enough to guarantee a decisive net win — short clips (static/title/chart/4K/60fps) run
+        // faster and cooler on zero-boot in-process Dual Presentation Ping-Pong alone!
         val remoteByWork = when {
-            estimatedSingleMs >= 13_000L -> 2
-            estimatedSingleMs >= 6_500L -> 1
+            estimatedSingleMs >= 22_000L -> 2
+            estimatedSingleMs >= 10_500L -> 1
             else -> 0
         }
         if (remoteByWork == 0) {
@@ -514,8 +519,17 @@ internal object StudioHardwareOptimizer {
             min(remoteByRam, min(remoteByCores, remoteByThermal)),
         ).coerceAtLeast(0)
 
+        // When heavy-DOM renders spawn 2 cross-process workers (total 3 Chromium processes) on
+        // constrained RAM (<1.5GB free), keep local process to 1 2x2 lane (8 total tiles across
+        // 3 processes instead of 12) to prevent GC/LMK thrashing while maximizing 3-process throughput.
+        val balancedLocalLanes = if (heavyDom && remoteWorkers >= 2 && effAvail in 1L until 1_536L * 1024L * 1024L) {
+            1
+        } else {
+            localLanes
+        }
+
         return DirectHtmlExecutionPlan(
-            localLanes = localLanes,
+            localLanes = balancedLocalLanes,
             remoteWorkers = remoteWorkers,
             estimatedSingleMs = estimatedSingleMs,
         )

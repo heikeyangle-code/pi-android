@@ -758,29 +758,29 @@ class StudioTurboEngineTest {
         assertEquals(2, titlePlan.localLanes)
         assertEquals(0, titlePlan.remoteWorkers)
 
-        // 2. 4K 10s (300 frames, 1x1): 2 local lanes + 1 remote worker
+        // 2. Short 4K 10s (300 frames, 1x1): 2 zero-boot local lanes, 0 remote (avoids 2s remote cold-boot penalty!)
         val plan4k = StudioHardwareOptimizer.recommendDirectHtmlPlan(
             width = 3840, height = 2160, totalFrames = 300, atlasBatchSize = 1,
             staticSingleFrame = false, html = titleHtml, hasLiveActivity = true, memory = phone8Gb,
         )
         assertEquals(2, plan4k.localLanes)
-        assertEquals(1, plan4k.remoteWorkers)
+        assertEquals(0, plan4k.remoteWorkers)
 
-        // 3. Long 720p Canvas clip (1794 frames, 3x3): 2 local lanes + 2 remote workers on 8GB phone!
+        // 3. Long 720p Canvas clip (1794 frames, 3x3): 2 local lanes + 1 remote worker on 8GB phone
         val emuPlan = StudioHardwareOptimizer.recommendDirectHtmlPlan(
             width = 1280, height = 720, totalFrames = 1_794, atlasBatchSize = 9,
             staticSingleFrame = false, html = canvasHtml, hasLiveActivity = true, memory = phone8Gb,
         )
         assertEquals(2, emuPlan.localLanes)
-        assertEquals(2, emuPlan.remoteWorkers)
+        assertEquals(1, emuPlan.remoteWorkers)
 
-        // 4. Long heavy-DOM 1080p clip (11810 frames, 2x2): 2 local lanes + 1 remote on 8GB, 2 remote on 12GB
+        // 4. Long heavy-DOM 1080p clip (11810 frames, 2x2): 1 local (2x2) + 2 remote (2x1 each) = 3 processes on 0.96GB RAM!
         val hlm8Gb = StudioHardwareOptimizer.recommendDirectHtmlPlan(
             width = 1920, height = 1080, totalFrames = 11_810, atlasBatchSize = 4,
             staticSingleFrame = false, html = heavyHtml, hasLiveActivity = true, memory = phone8Gb,
         )
-        assertEquals(2, hlm8Gb.localLanes)
-        assertEquals(1, hlm8Gb.remoteWorkers)
+        assertEquals(1, hlm8Gb.localLanes)
+        assertEquals(2, hlm8Gb.remoteWorkers)
 
         val phone12Gb = phone8Gb.copy(memAvailableBytes = 2_400L * 1024L * 1024L, totalBytes = 12_000L * 1024L * 1024L)
         val hlm12Gb = StudioHardwareOptimizer.recommendDirectHtmlPlan(
@@ -792,8 +792,8 @@ class StudioTurboEngineTest {
 
         // 5. Thermal protection: MODERATE caps remote to 1; SEVERE drops to 1 local / 0 remote
         val warmPlan = StudioHardwareOptimizer.recommendDirectHtmlPlan(
-            width = 1280, height = 720, totalFrames = 1_794, atlasBatchSize = 9,
-            staticSingleFrame = false, html = canvasHtml, hasLiveActivity = true,
+            width = 1920, height = 1080, totalFrames = 11_810, atlasBatchSize = 4,
+            staticSingleFrame = false, html = heavyHtml, hasLiveActivity = true,
             memory = phone8Gb.copy(thermalStatus = StudioHardwareOptimizer.THERMAL_MODERATE),
         )
         assertEquals(2, warmPlan.localLanes)
@@ -806,5 +806,59 @@ class StudioTurboEngineTest {
         )
         assertEquals(1, hotPlan.localLanes)
         assertEquals(0, hotPlan.remoteWorkers)
+    }
+
+    @Test
+    fun directAudioNegativePrimingPtsNormalizesMonotonically() {
+        // Reproduces FFmpeg/Apple .m4a AAC edit-list priming delay (sample 0 at -21333us)
+        val baseUs = -21_333L
+        val p0 = StudioDirectHtmlEncoder.normalizeDirectAudioSamplePtsUs(-21_333L, baseUs, -1L)
+        val p1 = StudioDirectHtmlEncoder.normalizeDirectAudioSamplePtsUs(0L, baseUs, p0)
+        val p2 = StudioDirectHtmlEncoder.normalizeDirectAudioSamplePtsUs(21_333L, baseUs, p1)
+        val pDup = StudioDirectHtmlEncoder.normalizeDirectAudioSamplePtsUs(21_333L, baseUs, p2)
+        assertEquals(0L, p0)
+        assertEquals(21_333L, p1)
+        assertEquals(42_666L, p2)
+        assertEquals(42_667L, pDup)
+    }
+
+    @Test
+    fun videoDomEffectDirectiveAndShimSupportMultiVideoOpacityAndAsyncPoll() {
+        // Verify GPU transform + color filter parsing on both regular dirty-band and async poll payloads
+        val scaleAndFilter = "1:0:1280|V:1.600000,0.000000,-0.300000,0.000000,1.600000,-0.300000,0.000000,0.000000,1.000000;1.0000;I;brightness(1.25) contrast(1.15) saturate(1.2)"
+        val dir = StudioGpuEffects.parseSeekFrameDirective(scaleAndFilter, 1280)
+        assertEquals(1, dir.statusCode)
+        assertEquals(0, dir.bandTop)
+        assertEquals(1280, dir.bandBottom)
+        assertTrue(dir.videoEffect.hasTransformOrClip)
+        assertTrue(dir.videoEffect.hasColorFilter)
+        assertEquals(0.625f, dir.videoEffect.invRow0[0], 0.002f)
+        assertEquals(0.1875f, dir.videoEffect.invRow0[2], 0.002f)
+
+        val asyncPollPayload = "1|V:I;1.0000;I;brightness(1.3)"
+        val asyncDir = StudioGpuEffects.parseSeekFrameDirective(asyncPollPayload, 1280)
+        assertEquals(1, asyncDir.statusCode)
+        assertTrue(asyncDir.videoEffect.hasColorFilter)
+
+        // Verify injected transparent overlay shim guards against opacity:0 hijacking & 300x150 collapse
+        val injected = StudioGpuEffects.injectDeterministicClockShim(
+            html = "<html><head></head><body><div id='wrap1'><video id='v1'></video></div></body></html>",
+            authoredW = 720,
+            authoredH = 1280,
+            renderW = 720,
+            renderH = 1280,
+            transparentBg = true,
+        )
+        assertTrue(injected.contains(":where(video){display:block;width:100%;height:100%;}"))
+        assertTrue(injected.contains("if (effOp <= 0.001)"))
+        assertTrue(injected.contains("window.__piStudioVideoFx = computeVideoDomEffectSuffix"))
+        assertTrue(injected.contains("vw === 300 && vh === 150"))
+    }
+
+    @Test
+    fun ptsTableMatchesExactToleratesMultiClipBoundaryJitter() {
+        val t = StudioPtsLookahead.PtsTable(doubleArrayOf(0.0, 41.667, 83.333, 125.0))
+        assertTrue(t.matchesExact(43.2, 41.667))
+        assertFalse(t.matchesExact(44.5, 41.667))
     }
 }
