@@ -107,6 +107,7 @@ uniform sampler2D uOverlay2dSampler;
 uniform mat4 uOverlayMatrix;
 uniform float uOverlayAlpha;
 uniform float uUse2dOverlay;
+uniform vec4 uTileBounds;
 varying vec2 vTexSamplingCoord;
 
 void main() {
@@ -116,7 +117,8 @@ void main() {
         vec2 ovUv2d = vec2(vTexSamplingCoord.x, 1.0 - vTexSamplingCoord.y);
         ov = texture2D(uOverlay2dSampler, clamp(ovUv2d, 0.0, 1.0));
     } else {
-        vec2 ovUv = (uOverlayMatrix * vec4(vTexSamplingCoord, 0.0, 1.0)).xy;
+        vec2 tileUv = mix(uTileBounds.xy, uTileBounds.zw, vTexSamplingCoord);
+        vec2 ovUv = (uOverlayMatrix * vec4(tileUv, 0.0, 1.0)).xy;
         ov = texture2D(uOverlaySampler, clamp(ovUv, 0.0, 1.0));
     }
     float a = clamp(ov.a * uOverlayAlpha, 0.0, 1.0);
@@ -381,11 +383,14 @@ void main() {
         private val staticFadeOutMs: Long = 0L,
         private val transparentBackground: Boolean = true,
         private val requestCwd: String? = MediaPathResolver.currentRequestCwd(),
+        private val fps: Int = 30,
+        private val totalFrames: Int = 0,
     ) : GlEffect {
 
         override fun toGlShaderProgram(context: Context, useHdr: Boolean): GlShaderProgram {
             val appContext = context.applicationContext
             val capturedCwd = requestCwd ?: MediaPathResolver.currentRequestCwd()
+            val safeFps = fps.coerceIn(1, 120)
             return object : BaseGlShaderProgram(useHdr, 2) {
                 private val mainHandler = Handler(Looper.getMainLooper())
                 private val callbackToken = Any()
@@ -433,6 +438,11 @@ void main() {
                 private var lastSeekMs = Long.MIN_VALUE
                 private var renderW = authoredWidth.coerceIn(64, 4096)
                 private var renderH = authoredHeight.coerceIn(64, 4096)
+                private var atlasLayout = StudioTileAtlas.AtlasLayout(1, 1, renderW, renderH)
+                private var preparedTileHtml: String = ""
+                private var loadedBatchStartFrame: Int = Int.MIN_VALUE
+                private val fullTileBounds = floatArrayOf(0f, 0f, 1f, 1f)
+                private var currentTileBounds = fullTileBounds
 
                 init {
                     surfaceTexture.setOnFrameAvailableListener(
@@ -453,13 +463,45 @@ void main() {
                     mainHandler.sendMessageDelayed(msg, delayMs.coerceAtLeast(0L))
                 }
 
+                private fun queryAvailableRamBytes(): Long = runCatching {
+                    val am = appContext.getSystemService(Context.ACTIVITY_SERVICE) as? android.app.ActivityManager
+                    val info = android.app.ActivityManager.MemoryInfo()
+                    am?.getMemoryInfo(info)
+                    info.availMem
+                }.getOrDefault(-1L)
+
+                private fun disableAtlasLayout() {
+                    if (atlasLayout.isTiled) {
+                        atlasLayout = StudioTileAtlas.AtlasLayout(1, 1, renderW, renderH)
+                        surfaceTexture.setDefaultBufferSize(renderW, renderH)
+                        loadedBatchStartFrame = Int.MIN_VALUE
+                        currentTileBounds = fullTileBounds
+                    }
+                }
+
                 override fun configure(inputWidth: Int, inputHeight: Int): Size {
                     renderW = inputWidth.coerceIn(64, 4096)
                     renderH = inputHeight.coerceIn(64, 4096)
-                    surfaceTexture.setDefaultBufferSize(renderW, renderH)
                     if (!initialized) {
                         initialized = true
-                        initOffscreenWebView(appContext, renderW, renderH)
+                        val effectiveTotalFrames = if (totalFrames > 0) {
+                            totalFrames
+                        } else {
+                            kotlin.math.max(1, ((durationMs.coerceAtLeast(100L) * safeFps + 500L) / 1000L).toInt())
+                        }
+                        atlasLayout = StudioTileAtlas.selectAtlasLayout(
+                            tileW = renderW,
+                            tileH = renderH,
+                            html = html,
+                            totalFrames = effectiveTotalFrames,
+                            staticSinglePaint = staticSinglePaint,
+                            transparentBackground = transparentBackground,
+                            availableRamBytes = queryAvailableRamBytes(),
+                        )
+                        surfaceTexture.setDefaultBufferSize(atlasLayout.atlasW, atlasLayout.atlasH)
+                        initOffscreenWebView(appContext, atlasLayout.atlasW, atlasLayout.atlasH)
+                    } else {
+                        surfaceTexture.setDefaultBufferSize(atlasLayout.atlasW, atlasLayout.atlasH)
                     }
                     return Size(renderW, renderH)
                 }
@@ -651,6 +693,22 @@ void main() {
                                     request: WebResourceRequest?,
                                 ): WebResourceResponse? {
                                     val req = request ?: return null
+                                    val reqUrl = req.url
+                                    if (
+                                        !useBitmapAlphaOverlay &&
+                                        atlasLayout.isTiled &&
+                                        reqUrl?.host == WebViewLocalMediaResponder.LOCAL_ASSET_DOMAIN &&
+                                        reqUrl.path == StudioTileAtlas.ATLAS_TILE_PATH
+                                    ) {
+                                        return WebResourceResponse(
+                                            "text/html",
+                                            "UTF-8",
+                                            200,
+                                            "OK",
+                                            mapOf("Cache-Control" to "no-store"),
+                                            java.io.ByteArrayInputStream(preparedTileHtml.toByteArray(Charsets.UTF_8)),
+                                        )
+                                    }
                                     return WebViewLocalMediaResponder.intercept(ctx, req, baseDir, allowLocalMedia = true, requestCwd = capturedCwd)
                                 }
 
@@ -730,13 +788,33 @@ void main() {
                                     "UTF-8",
                                     null,
                                 )
+                            } else if (!useBitmapAlphaOverlay && atlasLayout.isTiled) {
+                                preparedTileHtml = injectDeterministicClockShim(
+                                    html = strippedHtml,
+                                    authoredW = authoredWidth,
+                                    authoredH = authoredHeight,
+                                    renderW = renderW,
+                                    renderH = renderH,
+                                    transparentBg = transparentBackground,
+                                    disableWillChange = false,
+                                    reportDirtyBand = false,
+                                )
+                                val tileUrl = "https://${WebViewLocalMediaResponder.LOCAL_ASSET_DOMAIN}${StudioTileAtlas.ATLAS_TILE_PATH}"
+                                val hostUrl = "https://${WebViewLocalMediaResponder.LOCAL_ASSET_DOMAIN}${StudioTileAtlas.ATLAS_HOST_PATH}"
+                                val hostHtml = StudioTileAtlas.buildAtlasHostHtml(
+                                    layout = atlasLayout,
+                                    tileUrl = tileUrl,
+                                    bgColorArgb = Color.BLACK,
+                                    transparentBackground = transparentBackground,
+                                )
+                                targetWv.loadDataWithBaseURL(hostUrl, hostHtml, "text/html", "UTF-8", null)
                             } else {
                                 val preparedHtml = injectDeterministicClockShim(
                                     html = strippedHtml,
                                     authoredW = authoredWidth,
                                     authoredH = authoredHeight,
-                                    renderW = w,
-                                    renderH = h,
+                                    renderW = renderW,
+                                    renderH = renderH,
                                     transparentBg = transparentBackground,
                                     disableWillChange = useBitmapAlphaOverlay,
                                     reportDirtyBand = useBitmapAlphaOverlay,
@@ -797,15 +875,17 @@ void main() {
                                     presentationRef.set(null)
                                     runCatching { hwWv.destroy() }
                                     runCatching { virtualDisplayRef.getAndSet(null)?.release() }
+                                    disableAtlasLayout()
                                     createConfiguredWebView(create160DpiContext(ctx), software = true).also { swWv ->
-                                        layoutSoftwareWebView(swWv, w, h)
+                                        layoutSoftwareWebView(swWv, renderW, renderH)
                                     }
                                 }
                             } else {
                                 vd?.release()
+                                disableAtlasLayout()
                                 useBitmapAlphaOverlay = true
                                 wv = createConfiguredWebView(create160DpiContext(ctx), software = true).also { swWv ->
-                                    layoutSoftwareWebView(swWv, w, h)
+                                    layoutSoftwareWebView(swWv, renderW, renderH)
                                 }
                             }
                             webViewRef.set(wv)
@@ -863,28 +943,51 @@ void main() {
                                 val targetWv = if (!supportsAlpha) {
                                     // OEM SurfaceFlinger forces opaque VirtualDisplay -> safe Software Bitmap fallback
                                     useBitmapAlphaOverlay = true
+                                    disableAtlasLayout()
                                     runCatching { presentationRef.getAndSet(null)?.dismiss() }
                                     runCatching { webViewRef.getAndSet(null)?.let { it.stopLoading(); it.onPause(); it.destroy() } }
                                     runCatching { virtualDisplayRef.getAndSet(null)?.release() }
                                     createConfiguredWebView(create160DpiContext(ctx), software = true).also { swWv ->
-                                        layoutSoftwareWebView(swWv, w, h)
+                                        layoutSoftwareWebView(swWv, renderW, renderH)
                                         webViewRef.set(swWv)
                                     }
                                 } else {
                                     webViewRef.get()
                                 }
                                 if (targetWv != null) {
-                                    val preparedHtml = injectDeterministicClockShim(
-                                        html = strippedHtml,
-                                        authoredW = authoredWidth,
-                                        authoredH = authoredHeight,
-                                        renderW = w,
-                                        renderH = h,
-                                        transparentBg = transparentBackground,
-                                        disableWillChange = useBitmapAlphaOverlay,
-                                        reportDirtyBand = useBitmapAlphaOverlay,
-                                    )
-                                    targetWv.loadDataWithBaseURL(baseUrl, preparedHtml, "text/html", "UTF-8", null)
+                                    if (!useBitmapAlphaOverlay && atlasLayout.isTiled) {
+                                        preparedTileHtml = injectDeterministicClockShim(
+                                            html = strippedHtml,
+                                            authoredW = authoredWidth,
+                                            authoredH = authoredHeight,
+                                            renderW = renderW,
+                                            renderH = renderH,
+                                            transparentBg = transparentBackground,
+                                            disableWillChange = false,
+                                            reportDirtyBand = false,
+                                        )
+                                        val tileUrl = "https://${WebViewLocalMediaResponder.LOCAL_ASSET_DOMAIN}${StudioTileAtlas.ATLAS_TILE_PATH}"
+                                        val hostUrl = "https://${WebViewLocalMediaResponder.LOCAL_ASSET_DOMAIN}${StudioTileAtlas.ATLAS_HOST_PATH}"
+                                        val hostHtml = StudioTileAtlas.buildAtlasHostHtml(
+                                            layout = atlasLayout,
+                                            tileUrl = tileUrl,
+                                            bgColorArgb = Color.BLACK,
+                                            transparentBackground = transparentBackground,
+                                        )
+                                        targetWv.loadDataWithBaseURL(hostUrl, hostHtml, "text/html", "UTF-8", null)
+                                    } else {
+                                        val preparedHtml = injectDeterministicClockShim(
+                                            html = strippedHtml,
+                                            authoredW = authoredWidth,
+                                            authoredH = authoredHeight,
+                                            renderW = renderW,
+                                            renderH = renderH,
+                                            transparentBg = transparentBackground,
+                                            disableWillChange = useBitmapAlphaOverlay,
+                                            reportDirtyBand = useBitmapAlphaOverlay,
+                                        )
+                                        targetWv.loadDataWithBaseURL(baseUrl, preparedHtml, "text/html", "UTF-8", null)
+                                    }
                                 } else {
                                     signalReady()
                                 }
@@ -907,10 +1010,12 @@ void main() {
                         releaseWebViewOnMain()
                         throw VideoFrameProcessingException("WebViewOesCompositeEffect init failed: ${err.message}", err)
                     }
-                    waitJsFrame(timeOffsetMs)
-                    lastSeekMs = timeOffsetMs
-                    if (staticSinglePaint) {
-                        staticPainted = true
+                    if (!atlasLayout.isTiled) {
+                        waitJsFrame(timeOffsetMs)
+                        lastSeekMs = timeOffsetMs
+                        if (staticSinglePaint) {
+                            staticPainted = true
+                        }
                     }
                 }
 
@@ -985,6 +1090,140 @@ void main() {
                         }
                         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, 0)
                         bitmapDirty = false
+                    }
+                }
+
+                private fun waitJsBatch(batchStartFrame: Int, batchCount: Int) {
+                    if (released.get()) return
+                    if (renderProcessDead.get()) {
+                        throw VideoFrameProcessingException("WebView render process exited during atlas batch seek")
+                    }
+                    val wv = webViewRef.get()
+                        ?: throw VideoFrameProcessingException("WebView unavailable during atlas batch seek")
+                    val jsLatch = CountDownLatch(1)
+                    val unchangedRef = AtomicBoolean(false)
+                    val frameError = AtomicReference<Throwable?>(null)
+                    val baselineSeq = oesSync.drainPending {
+                        runCatching { surfaceTexture.updateTexImage() }
+                    }
+                    val arrLit = (0 until batchCount).joinToString(",") { i ->
+                        String.format(
+                            java.util.Locale.US,
+                            "%.3f",
+                            StudioTileAtlas.frameTimeMs(batchStartFrame + i, safeFps, timeOffsetMs),
+                        )
+                    }
+                    postMainDelayed(0L) {
+                        if (renderProcessDead.get() || released.get()) {
+                            if (renderProcessDead.get()) {
+                                frameError.compareAndSet(null, IllegalStateException("WebView render process exited during atlas batch seek"))
+                            }
+                            jsLatch.countDown()
+                            return@postMainDelayed
+                        }
+                        val js = "(function(){return window.__piStudioSeekBatch?window.__piStudioSeekBatch([$arrLit], false):'1';})()"
+                        wv.evaluateJavascript(js) { rawRes ->
+                            val cleaned = rawRes?.trim()?.removeSurrounding("\"").orEmpty()
+                            val status = cleaned.substringBefore(':').toIntOrNull() ?: 0
+                            if (status == 0) {
+                                frameError.compareAndSet(
+                                    null,
+                                    IllegalStateException("Atlas batch seek failed: ${cleaned.ifBlank { "0" }}"),
+                                )
+                                jsLatch.countDown()
+                                return@evaluateJavascript
+                            }
+                            if (status == 3 && hasRenderedOverlayFrame) {
+                                unchangedRef.set(true)
+                                jsLatch.countDown()
+                                return@evaluateJavascript
+                            }
+                            val hasAsyncWork = status == 2
+                            fun finishRenderTick() {
+                                if (released.get() || renderProcessDead.get()) {
+                                    if (renderProcessDead.get()) {
+                                        frameError.compareAndSet(null, IllegalStateException("WebView render process exited during atlas batch commit"))
+                                    }
+                                    jsLatch.countDown()
+                                    return
+                                }
+                                val committed = AtomicBoolean(false)
+                                fun onCommitted() {
+                                    if (committed.compareAndSet(false, true)) {
+                                        jsLatch.countDown()
+                                    }
+                                }
+                                runCatching { wv.invalidate() }
+                                postMainDelayed(150L) { onCommitted() }
+                                try {
+                                    wv.postVisualStateCallback(
+                                        visualStateSeq.incrementAndGet(),
+                                        object : WebView.VisualStateCallback() {
+                                            override fun onComplete(requestId: Long) {
+                                                onCommitted()
+                                            }
+                                        },
+                                    )
+                                } catch (_: Throwable) {
+                                    onCommitted()
+                                }
+                            }
+                            if (!hasAsyncWork) {
+                                finishRenderTick()
+                            } else {
+                                var tries = 0
+                                fun pollAsync() {
+                                    if (released.get() || renderProcessDead.get()) {
+                                        if (renderProcessDead.get()) {
+                                            frameError.compareAndSet(null, IllegalStateException("WebView render process exited during atlas async seek"))
+                                        }
+                                        jsLatch.countDown()
+                                        return
+                                    }
+                                    if (tries >= 1250) {
+                                        frameError.compareAndSet(
+                                            null,
+                                            IllegalStateException("Atlas async hf-seek waitUntil() timed out after 5s"),
+                                        )
+                                        jsLatch.countDown()
+                                        return
+                                    }
+                                    tries++
+                                    wv.evaluateJavascript("window.__piStudioSeekPending === 0 ? '1' : '0'") { doneStr ->
+                                        if (doneStr?.contains("1") == true) {
+                                            finishRenderTick()
+                                        } else {
+                                            postMainDelayed(4L) { pollAsync() }
+                                        }
+                                    }
+                                }
+                                postMainDelayed(2L) { pollAsync() }
+                            }
+                        }
+                    }
+                    val jsCompleted = jsLatch.await(6000, TimeUnit.MILLISECONDS)
+                    if (released.get()) return
+                    frameError.get()?.let { err ->
+                        throw VideoFrameProcessingException("WebView atlas batch seek failed: ${err.message}", err)
+                    }
+                    if (!jsCompleted) {
+                        throw VideoFrameProcessingException("WebView atlas batch seek timed out after 6s")
+                    }
+                    if (renderProcessDead.get()) {
+                        throw VideoFrameProcessingException("WebView render process exited after atlas batch seek")
+                    }
+                    if (!unchangedRef.get()) {
+                        val waitBudgetMs = if (!hasRenderedOverlayFrame) 1500L else 200L
+                        oesSync.awaitFrameAfter(baselineSeq, waitBudgetMs) {
+                            released.get() || renderProcessDead.get()
+                        }
+                        oesSync.consumeLatestAll {
+                            runCatching {
+                                surfaceTexture.updateTexImage()
+                                surfaceTexture.getTransformMatrix(stMatrix)
+                            }
+                        }
+                        hasRenderedOverlayFrame = true
                     }
                 }
 
@@ -1145,15 +1384,31 @@ void main() {
                 override fun drawFrame(inputTexId: Int, presentationTimeUs: Long) {
                     val localMs = (presentationTimeUs / 1000L).coerceAtLeast(0L)
                     val globalMs = localMs + timeOffsetMs
-
-                    if (staticSinglePaint) {
-                        if (!staticPainted) {
-                            waitJsFrame(globalMs)
-                            staticPainted = true
+                    val atlasActive = atlasLayout.isTiled && !useBitmapAlphaOverlay && !staticSinglePaint
+                    if (atlasActive) {
+                        val frameIndex = kotlin.math.round(
+                            (presentationTimeUs.toDouble() / 1_000_000.0) * safeFps.toDouble(),
+                        ).toInt().coerceAtLeast(0)
+                        val batchStart = (frameIndex / atlasLayout.batchSize) * atlasLayout.batchSize
+                        if (batchStart != loadedBatchStartFrame) {
+                            waitJsBatch(batchStart, atlasLayout.batchSize)
+                            loadedBatchStartFrame = batchStart
                         }
-                    } else if (globalMs != lastSeekMs) {
-                        waitJsFrame(globalMs)
-                        lastSeekMs = globalMs
+                        currentTileBounds = StudioTileAtlas.computeTileUvBounds(
+                            atlasLayout,
+                            frameIndex - batchStart,
+                        )
+                    } else {
+                        currentTileBounds = fullTileBounds
+                        if (staticSinglePaint) {
+                            if (!staticPainted) {
+                                waitJsFrame(globalMs)
+                                staticPainted = true
+                            }
+                        } else if (globalMs != lastSeekMs) {
+                            waitJsFrame(globalMs)
+                            lastSeekMs = globalMs
+                        }
                     }
 
                     var alpha = 1f
@@ -1172,6 +1427,7 @@ void main() {
                         program.setSamplerTexIdUniform("uOverlaySampler", oesTexId, 1)
                         program.setSamplerTexIdUniform("uOverlay2dSampler", overlay2dTexId, 2)
                         program.setFloatsUniform("uOverlayMatrix", stMatrix)
+                        program.setFloatsUniform("uTileBounds", currentTileBounds)
                         program.setFloatUniform("uOverlayAlpha", alpha)
                         program.setFloatUniform("uUse2dOverlay", if (useBitmapAlphaOverlay) 1f else 0f)
                         program.bindAttributesAndUniforms()

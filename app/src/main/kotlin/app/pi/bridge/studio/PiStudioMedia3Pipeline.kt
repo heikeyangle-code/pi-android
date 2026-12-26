@@ -832,6 +832,10 @@ internal object StudioMedia3Pipeline {
                     if (promotedEffect != null) {
                         globalVideoEffects.add(promotedEffect)
                     } else {
+                        val estTotalFrames = max(
+                            1,
+                            ((segmentDurationMs.coerceAtLeast(100L) * ir.fps.coerceIn(1, 120) + 500L) / 1000L).toInt(),
+                        )
                         globalVideoEffects.add(
                             StudioGpuEffects.WebViewOesCompositeEffect(
                                 html = ir.assembledHtml,
@@ -844,6 +848,8 @@ internal object StudioMedia3Pipeline {
                                 staticFadeInMs = 0L,
                                 staticFadeOutMs = 0L,
                                 transparentBackground = ir.videoClips.isNotEmpty(),
+                                fps = ir.fps,
+                                totalFrames = estTotalFrames,
                             ),
                         )
                     }

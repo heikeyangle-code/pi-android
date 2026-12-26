@@ -5,6 +5,7 @@ import app.pi.bridge.studio.StudioMedia3Effects
 import app.pi.bridge.studio.StudioMedia3Pipeline
 import app.pi.bridge.studio.StudioSmartPlanner
 import app.pi.bridge.studio.StudioTimelineIr
+import app.pi.bridge.studio.StudioTileAtlas
 import app.pi.bridge.studio.StudioVideoOverlayAccelerator
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -181,6 +182,95 @@ class StudioRenderOptimizationTest {
                 hasGapsOrImages = false,
             ),
         )
+    }
+
+    @Test
+    fun `tile atlas selects 3x3 only for small opaque tiles and caps 1080p at 2x2`() {
+        val simpleHtml = "<html><body><div>hello</div></body></html>"
+        // 720p: 3x3 = 3840x2160 fits the 4096 virtual-display dimension and 4K pixel budget.
+        val l720 = StudioTileAtlas.selectAtlasLayout(
+            tileW = 1280,
+            tileH = 720,
+            html = simpleHtml,
+            totalFrames = 30,
+            staticSinglePaint = false,
+            transparentBackground = false,
+            availableRamBytes = 2L * 1024L * 1024L * 1024L,
+        )
+        assertEquals(3, l720.cols)
+        assertEquals(3, l720.rows)
+        assertEquals(9, l720.batchSize)
+
+        // 1080p: 3x3 = 5760x3240 exceeds 4096 max virtual-display dimension; cap at 2x2.
+        val l1080 = StudioTileAtlas.selectAtlasLayout(
+            tileW = 1920,
+            tileH = 1080,
+            html = simpleHtml,
+            totalFrames = 30,
+            staticSinglePaint = false,
+            transparentBackground = false,
+            availableRamBytes = 2L * 1024L * 1024L * 1024L,
+        )
+        assertEquals(2, l1080.cols)
+        assertEquals(2, l1080.rows)
+
+        // Portrait 1080x1920: 2x2 = 2160x3840 fits.
+        val lPortrait = StudioTileAtlas.selectAtlasLayout(
+            tileW = 1080,
+            tileH = 1920,
+            html = simpleHtml,
+            totalFrames = 30,
+            staticSinglePaint = false,
+            transparentBackground = false,
+            availableRamBytes = 2L * 1024L * 1024L * 1024L,
+        )
+        assertEquals(2, lPortrait.cols)
+        assertEquals(2, lPortrait.rows)
+
+        // 4K: no multi-tile layout fits.
+        val l4k = StudioTileAtlas.selectAtlasLayout(
+            tileW = 3840,
+            tileH = 2160,
+            html = simpleHtml,
+            totalFrames = 30,
+            staticSinglePaint = false,
+            transparentBackground = false,
+            availableRamBytes = 2L * 1024L * 1024L * 1024L,
+        )
+        assertFalse(l4k.isTiled)
+
+        // Transparent overlays are capped at 2x2 for now even at 720p.
+        val lTrans = StudioTileAtlas.selectAtlasLayout(
+            tileW = 1280,
+            tileH = 720,
+            html = simpleHtml,
+            totalFrames = 30,
+            staticSinglePaint = false,
+            transparentBackground = true,
+            availableRamBytes = 2L * 1024L * 1024L * 1024L,
+        )
+        assertEquals(2, lTrans.cols)
+        assertEquals(2, lTrans.rows)
+
+        // Canvas/WebGL and heavy DOM stay single-frame.
+        assertFalse(
+            StudioTileAtlas.selectAtlasLayout(
+                tileW = 1280,
+                tileH = 720,
+                html = "<canvas></canvas>",
+                totalFrames = 30,
+                staticSinglePaint = false,
+                transparentBackground = false,
+                availableRamBytes = 2L * 1024L * 1024L * 1024L,
+            ).isTiled,
+        )
+
+        val uv0 = StudioTileAtlas.computeTileUvBounds(l1080, 0)
+        val uv3 = StudioTileAtlas.computeTileUvBounds(l1080, 3)
+        assertEquals(4, uv0.size)
+        assertTrue(uv0[0] < uv0[2] && uv0[1] < uv0[3])
+        assertTrue(uv3[0] > uv0[0])
+        assertTrue(StudioTileAtlas.buildAtlasHostHtml(l1080, "/local/index.html", 0, transparentBackground = true).contains("background:transparent"))
     }
 
     @Test
