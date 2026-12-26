@@ -144,6 +144,31 @@ internal object StudioMedia3Pipeline {
     }
 
     /**
+     * JSON map of video clip id -> [displayWidth, displayHeight] (rotation-aware) so the WebView
+     * shim can resolve object-fit/object-position for <video> elements whose pixels are rendered
+     * by Media3 outside the DOM.
+     */
+    internal fun buildVideoNaturalJson(
+        ir: StudioTimelineIr.TimelineIr,
+        plan: StudioSmartPlanner.ExecutionPlan,
+    ): String {
+        if (ir.videoClips.isEmpty()) return ""
+        val out = JSONObject()
+        for (i in ir.videoClips.indices) {
+            val clip = ir.videoClips[i]
+            if (clip.isImage) continue
+            val probe = plan.clipProbes.getOrNull(i) ?: continue
+            if (!probe.valid || !probe.hasVideo || probe.width <= 0 || probe.height <= 0) continue
+            val rot = ((probe.rotation % 180) + 180) % 180
+            val w = if (rot == 90) probe.height else probe.width
+            val h = if (rot == 90) probe.width else probe.height
+            val id = clip.id
+            if (id.isNotBlank()) out.put(id, JSONArray().put(w).put(h))
+        }
+        return if (out.length() > 0) out.toString() else ""
+    }
+
+    /**
      * Resolves a clip's actual timeline duration using explicit duration -> trimmed `outMs - inMs` ->
      * probed media duration before falling back to 3s (images/unprobed), preventing bogus black-screen
      * trailing padding when a video clip >3s omits explicit `durationMs`.
@@ -850,6 +875,8 @@ internal object StudioMedia3Pipeline {
                                 transparentBackground = ir.videoClips.isNotEmpty(),
                                 fps = ir.fps,
                                 totalFrames = estTotalFrames,
+                                bgColorArgb = ir.backgroundColorArgb,
+                                videoNaturalJson = buildVideoNaturalJson(ir, plan),
                             ),
                         )
                     }

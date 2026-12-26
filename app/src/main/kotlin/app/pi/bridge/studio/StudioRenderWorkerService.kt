@@ -72,6 +72,8 @@ abstract class StudioRenderWorkerService(
         const val KEY_BATCH_SIZE = "batchSize"
         const val KEY_ERROR = "error"
         const val KEY_UNCHANGED = "unchanged"
+        const val KEY_VIDEO_FX = "videoFx"
+        const val KEY_VIDEO_NATURAL = "videoNatural"
     }
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -185,6 +187,7 @@ abstract class StudioRenderWorkerService(
         val transparent = data.getBoolean(KEY_TRANSPARENT, false)
         lastFps = data.getInt(KEY_FPS, 30).coerceIn(1, 120)
         lastTimeOffsetMs = data.getLong(KEY_TIME_OFFSET_MS, 0L)
+        val videoNaturalJson = data.getString(KEY_VIDEO_NATURAL).orEmpty()
 
         val layout = StudioTileAtlas.AtlasLayout(cols = cols, rows = rows, tileW = tileW, tileH = tileH)
         atlasLayout = layout
@@ -197,6 +200,7 @@ abstract class StudioRenderWorkerService(
             transparentBg = transparent,
             disableWillChange = false,
             reportDirtyBand = false,
+            videoNaturalJson = videoNaturalJson,
         )
 
         val dm = getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager
@@ -442,8 +446,10 @@ abstract class StudioRenderWorkerService(
                 sendError(replyTo, "Worker disposed", batchId)
                 return@evaluateJavascript
             }
+            val directive = StudioGpuEffects.parseSeekFrameDirective(rawRes, 1)
             val cleaned = rawRes?.trim()?.removeSurrounding("\"").orEmpty()
-            val status = cleaned.substringBefore(':').toIntOrNull() ?: 0
+            val status = directive.statusCode
+            val fxPayload = directive.videoBatchPayload ?: directive.videoPayload.orEmpty()
             if (status == 0) {
                 sendError(replyTo, "Atlas batch seek failed: ${cleaned.ifBlank { "0" }}", batchId)
                 return@evaluateJavascript
@@ -452,6 +458,7 @@ abstract class StudioRenderWorkerService(
                 val out = Bundle().apply {
                     putInt(KEY_BATCH_ID, batchId)
                     putBoolean(KEY_UNCHANGED, true)
+                    putString(KEY_VIDEO_FX, fxPayload)
                 }
                 sendReply(replyTo, MSG_RENDERED, out)
                 return@evaluateJavascript
@@ -468,6 +475,7 @@ abstract class StudioRenderWorkerService(
                         val out = Bundle().apply {
                             putInt(KEY_BATCH_ID, batchId)
                             putBoolean(KEY_UNCHANGED, false)
+                            putString(KEY_VIDEO_FX, fxPayload)
                         }
                         sendReply(replyTo, MSG_RENDERED, out)
                     }

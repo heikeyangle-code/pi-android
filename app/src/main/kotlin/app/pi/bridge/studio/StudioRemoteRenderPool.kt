@@ -42,6 +42,7 @@ internal class StudioRemoteRenderPool(
     private val bgColorArgb: Int,
     private val transparent: Boolean,
     val workerCount: Int,
+    private val videoNaturalJson: String = "",
 ) {
     class Slot(
         val index: Int,
@@ -63,6 +64,7 @@ internal class StudioRemoteRenderPool(
         var pendingDone: Boolean = false
         var pendingUnchanged: Boolean = false
         var pendingError: String? = null
+        @Volatile var pendingVideoFx: String = ""
         val readyLatch = CountDownLatch(1)
     }
 
@@ -100,6 +102,7 @@ internal class StudioRemoteRenderPool(
                         synchronized(slot.pendingLock) {
                             slot.pendingDone = true
                             slot.pendingUnchanged = msg.data?.getBoolean(StudioRenderWorkerService.KEY_UNCHANGED, false) == true
+                            slot.pendingVideoFx = msg.data?.getString(StudioRenderWorkerService.KEY_VIDEO_FX).orEmpty()
                             slot.pendingLock.notifyAll()
                         }
                     }
@@ -164,6 +167,7 @@ internal class StudioRemoteRenderPool(
                         putLong(StudioRenderWorkerService.KEY_TIME_OFFSET_MS, timeOffsetMs)
                         putInt(StudioRenderWorkerService.KEY_BG_COLOR, bgColorArgb)
                         putBoolean(StudioRenderWorkerService.KEY_TRANSPARENT, transparent)
+                        putString(StudioRenderWorkerService.KEY_VIDEO_NATURAL, videoNaturalJson)
                     }
                     val msg = Message.obtain(null, StudioRenderWorkerService.MSG_INIT)
                     msg.data = data
@@ -311,6 +315,8 @@ internal class StudioRemoteRenderPool(
     }
 
     fun slotOesTexId(slotIdx: Int): Int = slots.getOrNull(slotIdx)?.oesTexId ?: 0
+
+    fun slotVideoFx(slotIdx: Int): String? = slots.getOrNull(slotIdx)?.pendingVideoFx
 
     fun slotStMatrix(slotIdx: Int): FloatArray? = slots.getOrNull(slotIdx)?.stMatrix
 

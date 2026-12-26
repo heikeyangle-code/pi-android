@@ -108,10 +108,59 @@ uniform mat4 uOverlayMatrix;
 uniform float uOverlayAlpha;
 uniform float uUse2dOverlay;
 uniform vec4 uTileBounds;
+uniform vec4 uVidM0;
+uniform vec2 uVidM1;
+uniform vec4 uVidColor0;
+uniform vec4 uVidColor1;
+uniform vec4 uVidColor2;
+uniform vec4 uVidLocal0;
+uniform vec2 uVidLocal1;
+uniform vec4 uVidClip;
+uniform vec4 uVidClip2;
+uniform vec4 uVidMisc;
+uniform vec3 uVidBg;
 varying vec2 vTexSamplingCoord;
 
 void main() {
     vec4 base = texture2D(uTexSampler, vTexSamplingCoord);
+    if (uVidMisc.z > 0.5) {
+        vec2 q = vec2(vTexSamplingCoord.x, 1.0 - vTexSamplingCoord.y);
+        vec2 src = vec2(uVidM0.x * q.x + uVidM0.z * q.y + uVidM1.x, uVidM0.y * q.x + uVidM0.w * q.y + uVidM1.y);
+        vec2 ql = vec2(uVidLocal0.x * q.x + uVidLocal0.z * q.y + uVidLocal1.x, uVidLocal0.y * q.x + uVidLocal0.w * q.y + uVidLocal1.y);
+        float inB = step(0.0, src.x) * step(src.x, 1.0) * step(0.0, src.y) * step(src.y, 1.0);
+        float clipA = 1.0;
+        if (uVidClip.x > 0.5 && uVidClip.x < 1.5) {
+            clipA = step(uVidClip.y, ql.x) * step(ql.x, uVidClip.z) * step(uVidClip.w, ql.y) * step(ql.y, uVidClip2.x);
+        } else if (uVidClip.x > 1.5) {
+            vec2 dd = (ql - vec2(uVidClip.y, uVidClip.z)) / max(vec2(uVidClip.w, uVidClip2.x), vec2(0.0001));
+            clipA = step(dot(dd, dd), 1.0);
+        }
+        vec3 vcol = uVidBg;
+        if (inB * clipA > 0.5) {
+            vec2 buv = vec2(src.x, 1.0 - src.y);
+            if (uVidMisc.y > 0.25) {
+                vec2 r = vec2(uVidMisc.y) * uVidClip2.yz;
+                vec2 rA = r * 0.7;
+                vec3 sum = texture2D(uTexSampler, buv).rgb * 0.25;
+                sum += texture2D(uTexSampler, clamp(buv + vec2(rA.x, 0.0), 0.0, 1.0)).rgb * 0.125;
+                sum += texture2D(uTexSampler, clamp(buv - vec2(rA.x, 0.0), 0.0, 1.0)).rgb * 0.125;
+                sum += texture2D(uTexSampler, clamp(buv + vec2(0.0, rA.y), 0.0, 1.0)).rgb * 0.125;
+                sum += texture2D(uTexSampler, clamp(buv - vec2(0.0, rA.y), 0.0, 1.0)).rgb * 0.125;
+                sum += texture2D(uTexSampler, clamp(buv + vec2(r.x, r.y), 0.0, 1.0)).rgb * 0.0625;
+                sum += texture2D(uTexSampler, clamp(buv + vec2(-r.x, r.y), 0.0, 1.0)).rgb * 0.0625;
+                sum += texture2D(uTexSampler, clamp(buv + vec2(r.x, -r.y), 0.0, 1.0)).rgb * 0.0625;
+                sum += texture2D(uTexSampler, clamp(buv + vec2(-r.x, -r.y), 0.0, 1.0)).rgb * 0.0625;
+                vcol = sum;
+            } else {
+                vcol = texture2D(uTexSampler, buv).rgb;
+            }
+            vcol = clamp(vec3(dot(uVidColor0.xyz, vcol) + uVidColor0.w,
+                              dot(uVidColor1.xyz, vcol) + uVidColor1.w,
+                              dot(uVidColor2.xyz, vcol) + uVidColor2.w), 0.0, 1.0);
+            vcol = mix(uVidBg, vcol, uVidMisc.x);
+        }
+        base = vec4(vcol, 1.0);
+    }
     vec4 ov;
     if (uUse2dOverlay > 0.5) {
         vec2 ovUv2d = vec2(vTexSamplingCoord.x, 1.0 - vTexSamplingCoord.y);
@@ -320,6 +369,8 @@ void main() {
         private val requestCwd: String? = MediaPathResolver.currentRequestCwd(),
         private val fps: Int = 30,
         private val totalFrames: Int = 0,
+        private val bgColorArgb: Int = Color.BLACK,
+        private val videoNaturalJson: String = "",
     ) : GlEffect {
 
         override fun toGlShaderProgram(context: Context, useHdr: Boolean): GlShaderProgram {
@@ -388,6 +439,9 @@ void main() {
                 private var activeStMatrix: FloatArray = stMatrix
                 private var remoteBatchStart: Int = Int.MIN_VALUE
                 private var remoteSlotIdx: Int = -1
+                private var currentVideoFx: String = ""
+                private var batchVideoFx: List<String> = emptyList()
+                private var prefetchedVideoFx: List<String> = emptyList()
                 private val fullTileBounds = floatArrayOf(0f, 0f, 1f, 1f)
                 private var currentTileBounds = fullTileBounds
 
@@ -441,9 +495,10 @@ void main() {
                         authoredH = authoredHeight,
                         fps = safeFps,
                         timeOffsetMs = timeOffsetMs,
-                        bgColorArgb = Color.BLACK,
+                        bgColorArgb = bgColorArgb,
                         transparent = transparentBackground,
                         workerCount = workers,
+                        videoNaturalJson = videoNaturalJson,
                     )
                     val ok = runCatching { pool.initializeOnGlThread() }.getOrDefault(false)
                     if (!ok) {
@@ -789,6 +844,7 @@ void main() {
                                     transparentBg = transparentBackground,
                                     disableWillChange = false,
                                     reportDirtyBand = false,
+                                    videoNaturalJson = videoNaturalJson,
                                 )
                                 val tileUrl = "https://${WebViewLocalMediaResponder.LOCAL_ASSET_DOMAIN}${StudioTileAtlas.ATLAS_TILE_PATH}"
                                 val hostUrl = "https://${WebViewLocalMediaResponder.LOCAL_ASSET_DOMAIN}${StudioTileAtlas.ATLAS_HOST_PATH}"
@@ -809,6 +865,7 @@ void main() {
                                     transparentBg = transparentBackground,
                                     disableWillChange = useBitmapAlphaOverlay,
                                     reportDirtyBand = useBitmapAlphaOverlay,
+                                    videoNaturalJson = videoNaturalJson,
                                 )
                                 targetWv.loadDataWithBaseURL(baseUrl, preparedHtml, "text/html", "UTF-8", null)
                             }
@@ -955,6 +1012,7 @@ void main() {
                                             transparentBg = transparentBackground,
                                             disableWillChange = false,
                                             reportDirtyBand = false,
+                                            videoNaturalJson = videoNaturalJson,
                                         )
                                         val tileUrl = "https://${WebViewLocalMediaResponder.LOCAL_ASSET_DOMAIN}${StudioTileAtlas.ATLAS_TILE_PATH}"
                                         val hostUrl = "https://${WebViewLocalMediaResponder.LOCAL_ASSET_DOMAIN}${StudioTileAtlas.ATLAS_HOST_PATH}"
@@ -975,6 +1033,7 @@ void main() {
                                             transparentBg = transparentBackground,
                                             disableWillChange = useBitmapAlphaOverlay,
                                             reportDirtyBand = useBitmapAlphaOverlay,
+                                            videoNaturalJson = videoNaturalJson,
                                         )
                                         targetWv.loadDataWithBaseURL(baseUrl, preparedHtml, "text/html", "UTF-8", null)
                                     }
@@ -1088,6 +1147,7 @@ void main() {
                     prefetchLatch = null
                     prefetchError = null
                     prefetchUnchanged = false
+                    prefetchedVideoFx = emptyList()
                 }
 
                 /**
@@ -1129,13 +1189,15 @@ void main() {
                                 latch.countDown()
                                 return@evaluateJavascript
                             }
+                            val directive = parseSeekFrameDirective(rawRes, renderH)
                             val cleaned = rawRes?.trim()?.removeSurrounding("\"").orEmpty()
-                            val status = cleaned.substringBefore(':').toIntOrNull() ?: 0
+                            val status = directive.statusCode
                             if (status == 0) {
                                 err.set(IllegalStateException("Atlas prefetch seek failed: ${cleaned.ifBlank { "0" }}"))
                                 latch.countDown()
                                 return@evaluateJavascript
                             }
+                            prefetchedVideoFx = directive.videoBatchPayload?.split(';') ?: emptyList()
                             if (status == 3) {
                                 prefetchUnchanged = true
                                 latch.countDown()
@@ -1209,8 +1271,10 @@ void main() {
                     val completed = latch.await(6, TimeUnit.SECONDS)
                     val err = prefetchError?.get()
                     val unchanged = prefetchUnchanged
+                    val vfx = prefetchedVideoFx
                     clearPrefetch()
                     if (!completed || err != null) return false
+                    batchVideoFx = vfx
                     if (!unchanged) {
                         synchronized(frameLock) {
                             if (!frameAvailable.get()) {
@@ -1257,8 +1321,10 @@ void main() {
                         }
                         val js = "(function(){return window.__piStudioSeekBatch?window.__piStudioSeekBatch([$arrLit], false):'1';})()"
                         wv.evaluateJavascript(js) { rawRes ->
+                            val directive = parseSeekFrameDirective(rawRes, renderH)
                             val cleaned = rawRes?.trim()?.removeSurrounding("\"").orEmpty()
-                            val status = cleaned.substringBefore(':').toIntOrNull() ?: 0
+                            val status = directive.statusCode
+                            batchVideoFx = directive.videoBatchPayload?.split(';') ?: emptyList()
                             if (status == 0) {
                                 frameError.compareAndSet(
                                     null,
@@ -1390,6 +1456,7 @@ void main() {
                         val js = "window.__piStudioSeek ? window.__piStudioSeek($targetMs) : '1';"
                         wv.evaluateJavascript(js) { rawRes ->
                             val directive = parseSeekFrameDirective(rawRes, renderH)
+                            currentVideoFx = directive.videoPayload.orEmpty()
                             if (directive.statusCode == 3 && hasRenderedOverlayFrame && (overlayTexUploadedW > 0 || !useBitmapAlphaOverlay)) {
                                 // Overlay DOM/animations did not change since previous frame — zero-cost GPU reuse!
                                 unchangedRef.set(true)
@@ -1520,6 +1587,7 @@ void main() {
                     val localMs = (presentationTimeUs / 1000L).coerceAtLeast(0L)
                     val globalMs = localMs + timeOffsetMs
                     val atlasActive = atlasLayout.isTiled && !useBitmapAlphaOverlay && !staticSinglePaint && !atlasBroken
+                    var frameFxPayload = ""
                     if (atlasActive) {
                         val frameIndex = kotlin.math.round(
                             (presentationTimeUs.toDouble() / 1_000_000.0) * safeFps.toDouble(),
@@ -1544,6 +1612,7 @@ void main() {
                                         pool.slotStMatrix(slotIdx)?.let { activeStMatrix = it }
                                         loadedBatchStartFrame = batchStart
                                         servedByRemote = true
+                                        frameFxPayload = pool.slotVideoFx(slotIdx)?.split(';')?.getOrNull(frameIndex - batchStart).orEmpty()
                                         val nextStart = batchStart + atlasLayout.batchSize
                                         val nextIdx = nextStart / atlasLayout.batchSize
                                         val nextOwner = pool.ownerOf(nextIdx)
@@ -1557,6 +1626,7 @@ void main() {
                                     activeOesTexId = pool.slotOesTexId(slotIdx)
                                     pool.slotStMatrix(slotIdx)?.let { activeStMatrix = it }
                                     servedByRemote = true
+                                    frameFxPayload = pool.slotVideoFx(slotIdx)?.split(';')?.getOrNull(frameIndex - batchStart).orEmpty()
                                 }
                             }
                             if (!servedByRemote) {
@@ -1583,6 +1653,9 @@ void main() {
                                         kickBatchPrefetch(nextStart)
                                     }
                                 }
+                            }
+                            if (!servedByRemote) {
+                                frameFxPayload = batchVideoFx.getOrNull(frameIndex - batchStart).orEmpty()
                             }
                             currentTileBounds = StudioTileAtlas.computeTileUvBounds(
                                 atlasLayout,
@@ -1614,6 +1687,7 @@ void main() {
                             waitJsFrame(globalMs)
                             lastSeekMs = globalMs
                         }
+                        frameFxPayload = currentVideoFx
                     }
 
                     var alpha = 1f
@@ -1635,6 +1709,22 @@ void main() {
                         program.setFloatsUniform("uTileBounds", currentTileBounds)
                         program.setFloatUniform("uOverlayAlpha", alpha)
                         program.setFloatUniform("uUse2dOverlay", if (useBitmapAlphaOverlay) 1f else 0f)
+                        val vfx = parseVideoFxPayload(frameFxPayload)
+                        if (vfx != null) {
+                            program.setFloatsUniform("uVidM0", floatArrayOf(vfx[0], vfx[1], vfx[2], vfx[3]))
+                            program.setFloatsUniform("uVidM1", floatArrayOf(vfx[4], vfx[5]))
+                            program.setFloatsUniform("uVidColor0", floatArrayOf(vfx[6], vfx[7], vfx[8], vfx[9]))
+                            program.setFloatsUniform("uVidColor1", floatArrayOf(vfx[10], vfx[11], vfx[12], vfx[13]))
+                            program.setFloatsUniform("uVidColor2", floatArrayOf(vfx[14], vfx[15], vfx[16], vfx[17]))
+                            program.setFloatsUniform("uVidLocal0", floatArrayOf(vfx[18], vfx[19], vfx[20], vfx[21]))
+                            program.setFloatsUniform("uVidLocal1", floatArrayOf(vfx[22], vfx[23]))
+                            program.setFloatsUniform("uVidClip", floatArrayOf(vfx[24], vfx[25], vfx[26], vfx[27]))
+                            program.setFloatsUniform("uVidClip2", floatArrayOf(vfx[28], 1f / renderW.coerceAtLeast(1), 1f / renderH.coerceAtLeast(1), 0f))
+                            program.setFloatsUniform("uVidMisc", floatArrayOf(vfx[29], vfx[30], 1f, 0f))
+                            program.setFloatsUniform("uVidBg", floatArrayOf(Color.red(bgColorArgb) / 255f, Color.green(bgColorArgb) / 255f, Color.blue(bgColorArgb) / 255f))
+                        } else {
+                            program.setFloatsUniform("uVidMisc", floatArrayOf(1f, 0f, 0f, 0f))
+                        }
                         program.bindAttributesAndUniforms()
                         GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
                         GlUtil.checkGlError()
@@ -1724,20 +1814,47 @@ void main() {
         val statusCode: Int,
         val bandTop: Int,
         val bandBottom: Int,
+        val videoPayload: String? = null,
+        val videoBatchPayload: String? = null,
     )
 
     internal fun parseSeekFrameDirective(rawEvalResult: String?, totalHeight: Int): SeekFrameDirective {
-        val cleaned = rawEvalResult?.trim()?.removeSurrounding("\"").orEmpty()
-        if (cleaned.isEmpty()) return SeekFrameDirective(1, 0, totalHeight)
+        val raw = rawEvalResult?.trim()?.removeSurrounding("\"").orEmpty()
+        if (raw.isEmpty()) return SeekFrameDirective(1, 0, totalHeight)
+        var videoPayload: String? = null
+        var videoBatchPayload: String? = null
+        var cleaned = raw
+        val vbIdx = cleaned.indexOf("|VB:")
+        val vIdx = if (vbIdx >= 0) -1 else cleaned.indexOf("|V:")
+        if (vbIdx >= 0) {
+            videoBatchPayload = cleaned.substring(vbIdx + 4).ifBlank { null }
+            cleaned = cleaned.substring(0, vbIdx)
+        } else if (vIdx >= 0) {
+            videoPayload = cleaned.substring(vIdx + 3).ifBlank { null }
+            cleaned = cleaned.substring(0, vIdx)
+        }
         if (!cleaned.contains(':')) {
             val code = cleaned.toIntOrNull() ?: 1
-            return SeekFrameDirective(code, 0, totalHeight)
+            return SeekFrameDirective(code, 0, totalHeight, videoPayload, videoBatchPayload)
         }
         val parts = cleaned.split(':')
         val code = parts[0].toIntOrNull() ?: 1
         val top = parts.getOrNull(1)?.toIntOrNull() ?: 0
         val bottom = parts.getOrNull(2)?.toIntOrNull() ?: totalHeight
-        return SeekFrameDirective(code, top, bottom)
+        return SeekFrameDirective(code, top, bottom, videoPayload, videoBatchPayload)
+    }
+
+    internal fun parseVideoFxPayload(payload: String?): FloatArray? {
+        if (payload.isNullOrBlank()) return null
+        val parts = payload.split(',')
+        if (parts.size < 31) return null
+        val out = FloatArray(31)
+        for (i in 0 until 31) {
+            val v = parts[i].trim().toFloatOrNull() ?: return null
+            if (!v.isFinite()) return null
+            out[i] = v
+        }
+        return out
     }
 
     internal fun computeDirtyVerticalBand(
@@ -1784,6 +1901,7 @@ void main() {
         transparentBg: Boolean,
         disableWillChange: Boolean = transparentBg,
         reportDirtyBand: Boolean = disableWillChange,
+        videoNaturalJson: String = "",
     ): String {
         val sx = renderW.toDouble() / authoredW.coerceAtLeast(1).toDouble()
         val sy = renderH.toDouble() / authoredH.coerceAtLeast(1).toDouble()
@@ -1819,6 +1937,9 @@ ${willChangeRule}${transparentOverlayRules}.pi-hf-clip-hidden{display:none!impor
 (function(){
   var __piTransparentBg = $transparentBgFlag;
   var __piReportDirtyBand = $reportDirtyBandFlag;
+  var __piRenderW = $renderW;
+  var __piRenderH = $renderH;
+  var __piVideoNatural = ${if (videoNaturalJson.isBlank()) "{}" else videoNaturalJson};
   var __piRenderH = $renderH;
   var __piPaintedOnce = false;
   var __piLastClipSig = null;
@@ -2183,6 +2304,198 @@ ${willChangeRule}${transparentOverlayRules}.pi-hf-clip-hidden{display:none!impor
       __piAnimTargets.length = 0;
     } catch(e) { try { __piAnimTargets.length = 0; } catch(_){} }
   }
+
+  function __piVidNum(s){ var v = parseFloat(s); return isFinite(v) ? v : 0; }
+  function __piVidColorMatrix(filterStr){
+    var m = [1,0,0,0, 0,1,0,0, 0,0,1,0];
+    var blur = 0;
+    if (!filterStr || filterStr === 'none') return { m: m, blur: 0 };
+    function mul(a, b) {
+      var out = new Array(12);
+      for (var r = 0; r < 3; r++) {
+        for (var c = 0; c < 4; c++) {
+          var v = 0;
+          for (var k = 0; k < 3; k++) v += a[r*4+k] * b[k*4+c];
+          if (c === 3) v += a[r*4+3];
+          out[r*4+c] = v;
+        }
+      }
+      return out;
+    }
+    var re = /([a-z-]+)\s*\(([^)]*)\)/gi, mm;
+    while ((mm = re.exec(filterStr)) !== null) {
+      var fn = mm[1].toLowerCase();
+      var args = mm[2].trim().split(/\s+/);
+      var raw = args.length ? args[0] : '';
+      var pct = raw.indexOf('%') >= 0;
+      var v = parseFloat(raw);
+      if (!isFinite(v)) continue;
+      if (pct) v = v / 100.0;
+      var f = null;
+      if (fn === 'brightness') { f = [v,0,0,0, 0,v,0,0, 0,0,v,0]; }
+      else if (fn === 'contrast') { var c = v; f = [c,0,0,0.5*(1-c), 0,c,0,0.5*(1-c), 0,0,c,0.5*(1-c)]; }
+      else if (fn === 'saturate') { var s2 = v; f = [0.213+0.787*s2, 0.715-0.715*s2, 0.072-0.072*s2, 0, 0.213-0.213*s2, 0.715+0.285*s2, 0.072-0.072*s2, 0, 0.213-0.213*s2, 0.715-0.715*s2, 0.072+0.928*s2, 0]; }
+      else if (fn === 'grayscale') { var a1 = 1 - v; f = [0.2126+0.7874*a1, 0.7152-0.7152*a1, 0.0722-0.0722*a1, 0, 0.2126-0.2126*a1, 0.7152+0.2848*a1, 0.0722-0.0722*a1, 0, 0.2126-0.2126*a1, 0.7152-0.7152*a1, 0.0722+0.9278*a1, 0]; }
+      else if (fn === 'sepia') { var a2 = 1 - v; f = [0.393+0.607*a2, 0.769-0.769*a2, 0.189-0.189*a2, 0, 0.349-0.349*a2, 0.686+0.314*a2, 0.168-0.168*a2, 0, 0.272-0.272*a2, 0.534-0.534*a2, 0.131+0.869*a2, 0]; }
+      else if (fn === 'hue-rotate') {
+        var deg = v;
+        if (raw.indexOf('rad') >= 0) deg = v * 180 / Math.PI;
+        else if (raw.indexOf('turn') >= 0) deg = v * 360;
+        else if (raw.indexOf('grad') >= 0) deg = v * 0.9;
+        var rad = deg * Math.PI / 180.0, cs = Math.cos(rad), sn = Math.sin(rad);
+        f = [0.213+cs*0.787-sn*0.213, 0.715-cs*0.715-sn*0.715, 0.072-cs*0.072+sn*0.928, 0,
+             0.213-cs*0.213+sn*0.143, 0.715+cs*0.285+sn*0.140, 0.072-cs*0.072-sn*0.283, 0,
+             0.213-cs*0.213-sn*0.787, 0.715-cs*0.715+sn*0.715, 0.072+cs*0.928+sn*0.072, 0];
+      }
+      else if (fn === 'invert') { var iv = v; var sl = 1 - 2*iv; f = [sl,0,0,iv, 0,sl,0,iv, 0,0,sl,iv]; }
+      else if (fn === 'blur') { blur += v; continue; }
+      else { continue; }
+      m = mul(f, m);
+    }
+    return { m: m, blur: blur };
+  }
+  function __piVideoFxPayload(){
+    try {
+      var vids = document.querySelectorAll('video');
+      if (!vids || vids.length === 0) return '';
+      var active = null;
+      for (var i = 0; i < vids.length; i++) {
+        var vv = vids[i];
+        if (vv.classList && vv.classList.contains('pi-hf-clip-hidden')) continue;
+        active = vv; break;
+      }
+      if (!active) return '';
+      var canvasW = (typeof __piRenderW === 'number' && __piRenderW > 0) ? __piRenderW : (window.innerWidth || 720);
+      var canvasH = (typeof __piRenderH === 'number' && __piRenderH > 0) ? __piRenderH : (window.innerHeight || 1280);
+      var chain = [];
+      var el = active;
+      while (el && el !== document.documentElement) { chain.unshift(el); el = el.offsetParent; }
+      if (el === document.documentElement) chain.unshift(el);
+      var M = new DOMMatrix();
+      var opacity = 1.0;
+      for (var k = 0; k < chain.length; k++) {
+        var e = chain[k];
+        var cs = window.getComputedStyle(e);
+        var ox = e.offsetLeft || 0, oy = e.offsetTop || 0;
+        var local = new DOMMatrix();
+        local = local.translate(ox, oy);
+        var t = cs.transform;
+        if (t && t !== 'none') {
+          var tm = null;
+          try { tm = new DOMMatrix(t); } catch(_) {}
+          if (tm) {
+            var to = (cs.transformOrigin || '0px 0px').split(/\s+/);
+            var tox = __piVidNum(to[0]);
+            var toy = to.length > 1 ? __piVidNum(to[1]) : tox;
+            local = local.translate(tox, toy).multiply(tm).translate(-tox, -toy);
+          }
+        }
+        M = M.multiply(local);
+        if (e === active) {
+          var sop = (e.style && e.style.opacity) ? parseFloat(e.style.opacity) : 1;
+          if (isFinite(sop)) opacity *= Math.max(0, Math.min(1, sop));
+        } else {
+          var op = parseFloat(cs.opacity);
+          if (isFinite(op)) opacity *= Math.max(0, Math.min(1, op));
+        }
+      }
+      var boxW = active.offsetWidth || canvasW;
+      var boxH = active.offsetHeight || canvasH;
+      var nat = null;
+      if (window.__piVideoNatural && active.id && window.__piVideoNatural[active.id]) nat = window.__piVideoNatural[active.id];
+      var nw = (nat && nat[0] > 0) ? nat[0] : canvasW;
+      var nh = (nat && nat[1] > 0) ? nat[1] : canvasH;
+      var acs = window.getComputedStyle(active);
+      var fit = ((acs.objectFit || 'fill') + '').toLowerCase();
+      var pos = ((acs.objectPosition || '50% 50%') + '').split(/\s+/);
+      function posFrac(p){ if (!p) return 0.5; if (p.indexOf('%') >= 0) return parseFloat(p)/100; var pv = parseFloat(p); return isFinite(pv) ? pv : 0.5; }
+      var px0 = posFrac(pos[0]); var py0 = posFrac(pos[1]);
+      var fitS = Math.min(canvasW / nw, canvasH / nh);
+      var fw = nw * fitS, fh = nh * fitS;
+      var fOffX = (canvasW - fw) / 2, fOffY = (canvasH - fh) / 2;
+      var Minv = M.inverse();
+      var total;
+      if (fit === 'cover' || fit === 'contain' || fit === 'scale-down' || fit === 'none') {
+        var s = 1;
+        if (fit !== 'none') {
+          s = (fit === 'cover') ? Math.max(boxW / nw, boxH / nh) : Math.min(boxW / nw, boxH / nh);
+          if (fit === 'scale-down') s = Math.min(1, s);
+        }
+        var dw = nw * s, dh = nh * s;
+        var ox2 = (boxW - dw) * px0, oy2 = (boxH - dh) * py0;
+        var kk = fitS / s;
+        var localToBase = new DOMMatrix([kk, 0, 0, kk, fOffX - kk * ox2, fOffY - kk * oy2]);
+        total = localToBase.multiply(Minv);
+      } else {
+        var kx = (nw / boxW) * fitS, ky = (nh / boxH) * fitS;
+        var localToBaseFill = new DOMMatrix([kx, 0, 0, ky, fOffX, fOffY]);
+        total = localToBaseFill.multiply(Minv);
+      }
+      var A = total.a;
+      var C = total.c * canvasH / canvasW;
+      var E = total.e / canvasW;
+      var B = total.b * canvasW / canvasH;
+      var D = total.d;
+      var F = total.f / canvasH;
+      var La = Minv.a * canvasW / boxW;
+      var Lc = Minv.c * canvasH / boxW;
+      var Le = Minv.e / boxW;
+      var Lb = Minv.b * canvasW / boxH;
+      var Ld = Minv.d * canvasH / boxH;
+      var Lf = Minv.f / boxH;
+      // clip-path (basic shapes, element-local normalized coords)
+      var clipType = 0, p0 = 0, p1 = 0, p2 = 0, p3 = 0;
+      var cp = (acs.clipPath || 'none') + '';
+      if (cp && cp !== 'none') {
+        function cpLen(s, base) {
+          if (!s) return 0;
+          if (s.indexOf('%') >= 0) return parseFloat(s) / 100.0;
+          var pv = parseFloat(s); return isFinite(pv) ? pv / base : 0;
+        }
+        var mi = /^inset\(([^)]*)\)/i.exec(cp);
+        if (mi) {
+          var iv = mi[1].replace(/round[^)]*/i, '').trim().split(/\s+/);
+          var t1 = cpLen(iv[0], boxH), r1 = cpLen(iv[1] || iv[0], boxW), b1 = cpLen(iv[2] || iv[0], boxH), l1 = cpLen(iv[3] || iv[1] || iv[0], boxW);
+          clipType = 1; p0 = l1; p1 = t1; p2 = 1 - r1; p3 = 1 - b1;
+        } else {
+          var mc = /^circle\(([^)]*)\)/i.exec(cp);
+          var me = /^ellipse\(([^)]*)\)/i.exec(cp);
+          if (mc) {
+            var cv = mc[1].trim();
+            var atParts = cv.split(/\s+at\s+/i);
+            var rr = cpLen((atParts[0] || '50%').trim(), Math.min(boxW, boxH));
+            var cxy = (atParts[1] || '50% 50%').trim().split(/\s+/);
+            var cx = cpLen(cxy[0], boxW), cy = cpLen(cxy[1] || '50%', boxH);
+            clipType = 2; p0 = cx; p1 = cy; p2 = rr * Math.min(boxW, boxH) / boxW; p3 = rr * Math.min(boxW, boxH) / boxH;
+          } else if (me) {
+            var ev = me[1].trim();
+            var eParts = ev.split(/\s+at\s+/i);
+            var rr2 = (eParts[0] || '50% 50%').trim().split(/\s+/);
+            var cxy2 = (eParts[1] || '50% 50%').trim().split(/\s+/);
+            clipType = 2; p0 = cpLen(cxy2[0], boxW); p1 = cpLen(cxy2[1] || '50%', boxH);
+            p2 = cpLen(rr2[0] || '50%', boxW); p3 = cpLen(rr2[1] || rr2[0] || '50%', boxH);
+          }
+        }
+      }
+      var cm = __piVidColorMatrix(acs.filter || 'none');
+      var parts = [A, B, C, D, E, F];
+      for (var ci = 0; ci < 12; ci++) parts.push(cm.m[ci]);
+      parts.push(La, Lb, Lc, Ld, Le, Lf);
+      parts.push(clipType, p0, p1, p2, p3);
+      parts.push(opacity);
+      parts.push(cm.blur || 0);
+      var out = [];
+      for (var pi = 0; pi < parts.length; pi++) {
+        var pv2 = parts[pi];
+        if (!isFinite(pv2)) pv2 = 0;
+        out.push((Math.round(pv2 * 100000) / 100000).toString());
+      }
+      return out.join(',');
+    } catch(e) { return ''; }
+  }
+  function __piAppendVideoFx(sig){
+    try { var p = __piVideoFxPayload(); return p ? (sig + '|V:' + p) : sig; } catch(e) { return sig; }
+  }
   window.__piStudioSeek = function(ms, forceRepaint){
     window.__piStudioTimeMs = ms;
     var sec = ms / 1000.0;
@@ -2320,12 +2633,12 @@ ${willChangeRule}${transparentOverlayRules}.pi-hf-clip-hidden{display:none!impor
       Promise.all(pendingPromises.map(function(p){ return Promise.resolve(p).catch(function(){}); })).then(function(){
         window.__piStudioSeekPending = 0;
       });
-      return '2';
+      return __piAppendVideoFx('2');
     }
     window.__piStudioSeekPending = 0;
     var visualSig = computeVisualFrameSig(clipSig);
     if (!forceRepaint && __piPaintedOnce && visualSig !== null && visualSig === __piLastVisualSig) {
-      return '3';
+      return __piAppendVideoFx('3');
     }
     __piPaintedOnce = true;
     __piLastClipSig = clipSig;
@@ -2333,9 +2646,9 @@ ${willChangeRule}${transparentOverlayRules}.pi-hf-clip-hidden{display:none!impor
     __piPromoteAnimatedLayers();
     try { if (document.body) void document.body.offsetHeight; } catch(e){}
     if (__piReportDirtyBand) {
-      return '1:' + computeVisibleVerticalBand();
+      return __piAppendVideoFx('1:' + computeVisibleVerticalBand());
     }
-    return '1';
+    return __piAppendVideoFx('1');
   };
   function transparentizeVideoAncestors(){
     if (!__piTransparentBg) return;
