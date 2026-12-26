@@ -1896,10 +1896,18 @@ ${willChangeRule}${transparentOverlayRules}.pi-hf-clip-hidden{display:none!impor
     var v = parseFloat(s);
     return isNaN(v) ? null : v;
   }
+  var __piTimedNodesCache = null;
+  var __piTimedNodesDirty = true;
   function syncTimedClips(sec){
     var sig = '';
     try {
-      var nodes = document.querySelectorAll('.clip[data-start], [data-clip-id][data-start], [data-scene-id][data-start], [data-start][data-duration]');
+      if (__piDomObserver) { drainDomMutations(__piDomObserver.takeRecords()); }
+      var nodes = __piTimedNodesCache;
+      if (!nodes || __piTimedNodesDirty) {
+        nodes = document.querySelectorAll('.clip[data-start], [data-clip-id][data-start], [data-scene-id][data-start], [data-start][data-duration]');
+        __piTimedNodesCache = nodes;
+        __piTimedNodesDirty = false;
+      }
       if (!nodes || nodes.length === 0) return '';
       var root = document.querySelector('[data-composition-id]');
       var totalDur = root ? parseSec(root.getAttribute('data-duration')) : null;
@@ -1938,6 +1946,8 @@ ${willChangeRule}${transparentOverlayRules}.pi-hf-clip-hidden{display:none!impor
     } catch(e){}
     return sig;
   }
+  var __piAnimTargets = [];
+  var __piAnimTargetSeen = (typeof WeakSet === 'function') ? new WeakSet() : null;
   function drainDomMutations(records){
     if (!records || records.length === 0) return;
     if (__piSilencingMedia) return;
@@ -1949,6 +1959,12 @@ ${willChangeRule}${transparentOverlayRules}.pi-hf-clip-hidden{display:none!impor
         var curVal = (rec.target && rec.target.getAttribute) ? rec.target.getAttribute(rec.attributeName) : null;
         if (curVal === rec.oldValue) continue;
         effectiveChanges++;
+        if (rec.attributeName === 'style' && rec.target && rec.target.nodeType === 1 && __piAnimTargets.length < 64) {
+          if (!__piAnimTargetSeen || !__piAnimTargetSeen.has(rec.target)) {
+            if (__piAnimTargetSeen) __piAnimTargetSeen.add(rec.target);
+            __piAnimTargets.push(rec.target);
+          }
+        }
       } else if (rec.type === 'characterData') {
         if (rec.target && rec.target.nodeValue === rec.oldValue) continue;
         effectiveChanges++;
@@ -1957,6 +1973,7 @@ ${willChangeRule}${transparentOverlayRules}.pi-hf-clip-hidden{display:none!impor
         var removed = rec.removedNodes;
         if ((!added || added.length === 0) && (!removed || removed.length === 0)) continue;
         effectiveChanges++;
+        __piTimedNodesDirty = true;
         if (added && added.length > 0 && !hasNewMedia) {
           for (var j = 0; j < added.length; j++) {
             var nd = added[j];
@@ -2048,6 +2065,29 @@ ${willChangeRule}${transparentOverlayRules}.pi-hf-clip-hidden{display:none!impor
     } catch(e) {
       return null;
     }
+  }
+  function __piPromoteAnimatedLayers(){
+    try {
+      if (!__piAnimTargets.length) return;
+      var vw = window.innerWidth || 1280, vh = window.innerHeight || 720;
+      var viewportArea = Math.max(1, vw * vh);
+      var promotedArea = 0;
+      for (var i = 0; i < __piAnimTargets.length; i++) {
+        var el = __piAnimTargets[i];
+        if (!el || !el.style || el.__piPromoted) continue;
+        el.__piPromoted = true;
+        var r = el.getBoundingClientRect ? el.getBoundingClientRect() : null;
+        var area = r ? Math.max(0, r.width) * Math.max(0, r.height) : 0;
+        // Promote GSAP-animated transform/opacity elements to compositor layers so their
+        // per-frame style changes composite on the GPU without re-rasterizing the page.
+        // Skip huge elements to bound layer texture memory.
+        if (area > viewportArea * 0.5) continue;
+        if (promotedArea + area > viewportArea * 1.5) continue;
+        promotedArea += area;
+        el.style.willChange = 'transform, opacity';
+      }
+      __piAnimTargets.length = 0;
+    } catch(e) { try { __piAnimTargets.length = 0; } catch(_){} }
   }
   window.__piStudioSeek = function(ms, forceRepaint){
     window.__piStudioTimeMs = ms;
@@ -2196,6 +2236,7 @@ ${willChangeRule}${transparentOverlayRules}.pi-hf-clip-hidden{display:none!impor
     __piPaintedOnce = true;
     __piLastClipSig = clipSig;
     __piLastVisualSig = visualSig;
+    __piPromoteAnimatedLayers();
     try { if (document.body) void document.body.offsetHeight; } catch(e){}
     if (__piReportDirtyBand) {
       return '1:' + computeVisibleVerticalBand();
