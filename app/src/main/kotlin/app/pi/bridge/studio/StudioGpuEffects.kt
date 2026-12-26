@@ -377,6 +377,11 @@ void main() {
                 private var preparedTileHtml: String = ""
                 private var loadedBatchStartFrame: Int = Int.MIN_VALUE
                 private var atlasBroken: Boolean = false
+                private var effectiveTotalFrames: Int = 0
+                private var prefetchedBatchStart: Int = Int.MIN_VALUE
+                private var prefetchLatch: CountDownLatch? = null
+                private var prefetchError: AtomicReference<Throwable?>? = null
+                private var prefetchUnchanged: Boolean = false
                 private val fullTileBounds = floatArrayOf(0f, 0f, 1f, 1f)
                 private var currentTileBounds = fullTileBounds
 
@@ -417,6 +422,7 @@ void main() {
                         surfaceTexture.setDefaultBufferSize(renderW, renderH)
                         loadedBatchStartFrame = Int.MIN_VALUE
                         currentTileBounds = fullTileBounds
+                        clearPrefetch()
                     }
                 }
 
@@ -425,7 +431,7 @@ void main() {
                     renderH = inputHeight.coerceIn(64, 4096)
                     if (!initialized) {
                         initialized = true
-                        val effectiveTotalFrames = if (totalFrames > 0) {
+                        effectiveTotalFrames = if (totalFrames > 0) {
                             totalFrames
                         } else {
                             kotlin.math.max(1, ((durationMs.coerceAtLeast(100L) * safeFps + 500L) / 1000L).toInt())
@@ -1039,6 +1045,150 @@ void main() {
                     }
                 }
 
+                private fun clearPrefetch() {
+                    prefetchedBatchStart = Int.MIN_VALUE
+                    prefetchLatch = null
+                    prefetchError = null
+                    prefetchUnchanged = false
+                }
+
+                /**
+                 * Depth-1 batch prefetch: after latching the current batch frame we issue the next
+                 * batch's JS seek + commit + invalidate while the GL thread is still drawing the
+                 * current batch's tiles from the already-latched OES texture. The extra VSync needed
+                 * for a post-commit frame is hidden behind those draws, so the batch path costs no
+                 * extra VSync in steady state.
+                 */
+                private fun kickBatchPrefetch(nextStart: Int) {
+                    if (!atlasLayout.isTiled || atlasBroken || useBitmapAlphaOverlay || staticSinglePaint) return
+                    if (released.get() || renderProcessDead.get()) return
+                    if (effectiveTotalFrames > 0 && nextStart >= effectiveTotalFrames) return
+                    if (prefetchLatch != null) return
+                    val wv = webViewRef.get() ?: return
+                    val latch = CountDownLatch(1)
+                    val err = AtomicReference<Throwable?>(null)
+                    prefetchedBatchStart = nextStart
+                    prefetchLatch = latch
+                    prefetchError = err
+                    prefetchUnchanged = false
+                    val arrLit = (0 until atlasLayout.batchSize).joinToString(",") { i ->
+                        String.format(
+                            java.util.Locale.US,
+                            "%.3f",
+                            StudioTileAtlas.frameTimeMs(nextStart + i, safeFps, timeOffsetMs),
+                        )
+                    }
+                    postMainDelayed(0L) {
+                        if (released.get() || renderProcessDead.get()) {
+                            err.set(IllegalStateException("released"))
+                            latch.countDown()
+                            return@postMainDelayed
+                        }
+                        val js = "(function(){return window.__piStudioSeekBatch?window.__piStudioSeekBatch([$arrLit], false):'0';})()"
+                        wv.evaluateJavascript(js) { rawRes ->
+                            if (released.get() || renderProcessDead.get()) {
+                                err.set(IllegalStateException("released"))
+                                latch.countDown()
+                                return@evaluateJavascript
+                            }
+                            val cleaned = rawRes?.trim()?.removeSurrounding("\"").orEmpty()
+                            val status = cleaned.substringBefore(':').toIntOrNull() ?: 0
+                            if (status == 0) {
+                                err.set(IllegalStateException("Atlas prefetch seek failed: ${cleaned.ifBlank { "0" }}"))
+                                latch.countDown()
+                                return@evaluateJavascript
+                            }
+                            if (status == 3) {
+                                prefetchUnchanged = true
+                                latch.countDown()
+                                return@evaluateJavascript
+                            }
+                            val hasAsync = status == 2
+                            fun finish() {
+                                if (released.get() || renderProcessDead.get()) {
+                                    err.set(IllegalStateException("released"))
+                                    latch.countDown()
+                                    return
+                                }
+                                val committed = AtomicBoolean(false)
+                                fun onCommitted() {
+                                    if (committed.compareAndSet(false, true)) {
+                                        frameAvailable.set(false)
+                                        runCatching { wv.invalidate() }
+                                        latch.countDown()
+                                    }
+                                }
+                                postMainDelayed(150L) { onCommitted() }
+                                try {
+                                    wv.postVisualStateCallback(
+                                        visualStateSeq.incrementAndGet(),
+                                        object : WebView.VisualStateCallback() {
+                                            override fun onComplete(requestId: Long) {
+                                                onCommitted()
+                                            }
+                                        },
+                                    )
+                                } catch (_: Throwable) {
+                                    onCommitted()
+                                }
+                            }
+                            if (!hasAsync) {
+                                finish()
+                            } else {
+                                var tries = 0
+                                fun pollAsync() {
+                                    if (released.get() || renderProcessDead.get()) {
+                                        err.set(IllegalStateException("released"))
+                                        latch.countDown()
+                                        return
+                                    }
+                                    if (tries >= 1250) {
+                                        err.set(IllegalStateException("Atlas prefetch async seek timed out"))
+                                        latch.countDown()
+                                        return
+                                    }
+                                    tries++
+                                    wv.evaluateJavascript("window.__piStudioSeekPending === 0 ? '1' : '0'") { doneStr ->
+                                        if (doneStr?.contains("1") == true) finish() else postMainDelayed(10L) { pollAsync() }
+                                    }
+                                }
+                                postMainDelayed(8L) { pollAsync() }
+                            }
+                        }
+                    }
+                }
+
+                private fun awaitBatchPrefetchOrFallback(batchStart: Int): Boolean {
+                    val latch = prefetchLatch
+                    if (prefetchedBatchStart != batchStart || latch == null) {
+                        val inFlight = prefetchLatch
+                        if (inFlight != null) {
+                            runCatching { inFlight.await(3, TimeUnit.SECONDS) }
+                            clearPrefetch()
+                        }
+                        return false
+                    }
+                    val completed = latch.await(6, TimeUnit.SECONDS)
+                    val err = prefetchError?.get()
+                    val unchanged = prefetchUnchanged
+                    clearPrefetch()
+                    if (!completed || err != null) return false
+                    if (!unchanged) {
+                        synchronized(frameLock) {
+                            if (!frameAvailable.get()) {
+                                frameLock.wait(if (!hasRenderedOverlayFrame) 1500 else 200)
+                            }
+                        }
+                        frameAvailable.set(false)
+                        runCatching {
+                            surfaceTexture.updateTexImage()
+                            surfaceTexture.getTransformMatrix(stMatrix)
+                        }
+                        hasRenderedOverlayFrame = true
+                    }
+                    return true
+                }
+
                 private fun waitJsBatch(batchStartFrame: Int, batchCount: Int) {
                     if (released.get()) return
                     if (renderProcessDead.get()) {
@@ -1339,8 +1489,12 @@ void main() {
                         val batchStart = (frameIndex / atlasLayout.batchSize) * atlasLayout.batchSize
                         try {
                             if (batchStart != loadedBatchStartFrame) {
-                                waitJsBatch(batchStart, atlasLayout.batchSize)
+                                val usedPrefetch = awaitBatchPrefetchOrFallback(batchStart)
+                                if (!usedPrefetch) {
+                                    waitJsBatch(batchStart, atlasLayout.batchSize)
+                                }
                                 loadedBatchStartFrame = batchStart
+                                kickBatchPrefetch(batchStart + atlasLayout.batchSize)
                             }
                             currentTileBounds = StudioTileAtlas.computeTileUvBounds(
                                 atlasLayout,
