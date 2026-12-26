@@ -463,7 +463,8 @@ internal fun HeadlessBrowserEngine.openImpl(context: Context, spec: JSONObject):
     return JSONObject().apply {
         put("sessionId", session.id)
         put("hardware", session.hardware && session.virtualDisplay != null)
-        put("headed", isOverlayVisible && activeOverlaySessionId == session.id)
+        put("headed", session.isHeaded)
+        put("activeTab", isOverlayVisible && activeOverlaySessionId == session.id)
         put("overlayMode", overlayMode.name.lowercase())
         put("desktopMode", session.desktopMode)
         put("isolatedProfile", session.isolatedProfile)
@@ -1592,7 +1593,10 @@ internal fun HeadlessBrowserEngine.extractImpl(spec: JSONObject): JSONObject {
         recordTimelineEntry(session, "extract", mode, ok = true, durationMs = (System.currentTimeMillis() - startMs).coerceAtLeast(0L))
         parsed.apply {
             put("sessionId", session.id)
-            put("console", synchronized(session.consoleLog) { JSONArray(session.consoleLog.toList()) })
+            put("console", synchronized(session.consoleLog) {
+                val nav = session.pageNavSeq.get()
+                JSONArray(session.consoleLog.filter { it.optLong("nav", -1L) == nav }.takeLast(20))
+            })
             session.lastError?.let { put("lastError", it) }
         }
     }

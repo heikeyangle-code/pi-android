@@ -1001,10 +1001,12 @@ internal fun HeadlessBrowserEngine.consoleImpl(spec: JSONObject): JSONObject {
     val items = synchronized(session.consoleLog) {
         val snap = session.consoleLog.toList()
         if (clear) session.consoleLog.clear()
+        val nav = session.pageNavSeq.get()
         snap.filter { entry ->
+            val nOk = entry.optLong("nav", -1L) == nav
             val lOk = level.isEmpty() || level == "all" || entry.optString("level").equals(level, ignoreCase = true)
             val fOk = filter.isEmpty() || entry.optString("message").lowercase(Locale.US).contains(filter)
-            lOk && fOk
+            nOk && lOk && fOk
         }.takeLast(limit)
     }
     session.touch()

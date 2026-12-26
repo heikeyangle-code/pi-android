@@ -422,6 +422,7 @@ internal fun HeadlessBrowserEngine.publishUiState() {
             isolatedProfile = s.isolatedProfile,
             userOpened = s.userOpened,
             audioMuted = s.audioMuted,
+            userManuallyMuted = s.userManuallyMuted,
             hardware = s.hardware && s.virtualDisplay != null,
             width = s.width,
             height = s.height,
@@ -1108,6 +1109,7 @@ internal fun HeadlessBrowserEngine.createSession(
                                             .put("message", errMsg)
                                             .put("source", msg.optString("source"))
                                             .put("line", msg.optInt("line", 0))
+                                            .put("nav", s.pageNavSeq.get())
                                             .put("ts", System.currentTimeMillis()),
                                     )
                                 }
@@ -1293,6 +1295,9 @@ internal fun HeadlessBrowserEngine.createSession(
                                     s.pageNavSeq.incrementAndGet()
                                     s.loading = true
                                     s.progress = 10
+                                    // Never report the previous page's paint timings for a new document.
+                                    s.fcpMs = 0L
+                                    s.lcpMs = 0L
                                 }
                                 s.lastNetworkEventMs = System.currentTimeMillis()
                                 publishUiState()
@@ -1596,6 +1601,7 @@ internal fun HeadlessBrowserEngine.createSession(
                                     .put("message", msg.message())
                                     .put("source", msg.sourceId().orEmpty())
                                     .put("line", msg.lineNumber())
+                                    .put("nav", sessionHolder.get()?.pageNavSeq?.get() ?: 0L)
                                     .put("ts", System.currentTimeMillis()),
                             )
                         }
@@ -1696,7 +1702,9 @@ internal fun HeadlessBrowserEngine.createSession(
                             s.pendingUploadConsumedLatch.getAndSet(null)?.countDown()
                             return true
                         }
-                        if (s.isHeaded) {
+                        // Watch-mirror tabs are visible to the user even though the WebView is still
+                        // hosted offscreen (isHeaded == false), so allow the picker for them too.
+                        if (s.isHeaded || activeOverlaySessionId == s.id) {
                             return BrowserFileChooserBridge.launch(filePathCallback, fileChooserParams)
                         }
                         return false
@@ -1719,6 +1727,7 @@ internal fun HeadlessBrowserEngine.createSession(
                                     JSONObject()
                                         .put("level", "warning")
                                         .put("message", "Blocked unsolicited popup window (no user gesture)")
+                                        .put("nav", parent.pageNavSeq.get())
                                         .put("ts", System.currentTimeMillis()),
                                 )
                             }
@@ -1769,8 +1778,10 @@ internal fun HeadlessBrowserEngine.createSession(
                         }
                         scheduleIdleReaper()
                         // Only steal active foreground focus for genuine user gestures or active AI interaction.
+                        // Note: the active tab may be displayed through the watch mirror, where
+                        // parent.isHeaded is false, so check the active-overlay id instead.
                         val shouldFocusChild = isUserGesture || parent.activeActionLabel != null
-                        if (shouldFocusChild && parent.isHeaded && activeOverlaySessionId == parent.id) {
+                        if (shouldFocusChild && activeOverlaySessionId == parent.id) {
                             activeOverlaySessionId = childId
                         }
                         if (shouldFocusChild) {
@@ -1806,6 +1817,7 @@ internal fun HeadlessBrowserEngine.createSession(
                                     JSONObject()
                                         .put("level", "warning")
                                         .put("message", "Blocked external app link: ${reqUrl.orEmpty().take(160)}")
+                                        .put("nav", sessionHolder.get()?.pageNavSeq?.get() ?: 0L)
                                         .put("ts", System.currentTimeMillis()),
                                 )
                             }
@@ -1978,6 +1990,8 @@ internal fun HeadlessBrowserEngine.createSession(
                         s.lastSnapshotTree = null
                         s.snapshotEpoch.incrementAndGet()
                         s.clearActionFingerprints()
+                        s.fcpMs = 0L
+                        s.lcpMs = 0L
                         s.lastNetworkEventMs = System.currentTimeMillis()
                         s.loading = true
                         s.progress = 10
@@ -2093,6 +2107,7 @@ internal fun HeadlessBrowserEngine.createSession(
                                 JSONObject()
                                     .put("level", "error")
                                     .put("message", msg)
+                                    .put("nav", s?.pageNavSeq?.get() ?: 0L)
                                     .put("ts", System.currentTimeMillis()),
                             )
                         }
@@ -2335,6 +2350,9 @@ internal fun HeadlessBrowserEngine.navigateToTarget(
             ) {
                 session.profile?.let { p -> runCatching { p.preconnect(target.url) } }
             }
+            // Reset per-document paint timings before loading so stale values never leak.
+            session.fcpMs = 0L
+            session.lcpMs = 0L
             when (target) {
                 is OpenTarget.Url -> {
                     if (headers.isNotEmpty() && (target.url.startsWith("http://", true) || target.url.startsWith("https://", true))) {
@@ -2344,6 +2362,7 @@ internal fun HeadlessBrowserEngine.navigateToTarget(
                     }
                 }
                 is OpenTarget.InlineHtml -> {
+                    synchronized(session.consoleLog) { session.consoleLog.clear() }
                     session.webView.loadDataWithBaseURL(target.baseUrl, target.html, "text/html", "UTF-8", null)
                 }
             }

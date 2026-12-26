@@ -1854,6 +1854,17 @@
       : resolveTarget(opts);
   };
 
+  const isEditableTarget = (node) => {
+    if (!node || node.nodeType !== 1) return false;
+    const tag = (node.tagName || '').toUpperCase();
+    if (tag === 'TEXTAREA') return true;
+    if (tag === 'INPUT') {
+      const t = (node.type || 'text').toLowerCase();
+      return !['button', 'submit', 'reset', 'checkbox', 'radio', 'file', 'image', 'range', 'color', 'hidden'].includes(t);
+    }
+    return Boolean(node.isContentEditable);
+  };
+
   const opType = async (opts) => {
     const hasCoords = Boolean(opts.hasCoords);
     const autoWaitMs = Math.min(Math.max(typeof opts.autoWaitMs === 'number' ? opts.autoWaitMs : 1000, 0), 3000);
@@ -1864,8 +1875,17 @@
       await new Promise((r) => setTimeout(r, 60));
       resolved = findNow();
     }
-    const el = resolved.el;
+    let el = resolved.el;
     if (!el) return { typed: false, reason: resolved.reason, hint: resolved.hint };
+    if (hasCoords && !isEditableTarget(el)) {
+      // Coordinate typing: the point may hit a non-editable wrapper (e.g. MathQuill / canvas
+      // editors keep a hidden textarea as document.activeElement after the click). Prefer the
+      // focused editable control when one is active.
+      const ae = document.activeElement;
+      if (ae && ae !== el && isEditableTarget(ae) && !ae.disabled && ae.getAttribute?.('aria-disabled') !== 'true' && !ae.readOnly) {
+        el = ae;
+      }
+    }
     if (Boolean(el.disabled) || el.getAttribute('aria-disabled') === 'true') {
       return { typed: false, reason: 'element_disabled', tagName: el.tagName || '' };
     }

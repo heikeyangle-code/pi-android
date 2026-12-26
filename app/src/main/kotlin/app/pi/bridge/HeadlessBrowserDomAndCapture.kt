@@ -713,8 +713,10 @@ internal fun HeadlessBrowserEngine.waitRafSettle(session: BrowserSession) {
 }
 
 internal fun HeadlessBrowserEngine.recentConsoleIssues(session: BrowserSession): JSONArray = synchronized(session.consoleLog) {
+    val nav = session.pageNavSeq.get()
     val issues = session.consoleLog
         .filter {
+            if (it.optLong("nav", -1L) != nav) return@filter false
             val lvl = it.optString("level").lowercase()
             lvl == "error" || lvl == "warning"
         }

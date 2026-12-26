@@ -23,6 +23,7 @@ data class BrowserTabSummary(
     val isolatedProfile: Boolean = false,
     val userOpened: Boolean = false,
     val audioMuted: Boolean = false,
+    val userManuallyMuted: Boolean = false,
     val hardware: Boolean = false,
     val width: Int = 1280,
     val height: Int = 800,

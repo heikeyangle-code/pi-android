@@ -737,15 +737,28 @@ object HeadlessBrowserEngine {
         }
     }
 
+    /**
+     * Applies the effective WebView-level mute state (Chromium's own audio sink). Must be called
+     * on the main thread. [audioMuted] tracks the effective state while [userManuallyMuted] keeps
+     * the user's intent so it can be restored whenever the tab becomes visible again.
+     */
+    internal fun applySessionAudioMuteOnMain(session: BrowserSession, muted: Boolean) {
+        session.audioMuted = muted
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.MUTE_AUDIO)) {
+            runCatching { WebViewCompat.setAudioMuted(session.webView, muted) }
+        }
+    }
+
+    private fun isSessionAudible(session: BrowserSession): Boolean =
+        session.isHeaded || session.watchMirrorActive || session.watchMirrorSurface != null
+
     fun toggleAudioMuted(sessionId: String) {
         val s = sessions[sessionId] ?: return
-        if (!WebViewFeature.isFeatureSupported(WebViewFeature.MUTE_AUDIO)) return
         mainHandler.post {
             if (s.destroyed || s.renderProcessGone) return@post
-            val nextMuted = !s.audioMuted
-            s.audioMuted = nextMuted
-            s.userManuallyMuted = nextMuted
-            runCatching { WebViewCompat.setAudioMuted(s.webView, nextMuted) }
+            val nextUserMuted = !s.userManuallyMuted
+            s.userManuallyMuted = nextUserMuted
+            applySessionAudioMuteOnMain(s, if (isSessionAudible(s)) nextUserMuted else true)
             publishUiState()
         }
     }
@@ -878,6 +891,9 @@ object HeadlessBrowserEngine {
             }
         }
         s.watchMirrorTextureView = WeakReference(textureView)
+        // Watch-mirror sessions are visible to the user: honour their audio intent instead of
+        // keeping the headless default mute (which made videos play silently until user takeover).
+        applySessionAudioMuteOnMain(s, s.userManuallyMuted)
 
         fun bindSurface(st: android.graphics.SurfaceTexture) {
             if (s.destroyed || s.renderProcessGone || s.isHeaded) return
@@ -913,6 +929,9 @@ object HeadlessBrowserEngine {
                     if (!s.destroyed) {
                         runCatching { s.virtualDisplay.setSurface(s.imageReader?.surface) }
                     }
+                    if (!s.isHeaded && !s.destroyed) {
+                        applySessionAudioMuteOnMain(s, true)
+                    }
                     runCatching { s.watchMirrorSurface?.release() }
                     s.watchMirrorSurface = null
                     if (!s.isHeaded && !s.destroyed && !s.renderProcessGone) {
@@ -940,6 +959,9 @@ object HeadlessBrowserEngine {
         runCatching { (textureView ?: current)?.surfaceTextureListener = null }
         s.watchMirrorTextureView = null
         s.watchMirrorActive = false
+        if (!s.isHeaded && !s.destroyed) {
+            applySessionAudioMuteOnMain(s, true)
+        }
         if (!s.destroyed && s.virtualDisplay != null) {
             runCatching { s.virtualDisplay.setSurface(s.imageReader?.surface) }
         }
@@ -1004,10 +1026,7 @@ object HeadlessBrowserEngine {
             applyClientHints(this, s.desktopMode, defaultUa)
         }
         wv.setInitialScale(0)
-        if (WebViewFeature.isFeatureSupported(WebViewFeature.MUTE_AUDIO)) {
-            s.audioMuted = s.userManuallyMuted
-            runCatching { WebViewCompat.setAudioMuted(wv, s.audioMuted) }
-        }
+        applySessionAudioMuteOnMain(s, s.userManuallyMuted)
         wv.isFocusable = true
         wv.isFocusableInTouchMode = true
         wv.setOnTouchListener { v, event ->
@@ -1077,10 +1096,8 @@ object HeadlessBrowserEngine {
             useWideViewPort = false
             loadWithOverviewMode = false
         }
-        if (WebViewFeature.isFeatureSupported(WebViewFeature.MUTE_AUDIO)) {
-            s.audioMuted = true
-            runCatching { WebViewCompat.setAudioMuted(wv, true) }
-        }
+        val stillVisible = s.watchMirrorActive || s.watchMirrorSurface != null
+        applySessionAudioMuteOnMain(s, if (stillVisible) s.userManuallyMuted else true)
         val headlessBox = s.headlessContainer
         if (s.hardware && headlessBox != null && s.presentation != null) {
             synchronized(s.readerLock) {
