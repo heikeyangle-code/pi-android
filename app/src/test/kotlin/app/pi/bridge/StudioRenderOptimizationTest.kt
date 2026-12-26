@@ -12,6 +12,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
@@ -85,15 +86,17 @@ class StudioRenderOptimizationTest {
     }
 
     @Test
-    fun `oesFrameSync wakeAll releases blocked waiter`() {
+    fun `oesFrameSync wakeAll releases blocked waiter when cancelled`() {
         val sync = StudioGpuEffects.OesFrameSync()
+        val cancelled = AtomicBoolean(false)
         val done = CountDownLatch(1)
         var result = true
         val waiter = Thread {
-            result = sync.awaitFrameAfter(0L, 5_000L)
+            result = sync.awaitFrameAfter(0L, 5_000L) { cancelled.get() }
             done.countDown()
         }.apply { start() }
         Thread.sleep(20L)
+        cancelled.set(true)
         sync.wakeAll()
         assertTrue(done.await(1_000L, TimeUnit.MILLISECONDS))
         waiter.join(1_000L)
