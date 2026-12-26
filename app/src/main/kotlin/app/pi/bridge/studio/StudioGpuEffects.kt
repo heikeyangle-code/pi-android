@@ -2065,8 +2065,6 @@ ${willChangeRule}${transparentOverlayRules}.pi-hf-clip-hidden{display:none!impor
     } catch(e){}
     return sig;
   }
-  var __piAnimTargets = [];
-  var __piAnimTargetSeen = (typeof WeakSet === 'function') ? new WeakSet() : null;
   function drainDomMutations(records){
     if (!records || records.length === 0) return;
     if (__piSilencingMedia) return;
@@ -2078,12 +2076,6 @@ ${willChangeRule}${transparentOverlayRules}.pi-hf-clip-hidden{display:none!impor
         var curVal = (rec.target && rec.target.getAttribute) ? rec.target.getAttribute(rec.attributeName) : null;
         if (curVal === rec.oldValue) continue;
         effectiveChanges++;
-        if (rec.attributeName === 'style' && rec.target && rec.target.nodeType === 1 && __piAnimTargets.length < 64) {
-          if (!__piAnimTargetSeen || !__piAnimTargetSeen.has(rec.target)) {
-            if (__piAnimTargetSeen) __piAnimTargetSeen.add(rec.target);
-            __piAnimTargets.push(rec.target);
-          }
-        }
       } else if (rec.type === 'characterData') {
         if (rec.target && rec.target.nodeValue === rec.oldValue) continue;
         effectiveChanges++;
@@ -2184,221 +2176,6 @@ ${willChangeRule}${transparentOverlayRules}.pi-hf-clip-hidden{display:none!impor
     } catch(e) {
       return null;
     }
-  }
-  function __piPromoteAnimatedLayers(){
-    try {
-      if (!__piAnimTargets.length) return;
-      var vw = window.innerWidth || 1280, vh = window.innerHeight || 720;
-      var viewportArea = Math.max(1, vw * vh);
-      var promotedArea = 0;
-      for (var i = 0; i < __piAnimTargets.length; i++) {
-        var el = __piAnimTargets[i];
-        if (!el || !el.style || el.__piPromoted) continue;
-        el.__piPromoted = true;
-        var r = el.getBoundingClientRect ? el.getBoundingClientRect() : null;
-        var area = r ? Math.max(0, r.width) * Math.max(0, r.height) : 0;
-        // Promote GSAP-animated transform/opacity elements to compositor layers so their
-        // per-frame style changes composite on the GPU without re-rasterizing the page.
-        // Skip huge elements to bound layer texture memory.
-        if (area > viewportArea * 0.5) continue;
-        if (promotedArea + area > viewportArea * 1.5) continue;
-        promotedArea += area;
-        el.style.willChange = 'transform, opacity';
-      }
-      __piAnimTargets.length = 0;
-    } catch(e) { try { __piAnimTargets.length = 0; } catch(_){} }
-  }
-
-  function __piVidNum(s){ var v = parseFloat(s); return isFinite(v) ? v : 0; }
-  function __piVidColorMatrix(filterStr){
-    var m = [1,0,0,0, 0,1,0,0, 0,0,1,0];
-    var blur = 0;
-    if (!filterStr || filterStr === 'none') return { m: m, blur: 0 };
-    function mul(a, b) {
-      var out = new Array(12);
-      for (var r = 0; r < 3; r++) {
-        for (var c = 0; c < 4; c++) {
-          var v = 0;
-          for (var k = 0; k < 3; k++) v += a[r*4+k] * b[k*4+c];
-          if (c === 3) v += a[r*4+3];
-          out[r*4+c] = v;
-        }
-      }
-      return out;
-    }
-    var re = /([a-z-]+)\s*\(([^)]*)\)/gi, mm;
-    while ((mm = re.exec(filterStr)) !== null) {
-      var fn = mm[1].toLowerCase();
-      var args = mm[2].trim().split(/\s+/);
-      var raw = args.length ? args[0] : '';
-      var pct = raw.indexOf('%') >= 0;
-      var v = parseFloat(raw);
-      if (!isFinite(v)) continue;
-      if (pct) v = v / 100.0;
-      var f = null;
-      if (fn === 'brightness') { f = [v,0,0,0, 0,v,0,0, 0,0,v,0]; }
-      else if (fn === 'contrast') { var c = v; f = [c,0,0,0.5*(1-c), 0,c,0,0.5*(1-c), 0,0,c,0.5*(1-c)]; }
-      else if (fn === 'saturate') { var s2 = v; f = [0.213+0.787*s2, 0.715-0.715*s2, 0.072-0.072*s2, 0, 0.213-0.213*s2, 0.715+0.285*s2, 0.072-0.072*s2, 0, 0.213-0.213*s2, 0.715-0.715*s2, 0.072+0.928*s2, 0]; }
-      else if (fn === 'grayscale') { var a1 = 1 - v; f = [0.2126+0.7874*a1, 0.7152-0.7152*a1, 0.0722-0.0722*a1, 0, 0.2126-0.2126*a1, 0.7152+0.2848*a1, 0.0722-0.0722*a1, 0, 0.2126-0.2126*a1, 0.7152-0.7152*a1, 0.0722+0.9278*a1, 0]; }
-      else if (fn === 'sepia') { var a2 = 1 - v; f = [0.393+0.607*a2, 0.769-0.769*a2, 0.189-0.189*a2, 0, 0.349-0.349*a2, 0.686+0.314*a2, 0.168-0.168*a2, 0, 0.272-0.272*a2, 0.534-0.534*a2, 0.131+0.869*a2, 0]; }
-      else if (fn === 'hue-rotate') {
-        var deg = v;
-        if (raw.indexOf('rad') >= 0) deg = v * 180 / Math.PI;
-        else if (raw.indexOf('turn') >= 0) deg = v * 360;
-        else if (raw.indexOf('grad') >= 0) deg = v * 0.9;
-        var rad = deg * Math.PI / 180.0, cs = Math.cos(rad), sn = Math.sin(rad);
-        f = [0.213+cs*0.787-sn*0.213, 0.715-cs*0.715-sn*0.715, 0.072-cs*0.072+sn*0.928, 0,
-             0.213-cs*0.213+sn*0.143, 0.715+cs*0.285+sn*0.140, 0.072-cs*0.072-sn*0.283, 0,
-             0.213-cs*0.213-sn*0.787, 0.715-cs*0.715+sn*0.715, 0.072+cs*0.928+sn*0.072, 0];
-      }
-      else if (fn === 'invert') { var iv = v; var sl = 1 - 2*iv; f = [sl,0,0,iv, 0,sl,0,iv, 0,0,sl,iv]; }
-      else if (fn === 'blur') { blur += v; continue; }
-      else { continue; }
-      m = mul(f, m);
-    }
-    return { m: m, blur: blur };
-  }
-  function __piVideoFxPayload(){
-    try {
-      var vids = document.querySelectorAll('video');
-      if (!vids || vids.length === 0) return '';
-      var active = null;
-      for (var i = 0; i < vids.length; i++) {
-        var vv = vids[i];
-        if (vv.classList && vv.classList.contains('pi-hf-clip-hidden')) continue;
-        active = vv; break;
-      }
-      if (!active) return '';
-      var canvasW = (typeof __piRenderW === 'number' && __piRenderW > 0) ? __piRenderW : (window.innerWidth || 720);
-      var canvasH = (typeof __piRenderH === 'number' && __piRenderH > 0) ? __piRenderH : (window.innerHeight || 1280);
-      var chain = [];
-      var el = active;
-      while (el && el !== document.documentElement) { chain.unshift(el); el = el.offsetParent; }
-      if (el === document.documentElement) chain.unshift(el);
-      var M = new DOMMatrix();
-      var opacity = 1.0;
-      for (var k = 0; k < chain.length; k++) {
-        var e = chain[k];
-        var cs = window.getComputedStyle(e);
-        var ox = e.offsetLeft || 0, oy = e.offsetTop || 0;
-        var local = new DOMMatrix();
-        local = local.translate(ox, oy);
-        var t = cs.transform;
-        if (t && t !== 'none') {
-          var tm = null;
-          try { tm = new DOMMatrix(t); } catch(_) {}
-          if (tm) {
-            var to = (cs.transformOrigin || '0px 0px').split(/\s+/);
-            var tox = __piVidNum(to[0]);
-            var toy = to.length > 1 ? __piVidNum(to[1]) : tox;
-            local = local.translate(tox, toy).multiply(tm).translate(-tox, -toy);
-          }
-        }
-        M = M.multiply(local);
-        if (e === active) {
-          var sop = (e.style && e.style.opacity) ? parseFloat(e.style.opacity) : 1;
-          if (isFinite(sop)) opacity *= Math.max(0, Math.min(1, sop));
-        } else {
-          var op = parseFloat(cs.opacity);
-          if (isFinite(op)) opacity *= Math.max(0, Math.min(1, op));
-        }
-      }
-      var boxW = active.offsetWidth || canvasW;
-      var boxH = active.offsetHeight || canvasH;
-      var nat = null;
-      if (window.__piVideoNatural && active.id && window.__piVideoNatural[active.id]) nat = window.__piVideoNatural[active.id];
-      var nw = (nat && nat[0] > 0) ? nat[0] : canvasW;
-      var nh = (nat && nat[1] > 0) ? nat[1] : canvasH;
-      var acs = window.getComputedStyle(active);
-      var fit = ((acs.objectFit || 'fill') + '').toLowerCase();
-      var pos = ((acs.objectPosition || '50% 50%') + '').split(/\s+/);
-      function posFrac(p){ if (!p) return 0.5; if (p.indexOf('%') >= 0) return parseFloat(p)/100; var pv = parseFloat(p); return isFinite(pv) ? pv : 0.5; }
-      var px0 = posFrac(pos[0]); var py0 = posFrac(pos[1]);
-      var fitS = Math.min(canvasW / nw, canvasH / nh);
-      var fw = nw * fitS, fh = nh * fitS;
-      var fOffX = (canvasW - fw) / 2, fOffY = (canvasH - fh) / 2;
-      var Minv = M.inverse();
-      var total;
-      if (fit === 'cover' || fit === 'contain' || fit === 'scale-down' || fit === 'none') {
-        var s = 1;
-        if (fit !== 'none') {
-          s = (fit === 'cover') ? Math.max(boxW / nw, boxH / nh) : Math.min(boxW / nw, boxH / nh);
-          if (fit === 'scale-down') s = Math.min(1, s);
-        }
-        var dw = nw * s, dh = nh * s;
-        var ox2 = (boxW - dw) * px0, oy2 = (boxH - dh) * py0;
-        var kk = fitS / s;
-        var localToBase = new DOMMatrix([kk, 0, 0, kk, fOffX - kk * ox2, fOffY - kk * oy2]);
-        total = localToBase.multiply(Minv);
-      } else {
-        var kx = (nw / boxW) * fitS, ky = (nh / boxH) * fitS;
-        var localToBaseFill = new DOMMatrix([kx, 0, 0, ky, fOffX, fOffY]);
-        total = localToBaseFill.multiply(Minv);
-      }
-      var A = total.a;
-      var C = total.c * canvasH / canvasW;
-      var E = total.e / canvasW;
-      var B = total.b * canvasW / canvasH;
-      var D = total.d;
-      var F = total.f / canvasH;
-      var La = Minv.a * canvasW / boxW;
-      var Lc = Minv.c * canvasH / boxW;
-      var Le = Minv.e / boxW;
-      var Lb = Minv.b * canvasW / boxH;
-      var Ld = Minv.d * canvasH / boxH;
-      var Lf = Minv.f / boxH;
-      // clip-path (basic shapes, element-local normalized coords)
-      var clipType = 0, p0 = 0, p1 = 0, p2 = 0, p3 = 0;
-      var cp = (acs.clipPath || 'none') + '';
-      if (cp && cp !== 'none') {
-        function cpLen(s, base) {
-          if (!s) return 0;
-          if (s.indexOf('%') >= 0) return parseFloat(s) / 100.0;
-          var pv = parseFloat(s); return isFinite(pv) ? pv / base : 0;
-        }
-        var mi = /^inset\(([^)]*)\)/i.exec(cp);
-        if (mi) {
-          var iv = mi[1].replace(/round[^)]*/i, '').trim().split(/\s+/);
-          var t1 = cpLen(iv[0], boxH), r1 = cpLen(iv[1] || iv[0], boxW), b1 = cpLen(iv[2] || iv[0], boxH), l1 = cpLen(iv[3] || iv[1] || iv[0], boxW);
-          clipType = 1; p0 = l1; p1 = t1; p2 = 1 - r1; p3 = 1 - b1;
-        } else {
-          var mc = /^circle\(([^)]*)\)/i.exec(cp);
-          var me = /^ellipse\(([^)]*)\)/i.exec(cp);
-          if (mc) {
-            var cv = mc[1].trim();
-            var atParts = cv.split(/\s+at\s+/i);
-            var rr = cpLen((atParts[0] || '50%').trim(), Math.min(boxW, boxH));
-            var cxy = (atParts[1] || '50% 50%').trim().split(/\s+/);
-            var cx = cpLen(cxy[0], boxW), cy = cpLen(cxy[1] || '50%', boxH);
-            clipType = 2; p0 = cx; p1 = cy; p2 = rr * Math.min(boxW, boxH) / boxW; p3 = rr * Math.min(boxW, boxH) / boxH;
-          } else if (me) {
-            var ev = me[1].trim();
-            var eParts = ev.split(/\s+at\s+/i);
-            var rr2 = (eParts[0] || '50% 50%').trim().split(/\s+/);
-            var cxy2 = (eParts[1] || '50% 50%').trim().split(/\s+/);
-            clipType = 2; p0 = cpLen(cxy2[0], boxW); p1 = cpLen(cxy2[1] || '50%', boxH);
-            p2 = cpLen(rr2[0] || '50%', boxW); p3 = cpLen(rr2[1] || rr2[0] || '50%', boxH);
-          }
-        }
-      }
-      var cm = __piVidColorMatrix(acs.filter || 'none');
-      var parts = [A, B, C, D, E, F];
-      for (var ci = 0; ci < 12; ci++) parts.push(cm.m[ci]);
-      parts.push(La, Lb, Lc, Ld, Le, Lf);
-      parts.push(clipType, p0, p1, p2, p3);
-      parts.push(opacity);
-      parts.push(cm.blur || 0);
-      var out = [];
-      for (var pi = 0; pi < parts.length; pi++) {
-        var pv2 = parts[pi];
-        if (!isFinite(pv2)) pv2 = 0;
-        out.push((Math.round(pv2 * 100000) / 100000).toString());
-      }
-      return out.join(',');
-    } catch(e) { return ''; }
-  }
-  function __piAppendVideoFx(sig){
-    try { var p = __piVideoFxPayload(); return p ? (sig + '|V:' + p) : sig; } catch(e) { return sig; }
   }
   window.__piStudioSeek = function(ms, forceRepaint){
     window.__piStudioTimeMs = ms;
@@ -2547,7 +2324,6 @@ ${willChangeRule}${transparentOverlayRules}.pi-hf-clip-hidden{display:none!impor
     __piPaintedOnce = true;
     __piLastClipSig = clipSig;
     __piLastVisualSig = visualSig;
-    __piPromoteAnimatedLayers();
     try { if (document.body) void document.body.offsetHeight; } catch(e){}
     if (__piReportDirtyBand) {
       return __piAppendVideoFx('1:' + computeVisibleVerticalBand());
