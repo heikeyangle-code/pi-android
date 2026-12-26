@@ -899,67 +899,120 @@ object PiStudioEngine {
                         videoMime = resolvedVideoMime,
                     )
                     val hasAudioTracks = ir.audioTracks.isNotEmpty()
-                    val videoTarget = if (hasAudioTracks) {
+                    val directMuxAudioFile: File? = if (hasAudioTracks && StudioDirectHtmlEncoder.canDirectTransmuxSingleAudioTrack(ir)) {
+                        runCatching {
+                            val track = ir.audioTracks[0]
+                            val uri = StudioSmartPlanner.resolveMediaUri(context, baseDir, track.src)
+                            uri.path?.takeIf { uri.scheme == "file" }?.let { File(it) }
+                                ?.takeIf { StudioDirectHtmlEncoder.probeDirectMuxAacFile(it) }
+                        }.getOrNull()
+                    } else {
+                        null
+                    }
+                    val directMuxAudioMaxUs: Long = if (directMuxAudioFile != null) {
+                        val track = ir.audioTracks[0]
+                        val limitMs = listOfNotNull(ir.durationMs, track.outMs, track.durationMs)
+                            .filter { it > 0L }
+                            .minOrNull() ?: ir.durationMs
+                        limitMs * 1000L
+                    } else {
+                        Long.MAX_VALUE
+                    }
+                    val needsSeparateAudioExport = hasAudioTracks && directMuxAudioFile == null
+                    val videoTarget = if (needsSeparateAudioExport) {
                         File(context.cacheDir, "studio_direct_v_${System.nanoTime()}.mp4").also {
                             synchronized(tempFiles) { tempFiles.add(it) }
                         }
                     } else {
                         outFile
                     }
+                    // When audio needs Media3 mixing/effects/re-encoding, run it CONCURRENTLY on a
+                    // background thread while video renders so audio export latency is 100% hidden!
+                    val parallelAudioFile = if (needsSeparateAudioExport) {
+                        File(context.cacheDir, "studio_direct_a_${System.nanoTime()}.m4a").also {
+                            synchronized(tempFiles) { tempFiles.add(it) }
+                        }
+                    } else {
+                        null
+                    }
+                    val parallelAudioErr = AtomicReference<Throwable?>(null)
+                    val parallelAudioThread: Thread? = if (parallelAudioFile != null) {
+                        Thread(
+                            {
+                                try {
+                                    StudioMedia3Pipeline.exportAudioOnlyTrack(
+                                        context = context,
+                                        ir = ir,
+                                        plan = plan,
+                                        baseDir = baseDir,
+                                        outFile = parallelAudioFile,
+                                        job = job,
+                                        progressMin = 87,
+                                        progressMax = 94,
+                                        onRawProgress = {},
+                                    )
+                                } catch (t: Throwable) {
+                                    parallelAudioErr.set(t)
+                                }
+                            },
+                            "PiStudioDirectAudio",
+                        ).apply {
+                            isDaemon = true
+                            start()
+                        }
+                    } else {
+                        null
+                    }
                     val stageTag = when {
                         ir.htmlIsStaticPromotable -> "direct_html_static_1pass"
                         recommendedWorkers > 1 -> "direct_html_pool_${recommendedWorkers}x"
                         else -> "direct_html_atlas_1pass"
                     }
-                    val videoMaxProgress = if (hasAudioTracks) 86 else 95
-                    val outcome = StudioDirectHtmlEncoder.encodeDirect(
-                        context = context,
-                        params = StudioDirectHtmlEncoder.EncodeParams(
-                            html = html,
-                            baseDir = baseDir,
-                            authoredWidth = ir.authoredWidth,
-                            authoredHeight = ir.authoredHeight,
-                            width = ir.width,
-                            height = ir.height,
-                            fps = ir.fps,
-                            durationMs = ir.durationMs,
-                            videoMime = resolvedVideoMime,
-                            bitrateBps = targetBps,
-                            iFrameIntervalSec = ir.iFrameIntervalSec ?: 2.0f,
-                            maxBFrames = ir.maxBFrames,
-                            bgColorArgb = ir.backgroundColorArgb,
-                            staticSingleFrame = ir.htmlIsStaticPromotable,
-                            staticFadeInMs = ir.staticHtmlFadeInMs,
-                            staticFadeOutMs = ir.staticHtmlFadeOutMs,
-                            maxRemoteWorkers = (recommendedWorkers - 1).coerceIn(0, 2),
-                            outputFile = videoTarget,
-                            requestCwd = MediaPathResolver.currentRequestCwd(),
-                            isCancelled = { job.isCancelled },
-                            onProgress = { rendered, total ->
-                                val frac = if (total > 0) rendered.toDouble() / total.toDouble() else 0.0
-                                val pct = (5 + (frac * (videoMaxProgress - 5)).roundToInt()).coerceIn(5, videoMaxProgress)
-                                job.updateProgress(pct, stageTag)
-                            },
-                        ),
-                    )
-                    if (hasAudioTracks) {
-                        val audioFile = File(context.cacheDir, "studio_direct_a_${System.nanoTime()}.m4a").also {
-                            synchronized(tempFiles) { tempFiles.add(it) }
-                        }
-                        StudioMedia3Pipeline.exportAudioOnlyTrack(
+                    val videoMaxProgress = if (needsSeparateAudioExport) 90 else 95
+                    val outcome = try {
+                        StudioDirectHtmlEncoder.encodeDirect(
                             context = context,
-                            ir = ir,
-                            plan = plan,
-                            baseDir = baseDir,
-                            outFile = audioFile,
-                            job = job,
-                            progressMin = 87,
-                            progressMax = 94,
+                            params = StudioDirectHtmlEncoder.EncodeParams(
+                                html = html,
+                                baseDir = baseDir,
+                                authoredWidth = ir.authoredWidth,
+                                authoredHeight = ir.authoredHeight,
+                                width = ir.width,
+                                height = ir.height,
+                                fps = ir.fps,
+                                durationMs = ir.durationMs,
+                                videoMime = resolvedVideoMime,
+                                bitrateBps = targetBps,
+                                iFrameIntervalSec = ir.iFrameIntervalSec ?: 2.0f,
+                                maxBFrames = ir.maxBFrames,
+                                bgColorArgb = ir.backgroundColorArgb,
+                                staticSingleFrame = ir.htmlIsStaticPromotable,
+                                staticFadeInMs = ir.staticHtmlFadeInMs,
+                                staticFadeOutMs = ir.staticHtmlFadeOutMs,
+                                maxRemoteWorkers = (recommendedWorkers - 1).coerceIn(0, 2),
+                                outputFile = videoTarget,
+                                directAudioFile = directMuxAudioFile,
+                                directAudioMaxUs = directMuxAudioMaxUs,
+                                requestCwd = MediaPathResolver.currentRequestCwd(),
+                                isCancelled = { job.isCancelled },
+                                onProgress = { rendered, total ->
+                                    val frac = if (total > 0) rendered.toDouble() / total.toDouble() else 0.0
+                                    val pct = (5 + (frac * (videoMaxProgress - 5)).roundToInt()).coerceIn(5, videoMaxProgress)
+                                    job.updateProgress(pct, stageTag)
+                                },
+                            ),
                         )
+                    } catch (t: Throwable) {
+                        parallelAudioThread?.join(5_000L)
+                        throw t
+                    }
+                    if (parallelAudioThread != null && parallelAudioFile != null) {
+                        parallelAudioThread.join()
+                        parallelAudioErr.get()?.let { throw it }
                         StudioChunkRemuxer.concatMp4Chunks(
                             videoChunks = listOf(videoTarget),
                             outputFile = outFile,
-                            externalAudioFile = audioFile.takeIf { it.isFile && it.length() > 0L },
+                            externalAudioFile = parallelAudioFile.takeIf { it.isFile && it.length() > 0L },
                             fpsHint = ir.fps,
                         )
                     }

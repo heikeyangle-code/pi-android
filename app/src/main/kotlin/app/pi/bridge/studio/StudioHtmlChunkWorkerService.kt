@@ -319,7 +319,7 @@ abstract class StudioHtmlChunkWorkerService(
             settings.allowContentAccess = false
             settings.useWideViewPort = false
             settings.loadWithOverviewMode = false
-            settings.cacheMode = WebSettings.LOAD_NO_CACHE
+            settings.cacheMode = WebSettings.LOAD_DEFAULT
             settings.textZoom = 100
             settings.offscreenPreRaster = true
             setLayerType(View.LAYER_TYPE_NONE, null)
@@ -334,6 +334,9 @@ abstract class StudioHtmlChunkWorkerService(
                         return WebResourceResponse(
                             "text/html",
                             "UTF-8",
+                            200,
+                            "OK",
+                            mapOf("Cache-Control" to "no-store"),
                             ByteArrayInputStream(preparedTileHtml.toByteArray(Charsets.UTF_8)),
                         )
                     }

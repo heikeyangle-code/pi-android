@@ -847,7 +847,8 @@ internal object StudioMedia3Pipeline {
 
     internal fun htmlMayHaveVideoCssEffects(html: String?): Boolean {
         if (html.isNullOrBlank()) return false
-        return VIDEO_TAG_REGEX.containsMatchIn(html) && VIDEO_CSS_EFFECT_HINT_REGEX.containsMatchIn(html)
+        return StudioVideoDomBridge.hasVideoDomVisualStyling(html) ||
+            (VIDEO_TAG_REGEX.containsMatchIn(html) && VIDEO_CSS_EFFECT_HINT_REGEX.containsMatchIn(html))
     }
 
     internal fun canSkipIdentityPresentation(
@@ -926,6 +927,7 @@ internal object StudioMedia3Pipeline {
         job: MediaJobManager.JobHandle,
         progressMin: Int,
         progressMax: Int,
+        onRawProgress: ((Int) -> Unit)? = null,
     ) {
         val audioSeqs = ArrayList<EditedMediaItemSequence>()
         appendAudioTrackSequences(context, ir, baseDir, audioSeqs)
@@ -947,6 +949,7 @@ internal object StudioMedia3Pipeline {
             job = job,
             progressMin = progressMin,
             progressMax = progressMax,
+            onRawProgress = onRawProgress,
         )
     }
 

@@ -7,6 +7,7 @@ import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
+import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.media.MediaMuxer
 import android.opengl.EGL14
@@ -140,6 +141,8 @@ void main() {
         val staticFadeOutMs: Long = 0L,
         val maxRemoteWorkers: Int = 0,
         val outputFile: File,
+        val directAudioFile: File? = null,
+        val directAudioMaxUs: Long = Long.MAX_VALUE,
         val requestCwd: String? = null,
         val isCancelled: () -> Boolean = { false },
         val onProgress: ((renderedFrames: Int, totalFrames: Int) -> Unit)? = null,
@@ -208,6 +211,41 @@ void main() {
         if (ir.durationMs <= 0L || ir.fps !in 1..240) return false
         if (ir.width !in 64..4096 || ir.height !in 64..4096) return false
         return true
+    }
+
+    /**
+     * Pure-JVM check: returns true when a single audio track has zero audio DSP/gain/fade/trim-in/
+     * loop/offset requirements and can therefore be losslessly interleaved straight into the 1-pass
+     * direct [MediaMuxer] (0s audio re-encode, 0 extra temp files, zero generation loss) if the
+     * source container already holds an AAC track.
+     */
+    internal fun canDirectTransmuxSingleAudioTrack(ir: StudioTimelineIr.TimelineIr): Boolean {
+        if (ir.audioTracks.size != 1 || ir.audioEffects.isNotEmpty()) return false
+        val track = ir.audioTracks[0]
+        if (track.loop || track.timelineStartMs != 0L || track.inMs != 0L) return false
+        if (abs(track.volume - 1.0f) > 0.005f) return false
+        if (track.fadeInMs > 0L || track.fadeOutMs > 0L || track.audioEffects.isNotEmpty()) return false
+        return true
+    }
+
+    internal fun probeDirectMuxAacFile(file: File): Boolean {
+        if (!file.isFile || file.length() <= 0L) return false
+        val ext = MediaExtractor()
+        return try {
+            ext.setDataSource(file.absolutePath)
+            for (i in 0 until ext.trackCount) {
+                val fmt = ext.getTrackFormat(i)
+                val mime = fmt.getString(MediaFormat.KEY_MIME).orEmpty()
+                if (mime.equals(MediaFormat.MIMETYPE_AUDIO_AAC, ignoreCase = true) && fmt.containsKey("csd-0")) {
+                    return true
+                }
+            }
+            false
+        } catch (_: Throwable) {
+            false
+        } finally {
+            runCatching { ext.release() }
+        }
     }
 
     internal fun computeTotalFrames(durationMs: Long, fps: Int): Int {
@@ -341,15 +379,86 @@ void main() {
             codec.start()
 
             // 2. Start dedicated high-priority MediaCodec output drain -> MediaMuxer thread
+            //    (with optional 1-pass zero-reencode interleaved AAC audio transmuxing!)
+            var directAudioExtractor: MediaExtractor? = null
+            var directAudioFormat: MediaFormat? = null
+            val directAudioSrc = params.directAudioFile
+            if (directAudioSrc != null && directAudioSrc.isFile && directAudioSrc.length() > 0L) {
+                val ext = MediaExtractor()
+                try {
+                    ext.setDataSource(directAudioSrc.absolutePath)
+                    for (ti in 0 until ext.trackCount) {
+                        val fmt = ext.getTrackFormat(ti)
+                        val mime = fmt.getString(MediaFormat.KEY_MIME).orEmpty()
+                        if (mime.equals(MediaFormat.MIMETYPE_AUDIO_AAC, ignoreCase = true) && fmt.containsKey("csd-0")) {
+                            ext.selectTrack(ti)
+                            directAudioExtractor = ext
+                            directAudioFormat = fmt
+                            break
+                        }
+                    }
+                } catch (_: Throwable) {
+                    // Fall back safely if probe failed unexpectedly
+                }
+                if (directAudioExtractor == null) {
+                    runCatching { ext.release() }
+                }
+            }
             muxer = MediaMuxer(params.outputFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
             val activeCodec = codec
             val activeMuxer = muxer
+            val activeAudioExt = directAudioExtractor
+            val activeAudioFmt = directAudioFormat
+            val maxAudioPtsUs = params.directAudioMaxUs.coerceAtLeast(1_000L)
             drainThread = Thread(
                 {
                     runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO) }
                     val bufInfo = MediaCodec.BufferInfo()
+                    val audioBufInfo = MediaCodec.BufferInfo()
+                    val audioBuf = if (activeAudioExt != null) ByteBuffer.allocateDirect(256 * 1024) else null
                     var videoTrackIdx = -1
+                    var audioTrackIdx = -1
                     var lastPtsUs = -1L
+                    var lastAudioPtsUs = -1L
+                    var audioDone = activeAudioExt == null
+
+                    fun pumpAudioUpTo(limitPtsUs: Long) {
+                        val ext = activeAudioExt ?: return
+                        val buf = audioBuf ?: return
+                        if (audioDone || audioTrackIdx < 0 || !muxerStarted.get()) return
+                        while (!audioDone) {
+                            val sampleTimeUs = ext.sampleTime
+                            if (sampleTimeUs < 0L || sampleTimeUs > maxAudioPtsUs) {
+                                audioDone = true
+                                break
+                            }
+                            if (sampleTimeUs > limitPtsUs) break
+                            buf.clear()
+                            val n = ext.readSampleData(buf, 0)
+                            if (n < 0) {
+                                audioDone = true
+                                break
+                            }
+                            if (n > 0) {
+                                val monoPts = if (sampleTimeUs <= lastAudioPtsUs) lastAudioPtsUs + 1L else sampleTimeUs
+                                lastAudioPtsUs = monoPts
+                                val rawFlags = ext.sampleFlags
+                                var muxFlags = 0
+                                if ((rawFlags and MediaExtractor.SAMPLE_FLAG_SYNC) != 0) {
+                                    muxFlags = muxFlags or MediaCodec.BUFFER_FLAG_KEY_FRAME
+                                }
+                                audioBufInfo.set(0, n, monoPts, muxFlags)
+                                buf.position(0)
+                                buf.limit(n)
+                                activeMuxer.writeSampleData(audioTrackIdx, buf, audioBufInfo)
+                            }
+                            if (!ext.advance()) {
+                                audioDone = true
+                                break
+                            }
+                        }
+                    }
+
                     try {
                         while (true) {
                             val outIdx = activeCodec.dequeueOutputBuffer(bufInfo, 10_000L)
@@ -362,6 +471,9 @@ void main() {
                                         throw IllegalStateException("MediaCodec output format changed twice")
                                     }
                                     videoTrackIdx = activeMuxer.addTrack(activeCodec.outputFormat)
+                                    if (activeAudioFmt != null) {
+                                        audioTrackIdx = activeMuxer.addTrack(activeAudioFmt)
+                                    }
                                     activeMuxer.start()
                                     muxerStarted.set(true)
                                 }
@@ -377,14 +489,20 @@ void main() {
                                         }
                                         lastPtsUs = bufInfo.presentationTimeUs
                                         activeMuxer.writeSampleData(videoTrackIdx, encodedBuf, bufInfo)
+                                        pumpAudioUpTo(lastPtsUs)
                                     }
                                     activeCodec.releaseOutputBuffer(outIdx, false)
-                                    if (isEos) break
+                                    if (isEos) {
+                                        pumpAudioUpTo(maxAudioPtsUs)
+                                        break
+                                    }
                                 }
                             }
                         }
                     } catch (t: Throwable) {
                         drainError.compareAndSet(null, t)
+                    } finally {
+                        runCatching { activeAudioExt?.release() }
                     }
                 },
                 "PiStudioDirectDrain",
@@ -484,13 +602,15 @@ void main() {
             val liveActivity = PiActivityTracker.currentActivity()?.takeIf { !it.isFinishing && !it.isDestroyed }
             val hasLiveActivity = liveActivity != null
             val availBytes = memSnap.effectiveAvailableBytes()
+            val heavyDom = StudioTileAtlas.htmlIsHeavyDom(strippedHtml)
+            val dualRamFloorBytes = if (heavyDom) 1_100L * 1024L * 1024L else 768L * 1024L * 1024L
             val canDualInProcess = !params.staticSingleFrame &&
                 totalFrames >= 120 &&
                 totalFrames > atlasLayout.batchSize &&
                 hasLiveActivity &&
                 params.maxRemoteWorkers >= 1 &&
                 !memSnap.isLowMemory &&
-                (availBytes <= 0L || availBytes >= 1_600L * 1024L * 1024L)
+                (availBytes <= 0L || availBytes >= dualRamFloorBytes)
             val targetLocalLanes = if (canDualInProcess) 2 else 1
 
             val requestedRemote = if (!canDualInProcess && !hasLiveActivity && !params.staticSingleFrame && totalFrames >= 120) {
@@ -540,9 +660,9 @@ void main() {
             fun waitAssetsReady(lane: LocalRenderLane, targetView: WebView) {
                 if (lane.readySignaled.get() || released.get()) return
                 lane.seekBridge.attach(targetView, mainHandler)
-                postMainDelayed(10_000L) {
+                postMainDelayed(28_000L) {
                     if (!lane.readySignaled.get() && !released.get()) {
-                        lane.initError.compareAndSet(null, IllegalStateException("Direct HTML WebView assets timed out after 10s"))
+                        lane.initError.compareAndSet(null, IllegalStateException("Direct HTML WebView assets timed out after 28s"))
                         lane.signalReady()
                     }
                 }
@@ -555,8 +675,8 @@ void main() {
                             lane.signalReady()
                             return
                         }
-                        if (tries >= 260) {
-                            lane.initError.compareAndSet(null, IllegalStateException("Direct HTML WebView assets did not settle within 10s"))
+                        if (tries >= 1200) {
+                            lane.initError.compareAndSet(null, IllegalStateException("Direct HTML WebView assets did not settle within 28s"))
                             lane.signalReady()
                             return
                         }
@@ -630,7 +750,7 @@ void main() {
                             settings.allowContentAccess = false
                             settings.useWideViewPort = false
                             settings.loadWithOverviewMode = false
-                            settings.cacheMode = WebSettings.LOAD_NO_CACHE
+                            settings.cacheMode = WebSettings.LOAD_DEFAULT
                             settings.textZoom = 100
                             settings.offscreenPreRaster = true
                             setLayerType(View.LAYER_TYPE_NONE, null)
@@ -644,6 +764,9 @@ void main() {
                                         return WebResourceResponse(
                                             "text/html",
                                             "UTF-8",
+                                            200,
+                                            "OK",
+                                            mapOf("Cache-Control" to "no-store"),
                                             ByteArrayInputStream(preparedTileHtml.toByteArray(Charsets.UTF_8)),
                                         )
                                     }
@@ -730,8 +853,8 @@ void main() {
 
             // Primary lane 0 is mandatory; optional lane 1 gracefully degrades to 1 lane on any failure.
             val lane0 = localLanes[0]
-            if (!lane0.readyLatch.await(15_000L, TimeUnit.MILLISECONDS)) {
-                throw IllegalStateException("Direct HTML WebView did not become ready within 15s")
+            if (!lane0.readyLatch.await(30_000L, TimeUnit.MILLISECONDS)) {
+                throw IllegalStateException("Direct HTML WebView did not become ready within 30s")
             }
             lane0.initError.get()?.let { throw it }
             if (lane0.webViewRef.get() == null) {

@@ -81,16 +81,19 @@ internal object StudioTileAtlas {
         ) {
             return single
         }
+        // First-principles RAM budgeting: Blink MemoryCache shares decoded images & fonts across
+        // iframes inside the same renderer process, and Android's MemAvailable excludes large
+        // reclaimable page cache. Only downgrade when genuinely tight (<640MB heavy / <1100MB 3x3).
         val canUseSuperAtlas = totalFrames >= 240 &&
             !htmlIsHeavyDom(html) &&
-            (availableRamBytes <= 0L || availableRamBytes >= 2_000L * 1024L * 1024L)
+            (availableRamBytes <= 0L || availableRamBytes >= 1_100L * 1024L * 1024L)
         val frameTierMax = when {
             canUseSuperAtlas -> 9
             totalFrames >= 12 -> 4
             else -> 2
         }
         var effectiveMax = min(maxTiles, min(htmlWebGlMaxTiles(html), frameTierMax))
-        if (availableRamBytes in 1L until 1_200L * 1024L * 1024L && htmlIsHeavyDom(html)) {
+        if (availableRamBytes in 1L until 640L * 1024L * 1024L && htmlIsHeavyDom(html)) {
             effectiveMax = min(effectiveMax, 2)
         }
         val candidates = ArrayList<Pair<Int, Int>>(6)
@@ -178,17 +181,29 @@ internal object StudioTileAtlas {
     }
     return out;
   }
+  function __piPulseAtlasCompositor(){
+    try {
+      var el = document.getElementById('__pi_atlas_nudge');
+      if (!el && document.documentElement) {
+        el = document.createElement('div');
+        el.id = '__pi_atlas_nudge';
+        el.style.cssText = 'position:fixed;left:0;top:0;width:1px;height:1px;pointer-events:none;z-index:2147483647;background:rgba(1,1,1,0.004);transform:translateZ(0);';
+        document.documentElement.appendChild(el);
+      }
+      if (el) el.style.opacity = ((++__piNudgeTick & 1) === 0) ? '0.99' : '1';
+    } catch(_){}
+  }
   window.__piStudioNudgeCompositor = function(){
     try {
-      var el = document.getElementById('__pi_viz_nudge');
-      if (!el) {
-        el = document.createElement('div');
-        el.id = '__pi_viz_nudge';
-        el.style.cssText = 'position:fixed;left:0;top:0;width:1px;height:1px;pointer-events:none;z-index:2147483647;opacity:0.004;background:#000;';
-        document.body.appendChild(el);
+      __piPulseAtlasCompositor();
+      var frames = getFrames();
+      for (var i = 0; i < frames.length; i++) {
+        var cw = frames[i].contentWindow;
+        if (cw && typeof cw.__piStudioNudgeCompositor === 'function') {
+          try { cw.__piStudioNudgeCompositor(); } catch(_){}
+        }
       }
-      __piNudgeTick = (__piNudgeTick + 1) & 1;
-      el.style.transform = __piNudgeTick ? 'translateZ(0) translateY(0.1px)' : 'translateZ(0)';
+      if (document.body) void document.body.offsetHeight;
     } catch(e){}
   };
   window.__piStudioWaitReady = function(){
@@ -315,10 +330,15 @@ internal object StudioTileAtlas {
     if (anyAsync) {
       window.__piStudioSeekPending = 1;
       watchPendingTiles(frames);
+      __piPulseAtlasCompositor();
       return '2';
     }
     window.__piStudioSeekPending = 0;
-    return allUnchanged ? '3' : '1';
+    if (!allUnchanged) {
+      __piPulseAtlasCompositor();
+      return '1';
+    }
+    return '3';
   };
   window.__piStudioSeek = function(ms, forceRepaint){
     var arr = [];

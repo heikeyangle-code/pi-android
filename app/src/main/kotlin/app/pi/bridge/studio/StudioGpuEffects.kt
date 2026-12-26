@@ -115,97 +115,76 @@ uniform sampler2D uOverlay2dSampler;
 uniform mat4 uOverlayMatrix;
 uniform float uOverlayAlpha;
 uniform float uUse2dOverlay;
-uniform vec3 uVideoInvMatA;
-uniform vec3 uVideoInvMatB;
-uniform vec4 uVideoFilterA;
-uniform vec4 uVideoFilterB;
-uniform vec4 uVideoFlags;
-uniform vec3 uBgColor;
+uniform vec4 uVideoInvRow0;
+uniform vec4 uVideoInvRow1;
+uniform vec4 uVideoInvRow2;
+uniform vec4 uVideoClipRect;
+uniform vec4 uVideoColorRow0;
+uniform vec4 uVideoColorRow1;
+uniform vec4 uVideoColorRow2;
+uniform vec4 uVideoBgAndMeta;
+uniform vec4 uVideoTexelAndFlags;
 varying vec2 vTexSamplingCoord;
 
-vec3 applyCssHueRotate(vec3 c, float deg) {
-    float rad = radians(deg);
-    float cs = cos(rad);
-    float sn = sin(rad);
-    vec3 k = vec3(0.213, 0.715, 0.072);
-    float m00 = k.x + cs * (1.0 - k.x) + sn * (-k.x);
-    float m01 = k.y + cs * (-k.y) + sn * (-k.y);
-    float m02 = k.z + cs * (-k.z) + sn * (1.0 - k.z);
-    float m10 = k.x + cs * (-k.x) + sn * 0.143;
-    float m11 = k.y + cs * (1.0 - k.y) + sn * 0.140;
-    float m12 = k.z + cs * (-k.z) + sn * (-0.283);
-    float m20 = k.x + cs * (-k.x) + sn * (-(1.0 - k.x));
-    float m21 = k.y + cs * (-k.y) + sn * k.y;
-    float m22 = k.z + cs * (1.0 - k.z) + sn * k.z;
-    return clamp(vec3(
-        c.r * m00 + c.g * m01 + c.b * m02,
-        c.r * m10 + c.g * m11 + c.b * m12,
-        c.r * m20 + c.g * m21 + c.b * m22
-    ), 0.0, 1.0);
+vec3 sampleVideoColor(vec2 uv, float blurPx, vec2 texel) {
+    if (blurPx < 0.25) {
+        return texture2D(uTexSampler, uv).rgb;
+    }
+    vec2 r = texel * blurPx;
+    vec2 rA = r * 0.7;
+    vec3 sum = texture2D(uTexSampler, uv).rgb * 0.25;
+    sum += texture2D(uTexSampler, clamp(uv + vec2(rA.x, 0.0), 0.0, 1.0)).rgb * 0.125;
+    sum += texture2D(uTexSampler, clamp(uv - vec2(rA.x, 0.0), 0.0, 1.0)).rgb * 0.125;
+    sum += texture2D(uTexSampler, clamp(uv + vec2(0.0, rA.y), 0.0, 1.0)).rgb * 0.125;
+    sum += texture2D(uTexSampler, clamp(uv - vec2(0.0, rA.y), 0.0, 1.0)).rgb * 0.125;
+    sum += texture2D(uTexSampler, clamp(uv + vec2(r.x, r.y), 0.0, 1.0)).rgb * 0.0625;
+    sum += texture2D(uTexSampler, clamp(uv + vec2(-r.x, r.y), 0.0, 1.0)).rgb * 0.0625;
+    sum += texture2D(uTexSampler, clamp(uv + vec2(r.x, -r.y), 0.0, 1.0)).rgb * 0.0625;
+    sum += texture2D(uTexSampler, clamp(uv + vec2(-r.x, -r.y), 0.0, 1.0)).rgb * 0.0625;
+    return sum;
 }
 
 void main() {
     vec4 base;
-    if (uVideoFlags.x < 0.5 && uVideoFlags.y < 0.5 && uVideoFlags.z > 0.999) {
+    if (uVideoTexelAndFlags.z < 0.5 && uVideoTexelAndFlags.w < 0.5 && uVideoInvRow1.w < 0.25) {
         base = texture2D(uTexSampler, vTexSamplingCoord);
     } else {
-        vec2 cssUv = vec2(vTexSamplingCoord.x, 1.0 - vTexSamplingCoord.y);
-        vec2 srcCss = (uVideoFlags.x > 0.5)
-            ? vec2(
-                uVideoInvMatA.x * cssUv.x + uVideoInvMatA.y * cssUv.y + uVideoInvMatA.z,
-                uVideoInvMatB.x * cssUv.x + uVideoInvMatB.y * cssUv.y + uVideoInvMatB.z
-            )
-            : cssUv;
-        if (srcCss.x < 0.0 || srcCss.x > 1.0 || srcCss.y < 0.0 || srcCss.y > 1.0) {
-            base = vec4(uBgColor, 1.0);
+        vec2 domUv = vec2(vTexSamplingCoord.x, 1.0 - vTexSamplingCoord.y);
+        float clipAlpha;
+        if (uVideoInvRow2.w > 0.0001) {
+            float aspect = uVideoBgAndMeta.a;
+            vec2 cMin = vec2(uVideoClipRect.x * aspect, uVideoClipRect.y);
+            vec2 cMax = vec2(uVideoClipRect.z * aspect, uVideoClipRect.w);
+            vec2 halfSz = max((cMax - cMin) * 0.5, vec2(0.0001));
+            vec2 center = (cMin + cMax) * 0.5;
+            float rad = min(uVideoInvRow2.w, min(halfSz.x, halfSz.y));
+            vec2 q = abs(vec2(domUv.x * aspect, domUv.y) - center) - (halfSz - vec2(rad));
+            float dist = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - rad;
+            clipAlpha = clamp(0.5 - dist / max(uVideoTexelAndFlags.y, 0.0001), 0.0, 1.0);
         } else {
-            vec2 srcGl = vec2(srcCss.x, 1.0 - srcCss.y);
-            float blurNorm = uVideoFilterB.w;
-            if (blurNorm > 0.0004) {
-                vec2 r = vec2(blurNorm, blurNorm * uVideoFlags.w);
-                vec4 acc = texture2D(uTexSampler, clamp(srcGl, 0.0, 1.0)) * 0.24;
-                acc += texture2D(uTexSampler, clamp(srcGl + vec2(r.x, 0.0), 0.0, 1.0)) * 0.11;
-                acc += texture2D(uTexSampler, clamp(srcGl - vec2(r.x, 0.0), 0.0, 1.0)) * 0.11;
-                acc += texture2D(uTexSampler, clamp(srcGl + vec2(0.0, r.y), 0.0, 1.0)) * 0.11;
-                acc += texture2D(uTexSampler, clamp(srcGl - vec2(0.0, r.y), 0.0, 1.0)) * 0.11;
-                vec2 d = r * 0.7071;
-                acc += texture2D(uTexSampler, clamp(srcGl + vec2(d.x, d.y), 0.0, 1.0)) * 0.08;
-                acc += texture2D(uTexSampler, clamp(srcGl + vec2(-d.x, d.y), 0.0, 1.0)) * 0.08;
-                acc += texture2D(uTexSampler, clamp(srcGl + vec2(d.x, -d.y), 0.0, 1.0)) * 0.08;
-                acc += texture2D(uTexSampler, clamp(srcGl + vec2(-d.x, -d.y), 0.0, 1.0)) * 0.08;
-                base = acc;
-            } else {
-                base = texture2D(uTexSampler, srcGl);
+            clipAlpha = step(uVideoClipRect.x, domUv.x) * step(domUv.x, uVideoClipRect.z) *
+                        step(uVideoClipRect.y, domUv.y) * step(domUv.y, uVideoClipRect.w);
+        }
+        vec3 p = vec3(domUv, 1.0);
+        vec3 srcH = vec3(dot(uVideoInvRow0.xyz, p), dot(uVideoInvRow1.xyz, p), dot(uVideoInvRow2.xyz, p));
+        float validW = step(0.0001, srcH.z);
+        vec2 vidDomUv = srcH.xy / max(srcH.z, 0.0001);
+        float inBounds = validW * step(0.0, vidDomUv.x) * step(vidDomUv.x, 1.0) *
+                         step(0.0, vidDomUv.y) * step(vidDomUv.y, 1.0);
+        float visAlpha = clamp(uVideoInvRow0.w, 0.0, 1.0) * clipAlpha * inBounds;
+        if (visAlpha > 0.0005) {
+            vec2 vidTexUv = vec2(vidDomUv.x, 1.0 - vidDomUv.y);
+            vec3 rgb = sampleVideoColor(clamp(vidTexUv, 0.0, 1.0), uVideoInvRow1.w, uVideoTexelAndFlags.xy);
+            if (uVideoTexelAndFlags.w > 0.5) {
+                rgb = clamp(vec3(
+                    dot(uVideoColorRow0.rgb, rgb) + uVideoColorRow0.a,
+                    dot(uVideoColorRow1.rgb, rgb) + uVideoColorRow1.a,
+                    dot(uVideoColorRow2.rgb, rgb) + uVideoColorRow2.a
+                ), 0.0, 1.0);
             }
-            if (uVideoFlags.y > 0.5) {
-                vec3 col = base.rgb;
-                col = clamp(col * uVideoFilterA.x, 0.0, 1.0);
-                col = clamp((col - 0.5) * uVideoFilterA.y + 0.5, 0.0, 1.0);
-                float luma = dot(col, vec3(0.2126, 0.7152, 0.0722));
-                col = clamp(mix(vec3(luma), col, uVideoFilterA.z), 0.0, 1.0);
-                if (uVideoFilterA.w > 0.001) {
-                    float gl = dot(col, vec3(0.2126, 0.7152, 0.0722));
-                    col = mix(col, vec3(gl), clamp(uVideoFilterA.w, 0.0, 1.0));
-                }
-                if (uVideoFilterB.x > 0.001) {
-                    vec3 sepCol = clamp(vec3(
-                        dot(col, vec3(0.393, 0.769, 0.189)),
-                        dot(col, vec3(0.349, 0.686, 0.168)),
-                        dot(col, vec3(0.272, 0.534, 0.131))
-                    ), 0.0, 1.0);
-                    col = mix(col, sepCol, clamp(uVideoFilterB.x, 0.0, 1.0));
-                }
-                if (abs(uVideoFilterB.y) > 0.05) {
-                    col = applyCssHueRotate(col, uVideoFilterB.y);
-                }
-                if (uVideoFilterB.z > 0.001) {
-                    col = mix(col, 1.0 - col, clamp(uVideoFilterB.z, 0.0, 1.0));
-                }
-                base.rgb = col;
-            }
-            if (uVideoFlags.z < 0.999) {
-                base.rgb = mix(uBgColor, base.rgb, clamp(uVideoFlags.z, 0.0, 1.0));
-            }
+            base = vec4(mix(uVideoBgAndMeta.rgb, rgb, visAlpha), 1.0);
+        } else {
+            base = vec4(uVideoBgAndMeta.rgb, 1.0);
         }
     }
     vec4 ov;
@@ -777,7 +756,7 @@ void main() {
             val anchorSeq: AtomicLong,
             val jsLatch: CountDownLatch,
             val unchanged: AtomicBoolean,
-            val videoEffect: AtomicReference<VideoDomEffect>,
+            val videoEffect: AtomicReference<StudioVideoDomBridge.VideoGpuTransformState>,
             val frameError: AtomicReference<Throwable?>,
         )
 
@@ -842,11 +821,12 @@ void main() {
                 private var adpfSession: StudioHardwareOptimizer.BoostSession? = null
                 private var pendingPrefetch: InFlightSeek? = null
                 private val cadencePredictor = AdaptiveCadencePredictor(exactPtsTable)
-                private var currentVideoEffect: VideoDomEffect = VideoDomEffect.IDENTITY
-                private val bgColorRgb = floatArrayOf(
+                private var currentVideoEffect: StudioVideoDomBridge.VideoGpuTransformState = StudioVideoDomBridge.VideoGpuTransformState.IDENTITY
+                private val bgRgbNorm = floatArrayOf(
                     Color.red(bgColorArgb) / 255f,
                     Color.green(bgColorArgb) / 255f,
                     Color.blue(bgColorArgb) / 255f,
+                    1f,
                 )
                 private var useBitmapAlphaOverlay = false
                 private var initialized = false
@@ -1021,10 +1001,10 @@ void main() {
                                     signalReady()
                                     return
                                 }
-                                if (tries >= 240) {
+                                if (tries >= 625) {
                                     loadError.compareAndSet(
                                         null,
-                                        IllegalStateException("WebView assets/fonts/buildReady did not settle within 10s"),
+                                        IllegalStateException("WebView assets/fonts/buildReady did not settle within 25s"),
                                     )
                                     signalReady()
                                     return
@@ -1061,7 +1041,7 @@ void main() {
                             settings.allowContentAccess = false
                             settings.useWideViewPort = false
                             settings.loadWithOverviewMode = false
-                            settings.cacheMode = WebSettings.LOAD_NO_CACHE
+                            settings.cacheMode = WebSettings.LOAD_DEFAULT
                             settings.textZoom = 100
                             settings.offscreenPreRaster = true
                             setLayerType(
@@ -1357,7 +1337,7 @@ void main() {
                         loadActualLatch.await(5, TimeUnit.SECONDS)
                     }
 
-                    val loaded = readyLatch.await(15, TimeUnit.SECONDS)
+                    val loaded = readyLatch.await(30, TimeUnit.SECONDS)
                     if (!loaded) {
                         releaseWebViewOnMain()
                         throw VideoFrameProcessingException("WebViewOesCompositeEffect init timed out (15s)")
@@ -1467,7 +1447,7 @@ void main() {
                         anchorSeq = AtomicLong(oesSync.currentSeq()),
                         jsLatch = CountDownLatch(1),
                         unchanged = AtomicBoolean(false),
-                        videoEffect = AtomicReference(VideoDomEffect.IDENTITY),
+                        videoEffect = AtomicReference(StudioVideoDomBridge.VideoGpuTransformState.IDENTITY),
                         frameError = AtomicReference<Throwable?>(null),
                     )
                     val wv = webViewRef.get()
@@ -1695,8 +1675,15 @@ void main() {
                             opProg.setFloatUniform("uOverlayAlpha", alpha)
                             opProg.bindAttributesAndUniforms()
                         } else {
-                            val vfx = currentVideoEffect
+                            val vt = currentVideoEffect
                             val videoAspect = renderW.toFloat() / renderH.coerceAtLeast(1).toFloat()
+                            bgRgbNorm[3] = videoAspect
+                            val texelAndFlags = floatArrayOf(
+                                1f / renderW.coerceAtLeast(1).toFloat(),
+                                1f / renderH.coerceAtLeast(1).toFloat(),
+                                if (vt.hasTransformOrClip) 1f else 0f,
+                                if (vt.hasColorFilter) 1f else 0f,
+                            )
                             program.use()
                             program.setSamplerTexIdUniform("uTexSampler", inputTexId, 0)
                             program.setSamplerTexIdUniform("uOverlaySampler", oesTexId, 1)
@@ -1704,20 +1691,15 @@ void main() {
                             program.setFloatsUniform("uOverlayMatrix", stMatrix)
                             program.setFloatUniform("uOverlayAlpha", alpha)
                             program.setFloatUniform("uUse2dOverlay", if (useBitmapAlphaOverlay) 1f else 0f)
-                            program.setFloatsUniform("uVideoInvMatA", floatArrayOf(vfx.invA, vfx.invC, vfx.invE))
-                            program.setFloatsUniform("uVideoInvMatB", floatArrayOf(vfx.invB, vfx.invD, vfx.invF))
-                            program.setFloatsUniform("uVideoFilterA", floatArrayOf(vfx.brightness, vfx.contrast, vfx.saturate, vfx.grayscale))
-                            program.setFloatsUniform("uVideoFilterB", floatArrayOf(vfx.sepia, vfx.hueRotateDeg, vfx.invert, vfx.blurNormX))
-                            program.setFloatsUniform(
-                                "uVideoFlags",
-                                floatArrayOf(
-                                    if (vfx.hasTransform) 1f else 0f,
-                                    if (vfx.hasFilter) 1f else 0f,
-                                    vfx.opacity,
-                                    videoAspect,
-                                ),
-                            )
-                            program.setFloatsUniform("uBgColor", bgColorRgb)
+                            program.setFloatsUniform("uVideoInvRow0", vt.invRow0)
+                            program.setFloatsUniform("uVideoInvRow1", vt.invRow1)
+                            program.setFloatsUniform("uVideoInvRow2", vt.invRow2)
+                            program.setFloatsUniform("uVideoClipRect", vt.clipRect)
+                            program.setFloatsUniform("uVideoColorRow0", vt.colorRow0)
+                            program.setFloatsUniform("uVideoColorRow1", vt.colorRow1)
+                            program.setFloatsUniform("uVideoColorRow2", vt.colorRow2)
+                            program.setFloatsUniform("uVideoBgAndMeta", bgRgbNorm)
+                            program.setFloatsUniform("uVideoTexelAndFlags", texelAndFlags)
                             program.bindAttributesAndUniforms()
                         }
                         GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
@@ -1726,10 +1708,10 @@ void main() {
                         throw VideoFrameProcessingException("WebViewOesCompositeEffect draw failed: ${err.message}", err)
                     }
 
-                    // Exact-PTS + Adaptive Cadence Async Overlap: works in BOTH zero-copy OES AND
-                    // ping-pong double-buffered bitmap mode! Immediately kicks off Chromium rendering
-                    // for frame i+1 while the GPU/VPU encodes frame i and decodes video frame i+1.
-                    if (transparentBackground && !staticSinglePaint && !released.get()) {
+                    // Exact-PTS + Adaptive Cadence Async Overlap for zero-copy hardware OES overlays:
+                    // overlaps Chromium GPU rendering for frame i+1 with VPU encode(i) / decode(i+1)
+                    // without saturating the Android Main Thread in software bitmap fallback mode.
+                    if (!useBitmapAlphaOverlay && transparentBackground && !staticSinglePaint && !released.get()) {
                         GLES20.glFlush()
                         val nextPts = cadencePredictor.predictNextMs(globalMsExact)
                         if (nextPts != null && nextPts > globalMsExact + 0.5) {
@@ -1823,85 +1805,6 @@ void main() {
      * Per-frame GPU transform + CSS filter state extracted from `<video>` and its ancestor
      * wrappers inside WebView, applied zero-copy inside [OES_COMPOSITE_FRAG_SHADER].
      */
-    internal data class VideoDomEffect(
-        val invA: Float = 1f,
-        val invC: Float = 0f,
-        val invE: Float = 0f,
-        val invB: Float = 0f,
-        val invD: Float = 1f,
-        val invF: Float = 0f,
-        val opacity: Float = 1f,
-        val brightness: Float = 1f,
-        val contrast: Float = 1f,
-        val saturate: Float = 1f,
-        val grayscale: Float = 0f,
-        val sepia: Float = 0f,
-        val hueRotateDeg: Float = 0f,
-        val invert: Float = 0f,
-        val blurNormX: Float = 0f,
-        val hasTransform: Boolean = false,
-        val hasFilter: Boolean = false,
-    ) {
-        companion object {
-            val IDENTITY = VideoDomEffect()
-
-            fun parsePayload(raw: String?): VideoDomEffect {
-                val trimmed = raw?.trim().orEmpty()
-                if (trimmed.isEmpty() || trimmed == "I") return IDENTITY
-                val p = trimmed.split(',')
-                if (p.size < 15) return IDENTITY
-                fun f(idx: Int, def: Float): Float {
-                    val v = p[idx].toFloatOrNull() ?: def
-                    return if (v.isFinite()) v else def
-                }
-                val ia = f(0, 1f)
-                val ic = f(1, 0f)
-                val ie = f(2, 0f)
-                val ib = f(3, 0f)
-                val id = f(4, 1f)
-                val if_ = f(5, 0f)
-                val op = f(6, 1f).coerceIn(0f, 1f)
-                val br = f(7, 1f).coerceIn(0f, 8f)
-                val ct = f(8, 1f).coerceIn(0f, 8f)
-                val sat = f(9, 1f).coerceIn(0f, 8f)
-                val gray = f(10, 0f).coerceIn(0f, 1f)
-                val sep = f(11, 0f).coerceIn(0f, 1f)
-                val hue = f(12, 0f)
-                val inv = f(13, 0f).coerceIn(0f, 1f)
-                val blur = f(14, 0f).coerceIn(0f, 0.08f)
-                val hasTx = abs(ia - 1f) > 1e-4f || abs(ic) > 1e-4f || abs(ie) > 1e-4f ||
-                    abs(ib) > 1e-4f || abs(id - 1f) > 1e-4f || abs(if_) > 1e-4f
-                val hasFlt = abs(br - 1f) > 1e-3f || abs(ct - 1f) > 1e-3f || abs(sat - 1f) > 1e-3f ||
-                    gray > 1e-3f || sep > 1e-3f || abs(hue) > 0.05f || inv > 1e-3f || blur > 0.0004f
-                if (!hasTx && !hasFlt && op > 0.999f) return IDENTITY
-                return VideoDomEffect(
-                    invA = ia,
-                    invC = ic,
-                    invE = ie,
-                    invB = ib,
-                    invD = id,
-                    invF = if_,
-                    opacity = op,
-                    brightness = br,
-                    contrast = ct,
-                    saturate = sat,
-                    grayscale = gray,
-                    sepia = sep,
-                    hueRotateDeg = hue,
-                    invert = inv,
-                    blurNormX = blur,
-                    hasTransform = hasTx,
-                    hasFilter = hasFlt,
-                )
-            }
-        }
-    }
-
-    /**
-     * Exact-PTS lookahead with automatic 3-miss circuit breaker falling back to exponentially
-     * smoothed real frame-cadence prediction. Prevents double-render thrashing on multi-clip
-     * timelines where Media3 spliced PTS offsets diverge from raw MediaExtractor packet headers.
-     */
     internal class AdaptiveCadencePredictor(
         private val exactTable: StudioPtsLookahead.PtsTable?,
     ) {
@@ -1974,7 +1877,7 @@ void main() {
         val statusCode: Int,
         val bandTop: Int,
         val bandBottom: Int,
-        val videoEffect: VideoDomEffect = VideoDomEffect.IDENTITY,
+        val videoEffect: StudioVideoDomBridge.VideoGpuTransformState = StudioVideoDomBridge.VideoGpuTransformState.IDENTITY,
     )
 
     internal fun parseSeekFrameDirective(rawEvalResult: String?, totalHeight: Int): SeekFrameDirective {
@@ -1983,9 +1886,9 @@ void main() {
         val vMarker = cleaned.indexOf("|V:")
         val head = if (vMarker >= 0) cleaned.substring(0, vMarker) else cleaned
         val vfx = if (vMarker >= 0) {
-            VideoDomEffect.parsePayload(cleaned.substring(vMarker + 3))
+            StudioVideoDomBridge.parseVideoTransformPayload(cleaned.substring(vMarker + 3), totalHeight)
         } else {
-            VideoDomEffect.IDENTITY
+            StudioVideoDomBridge.VideoGpuTransformState.IDENTITY
         }
         if (!head.contains(':')) {
             val code = head.toIntOrNull() ?: 1
@@ -2088,6 +1991,7 @@ ${willChangeRule}${transparentOverlayRules}.pi-hf-clip-hidden{display:none!impor
   var __piReportDirtyBand = $reportDirtyBandFlag;
   var __piAuthoredW = ${authoredW.coerceAtLeast(1)};
   var __piAuthoredH = ${authoredH.coerceAtLeast(1)};
+  var __piRenderW = ${renderW.coerceAtLeast(1)};
   var __piRenderH = $renderH;
   var __piVideoCacheEls = null;
   var __piVideoCacheRev = -1;
@@ -2096,6 +2000,12 @@ ${willChangeRule}${transparentOverlayRules}.pi-hf-clip-hidden{display:none!impor
   var __piLastVisualSig = null;
   var __piDomRev = 0;
   var __piChildListRev = 0;
+  var __piClipStructRev = 0;
+  var __piSyncingClips = false;
+  var __piTimedClipCacheRev = -1;
+  var __piTimedClipCache = null;
+  var __piPureVideoCacheRev = -1;
+  var __piPureVideoSet = (typeof WeakSet === 'function') ? new WeakSet() : null;
   var __piDomObserver = null;
   var __piObserverLightMode = false;
   var __piBandCacheEls = null;
@@ -2200,6 +2110,19 @@ ${willChangeRule}${transparentOverlayRules}.pi-hf-clip-hidden{display:none!impor
     if (__piDecodedImgs) p.then(function(){ try { if (im.complete && im.naturalWidth > 0) __piDecodedImgs.add(im); } catch(_){} });
     return p;
   }
+  function __piPulseCompositor(){
+    try {
+      if (__piReportDirtyBand || window !== window.top) return;
+      var el = document.getElementById('__pi_viz_nudge');
+      if (!el && document.documentElement) {
+        el = document.createElement('div');
+        el.id = '__pi_viz_nudge';
+        el.style.cssText = 'position:fixed;left:0;top:0;width:1px;height:1px;pointer-events:none;z-index:2147483647;background:rgba(1,1,1,0.004);transform:translateZ(0);';
+        document.documentElement.appendChild(el);
+      }
+      if (el) el.style.opacity = ((++__piNudgeTick & 1) === 0) ? '0.99' : '1';
+    } catch(_){}
+  }
   window.__piStudioNudgeCompositor = function(){
     try {
       var el = document.getElementById('__pi_viz_nudge');
@@ -2271,47 +2194,134 @@ ${willChangeRule}${transparentOverlayRules}.pi-hf-clip-hidden{display:none!impor
     var v = parseFloat(s);
     return isNaN(v) ? null : v;
   }
+  function rebuildTimedClipCache(){
+    var root = document.querySelector('[data-composition-id]');
+    var totalDur = root ? parseSec(root.getAttribute('data-duration')) : null;
+    var nodes = document.querySelectorAll('.clip[data-start], [data-clip-id][data-start], [data-scene-id][data-start], [data-start][data-duration]');
+    var list = [];
+    for (var i = 0; i < nodes.length; i++) {
+      var el = nodes[i];
+      if (el === root || el.hasAttribute('data-composition-id')) continue;
+      var startSec = parseSec(el.getAttribute('data-start'));
+      if (startSec === null) startSec = 0;
+      var durSec = parseSec(el.getAttribute('data-duration'));
+      var endSec = parseSec(el.getAttribute('data-end'));
+      if (endSec === null && durSec !== null) endSec = startSec + durSec;
+      list.push({ el: el, startSec: startSec, endSec: endSec });
+    }
+    __piTimedClipCache = { totalDur: totalDur, list: list };
+    __piTimedClipCacheRev = __piClipStructRev;
+  }
   function syncTimedClips(sec){
     var sig = '';
     try {
-      var nodes = document.querySelectorAll('.clip[data-start], [data-clip-id][data-start], [data-scene-id][data-start], [data-start][data-duration]');
-      if (!nodes || nodes.length === 0) return '';
-      var root = document.querySelector('[data-composition-id]');
-      var totalDur = root ? parseSec(root.getAttribute('data-duration')) : null;
-      var activeCount = 0;
-      var entries = [];
-      for (var i = 0; i < nodes.length; i++) {
-        var el = nodes[i];
-        if (el === root || el.hasAttribute('data-composition-id')) continue;
-        var startSec = parseSec(el.getAttribute('data-start'));
-        if (startSec === null) startSec = 0;
-        var durSec = parseSec(el.getAttribute('data-duration'));
-        var endSec = parseSec(el.getAttribute('data-end'));
-        if (endSec === null && durSec !== null) endSec = startSec + durSec;
-        var active = (sec >= startSec - 0.0005) && (endSec === null || sec < endSec - 0.0005);
-        if (active) activeCount++;
-        entries.push({ el: el, startSec: startSec, endSec: endSec, active: active });
+      if (__piDomObserver) drainDomMutations(__piDomObserver.takeRecords());
+      if (!__piTimedClipCache || __piTimedClipCacheRev !== __piClipStructRev) {
+        rebuildTimedClipCache();
       }
-      if (activeCount === 0 && entries.length > 0 && totalDur !== null && sec >= totalDur - 0.05) {
-        for (var j = 0; j < entries.length; j++) {
-          var e = entries[j];
+      var list = __piTimedClipCache.list;
+      if (!list || list.length === 0) return '';
+      var totalDur = __piTimedClipCache.totalDur;
+      var activeCount = 0;
+      var actives = new Array(list.length);
+      for (var i = 0; i < list.length; i++) {
+        var entry = list[i];
+        var active = (sec >= entry.startSec - 0.0005) && (entry.endSec === null || sec < entry.endSec - 0.0005);
+        actives[i] = active;
+        if (active) activeCount++;
+      }
+      if (activeCount === 0 && totalDur !== null && sec >= totalDur - 0.05) {
+        for (var j = 0; j < list.length; j++) {
+          var e = list[j];
           if (e.endSec !== null && Math.abs(e.endSec - totalDur) < 0.05) {
-            e.active = true;
+            actives[j] = true;
           }
         }
       }
-      for (var k = 0; k < entries.length; k++) {
-        var item = entries[k];
-        sig += item.active ? '1' : '0';
-        var isHidden = item.el.classList.contains('pi-hf-clip-hidden');
-        if (item.active && isHidden) {
-          item.el.classList.remove('pi-hf-clip-hidden');
-        } else if (!item.active && !isHidden) {
-          item.el.classList.add('pi-hf-clip-hidden');
+      __piSyncingClips = true;
+      try {
+        for (var k = 0; k < list.length; k++) {
+          var el = list[k].el;
+          var act = actives[k];
+          sig += act ? '1' : '0';
+          var isHidden = el.classList.contains('pi-hf-clip-hidden');
+          if (act && isHidden) {
+            el.classList.remove('pi-hf-clip-hidden');
+          } else if (!act && !isHidden) {
+            el.classList.add('pi-hf-clip-hidden');
+          }
         }
+      } finally {
+        __piSyncingClips = false;
       }
     } catch(e){}
     return sig;
+  }
+  function hasOwnVisiblePaint(el){
+    try {
+      var tag = el.tagName;
+      if (tag === 'IMG' || tag === 'SVG' || tag === 'CANVAS' || tag === 'HR' || tag === 'INPUT' || tag === 'BUTTON' || tag === 'TABLE') return true;
+      var cs = window.getComputedStyle(el);
+      if (!cs) return false;
+      if (parseFloat(cs.borderTopWidth) > 0 || parseFloat(cs.borderBottomWidth) > 0 || parseFloat(cs.borderLeftWidth) > 0 || parseFloat(cs.borderRightWidth) > 0) return true;
+      if (cs.boxShadow && cs.boxShadow !== 'none') return true;
+      var bg = cs.backgroundColor;
+      if (bg && bg !== 'rgba(0, 0, 0, 0)' && bg !== 'transparent') return true;
+      if (cs.backgroundImage && cs.backgroundImage !== 'none') return true;
+      var bef = window.getComputedStyle(el, '::before');
+      var aft = window.getComputedStyle(el, '::after');
+      if ((bef && bef.content && bef.content !== 'none' && bef.content !== 'normal') || (aft && aft.content && aft.content !== 'none' && aft.content !== 'normal')) return true;
+      for (var c = el.firstChild; c; c = c.nextSibling) {
+        if (c.nodeType === 3 && c.nodeValue && c.nodeValue.trim().length > 0) return true;
+      }
+      return false;
+    } catch(e) {
+      return true;
+    }
+  }
+  function isSubtreePureVideo(el, set){
+    if (!el || el.nodeType !== 1) return true;
+    var tag = el.tagName;
+    if (tag === 'VIDEO' || tag === 'AUDIO' || tag === 'SOURCE' || tag === 'SCRIPT' || tag === 'STYLE') return true;
+    if (set && set.has(el)) return true;
+    if (hasOwnVisiblePaint(el)) return false;
+    for (var ch = el.firstChild; ch; ch = ch.nextSibling) {
+      if (ch.nodeType === 3) {
+        if (ch.nodeValue && ch.nodeValue.trim().length > 0) return false;
+      } else if (ch.nodeType === 1) {
+        if (!isSubtreePureVideo(ch, set)) return false;
+      }
+    }
+    return true;
+  }
+  function rebuildPureVideoNodes(){
+    var set = (typeof WeakSet === 'function') ? new WeakSet() : null;
+    __piPureVideoSet = set;
+    __piPureVideoCacheRev = __piChildListRev + __piClipStructRev * 1048576;
+    if (!__piTransparentBg || !set) return;
+    try {
+      var vids = document.querySelectorAll('video');
+      for (var i = 0; i < vids.length; i++) {
+        var v = vids[i];
+        set.add(v);
+        var cur = v.parentElement;
+        while (cur && cur !== document.body && cur !== document.documentElement) {
+          if (set.has(cur)) break;
+          if (!isSubtreePureVideo(cur, set)) break;
+          set.add(cur);
+          cur = cur.parentElement;
+        }
+      }
+    } catch(e){}
+  }
+  function isPureVideoOnlyNode(el){
+    if (!__piTransparentBg || !el || el.nodeType !== 1) return false;
+    if (el.tagName === 'VIDEO') return true;
+    var revKey = __piChildListRev + __piClipStructRev * 1048576;
+    if (__piPureVideoCacheRev !== revKey || !__piPureVideoSet) {
+      rebuildPureVideoNodes();
+    }
+    return Boolean(__piPureVideoSet && __piPureVideoSet.has(el));
   }
   function drainDomMutations(records){
     if (!records || records.length === 0) return;
@@ -2320,9 +2330,19 @@ ${willChangeRule}${transparentOverlayRules}.pi-hf-clip-hidden{display:none!impor
     var hasNewMedia = false;
     for (var i = 0; i < records.length; i++) {
       var rec = records[i];
+      if (rec.target && rec.target.id === '__pi_viz_nudge') continue;
       if (rec.type === 'attributes') {
         var curVal = (rec.target && rec.target.getAttribute) ? rec.target.getAttribute(rec.attributeName) : null;
         if (curVal === rec.oldValue) continue;
+        var an = rec.attributeName;
+        if (!__piSyncingClips) {
+          if (an === 'data-start' || an === 'data-duration' || an === 'data-end' || an === 'data-clip-id' || an === 'data-scene-id' || an === 'data-composition-id' || an === 'class') {
+            __piClipStructRev++;
+          }
+        }
+        if (__piTransparentBg && an === 'style' && isPureVideoOnlyNode(rec.target)) {
+          continue;
+        }
         effectiveChanges++;
       } else if (rec.type === 'characterData') {
         if (rec.target && rec.target.nodeValue === rec.oldValue) continue;
@@ -2333,6 +2353,7 @@ ${willChangeRule}${transparentOverlayRules}.pi-hf-clip-hidden{display:none!impor
         if ((!added || added.length === 0) && (!removed || removed.length === 0)) continue;
         effectiveChanges++;
         __piChildListRev++;
+        __piClipStructRev++;
         if (added && added.length > 0 && !hasNewMedia) {
           for (var j = 0; j < added.length; j++) {
             var nd = added[j];
@@ -2454,6 +2475,8 @@ ${willChangeRule}${transparentOverlayRules}.pi-hf-clip-hidden{display:none!impor
         var anims = document.getAnimations();
         for (var i = 0; i < anims.length; i++) {
           var a = anims[i];
+          var tgt = a.effect && a.effect.target;
+          if (__piTransparentBg && tgt && isPureVideoOnlyNode(tgt)) continue;
           var ct = a.effect && a.effect.getComputedTiming ? a.effect.getComputedTiming() : null;
           var prog = (ct && ct.progress != null && !isNaN(ct.progress)) ? Math.round(ct.progress * 100000) : 'n';
           var iter = (ct && ct.currentIteration != null && !isNaN(ct.currentIteration)) ? ct.currentIteration : 'n';
@@ -2602,6 +2625,7 @@ ${willChangeRule}${transparentOverlayRules}.pi-hf-clip-hidden{display:none!impor
       Promise.all(pendingPromises.map(function(p){ return Promise.resolve(p).catch(function(){}); })).then(function(){
         window.__piStudioSeekPending = 0;
       });
+      __piPulseCompositor();
       return '2';
     }
     window.__piStudioSeekPending = 0;
@@ -2617,6 +2641,7 @@ ${willChangeRule}${transparentOverlayRules}.pi-hf-clip-hidden{display:none!impor
     if (__piReportDirtyBand) {
       return '1:' + computeVisibleVerticalBand() + videoFxSuffix;
     }
+    __piPulseCompositor();
     return '1' + videoFxSuffix;
   };
   function __piParseCssAngleDeg(raw){
@@ -2636,67 +2661,61 @@ ${willChangeRule}${transparentOverlayRules}.pi-hf-clip-hidden{display:none!impor
     if (isNaN(v)) return def;
     return s.endsWith('%') ? (v / 100.0) : v;
   }
-  function __piAccumulateCssFilter(filterStr, acc){
-    if (!filterStr || filterStr === 'none') return;
-    var re = /([a-z-]+)\s*\(([^)]*)\)/gi;
-    var m;
-    while ((m = re.exec(filterStr)) !== null) {
-      var fn = m[1].toLowerCase();
-      var arg = (m[2] || '').trim();
-      if (fn === 'brightness') acc.br *= Math.max(0, __piParseCssFactor(arg, 1));
-      else if (fn === 'contrast') acc.ct *= Math.max(0, __piParseCssFactor(arg, 1));
-      else if (fn === 'saturate') acc.sat *= Math.max(0, __piParseCssFactor(arg, 1));
-      else if (fn === 'grayscale') acc.gray = Math.max(acc.gray, Math.min(1, Math.max(0, __piParseCssFactor(arg, 1))));
-      else if (fn === 'sepia') acc.sep = Math.max(acc.sep, Math.min(1, Math.max(0, __piParseCssFactor(arg, 1))));
-      else if (fn === 'hue-rotate') acc.hue += __piParseCssAngleDeg(arg);
-      else if (fn === 'invert') acc.inv = Math.max(acc.inv, Math.min(1, Math.max(0, __piParseCssFactor(arg, 1))));
-      else if (fn === 'blur') { var bp = parseFloat(arg); if (!isNaN(bp) && bp > 0) acc.blur += bp; }
-      else if (fn === 'opacity') acc.op *= Math.min(1, Math.max(0, __piParseCssFactor(arg, 1)));
-    }
+  function __piParseOriginPair(raw, defX, defY){
+    if (!raw) return [defX, defY];
+    var toks = String(raw).trim().split(/\s+/);
+    var ox = parseFloat(toks[0]);
+    var oy = toks.length > 1 ? parseFloat(toks[1]) : defY;
+    return [isFinite(ox) ? ox : defX, isFinite(oy) ? oy : defY];
   }
-  function __piApplyNodeTransform(mat, node, cs){
+  function __piParseInsetPx(tok, dimPx){
+    if (!tok) return 0;
+    var s = String(tok).trim().toLowerCase();
+    var v = parseFloat(s);
+    if (!isFinite(v)) return 0;
+    if (s.slice(-1) === '%') return (v / 100.0) * dimPx;
+    return v;
+  }
+  function __piBuildLocalTransformMatrix(el, cs, defW, defH){
     var hasT = cs.transform && cs.transform !== 'none';
     var hasTr = cs.translate && cs.translate !== 'none';
     var hasRo = cs.rotate && cs.rotate !== 'none';
     var hasSc = cs.scale && cs.scale !== 'none';
-    if (!hasT && !hasTr && !hasRo && !hasSc) return;
-    var ox = (node.offsetWidth || __piAuthoredW) * 0.5;
-    var oy = (node.offsetHeight || __piAuthoredH) * 0.5;
-    if (cs.transformOrigin) {
-      var og = cs.transformOrigin.trim().split(/\s+/);
-      var px = parseFloat(og[0]);
-      var py = parseFloat(og[1]);
-      if (!isNaN(px)) ox = px;
-      if (!isNaN(py)) oy = py;
-    }
-    mat.translateSelf(ox, oy);
+    if (!hasT && !hasTr && !hasRo && !hasSc) return null;
+    var ori = __piParseOriginPair(cs.transformOrigin, (el.offsetWidth || defW) * 0.5, (el.offsetHeight || defH) * 0.5);
+    var L = new DOMMatrix().translate(ori[0], ori[1]);
     if (hasTr) {
       var tp = cs.translate.trim().split(/\s+/);
       var tx = parseFloat(tp[0]) || 0;
       var ty = tp.length > 1 ? (parseFloat(tp[1]) || 0) : 0;
-      if (tp[0] && tp[0].endsWith('%')) tx = (node.offsetWidth || __piAuthoredW) * (tx / 100.0);
-      if (tp[1] && tp[1].endsWith('%')) ty = (node.offsetHeight || __piAuthoredH) * (ty / 100.0);
-      mat.translateSelf(tx, ty);
+      var tz = tp.length > 2 ? (parseFloat(tp[2]) || 0) : 0;
+      if (tp[0] && tp[0].endsWith('%')) tx = (el.offsetWidth || defW) * (tx / 100.0);
+      if (tp[1] && tp[1].endsWith('%')) ty = (el.offsetHeight || defH) * (ty / 100.0);
+      L = L.translate(tx, ty, tz);
     }
     if (hasRo) {
       var rp = cs.rotate.trim().split(/\s+/);
-      var angToken = rp[rp.length - 1];
-      mat.rotateSelf(__piParseCssAngleDeg(angToken));
+      var angDeg = __piParseCssAngleDeg(rp[rp.length - 1]);
+      if (rp.length >= 2 && (rp[0] === 'x' || rp[0] === 'X')) L = L.rotateAxisAngle(1, 0, 0, angDeg);
+      else if (rp.length >= 2 && (rp[0] === 'y' || rp[0] === 'Y')) L = L.rotateAxisAngle(0, 1, 0, angDeg);
+      else if (rp.length >= 4) L = L.rotateAxisAngle(parseFloat(rp[0]) || 0, parseFloat(rp[1]) || 0, parseFloat(rp[2]) || 1, angDeg);
+      else L = L.rotate(angDeg);
     }
     if (hasSc) {
       var sp = cs.scale.trim().split(/\s+/);
       var sx = __piParseCssFactor(sp[0], 1);
       var sy = sp.length > 1 ? __piParseCssFactor(sp[1], sx) : sx;
-      mat.scaleSelf(sx, sy);
+      var sz = sp.length > 2 ? __piParseCssFactor(sp[2], 1) : 1;
+      L = L.scale(sx, sy, sz);
     }
     if (hasT) {
-      try { mat.multiplySelf(new DOMMatrix(cs.transform)); } catch(e){}
+      try { L = L.multiply(new DOMMatrix(cs.transform)); } catch(e){}
     }
-    mat.translateSelf(-ox, -oy);
+    return L.translate(-ori[0], -ori[1]);
   }
   function computeVideoDomEffectSuffix(){
+    if (!__piTransparentBg) return '';
     try {
-      if (typeof DOMMatrix !== 'function' || !document.body) return '';
       var videos = __piVideoCacheEls;
       if (!videos || __piVideoCacheRev !== __piChildListRev) {
         videos = Array.prototype.slice.call(document.querySelectorAll('video'));
@@ -2704,89 +2723,131 @@ ${willChangeRule}${transparentOverlayRules}.pi-hf-clip-hidden{display:none!impor
         __piVideoCacheRev = __piChildListRev;
       }
       if (!videos || videos.length === 0) return '';
-      var best = null;
-      for (var vi = 0; vi < videos.length; vi++) {
-        var vEl = videos[vi];
-        if (vEl.closest && vEl.closest('.pi-hf-clip-hidden')) continue;
-        var chain = [];
-        var cur = vEl;
+      var activeVideo = null;
+      for (var vi = videos.length - 1; vi >= 0; vi--) {
+        var cand = videos[vi];
+        if (cand.closest && cand.closest('.pi-hf-clip-hidden')) continue;
         var hidden = false;
-        while (cur && cur !== document.body && cur !== document.documentElement) {
-          var ccs = window.getComputedStyle(cur);
-          if (!ccs || ccs.display === 'none' || (cur !== vEl && ccs.visibility === 'hidden')) {
-            hidden = true;
-            break;
+        var p = cand;
+        while (p && p !== document.documentElement) {
+          var pcs = window.getComputedStyle(p);
+          if (pcs && (pcs.display === 'none' || (p !== cand && pcs.visibility === 'hidden'))) { hidden = true; break; }
+          p = p.parentElement;
+        }
+        if (!hidden) { activeVideo = cand; break; }
+      }
+      if (!activeVideo) return '|V:I';
+      var chain = [];
+      var cur = activeVideo;
+      while (cur && cur !== document.documentElement) {
+        chain.push(cur);
+        if (cur === document.body) break;
+        cur = cur.parentElement;
+      }
+      var hasDomMatrix = typeof DOMMatrix === 'function';
+      var vw = activeVideo.offsetWidth || __piAuthoredW;
+      var vh = activeVideo.offsetHeight || __piAuthoredH;
+      var M = hasDomMatrix ? new DOMMatrix().scale(vw, vh) : null;
+      var opacity = 1.0;
+      var clipL = 0.0, clipT = 0.0, clipR = 1.0, clipB = 1.0;
+      var maxRadPx = 0.0;
+      var filters = [];
+      for (var i = 0; i < chain.length; i++) {
+        var el = chain[i];
+        var cs = window.getComputedStyle(el);
+        if (!cs) continue;
+        var opVal = parseFloat(cs.opacity);
+        if (isFinite(opVal)) opacity *= Math.max(0.0, Math.min(1.0, opVal));
+        if (cs.filter && cs.filter !== 'none') filters.push(cs.filter);
+        if (M && hasDomMatrix) {
+          var localM = __piBuildLocalTransformMatrix(el, cs, vw, vh);
+          if (localM) M = localM.multiply(M);
+          if (el !== document.body) {
+            var par = el.parentElement;
+            var dx = 0, dy = 0;
+            if (el.offsetParent === par && par) {
+              dx = (el.offsetLeft || 0) + (par.clientLeft || 0) - (par.scrollLeft || 0);
+              dy = (el.offsetTop || 0) + (par.clientTop || 0) - (par.scrollTop || 0);
+            } else if (el.offsetParent && par && el.offsetParent === par.offsetParent) {
+              dx = (el.offsetLeft || 0) - (par.offsetLeft || 0) - (par.scrollLeft || 0);
+              dy = (el.offsetTop || 0) - (par.offsetTop || 0) - (par.scrollTop || 0);
+            } else {
+              dx = el.offsetLeft || 0;
+              dy = el.offsetTop || 0;
+            }
+            if (dx !== 0 || dy !== 0) M = new DOMMatrix().translate(dx, dy).multiply(M);
+            if (par) {
+              var csP = window.getComputedStyle(par);
+              if (csP && csP.perspective && csP.perspective !== 'none') {
+                var persp = parseFloat(csP.perspective);
+                if (isFinite(persp) && persp > 0.0) {
+                  var po = __piParseOriginPair(csP.perspectiveOrigin, (par.offsetWidth || __piAuthoredW) * 0.5, (par.offsetHeight || __piAuthoredH) * 0.5);
+                  var P = new DOMMatrix([1,0,0,0, 0,1,0,0, 0,0,1,-1.0/persp, 0,0,0,1]);
+                  M = new DOMMatrix().translate(po[0], po[1]).multiply(P).translate(-po[0], -po[1]).multiply(M);
+                }
+              }
+            }
           }
-          chain.push({ el: cur, cs: ccs });
-          cur = cur.parentElement;
         }
-        if (hidden || chain.length === 0) continue;
-        chain.reverse();
-        var acc = { op: 1, br: 1, ct: 1, sat: 1, gray: 0, sep: 0, hue: 0, inv: 0, blur: 0 };
-        var bodyCs = window.getComputedStyle(document.body);
-        if (bodyCs) {
-          var bop = parseFloat(bodyCs.opacity);
-          if (!isNaN(bop)) acc.op *= Math.min(1, Math.max(0, bop));
-          __piAccumulateCssFilter(bodyCs.filter, acc);
-        }
-        var mat = new DOMMatrix();
-        var prevEl = document.body;
-        for (var ci = 0; ci < chain.length; ci++) {
-          var item = chain[ci];
-          var el = item.el;
-          var cs = item.cs;
-          var eop = parseFloat(cs.opacity);
-          if (!isNaN(eop)) acc.op *= Math.min(1, Math.max(0, eop));
-          __piAccumulateCssFilter(cs.filter, acc);
-          var dx = 0, dy = 0;
-          if (el.offsetParent === prevEl) {
-            dx = (el.offsetLeft || 0) - (prevEl.scrollLeft || 0);
-            dy = (el.offsetTop || 0) - (prevEl.scrollTop || 0);
-          } else if (prevEl !== document.body && el.offsetParent === prevEl.offsetParent) {
-            dx = (el.offsetLeft || 0) - (prevEl.offsetLeft || 0) - (prevEl.scrollLeft || 0);
-            dy = (el.offsetTop || 0) - (prevEl.offsetTop || 0) - (prevEl.scrollTop || 0);
-          } else {
-            dx = el.offsetLeft || 0;
-            dy = el.offsetTop || 0;
+        var isOverflowClip = (el !== document.body) && (
+          cs.overflow === 'hidden' || cs.overflow === 'clip' ||
+          cs.overflowX === 'hidden' || cs.overflowX === 'clip' ||
+          cs.overflowY === 'hidden' || cs.overflowY === 'clip'
+        );
+        var hasInset = cs.clipPath && cs.clipPath.indexOf('inset(') === 0;
+        if (isOverflowClip || hasInset) {
+          var rc = el.getBoundingClientRect();
+          if (rc && rc.width > 0 && rc.height > 0) {
+            var rScaleY = rc.height / Math.max(1, el.offsetHeight || rc.height);
+            if (isOverflowClip) {
+              clipL = Math.max(clipL, rc.left / __piRenderW);
+              clipT = Math.max(clipT, rc.top / __piRenderH);
+              clipR = Math.min(clipR, rc.right / __piRenderW);
+              clipB = Math.min(clipB, rc.bottom / __piRenderH);
+              var br = parseFloat(cs.borderTopLeftRadius);
+              if (isFinite(br) && br > 0) {
+                maxRadPx = Math.max(maxRadPx, br * rScaleY);
+              }
+            }
+            if (hasInset) {
+              var inner = cs.clipPath.slice(6, cs.clipPath.lastIndexOf(')'));
+              var roundIdx = inner.indexOf('round');
+              var rectPart = roundIdx >= 0 ? inner.slice(0, roundIdx).trim() : inner.trim();
+              var radPart = roundIdx >= 0 ? inner.slice(roundIdx + 5).trim() : '';
+              var rToks = rectPart.split(/\s+/);
+              var it = __piParseInsetPx(rToks[0], rc.height);
+              var ir = __piParseInsetPx(rToks.length > 1 ? rToks[1] : rToks[0], rc.width);
+              var ib = __piParseInsetPx(rToks.length > 2 ? rToks[2] : rToks[0], rc.height);
+              var il = __piParseInsetPx(rToks.length > 3 ? rToks[3] : (rToks.length > 1 ? rToks[1] : rToks[0]), rc.width);
+              clipL = Math.max(clipL, (rc.left + il) / __piRenderW);
+              clipT = Math.max(clipT, (rc.top + it) / __piRenderH);
+              clipR = Math.min(clipR, (rc.right - ir) / __piRenderW);
+              clipB = Math.min(clipB, (rc.bottom - ib) / __piRenderH);
+              if (radPart) {
+                var rr = __piParseInsetPx(radPart.split(/\s+/)[0], Math.min(rc.width, rc.height));
+                if (isFinite(rr) && rr > 0) maxRadPx = Math.max(maxRadPx, rr);
+              }
+            }
           }
-          if (dx !== 0 || dy !== 0) mat.translateSelf(dx, dy);
-          __piApplyNodeTransform(mat, el, cs);
-          prevEl = el;
-        }
-        var vw = vEl.offsetWidth || __piAuthoredW;
-        var vh = vEl.offsetHeight || __piAuthoredH;
-        var normM = new DOMMatrix()
-          .scaleSelf(1.0 / __piAuthoredW, 1.0 / __piAuthoredH)
-          .multiplySelf(mat)
-          .scaleSelf(vw, vh);
-        var invM = normM.inverse();
-        if (!isFinite(invM.a) || !isFinite(invM.b) || !isFinite(invM.c) || !isFinite(invM.d) || !isFinite(invM.e) || !isFinite(invM.f)) {
-          continue;
-        }
-        var cand = { invM: invM, acc: acc };
-        if (!best || (best.acc.op <= 0.002 && acc.op > 0.002)) {
-          best = cand;
-          if (acc.op > 0.002) break;
         }
       }
-      if (!best) return '';
-      var im = best.invM;
-      var a = best.acc;
-      var isId = Math.abs(im.a - 1) < 1e-4 && Math.abs(im.c) < 1e-4 && Math.abs(im.e) < 1e-4 &&
-        Math.abs(im.b) < 1e-4 && Math.abs(im.d - 1) < 1e-4 && Math.abs(im.f) < 1e-4 &&
-        a.op > 0.999 && Math.abs(a.br - 1) < 1e-3 && Math.abs(a.ct - 1) < 1e-3 &&
-        Math.abs(a.sat - 1) < 1e-3 && a.gray < 1e-3 && a.sep < 1e-3 &&
-        Math.abs(a.hue) < 0.05 && a.inv < 1e-3 && a.blur < 0.05;
-      if (isId) return '|V:I';
-      var vals = [
-        im.a, im.c, im.e, im.b, im.d, im.f,
-        a.op, a.br, a.ct, a.sat, a.gray, a.sep, a.hue, a.inv,
-        a.blur / __piAuthoredW
-      ];
-      for (var k = 0; k < vals.length; k++) {
-        vals[k] = Number(vals[k]).toFixed(5);
+      var hArr = [1,0,0, 0,1,0, 0,0,1];
+      if (M && hasDomMatrix) {
+        M = new DOMMatrix().scale(1.0 / __piRenderW, 1.0 / __piRenderH).multiply(M);
+        hArr = [M.m11, M.m21, M.m41, M.m12, M.m22, M.m42, M.m14, M.m24, M.m44];
       }
-      return '|V:' + vals.join(',');
+      var hIdentity = Math.abs(hArr[0] - 1) < 1e-4 && Math.abs(hArr[1]) < 1e-4 && Math.abs(hArr[2]) < 1e-4 &&
+        Math.abs(hArr[3]) < 1e-4 && Math.abs(hArr[4] - 1) < 1e-4 && Math.abs(hArr[5]) < 1e-4 &&
+        Math.abs(hArr[6]) < 1e-4 && Math.abs(hArr[7]) < 1e-4 && Math.abs(hArr[8] - 1) < 1e-4;
+      var clipIdentity = Math.abs(clipL) < 1e-4 && Math.abs(clipT) < 1e-4 &&
+        Math.abs(clipR - 1) < 1e-4 && Math.abs(clipB - 1) < 1e-4 && maxRadPx < 0.5;
+      var filterStr = filters.join(' ');
+      if (hIdentity && clipIdentity && opacity >= 0.999 && !filterStr) {
+        return '|V:I';
+      }
+      var hStr = hIdentity ? 'I' : hArr.map(function(n){ return Number(n).toFixed(6); }).join(',');
+      var clipStr = clipIdentity ? 'I' : [clipL, clipT, clipR, clipB, maxRadPx].map(function(n){ return Number(n).toFixed(5); }).join(',');
+      return '|V:' + hStr + ';' + opacity.toFixed(4) + ';' + clipStr + ';' + filterStr;
     } catch(e) {
       return '';
     }

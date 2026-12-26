@@ -33,11 +33,14 @@ internal object StudioHardwareOptimizer {
 
     private const val THERMAL_MODERATE = 2
     private const val THERMAL_SEVERE = 3
-    private const val MIN_PARALLEL_AVAIL_BYTES = 1_400L * 1024L * 1024L
-    private const val TIGHT_SWAP_FREE_BYTES = 256L * 1024L * 1024L
-    private const val TIGHT_SWAP_MIN_AVAIL_BYTES = 1_800L * 1024L * 1024L
-    private const val EXTRA_WORKER_BASE_RESERVE_BYTES = 1_100L * 1024L * 1024L
-    private const val EXTRA_WORKER_STEP_BYTES = 650L * 1024L * 1024L
+    // First-principles Android RAM headroom: Linux keeps page cache full so healthy 6-16GB phones
+    // routinely report 700-1200MB MemAvailable. Guard truly low-RAM devices via isLowMemory + these
+    // physically accurate thresholds instead of throttling mid/high-end devices to single-lane.
+    private const val MIN_PARALLEL_AVAIL_BYTES = 700L * 1024L * 1024L
+    private const val TIGHT_SWAP_FREE_BYTES = 128L * 1024L * 1024L
+    private const val TIGHT_SWAP_MIN_AVAIL_BYTES = 900L * 1024L * 1024L
+    private const val EXTRA_WORKER_BASE_RESERVE_BYTES = 550L * 1024L * 1024L
+    private const val EXTRA_WORKER_STEP_BYTES = 400L * 1024L * 1024L
 
     internal data class MemorySnapshot(
         val availBytes: Long,
@@ -345,7 +348,7 @@ internal object StudioHardwareOptimizer {
         val clip = ir.videoClips[0]
         if (clip.isImage || clip.speedSegments.isNotEmpty() || clip.flattenSlowMotion) return 1
         if (clip.timelineStartMs > 0L) return 1
-        if (ir.durationMs < 16_000L) return 1
+        if (ir.durationMs < 12_000L) return 1
         // Avoid cross-frame temporal effects (frame_drop / fade_in/out across split boundary)
         val hasBoundarySensitiveEffect = ir.videoEffects.any {
             it.type == "frame_drop" || it.type == "fade" || it.startMs != null || it.endMs != null
@@ -356,8 +359,8 @@ internal object StudioHardwareOptimizer {
         if (ir.audioTracks.isNotEmpty() || ir.audioEffects.isNotEmpty()) return 1
         if (clip.fadeInMs > 0L || clip.fadeOutMs > 0L || clip.audioEffects.isNotEmpty()) return 1
         if (!vpu.hasHardwareEncoder || !vpu.hasHardwareDecoder) return 1
-        if (vpu.maxEncoderInstances < 4 || vpu.maxDecoderInstances < 4) return 1
-        if (memory.isLowMemory || memory.thermalStatus >= THERMAL_MODERATE) return 1
+        if (vpu.maxEncoderInstances < 3 || vpu.maxDecoderInstances < 3) return 1
+        if (memory.isLowMemory || memory.thermalStatus >= THERMAL_SEVERE) return 1
         val effAvail = memory.effectiveAvailableBytes()
         if (effAvail in 1L until MIN_PARALLEL_AVAIL_BYTES) return 1
         if (memory.swapTotalBytes > 0L && memory.swapFreeBytes in 0L until TIGHT_SWAP_FREE_BYTES &&

@@ -13,6 +13,7 @@ import app.pi.bridge.studio.StudioSmartPlanner
 import app.pi.bridge.studio.PeerFrameScheduler
 import app.pi.bridge.studio.StudioTileAtlas
 import app.pi.bridge.studio.StudioTimelineIr
+import app.pi.bridge.studio.StudioVideoDomBridge
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -564,27 +565,34 @@ class StudioTurboEngineTest {
     }
 
     @Test
-    fun seekFrameDirectiveParsesGpuVideoTransformAndFilterPayload() {
+    fun seekFrameDirectiveParsesProjectiveHomographyClipAndCssOrderFilters() {
+        // Forward scale 1.6x around center -> h0=1.6, h2=-0.3, h4=1.6, h5=-0.3, h8=1.0
         val scaled = StudioGpuEffects.parseSeekFrameDirective(
-            "3|V:0.62500,0.00000,0.18750,0.00000,0.62500,0.18750,0.85000,1.25000,1.10000,1.30000,0.00000,0.00000,15.00000,0.00000,0.00500",
+            "3|V:1.600000,0.000000,-0.300000,0.000000,1.600000,-0.300000,0.000000,0.000000,1.000000;0.8500;0.10000,0.10000,0.90000,0.90000,32.00000;brightness(1.25) contrast(1.1) blur(6px)",
             totalHeight = 1920,
         )
         assertEquals(3, scaled.statusCode)
-        assertTrue(scaled.videoEffect.hasTransform)
-        assertTrue(scaled.videoEffect.hasFilter)
-        assertEquals(0.625f, scaled.videoEffect.invA, 1e-4f)
-        assertEquals(0.1875f, scaled.videoEffect.invE, 1e-4f)
+        assertTrue(scaled.videoEffect.hasTransformOrClip)
+        assertTrue(scaled.videoEffect.hasColorFilter)
+        assertEquals(0.625f, scaled.videoEffect.invRow0[0], 1e-4f)
+        assertEquals(0.1875f, scaled.videoEffect.invRow0[2], 1e-4f)
         assertEquals(0.85f, scaled.videoEffect.opacity, 1e-4f)
-        assertEquals(1.25f, scaled.videoEffect.brightness, 1e-4f)
-        assertEquals(15f, scaled.videoEffect.hueRotateDeg, 1e-3f)
-        assertEquals(0.005f, scaled.videoEffect.blurNormX, 1e-5f)
+        assertEquals(6f, scaled.videoEffect.blurPx, 1e-3f)
+        assertEquals(32f / 1920f, scaled.videoEffect.clipRadiusNorm, 1e-5f)
+
+        // W3C Filter Effects order sensitivity: invert(1) brightness(0.5) != brightness(0.5) invert(1)
+        val invThenBright = StudioVideoDomBridge.compileCssFilterChain("invert(1) brightness(0.5)")
+        val brightThenInv = StudioVideoDomBridge.compileCssFilterChain("brightness(0.5) invert(1)")
+        // On RGB=(0,0,0): invert->1.0 then brightness(0.5)->0.5 vs brightness(0.5)->0.0 then invert->1.0
+        assertEquals(0.5f, invThenBright.row0[3], 1e-4f)
+        assertEquals(1.0f, brightThenInv.row0[3], 1e-4f)
 
         val identity = StudioGpuEffects.parseSeekFrameDirective("1:120:480|V:I", totalHeight = 1920)
         assertEquals(1, identity.statusCode)
         assertEquals(120, identity.bandTop)
         assertEquals(480, identity.bandBottom)
-        assertFalse(identity.videoEffect.hasTransform)
-        assertFalse(identity.videoEffect.hasFilter)
+        assertFalse(identity.videoEffect.hasTransformOrClip)
+        assertFalse(identity.videoEffect.hasColorFilter)
         assertEquals(1f, identity.videoEffect.opacity, 1e-5f)
     }
 
@@ -628,5 +636,80 @@ class StudioTurboEngineTest {
         assertTrue(StudioMedia3Pipeline.htmlMayHaveVideoCssEffects("<div style='transform:scale(1.6)'><video src='a.mp4'/></div>"))
         assertTrue(StudioMedia3Pipeline.htmlMayHaveVideoCssEffects("<video src='a.mp4' style='filter:brightness(1.3)'/>"))
         assertFalse(StudioMedia3Pipeline.htmlMayHaveVideoCssEffects("<div><video src='a.mp4'/></div>"))
+    }
+
+    @Test
+    fun pureVideoZeroRepaintSkipAtlasPulseAndStaticAssetCacheControl() {
+        val shimHtml = StudioGpuEffects.injectDeterministicClockShim(
+            html = "<html><body><div id='wrap'><video src='a.mp4'></video></div></body></html>",
+            authoredW = 1920,
+            authoredH = 1080,
+            renderW = 1920,
+            renderH = 1080,
+            transparentBg = true,
+        )
+        assertTrue(shimHtml.contains("isPureVideoOnlyNode"))
+        assertTrue(shimHtml.contains("__piPulseCompositor"))
+        assertTrue(shimHtml.contains("rebuildTimedClipCache"))
+
+        val atlasHost = StudioTileAtlas.buildAtlasHostHtml(
+            layout = StudioTileAtlas.AtlasLayout(2, 2, 1920, 1080),
+            tileUrl = "https://pi-local.androidplatform.net/assets/__pi_atlas_tile.html",
+            bgColorArgb = 0xFF000000.toInt(),
+        )
+        assertTrue(atlasHost.contains("__piPulseAtlasCompositor"))
+
+        // Images/fonts/CSS/JS share Blink MemoryCache; HTML/video remain no-store
+        assertEquals("public, max-age=3600", WebViewLocalMediaResponder.cacheControlForMime("image/png"))
+        assertEquals("public, max-age=3600", WebViewLocalMediaResponder.cacheControlForMime("font/woff2"))
+        assertEquals("public, max-age=3600", WebViewLocalMediaResponder.cacheControlForMime("application/javascript"))
+        assertEquals("no-store", WebViewLocalMediaResponder.cacheControlForMime("text/html"))
+        assertEquals("no-store", WebViewLocalMediaResponder.cacheControlForMime("video/mp4"))
+    }
+
+    @Test
+    fun relaxedRamBudgetsUnlockFull2x2AtlasAndDirectAacTransmuxEligibility() {
+        val heavyImgHtml = buildString {
+            append("<html><body>")
+            repeat(47) { append("<img src='img_$it.png'/>") }
+            append("</body></html>")
+        }
+        assertTrue(StudioTileAtlas.htmlIsHeavyDom(heavyImgHtml))
+        // 960 MB reported MemAvailable (typical 8GB Android phone) now unlocks full 2x2 (4 tiles)
+        val layout960 = StudioTileAtlas.selectAtlasLayout(
+            tileW = 1920,
+            tileH = 1080,
+            html = heavyImgHtml,
+            totalFrames = 11_810,
+            staticSingleFrame = false,
+            transparentBackground = false,
+            availableRamBytes = 960L * 1024L * 1024L,
+        )
+        assertEquals(4, layout960.batchSize)
+        // Genuinely tight <640 MB still safely downgrades heavy DOM to 2x1
+        val layout480 = StudioTileAtlas.selectAtlasLayout(
+            tileW = 1920,
+            tileH = 1080,
+            html = heavyImgHtml,
+            totalFrames = 11_810,
+            staticSingleFrame = false,
+            transparentBackground = false,
+            availableRamBytes = 480L * 1024L * 1024L,
+        )
+        assertEquals(2, layout480.batchSize)
+
+        // Direct 1-pass AAC audio transmux gate
+        val cleanAudio = StudioTimelineIr.AudioTrackIr(id = "a1", src = "final_mix.m4a")
+        val cleanIr = StudioTimelineIr.TimelineIr(
+            durationMs = 492_000L,
+            hasHtmlGraphics = true,
+            assembledHtml = heavyImgHtml,
+            audioTracks = listOf(cleanAudio),
+        )
+        assertTrue(StudioDirectHtmlEncoder.canDirectTransmuxSingleAudioTrack(cleanIr))
+        assertFalse(StudioDirectHtmlEncoder.canDirectTransmuxSingleAudioTrack(cleanIr.copy(audioTracks = listOf(cleanAudio.copy(volume = 0.5f)))))
+        assertFalse(StudioDirectHtmlEncoder.canDirectTransmuxSingleAudioTrack(cleanIr.copy(audioTracks = listOf(cleanAudio.copy(fadeInMs = 500L)))))
+        assertFalse(StudioDirectHtmlEncoder.canDirectTransmuxSingleAudioTrack(cleanIr.copy(audioTracks = listOf(cleanAudio.copy(loop = true)))))
+        assertFalse(StudioDirectHtmlEncoder.canDirectTransmuxSingleAudioTrack(cleanIr.copy(audioTracks = listOf(cleanAudio, cleanAudio))))
     }
 }
