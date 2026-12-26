@@ -1020,7 +1020,8 @@ class StudioV4EngineTest {
         assertTrue(shimmedOverlay.contains("[data-composition-id]{background:transparent!important;"))
         assertTrue(shimmedOverlay.contains("function transparentizeVideoAncestors()"))
         assertTrue(shimmedOverlay.contains("video{visibility:hidden!important;background:transparent!important;}"))
-        assertTrue(shimmedOverlay.contains("me.__piUserOpacity"))
+        assertFalse(shimmedOverlay.contains("me.style.setProperty('opacity', '0'"))
+        assertTrue(shimmedOverlay.contains("function isVideoOnlyNode("))
 
         // 3. StudioTimelineIr supports data-media-start and emits actionable lints
         val htmlWithIssues = """

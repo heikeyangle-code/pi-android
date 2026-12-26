@@ -190,6 +190,23 @@ void main() {
 }
 """
 
+    private const val OES_STAMP_READ_FRAG_SHADER = """
+#version 100
+#extension GL_OES_EGL_image_external : require
+#ifdef GL_FRAGMENT_PRECISION_HIGH
+precision highp float;
+#else
+precision mediump float;
+#endif
+uniform samplerExternalOES uOverlaySampler;
+uniform mat4 uOverlayMatrix;
+uniform vec2 uSampleUv;
+void main() {
+    vec2 ovUv = (uOverlayMatrix * vec4(uSampleUv, 0.0, 1.0)).xy;
+    gl_FragColor = texture2D(uOverlaySampler, clamp(ovUv, 0.0, 1.0));
+}
+"""
+
     // Process-wide cached result of the 1ms GPU FBO alpha self-probe on this device's SurfaceFlinger:
     // true  = VirtualDisplay + translucent Presentation preserves alpha=0 -> 100% zero-copy GPU OES!
     // false = OEM SurfaceFlinger forces opaque VirtualDisplay -> safe Software Bitmap + Dirty-Band path.
@@ -438,7 +455,15 @@ void main() {
                 private var currentVideoFx: String = ""
                 private var batchVideoFx: List<String> = emptyList()
                 private var prefetchedVideoFx: List<String> = emptyList()
-                private var prefetchSeekNs: Long = 0L
+                private var atlasBatchSeq: Int = 0
+                private var prefetchedBatchSeq: Int = 0
+                private var consecutiveAtlasFailures: Int = 0
+                private var stampFboId: Int = 0
+                private var stampTexId: Int = 0
+                private var stampTexW: Int = 0
+                private var stampProgram: GlProgram? = null
+                private var stampReadBuf: ByteBuffer? = null
+                private var stampReadBytes: ByteArray = ByteArray(0)
                 private val fullTileBounds = floatArrayOf(0f, 0f, 1f, 1f)
                 private var currentTileBounds = fullTileBounds
 
@@ -475,7 +500,7 @@ void main() {
 
                 private fun disableAtlasLayout() {
                     if (atlasLayout.isTiled) {
-                        atlasLayout = StudioTileAtlas.AtlasLayout(1, 1, renderW, renderH)
+                        atlasLayout = StudioTileAtlas.AtlasLayout(1, 1, renderW, renderH, stampH = 0)
                         surfaceTexture.setDefaultBufferSize(renderW, renderH)
                         loadedBatchStartFrame = Int.MIN_VALUE
                         currentTileBounds = fullTileBounds
@@ -809,6 +834,7 @@ void main() {
                                     disableWillChange = false,
                                     reportDirtyBand = false,
                                     videoNaturalJson = videoNaturalJson,
+                                    atlasTileStampH = atlasLayout.effectiveStampH,
                                 )
                                 val tileUrl = "https://${WebViewLocalMediaResponder.LOCAL_ASSET_DOMAIN}${StudioTileAtlas.ATLAS_TILE_PATH}"
                                 val hostUrl = "https://${WebViewLocalMediaResponder.LOCAL_ASSET_DOMAIN}${StudioTileAtlas.ATLAS_HOST_PATH}"
@@ -977,6 +1003,7 @@ void main() {
                                             disableWillChange = false,
                                             reportDirtyBand = false,
                                             videoNaturalJson = videoNaturalJson,
+                                            atlasTileStampH = atlasLayout.effectiveStampH,
                                         )
                                         val tileUrl = "https://${WebViewLocalMediaResponder.LOCAL_ASSET_DOMAIN}${StudioTileAtlas.ATLAS_TILE_PATH}"
                                         val hostUrl = "https://${WebViewLocalMediaResponder.LOCAL_ASSET_DOMAIN}${StudioTileAtlas.ATLAS_HOST_PATH}"
@@ -1106,23 +1133,184 @@ void main() {
                     }
                 }
 
+                private fun nextAtlasBatchSeq(): Int {
+                    atlasBatchSeq = (atlasBatchSeq + 1) and 0xFFFFFF
+                    if (atlasBatchSeq == 0) atlasBatchSeq = 1
+                    return atlasBatchSeq
+                }
+
+                private fun ensureStampVerifier(batchSize: Int): Boolean {
+                    val safeCount = batchSize.coerceIn(1, 16)
+                    if (stampFboId != 0 && stampTexId != 0 && stampProgram != null && stampTexW == safeCount) {
+                        return true
+                    }
+                    releaseStampVerifier()
+                    val texIds = IntArray(1)
+                    val fboIds = IntArray(1)
+                    GLES20.glGenTextures(1, texIds, 0)
+                    GLES20.glGenFramebuffers(1, fboIds, 0)
+                    if (texIds[0] == 0 || fboIds[0] == 0) {
+                        if (texIds[0] != 0) GLES20.glDeleteTextures(1, texIds, 0)
+                        if (fboIds[0] != 0) GLES20.glDeleteFramebuffers(1, fboIds, 0)
+                        return false
+                    }
+                    val prevFbo = IntArray(1)
+                    GLES20.glGetIntegerv(GLES20.GL_FRAMEBUFFER_BINDING, prevFbo, 0)
+                    GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, texIds[0])
+                    GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_NEAREST)
+                    GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_NEAREST)
+                    GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
+                    GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
+                    GLES20.glTexImage2D(
+                        GLES20.GL_TEXTURE_2D,
+                        0,
+                        GLES20.GL_RGBA,
+                        safeCount,
+                        1,
+                        0,
+                        GLES20.GL_RGBA,
+                        GLES20.GL_UNSIGNED_BYTE,
+                        null,
+                    )
+                    GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, fboIds[0])
+                    GLES20.glFramebufferTexture2D(
+                        GLES20.GL_FRAMEBUFFER,
+                        GLES20.GL_COLOR_ATTACHMENT0,
+                        GLES20.GL_TEXTURE_2D,
+                        texIds[0],
+                        0,
+                    )
+                    val status = GLES20.glCheckFramebufferStatus(GLES20.GL_FRAMEBUFFER)
+                    GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, prevFbo[0])
+                    GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, 0)
+                    if (status != GLES20.GL_FRAMEBUFFER_COMPLETE) {
+                        GLES20.glDeleteTextures(1, texIds, 0)
+                        GLES20.glDeleteFramebuffers(1, fboIds, 0)
+                        return false
+                    }
+                    val prog = runCatching {
+                        GlProgram(VERTEX_SHADER, OES_STAMP_READ_FRAG_SHADER).apply {
+                            setBufferAttribute(
+                                "aFramePosition",
+                                GlUtil.getNormalizedCoordinateBounds(),
+                                GlUtil.HOMOGENEOUS_COORDINATE_VECTOR_SIZE,
+                            )
+                        }
+                    }.getOrNull()
+                    if (prog == null) {
+                        GLES20.glDeleteTextures(1, texIds, 0)
+                        GLES20.glDeleteFramebuffers(1, fboIds, 0)
+                        return false
+                    }
+                    stampFboId = fboIds[0]
+                    stampTexId = texIds[0]
+                    stampTexW = safeCount
+                    stampProgram = prog
+                    stampReadBuf = ByteBuffer.allocateDirect(safeCount * 4).order(ByteOrder.nativeOrder())
+                    stampReadBytes = ByteArray(safeCount * 4)
+                    return true
+                }
+
+                private fun releaseStampVerifier() {
+                    runCatching { stampProgram?.delete() }
+                    stampProgram = null
+                    if (stampFboId != 0) {
+                        runCatching { GLES20.glDeleteFramebuffers(1, intArrayOf(stampFboId), 0) }
+                        stampFboId = 0
+                    }
+                    if (stampTexId != 0) {
+                        runCatching { GLES20.glDeleteTextures(1, intArrayOf(stampTexId), 0) }
+                        stampTexId = 0
+                    }
+                    stampTexW = 0
+                    stampReadBuf = null
+                    stampReadBytes = ByteArray(0)
+                }
+
+                /**
+                 * Reads each tile's 4px bottom verification stamp into a persistent `batchSize x 1`
+                 * FBO (16–36 bytes total) in a single `glReadPixels` call and checks every tile's
+                 * RGB sequence color against [expectedSeq].
+                 */
+                private fun verifyAllTileStamps(expectedSeq: Int): Boolean {
+                    if (expectedSeq <= 0 || !atlasLayout.isTiled || atlasLayout.effectiveStampH <= 0) {
+                        return true
+                    }
+                    val count = atlasLayout.batchSize
+                    if (!ensureStampVerifier(count)) return false
+                    val prog = stampProgram ?: return false
+                    val buf = stampReadBuf ?: return false
+                    val prevFbo = IntArray(1)
+                    val prevViewport = IntArray(4)
+                    val prevBlend = GLES20.glIsEnabled(GLES20.GL_BLEND)
+                    GLES20.glGetIntegerv(GLES20.GL_FRAMEBUFFER_BINDING, prevFbo, 0)
+                    GLES20.glGetIntegerv(GLES20.GL_VIEWPORT, prevViewport, 0)
+                    return try {
+                        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, stampFboId)
+                        GLES20.glDisable(GLES20.GL_BLEND)
+                        prog.use()
+                        prog.setSamplerTexIdUniform("uOverlaySampler", oesTexId, 0)
+                        prog.setFloatsUniform("uOverlayMatrix", stMatrix)
+                        for (i in 0 until count) {
+                            GLES20.glViewport(i, 0, 1, 1)
+                            prog.setFloatsUniform("uSampleUv", StudioTileAtlas.computeTileStampUv(atlasLayout, i))
+                            prog.bindAttributesAndUniforms()
+                            GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+                        }
+                        buf.rewind()
+                        GLES20.glReadPixels(0, 0, count, 1, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, buf)
+                        buf.rewind()
+                        buf.get(stampReadBytes)
+                        var allMatch = true
+                        for (i in 0 until count) {
+                            if (!StudioTileAtlas.matchesStampRgba(stampReadBytes, i * 4, expectedSeq, i)) {
+                                allMatch = false
+                                break
+                            }
+                        }
+                        allMatch
+                    } catch (_: Throwable) {
+                        false
+                    } finally {
+                        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, prevFbo[0])
+                        GLES20.glViewport(prevViewport[0], prevViewport[1], prevViewport[2], prevViewport[3])
+                        if (prevBlend) GLES20.glEnable(GLES20.GL_BLEND) else GLES20.glDisable(GLES20.GL_BLEND)
+                    }
+                }
+
+                private fun degradeAtlasToSingleTileOnMain() {
+                    val wv = webViewRef.get() ?: return
+                    if (released.get() || renderProcessDead.get()) return
+                    val latch = CountDownLatch(1)
+                    postMainDelayed(0L) {
+                        if (released.get() || renderProcessDead.get()) {
+                            latch.countDown()
+                            return@postMainDelayed
+                        }
+                        runCatching {
+                            wv.evaluateJavascript(
+                                "window.__piStudioDegradeToSingleTile?window.__piStudioDegradeToSingleTile():'0';",
+                            ) { latch.countDown() }
+                        }.onFailure { latch.countDown() }
+                    }
+                    runCatching { latch.await(300, TimeUnit.MILLISECONDS) }
+                }
+
                 private fun clearPrefetch() {
                     prefetchedBatchStart = Int.MIN_VALUE
                     prefetchLatch = null
                     prefetchError = null
                     prefetchUnchanged = false
-                    prefetchSeekNs = 0L
+                    prefetchedBatchSeq = 0
                     prefetchedVideoFx = emptyList()
                 }
 
                 /**
                  * Depth-1 batch prefetch: after latching the current batch frame we issue the next
-                 * batch's JS seek while the GL thread is still drawing the current batch's tiles
-                 * from the already-latched OES texture. The tile DOM updates (plus the host atlas
-                 * nudge mutation) schedule exactly ONE compositor commit/draw, which completes
-                 * while the current batch is being drawn, so the next batch latches with ~0 wait.
-                 * Never invalidate here: a second draw would leave a stale frame that poisons the
-                 * following batch.
+                 * batch's JS seek with a fresh monotonic [atlasBatchSeq] while the GL thread draws
+                 * the current batch's tiles from the already-latched OES texture. When the next
+                 * batch is needed, [awaitAtlasBatchSeq] verifies every tile's in-band stamp pixel
+                 * so no stale or partially committed frame can ever be latched.
                  */
                 private fun kickBatchPrefetch(nextStart: Int) {
                     if (!atlasLayout.isTiled || atlasBroken || useBitmapAlphaOverlay || staticSinglePaint) return
@@ -1132,11 +1320,12 @@ void main() {
                     val wv = webViewRef.get() ?: return
                     val latch = CountDownLatch(1)
                     val err = AtomicReference<Throwable?>(null)
+                    val seq = nextAtlasBatchSeq()
                     prefetchedBatchStart = nextStart
                     prefetchLatch = latch
                     prefetchError = err
                     prefetchUnchanged = false
-                    prefetchSeekNs = 0L
+                    prefetchedBatchSeq = seq
                     val arrLit = (0 until atlasLayout.batchSize).joinToString(",") { i ->
                         String.format(
                             java.util.Locale.US,
@@ -1150,12 +1339,7 @@ void main() {
                             latch.countDown()
                             return@postMainDelayed
                         }
-                        val js = "(function(){return window.__piStudioSeekBatch?window.__piStudioSeekBatch([$arrLit], false):'0';})()"
-                        // Timestamp BEFORE the JS runs: the iframe-driven commit+compose that carries
-                        // the new tile content always happens after this moment, while any older frame
-                        // was composed before it. (Recording inside the evaluateJavascript callback is
-                        // too late: the BeginFrame commit can run before the callback task.)
-                        val seekStartNs = System.nanoTime()
+                        val js = "(function(){return window.__piStudioSeekBatch?window.__piStudioSeekBatch([$arrLit], false, $seq):'0';})()"
                         wv.evaluateJavascript(js) { rawRes ->
                             if (released.get() || renderProcessDead.get()) {
                                 err.set(IllegalStateException("released"))
@@ -1163,7 +1347,7 @@ void main() {
                                 return@evaluateJavascript
                             }
                             val directive = parseSeekFrameDirective(rawRes, renderH)
-                            val cleaned = rawRes?.trim()?.removeSurrounding("\"").orEmpty()
+                            val cleaned = rawRes?.trim()?.removeSurrounding(""").orEmpty()
                             val status = directive.statusCode
                             if (status == 0) {
                                 err.set(IllegalStateException("Atlas prefetch seek failed: ${cleaned.ifBlank { "0" }}"))
@@ -1173,14 +1357,10 @@ void main() {
                             prefetchedVideoFx = directive.videoBatchPayload?.split(';') ?: emptyList()
                             if (status == 3) {
                                 prefetchUnchanged = true
-                                prefetchSeekNs = System.nanoTime()
                                 latch.countDown()
                                 return@evaluateJavascript
                             }
                             if (status != 2) {
-                                // Sync DOM update finished: the tile iframes' own commits drive the
-                                // compositor draw (no host nudge / no extra invalidate).
-                                prefetchSeekNs = seekStartNs
                                 latch.countDown()
                                 return@evaluateJavascript
                             }
@@ -1199,9 +1379,6 @@ void main() {
                                 tries++
                                 wv.evaluateJavascript("window.__piStudioSeekPending === 0 ? '1' : '0'") { doneStr ->
                                     if (doneStr?.contains("1") == true) {
-                                        // Async work (image decode / waitUntil) finished: the post-decode
-                                        // commit+compose happens after this moment.
-                                        prefetchSeekNs = System.nanoTime()
                                         latch.countDown()
                                     } else {
                                         postMainDelayed(8L) { pollAsync() }
@@ -1227,29 +1404,27 @@ void main() {
                     val err = prefetchError?.get()
                     val unchanged = prefetchUnchanged
                     val vfx = prefetchedVideoFx
-                    val seekNs = prefetchSeekNs
+                    val expectedSeq = prefetchedBatchSeq
                     clearPrefetch()
                     if (!completed || err != null) return false
                     batchVideoFx = vfx
                     if (!unchanged) {
-                        val timeoutMs = if (!hasRenderedOverlayFrame) 1500L else 2000L
-                        if (!awaitFreshAtlasFrame(seekNs, timeoutMs)) return false
+                        if (!awaitAtlasBatchSeq(expectedSeq, 1500L)) return false
                     }
                     return true
                 }
 
                 /**
-                 * Latches the newest OES frame produced AFTER [minTimestampNs] (the moment the tile
-                 * JS seek finished). Any earlier frame (initial load, previous batch leftover) is
-                 * rejected via the SurfaceTexture timestamp so the atlas can never show stale
-                 * content. If no tile-driven compositor frame arrives within 500ms (e.g. a seek
-                 * that changed nothing), discards any pending frame, nudges the WebView once and
-                 * waits for the resulting fresh frame.
+                 * Waits for an OES frame whose per-tile bottom verification stamps ALL match
+                 * [expectedSeq]. Stale leftover frames from prior batches or partial commits are
+                 * rejected deterministically in GPU readback (~16–36 bytes). Staged recovery
+                 * nudges HWUI at 120ms and re-applies the stamp + invalidate at 600ms.
                  */
-                private fun awaitFreshAtlasFrame(minTimestampNs: Long, timeoutMs: Long): Boolean {
+                private fun awaitAtlasBatchSeq(expectedSeq: Int, timeoutMs: Long): Boolean {
                     val startMs = android.os.SystemClock.uptimeMillis()
                     val deadlineMs = startMs + timeoutMs
-                    var invalidated = false
+                    var nudgedInvalidate = false
+                    var nudgedForceStamp = false
                     while (!released.get() && !renderProcessDead.get()) {
                         var got = false
                         synchronized(frameLock) {
@@ -1263,41 +1438,36 @@ void main() {
                                 surfaceTexture.updateTexImage()
                                 surfaceTexture.getTransformMatrix(stMatrix)
                             }.isSuccess
-                            if (latched) {
-                                val ts = surfaceTexture.timestamp
-                                val nowNs = System.nanoTime()
-                                val tsComparable = ts > 0L && abs(ts - nowNs) < 10_000_000_000L
-                                if (!tsComparable || minTimestampNs <= 0L || ts >= minTimestampNs) {
-                                    hasRenderedOverlayFrame = true
-                                    return true
-                                }
+                            if (latched && verifyAllTileStamps(expectedSeq)) {
+                                hasRenderedOverlayFrame = true
+                                return true
                             }
+                            if (frameAvailable.get()) continue
                         }
                         val nowMs = android.os.SystemClock.uptimeMillis()
                         val remaining = deadlineMs - nowMs
                         if (remaining <= 0L) return false
-                        if (!invalidated && nowMs - startMs >= 500L) {
-                            invalidated = true
-                            // Discard any stale pending frame before forcing a fresh draw of the
-                            // current DOM so the next frame is guaranteed to be current content.
-                            var drain = false
-                            synchronized(frameLock) {
-                                if (frameAvailable.get()) {
-                                    frameAvailable.set(false)
-                                    drain = true
-                                }
-                            }
-                            if (drain) {
-                                runCatching {
-                                    surfaceTexture.updateTexImage()
-                                    surfaceTexture.getTransformMatrix(stMatrix)
-                                }
-                            }
+                        val elapsed = nowMs - startMs
+                        if (!nudgedInvalidate && elapsed >= 120L) {
+                            nudgedInvalidate = true
                             postMainDelayed(0L) { runCatching { webViewRef.get()?.invalidate() } }
+                        } else if (!nudgedForceStamp && elapsed >= 600L) {
+                            nudgedForceStamp = true
+                            postMainDelayed(0L) {
+                                runCatching {
+                                    webViewRef.get()?.let { wv ->
+                                        wv.evaluateJavascript(
+                                            "window.__piStudioForceStampRepaint&&window.__piStudioForceStampRepaint($expectedSeq);",
+                                            null,
+                                        )
+                                        wv.invalidate()
+                                    }
+                                }
+                            }
                         }
                         synchronized(frameLock) {
                             if (!frameAvailable.get()) {
-                                runCatching { frameLock.wait(minOf(remaining, 10L)) }
+                                runCatching { frameLock.wait(minOf(remaining, 8L)) }
                             }
                         }
                     }
@@ -1314,7 +1484,7 @@ void main() {
                     val jsLatch = CountDownLatch(1)
                     val unchangedRef = AtomicBoolean(false)
                     val frameError = AtomicReference<Throwable?>(null)
-                    val seekNsRef = AtomicLong(0L)
+                    val seq = nextAtlasBatchSeq()
                     val arrLit = (0 until batchCount).joinToString(",") { i ->
                         String.format(
                             java.util.Locale.US,
@@ -1330,14 +1500,11 @@ void main() {
                             jsLatch.countDown()
                             return@postMainDelayed
                         }
-                        val js = "(function(){return window.__piStudioSeekBatch?window.__piStudioSeekBatch([$arrLit], false):'1';})()"
-                        // Record the cutoff BEFORE the JS runs so the iframe-driven frame that
-                        // carries the new tile content is always accepted (its timestamp is after
-                        // this moment), while older frames composed before it are rejected.
-                        val seekStartNs = System.nanoTime()
+                        val forceRepaintLit = if (!hasRenderedOverlayFrame) "true" else "false"
+                        val js = "(function(){return window.__piStudioSeekBatch?window.__piStudioSeekBatch([$arrLit], $forceRepaintLit, $seq):'1';})()"
                         wv.evaluateJavascript(js) { rawRes ->
                             val directive = parseSeekFrameDirective(rawRes, renderH)
-                            val cleaned = rawRes?.trim()?.removeSurrounding("\"").orEmpty()
+                            val cleaned = rawRes?.trim()?.removeSurrounding(""").orEmpty()
                             val status = directive.statusCode
                             batchVideoFx = directive.videoBatchPayload?.split(';') ?: emptyList()
                             if (status == 0) {
@@ -1354,7 +1521,6 @@ void main() {
                                 return@evaluateJavascript
                             }
                             if (status != 2) {
-                                seekNsRef.set(seekStartNs)
                                 jsLatch.countDown()
                                 return@evaluateJavascript
                             }
@@ -1378,7 +1544,6 @@ void main() {
                                 tries++
                                 wv.evaluateJavascript("window.__piStudioSeekPending === 0 ? '1' : '0'") { doneStr ->
                                     if (doneStr?.contains("1") == true) {
-                                        seekNsRef.set(System.nanoTime())
                                         jsLatch.countDown()
                                     } else {
                                         postMainDelayed(8L) { pollAsync() }
@@ -1400,8 +1565,8 @@ void main() {
                         throw VideoFrameProcessingException("WebView render process exited after atlas batch seek")
                     }
                     if (!unchangedRef.get()) {
-                        if (!awaitFreshAtlasFrame(seekNsRef.get(), if (!hasRenderedOverlayFrame) 1500L else 2000L)) {
-                            throw VideoFrameProcessingException("WebView atlas batch produced no fresh frame")
+                        if (!awaitAtlasBatchSeq(seq, 1500L)) {
+                            throw VideoFrameProcessingException("WebView atlas batch produced no verified frame for seq=$seq")
                         }
                     }
                 }
@@ -1431,7 +1596,7 @@ void main() {
                         val js = "window.__piStudioSeek ? window.__piStudioSeek($targetMs) : '1';"
                         wv.evaluateJavascript(js) { rawRes ->
                             val directive = parseSeekFrameDirective(rawRes, renderH)
-                            currentVideoFx = directive.videoPayload.orEmpty()
+                            currentVideoFx = directive.videoPayload ?: directive.videoBatchPayload?.substringBefore(';').orEmpty()
                             if (directive.statusCode == 3 && hasRenderedOverlayFrame && (overlayTexUploadedW > 0 || !useBitmapAlphaOverlay)) {
                                 // Overlay DOM/animations did not change since previous frame — zero-cost GPU reuse!
                                 unchangedRef.set(true)
@@ -1574,6 +1739,7 @@ void main() {
                                 if (!usedPrefetch) {
                                     waitJsBatch(batchStart, atlasLayout.batchSize)
                                 }
+                                consecutiveAtlasFailures = 0
                                 loadedBatchStartFrame = batchStart
                                 kickBatchPrefetch(batchStart + atlasLayout.batchSize)
                             }
@@ -1583,10 +1749,18 @@ void main() {
                                 frameIndex - batchStart,
                             )
                         } catch (t: Throwable) {
-                            // Atlas batch failed: degrade to per-frame seek on the same host page
-                            // (host __piStudioSeek seeks every iframe to the same time, tile 0 is correct).
-                            atlasBroken = true
+                            clearPrefetch()
+                            loadedBatchStartFrame = Int.MIN_VALUE
+                            consecutiveAtlasFailures++
+                            if (consecutiveAtlasFailures >= 2 || renderProcessDead.get()) {
+                                // Two consecutive batch failures: permanently degrade to true
+                                // single-tile mode (hiding tiles 1..N-1 so only tile 0 renders).
+                                atlasBroken = true
+                                degradeAtlasToSingleTileOnMain()
+                            }
                             waitJsFrame(globalMs)
+                            lastSeekMs = globalMs
+                            frameFxPayload = currentVideoFx
                             currentTileBounds = StudioTileAtlas.computeTileUvBounds(atlasLayout, 0)
                         }
                     } else {
@@ -1652,6 +1826,7 @@ void main() {
 
                 override fun release() {
                     super.release()
+                    releaseStampVerifier()
                     releaseWebViewOnMain()
                     runCatching { surfaceTexture.setOnFrameAvailableListener(null) }
                     runCatching { oesCallbackThread.quitSafely() }
@@ -1817,9 +1992,12 @@ void main() {
         disableWillChange: Boolean = transparentBg,
         reportDirtyBand: Boolean = disableWillChange,
         videoNaturalJson: String = "",
+        atlasTileStampH: Int = 0,
     ): String {
         val sx = renderW.toDouble() / authoredW.coerceAtLeast(1).toDouble()
         val sy = renderH.toDouble() / authoredH.coerceAtLeast(1).toDouble()
+        val safeStampH = atlasTileStampH.coerceAtLeast(0)
+        val htmlH = renderH + safeStampH
         val bgCss = if (transparentBg) "background:transparent!important;background-color:transparent!important;background-image:none!important;" else ""
         val transparentOverlayRules = if (transparentBg) {
             "[data-composition-id]{background:transparent!important;background-color:transparent!important;background-image:none!important;}\nvideo{visibility:hidden!important;background:transparent!important;}\n"
@@ -1835,17 +2013,21 @@ void main() {
         } else {
             ""
         }
-        val scaleCss = if (abs(sx - 1.0) > 0.002 || abs(sy - 1.0) > 0.002) {
-            "transform-origin:0 0!important;transform:scale($sx,$sy)!important;"
-        } else {
-            ""
+        val hasScale = abs(sx - 1.0) > 0.002 || abs(sy - 1.0) > 0.002
+        // When tiled with a bottom stamp strip, promote body as the containing block for
+        // `position:fixed` descendants so `bottom:0` anchors at renderH instead of renderH+stampH.
+        val bodyTransformCss = when {
+            hasScale && safeStampH > 0 -> "transform-origin:0 0!important;transform:translateZ(0) scale($sx,$sy)!important;"
+            hasScale -> "transform-origin:0 0!important;transform:scale($sx,$sy)!important;"
+            safeStampH > 0 -> "transform:translateZ(0)!important;"
+            else -> ""
         }
         val transparentBgFlag = if (transparentBg) "true" else "false"
         val reportDirtyBandFlag = if (reportDirtyBand) "true" else "false"
         val shim = """
 <style data-pi-studio-shim="1">
-html{margin:0!important;padding:0!important;width:${renderW}px!important;height:${renderH}px!important;overflow:hidden!important;$bgCss}
-body{margin:0!important;padding:0!important;width:${authoredW}px!important;height:${authoredH}px!important;overflow:hidden!important;$bgCss$scaleCss}
+html{margin:0!important;padding:0!important;width:${renderW}px!important;height:${htmlH}px!important;overflow:hidden!important;$bgCss}
+body{margin:0!important;padding:0!important;width:${authoredW}px!important;height:${authoredH}px!important;overflow:hidden!important;$bgCss$bodyTransformCss}
 ${willChangeRule}${transparentOverlayRules}.pi-hf-clip-hidden{display:none!important;visibility:hidden!important;opacity:0!important;pointer-events:none!important;}
 </style>
 <script data-pi-studio-shim="1">
@@ -1855,7 +2037,7 @@ ${willChangeRule}${transparentOverlayRules}.pi-hf-clip-hidden{display:none!impor
   var __piRenderW = $renderW;
   var __piRenderH = $renderH;
   var __piVideoNatural = ${if (videoNaturalJson.isBlank()) "{}" else videoNaturalJson};
-  var __piRenderH = $renderH;
+  var __piStampH = $safeStampH;
   var __piPaintedOnce = false;
   var __piLastClipSig = null;
   var __piLastVisualSig = null;
@@ -1955,6 +2137,19 @@ ${willChangeRule}${transparentOverlayRules}.pi-hf-clip-hidden{display:none!impor
     if (__piDecodedImgs) p.then(function(){ try { if (im.complete && im.naturalWidth > 0) { __piDecodedImgs.add(im); if (__piDecodedSrc) __piDecodedSrc.set(im, im.currentSrc || im.src || ''); } } catch(_){} });
     return p;
   }
+  window.__piSetTileStamp = function(cssColor){
+    if (__piStampH <= 0 || !cssColor) return;
+    try {
+      var el = document.getElementById('__pi_tile_stamp');
+      if (!el && document.documentElement) {
+        el = document.createElement('div');
+        el.id = '__pi_tile_stamp';
+        el.style.cssText = 'position:fixed;left:0;top:' + __piRenderH + 'px;width:${StudioTileAtlas.STAMP_WIDTH_PX}px;height:' + __piStampH + 'px;pointer-events:none;z-index:2147483647;margin:0;padding:0;border:0;opacity:1;visibility:visible;';
+        document.documentElement.appendChild(el);
+      }
+      if (el) el.style.backgroundColor = cssColor;
+    } catch(_){}
+  };
   window.__piStudioNudgeCompositor = function(){
     try {
       var el = document.getElementById('__pi_viz_nudge');
@@ -2076,32 +2271,55 @@ ${willChangeRule}${transparentOverlayRules}.pi-hf-clip-hidden{display:none!impor
     } catch(e){}
     return sig;
   }
+  function isVideoOnlyNode(el, depth){
+    if (!__piTransparentBg || !el || el.nodeType !== 1) return false;
+    var tag = el.tagName;
+    if (tag === 'VIDEO' || tag === 'AUDIO' || tag === 'SOURCE') return true;
+    if (el === document.documentElement || el === document.body) return false;
+    if ((depth || 0) > 6) return false;
+    try {
+      if (!el.querySelector || !el.querySelector('video,audio')) return false;
+      var cs = window.getComputedStyle(el);
+      if (cs) {
+        var bg = cs.backgroundColor;
+        if (bg && bg !== 'rgba(0, 0, 0, 0)' && bg !== 'transparent') return false;
+        if (cs.backgroundImage && cs.backgroundImage !== 'none') return false;
+        if (cs.boxShadow && cs.boxShadow !== 'none') return false;
+        if (parseFloat(cs.borderTopWidth) > 0 || parseFloat(cs.borderRightWidth) > 0 || parseFloat(cs.borderBottomWidth) > 0 || parseFloat(cs.borderLeftWidth) > 0) return false;
+        if (cs.outlineStyle && cs.outlineStyle !== 'none' && parseFloat(cs.outlineWidth) > 0) return false;
+        var bef = window.getComputedStyle(el, '::before');
+        var aft = window.getComputedStyle(el, '::after');
+        if ((bef && bef.content && bef.content !== 'none' && bef.content !== 'normal') || (aft && aft.content && aft.content !== 'none' && aft.content !== 'normal')) return false;
+      }
+      var hasMediaChild = false;
+      for (var c = el.firstChild; c; c = c.nextSibling) {
+        if (c.nodeType === 3) {
+          if (c.nodeValue && c.nodeValue.trim().length > 0) return false;
+        } else if (c.nodeType === 1) {
+          var ct = c.tagName;
+          if (ct === 'SCRIPT' || ct === 'STYLE' || ct === 'META' || ct === 'LINK') continue;
+          if (!isVideoOnlyNode(c, (depth || 0) + 1)) return false;
+          hasMediaChild = true;
+        }
+      }
+      return hasMediaChild;
+    } catch(_) {
+      return false;
+    }
+  }
   function drainDomMutations(records){
     if (!records || records.length === 0) return;
     if (__piSilencingMedia) return;
     var effectiveChanges = 0;
     var hasNewMedia = false;
-    var needResilence = false;
     for (var i = 0; i < records.length; i++) {
       var rec = records[i];
       if (rec.type === 'attributes') {
+        if (rec.target && rec.target.id === '__pi_tile_stamp') continue;
         var curVal = (rec.target && rec.target.getAttribute) ? rec.target.getAttribute(rec.attributeName) : null;
         if (curVal === rec.oldValue) continue;
+        if (rec.target && isVideoOnlyNode(rec.target, 0)) continue;
         effectiveChanges++;
-        if (rec.target && rec.target.tagName === 'VIDEO' && rec.attributeName === 'style') {
-          // A page script touched video.style (possibly clearing our important opacity:0).
-          // Capture the intended opacity before re-silencing so the video layer fx stays in sync.
-          try {
-            var st = rec.target.style;
-            var iop = st ? st.getPropertyValue('opacity') : '';
-            var ipr = st ? st.getPropertyPriority('opacity') : '';
-            var ipv = iop ? parseFloat(iop) : NaN;
-            if (isFinite(ipv) && !(ipr === 'important' && ipv === 0)) {
-              rec.target.__piUserOpacity = Math.max(0, Math.min(1, ipv));
-            }
-            needResilence = true;
-          } catch(e){}
-        }
       } else if (rec.type === 'characterData') {
         if (rec.target && rec.target.nodeValue === rec.oldValue) continue;
         effectiveChanges++;
@@ -2109,6 +2327,7 @@ ${willChangeRule}${transparentOverlayRules}.pi-hf-clip-hidden{display:none!impor
         var added = rec.addedNodes;
         var removed = rec.removedNodes;
         if ((!added || added.length === 0) && (!removed || removed.length === 0)) continue;
+        if (added && added.length === 1 && (!removed || removed.length === 0) && added[0] && added[0].id === '__pi_tile_stamp') continue;
         effectiveChanges++;
         __piTimedNodesDirty = true;
         if (added && added.length > 0 && !hasNewMedia) {
@@ -2126,7 +2345,6 @@ ${willChangeRule}${transparentOverlayRules}.pi-hf-clip-hidden{display:none!impor
     }
     if (effectiveChanges > 0) __piDomRev += effectiveChanges;
     if (hasNewMedia) silenceDomMedia();
-    if (needResilence) silenceDomMedia();
   }
   function computeVisibleVerticalBand(){
     try {
@@ -2193,6 +2411,8 @@ ${willChangeRule}${transparentOverlayRules}.pi-hf-clip-hidden{display:none!impor
         var anims = document.getAnimations();
         for (var i = 0; i < anims.length; i++) {
           var a = anims[i];
+          var tgt = a.effect && a.effect.target;
+          if (tgt && isVideoOnlyNode(tgt, 0)) continue;
           var ct = a.effect && a.effect.getComputedTiming ? a.effect.getComputedTiming() : null;
           var prog = (ct && ct.progress != null && !isNaN(ct.progress)) ? Math.round(ct.progress * 100000) : 'n';
           var iter = (ct && ct.currentIteration != null && !isNaN(ct.currentIteration)) ? ct.currentIteration : 'n';
@@ -2280,18 +2500,38 @@ ${willChangeRule}${transparentOverlayRules}.pi-hf-clip-hidden{display:none!impor
       var canvasH = (typeof __piRenderH === 'number' && __piRenderH > 0) ? __piRenderH : (window.innerHeight || 1280);
       var chain = [];
       var el = active;
-      while (el && el !== document.documentElement) { chain.unshift(el); el = el.offsetParent; }
-      if (el === document.documentElement) chain.unshift(el);
+      while (el) { chain.unshift(el); el = el.parentElement; }
       var M = new DOMMatrix();
       var opacity = 1.0;
       var cmTotal = [1,0,0,0, 0,1,0,0, 0,0,1,0];
       var blurTotal = 0;
       var clipStr = 'none';
       var clipM = null, clipBoxW = 0, clipBoxH = 0;
+      var prevEl = null;
+      var prevOffsetParent = null;
+      var prevOffX = 0, prevOffY = 0;
       for (var k = 0; k < chain.length; k++) {
         var e = chain[k];
         var cs = window.getComputedStyle(e);
-        var ox = e.offsetLeft || 0, oy = e.offsetTop || 0;
+        var ox = 0, oy = 0;
+        var curOp = e.offsetParent || null;
+        var curOx = e.offsetLeft || 0, curOy = e.offsetTop || 0;
+        if (e !== document.documentElement) {
+          if (curOp === prevEl) {
+            ox = curOx;
+            oy = curOy;
+          } else if (curOp === prevOffsetParent) {
+            ox = curOx - prevOffX;
+            oy = curOy - prevOffY;
+          } else {
+            ox = curOx;
+            oy = curOy;
+          }
+        }
+        prevEl = e;
+        prevOffsetParent = curOp;
+        prevOffX = curOx;
+        prevOffY = curOy;
         var local = new DOMMatrix();
         local = local.translate(ox, oy);
         var t = cs.transform;
@@ -2325,26 +2565,8 @@ ${willChangeRule}${transparentOverlayRules}.pi-hf-clip-hidden{display:none!impor
             clipBoxH = e.offsetHeight || canvasH;
           }
         } catch(_){}
-        if (e === active) {
-          // silenceDomMedia() forces inline opacity:0!important on <video> so the DOM copy never
-          // shows; the user-authored opacity was captured in __piUserOpacity BEFORE silencing.
-          // Only trust the inline value when the page itself replaced the shim's important 0.
-          var userOp = null;
-          try {
-            var rawOp = (e.style && e.style.getPropertyValue) ? e.style.getPropertyValue('opacity') : '';
-            var prioOp = (e.style && e.style.getPropertyPriority) ? e.style.getPropertyPriority('opacity') : '';
-            var parsedOp = rawOp ? parseFloat(rawOp) : NaN;
-            if (isFinite(parsedOp) && !(prioOp === 'important' && parsedOp === 0)) userOp = parsedOp;
-          } catch(_){}
-          if (userOp === null && typeof e.__piUserOpacity === 'number' && isFinite(e.__piUserOpacity)) {
-            userOp = e.__piUserOpacity;
-          }
-          if (userOp === null) userOp = 1;
-          opacity *= Math.max(0, Math.min(1, userOp));
-        } else {
-          var op = parseFloat(cs.opacity);
-          if (isFinite(op)) opacity *= Math.max(0, Math.min(1, op));
-        }
+        var op = parseFloat(cs.opacity);
+        if (isFinite(op)) opacity *= Math.max(0, Math.min(1, op));
       }
       var boxW = active.offsetWidth || canvasW;
       var boxH = active.offsetHeight || canvasH;
@@ -2413,10 +2635,11 @@ ${willChangeRule}${transparentOverlayRules}.pi-hf-clip-hidden{display:none!impor
           if (mc) {
             var cv = mc[1].trim();
             var atParts = cv.split(/\s+at\s+/i);
-            var rr = cpLen((atParts[0] || '50%').trim(), Math.min(cbW, cbH));
+            var refDiag = Math.sqrt((cbW * cbW + cbH * cbH) * 0.5) || Math.min(cbW, cbH);
+            var rr = cpLen((atParts[0] || '50%').trim(), refDiag);
             var cxy = (atParts[1] || '50% 50%').trim().split(/\s+/);
             var cx = cpLen(cxy[0], cbW), cy = cpLen(cxy[1] || '50%', cbH);
-            clipType = 2; p0 = cx; p1 = cy; p2 = rr * Math.min(cbW, cbH) / cbW; p3 = rr * Math.min(cbW, cbH) / cbH;
+            clipType = 2; p0 = cx; p1 = cy; p2 = rr * refDiag / cbW; p3 = rr * refDiag / cbH;
           } else if (me) {
             var ev = me[1].trim();
             var eParts = ev.split(/\s+at\s+/i);
@@ -2639,13 +2862,6 @@ ${willChangeRule}${transparentOverlayRules}.pi-hf-clip-hidden{display:none!impor
         try { me.volume = 0; } catch(e){}
         try { me.pause(); } catch(e){}
         if (me.tagName === 'VIDEO') {
-          try {
-            if (me.__piUserOpacity === undefined) {
-              var cop = parseFloat(window.getComputedStyle(me).opacity);
-              me.__piUserOpacity = isFinite(cop) ? cop : 1;
-            }
-          } catch(e){}
-          me.style.setProperty('opacity', '0', 'important');
           me.style.setProperty('visibility', 'hidden', 'important');
           me.style.setProperty('background', 'transparent', 'important');
         }

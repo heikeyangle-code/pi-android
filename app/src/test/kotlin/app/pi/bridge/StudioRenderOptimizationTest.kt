@@ -1,5 +1,6 @@
 package app.pi.bridge
 
+import app.pi.bridge.studio.StudioGpuEffects
 import app.pi.bridge.studio.StudioMedia3Effects
 import app.pi.bridge.studio.StudioMedia3Pipeline
 import app.pi.bridge.studio.StudioSmartPlanner
@@ -337,5 +338,104 @@ class StudioRenderOptimizationTest {
                 endsWithExactCanvasLanczos = false,
             ),
         )
+    }
+
+    @Test
+    fun `tile atlas stamp strip excludes stamp from output UVs and encodes bit-exact RGB`() {
+        val simpleHtml = "<html><body><div>hello</div></body></html>"
+        val layout = StudioTileAtlas.selectAtlasLayout(
+            tileW = 1920,
+            tileH = 1080,
+            html = simpleHtml,
+            totalFrames = 30,
+            staticSinglePaint = false,
+            transparentBackground = false,
+        )
+        assertEquals(2, layout.cols)
+        assertEquals(2, layout.rows)
+        assertEquals(StudioTileAtlas.STAMP_HEIGHT_PX, layout.effectiveStampH)
+        assertEquals(1080 + StudioTileAtlas.STAMP_HEIGHT_PX, layout.tileStrideH)
+        assertEquals(3840, layout.atlasW)
+        assertEquals(2168, layout.atlasH)
+
+        // Single-frame layout must have 0 stamp height.
+        val single = StudioTileAtlas.AtlasLayout(1, 1, 1920, 1080)
+        assertEquals(0, single.effectiveStampH)
+        assertEquals(1080, single.atlasH)
+
+        // Verify stamp UV sits strictly outside the content UV bounds of every tile.
+        for (tile in 0 until layout.batchSize) {
+            val uv = StudioTileAtlas.computeTileUvBounds(layout, tile)
+            val stampUv = StudioTileAtlas.computeTileStampUv(layout, tile)
+            assertTrue("stamp u inside tile column", stampUv[0] in uv[0]..uv[2])
+            assertTrue("stamp v strictly below content vMin (in bottom strip)", stampUv[1] < uv[1])
+        }
+
+        // Verify stamp RGB encoding & tolerance matching across multiple sequences/tiles.
+        val rgba = ByteArray(layout.batchSize * 4)
+        for (seq in listOf(1, 2, 42, 1024, 0xABCDEF, 0xFFFFFF)) {
+            for (tile in 0 until layout.batchSize) {
+                val rgb = StudioTileAtlas.encodeStampRgb(seq, tile)
+                rgba[tile * 4] = rgb[0].toByte()
+                rgba[tile * 4 + 1] = rgb[1].toByte()
+                rgba[tile * 4 + 2] = rgb[2].toByte()
+                rgba[tile * 4 + 3] = 255.toByte()
+            }
+            for (tile in 0 until layout.batchSize) {
+                assertTrue(StudioTileAtlas.matchesStampRgba(rgba, tile * 4, seq, tile))
+                assertFalse(StudioTileAtlas.matchesStampRgba(rgba, tile * 4, seq + 1, tile))
+            }
+        }
+
+        // Host HTML wires async seq guard and single-tile degrade helper.
+        val hostHtml = StudioTileAtlas.buildAtlasHostHtml(layout, "/local/index.html", 0, transparentBackground = true)
+        assertTrue(hostHtml.contains("height:1084px"))
+        assertTrue(hostHtml.contains("window.__piStudioDegradeToSingleTile"))
+        assertTrue(hostHtml.contains("if (mySeq !== __piActiveBatchSeq) return;"))
+        assertTrue(hostHtml.contains("window.__piStudioSeekBatch = function(timesArr, forceRepaint, batchSeq)"))
+    }
+
+    @Test
+    fun `clock shim merges body transform for tiled stamp, strips inline video opacity, and walks parentElement`() {
+        val html = "<html><body><div class="vw"><video id="v1"></video></div></body></html>"
+        val tiled1to1 = StudioGpuEffects.injectDeterministicClockShim(
+            html = html,
+            authoredW = 1920,
+            authoredH = 1080,
+            renderW = 1920,
+            renderH = 1080,
+            transparentBg = true,
+            atlasTileStampH = StudioTileAtlas.STAMP_HEIGHT_PX,
+        )
+        assertTrue(tiled1to1.contains("height:1084px!important"))
+        assertTrue(tiled1to1.contains("transform:translateZ(0)!important;"))
+        assertTrue(tiled1to1.contains("window.__piSetTileStamp"))
+        assertTrue(tiled1to1.contains("el = el.parentElement;"))
+        assertTrue(tiled1to1.contains("function isVideoOnlyNode("))
+        assertFalse(tiled1to1.contains("me.style.setProperty('opacity', '0'"))
+
+        val tiledScaled = StudioGpuEffects.injectDeterministicClockShim(
+            html = html,
+            authoredW = 1920,
+            authoredH = 1080,
+            renderW = 1280,
+            renderH = 720,
+            transparentBg = false,
+            atlasTileStampH = StudioTileAtlas.STAMP_HEIGHT_PX,
+        )
+        assertTrue(tiledScaled.contains("height:724px!important"))
+        assertTrue(tiledScaled.contains("transform:translateZ(0) scale("))
+
+        val untiled = StudioGpuEffects.injectDeterministicClockShim(
+            html = html,
+            authoredW = 1920,
+            authoredH = 1080,
+            renderW = 1920,
+            renderH = 1080,
+            transparentBg = true,
+            atlasTileStampH = 0,
+        )
+        assertTrue(untiled.contains("height:1080px!important"))
+        assertFalse(untiled.contains("transform:translateZ(0)!important;"))
     }
 }
