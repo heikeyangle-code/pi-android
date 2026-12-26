@@ -367,6 +367,103 @@ void main() {
      * before or during `VisualStateCallback.onComplete()` are NEVER discarded (eliminating
      * false 300ms stalls caused by clearing a boolean flag inside `onCommitted()`).
      */
+    /**
+     * Strict zero-lag, zero-flicker Chromium -> HWUI RenderThread -> SurfaceFlinger frame commit barrier.
+     *
+     * Why this eliminates 4-frame / 8-frame stale texture lag & tile flicker:
+     * Calling `wv.invalidate()` BEFORE `postVisualStateCallback()` causes HWUI to draw the PREVIOUS
+     * Chromium compositor tree immediately, prematurely bumping `OesFrameSync.producedSeq` so
+     * `awaitFrameAfter()` wakes up with a stale texture from 1-2 batches ago!
+     *
+     * Instead, per AOSP `WebView.VisualStateCallback` contract:
+     * 1. Wait for `postVisualStateCallback.onComplete()` FIRST (only nudging with `invalidate()` if
+     *    stalled >36ms on quirky OEM WebViews), so Blink's NEW DOM/Canvas state is 100% committed.
+     * 2. Inside `onComplete()`, invoke [onVisualStateReady] (caller anchors `commitBaselineSeq` here,
+     *    discarding any stale pre-commit frames!) and THEN call `wv.invalidate()` so HWUI draws the
+     *    guaranteed-NEW Chromium compositor tree.
+     * 3. On API 29+, wait for `ViewTreeObserver.registerFrameCommitCallback` (with a 120ms safety cap)
+     *    so [onFrameSubmitted] only fires AFTER RenderThread finishes submitting the NEW frame to
+     *    SurfaceFlinger (API < 29 uses `postOnAnimation`).
+     */
+    internal fun commitWebViewFrameSync(
+        wv: WebView,
+        visualStateSeq: AtomicLong,
+        mainHandler: Handler,
+        callbackToken: Any,
+        isDisposed: () -> Boolean,
+        onVisualStateReady: () -> Unit,
+        onFrameSubmitted: () -> Unit,
+    ) {
+        val done = AtomicBoolean(false)
+        val visualReady = AtomicBoolean(false)
+        fun postTimed(delayMs: Long, block: () -> Unit) {
+            if (isDisposed()) return
+            val msg = Message.obtain(mainHandler) {
+                if (!isDisposed()) block()
+            }
+            msg.obj = callbackToken
+            mainHandler.sendMessageDelayed(msg, delayMs.coerceAtLeast(0L))
+        }
+        fun finishOnce() {
+            if (done.compareAndSet(false, true)) {
+                onFrameSubmitted()
+            }
+        }
+        fun triggerHardwareDrawAfterCommit() {
+            if (!visualReady.compareAndSet(false, true)) return
+            if (isDisposed()) {
+                finishOnce()
+                return
+            }
+            onVisualStateReady()
+            runCatching { wv.invalidate() }
+            postTimed(120L) { finishOnce() }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val registered = runCatching {
+                    val vto = wv.viewTreeObserver
+                    if (vto != null && vto.isAlive) {
+                        vto.registerFrameCommitCallback { finishOnce() }
+                        true
+                    } else {
+                        false
+                    }
+                }.getOrDefault(false)
+                if (!registered) {
+                    runCatching { wv.postOnAnimation { finishOnce() } }.onFailure { finishOnce() }
+                }
+            } else {
+                runCatching { wv.postOnAnimation { finishOnce() } }.onFailure { finishOnce() }
+            }
+        }
+
+        // Defensive nudge ONLY if an OEM WebView stalls VisualStateCallback without an explicit View draw
+        postTimed(36L) {
+            if (!visualReady.get() && !done.get()) {
+                runCatching { wv.invalidate() }
+            }
+        }
+        // Hard upper bound so no OEM quirk can ever hang a render
+        postTimed(220L) {
+            if (!visualReady.get()) {
+                triggerHardwareDrawAfterCommit()
+            } else {
+                finishOnce()
+            }
+        }
+        try {
+            wv.postVisualStateCallback(
+                visualStateSeq.incrementAndGet(),
+                object : WebView.VisualStateCallback() {
+                    override fun onComplete(requestId: Long) {
+                        triggerHardwareDrawAfterCommit()
+                    }
+                },
+            )
+        } catch (_: Throwable) {
+            triggerHardwareDrawAfterCommit()
+        }
+    }
+
     internal class OesFrameSync {
         @Suppress("PLATFORM_CLASS_MAPPED_TO_KOTLIN")
         private val lock = Object()
@@ -1513,29 +1610,15 @@ void main() {
                                     hasRenderedOverlayFrame = true
                                     seek.jsLatch.countDown()
                                 } else {
-                                    val committed = AtomicBoolean(false)
-                                    fun onCommitted() {
-                                        if (committed.compareAndSet(false, true)) {
-                                            seek.jsLatch.countDown()
-                                        }
-                                    }
-                                    // CRITICAL: invalidate() MUST fire BEFORE postVisualStateCallback() so
-                                    // Chromium's BrowserViewRenderer immediately flushes DrawGL to VirtualDisplay
-                                    // on the very next VSync instead of stalling until the 180ms fallback timer!
-                                    runCatching { wv.invalidate() }
-                                    postMainDelayed(180L) { onCommitted() }
-                                    try {
-                                        wv.postVisualStateCallback(
-                                            visualStateSeq.incrementAndGet(),
-                                            object : WebView.VisualStateCallback() {
-                                                override fun onComplete(requestId: Long) {
-                                                    onCommitted()
-                                                }
-                                            },
-                                        )
-                                    } catch (_: Throwable) {
-                                        onCommitted()
-                                    }
+                                    commitWebViewFrameSync(
+                                        wv = wv,
+                                        visualStateSeq = visualStateSeq,
+                                        mainHandler = mainHandler,
+                                        callbackToken = callbackToken,
+                                        isDisposed = { released.get() || renderProcessDead.get() },
+                                        onVisualStateReady = { seek.anchorSeq.set(oesSync.currentSeq()) },
+                                        onFrameSubmitted = { seek.jsLatch.countDown() },
+                                    )
                                 }
                             }
                             if (!hasAsyncWork) {

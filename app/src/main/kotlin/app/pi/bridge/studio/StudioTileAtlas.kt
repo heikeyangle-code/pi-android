@@ -81,19 +81,20 @@ internal object StudioTileAtlas {
         ) {
             return single
         }
-        // First-principles RAM budgeting: Blink MemoryCache shares decoded images & fonts across
-        // iframes inside the same renderer process, and Android's MemAvailable excludes large
-        // reclaimable page cache. Only downgrade when genuinely tight (<640MB heavy / <1100MB 3x3).
-        val canUseSuperAtlas = totalFrames >= 240 &&
+        // First-principles RAM budgeting:
+        // - 720p 3x3 (3840x2160) allocates the EXACT same 33MB GPU texture as 1080p 2x2 (3840x2160),
+        //   plus 5 lightweight iframe contexts (~30MB total for non-heavy DOM), so 512MB is plenty!
+        // - Heavy-DOM iframes share Blink MemoryCache for decoded images/fonts, so 448MB safely holds 2x2.
+        val canUseSuperAtlas = totalFrames >= 180 &&
             !htmlIsHeavyDom(html) &&
-            (availableRamBytes <= 0L || availableRamBytes >= 1_100L * 1024L * 1024L)
+            (availableRamBytes <= 0L || availableRamBytes >= 512L * 1024L * 1024L)
         val frameTierMax = when {
             canUseSuperAtlas -> 9
             totalFrames >= 12 -> 4
             else -> 2
         }
         var effectiveMax = min(maxTiles, min(htmlWebGlMaxTiles(html), frameTierMax))
-        if (availableRamBytes in 1L until 640L * 1024L * 1024L && htmlIsHeavyDom(html)) {
+        if (availableRamBytes in 1L until 448L * 1024L * 1024L && htmlIsHeavyDom(html)) {
             effectiveMax = min(effectiveMax, 2)
         }
         val candidates = ArrayList<Pair<Int, Int>>(6)

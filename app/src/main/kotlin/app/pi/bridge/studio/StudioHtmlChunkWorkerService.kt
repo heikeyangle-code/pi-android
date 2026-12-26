@@ -163,8 +163,8 @@ abstract class StudioHtmlChunkWorkerService(
         val tileH = data.getInt(KEY_HEIGHT, 1080).coerceIn(64, 4096)
         val authoredW = data.getInt(KEY_AUTHORED_W, tileW).coerceAtLeast(1)
         val authoredH = data.getInt(KEY_AUTHORED_H, tileH).coerceAtLeast(1)
-        val cols = data.getInt(KEY_ATLAS_COLS, 1).coerceIn(1, 2)
-        val rows = data.getInt(KEY_ATLAS_ROWS, 1).coerceIn(1, 2)
+        val cols = data.getInt(KEY_ATLAS_COLS, 1).coerceIn(1, 3)
+        val rows = data.getInt(KEY_ATLAS_ROWS, 1).coerceIn(1, 3)
         val bgColor = data.getInt(KEY_BG_COLOR, Color.BLACK)
         val layout = StudioTileAtlas.AtlasLayout(cols = cols, rows = rows, tileW = tileW, tileH = tileH)
         atlasLayout = layout
@@ -226,8 +226,6 @@ abstract class StudioHtmlChunkWorkerService(
             ) {
                 override fun onCreate(savedInstanceState: Bundle?) {
                     super.onCreate(savedInstanceState)
-                    val contentWv = hwWvHolder.get() ?: return
-                    setContentView(contentWv, android.view.ViewGroup.LayoutParams(layout.atlasW, layout.atlasH))
                     StudioGpuEffects.configurePresentationWindow(
                         window = window,
                         w = layout.atlasW,
@@ -235,6 +233,8 @@ abstract class StudioHtmlChunkWorkerService(
                         translucent = false,
                         usePrivatePresentationType = true,
                     )
+                    val contentWv = hwWvHolder.get() ?: return
+                    setContentView(contentWv, android.view.ViewGroup.LayoutParams(layout.atlasW, layout.atlasH))
                 }
             }
         }.getOrElse { err ->
@@ -257,29 +257,24 @@ abstract class StudioHtmlChunkWorkerService(
             }
             wv.evaluateJavascript("window.__piStudioNudgeCompositor && window.__piStudioNudgeCompositor();") {
                 if (disposed.get()) return@evaluateJavascript
-                runCatching { wv.invalidate() }
-                postDelayed(180L) { finishPrime() }
-                try {
-                    wv.postVisualStateCallback(
-                        visualStateSeq.incrementAndGet(),
-                        object : WebView.VisualStateCallback() {
-                            override fun onComplete(requestId: Long) {
-                                finishPrime()
-                            }
-                        },
-                    )
-                } catch (_: Throwable) {
-                    finishPrime()
-                }
+                StudioGpuEffects.commitWebViewFrameSync(
+                    wv = wv,
+                    visualStateSeq = visualStateSeq,
+                    mainHandler = mainHandler,
+                    callbackToken = callbackToken,
+                    isDisposed = { disposed.get() || renderProcessDead.get() },
+                    onVisualStateReady = {},
+                    onFrameSubmitted = { finishPrime() },
+                )
             }
         }
 
         fun waitAssetsReady(targetView: WebView) {
             if (readySignaled.get() || disposed.get()) return
             seekBridge.attach(targetView, mainHandler)
-            postDelayed(10_000L) {
+            postDelayed(25_000L) {
                 if (!readySignaled.get() && !disposed.get()) {
-                    sendError(replyTo, "Worker $workerIndex WebView assets timed out after 10s")
+                    sendError(replyTo, "Worker $workerIndex WebView assets timed out after 25s")
                 }
             }
             targetView.evaluateJavascript(
@@ -288,7 +283,7 @@ abstract class StudioHtmlChunkWorkerService(
                 var tries = 0
                 fun pollOnce() {
                     if (readySignaled.get() || disposed.get() || renderProcessDead.get()) return
-                    if (tries >= 260) {
+                    if (tries >= 1000) {
                         sendError(replyTo, "Worker $workerIndex WebView assets did not settle")
                         return
                     }
@@ -441,9 +436,14 @@ abstract class StudioHtmlChunkWorkerService(
                             sendError(replyTo, "Worker $workerIndex exited before commit", batchId)
                             return
                         }
-                        val committed = AtomicBoolean(false)
-                        fun onCommitted() {
-                            if (committed.compareAndSet(false, true)) {
+                        StudioGpuEffects.commitWebViewFrameSync(
+                            wv = wv,
+                            visualStateSeq = visualStateSeq,
+                            mainHandler = mainHandler,
+                            callbackToken = callbackToken,
+                            isDisposed = { disposed.get() || renderProcessDead.get() },
+                            onVisualStateReady = {},
+                            onFrameSubmitted = {
                                 sendReply(
                                     replyTo,
                                     MSG_BATCH_DONE,
@@ -452,23 +452,8 @@ abstract class StudioHtmlChunkWorkerService(
                                         putBoolean(KEY_UNCHANGED, false)
                                     },
                                 )
-                            }
-                        }
-                        // CRITICAL: invalidate() MUST fire BEFORE postVisualStateCallback()!
-                        runCatching { wv.invalidate() }
-                        postDelayed(180L) { onCommitted() }
-                        try {
-                            wv.postVisualStateCallback(
-                                visualStateSeq.incrementAndGet(),
-                                object : WebView.VisualStateCallback() {
-                                    override fun onComplete(requestId: Long) {
-                                        onCommitted()
-                                    }
-                                },
-                            )
-                        } catch (_: Throwable) {
-                            onCommitted()
-                        }
+                            },
+                        )
                     }
 
                     if (directive.statusCode != 2) {
@@ -697,6 +682,7 @@ internal class StudioHtmlSurfacePool(
     private val totalFrames: Int,
     private val bgColorArgb: Int,
     private val maxRemoteWorkers: Int,
+    private val preferredLayout: StudioTileAtlas.AtlasLayout? = null,
 ) {
     internal class AssignedBatch(
         val batchId: Int,
@@ -729,7 +715,7 @@ internal class StudioHtmlSurfacePool(
         @Volatile var currentBatch: AssignedBatch? = null
     }
 
-    private val remoteLayout: StudioTileAtlas.AtlasLayout = StudioTileAtlas.selectAtlasLayout(
+    private val remoteLayout: StudioTileAtlas.AtlasLayout = preferredLayout ?: StudioTileAtlas.selectAtlasLayout(
         tileW = tileW,
         tileH = tileH,
         html = strippedHtml,
@@ -758,8 +744,29 @@ internal class StudioHtmlSurfacePool(
     }
     private val replyMessenger = Messenger(replyHandler)
     @Volatile private var htmlCacheFile: File? = null
+    @Volatile private var maxActiveRemoteSlots: Int = maxRemoteWorkers.coerceIn(0, 2)
 
     fun peakTotalRenderers(): Int = 1 + activeRemoteCountPeak.get()
+
+    fun peakRemoteRenderers(): Int = activeRemoteCountPeak.get()
+
+    /**
+     * Live closed-loop thermal/memory governor control: dynamically caps how many remote workers
+     * may steal NEW batches (`0..maxRemoteWorkers`) without aborting any in-flight batch.
+     */
+    fun setMaxActiveWorkers(limit: Int) {
+        val clamped = limit.coerceIn(0, maxRemoteWorkers.coerceIn(0, 2))
+        val prev = maxActiveRemoteSlots
+        maxActiveRemoteSlots = clamped
+        if (clamped > prev && !released.get()) {
+            val idleReady = synchronized(poolLock) {
+                slots.filter { it.ready && !it.dead && !it.busy && it.slotIndex <= clamped }
+            }
+            for (slot in idleReady) {
+                dispatchNextBatchToSlot(slot)
+            }
+        }
+    }
 
     fun seedInitialLocalBatch(frameCount: Int) {
         scheduler.seedInitialAssigned(frameCount)
@@ -916,9 +923,10 @@ internal class StudioHtmlSurfacePool(
 
     private fun dispatchNextBatchToSlot(slot: RemoteSlot) {
         if (released.get() || slot.dead || !slot.ready) return
+        if (slot.slotIndex > maxActiveRemoteSlots) return
         val remote = slot.messenger ?: return
         val assigned: AssignedBatch = synchronized(poolLock) {
-            if (slot.busy || slot.dead || released.get()) return
+            if (slot.busy || slot.dead || released.get() || slot.slotIndex > maxActiveRemoteSlots) return
             val range = scheduler.claimNextForRemote(slot.layout.batchSize) ?: return
             val count = range.last - range.first + 1
             val batchId = nextBatchId.getAndIncrement()

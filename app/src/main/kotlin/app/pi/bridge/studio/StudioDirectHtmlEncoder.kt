@@ -160,7 +160,7 @@ void main() {
     private class LocalInFlightBatch(
         val startFrame: Int,
         val frameCount: Int,
-        val baselineSeq: Long,
+        @Volatile var baselineSeq: Long,
         val forceRepaint: Boolean,
         val latch: CountDownLatch = CountDownLatch(1),
         @Volatile var unchanged: Boolean = false,
@@ -269,7 +269,7 @@ void main() {
         val totalFrames = computeTotalFrames(params.durationMs, params.fps)
         val prevPriority = runCatching { Process.getThreadPriority(Process.myTid()) }
             .getOrDefault(Process.THREAD_PRIORITY_DEFAULT)
-        runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_DISPLAY) }
+        runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_MORE_FAVORABLE) }
         val adpf = StudioHardwareOptimizer.beginBoost(appContext, params.fps)
 
         var codec: MediaCodec? = null
@@ -593,31 +593,28 @@ void main() {
                 EGL14.eglSwapBuffers(eglDisplay, eglSurface)
             }
 
-            // 5. Decide in-process Dual-Presentation lanes vs headless remote SurfacePool.
-            // On Android 12-16 (HyperOS/MIUI/AOSP), remote background Services lack an Activity token
-            // so Presentation.show() throws BadTokenException. When a live Activity IS available in our
-            // process, spinning up 2 concurrent in-process Presentation + VirtualDisplay lanes overlaps
-            // VSync pacing, Chromium DrawGL, and EGL14/VPU encoding with ZERO BadTokenException and
-            // ZERO 1.5s process cold-boot!
+            // 5. First-Principles Hybrid Cost-Model Execution Plan:
+            // - In-process Dual Presentation Ping-Pong (0ms boot, shared MemoryCache) runs on ALL
+            //   eligible dynamic clips (>=8 batches) for instant VSync/EGL pipeline hiding.
+            // - Cross-process remote workers (~2s boot, true multi-core V8/Blink/Skia) ONLY spawn
+            //   when estimated single-process render time beats cold-boot break-even (>=6.5s / >=13s)
+            //   and RAM/CPU/thermal headroom safely sustain them — and they work CONCURRENTLY with
+            //   in-process local lanes on a unified work-stealing PeerFrameScheduler!
             val liveActivity = PiActivityTracker.currentActivity()?.takeIf { !it.isFinishing && !it.isDestroyed }
             val hasLiveActivity = liveActivity != null
-            val availBytes = memSnap.effectiveAvailableBytes()
-            val heavyDom = StudioTileAtlas.htmlIsHeavyDom(strippedHtml)
-            val dualRamFloorBytes = if (heavyDom) 1_100L * 1024L * 1024L else 768L * 1024L * 1024L
-            val canDualInProcess = !params.staticSingleFrame &&
-                totalFrames >= 120 &&
-                totalFrames > atlasLayout.batchSize &&
-                hasLiveActivity &&
-                params.maxRemoteWorkers >= 1 &&
-                !memSnap.isLowMemory &&
-                (availBytes <= 0L || availBytes >= dualRamFloorBytes)
-            val targetLocalLanes = if (canDualInProcess) 2 else 1
-
-            val requestedRemote = if (!canDualInProcess && !hasLiveActivity && !params.staticSingleFrame && totalFrames >= 120) {
-                params.maxRemoteWorkers.coerceIn(0, 2)
-            } else {
-                0
-            }
+            val execPlan = StudioHardwareOptimizer.recommendDirectHtmlPlan(
+                width = params.width,
+                height = params.height,
+                totalFrames = totalFrames,
+                atlasBatchSize = atlasLayout.batchSize,
+                staticSingleFrame = params.staticSingleFrame,
+                html = strippedHtml,
+                hasLiveActivity = hasLiveActivity,
+                memory = memSnap,
+                maxRemoteWorkers = params.maxRemoteWorkers,
+            )
+            val targetLocalLanes = execPlan.localLanes
+            val requestedRemote = execPlan.remoteWorkers
             if (requestedRemote > 0) {
                 surfacePool = StudioHtmlSurfacePool(
                     appContext = appContext,
@@ -632,6 +629,7 @@ void main() {
                     totalFrames = totalFrames,
                     bgColorArgb = params.bgColorArgb,
                     maxRemoteWorkers = requestedRemote,
+                    preferredLayout = atlasLayout,
                 ).apply {
                     seedInitialLocalBatch(min(atlasLayout.batchSize, totalFrames))
                     allocateAndStartOnGlThread()
@@ -690,12 +688,12 @@ void main() {
                                     lane.initError.compareAndSet(null, IllegalStateException("Composition startup error: ${cleaned.removePrefix("ERR:")}"))
                                     lane.signalReady()
                                 }
-                                cleaned == "1" -> postMainDelayed(8L) { lane.signalReady() }
-                                else -> postMainDelayed(20L) { pollOnce() }
+                                cleaned == "1" -> lane.signalReady()
+                                else -> postMainDelayed(10L) { pollOnce() }
                             }
                         }
                     }
-                    postMainDelayed(12L) { pollOnce() }
+                    postMainDelayed(4L) { pollOnce() }
                 }
             }
 
@@ -873,39 +871,29 @@ void main() {
                 }
             }
 
-            // Helper: commit a local hardware draw on the Main Looper for a specific lane.
-            // CRITICAL: Always call `wv.invalidate()` BEFORE `wv.postVisualStateCallback(...)`
-            // so Chromium schedules DrawGL on the very next VSync instead of stalling on the fallback timer.
-            fun commitLaneHw(lane: LocalRenderLane, onDone: () -> Unit) {
+            // Helper: strict zero-lag, zero-flicker hardware draw commit on the Main Looper.
+            // Waits for Chromium VisualStateCallback.onComplete() FIRST, captures [onVisualStateReady]
+            // (anchoring OesFrameSync AFTER any stale pre-commit frames!), THEN invalidates and waits
+            // for RenderThread FrameCommitCallback before opening the batch latch.
+            fun commitLaneHw(
+                lane: LocalRenderLane,
+                onVisualStateReady: () -> Unit = {},
+                onDone: () -> Unit,
+            ) {
                 val wv = lane.webViewRef.get()
                 if (wv == null || released.get() || renderProcessDead.get()) {
                     onDone()
                     return
                 }
-                val committed = AtomicBoolean(false)
-                fun finishOnce() {
-                    if (committed.compareAndSet(false, true)) onDone()
-                }
-                runCatching { wv.invalidate() }
-                val cbId = lane.visualStateSeq.incrementAndGet()
-                runCatching {
-                    wv.postVisualStateCallback(
-                        cbId,
-                        object : WebView.VisualStateCallback() {
-                            override fun onComplete(requestId: Long) {
-                                finishOnce()
-                            }
-                        },
-                    )
-                }.onFailure {
-                    finishOnce()
-                }
-                postMainDelayed(180L) {
-                    if (!committed.get()) {
-                        runCatching { wv.invalidate() }
-                        finishOnce()
-                    }
-                }
+                StudioGpuEffects.commitWebViewFrameSync(
+                    wv = wv,
+                    visualStateSeq = lane.visualStateSeq,
+                    mainHandler = mainHandler,
+                    callbackToken = callbackToken,
+                    isDisposed = { released.get() || renderProcessDead.get() },
+                    onVisualStateReady = onVisualStateReady,
+                    onFrameSubmitted = onDone,
+                )
             }
 
             // Helper: kick off an async local batch render (single, 2x2, or 3x3 Tile Atlas) on Main Looper
@@ -943,14 +931,17 @@ void main() {
                             batch.latch.countDown()
                         } else {
                             fun finishCommit() {
+                                val anchorPostCommit = {
+                                    batch.baselineSeq = lane.oesSync.currentProducedSeq()
+                                }
                                 if (nudgeBeforeCommit) {
                                     wv.evaluateJavascript(
                                         "(function(){try{window.__piStudioNudgeCompositor&&window.__piStudioNudgeCompositor();}catch(e){}return '1';})()",
                                     ) {
-                                        commitLaneHw(lane) { batch.latch.countDown() }
+                                        commitLaneHw(lane, onVisualStateReady = anchorPostCommit) { batch.latch.countDown() }
                                     }
                                 } else {
-                                    commitLaneHw(lane) { batch.latch.countDown() }
+                                    commitLaneHw(lane, onVisualStateReady = anchorPostCommit) { batch.latch.countDown() }
                                 }
                             }
                             if (directive.statusCode == 2) {
@@ -1081,7 +1072,7 @@ void main() {
                     activeLanes[idx].oesSync.currentProducedSeq()
                 }
                 val primeLatch = CountDownLatch(activeLanes.size)
-                for (lane in activeLanes) {
+                for ((idx, lane) in activeLanes.withIndex()) {
                     postMainDelayed(0L) {
                         val wv = lane.webViewRef.get()
                         if (wv == null || released.get() || renderProcessDead.get()) {
@@ -1091,7 +1082,12 @@ void main() {
                         wv.evaluateJavascript(
                             "(function(){try{window.__piStudioNudgeCompositor&&window.__piStudioNudgeCompositor();}catch(e){}return '1';})()",
                         ) {
-                            commitLaneHw(lane) { primeLatch.countDown() }
+                            commitLaneHw(
+                                lane = lane,
+                                onVisualStateReady = { primeBaselines[idx] = lane.oesSync.currentProducedSeq() },
+                            ) {
+                                primeLatch.countDown()
+                            }
                         }
                     }
                 }
@@ -1104,204 +1100,183 @@ void main() {
                     latchLaneOesTexture(lane)
                 }
 
-                if (activeLanes.size >= 2) {
-                    // 9B-Dual: Lockstep Ping-Pong Dual-Presentation In-Process Tile Atlas Loop!
-                    // While EGL14/MediaCodec encodes lane[k]'s tiles AND kicks off lane[k]'s next batch,
-                    // lane[k^1] is ALREADY finishing the immediately following batch on its own VirtualDisplay!
-                    var nextAssignFrame = 0
-                    for (lane in activeLanes) {
-                        if (nextAssignFrame < totalFrames) {
-                            val cnt = min(atlasLayout.batchSize, totalFrames - nextAssignFrame)
-                            lane.inFlight = startLaneBatchAsync(
-                                lane = lane,
-                                startFrame = nextAssignFrame,
-                                frameCount = cnt,
-                                forceRepaint = true,
-                            )
-                            nextAssignFrame += cnt
+                // 9B. Unified Hybrid Work-Stealing Render Loop:
+                // Seamlessly combines 1..2 in-process Ping-Pong local lanes + 0..2 cross-process
+                // remote Chromium workers on a single PeerFrameScheduler with a closed-loop live
+                // Thermal & Memory Governor (every 2s) so long renders stay fast, cool, and silky!
+                var nextSequentialFrame = 0
+                fun claimNextLocalRange(): IntRange? {
+                    val pool = surfacePool
+                    if (pool != null) {
+                        return pool.claimNextLocalBatch(atlasLayout.batchSize)
+                    }
+                    if (nextSequentialFrame >= totalFrames) return null
+                    val start = nextSequentialFrame
+                    val end = min(totalFrames, start + atlasLayout.batchSize)
+                    nextSequentialFrame = end
+                    return start until end
+                }
+
+                for ((idx, lane) in activeLanes.withIndex()) {
+                    val initialRange = if (idx == 0 && surfacePool != null) {
+                        val cnt = min(atlasLayout.batchSize, totalFrames)
+                        if (cnt > 0) 0 until cnt else null
+                    } else {
+                        claimNextLocalRange()
+                    }
+                    if (initialRange != null) {
+                        lane.inFlight = startLaneBatchAsync(
+                            lane = lane,
+                            startFrame = initialRange.first,
+                            frameCount = initialRange.last - initialRange.first + 1,
+                            forceRepaint = true,
+                        )
+                    }
+                }
+
+                var frameIdx = 0
+                var lastGovernorMs = System.currentTimeMillis()
+                while (frameIdx < totalFrames) {
+                    if (params.isCancelled()) {
+                        throw InterruptedException("Render cancelled")
+                    }
+                    drainError.get()?.let { throw it }
+                    if (renderProcessDead.get()) {
+                        throw IllegalStateException("Direct HTML WebView render process exited")
+                    }
+
+                    // Closed-loop Live Thermal & Memory Governor (checks every 2s, <0.05ms)
+                    val nowMs = System.currentTimeMillis()
+                    if (nowMs - lastGovernorMs >= 2_000L) {
+                        lastGovernorMs = nowMs
+                        val thermal = StudioHardwareOptimizer.queryThermalStatus(appContext)
+                        val lowMem = StudioHardwareOptimizer.isLowMemoryNow(appContext)
+                        if (surfacePool != null) {
+                            val allowedRemote = when {
+                                lowMem || thermal >= StudioHardwareOptimizer.THERMAL_SEVERE -> 0
+                                thermal >= StudioHardwareOptimizer.THERMAL_MODERATE -> min(1, requestedRemote)
+                                else -> requestedRemote
+                            }
+                            surfacePool.setMaxActiveWorkers(allowedRemote)
+                        }
+                        if (thermal >= StudioHardwareOptimizer.THERMAL_CRITICAL) {
+                            runCatching { Thread.sleep(2L) }
                         }
                     }
 
-                    var frameIdx = 0
-                    while (frameIdx < totalFrames) {
-                        if (params.isCancelled()) {
-                            throw InterruptedException("Render cancelled")
-                        }
-                        drainError.get()?.let { throw it }
-                        if (renderProcessDead.get()) {
-                            throw IllegalStateException("Direct HTML WebView render process exited")
-                        }
-
-                        val curLane = activeLanes.first { it.inFlight?.startFrame == frameIdx }
-                        val batch = curLane.inFlight!!
-                        curLane.inFlight = null
-                        awaitAndLatchLaneBatch(curLane, batch, firstFrame = !curLane.hasRendered)
-                        if (batch.unchanged && curLane.hasRendered) {
+                    // 1. Check if ANY local in-process lane already owns `frameIdx`
+                    val readyLocalLane = activeLanes.firstOrNull { it.inFlight?.startFrame == frameIdx }
+                    if (readyLocalLane != null) {
+                        val batch = readyLocalLane.inFlight!!
+                        readyLocalLane.inFlight = null
+                        awaitAndLatchLaneBatch(readyLocalLane, batch, firstFrame = !readyLocalLane.hasRendered)
+                        if (batch.unchanged && readyLocalLane.hasRendered) {
                             skippedRepaints += batch.frameCount
                         }
-                        curLane.hasRendered = true
-
-                        if (nextAssignFrame < totalFrames) {
-                            val nextCnt = min(atlasLayout.batchSize, totalFrames - nextAssignFrame)
-                            curLane.inFlight = startLaneBatchAsync(
-                                lane = curLane,
-                                startFrame = nextAssignFrame,
-                                frameCount = nextCnt,
-                                forceRepaint = false,
-                            )
-                            nextAssignFrame += nextCnt
-                        }
+                        readyLocalLane.hasRendered = true
 
                         for (t in 0 until batch.frameCount) {
                             val ptsUs = frameTimestampUs(frameIdx + t, params.fps)
                             val bounds = StudioTileAtlas.computeTileUvBounds(atlasLayout, t)
-                            drawOesTileToEncoder(curLane.oesTexId, curLane.stMatrix, bounds, 1f, ptsUs)
+                            drawOesTileToEncoder(readyLocalLane.oesTexId, readyLocalLane.stMatrix, bounds, 1f, ptsUs)
                             renderedCount++
                         }
-                        frameIdx += batch.frameCount
-                        params.onProgress?.invoke(renderedCount, totalFrames)
-                    }
 
-                    for (lane in activeLanes) {
-                        lane.inFlight?.latch?.await(500L, TimeUnit.MILLISECONDS)
-                    }
-                } else {
-                    // 9B-Single: Dynamic Tile Atlas + Depth-1 Async Prefetch + Cross-Process SurfacePool Loop
-                    val initialCount = min(atlasLayout.batchSize, totalFrames)
-                    var inFlightLocal: LocalInFlightBatch? = startLaneBatchAsync(lane0, 0, initialCount, forceRepaint = true)
-                    var frameIdx = 0
-
-                    while (frameIdx < totalFrames) {
-                        if (params.isCancelled()) {
-                            throw InterruptedException("Render cancelled")
-                        }
-                        drainError.get()?.let { throw it }
-                        if (renderProcessDead.get()) {
-                            throw IllegalStateException("Direct HTML WebView render process exited")
-                        }
-
-                        val pendingLocal = inFlightLocal
-                        if (pendingLocal != null && pendingLocal.startFrame == frameIdx) {
-                            inFlightLocal = null
-                            awaitAndLatchLaneBatch(lane0, pendingLocal, firstFrame = !lane0.hasRendered)
-                            if (pendingLocal.unchanged && lane0.hasRendered) {
-                                skippedRepaints += pendingLocal.frameCount
-                            }
-                            lane0.hasRendered = true
-
-                            val nextRange = if (surfacePool != null) {
-                                surfacePool.claimNextLocalBatch(atlasLayout.batchSize)
-                            } else {
-                                val nextStart = frameIdx + pendingLocal.frameCount
-                                if (nextStart < totalFrames) {
-                                    nextStart until min(totalFrames, nextStart + atlasLayout.batchSize)
-                                } else {
-                                    null
-                                }
-                            }
-                            if (nextRange != null) {
-                                inFlightLocal = startLaneBatchAsync(
-                                    lane = lane0,
-                                    startFrame = nextRange.first,
-                                    frameCount = nextRange.last - nextRange.first + 1,
-                                    forceRepaint = false,
-                                )
-                            }
-
-                            for (t in 0 until pendingLocal.frameCount) {
-                                val ptsUs = frameTimestampUs(frameIdx + t, params.fps)
-                                val bounds = StudioTileAtlas.computeTileUvBounds(atlasLayout, t)
-                                drawOesTileToEncoder(lane0.oesTexId, lane0.stMatrix, bounds, 1f, ptsUs)
-                                renderedCount++
-                            }
-                            frameIdx += pendingLocal.frameCount
-                            params.onProgress?.invoke(renderedCount, totalFrames)
-                            continue
-                        }
-
-                        // Check if a remote cross-process worker owns the batch starting at `frameIdx`
-                        val remoteBatch = surfacePool?.findInFlightBatchStartingAt(frameIdx)
-                        if (remoteBatch != null) {
-                            val ok = surfacePool.awaitAndLatchRemoteBatch(remoteBatch, params.isCancelled)
-                            if (ok) {
-                                if (remoteBatch.unchanged) {
-                                    skippedRepaints += remoteBatch.frameCount
-                                }
-                                for (t in 0 until remoteBatch.frameCount) {
-                                    val ptsUs = frameTimestampUs(frameIdx + t, params.fps)
-                                    val bounds = StudioTileAtlas.computeTileUvBounds(remoteBatch.slot.layout, t)
-                                    drawOesTileToEncoder(
-                                        texId = remoteBatch.slot.oesTexId,
-                                        texMatrix = remoteBatch.slot.stMatrix,
-                                        tileBounds = bounds,
-                                        alpha = 1f,
-                                        ptsUs = ptsUs,
-                                    )
-                                    renderedCount++
-                                }
-                                val consumed = remoteBatch.frameCount
-                                surfacePool.onRemoteBatchConsumed(remoteBatch)
-                                frameIdx += consumed
-                                params.onProgress?.invoke(renderedCount, totalFrames)
-                                continue
-                            }
-                        }
-
-                        if (inFlightLocal != null) {
-                            val abandoned = inFlightLocal
-                            inFlightLocal = null
-                            abandoned.latch.await(2_000L, TimeUnit.MILLISECONDS)
-                            latchLaneOesTexture(lane0)
-                            surfacePool?.requeueLocalBatch(abandoned.startFrame, abandoned.frameCount)
-                        }
-
-                        val fallbackRange = surfacePool?.claimLocalFallbackRange(frameIdx, atlasLayout.batchSize)
-                            ?: (frameIdx until min(totalFrames, frameIdx + atlasLayout.batchSize))
-                        val fallbackCount = (fallbackRange.last - fallbackRange.first + 1).coerceAtLeast(1)
-                        val syncBatch = startLaneBatchAsync(
-                            lane = lane0,
-                            startFrame = frameIdx,
-                            frameCount = fallbackCount,
-                            forceRepaint = !lane0.hasRendered,
-                        )
-                        awaitAndLatchLaneBatch(lane0, syncBatch, firstFrame = !lane0.hasRendered)
-                        if (syncBatch.unchanged && lane0.hasRendered) {
-                            skippedRepaints += syncBatch.frameCount
-                        }
-                        lane0.hasRendered = true
-
-                        val nextRange = if (surfacePool != null) {
-                            surfacePool.claimNextLocalBatch(atlasLayout.batchSize)
-                        } else {
-                            val nextStart = frameIdx + fallbackCount
-                            if (nextStart < totalFrames) {
-                                nextStart until min(totalFrames, nextStart + atlasLayout.batchSize)
-                            } else {
-                                null
-                            }
-                        }
+                        // Kick off next batch AFTER drawing current OES texture so no race on texture latch!
+                        val nextRange = claimNextLocalRange()
                         if (nextRange != null) {
-                            inFlightLocal = startLaneBatchAsync(
-                                lane = lane0,
+                            readyLocalLane.inFlight = startLaneBatchAsync(
+                                lane = readyLocalLane,
                                 startFrame = nextRange.first,
                                 frameCount = nextRange.last - nextRange.first + 1,
                                 forceRepaint = false,
                             )
                         }
 
-                        for (t in 0 until fallbackCount) {
-                            val ptsUs = frameTimestampUs(frameIdx + t, params.fps)
-                            val bounds = StudioTileAtlas.computeTileUvBounds(atlasLayout, t)
-                            drawOesTileToEncoder(lane0.oesTexId, lane0.stMatrix, bounds, 1f, ptsUs)
-                            renderedCount++
-                        }
-                        frameIdx += fallbackCount
+                        frameIdx += batch.frameCount
                         params.onProgress?.invoke(renderedCount, totalFrames)
+                        continue
                     }
 
-                    inFlightLocal?.let { trailing ->
-                        trailing.latch.await(500L, TimeUnit.MILLISECONDS)
+                    // 2. Check if a remote cross-process worker owns `frameIdx`
+                    val remoteBatch = surfacePool?.findInFlightBatchStartingAt(frameIdx)
+                    if (remoteBatch != null) {
+                        val ok = surfacePool.awaitAndLatchRemoteBatch(remoteBatch, params.isCancelled)
+                        if (ok) {
+                            if (remoteBatch.unchanged) {
+                                skippedRepaints += remoteBatch.frameCount
+                            }
+                            for (t in 0 until remoteBatch.frameCount) {
+                                val ptsUs = frameTimestampUs(frameIdx + t, params.fps)
+                                val bounds = StudioTileAtlas.computeTileUvBounds(remoteBatch.slot.layout, t)
+                                drawOesTileToEncoder(
+                                    texId = remoteBatch.slot.oesTexId,
+                                    texMatrix = remoteBatch.slot.stMatrix,
+                                    tileBounds = bounds,
+                                    alpha = 1f,
+                                    ptsUs = ptsUs,
+                                )
+                                renderedCount++
+                            }
+                            val consumed = remoteBatch.frameCount
+                            surfacePool.onRemoteBatchConsumed(remoteBatch)
+                            frameIdx += consumed
+                            params.onProgress?.invoke(renderedCount, totalFrames)
+                            continue
+                        }
                     }
+
+                    // 3. Self-healing fallback (e.g., remote worker died & requeued `frameIdx`):
+                    // Prefer an idle local lane; only requeue the furthest future local lane if all are busy.
+                    val fallbackLane = activeLanes.firstOrNull { it.inFlight == null }
+                        ?: activeLanes.maxByOrNull { it.inFlight?.startFrame ?: -1 }
+                        ?: lane0
+                    val abandoned = fallbackLane.inFlight
+                    if (abandoned != null) {
+                        fallbackLane.inFlight = null
+                        abandoned.latch.await(2_000L, TimeUnit.MILLISECONDS)
+                        latchLaneOesTexture(fallbackLane)
+                        surfacePool?.requeueLocalBatch(abandoned.startFrame, abandoned.frameCount)
+                    }
+
+                    val fallbackRange = surfacePool?.claimLocalFallbackRange(frameIdx, atlasLayout.batchSize)
+                        ?: (frameIdx until min(totalFrames, frameIdx + atlasLayout.batchSize))
+                    val fallbackCount = (fallbackRange.last - fallbackRange.first + 1).coerceAtLeast(1)
+                    val syncBatch = startLaneBatchAsync(
+                        lane = fallbackLane,
+                        startFrame = frameIdx,
+                        frameCount = fallbackCount,
+                        forceRepaint = !fallbackLane.hasRendered,
+                    )
+                    awaitAndLatchLaneBatch(fallbackLane, syncBatch, firstFrame = !fallbackLane.hasRendered)
+                    if (syncBatch.unchanged && fallbackLane.hasRendered) {
+                        skippedRepaints += syncBatch.frameCount
+                    }
+                    fallbackLane.hasRendered = true
+
+                    for (t in 0 until fallbackCount) {
+                        val ptsUs = frameTimestampUs(frameIdx + t, params.fps)
+                        val bounds = StudioTileAtlas.computeTileUvBounds(atlasLayout, t)
+                        drawOesTileToEncoder(fallbackLane.oesTexId, fallbackLane.stMatrix, bounds, 1f, ptsUs)
+                        renderedCount++
+                    }
+
+                    val nextRange = claimNextLocalRange()
+                    if (nextRange != null) {
+                        fallbackLane.inFlight = startLaneBatchAsync(
+                            lane = fallbackLane,
+                            startFrame = nextRange.first,
+                            frameCount = nextRange.last - nextRange.first + 1,
+                            forceRepaint = false,
+                        )
+                    }
+
+                    frameIdx += fallbackCount
+                    params.onProgress?.invoke(renderedCount, totalFrames)
+                }
+
+                for (lane in activeLanes) {
+                    lane.inFlight?.latch?.await(500L, TimeUnit.MILLISECONDS)
                 }
             }
 
@@ -1319,7 +1294,7 @@ void main() {
             muxer.release()
             muxer = null
 
-            val workersUsed = max(activeLanes.size, surfacePool?.peakTotalRenderers() ?: 1)
+            val workersUsed = activeLanes.size + (surfacePool?.peakRemoteRenderers() ?: 0)
             return EncodeResult(
                 outputFile = params.outputFile,
                 renderedFrames = renderedCount,

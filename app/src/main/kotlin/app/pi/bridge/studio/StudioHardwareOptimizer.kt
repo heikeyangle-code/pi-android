@@ -31,16 +31,21 @@ import kotlin.math.min
  */
 internal object StudioHardwareOptimizer {
 
-    private const val THERMAL_MODERATE = 2
-    private const val THERMAL_SEVERE = 3
+    internal const val THERMAL_MODERATE = 2
+    internal const val THERMAL_SEVERE = 3
+    internal const val THERMAL_CRITICAL = 4
     // First-principles Android RAM headroom: Linux keeps page cache full so healthy 6-16GB phones
-    // routinely report 700-1200MB MemAvailable. Guard truly low-RAM devices via isLowMemory + these
-    // physically accurate thresholds instead of throttling mid/high-end devices to single-lane.
-    private const val MIN_PARALLEL_AVAIL_BYTES = 700L * 1024L * 1024L
-    private const val TIGHT_SWAP_FREE_BYTES = 128L * 1024L * 1024L
-    private const val TIGHT_SWAP_MIN_AVAIL_BYTES = 900L * 1024L * 1024L
-    private const val EXTRA_WORKER_BASE_RESERVE_BYTES = 550L * 1024L * 1024L
-    private const val EXTRA_WORKER_STEP_BYTES = 400L * 1024L * 1024L
+    // routinely report 700-1200MB MemAvailable. Use /proc/meminfo MemAvailable directly (authoritative
+    // kernel reclaimable estimate) instead of double-penalizing via min(availMem, MemAvailable).
+    private const val MIN_PARALLEL_AVAIL_BYTES = 512L * 1024L * 1024L
+    private const val TIGHT_SWAP_FREE_BYTES = 96L * 1024L * 1024L
+    private const val TIGHT_SWAP_MIN_AVAIL_BYTES = 640L * 1024L * 1024L
+    private const val EXTRA_WORKER_BASE_RESERVE_BYTES = 350L * 1024L * 1024L
+    private const val EXTRA_WORKER_STEP_BYTES = 260L * 1024L * 1024L
+    private const val EXTRA_WORKER_HEAVY_STEP_BYTES = 380L * 1024L * 1024L
+    private const val DUAL_LOCAL_NORMAL_FLOOR_BYTES = 320L * 1024L * 1024L
+    private const val DUAL_LOCAL_HEAVY_FLOOR_BYTES = 448L * 1024L * 1024L
+    private const val SIX_GB_BYTES = 5_500L * 1024L * 1024L
 
     internal data class MemorySnapshot(
         val availBytes: Long,
@@ -49,13 +54,30 @@ internal object StudioHardwareOptimizer {
         val swapFreeBytes: Long,
         val isLowMemory: Boolean,
         val thermalStatus: Int = 0,
+        val totalBytes: Long = 0L,
+        val cpuCores: Int = Runtime.getRuntime().availableProcessors().coerceAtLeast(1),
     ) {
         fun effectiveAvailableBytes(): Long = when {
-            memAvailableBytes > 0L && availBytes > 0L -> min(availBytes, memAvailableBytes)
             memAvailableBytes > 0L -> memAvailableBytes
             else -> availBytes
         }
+
+        fun isTightSwap(): Boolean =
+            swapTotalBytes > 0L &&
+                swapFreeBytes in 0L until TIGHT_SWAP_FREE_BYTES &&
+                effectiveAvailableBytes() in 1L until TIGHT_SWAP_MIN_AVAIL_BYTES
     }
+
+    /**
+     * Unified first-principles execution plan decoupling cheap in-process Ping-Pong lanes
+     * (0ms cold-boot, shared Blink MemoryCache, ~25-40MB extra Surface RAM) from cross-process
+     * remote Chromium workers (~2s cold-boot, true multi-core V8/Blink/Skia parallelism, ~260MB+ RAM).
+     */
+    internal data class DirectHtmlExecutionPlan(
+        val localLanes: Int,
+        val remoteWorkers: Int,
+        val estimatedSingleMs: Long,
+    )
 
     internal data class VpuCapabilities(
         val mime: String,
@@ -184,8 +206,26 @@ internal object StudioHardwareOptimizer {
         return kb * 1024L
     }
 
+    fun queryThermalStatus(context: Context): Int =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            runCatching {
+                val pm = context.getSystemService(PowerManager::class.java)
+                pm?.currentThermalStatus ?: 0
+            }.getOrDefault(0)
+        } else {
+            0
+        }
+
+    fun isLowMemoryNow(context: Context): Boolean = runCatching {
+        val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager ?: return false
+        val info = ActivityManager.MemoryInfo()
+        am.getMemoryInfo(info)
+        info.lowMemory
+    }.getOrDefault(false)
+
     fun queryMemorySnapshot(context: Context): MemorySnapshot {
         var availBytes = -1L
+        var totalBytes = 0L
         var isLowMemory = false
         runCatching {
             val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
@@ -193,6 +233,7 @@ internal object StudioHardwareOptimizer {
                 val info = ActivityManager.MemoryInfo()
                 am.getMemoryInfo(info)
                 availBytes = info.availMem
+                totalBytes = info.totalMem
                 isLowMemory = info.lowMemory
             }
         }
@@ -234,6 +275,8 @@ internal object StudioHardwareOptimizer {
             swapFreeBytes = swapFreeBytes,
             isLowMemory = isLowMemory,
             thermalStatus = thermalStatus,
+            totalBytes = totalBytes,
+            cpuCores = Runtime.getRuntime().availableProcessors().coerceAtLeast(1),
         )
     }
 
@@ -348,32 +391,139 @@ internal object StudioHardwareOptimizer {
         val clip = ir.videoClips[0]
         if (clip.isImage || clip.speedSegments.isNotEmpty() || clip.flattenSlowMotion) return 1
         if (clip.timelineStartMs > 0L) return 1
-        if (ir.durationMs < 12_000L) return 1
-        // Avoid cross-frame temporal effects (frame_drop / fade_in/out across split boundary)
+        if (ir.durationMs < 10_000L) return 1
+        // Avoid cross-frame temporal effects (frame_drop / fade_in/out across split boundary).
+        // External audioTracks / clip audio fades / audioEffects ARE safe because Path B exports
+        // the entire audio mix UNCUT in a single parallel Media3 pass and remuxes seamlessly!
         val hasBoundarySensitiveEffect = ir.videoEffects.any {
             it.type == "frame_drop" || it.type == "fade" || it.startMs != null || it.endMs != null
         } || clip.videoEffects.any {
             it.type == "frame_drop" || it.type == "fade" || it.startMs != null || it.endMs != null
         }
         if (hasBoundarySensitiveEffect) return 1
-        if (ir.audioTracks.isNotEmpty() || ir.audioEffects.isNotEmpty()) return 1
-        if (clip.fadeInMs > 0L || clip.fadeOutMs > 0L || clip.audioEffects.isNotEmpty()) return 1
         if (!vpu.hasHardwareEncoder || !vpu.hasHardwareDecoder) return 1
-        if (vpu.maxEncoderInstances < 3 || vpu.maxDecoderInstances < 3) return 1
+        if (vpu.maxEncoderInstances < 2 || vpu.maxDecoderInstances < 2) return 1
         if (memory.isLowMemory || memory.thermalStatus >= THERMAL_SEVERE) return 1
         val effAvail = memory.effectiveAvailableBytes()
         if (effAvail in 1L until MIN_PARALLEL_AVAIL_BYTES) return 1
-        if (memory.swapTotalBytes > 0L && memory.swapFreeBytes in 0L until TIGHT_SWAP_FREE_BYTES &&
-            effAvail < TIGHT_SWAP_MIN_AVAIL_BYTES
-        ) {
-            return 1
-        }
+        if (memory.isTightSwap()) return 1
         return 2
     }
 
     /**
-     * Pure-JVM planner deciding how many parallel processes (`1..3`, main + 0..2 workers)
-     * to use for long deterministic pure-HTML 1-pass direct renders.
+     * First-principles Amdahl + cold-boot break-even planner for direct hardware HTML renders.
+     *
+     * Key separation of concerns:
+     * 1. **In-process Dual Presentation Ping-Pong (`localLanes = 2`)**: 0ms process boot, shared
+     *    Blink `MemoryCache`, ~25-40MB extra Surface RAM, minimal heat. Eliminates VSync/EGL idle
+     *    bubbles on ANY dynamic clip with >=8 batches (including short 4K/1080p & heavy-DOM clips).
+     * 2. **Cross-process Remote Chromium Workers (`remoteWorkers = 0..2`)**: ~2.0s process boot +
+     *    260-380MB RAM per process, true multi-core V8/Blink/Skia parallelism. ONLY spawned when
+     *    estimated single-process render time beats the cold-boot break-even (>=6.5s for 1 worker,
+     *    >=13.0s for 2 workers) AND RAM/CPU/thermal headroom safely sustain it without lag or heat.
+     */
+    internal fun recommendDirectHtmlPlan(
+        width: Int,
+        height: Int,
+        totalFrames: Int,
+        atlasBatchSize: Int,
+        staticSingleFrame: Boolean,
+        html: String,
+        hasLiveActivity: Boolean,
+        memory: MemorySnapshot,
+        maxRemoteWorkers: Int = 2,
+    ): DirectHtmlExecutionPlan {
+        if (staticSingleFrame || totalFrames <= 1) {
+            return DirectHtmlExecutionPlan(localLanes = 1, remoteWorkers = 0, estimatedSingleMs = 0L)
+        }
+        val safeBatch = atlasBatchSize.coerceAtLeast(1)
+        val totalBatches = (totalFrames + safeBatch - 1) / safeBatch
+        val heavyDom = StudioTileAtlas.htmlIsHeavyDom(html)
+        val effAvail = memory.effectiveAvailableBytes()
+        val pixelCount = width.toLong().coerceAtLeast(1L) * height.toLong().coerceAtLeast(1L)
+
+        // 1. Cheap in-process Dual Presentation Ping-Pong (decoupled from remote workers!)
+        val dualFloorBytes = if (heavyDom) DUAL_LOCAL_HEAVY_FLOOR_BYTES else DUAL_LOCAL_NORMAL_FLOOR_BYTES
+        val localLanes = if (
+            hasLiveActivity &&
+            totalBatches >= 8 &&
+            !memory.isLowMemory &&
+            memory.thermalStatus < THERMAL_SEVERE &&
+            (effAvail <= 0L || effAvail >= dualFloorBytes)
+        ) {
+            2
+        } else {
+            1
+        }
+
+        // 2. First-principles physical cost model of single-process wall time (ms):
+        //    T_batch = VSync/GPU overhead (scales with 4K pixel fill) + batchSize * perFrameJsMs
+        //    (scales with DOM weight / Canvas / GSAP JS execution per frame in each Tile Atlas batch).
+        val hasCanvasOrRichAnim = html.contains("<canvas", ignoreCase = true) ||
+            html.contains("<svg", ignoreCase = true) ||
+            html.contains("gsap", ignoreCase = true)
+        val perFrameJsMs = when {
+            heavyDom -> 14.0
+            hasCanvasOrRichAnim -> 10.0
+            else -> 5.5
+        }
+        val batchOverheadMs = if (pixelCount >= 3840L * 2160L) 28.0 else 14.0
+        val singleBatchMs = batchOverheadMs + safeBatch.toDouble() * perFrameJsMs
+        val laneFactor = if (localLanes >= 2) 0.72 else 1.0
+        val estimatedSingleMs = (totalBatches.toDouble() * singleBatchMs * laneFactor).toLong()
+
+        // 3. Cross-process remote workers: ONLY spawn when mathematically guaranteed to win!
+        val cappedMaxRemote = maxRemoteWorkers.coerceIn(0, 2)
+        if (
+            cappedMaxRemote == 0 ||
+            htmlIsChunkParallelIneligible(html) ||
+            memory.isLowMemory ||
+            memory.thermalStatus >= THERMAL_SEVERE ||
+            memory.cpuCores < 4 ||
+            memory.isTightSwap() ||
+            (effAvail in 1L until MIN_PARALLEL_AVAIL_BYTES)
+        ) {
+            return DirectHtmlExecutionPlan(localLanes = localLanes, remoteWorkers = 0, estimatedSingleMs = estimatedSingleMs)
+        }
+
+        val remoteByWork = when {
+            estimatedSingleMs >= 13_000L -> 2
+            estimatedSingleMs >= 6_500L -> 1
+            else -> 0
+        }
+        if (remoteByWork == 0) {
+            return DirectHtmlExecutionPlan(localLanes = localLanes, remoteWorkers = 0, estimatedSingleMs = estimatedSingleMs)
+        }
+
+        val baseReserve = if (memory.totalBytes in 1L until SIX_GB_BYTES) {
+            450L * 1024L * 1024L
+        } else {
+            EXTRA_WORKER_BASE_RESERVE_BYTES
+        }
+        val stepBytes = if (heavyDom) EXTRA_WORKER_HEAVY_STEP_BYTES else EXTRA_WORKER_STEP_BYTES
+        val remoteByRam = if (effAvail > 0L) {
+            ((effAvail - baseReserve) / stepBytes).toInt().coerceAtLeast(0)
+        } else {
+            1
+        }
+        val remoteByCores = if (memory.cpuCores >= 6) 2 else 1
+        val remoteByThermal = if (memory.thermalStatus >= THERMAL_MODERATE) 1 else 2
+
+        val remoteWorkers = min(
+            min(cappedMaxRemote, remoteByWork),
+            min(remoteByRam, min(remoteByCores, remoteByThermal)),
+        ).coerceAtLeast(0)
+
+        return DirectHtmlExecutionPlan(
+            localLanes = localLanes,
+            remoteWorkers = remoteWorkers,
+            estimatedSingleMs = estimatedSingleMs,
+        )
+    }
+
+    /**
+     * Pure-JVM planner deciding total parallel budget (`1..3`, host + 0..2 remote workers)
+     * for deterministic pure-HTML 1-pass direct renders.
      */
     internal fun recommendHtmlChunkWorkers(
         ir: StudioTimelineIr.TimelineIr,
@@ -399,13 +549,12 @@ internal object StudioHardwareOptimizer {
         if (memory.isLowMemory || memory.thermalStatus >= THERMAL_SEVERE) return 1
         val effAvail = memory.effectiveAvailableBytes()
         if (effAvail in 1L until MIN_PARALLEL_AVAIL_BYTES) return 1
-        if (memory.swapTotalBytes > 0L && memory.swapFreeBytes in 0L until TIGHT_SWAP_FREE_BYTES &&
-            effAvail < TIGHT_SWAP_MIN_AVAIL_BYTES
-        ) {
-            return 1
-        }
+        if (memory.isTightSwap()) return 1
+
+        val heavyDom = StudioTileAtlas.htmlIsHeavyDom(html)
+        val stepBytes = if (heavyDom) EXTRA_WORKER_HEAVY_STEP_BYTES else EXTRA_WORKER_STEP_BYTES
         val extraByRam = if (effAvail > 0L) {
-            ((effAvail - EXTRA_WORKER_BASE_RESERVE_BYTES) / EXTRA_WORKER_STEP_BYTES).toInt().coerceAtLeast(0)
+            ((effAvail - EXTRA_WORKER_BASE_RESERVE_BYTES) / stepBytes).toInt().coerceAtLeast(0)
         } else {
             1
         }

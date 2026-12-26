@@ -129,10 +129,13 @@ class StudioTurboEngineTest {
         )
         val plan = samplePlan()
         assertEquals(2, StudioHardwareOptimizer.recommendRealFootageParallelChunks(ir, plan, flagshipVpu(8, 8), healthyMemory()))
-        // Short clip stays single pass
-        assertEquals(1, StudioHardwareOptimizer.recommendRealFootageParallelChunks(ir.copy(durationMs = 10_000L), plan, flagshipVpu(8, 8), healthyMemory()))
-        // Limited VPU stays single pass
-        assertEquals(1, StudioHardwareOptimizer.recommendRealFootageParallelChunks(ir, plan, flagshipVpu(2, 2), healthyMemory()))
+        // Short clip (<10s) stays single pass
+        assertEquals(1, StudioHardwareOptimizer.recommendRealFootageParallelChunks(ir.copy(durationMs = 8_000L), plan, flagshipVpu(8, 8), healthyMemory()))
+        // External audio track still gets 2x parallel because Path B exports uncut audio concurrently
+        val withMusic = ir.copy(audioTracks = listOf(StudioTimelineIr.AudioTrackIr(id = "bgm", src = "bgm.m4a")))
+        assertEquals(2, StudioHardwareOptimizer.recommendRealFootageParallelChunks(withMusic, plan, flagshipVpu(2, 2), healthyMemory()))
+        // Single-instance VPU stays single pass
+        assertEquals(1, StudioHardwareOptimizer.recommendRealFootageParallelChunks(ir, plan, flagshipVpu(1, 1), healthyMemory()))
         // Fade/temporal effect stays single pass
         val withFade = ir.copy(videoEffects = listOf(StudioMedia3Effects.VideoEffectSpec(type = "fade")))
         assertEquals(1, StudioHardwareOptimizer.recommendRealFootageParallelChunks(withFade, plan, flagshipVpu(8, 8), healthyMemory()))
@@ -686,17 +689,28 @@ class StudioTurboEngineTest {
             availableRamBytes = 960L * 1024L * 1024L,
         )
         assertEquals(4, layout960.batchSize)
-        // Genuinely tight <640 MB still safely downgrades heavy DOM to 2x1
-        val layout480 = StudioTileAtlas.selectAtlasLayout(
+        // 720p 3x3 Super-Atlas (3840x2160 = same GPU size as 1080p 2x2) unlocks at 960 MB!
+        val layout720At960 = StudioTileAtlas.selectAtlasLayout(
+            tileW = 1280,
+            tileH = 720,
+            html = "<html><body><canvas id='c'></canvas></body></html>",
+            totalFrames = 1_794,
+            staticSingleFrame = false,
+            transparentBackground = false,
+            availableRamBytes = 960L * 1024L * 1024L,
+        )
+        assertEquals(9, layout720At960.batchSize)
+        // Genuinely tight <448 MB still safely downgrades heavy DOM to 2x1
+        val layout350 = StudioTileAtlas.selectAtlasLayout(
             tileW = 1920,
             tileH = 1080,
             html = heavyImgHtml,
             totalFrames = 11_810,
             staticSingleFrame = false,
             transparentBackground = false,
-            availableRamBytes = 480L * 1024L * 1024L,
+            availableRamBytes = 350L * 1024L * 1024L,
         )
-        assertEquals(2, layout480.batchSize)
+        assertEquals(2, layout350.batchSize)
 
         // Direct 1-pass AAC audio transmux gate
         val cleanAudio = StudioTimelineIr.AudioTrackIr(id = "a1", src = "final_mix.m4a")
@@ -711,5 +725,86 @@ class StudioTurboEngineTest {
         assertFalse(StudioDirectHtmlEncoder.canDirectTransmuxSingleAudioTrack(cleanIr.copy(audioTracks = listOf(cleanAudio.copy(fadeInMs = 500L)))))
         assertFalse(StudioDirectHtmlEncoder.canDirectTransmuxSingleAudioTrack(cleanIr.copy(audioTracks = listOf(cleanAudio.copy(loop = true)))))
         assertFalse(StudioDirectHtmlEncoder.canDirectTransmuxSingleAudioTrack(cleanIr.copy(audioTracks = listOf(cleanAudio, cleanAudio))))
+    }
+
+    @Test
+    fun hybridCostModelPlannerAllocatesLocalLanesAndRemoteWorkersWithoutColdBootWaste() {
+        val phone8Gb = StudioHardwareOptimizer.MemorySnapshot(
+            availBytes = 750L * 1024L * 1024L,
+            memAvailableBytes = 960L * 1024L * 1024L,
+            swapTotalBytes = 3_072L * 1024L * 1024L,
+            swapFreeBytes = 1_500L * 1024L * 1024L,
+            isLowMemory = false,
+            thermalStatus = 0,
+            totalBytes = 7_400L * 1024L * 1024L,
+            cpuCores = 8,
+        )
+        // MemAvailable (960MB) is trusted over lower ActivityManager availMem (750MB)
+        assertEquals(960L * 1024L * 1024L, phone8Gb.effectiveAvailableBytes())
+
+        val titleHtml = "<html><body><h1>Title</h1></body></html>"
+        val canvasHtml = "<html><body><canvas id='c'></canvas></body></html>"
+        val heavyHtml = buildString {
+            append("<html><body>")
+            repeat(47) { append("<img src='p_$it.png'/>") }
+            append("</body></html>")
+        }
+
+        // 1. Short 1080p clip (300 frames, 2x2): 2 local lanes, 0 remote (zero 2s cold-boot waste!)
+        val titlePlan = StudioHardwareOptimizer.recommendDirectHtmlPlan(
+            width = 1920, height = 1080, totalFrames = 300, atlasBatchSize = 4,
+            staticSingleFrame = false, html = titleHtml, hasLiveActivity = true, memory = phone8Gb,
+        )
+        assertEquals(2, titlePlan.localLanes)
+        assertEquals(0, titlePlan.remoteWorkers)
+
+        // 2. 4K 10s (300 frames, 1x1): 2 local lanes + 1 remote worker
+        val plan4k = StudioHardwareOptimizer.recommendDirectHtmlPlan(
+            width = 3840, height = 2160, totalFrames = 300, atlasBatchSize = 1,
+            staticSingleFrame = false, html = titleHtml, hasLiveActivity = true, memory = phone8Gb,
+        )
+        assertEquals(2, plan4k.localLanes)
+        assertEquals(1, plan4k.remoteWorkers)
+
+        // 3. Long 720p Canvas clip (1794 frames, 3x3): 2 local lanes + 2 remote workers on 8GB phone!
+        val emuPlan = StudioHardwareOptimizer.recommendDirectHtmlPlan(
+            width = 1280, height = 720, totalFrames = 1_794, atlasBatchSize = 9,
+            staticSingleFrame = false, html = canvasHtml, hasLiveActivity = true, memory = phone8Gb,
+        )
+        assertEquals(2, emuPlan.localLanes)
+        assertEquals(2, emuPlan.remoteWorkers)
+
+        // 4. Long heavy-DOM 1080p clip (11810 frames, 2x2): 2 local lanes + 1 remote on 8GB, 2 remote on 12GB
+        val hlm8Gb = StudioHardwareOptimizer.recommendDirectHtmlPlan(
+            width = 1920, height = 1080, totalFrames = 11_810, atlasBatchSize = 4,
+            staticSingleFrame = false, html = heavyHtml, hasLiveActivity = true, memory = phone8Gb,
+        )
+        assertEquals(2, hlm8Gb.localLanes)
+        assertEquals(1, hlm8Gb.remoteWorkers)
+
+        val phone12Gb = phone8Gb.copy(memAvailableBytes = 2_400L * 1024L * 1024L, totalBytes = 12_000L * 1024L * 1024L)
+        val hlm12Gb = StudioHardwareOptimizer.recommendDirectHtmlPlan(
+            width = 1920, height = 1080, totalFrames = 11_810, atlasBatchSize = 4,
+            staticSingleFrame = false, html = heavyHtml, hasLiveActivity = true, memory = phone12Gb,
+        )
+        assertEquals(2, hlm12Gb.localLanes)
+        assertEquals(2, hlm12Gb.remoteWorkers)
+
+        // 5. Thermal protection: MODERATE caps remote to 1; SEVERE drops to 1 local / 0 remote
+        val warmPlan = StudioHardwareOptimizer.recommendDirectHtmlPlan(
+            width = 1280, height = 720, totalFrames = 1_794, atlasBatchSize = 9,
+            staticSingleFrame = false, html = canvasHtml, hasLiveActivity = true,
+            memory = phone8Gb.copy(thermalStatus = StudioHardwareOptimizer.THERMAL_MODERATE),
+        )
+        assertEquals(2, warmPlan.localLanes)
+        assertEquals(1, warmPlan.remoteWorkers)
+
+        val hotPlan = StudioHardwareOptimizer.recommendDirectHtmlPlan(
+            width = 1280, height = 720, totalFrames = 1_794, atlasBatchSize = 9,
+            staticSingleFrame = false, html = canvasHtml, hasLiveActivity = true,
+            memory = phone8Gb.copy(thermalStatus = StudioHardwareOptimizer.THERMAL_SEVERE),
+        )
+        assertEquals(1, hotPlan.localLanes)
+        assertEquals(0, hotPlan.remoteWorkers)
     }
 }
