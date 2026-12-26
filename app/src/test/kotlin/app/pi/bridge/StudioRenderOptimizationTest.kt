@@ -1,6 +1,5 @@
 package app.pi.bridge
 
-import app.pi.bridge.studio.StudioGpuEffects
 import app.pi.bridge.studio.StudioMedia3Effects
 import app.pi.bridge.studio.StudioMedia3Pipeline
 import app.pi.bridge.studio.StudioSmartPlanner
@@ -11,15 +10,12 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Pure-JVM regression tests for render-pipeline fast paths:
- * - OesFrameSync monotonic producer/consumer sequencing
  * - identity Presentation skip + safe early downscale conditions
+ * - tile atlas layout selection and UV bounds
+ * - segmented-static HTML promotion detection
  */
 class StudioRenderOptimizationTest {
 
@@ -54,55 +50,6 @@ class StudioRenderOptimizationTest {
             isImage = image,
             videoEffects = effects,
         )
-
-    @Test
-    fun `oesFrameSync drains stale frames and waits only for a newer sequence`() {
-        val sync = StudioGpuEffects.OesFrameSync()
-        assertEquals(0L, sync.currentProducedSeq())
-        sync.onFrameAvailable()
-        sync.onFrameAvailable()
-        assertEquals(2L, sync.currentProducedSeq())
-
-        val consumed = AtomicInteger(0)
-        val baseline = sync.drainPending { consumed.incrementAndGet() }
-        assertEquals(2L, baseline)
-        assertEquals(1, consumed.get())
-
-        // No new frame: wait must time out without consuming anything.
-        assertFalse(sync.awaitFrameAfter(baseline, 30L))
-        assertFalse(sync.consumeLatestAll { consumed.incrementAndGet() })
-
-        // Producer arrives from another thread; waiter wakes and consumes exactly the new frame.
-        val woke = CountDownLatch(1)
-        val waiter = Thread {
-            assertTrue(sync.awaitFrameAfter(baseline, 1_000L))
-            woke.countDown()
-        }.apply { start() }
-        Thread.sleep(20L)
-        sync.onFrameAvailable()
-        assertTrue(woke.await(1_000L, TimeUnit.MILLISECONDS))
-        waiter.join(1_000L)
-        assertTrue(sync.consumeLatestAll { consumed.incrementAndGet() })
-        assertEquals(2, consumed.get())
-    }
-
-    @Test
-    fun `oesFrameSync wakeAll releases blocked waiter when cancelled`() {
-        val sync = StudioGpuEffects.OesFrameSync()
-        val cancelled = AtomicBoolean(false)
-        val done = CountDownLatch(1)
-        var result = true
-        val waiter = Thread {
-            result = sync.awaitFrameAfter(0L, 5_000L) { cancelled.get() }
-            done.countDown()
-        }.apply { start() }
-        Thread.sleep(20L)
-        cancelled.set(true)
-        sync.wakeAll()
-        assertTrue(done.await(1_000L, TimeUnit.MILLISECONDS))
-        waiter.join(1_000L)
-        assertFalse(result)
-    }
 
     @Test
     fun `probeDisplayDimensions respects 90 and 270 degree rotation`() {

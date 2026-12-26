@@ -305,72 +305,6 @@ void main() {
     internal fun stripViewportMetaTags(html: String): String =
         VIEWPORT_META_REGEX.replace(html, "")
 
-    /**
-     * Monotonic sequence counter bridging SurfaceTexture.OnFrameAvailable (producer) and the
-     * Media3 GL thread (consumer). Replaces boolean flag + blind wait: draining before a seek
-     * captures a baseline, and waiting only for a sequence strictly after that baseline removes
-     * stale-frame races while allowing invalidate() to run before postVisualStateCallback()
-     * (one compositor round-trip instead of two).
-     */
-    internal class OesFrameSync {
-        @Suppress("PLATFORM_CLASS_MAPPED_TO_KOTLIN")
-        private val lock = Object()
-        private var producedSeq = 0L
-        private var consumedSeq = 0L
-
-        fun onFrameAvailable() {
-            synchronized(lock) {
-                producedSeq++
-                lock.notifyAll()
-            }
-        }
-
-        fun wakeAll() {
-            synchronized(lock) {
-                lock.notifyAll()
-            }
-        }
-
-        fun currentProducedSeq(): Long = synchronized(lock) { producedSeq }
-
-        fun drainPending(consume: () -> Unit): Long {
-            val latest = synchronized(lock) { producedSeq }
-            if (latest > consumedSeq) {
-                consume()
-                consumedSeq = latest
-            }
-            return latest
-        }
-
-        fun awaitFrameAfter(
-            baselineSeq: Long,
-            timeoutMs: Long,
-            isCancelled: () -> Boolean = { false },
-        ): Boolean {
-            val deadlineNs = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs.coerceAtLeast(0L))
-            synchronized(lock) {
-                while (producedSeq <= baselineSeq && !isCancelled()) {
-                    val remainingNs = deadlineNs - System.nanoTime()
-                    if (remainingNs <= 0L) break
-                    val remMs = (remainingNs / 1_000_000L).coerceAtLeast(1L)
-                    lock.wait(remMs)
-                }
-                return producedSeq > baselineSeq
-            }
-        }
-
-        fun consumeLatestAll(consumeEach: () -> Unit): Boolean {
-            val latest = synchronized(lock) { producedSeq }
-            val delta = (latest - consumedSeq).coerceIn(0L, 4L)
-            if (delta <= 0L) return false
-            for (i in 0L until delta) {
-                consumeEach()
-            }
-            consumedSeq = latest
-            return true
-        }
-    }
-
     class WebViewOesCompositeEffect(
         private val html: String,
         private val baseDir: File?,
@@ -413,8 +347,9 @@ void main() {
                 private val stMatrix = FloatArray(16).apply {
                     android.opengl.Matrix.setIdentityM(this, 0)
                 }
-                private val oesSync = OesFrameSync()
-                private val probeBaseSeq = AtomicLong(0L)
+                private val frameAvailable = AtomicBoolean(false)
+                @Suppress("PLATFORM_CLASS_MAPPED_TO_KOTLIN")
+                private val frameLock = Object()
                 private val bitmapLock = Any()
                 private var overlayBitmap: Bitmap? = null
                 private var overlayBitmapMaxW = 0
@@ -441,12 +376,18 @@ void main() {
                 private var atlasLayout = StudioTileAtlas.AtlasLayout(1, 1, renderW, renderH)
                 private var preparedTileHtml: String = ""
                 private var loadedBatchStartFrame: Int = Int.MIN_VALUE
+                private var atlasBroken: Boolean = false
                 private val fullTileBounds = floatArrayOf(0f, 0f, 1f, 1f)
                 private var currentTileBounds = fullTileBounds
 
                 init {
                     surfaceTexture.setOnFrameAvailableListener(
-                        { oesSync.onFrameAvailable() },
+                        {
+                            synchronized(frameLock) {
+                                frameAvailable.set(true)
+                                frameLock.notifyAll()
+                            }
+                        },
                         oesCallbackHandler,
                     )
                 }
@@ -731,7 +672,7 @@ void main() {
                                         IllegalStateException("WebView render process exited (didCrash=${detail?.didCrash() == true})"),
                                     )
                                     probePageLatch.countDown()
-                                    oesSync.wakeAll()
+                                    synchronized(frameLock) { frameLock.notifyAll() }
                                     signalReady()
                                     return true
                                 }
@@ -786,7 +727,7 @@ void main() {
                             if (transparentBackground && !useBitmapAlphaOverlay && cachedVirtualDisplayPreservesAlpha == null) {
                                 needsAlphaProbe.set(true)
                                 probePhase.set(true)
-                                probeBaseSeq.set(oesSync.currentProducedSeq())
+                                synchronized(frameLock) { frameAvailable.set(false) }
                                 targetWv.loadDataWithBaseURL(
                                     baseUrl,
                                     "<!doctype html><html><head><style>html,body{margin:0;padding:0;width:100%;height:100%;background:transparent!important;}</style></head><body><div style=\"position:fixed;left:0;top:0;width:2px;height:2px;background:#0f0;\"></div></body></html>",
@@ -923,18 +864,17 @@ void main() {
                     // Step 2 (one-time per process): Execute 1ms GPU alpha self-probe on the GL thread
                     if (needsAlphaProbe.get() && loadError.get() == null && !released.get()) {
                         probePageLatch.await(1000, TimeUnit.MILLISECONDS)
-                        val baseSeq = probeBaseSeq.get()
-                        if (oesSync.currentProducedSeq() <= baseSeq) {
-                            postMainDelayed(0L) { runCatching { webViewRef.get()?.invalidate() } }
-                            oesSync.awaitFrameAfter(baseSeq, 250L) { released.get() || renderProcessDead.get() }
+                        postMainDelayed(0L) { runCatching { webViewRef.get()?.invalidate() } }
+                        synchronized(frameLock) {
+                            if (!frameAvailable.get()) {
+                                frameLock.wait(250)
+                            }
                         }
-                        val gotFrame = oesSync.currentProducedSeq() > baseSeq
+                        val gotFrame = frameAvailable.getAndSet(false)
                         val supportsAlpha = if (gotFrame) {
                             runCatching {
-                                oesSync.consumeLatestAll {
-                                    surfaceTexture.updateTexImage()
-                                    surfaceTexture.getTransformMatrix(stMatrix)
-                                }
+                                surfaceTexture.updateTexImage()
+                                surfaceTexture.getTransformMatrix(stMatrix)
                                 probeOesAlphaTransparent()
                             }.getOrDefault(false)
                         } else {
@@ -1027,7 +967,7 @@ void main() {
 
                 private fun releaseWebViewOnMain() {
                     released.set(true)
-                    oesSync.wakeAll()
+                    synchronized(frameLock) { frameLock.notifyAll() }
                     mainHandler.removeCallbacksAndMessages(callbackToken)
                     val releaseLatch = CountDownLatch(1)
                     mainHandler.post {
@@ -1109,7 +1049,7 @@ void main() {
                     val jsLatch = CountDownLatch(1)
                     val unchangedRef = AtomicBoolean(false)
                     val frameError = AtomicReference<Throwable?>(null)
-                    val baselineSeq = oesSync.drainPending {
+                    if (!useBitmapAlphaOverlay && frameAvailable.getAndSet(false)) {
                         runCatching { surfaceTexture.updateTexImage() }
                     }
                     val arrLit = (0 until batchCount).joinToString(",") { i ->
@@ -1156,10 +1096,11 @@ void main() {
                                 val committed = AtomicBoolean(false)
                                 fun onCommitted() {
                                     if (committed.compareAndSet(false, true)) {
+                                        frameAvailable.set(false)
+                                        runCatching { wv.invalidate() }
                                         jsLatch.countDown()
                                     }
                                 }
-                                runCatching { wv.invalidate() }
                                 postMainDelayed(150L) { onCommitted() }
                                 try {
                                     wv.postVisualStateCallback(
@@ -1199,11 +1140,11 @@ void main() {
                                         if (doneStr?.contains("1") == true) {
                                             finishRenderTick()
                                         } else {
-                                            postMainDelayed(4L) { pollAsync() }
+                                            postMainDelayed(10L) { pollAsync() }
                                         }
                                     }
                                 }
-                                postMainDelayed(2L) { pollAsync() }
+                                postMainDelayed(8L) { pollAsync() }
                             }
                         }
                     }
@@ -1219,15 +1160,15 @@ void main() {
                         throw VideoFrameProcessingException("WebView render process exited after atlas batch seek")
                     }
                     if (!unchangedRef.get()) {
-                        val waitBudgetMs = if (!hasRenderedOverlayFrame) 1500L else 200L
-                        oesSync.awaitFrameAfter(baselineSeq, waitBudgetMs) {
-                            released.get() || renderProcessDead.get()
-                        }
-                        oesSync.consumeLatestAll {
-                            runCatching {
-                                surfaceTexture.updateTexImage()
-                                surfaceTexture.getTransformMatrix(stMatrix)
+                        synchronized(frameLock) {
+                            if (!frameAvailable.get()) {
+                                frameLock.wait(if (!hasRenderedOverlayFrame) 1500 else 300)
                             }
+                        }
+                        frameAvailable.set(false)
+                        runCatching {
+                            surfaceTexture.updateTexImage()
+                            surfaceTexture.getTransformMatrix(stMatrix)
                         }
                         hasRenderedOverlayFrame = true
                     }
@@ -1243,13 +1184,9 @@ void main() {
                     val jsLatch = CountDownLatch(1)
                     val unchangedRef = AtomicBoolean(false)
                     val frameError = AtomicReference<Throwable?>(null)
-                    val baselineSeq = if (!useBitmapAlphaOverlay) {
+                    if (!useBitmapAlphaOverlay && frameAvailable.getAndSet(false)) {
                         // Drain any stale OES frame on the GL thread BEFORE issuing next seek
-                        oesSync.drainPending {
-                            runCatching { surfaceTexture.updateTexImage() }
-                        }
-                    } else {
-                        0L
+                        runCatching { surfaceTexture.updateTexImage() }
                     }
                     postMainDelayed(0L) {
                         if (renderProcessDead.get() || released.get()) {
@@ -1300,17 +1237,17 @@ void main() {
                                     hasRenderedOverlayFrame = true
                                     jsLatch.countDown()
                                 } else {
-                                    // Hardware VirtualDisplay: pump HWUI draw immediately, then wait for
-                                    // Chromium compositor commit via official WebView.postVisualStateCallback
-                                    // (with 150ms watchdog). Never clear OesFrameSync here — a frame that
-                                    // arrived before onComplete() is the freshly committed frame for baselineSeq.
+                                    // Hardware VirtualDisplay: wait for Chromium compositor activation
+                                    // (`DidActivate()`), then clear any pre-commit OES flag and trigger
+                                    // `wv.invalidate()` so SurfaceTexture delivers the newly activated frame.
                                     val committed = AtomicBoolean(false)
                                     fun onCommitted() {
                                         if (committed.compareAndSet(false, true)) {
+                                            frameAvailable.set(false)
+                                            runCatching { wv.invalidate() }
                                             jsLatch.countDown()
                                         }
                                     }
-                                    runCatching { wv.invalidate() }
                                     postMainDelayed(150L) { onCommitted() }
                                     try {
                                         wv.postVisualStateCallback(
@@ -1373,15 +1310,17 @@ void main() {
                     if (useBitmapAlphaOverlay) {
                         uploadBitmapTo2dTextureIfDirty()
                     } else if (!unchangedRef.get()) {
-                        val waitBudgetMs = if (!hasRenderedOverlayFrame) 1500L else 200L
-                        oesSync.awaitFrameAfter(baselineSeq, waitBudgetMs) {
-                            released.get() || renderProcessDead.get()
-                        }
-                        oesSync.consumeLatestAll {
-                            runCatching {
-                                surfaceTexture.updateTexImage()
-                                surfaceTexture.getTransformMatrix(stMatrix)
+                        synchronized(frameLock) {
+                            if (!frameAvailable.get()) {
+                                // Wakes immediately (2-15ms) via SurfaceTexture.onFrameAvailable;
+                                // give cold-start frame 0 extra room for Skia filter/blend shader compile.
+                                frameLock.wait(if (!hasRenderedOverlayFrame) 1500 else 300)
                             }
+                        }
+                        frameAvailable.set(false)
+                        runCatching {
+                            surfaceTexture.updateTexImage()
+                            surfaceTexture.getTransformMatrix(stMatrix)
                         }
                         hasRenderedOverlayFrame = true
                     }
@@ -1390,22 +1329,34 @@ void main() {
                 override fun drawFrame(inputTexId: Int, presentationTimeUs: Long) {
                     val localMs = (presentationTimeUs / 1000L).coerceAtLeast(0L)
                     val globalMs = localMs + timeOffsetMs
-                    val atlasActive = atlasLayout.isTiled && !useBitmapAlphaOverlay && !staticSinglePaint
+                    val atlasActive = atlasLayout.isTiled && !useBitmapAlphaOverlay && !staticSinglePaint && !atlasBroken
                     if (atlasActive) {
                         val frameIndex = kotlin.math.round(
                             (presentationTimeUs.toDouble() / 1_000_000.0) * safeFps.toDouble(),
                         ).toInt().coerceAtLeast(0)
                         val batchStart = (frameIndex / atlasLayout.batchSize) * atlasLayout.batchSize
-                        if (batchStart != loadedBatchStartFrame) {
-                            waitJsBatch(batchStart, atlasLayout.batchSize)
-                            loadedBatchStartFrame = batchStart
+                        try {
+                            if (batchStart != loadedBatchStartFrame) {
+                                waitJsBatch(batchStart, atlasLayout.batchSize)
+                                loadedBatchStartFrame = batchStart
+                            }
+                            currentTileBounds = StudioTileAtlas.computeTileUvBounds(
+                                atlasLayout,
+                                frameIndex - batchStart,
+                            )
+                        } catch (t: Throwable) {
+                            // Atlas batch failed: degrade to per-frame seek on the same host page
+                            // (host __piStudioSeek seeks every iframe to the same time, tile 0 is correct).
+                            atlasBroken = true
+                            waitJsFrame(globalMs)
+                            currentTileBounds = StudioTileAtlas.computeTileUvBounds(atlasLayout, 0)
                         }
-                        currentTileBounds = StudioTileAtlas.computeTileUvBounds(
-                            atlasLayout,
-                            frameIndex - batchStart,
-                        )
                     } else {
-                        currentTileBounds = fullTileBounds
+                        currentTileBounds = if (atlasLayout.isTiled) {
+                            StudioTileAtlas.computeTileUvBounds(atlasLayout, 0)
+                        } else {
+                            fullTileBounds
+                        }
                         if (staticSinglePaint) {
                             if (!staticPainted) {
                                 waitJsFrame(globalMs)
