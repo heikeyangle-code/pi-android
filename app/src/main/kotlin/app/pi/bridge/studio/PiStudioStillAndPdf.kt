@@ -1366,26 +1366,74 @@ internal object StudioStillAndPdfRenderer {
                 awaitNextViewDraw(wv)
             }
 
-            for ((idx, timeMs) in timesMs.withIndex()) {
-                errRef.get()?.let { throw DeviceActionException(DeviceDenial(DeviceDenial.ERROR, "静帧渲染失败：${it.message}", stage = "still")) }
-                // 2-pass seek: pass 1 reveals timed clips & decodes newly-visible <img>; pass 2 locks CSS/GSAP animations.
-                repeat(2) {
-                    val raw = evalSync(wv, "window.__piStudioSeek ? window.__piStudioSeek($timeMs, true) : '1';")
-                    if (StudioGpuEffects.parseSeekFrameDirective(raw, outH).statusCode == 2) {
-                        val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(6_000L)
-                        while (!disposed.get() && errRef.get() == null && System.nanoTime() < deadline) {
-                            if (evalSync(wv, "window.__piStudioSeekPending === 0 ? '1' : '0'", 1_500L)?.contains("1") == true) break
-                            Thread.sleep(20L)
+            var cachedOverlay: Bitmap? = null
+            try {
+                for ((idx, timeMs) in timesMs.withIndex()) {
+                    errRef.get()?.let { throw DeviceActionException(DeviceDenial(DeviceDenial.ERROR, "静帧渲染失败：${it.message}", stage = "still")) }
+                    // Batch fast path: if the HTML overlay visual state is unchanged from the previous
+                    // captured frame (JS returns status 3), reuse the cached bitmap and skip the whole
+                    // seek/commit/PixelCopy chain. Only enabled for multi-frame batches.
+                    val reusable = timesMs.size > 1 && cachedOverlay?.isRecycled == false
+                    if (reusable) {
+                        val probeRaw = evalSync(wv, "window.__piStudioSeek ? window.__piStudioSeek($timeMs, false) : '1';")
+                        val probeStatus = StudioGpuEffects.parseSeekFrameDirective(probeRaw, outH).statusCode
+                        if (probeStatus == 3) {
+                            val copy = cachedOverlay!!.copy(Bitmap.Config.ARGB_8888, false)
+                                ?: throw IllegalStateException("静帧复用复制失败")
+                            try {
+                                onFrame(idx, timeMs, copy)
+                            } catch (t: Throwable) {
+                                runCatching { if (!copy.isRecycled) copy.recycle() }
+                                throw t
+                            }
+                            continue
+                        }
+                        if (probeStatus == 2) {
+                            val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(6_000L)
+                            while (!disposed.get() && errRef.get() == null && System.nanoTime() < deadline) {
+                                if (evalSync(wv, "window.__piStudioSeekPending === 0 ? '1' : '0'", 1_500L)?.contains("1") == true) break
+                                Thread.sleep(20L)
+                            }
                         }
                     }
-                }
+                    // 2-pass seek: pass 1 reveals timed clips & decodes newly-visible <img>; pass 2 locks CSS/GSAP animations.
+                    repeat(2) {
+                        val raw = evalSync(wv, "window.__piStudioSeek ? window.__piStudioSeek($timeMs, true) : '1';")
+                        if (StudioGpuEffects.parseSeekFrameDirective(raw, outH).statusCode == 2) {
+                            val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(6_000L)
+                            while (!disposed.get() && errRef.get() == null && System.nanoTime() < deadline) {
+                                if (evalSync(wv, "window.__piStudioSeekPending === 0 ? '1' : '0'", 1_500L)?.contains("1") == true) break
+                                Thread.sleep(20L)
+                            }
+                        }
+                    }
 
-                val bmp = if (useHardware) {
-                    captureHardwareFrame(activePres!!, wv, copyHandler!!)
-                } else {
-                    captureSoftwareFrame(wv)
+                    val bmp = if (useHardware) {
+                        captureHardwareFrame(activePres!!, wv, copyHandler!!)
+                    } else {
+                        captureSoftwareFrame(wv)
+                    }
+                    if (timesMs.size > 1) {
+                        val owned = runCatching { bmp.copy(Bitmap.Config.ARGB_8888, false) }.getOrNull()
+                        if (owned != null) {
+                            cachedOverlay?.let { old -> runCatching { if (!old.isRecycled) old.recycle() } }
+                            cachedOverlay = owned
+                        } else {
+                            cachedOverlay?.let { old -> runCatching { if (!old.isRecycled) old.recycle() } }
+                            cachedOverlay = null
+                        }
+                        try {
+                            onFrame(idx, timeMs, bmp)
+                        } catch (t: Throwable) {
+                            runCatching { if (!bmp.isRecycled) bmp.recycle() }
+                            throw t
+                        }
+                    } else {
+                        onFrame(idx, timeMs, bmp)
+                    }
                 }
-                onFrame(idx, timeMs, bmp)
+            } finally {
+                cachedOverlay?.let { old -> runCatching { if (!old.isRecycled) old.recycle() } }
             }
         } finally {
             disposed.set(true)

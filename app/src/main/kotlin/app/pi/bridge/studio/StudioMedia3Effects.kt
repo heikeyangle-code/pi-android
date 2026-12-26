@@ -145,6 +145,21 @@ object StudioMedia3Effects {
 
     // --------------------------------------------------- Helpers ----
 
+    private const val LUT_CUBE_CACHE_MAX = 8
+
+    private data class FileStamp(val path: String, val size: Long, val lastModified: Long)
+
+    private val lutCubeCacheLock = Any()
+    private val lutCubeCache = object : LinkedHashMap<FileStamp, Array<Array<IntArray>>>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<FileStamp, Array<Array<IntArray>>>?): Boolean =
+            size > LUT_CUBE_CACHE_MAX
+    }
+
+    /** Clears parsed immutable LUT cubes (called from PiStudioEngine.trimMemory/clearCache). */
+    internal fun clearCaches() {
+        synchronized(lutCubeCacheLock) { lutCubeCache.clear() }
+    }
+
     private fun MutableList<StudioTimelineIr.LintIssue>.err(rule: String, message: String) {
         add(StudioTimelineIr.LintIssue(severity = "error", rule = rule, message = message))
     }
@@ -583,13 +598,23 @@ object StudioMedia3Effects {
     private fun buildSingleColorLut(context: Context, path: String, baseDir: File?): GlEffect {
         val uri = StudioSmartPlanner.resolveMediaUri(context, baseDir, path)
         if (path.lowercase(Locale.US).endsWith(".cube")) {
-            val text = if (uri.scheme == "file" && !uri.path.isNullOrBlank()) {
-                File(requireNotNull(uri.path)).readText(Charsets.UTF_8)
+            val cube = if (uri.scheme == "file" && !uri.path.isNullOrBlank()) {
+                val file = File(requireNotNull(uri.path))
+                val stamp = FileStamp(file.absolutePath, file.length(), file.lastModified())
+                val cached = synchronized(lutCubeCacheLock) { lutCubeCache[stamp] }
+                if (cached != null) {
+                    cached
+                } else {
+                    val parsed = parseAdobeCubeLut(file.readText(Charsets.UTF_8))
+                    synchronized(lutCubeCacheLock) { lutCubeCache[stamp] = parsed }
+                    parsed
+                }
             } else {
-                context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
+                val text = context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
                     ?: throw DeviceActionException(DeviceDenial(DeviceDenial.NOT_FOUND, "无法读取 3D LUT 文件：$path"))
+                parseAdobeCubeLut(text)
             }
-            return SingleColorLut.createFromCube(parseAdobeCubeLut(text))
+            return SingleColorLut.createFromCube(cube)
         }
         val opts = BitmapFactory.Options().apply { inPreferredConfig = Bitmap.Config.ARGB_8888 }
         val bmp = if (uri.scheme == "file" && !uri.path.isNullOrBlank()) {

@@ -1080,6 +1080,7 @@ object PiStudioEngine {
     fun trimMemory(context: Context, aggressive: Boolean) {
         StudioSegmentCache.clear(context, aggressive = aggressive)
         StudioSmartPlanner.clearProbeCache()
+        StudioMedia3Effects.clearCaches()
         if (aggressive) {
             runCatching {
                 File(context.applicationContext.cacheDir, "studio_verify").deleteRecursively()
@@ -1090,6 +1091,7 @@ object PiStudioEngine {
     fun clearCache(context: Context): JSONObject {
         val freed = StudioSegmentCache.clear(context, aggressive = true)
         StudioSmartPlanner.clearProbeCache()
+        StudioMedia3Effects.clearCaches()
         runCatching {
             File(context.applicationContext.cacheDir, "studio_verify").deleteRecursively()
         }
