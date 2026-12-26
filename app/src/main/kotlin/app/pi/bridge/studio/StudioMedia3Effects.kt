@@ -149,15 +149,24 @@ object StudioMedia3Effects {
 
     private data class FileStamp(val path: String, val size: Long, val lastModified: Long)
 
+    private const val OVERLAY_IMAGE_CACHE_MAX = 8
+
     private val lutCubeCacheLock = Any()
     private val lutCubeCache = object : LinkedHashMap<FileStamp, Array<Array<IntArray>>>(16, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<FileStamp, Array<Array<IntArray>>>?): Boolean =
             size > LUT_CUBE_CACHE_MAX
     }
+    private val overlayImageCache = object : LinkedHashMap<FileStamp, Bitmap>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<FileStamp, Bitmap>?): Boolean =
+            size > OVERLAY_IMAGE_CACHE_MAX
+    }
 
-    /** Clears parsed immutable LUT cubes (called from PiStudioEngine.trimMemory/clearCache). */
+    /** Clears parsed immutable LUT cubes and decoded overlay bitmaps (never recycles in-flight bitmaps). */
     internal fun clearCaches() {
-        synchronized(lutCubeCacheLock) { lutCubeCache.clear() }
+        synchronized(lutCubeCacheLock) {
+            lutCubeCache.clear()
+            overlayImageCache.clear()
+        }
     }
 
     private fun MutableList<StudioTimelineIr.LintIssue>.err(rule: String, message: String) {
@@ -572,16 +581,42 @@ object StudioMedia3Effects {
         if (spec.type == "image") {
             val uri = StudioSmartPlanner.resolveMediaUri(context, baseDir, spec.path)
             val sourceSpec = uri.path?.takeIf { uri.scheme == "file" && !uri.path.isNullOrBlank() } ?: uri.toString()
-            val bmp = runCatching {
-                MediaPathResolver.decodeBitmap(
-                    context = context,
-                    rawSource = sourceSpec,
-                    maxSide = 4096,
-                    allowHardware = false,
+            val stamp = if (uri.scheme == "file" && !uri.path.isNullOrBlank()) {
+                val f = File(requireNotNull(uri.path))
+                if (f.isFile) FileStamp(f.absolutePath, f.length(), f.lastModified()) else null
+            } else {
+                null
+            }
+            val bmp = if (stamp != null) {
+                val cached = synchronized(lutCubeCacheLock) { overlayImageCache[stamp] }
+                if (cached != null && !cached.isRecycled) {
+                    cached
+                } else {
+                    val decoded = runCatching {
+                        MediaPathResolver.decodeBitmap(
+                            context = context,
+                            rawSource = sourceSpec,
+                            maxSide = 4096,
+                            allowHardware = false,
+                        )
+                    }.getOrNull() ?: throw DeviceActionException(
+                        DeviceDenial(DeviceDenial.BAD_REQUEST, "无法解码叠加图片：${spec.path}"),
+                    )
+                    synchronized(lutCubeCacheLock) { overlayImageCache[stamp] = decoded }
+                    decoded
+                }
+            } else {
+                runCatching {
+                    MediaPathResolver.decodeBitmap(
+                        context = context,
+                        rawSource = sourceSpec,
+                        maxSide = 4096,
+                        allowHardware = false,
+                    )
+                }.getOrNull() ?: throw DeviceActionException(
+                    DeviceDenial(DeviceDenial.BAD_REQUEST, "无法解码叠加图片：${spec.path}"),
                 )
-            }.getOrNull() ?: throw DeviceActionException(
-                DeviceDenial(DeviceDenial.BAD_REQUEST, "无法解码叠加图片：${spec.path}"),
-            )
+            }
             return BitmapOverlay.createStaticBitmapOverlay(bmp, settings)
         }
         val span = SpannableString(spec.text)

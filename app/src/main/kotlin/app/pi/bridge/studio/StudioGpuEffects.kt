@@ -1106,11 +1106,11 @@ void main() {
                                         if (doneStr?.contains("1") == true) {
                                             finishRenderTick(useFullBand = true)
                                         } else {
-                                            postMainDelayed(10L) { pollAsync() }
+                                            postMainDelayed(4L) { pollAsync() }
                                         }
                                     }
                                 }
-                                postMainDelayed(8L) { pollAsync() }
+                                postMainDelayed(2L) { pollAsync() }
                             }
                         }
                     }

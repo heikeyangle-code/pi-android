@@ -788,20 +788,65 @@ internal object StudioMedia3Pipeline {
                         ),
                     )
                 } else {
-                    globalVideoEffects.add(
-                        StudioGpuEffects.WebViewOesCompositeEffect(
-                            html = ir.assembledHtml,
-                            baseDir = baseDir,
-                            authoredWidth = ir.authoredWidth,
-                            authoredHeight = ir.authoredHeight,
-                            durationMs = segmentDurationMs,
-                            timeOffsetMs = segmentOffsetMs,
-                            staticSinglePaint = false,
-                            staticFadeInMs = 0L,
-                            staticFadeOutMs = 0L,
-                            transparentBackground = ir.videoClips.isNotEmpty(),
-                        ),
-                    )
+                    // Tier 1.5 segmented-static promotion: discrete timed captions/cards with no
+                    // scripts or continuous animations rasterize once into BitmapOverlay slices,
+                    // eliminating per-frame live WebView work on real-footage timelines. Any
+                    // uncertainty or capture failure falls back to the existing WebView OES path.
+                    val segPlan = StudioVideoOverlayAccelerator.detectSegmentedStaticPlan(ir)
+                    val promotedEffect = if (segPlan != null) {
+                        runCatching {
+                            val bitmaps = arrayOfNulls<Bitmap>(segPlan.segmentCount)
+                            StudioStillAndPdfRenderer.captureHtmlStillBatch(
+                                context = context,
+                                html = ir.assembledHtml,
+                                baseDir = baseDir,
+                                authoredW = ir.authoredWidth,
+                                authoredH = ir.authoredHeight,
+                                outW = ir.width,
+                                outH = ir.height,
+                                timesMs = segPlan.sampleTimesMs.toList(),
+                                transparentBg = ir.videoClips.isNotEmpty(),
+                            ) { idx, _, bmp ->
+                                bitmaps[idx] = bmp
+                            }
+                            val slices = ArrayList<TimedBitmapSlice>(segPlan.segmentCount)
+                            for (i in 0 until segPlan.segmentCount) {
+                                val bmp = bitmaps[i]
+                                    ?: throw IllegalStateException("Missing segmented overlay slice #$i")
+                                slices.add(
+                                    TimedBitmapSlice(
+                                        startMs = segPlan.boundariesMs[i],
+                                        endMs = segPlan.boundariesMs[i + 1],
+                                        bitmap = bmp,
+                                    ),
+                                )
+                            }
+                            StudioVideoOverlayAccelerator.createSegmentedBitmapOverlayEffect(
+                                slices = slices,
+                                timeOffsetMs = segmentOffsetMs,
+                            )
+                        }.getOrNull()
+                    } else {
+                        null
+                    }
+                    if (promotedEffect != null) {
+                        globalVideoEffects.add(promotedEffect)
+                    } else {
+                        globalVideoEffects.add(
+                            StudioGpuEffects.WebViewOesCompositeEffect(
+                                html = ir.assembledHtml,
+                                baseDir = baseDir,
+                                authoredWidth = ir.authoredWidth,
+                                authoredHeight = ir.authoredHeight,
+                                durationMs = segmentDurationMs,
+                                timeOffsetMs = segmentOffsetMs,
+                                staticSinglePaint = false,
+                                staticFadeInMs = 0L,
+                                staticFadeOutMs = 0L,
+                                transparentBackground = ir.videoClips.isNotEmpty(),
+                            ),
+                        )
+                    }
                 }
             }
 

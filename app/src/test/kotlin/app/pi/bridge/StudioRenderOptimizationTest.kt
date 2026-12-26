@@ -5,6 +5,7 @@ import app.pi.bridge.studio.StudioMedia3Effects
 import app.pi.bridge.studio.StudioMedia3Pipeline
 import app.pi.bridge.studio.StudioSmartPlanner
 import app.pi.bridge.studio.StudioTimelineIr
+import app.pi.bridge.studio.StudioVideoOverlayAccelerator
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -177,6 +178,50 @@ class StudioRenderOptimizationTest {
                 hasGapsOrImages = false,
             ),
         )
+    }
+
+    @Test
+    fun `segmented static HTML promotion accepts discrete timed captions and rejects dynamic content`() {
+        val captionHtml = """
+            <html><body>
+              <div class="clip" data-start="0s" data-duration="2s">Caption 1</div>
+              <div class="clip" data-start="2s" data-duration="2s">Caption 2</div>
+              <div class="clip" data-start="4s" data-end="6s">Caption 3</div>
+            </body></html>
+        """.trimIndent()
+        val baseIr = StudioTimelineIr.TimelineIr(
+            width = 1080,
+            height = 1920,
+            durationMs = 6000L,
+            videoClips = listOf(clip()),
+            hasHtmlGraphics = true,
+            htmlIsStaticPromotable = false,
+            assembledHtml = captionHtml,
+        )
+        val plan = StudioVideoOverlayAccelerator.detectSegmentedStaticPlan(baseIr)
+        assertTrue("discrete static captions should promote", plan != null)
+        assertEquals(3, plan!!.segmentCount)
+        assertEquals(0L, plan.boundariesMs[0])
+        assertEquals(2000L, plan.boundariesMs[1])
+        assertEquals(4000L, plan.boundariesMs[2])
+        assertEquals(6000L, plan.boundariesMs[3])
+
+        val badHtmls = listOf(
+            captionHtml + "<style>@keyframes x{from{opacity:0}to{opacity:1}}</style>",
+            captionHtml + "<script>window.foo=1;</script>",
+            captionHtml + "<canvas></canvas>",
+            captionHtml + "<!-- gsap -->",
+            captionHtml + "<style>video{width:100%}</style>",
+        )
+        for (bad in badHtmls) {
+            assertTrue(
+                "dynamic HTML must fall back to live WebView: $bad",
+                StudioVideoOverlayAccelerator.detectSegmentedStaticPlan(baseIr.copy(assembledHtml = bad)) == null,
+            )
+        }
+        assertTrue(StudioVideoOverlayAccelerator.isWithinSegmentedBitmapBudget(3, 1920, 1080))
+        assertFalse(StudioVideoOverlayAccelerator.isWithinSegmentedBitmapBudget(1, 1920, 1080))
+        assertFalse(StudioVideoOverlayAccelerator.isWithinSegmentedBitmapBudget(4, 3840, 2160))
     }
 
     @Test
