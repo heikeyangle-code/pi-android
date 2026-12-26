@@ -420,17 +420,6 @@ object StudioTimelineIr {
             val fadeIn = parseDurationMs(el.attr("data-fade-in")) ?: 0L
             val fadeOut = parseDurationMs(el.attr("data-fade-out")) ?: 0L
             val zIdx = el.attr("data-z").toIntOrNull() ?: 0
-            val inlineStyle = el.attr("style")
-            if (Regex("""(?:transform|filter|clip-path)\s*:""", RegexOption.IGNORE_CASE).containsMatchIn(inlineStyle)) {
-                issues.add(
-                    LintIssue(
-                        severity = "warning",
-                        rule = "video-css-transform-note",
-                        message = "<video id=\"${el.id().ifBlank { "video_$idx" }}\"> 上直接写了 CSS transform/filter/clip-path，Tier 2 中视频由 Media3 硬件全画面解码，CSS 样式仅作用于 HTML 叠加层元素。",
-                        fix = "请把字幕、遮罩、滤镜、卡片和动效放在独立 HTML 叠加层元素上，保持 <video> 为全画幅底层素材。",
-                    ),
-                )
-            }
             videoClips.add(
                 VideoClipIr(
                     id = el.id().ifBlank { "video_$idx" },

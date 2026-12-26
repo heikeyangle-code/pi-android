@@ -1044,7 +1044,7 @@ class StudioV4EngineTest {
         assertEquals(3.98f, ir.videoClips[0].volume, 1e-3f)
         val rules = ir.issues.map { it.rule }.toSet()
         assertTrue("Expected video-with-opaque-root-bg warning, got $rules", "video-with-opaque-root-bg" in rules)
-        assertTrue("Expected video-css-transform-note warning, got $rules", "video-css-transform-note" in rules)
+        assertFalse("video-css-transform-note should not warn now that GPU video DOM bridge renders transforms, got $rules", "video-css-transform-note" in rules)
         assertTrue("Expected media-invalid-data-volume warning, got $rules", "media-invalid-data-volume" in rules)
         assertTrue("Expected network-external-script warning, got $rules", "network-external-script" in rules)
     }

@@ -7,6 +7,7 @@ import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
+import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.media.MediaMuxer
 import android.opengl.EGL14
@@ -49,6 +50,7 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 import java.util.concurrent.atomic.AtomicLong
+import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 
@@ -161,7 +163,8 @@ void main() {
         verifyTimesMs: List<Long>,
     ): Boolean {
         if (!ir.hasHtmlGraphics || ir.assembledHtml.isNullOrBlank()) return false
-        if (ir.videoClips.isNotEmpty() || ir.audioTracks.isNotEmpty() || ir.videoEffects.isNotEmpty()) return false
+        if (ir.videoClips.isNotEmpty() || ir.videoEffects.isNotEmpty()) return false
+        if (ir.audioTracks.any { it.loop }) return false
         if (container != PiMuxerFactory.OutputContainer.MP4) return false
         if (ir.targetSizeMb != null || !ir.resumeFromPath.isNullOrBlank()) return false
         if (verifyTimesMs.isNotEmpty()) return false
@@ -178,6 +181,199 @@ void main() {
     internal fun framePtsUs(frameIdx: Int, fps: Int): Long {
         val safeFps = fps.coerceIn(1, 240).toLong()
         return (frameIdx.coerceAtLeast(0).toLong() * 1_000_000L) / safeFps
+    }
+
+    /**
+     * Returns the local source file when a single unmodified AAC track inside an MP4/M4A container
+     * can be sample-copied directly into the final MP4 with zero audio decode/re-encode.
+     */
+    internal fun canDirectCopyAacAudio(
+        context: Context,
+        ir: StudioTimelineIr.TimelineIr,
+        baseDir: File?,
+    ): File? {
+        if (ir.audioTracks.size != 1 || ir.audioEffects.isNotEmpty()) return null
+        val t = ir.audioTracks[0]
+        if (
+            t.timelineStartMs != 0L ||
+            t.inMs != 0L ||
+            t.loop ||
+            t.autoDuck ||
+            t.fadeInMs != 0L ||
+            t.fadeOutMs != 0L ||
+            t.audioEffects.isNotEmpty() ||
+            abs(t.volume - 1f) > 0.002f
+        ) {
+            return null
+        }
+        val uri = runCatching { StudioSmartPlanner.resolveMediaUri(context, baseDir, t.src) }.getOrNull()
+            ?: return null
+        if (uri.scheme != "file") return null
+        val file = uri.path?.let { File(it) }?.takeIf { it.isFile && it.length() > 0L } ?: return null
+        val ext = file.extension.lowercase(java.util.Locale.US)
+        if (ext != "m4a" && ext != "mp4" && ext != "aac") return null
+        var extractor: MediaExtractor? = null
+        return try {
+            extractor = MediaExtractor().apply { setDataSource(file.absolutePath) }
+            var foundAac = false
+            for (i in 0 until extractor.trackCount) {
+                val fmt = extractor.getTrackFormat(i)
+                val mime = fmt.getString(MediaFormat.KEY_MIME).orEmpty()
+                if (mime.equals(MediaFormat.MIMETYPE_AUDIO_AAC, ignoreCase = true) && fmt.containsKey("csd-0")) {
+                    foundAac = true
+                    break
+                }
+            }
+            if (foundAac) file else null
+        } catch (_: Throwable) {
+            null
+        } finally {
+            runCatching { extractor?.release() }
+        }
+    }
+
+    /**
+     * Zero-copy interleaved MP4 remux combining direct-encoded H.264/HEVC video packets with a
+     * prepared AAC audio file, enforcing strictly non-decreasing per-track PTS and clamping audio
+     * to [maxAudioDurationMs].
+     */
+    internal fun muxVideoAndAudioToMp4(
+        videoMp4: File,
+        audioFile: File,
+        outFile: File,
+        maxAudioDurationMs: Long,
+    ) {
+        var vExtractor: MediaExtractor? = null
+        var aExtractor: MediaExtractor? = null
+        var muxer: MediaMuxer? = null
+        var muxerStarted = false
+        var succeeded = false
+        try {
+            vExtractor = MediaExtractor().apply { setDataSource(videoMp4.absolutePath) }
+            var vSrcTrack = -1
+            var vFormat: MediaFormat? = null
+            for (i in 0 until vExtractor.trackCount) {
+                val fmt = vExtractor.getTrackFormat(i)
+                if (fmt.getString(MediaFormat.KEY_MIME).orEmpty().startsWith("video/")) {
+                    vSrcTrack = i
+                    vFormat = fmt
+                    break
+                }
+            }
+            if (vSrcTrack < 0 || vFormat == null) {
+                throw DirectUnsupportedException("Direct video track missing during A/V remux")
+            }
+            vExtractor.selectTrack(vSrcTrack)
+
+            aExtractor = MediaExtractor().apply { setDataSource(audioFile.absolutePath) }
+            var aSrcTrack = -1
+            var aFormat: MediaFormat? = null
+            for (i in 0 until aExtractor.trackCount) {
+                val fmt = aExtractor.getTrackFormat(i)
+                if (fmt.getString(MediaFormat.KEY_MIME).orEmpty().startsWith("audio/")) {
+                    aSrcTrack = i
+                    aFormat = fmt
+                    break
+                }
+            }
+            if (aSrcTrack < 0 || aFormat == null) {
+                throw DirectUnsupportedException("Prepared audio track missing during A/V remux")
+            }
+            aExtractor.selectTrack(aSrcTrack)
+
+            outFile.parentFile?.mkdirs()
+            muxer = MediaMuxer(outFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+            val vMuxTrack = muxer.addTrack(vFormat)
+            val aMuxTrack = muxer.addTrack(aFormat)
+            muxer.start()
+            muxerStarted = true
+
+            val vMaxInput = if (vFormat.containsKey(MediaFormat.KEY_MAX_INPUT_SIZE)) {
+                vFormat.getInteger(MediaFormat.KEY_MAX_INPUT_SIZE)
+            } else {
+                0
+            }
+            val aMaxInput = if (aFormat.containsKey(MediaFormat.KEY_MAX_INPUT_SIZE)) {
+                aFormat.getInteger(MediaFormat.KEY_MAX_INPUT_SIZE)
+            } else {
+                0
+            }
+            val vBuf = ByteBuffer.allocateDirect(max(2 * 1024 * 1024, vMaxInput))
+            val aBuf = ByteBuffer.allocateDirect(max(256 * 1024, aMaxInput))
+            val info = MediaCodec.BufferInfo()
+            val maxAudioUs = maxAudioDurationMs.coerceAtLeast(100L) * 1000L + 50_000L
+
+            var vDone = false
+            var aDone = false
+            var lastVideoPtsUs = -1L
+            var lastAudioPtsUs = -1L
+            var videoSamples = 0
+            var audioSamples = 0
+
+            while (!vDone || !aDone) {
+                val vPts = if (!vDone) vExtractor.sampleTime else Long.MAX_VALUE
+                if (vPts < 0L) vDone = true
+                val aPts = if (!aDone) aExtractor.sampleTime else Long.MAX_VALUE
+                if (aPts < 0L || aPts > maxAudioUs) aDone = true
+                if (vDone && aDone) break
+
+                val pickVideo = !vDone && (aDone || vPts <= aPts)
+                if (pickVideo) {
+                    vBuf.clear()
+                    val size = vExtractor.readSampleData(vBuf, 0)
+                    if (size < 0) {
+                        vDone = true
+                        continue
+                    }
+                    val pts = if (vPts <= lastVideoPtsUs) lastVideoPtsUs + 1L else vPts
+                    lastVideoPtsUs = pts
+                    val extFlags = vExtractor.sampleFlags
+                    var codecFlags = 0
+                    if ((extFlags and MediaExtractor.SAMPLE_FLAG_SYNC) != 0) {
+                        codecFlags = codecFlags or MediaCodec.BUFFER_FLAG_KEY_FRAME
+                    }
+                    info.set(0, size, pts, codecFlags)
+                    muxer.writeSampleData(vMuxTrack, vBuf, info)
+                    videoSamples++
+                    if (!vExtractor.advance()) vDone = true
+                } else {
+                    aBuf.clear()
+                    val size = aExtractor.readSampleData(aBuf, 0)
+                    if (size < 0) {
+                        aDone = true
+                        continue
+                    }
+                    val pts = if (aPts <= lastAudioPtsUs) lastAudioPtsUs + 1L else aPts
+                    lastAudioPtsUs = pts
+                    val extFlags = aExtractor.sampleFlags
+                    var codecFlags = 0
+                    if ((extFlags and MediaExtractor.SAMPLE_FLAG_SYNC) != 0) {
+                        codecFlags = codecFlags or MediaCodec.BUFFER_FLAG_KEY_FRAME
+                    }
+                    info.set(0, size, pts, codecFlags)
+                    muxer.writeSampleData(aMuxTrack, aBuf, info)
+                    audioSamples++
+                    if (!aExtractor.advance()) aDone = true
+                }
+            }
+
+            if (videoSamples <= 0 || audioSamples <= 0) {
+                throw DirectUnsupportedException("A/V remux produced empty stream (video=$videoSamples, audio=$audioSamples)")
+            }
+            muxer.stop()
+            muxerStarted = false
+            succeeded = true
+        } catch (e: DirectUnsupportedException) {
+            throw e
+        } catch (t: Throwable) {
+            throw DirectUnsupportedException("A/V remux failed: ${t.message}", t)
+        } finally {
+            if (muxerStarted) runCatching { muxer?.stop() }
+            runCatching { muxer?.release() }
+            runCatching { vExtractor?.release() }
+            runCatching { aExtractor?.release() }
+            if (!succeeded) runCatching { if (outFile.exists()) outFile.delete() }
+        }
     }
 
     private fun buildMediaFormat(
@@ -543,15 +739,25 @@ void main() {
                     }
                 }
                 targetView.evaluateJavascript(
-                    "(function(){try{window.__piStudioWaitReady&&window.__piStudioWaitReady();}catch(e){window.__hfStartupError=String(e&&e.message||e);}})();",
-                ) {
+                    "(function(){try{window.__piStudioWaitReady&&window.__piStudioWaitReady();}catch(e){window.__hfStartupError=String(e&&e.message||e);}if(window.__hfStartupError)return 'ERR:'+String(window.__hfStartupError);return window.__piStudioAssetsReady===true?'1':'0';})()",
+                ) { initRes ->
+                    val initClean = initRes?.trim()?.removeSurrounding("\"").orEmpty()
+                    if (initClean.startsWith("ERR:")) {
+                        initError.compareAndSet(null, IllegalStateException("Composition startup error: ${initClean.removePrefix("ERR:")}"))
+                        signalReady()
+                        return@evaluateJavascript
+                    }
+                    if (initClean == "1") {
+                        signalReady()
+                        return@evaluateJavascript
+                    }
                     var tries = 0
                     fun pollOnce() {
                         if (readySignaled.get() || released.get() || renderProcessDead.get()) {
                             signalReady()
                             return
                         }
-                        if (tries >= 600) {
+                        if (tries >= 1200) {
                             initError.compareAndSet(null, IllegalStateException("Direct HTML WebView assets did not settle within 10s"))
                             signalReady()
                             return
@@ -566,12 +772,12 @@ void main() {
                                     initError.compareAndSet(null, IllegalStateException("Composition startup error: ${cleaned.removePrefix("ERR:")}"))
                                     signalReady()
                                 }
-                                cleaned == "1" -> postMainDelayed(8L) { signalReady() }
-                                else -> postMainDelayed(16L) { pollOnce() }
+                                cleaned == "1" -> signalReady()
+                                else -> postMainDelayed(8L) { pollOnce() }
                             }
                         }
                     }
-                    postMainDelayed(8L) { pollOnce() }
+                    postMainDelayed(4L) { pollOnce() }
                 }
             }
 
@@ -624,7 +830,7 @@ void main() {
                         settings.allowContentAccess = false
                         settings.useWideViewPort = false
                         settings.loadWithOverviewMode = false
-                        settings.cacheMode = WebSettings.LOAD_NO_CACHE
+                        settings.cacheMode = WebSettings.LOAD_DEFAULT
                         settings.textZoom = 100
                         settings.offscreenPreRaster = true
                         setLayerType(View.LAYER_TYPE_NONE, null)
@@ -880,39 +1086,42 @@ void main() {
             val initCount = if (params.staticSingleFrame) 1 else min(atlasLayout.batchSize, totalFrames)
             val batch0 = startLocalBatchAsync(0, initCount, forceRepaint = true)
             awaitAndLatchLocalBatch(batch0, waitBudgetMs = 1500L)
-            val nudgeLatch = CountDownLatch(1)
-            val nudgeBaseSeq = oesSync.currentProducedSeq()
-            postMainDelayed(0L) {
-                val wv = webViewRef.get()
-                if (wv == null || released.get() || renderProcessDead.get()) {
-                    nudgeLatch.countDown()
-                    return@postMainDelayed
-                }
-                wv.evaluateJavascript(
-                    "(function(){if(window.__piStudioNudgeCompositor)window.__piStudioNudgeCompositor();return '1';})()",
-                ) {
-                    val done = AtomicBoolean(false)
-                    fun finish() { if (done.compareAndSet(false, true)) nudgeLatch.countDown() }
-                    runCatching { wv.invalidate() }
-                    postMainDelayed(250L) { finish() }
-                    try {
-                        wv.postVisualStateCallback(
-                            visualStateSeq.incrementAndGet(),
-                            object : WebView.VisualStateCallback() {
-                                override fun onComplete(requestId: Long) { finish() }
-                            },
-                        )
-                    } catch (_: Throwable) {
-                        finish()
+            // Skip redundant 250ms second nudge whenever Batch 0 already delivered a fresh OES frame.
+            if (oesSync.currentProducedSeq() <= batch0.baselineSeq) {
+                val nudgeLatch = CountDownLatch(1)
+                val nudgeBaseSeq = oesSync.currentProducedSeq()
+                postMainDelayed(0L) {
+                    val wv = webViewRef.get()
+                    if (wv == null || released.get() || renderProcessDead.get()) {
+                        nudgeLatch.countDown()
+                        return@postMainDelayed
+                    }
+                    wv.evaluateJavascript(
+                        "(function(){if(window.__piStudioNudgeCompositor)window.__piStudioNudgeCompositor();return '1';})()",
+                    ) {
+                        val done = AtomicBoolean(false)
+                        fun finish() { if (done.compareAndSet(false, true)) nudgeLatch.countDown() }
+                        runCatching { wv.invalidate() }
+                        postMainDelayed(200L) { finish() }
+                        try {
+                            wv.postVisualStateCallback(
+                                visualStateSeq.incrementAndGet(),
+                                object : WebView.VisualStateCallback() {
+                                    override fun onComplete(requestId: Long) { finish() }
+                                },
+                            )
+                        } catch (_: Throwable) {
+                            finish()
+                        }
                     }
                 }
-            }
-            nudgeLatch.await(500L, TimeUnit.MILLISECONDS)
-            if (oesSync.awaitFrameAfter(nudgeBaseSeq, 250L) { released.get() || renderProcessDead.get() || params.isCancelled() }) {
-                oesSync.consumeLatestAll {
-                    runCatching {
-                        st.updateTexImage()
-                        st.getTransformMatrix(stMatrix)
+                nudgeLatch.await(400L, TimeUnit.MILLISECONDS)
+                if (oesSync.awaitFrameAfter(nudgeBaseSeq, 200L) { released.get() || renderProcessDead.get() || params.isCancelled() }) {
+                    oesSync.consumeLatestAll {
+                        runCatching {
+                            st.updateTexImage()
+                            st.getTransformMatrix(stMatrix)
+                        }
                     }
                 }
             }
@@ -937,8 +1146,12 @@ void main() {
                     }
                 }
             } else {
-                // Path B: Dynamic 2x2 Tile Atlas + Depth-1 Prefetch + Symmetric Remote Surface Pool
-                val pool = if (totalFrames >= 24 && StudioRemoteSurfacePool.crossProcessSurfaceSupported) {
+                // Path B: Dynamic 2x2 Tile Atlas + Depth-1 Prefetch + Optional Remote Surface Pool
+                val pool = if (
+                    totalFrames >= 600 &&
+                    StudioRemoteSurfacePool.crossProcessSurfaceSupported &&
+                    StudioRenderBoost.safeExtraChromiumWorkers(appContext) > 0
+                ) {
                     StudioRemoteSurfacePool(
                         appContext = appContext,
                         strippedHtml = strippedHtml,

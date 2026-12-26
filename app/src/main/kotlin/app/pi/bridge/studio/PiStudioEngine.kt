@@ -23,6 +23,7 @@ import java.io.FileOutputStream
 import java.util.Collections
 import java.util.Locale
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicReference
 import java.util.concurrent.Semaphore
 import kotlin.math.abs
 import kotlin.math.max
@@ -755,6 +756,7 @@ object PiStudioEngine {
                     job.updateProgress(5, plan.tier.id)
                     var capturedVerify: List<StudioGpuEffects.InPipelineFrameTapEffect.CapturedFrame> = emptyList()
                     var workersUsed = 1
+                    var renderStats: StudioMedia3Pipeline.RenderStats? = null
                     var directSucceeded = false
                     if (StudioDirectHtmlEncoder.isEligible(ir, container, verifyTimesMs)) {
                         val (resolvedVideoMime, _) = PiMuxerFactory.resolveEffectiveMimes(
@@ -763,6 +765,17 @@ object PiStudioEngine {
                             requestedAudioMime = ir.audioMime,
                         )
                         val directMime = resolvedVideoMime ?: "video/avc"
+                        val hasDirectAudio = ir.audioTracks.isNotEmpty()
+                        val directAudioBps = if (hasDirectAudio) {
+                            StudioSmartPlanner.resolveEffectiveAudioBitrate(
+                                explicitAudioBitrate = ir.audioBitrate,
+                                targetSizeMb = null,
+                                durationMs = ir.durationMs,
+                                hasAudio = true,
+                            )
+                        } else {
+                            0
+                        }
                         val targetBps = StudioSmartPlanner.resolveTargetBitrate(
                             width = ir.width,
                             height = ir.height,
@@ -771,11 +784,56 @@ object PiStudioEngine {
                             explicitBitrate = ir.bitrate,
                             targetSizeMb = null,
                             durationMs = ir.durationMs,
-                            audioBitrate = 0,
-                            hasAudio = false,
+                            audioBitrate = directAudioBps,
+                            hasAudio = hasDirectAudio,
                             videoMime = directMime,
                         )
+                        val directVideoTarget = if (hasDirectAudio) {
+                            File(outFile.parentFile ?: appContext.cacheDir, ".pi_direct_v_${System.nanoTime()}.mp4").also {
+                                tempFiles.add(it)
+                            }
+                        } else {
+                            outFile
+                        }
+                        val audioFileRef = AtomicReference<File?>(null)
+                        val audioErrRef = AtomicReference<Throwable?>(null)
+                        var audioPrepThread: Thread? = null
                         try {
+                            if (hasDirectAudio) {
+                                val directCopyAac = StudioDirectHtmlEncoder.canDirectCopyAacAudio(
+                                    context = appContext,
+                                    ir = ir,
+                                    baseDir = compiled.baseDir,
+                                )
+                                if (directCopyAac != null) {
+                                    audioFileRef.set(directCopyAac)
+                                } else {
+                                    val audioTmp = File(outFile.parentFile ?: appContext.cacheDir, ".pi_direct_a_${System.nanoTime()}.m4a").also {
+                                        tempFiles.add(it)
+                                    }
+                                    val audioCwd = MediaPathResolver.currentRequestCwd()
+                                    audioPrepThread = Thread({
+                                        try {
+                                            MediaPathResolver.withRequestCwd(appContext, audioCwd) {
+                                                StudioMedia3Pipeline.exportAudioOnlyM4aSync(
+                                                    context = appContext,
+                                                    ir = ir,
+                                                    baseDir = compiled.baseDir,
+                                                    outM4a = audioTmp,
+                                                    audioBitrateBps = directAudioBps.coerceAtLeast(128_000),
+                                                    isCancelled = { job.isCancelled },
+                                                )
+                                            }
+                                            audioFileRef.set(audioTmp)
+                                        } catch (t: Throwable) {
+                                            audioErrRef.set(t)
+                                        }
+                                    }, "PiStudioDirectAudioPrep").apply {
+                                        isDaemon = true
+                                        start()
+                                    }
+                                }
+                            }
                             val directResult = StudioDirectHtmlEncoder.encodeDirect(
                                 context = appContext,
                                 params = StudioDirectHtmlEncoder.DirectEncodeParams(
@@ -795,23 +853,52 @@ object PiStudioEngine {
                                     staticSingleFrame = ir.htmlIsStaticPromotable,
                                     staticFadeInMs = ir.staticHtmlFadeInMs,
                                     staticFadeOutMs = ir.staticHtmlFadeOutMs,
-                                    outputFile = outFile,
+                                    outputFile = directVideoTarget,
                                     requestCwd = MediaPathResolver.currentRequestCwd(),
                                     isCancelled = { job.isCancelled },
                                     onProgress = { done, total ->
-                                        val pct = 5 + ((done.toLong() * 91L) / total.coerceAtLeast(1).toLong()).toInt()
-                                        job.updateProgress(pct.coerceIn(5, 96), "direct_html")
+                                        val maxPct = if (hasDirectAudio) 93L else 96L
+                                        val pct = 5 + ((done.toLong() * (maxPct - 5L)) / total.coerceAtLeast(1).toLong()).toInt()
+                                        job.updateProgress(pct.coerceIn(5, maxPct.toInt()), "direct_html")
                                     },
                                 ),
                             )
+                            if (hasDirectAudio) {
+                                audioPrepThread?.join()
+                                audioErrRef.get()?.let { err ->
+                                    if (err is InterruptedException || job.isCancelled) throw err
+                                    throw StudioDirectHtmlEncoder.DirectUnsupportedException(
+                                        "Direct audio prep failed: ${err.message}",
+                                        err,
+                                    )
+                                }
+                                val readyAudio = audioFileRef.get()
+                                    ?: throw StudioDirectHtmlEncoder.DirectUnsupportedException("Prepared audio track unavailable")
+                                job.updateProgress(95, "direct_html_mux")
+                                StudioDirectHtmlEncoder.muxVideoAndAudioToMp4(
+                                    videoMp4 = directVideoTarget,
+                                    audioFile = readyAudio,
+                                    outFile = outFile,
+                                    maxAudioDurationMs = ir.durationMs,
+                                )
+                            }
                             workersUsed = directResult.workersUsed
+                            renderStats = StudioMedia3Pipeline.RenderStats(
+                                overlayMode = "direct_egl",
+                                videoDomFxFrames = 0,
+                                atlasBatchSize = directResult.atlasBatchSize,
+                                workersUsed = directResult.workersUsed,
+                                directEncoder = true,
+                            )
                             directSucceeded = true
                         } catch (unsupported: StudioDirectHtmlEncoder.DirectUnsupportedException) {
+                            runCatching { audioPrepThread?.join(2_000L) }
                             runCatching { if (outFile.exists()) outFile.delete() }
                             runtimeWarnings.add("[direct-html-fallback] 已自动回退至 Media3 管线：${unsupported.message}")
                         }
                     }
                     if (!directSucceeded) {
+                        val statsRef = AtomicReference<StudioMedia3Pipeline.RenderStats?>(null)
                         capturedVerify = executeSinglePassRender(
                             context = appContext,
                             ir = ir,
@@ -823,7 +910,10 @@ object PiStudioEngine {
                             job = job,
                             tempFiles = tempFiles,
                             runtimeWarnings = runtimeWarnings,
+                            statsOut = statsRef,
                         )
+                        renderStats = statsRef.get()
+                        renderStats?.let { workersUsed = it.workersUsed }
                     }
 
                     if (useCache && container == PiMuxerFactory.OutputContainer.MP4 && outFile.isFile && outFile.length() > 1024L) {
@@ -841,6 +931,7 @@ object PiStudioEngine {
                         verifyFrames = capturedVerify,
                         parallelUsed = workersUsed,
                         runtimeWarnings = runtimeWarnings,
+                        renderStats = renderStats,
                     )
                     maybeSaveToGallery(resultJson)
                     job.complete(resultJson)
@@ -880,6 +971,7 @@ object PiStudioEngine {
         segmentOffsetMs: Long = 0L,
         segmentDurationMs: Long = ir.durationMs,
         runtimeWarnings: MutableList<String> = ArrayList(),
+        statsOut: AtomicReference<StudioMedia3Pipeline.RenderStats?>? = null,
     ): List<StudioGpuEffects.InPipelineFrameTapEffect.CapturedFrame> {
         if (container == PiMuxerFactory.OutputContainer.WAV) {
             val audioSeqs = ArrayList<EditedMediaItemSequence>()
@@ -915,6 +1007,7 @@ object PiStudioEngine {
             null
         }
 
+        val statsSupplierRef = AtomicReference<(() -> StudioMedia3Pipeline.RenderStats)?>(null)
         val composition = StudioMedia3Pipeline.buildMedia3Composition(
             context = context,
             ir = ir,
@@ -925,6 +1018,7 @@ object PiStudioEngine {
             frameTap = frameTap,
             segmentOffsetMs = segmentOffsetMs,
             segmentDurationMs = segmentDurationMs,
+            statsSupplierOut = statsSupplierRef,
         )
 
         val resumeFile = ir.resumeFromPath?.takeIf { it.isNotBlank() && segmentOffsetMs == 0L }?.let { raw ->
@@ -945,6 +1039,7 @@ object PiStudioEngine {
             progressMax = if (ir.targetSizeMb != null) 78 else 96,
             resumeFromFile = resumeFile,
         )
+        statsOut?.set(statsSupplierRef.get()?.invoke() ?: StudioMedia3Pipeline.RenderStats(overlayMode = "none"))
 
         // Closed-loop size-budget convergence: when targetSizeMb is specified and hardware encoder
         // overshoots >2%, perform up to 2 tight-bitrate retry passes using measured output bytes.

@@ -78,7 +78,7 @@ internal object StudioTileAtlas {
         }
         val frameTierMax = if (totalFrames >= 12) 4 else 2
         var effectiveMax = min(maxTiles, min(htmlWebGlMaxTiles(html), frameTierMax))
-        if (availableRamBytes in 1L until 1_200L * 1024L * 1024L && htmlIsHeavyDom(html)) {
+        if (availableRamBytes in 1L until 512L * 1024L * 1024L && htmlIsHeavyDom(html)) {
             effectiveMax = min(effectiveMax, 2)
         }
         val candidates = ArrayList<Pair<Int, Int>>(3)

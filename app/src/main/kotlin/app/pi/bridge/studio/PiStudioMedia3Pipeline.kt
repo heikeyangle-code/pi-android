@@ -354,6 +354,14 @@ internal object StudioMedia3Pipeline {
         }
     }
 
+    internal data class RenderStats(
+        val overlayMode: String = "none",
+        val videoDomFxFrames: Int = 0,
+        val atlasBatchSize: Int = 1,
+        val workersUsed: Int = 1,
+        val directEncoder: Boolean = false,
+    )
+
     internal fun buildMedia3Composition(
         context: Context,
         ir: StudioTimelineIr.TimelineIr,
@@ -365,6 +373,7 @@ internal object StudioMedia3Pipeline {
         segmentOffsetMs: Long = 0L,
         segmentDurationMs: Long = ir.durationMs,
         forceNoPassthrough: Boolean = false,
+        statsSupplierOut: AtomicReference<(() -> RenderStats)?>? = null,
     ): Composition {
         val sequences = ArrayList<EditedMediaItemSequence>()
         val isPassthrough = !forceNoPassthrough &&
@@ -780,6 +789,7 @@ internal object StudioMedia3Pipeline {
                             timeOffsetMs = segmentOffsetMs,
                         ),
                     )
+                    statsSupplierOut?.set { RenderStats(overlayMode = "static_bitmap") }
                 } else {
                     // Tier 1.5 segmented-static promotion: discrete timed captions/cards with zero
                     // continuous animations or scripts rasterize once into BitmapOverlay slices.
@@ -822,6 +832,7 @@ internal object StudioMedia3Pipeline {
                     }
                     if (promotedEffect != null) {
                         globalVideoEffects.add(promotedEffect)
+                        statsSupplierOut?.set { RenderStats(overlayMode = "segmented_bitmap") }
                     } else {
                         val estTotalFrames = max(
                             1,
@@ -841,26 +852,35 @@ internal object StudioMedia3Pipeline {
                         } else {
                             null
                         }
-                        globalVideoEffects.add(
-                            StudioGpuEffects.WebViewOesCompositeEffect(
-                                html = ir.assembledHtml,
-                                baseDir = baseDir,
-                                authoredWidth = ir.authoredWidth,
-                                authoredHeight = ir.authoredHeight,
-                                durationMs = segmentDurationMs,
-                                timeOffsetMs = segmentOffsetMs,
-                                staticSinglePaint = false,
-                                staticFadeInMs = 0L,
-                                staticFadeOutMs = 0L,
-                                transparentBackground = ir.videoClips.isNotEmpty(),
-                                targetWidth = ir.width,
-                                targetHeight = ir.height,
-                                fps = ir.fps,
-                                totalFrames = estTotalFrames,
-                                bgColorArgb = ir.backgroundColorArgb,
-                                videoPtsSchedule = videoPtsSchedule,
-                            ),
+                        val oesEffect = StudioGpuEffects.WebViewOesCompositeEffect(
+                            html = ir.assembledHtml,
+                            baseDir = baseDir,
+                            authoredWidth = ir.authoredWidth,
+                            authoredHeight = ir.authoredHeight,
+                            durationMs = segmentDurationMs,
+                            timeOffsetMs = segmentOffsetMs,
+                            staticSinglePaint = false,
+                            staticFadeInMs = 0L,
+                            staticFadeOutMs = 0L,
+                            transparentBackground = ir.videoClips.isNotEmpty(),
+                            targetWidth = ir.width,
+                            targetHeight = ir.height,
+                            fps = ir.fps,
+                            totalFrames = estTotalFrames,
+                            bgColorArgb = ir.backgroundColorArgb,
+                            videoPtsSchedule = videoPtsSchedule,
                         )
+                        globalVideoEffects.add(oesEffect)
+                        statsSupplierOut?.set {
+                            val t = oesEffect.lastTelemetry
+                            RenderStats(
+                                overlayMode = t?.overlayMode ?: "hw_oes",
+                                videoDomFxFrames = t?.videoDomFxFrames ?: 0,
+                                atlasBatchSize = t?.atlasBatchSize ?: 1,
+                                workersUsed = t?.workersUsed ?: 1,
+                                directEncoder = false,
+                            )
+                        }
                     }
                 }
             }
@@ -1013,7 +1033,12 @@ internal object StudioMedia3Pipeline {
         )
         val isPassthrough = plan.tier == StudioTimelineIr.RenderTier.TIER_0_PASSTHROUGH
         val glBundle = if (!isPassthrough && !container.isAudioOnly) {
-            StudioRenderBoost.createHighPriorityGlExecutor(context, ir.fps, "PiStudioGl")
+            StudioRenderBoost.createHighPriorityGlExecutor(
+                context = context,
+                fps = ir.fps,
+                threadName = "PiStudioGl",
+                enableAdpf = ir.videoClips.isEmpty(),
+            )
         } else {
             null
         }
@@ -1427,6 +1452,104 @@ internal object StudioMedia3Pipeline {
         }
     }
 
+    /**
+     * Exports all `ir.audioTracks` (plus global `ir.audioEffects`) to a standalone AAC M4A file
+     * using Media3 `Transformer` with zero video tracks. Runs concurrently alongside
+     * [StudioDirectHtmlEncoder] so audio encoding adds zero wall-clock time on pure-HTML+audio renders.
+     */
+    internal fun exportAudioOnlyM4aSync(
+        context: Context,
+        ir: StudioTimelineIr.TimelineIr,
+        baseDir: File?,
+        outM4a: File,
+        audioBitrateBps: Int,
+        isCancelled: () -> Boolean,
+    ) {
+        val audioSeqs = ArrayList<EditedMediaItemSequence>()
+        appendAudioTrackSequences(context, ir, baseDir, audioSeqs)
+        if (audioSeqs.isEmpty()) {
+            throw IllegalStateException("No audio tracks available for direct HTML audio export")
+        }
+        val compBuilder = Composition.Builder(audioSeqs)
+        val globalAudioProcs = StudioMedia3Effects.buildAudioProcessors(ir.audioEffects)
+        if (globalAudioProcs.isNotEmpty()) {
+            compBuilder.setEffects(Effects(globalAudioProcs, emptyList()))
+        }
+        val composition = compBuilder.build()
+
+        val txThread = HandlerThread("PiStudioDirectAudio", Process.THREAD_PRIORITY_BACKGROUND).apply { start() }
+        val txHandler = Handler(txThread.looper)
+        val doneLatch = CountDownLatch(1)
+        val errorRef = AtomicReference<Throwable?>(null)
+        val transformerRef = AtomicReference<Transformer?>(null)
+        try {
+            txHandler.post {
+                try {
+                    if (isCancelled()) {
+                        errorRef.set(InterruptedException("Render cancelled"))
+                        doneLatch.countDown()
+                        return@post
+                    }
+                    val encFactory = DefaultEncoderFactory.Builder(context)
+                        .setEnableFallback(true)
+                        .setRequestedAudioEncoderSettings(
+                            AudioEncoderSettings.Builder()
+                                .setBitrate(audioBitrateBps.coerceIn(64_000, 320_000))
+                                .build(),
+                        )
+                        .build()
+                    val transformer = Transformer.Builder(context)
+                        .setLooper(txThread.looper)
+                        .setUsePlatformDiagnostics(false)
+                        .setAudioMimeType("audio/mp4a-latm")
+                        .setEncoderFactory(encFactory)
+                        .setMuxerFactory(PiMuxerFactory.createTransformerMuxerFactory(PiMuxerFactory.OutputContainer.M4A, isPassthrough = false))
+                        .setAudioMixerFactory(
+                            DefaultAudioMixer.Factory(
+                                /* outputSilenceWithNoSources= */ false,
+                                /* clipFloatOutput= */ false,
+                                /* useConstantPowerMixingMatrices= */ true,
+                            ),
+                        )
+                        .addListener(object : Transformer.Listener {
+                            override fun onCompleted(composition: Composition, exportResult: ExportResult) {
+                                doneLatch.countDown()
+                            }
+
+                            override fun onError(
+                                composition: Composition,
+                                exportResult: ExportResult,
+                                exportException: ExportException,
+                            ) {
+                                errorRef.set(exportException)
+                                doneLatch.countDown()
+                            }
+                        })
+                        .build()
+                    transformerRef.set(transformer)
+                    if (outM4a.exists()) outM4a.delete()
+                    transformer.start(composition, outM4a.absolutePath)
+                } catch (t: Throwable) {
+                    errorRef.set(t)
+                    doneLatch.countDown()
+                }
+            }
+
+            while (!doneLatch.await(150L, TimeUnit.MILLISECONDS)) {
+                if (isCancelled()) {
+                    txHandler.post { runCatching { transformerRef.get()?.cancel() } }
+                    throw InterruptedException("Render cancelled")
+                }
+            }
+            errorRef.get()?.let { throw it }
+            if (!outM4a.isFile || outM4a.length() <= 0L) {
+                throw IllegalStateException("Audio-only M4A export produced empty file")
+            }
+        } finally {
+            runCatching { txThread.quitSafely() }
+        }
+    }
+
     internal fun buildResultJson(
         context: Context,
         outFile: File,
@@ -1437,6 +1560,7 @@ internal object StudioMedia3Pipeline {
         verifyFrames: List<StudioGpuEffects.InPipelineFrameTapEffect.CapturedFrame>,
         parallelUsed: Int,
         runtimeWarnings: List<String> = emptyList(),
+        renderStats: RenderStats? = null,
     ): JSONObject {
         val verifyArr = JSONArray()
         for (vf in verifyFrames) {
@@ -1468,6 +1592,13 @@ internal object StudioMedia3Pipeline {
             .put("cacheHit", cacheHit)
             .put("elapsedMs", elapsedMs)
             .put("verifyFrames", verifyArr)
+        if (renderStats != null) {
+            result
+                .put("overlayMode", renderStats.overlayMode)
+                .put("videoDomFxFrames", renderStats.videoDomFxFrames)
+                .put("atlasBatchSize", renderStats.atlasBatchSize)
+                .put("directEncoder", renderStats.directEncoder)
+        }
         attachWarnings(result, ir, plan, runtimeWarnings)
         return result
     }

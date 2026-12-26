@@ -79,9 +79,11 @@ class StudioSingleEncoderAtlasTest {
 
         val heavyDom = "<html><body>" + "<img src='x.png'>".repeat(18) + "</body></html>"
         assertTrue(StudioTileAtlas.htmlIsHeavyDom(heavyDom))
-        val tightRam = 900L * 1024L * 1024L
+        val tightRam = 400L * 1024L * 1024L
+        val normal8GbRam = 900L * 1024L * 1024L
         val roomyRam = 2_400L * 1024L * 1024L
         assertEquals(2, StudioTileAtlas.selectAtlasLayout(1920, 1080, heavyDom, 300, false, false, availableRamBytes = tightRam).batchSize)
+        assertEquals(4, StudioTileAtlas.selectAtlasLayout(1920, 1080, heavyDom, 300, false, false, availableRamBytes = normal8GbRam).batchSize)
         assertEquals(4, StudioTileAtlas.selectAtlasLayout(1920, 1080, heavyDom, 300, false, false, availableRamBytes = roomyRam).batchSize)
     }
 
@@ -752,8 +754,10 @@ class StudioSingleEncoderAtlasTest {
         assertTrue(StudioDirectHtmlEncoder.isEligible(baseIr.copy(htmlIsStaticPromotable = true), PiMuxerFactory.OutputContainer.MP4, emptyList()))
 
         // Disqualifying conditions must fall back to Media3
+        // Non-looping pure-HTML + <audio> is eligible for 1-Pass Direct EGL14 + zero-copy audio remux
+        assertTrue(StudioDirectHtmlEncoder.isEligible(baseIr.copy(audioTracks = listOf(StudioTimelineIr.AudioTrackIr(id = "a", src = "a.mp3"))), PiMuxerFactory.OutputContainer.MP4, emptyList()))
+        assertFalse(StudioDirectHtmlEncoder.isEligible(baseIr.copy(audioTracks = listOf(StudioTimelineIr.AudioTrackIr(id = "a", src = "a.mp3", loop = true))), PiMuxerFactory.OutputContainer.MP4, emptyList()))
         assertFalse(StudioDirectHtmlEncoder.isEligible(baseIr.copy(videoClips = listOf(StudioTimelineIr.VideoClipIr(id = "v", src = "a.mp4"))), PiMuxerFactory.OutputContainer.MP4, emptyList()))
-        assertFalse(StudioDirectHtmlEncoder.isEligible(baseIr.copy(audioTracks = listOf(StudioTimelineIr.AudioTrackIr(id = "a", src = "a.mp3"))), PiMuxerFactory.OutputContainer.MP4, emptyList()))
         assertFalse(StudioDirectHtmlEncoder.isEligible(baseIr.copy(videoEffects = listOf(StudioMedia3Effects.VideoEffectSpec(type = "contrast", value = 0.2f))), PiMuxerFactory.OutputContainer.MP4, emptyList()))
         assertFalse(StudioDirectHtmlEncoder.isEligible(baseIr.copy(targetSizeMb = 5.0), PiMuxerFactory.OutputContainer.MP4, emptyList()))
         assertFalse(StudioDirectHtmlEncoder.isEligible(baseIr.copy(resumeFromPath = "/tmp/prev.mp4"), PiMuxerFactory.OutputContainer.MP4, emptyList()))
@@ -790,5 +794,27 @@ class StudioSingleEncoderAtlasTest {
         )
         assertTrue("Atlas host must listen for pi-studio-port", atlasHtml.contains("'pi-studio-port'"))
         assertTrue("Atlas host must acknowledge READY", atlasHtml.contains("port.postMessage('READY')"))
+    }
+
+    @Test
+    fun `video DOM bridge detects individual CSS transform properties and shim handles multi-video opacity`() {
+        val inlineScaleHtml = "<!doctype html><html><body><div style=\"scale: 1.15\"><video src=\"a.mp4\"></video></div></body></html>"
+        assertTrue(StudioVideoDomBridge.hasVideoDomVisualStyling(inlineScaleHtml))
+        val styleTranslateHtml = "<!doctype html><html><head><style>.wrap{translate: 12px -8px; rotate: 3deg;}</style></head><body><div class=\"wrap\"><video src=\"a.mp4\"></video></div></body></html>"
+        assertTrue(StudioVideoDomBridge.hasVideoDomVisualStyling(styleTranslateHtml))
+
+        val shim = StudioGpuEffects.injectDeterministicClockShim(
+            html = inlineScaleHtml,
+            authoredW = 720,
+            authoredH = 1280,
+            renderW = 720,
+            renderH = 1280,
+            transparentBg = true,
+            disableWillChange = false,
+            reportDirtyBand = false,
+        )
+        assertTrue("Shim must compose W3C translate/rotate/scale properties", shim.contains("__piBuildElementTransformMatrix"))
+        assertTrue("Shim must select topmost visible multi-video by cumulative opacity", shim.contains("bestVisible") && shim.contains("cumOp > 0.002"))
+        assertTrue("Shim must guard sourceless 300x150 video collapse", shim.contains("vw === 300 && vh === 150"))
     }
 }

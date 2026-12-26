@@ -90,7 +90,7 @@ object StudioVideoDomBridge {
     private val CSS_FILTER_FN_REGEX = Regex("""([a-z-]+)\s*\(([^)]*)\)""", RegexOption.IGNORE_CASE)
     private val CSS_NUM_UNIT_REGEX = Regex("""^\s*([+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?)\s*([a-z%]*)\s*$""", RegexOption.IGNORE_CASE)
     private val INLINE_VIDEO_STYLE_REGEX = Regex(
-        """(?:^|[;\s])(?:transform|filter|clip-path|border-radius|perspective)\s*:""",
+        """(?:^|[;\s])(?:transform|translate|rotate|scale|filter|clip-path|border-radius|perspective)\s*:""",
         RegexOption.IGNORE_CASE,
     )
     private val INLINE_OPACITY_REGEX = Regex(
@@ -98,7 +98,7 @@ object StudioVideoDomBridge {
         RegexOption.IGNORE_CASE,
     )
     private val STYLE_BLOCK_VIDEO_EFFECT_REGEX = Regex(
-        """(?:^|[;{\s])(?:transform|filter|clip-path|perspective|border-radius)\s*:""",
+        """(?:^|[;{\s])(?:transform|translate|rotate|scale|filter|clip-path|perspective|border-radius)\s*:""",
         RegexOption.IGNORE_CASE,
     )
 

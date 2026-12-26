@@ -66,6 +66,10 @@ internal object StudioRenderBoost {
     fun beginBoost(context: Context, fps: Int): BoostSession {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return BoostSession.NO_OP
         return runCatching {
+            val pm = context.getSystemService(PowerManager::class.java)
+            if (pm != null && pm.currentThermalStatus >= THERMAL_MODERATE) {
+                return BoostSession.NO_OP
+            }
             val manager = context.getSystemService(PerformanceHintManager::class.java)
                 ?: return BoostSession.NO_OP
             val safeFps = fps.coerceIn(24, 120).toLong()
@@ -82,20 +86,21 @@ internal object StudioRenderBoost {
     }
 
     /**
-     * Single-thread high-priority GL executor (`Process.THREAD_PRIORITY_DISPLAY`) with automatic
+     * Single-thread high-priority GL executor (`Process.THREAD_PRIORITY_DISPLAY`) with optional
      * ADPF hint session binding on the Media3 video-frame-processor thread.
      */
     fun createHighPriorityGlExecutor(
         context: Context,
         fps: Int,
         threadName: String = "PiStudioGl",
+        enableAdpf: Boolean = true,
     ): Pair<ExecutorService, Closeable> {
         val appContext = context.applicationContext
         val boostRef = AtomicReference<BoostSession>(BoostSession.NO_OP)
         val executor = Executors.newSingleThreadExecutor { r ->
             Thread({
                 runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_DISPLAY) }
-                val session = beginBoost(appContext, fps)
+                val session = if (enableAdpf) beginBoost(appContext, fps) else BoostSession.NO_OP
                 boostRef.getAndSet(session).close()
                 try {
                     r.run()
