@@ -438,6 +438,7 @@ void main() {
                 private var currentVideoFx: String = ""
                 private var batchVideoFx: List<String> = emptyList()
                 private var prefetchedVideoFx: List<String> = emptyList()
+                private var prefetchSeekNs: Long = 0L
                 private val fullTileBounds = floatArrayOf(0f, 0f, 1f, 1f)
                 private var currentTileBounds = fullTileBounds
 
@@ -1110,15 +1111,18 @@ void main() {
                     prefetchLatch = null
                     prefetchError = null
                     prefetchUnchanged = false
+                    prefetchSeekNs = 0L
                     prefetchedVideoFx = emptyList()
                 }
 
                 /**
                  * Depth-1 batch prefetch: after latching the current batch frame we issue the next
-                 * batch's JS seek + commit + invalidate while the GL thread is still drawing the
-                 * current batch's tiles from the already-latched OES texture. The extra VSync needed
-                 * for a post-commit frame is hidden behind those draws, so the batch path costs no
-                 * extra VSync in steady state.
+                 * batch's JS seek while the GL thread is still drawing the current batch's tiles
+                 * from the already-latched OES texture. The tile DOM updates (plus the host atlas
+                 * nudge mutation) schedule exactly ONE compositor commit/draw, which completes
+                 * while the current batch is being drawn, so the next batch latches with ~0 wait.
+                 * Never invalidate here: a second draw would leave a stale frame that poisons the
+                 * following batch.
                  */
                 private fun kickBatchPrefetch(nextStart: Int) {
                     if (!atlasLayout.isTiled || atlasBroken || useBitmapAlphaOverlay || staticSinglePaint) return
@@ -1132,6 +1136,7 @@ void main() {
                     prefetchLatch = latch
                     prefetchError = err
                     prefetchUnchanged = false
+                    prefetchSeekNs = 0L
                     val arrLit = (0 until atlasLayout.batchSize).joinToString(",") { i ->
                         String.format(
                             java.util.Locale.US,
@@ -1163,60 +1168,40 @@ void main() {
                             prefetchedVideoFx = directive.videoBatchPayload?.split(';') ?: emptyList()
                             if (status == 3) {
                                 prefetchUnchanged = true
+                                prefetchSeekNs = System.nanoTime()
                                 latch.countDown()
                                 return@evaluateJavascript
                             }
-                            val hasAsync = status == 2
-                            fun finish() {
+                            if (status != 2) {
+                                // Sync DOM update finished: the host nudge mutation schedules the
+                                // compositor commit automatically (no extra invalidate needed).
+                                prefetchSeekNs = System.nanoTime()
+                                latch.countDown()
+                                return@evaluateJavascript
+                            }
+                            var tries = 0
+                            fun pollAsync() {
                                 if (released.get() || renderProcessDead.get()) {
                                     err.set(IllegalStateException("released"))
                                     latch.countDown()
                                     return
                                 }
-                                val committed = AtomicBoolean(false)
-                                fun onCommitted() {
-                                    if (committed.compareAndSet(false, true)) {
-                                        frameAvailable.set(false)
-                                        runCatching { wv.invalidate() }
-                                        latch.countDown()
-                                    }
+                                if (tries >= 1250) {
+                                    err.set(IllegalStateException("Atlas prefetch async seek timed out"))
+                                    latch.countDown()
+                                    return
                                 }
-                                postMainDelayed(150L) { onCommitted() }
-                                try {
-                                    wv.postVisualStateCallback(
-                                        visualStateSeq.incrementAndGet(),
-                                        object : WebView.VisualStateCallback() {
-                                            override fun onComplete(requestId: Long) {
-                                                onCommitted()
-                                            }
-                                        },
-                                    )
-                                } catch (_: Throwable) {
-                                    onCommitted()
+                                tries++
+                                wv.evaluateJavascript("window.__piStudioSeekPending === 0 ? '1' : '0'") { doneStr ->
+                                    if (doneStr?.contains("1") == true) {
+                                        prefetchSeekNs = System.nanoTime()
+                                        latch.countDown()
+                                    } else {
+                                        postMainDelayed(8L) { pollAsync() }
+                                    }
                                 }
                             }
-                            if (!hasAsync) {
-                                finish()
-                            } else {
-                                var tries = 0
-                                fun pollAsync() {
-                                    if (released.get() || renderProcessDead.get()) {
-                                        err.set(IllegalStateException("released"))
-                                        latch.countDown()
-                                        return
-                                    }
-                                    if (tries >= 1250) {
-                                        err.set(IllegalStateException("Atlas prefetch async seek timed out"))
-                                        latch.countDown()
-                                        return
-                                    }
-                                    tries++
-                                    wv.evaluateJavascript("window.__piStudioSeekPending === 0 ? '1' : '0'") { doneStr ->
-                                        if (doneStr?.contains("1") == true) finish() else postMainDelayed(10L) { pollAsync() }
-                                    }
-                                }
-                                postMainDelayed(8L) { pollAsync() }
-                            }
+                            postMainDelayed(6L) { pollAsync() }
                         }
                     }
                 }
@@ -1235,23 +1220,80 @@ void main() {
                     val err = prefetchError?.get()
                     val unchanged = prefetchUnchanged
                     val vfx = prefetchedVideoFx
+                    val seekNs = prefetchSeekNs
                     clearPrefetch()
                     if (!completed || err != null) return false
                     batchVideoFx = vfx
                     if (!unchanged) {
-                        synchronized(frameLock) {
-                            if (!frameAvailable.get()) {
-                                frameLock.wait(if (!hasRenderedOverlayFrame) 1500 else 200)
-                            }
-                        }
-                        frameAvailable.set(false)
-                        runCatching {
-                            surfaceTexture.updateTexImage()
-                            surfaceTexture.getTransformMatrix(stMatrix)
-                        }
-                        hasRenderedOverlayFrame = true
+                        val timeoutMs = if (!hasRenderedOverlayFrame) 1500L else 2000L
+                        if (!awaitFreshAtlasFrame(seekNs, timeoutMs)) return false
                     }
                     return true
+                }
+
+                /**
+                 * Latches the newest OES frame produced AFTER [minTimestampNs] (the moment the tile
+                 * JS seek finished). Any earlier frame (initial load, previous batch leftover) is
+                 * rejected via the SurfaceTexture timestamp so the atlas can never show stale
+                 * content. If no automatic compositor frame arrives within 32ms, discards any
+                 * pending frame, nudges the WebView once and waits for the resulting fresh frame.
+                 */
+                private fun awaitFreshAtlasFrame(minTimestampNs: Long, timeoutMs: Long): Boolean {
+                    val startMs = android.os.SystemClock.uptimeMillis()
+                    val deadlineMs = startMs + timeoutMs
+                    var invalidated = false
+                    while (!released.get() && !renderProcessDead.get()) {
+                        var got = false
+                        synchronized(frameLock) {
+                            if (frameAvailable.get()) {
+                                frameAvailable.set(false)
+                                got = true
+                            }
+                        }
+                        if (got) {
+                            val latched = runCatching {
+                                surfaceTexture.updateTexImage()
+                                surfaceTexture.getTransformMatrix(stMatrix)
+                            }.isSuccess
+                            if (latched) {
+                                val ts = surfaceTexture.timestamp
+                                val nowNs = System.nanoTime()
+                                val tsComparable = ts > 0L && abs(ts - nowNs) < 10_000_000_000L
+                                if (!tsComparable || minTimestampNs <= 0L || ts >= minTimestampNs) {
+                                    hasRenderedOverlayFrame = true
+                                    return true
+                                }
+                            }
+                        }
+                        val nowMs = android.os.SystemClock.uptimeMillis()
+                        val remaining = deadlineMs - nowMs
+                        if (remaining <= 0L) return false
+                        if (!invalidated && nowMs - startMs >= 32L) {
+                            invalidated = true
+                            // Discard any stale pending frame before forcing a fresh draw of the
+                            // current DOM so the next frame is guaranteed to be current content.
+                            var drain = false
+                            synchronized(frameLock) {
+                                if (frameAvailable.get()) {
+                                    frameAvailable.set(false)
+                                    drain = true
+                                }
+                            }
+                            if (drain) {
+                                runCatching {
+                                    surfaceTexture.updateTexImage()
+                                    surfaceTexture.getTransformMatrix(stMatrix)
+                                }
+                            }
+                            postMainDelayed(0L) { runCatching { webViewRef.get()?.invalidate() } }
+                        }
+                        synchronized(frameLock) {
+                            if (!frameAvailable.get()) {
+                                runCatching { frameLock.wait(minOf(remaining, 10L)) }
+                            }
+                        }
+                    }
+                    return false
                 }
 
                 private fun waitJsBatch(batchStartFrame: Int, batchCount: Int) {
@@ -1264,9 +1306,7 @@ void main() {
                     val jsLatch = CountDownLatch(1)
                     val unchangedRef = AtomicBoolean(false)
                     val frameError = AtomicReference<Throwable?>(null)
-                    if (!useBitmapAlphaOverlay && frameAvailable.getAndSet(false)) {
-                        runCatching { surfaceTexture.updateTexImage() }
-                    }
+                    val seekNsRef = AtomicLong(0L)
                     val arrLit = (0 until batchCount).joinToString(",") { i ->
                         String.format(
                             java.util.Locale.US,
@@ -1301,71 +1341,39 @@ void main() {
                                 jsLatch.countDown()
                                 return@evaluateJavascript
                             }
-                            val hasAsyncWork = status == 2
-                            fun finishRenderTick() {
+                            if (status != 2) {
+                                seekNsRef.set(System.nanoTime())
+                                jsLatch.countDown()
+                                return@evaluateJavascript
+                            }
+                            var tries = 0
+                            fun pollAsync() {
                                 if (released.get() || renderProcessDead.get()) {
                                     if (renderProcessDead.get()) {
-                                        frameError.compareAndSet(null, IllegalStateException("WebView render process exited during atlas batch commit"))
+                                        frameError.compareAndSet(null, IllegalStateException("WebView render process exited during atlas async seek"))
                                     }
                                     jsLatch.countDown()
                                     return
                                 }
-                                val committed = AtomicBoolean(false)
-                                fun onCommitted() {
-                                    if (committed.compareAndSet(false, true)) {
-                                        // iframe content commits asynchronously: discard any pre-commit
-                                        // frame signal (stale previous batch) and invalidate AFTER the
-                                        // commit so the frame we wait for is the newly committed batch.
-                                        frameAvailable.set(false)
-                                        runCatching { wv.invalidate() }
-                                        jsLatch.countDown()
-                                    }
-                                }
-                                postMainDelayed(150L) { onCommitted() }
-                                try {
-                                    wv.postVisualStateCallback(
-                                        visualStateSeq.incrementAndGet(),
-                                        object : WebView.VisualStateCallback() {
-                                            override fun onComplete(requestId: Long) {
-                                                onCommitted()
-                                            }
-                                        },
+                                if (tries >= 1250) {
+                                    frameError.compareAndSet(
+                                        null,
+                                        IllegalStateException("Atlas async hf-seek waitUntil() timed out after 5s"),
                                     )
-                                } catch (_: Throwable) {
-                                    onCommitted()
+                                    jsLatch.countDown()
+                                    return
+                                }
+                                tries++
+                                wv.evaluateJavascript("window.__piStudioSeekPending === 0 ? '1' : '0'") { doneStr ->
+                                    if (doneStr?.contains("1") == true) {
+                                        seekNsRef.set(System.nanoTime())
+                                        jsLatch.countDown()
+                                    } else {
+                                        postMainDelayed(8L) { pollAsync() }
+                                    }
                                 }
                             }
-                            if (!hasAsyncWork) {
-                                finishRenderTick()
-                            } else {
-                                var tries = 0
-                                fun pollAsync() {
-                                    if (released.get() || renderProcessDead.get()) {
-                                        if (renderProcessDead.get()) {
-                                            frameError.compareAndSet(null, IllegalStateException("WebView render process exited during atlas async seek"))
-                                        }
-                                        jsLatch.countDown()
-                                        return
-                                    }
-                                    if (tries >= 1250) {
-                                        frameError.compareAndSet(
-                                            null,
-                                            IllegalStateException("Atlas async hf-seek waitUntil() timed out after 5s"),
-                                        )
-                                        jsLatch.countDown()
-                                        return
-                                    }
-                                    tries++
-                                    wv.evaluateJavascript("window.__piStudioSeekPending === 0 ? '1' : '0'") { doneStr ->
-                                        if (doneStr?.contains("1") == true) {
-                                            finishRenderTick()
-                                        } else {
-                                            postMainDelayed(10L) { pollAsync() }
-                                        }
-                                    }
-                                }
-                                postMainDelayed(8L) { pollAsync() }
-                            }
+                            postMainDelayed(6L) { pollAsync() }
                         }
                     }
                     val jsCompleted = jsLatch.await(6000, TimeUnit.MILLISECONDS)
@@ -1380,17 +1388,9 @@ void main() {
                         throw VideoFrameProcessingException("WebView render process exited after atlas batch seek")
                     }
                     if (!unchangedRef.get()) {
-                        synchronized(frameLock) {
-                            if (!frameAvailable.get()) {
-                                frameLock.wait(if (!hasRenderedOverlayFrame) 1500 else 200)
-                            }
+                        if (!awaitFreshAtlasFrame(seekNsRef.get(), if (!hasRenderedOverlayFrame) 1500L else 2000L)) {
+                            throw VideoFrameProcessingException("WebView atlas batch produced no fresh frame")
                         }
-                        frameAvailable.set(false)
-                        runCatching {
-                            surfaceTexture.updateTexImage()
-                            surfaceTexture.getTransformMatrix(stMatrix)
-                        }
-                        hasRenderedOverlayFrame = true
                     }
                 }
 
@@ -1810,7 +1810,7 @@ void main() {
         val sy = renderH.toDouble() / authoredH.coerceAtLeast(1).toDouble()
         val bgCss = if (transparentBg) "background:transparent!important;background-color:transparent!important;background-image:none!important;" else ""
         val transparentOverlayRules = if (transparentBg) {
-            "[data-composition-id]{background:transparent!important;background-color:transparent!important;background-image:none!important;}\nvideo{opacity:0!important;visibility:hidden!important;background:transparent!important;}\n"
+            "[data-composition-id]{background:transparent!important;background-color:transparent!important;background-image:none!important;}\nvideo{visibility:hidden!important;background:transparent!important;}\n"
         } else {
             ""
         }
@@ -2263,8 +2263,21 @@ ${willChangeRule}${transparentOverlayRules}.pi-hf-clip-hidden{display:none!impor
         }
         M = M.multiply(local);
         if (e === active) {
-          var sop = (e.style && e.style.opacity) ? parseFloat(e.style.opacity) : 1;
-          if (isFinite(sop)) opacity *= Math.max(0, Math.min(1, sop));
+          // silenceDomMedia() forces inline opacity:0!important on <video> so the DOM copy never
+          // shows; the user-authored opacity was captured in __piUserOpacity BEFORE silencing.
+          // Only trust the inline value when the page itself replaced the shim's important 0.
+          var userOp = null;
+          try {
+            var rawOp = (e.style && e.style.getPropertyValue) ? e.style.getPropertyValue('opacity') : '';
+            var prioOp = (e.style && e.style.getPropertyPriority) ? e.style.getPropertyPriority('opacity') : '';
+            var parsedOp = rawOp ? parseFloat(rawOp) : NaN;
+            if (isFinite(parsedOp) && !(prioOp === 'important' && parsedOp === 0)) userOp = parsedOp;
+          } catch(_){}
+          if (userOp === null && typeof e.__piUserOpacity === 'number' && isFinite(e.__piUserOpacity)) {
+            userOp = e.__piUserOpacity;
+          }
+          if (userOp === null) userOp = 1;
+          opacity *= Math.max(0, Math.min(1, userOp));
         } else {
           var op = parseFloat(cs.opacity);
           if (isFinite(op)) opacity *= Math.max(0, Math.min(1, op));
@@ -2349,6 +2362,16 @@ ${willChangeRule}${transparentOverlayRules}.pi-hf-clip-hidden{display:none!impor
         }
       }
       var cm = __piVidColorMatrix(acs.filter || 'none');
+      // No real visual effect (identity mapping, identity color matrix, no blur/clip, opacity 1):
+      // return an empty payload so the native shader takes its fast default path.
+      var mIdentity = Math.abs(A - 1) < 1e-4 && Math.abs(B) < 1e-4 && Math.abs(C) < 1e-4 &&
+        Math.abs(D - 1) < 1e-4 && Math.abs(E) < 1e-4 && Math.abs(F) < 1e-4;
+      var cIdentity = true;
+      for (var ci2 = 0; ci2 < 12; ci2++) {
+        var wantC = ((ci2 % 5) === 0) ? 1 : 0;
+        if (Math.abs(cm.m[ci2] - wantC) > 1e-4) { cIdentity = false; break; }
+      }
+      if (mIdentity && cIdentity && (cm.blur || 0) <= 0.001 && clipType === 0 && opacity >= 0.999) return '';
       var parts = [A, B, C, D, E, F];
       for (var ci = 0; ci < 12; ci++) parts.push(cm.m[ci]);
       parts.push(La, Lb, Lc, Ld, Le, Lf);
@@ -2550,6 +2573,12 @@ ${willChangeRule}${transparentOverlayRules}.pi-hf-clip-hidden{display:none!impor
         try { me.volume = 0; } catch(e){}
         try { me.pause(); } catch(e){}
         if (me.tagName === 'VIDEO') {
+          try {
+            if (me.__piUserOpacity === undefined) {
+              var cop = parseFloat(window.getComputedStyle(me).opacity);
+              me.__piUserOpacity = isFinite(cop) ? cop : 1;
+            }
+          } catch(e){}
           me.style.setProperty('opacity', '0', 'important');
           me.style.setProperty('visibility', 'hidden', 'important');
           me.style.setProperty('background', 'transparent', 'important');

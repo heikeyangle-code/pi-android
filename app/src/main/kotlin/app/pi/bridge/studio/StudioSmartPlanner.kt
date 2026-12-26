@@ -634,8 +634,15 @@ object StudioSmartPlanner {
         return MediaPathResolver.resolveInputUri(context, clean)
     }
 
+    /** Bump when rendering semantics change so segment cache entries from older builds are invalid. */
+    private const val RENDER_CACHE_ENGINE_SALT = "pi-studio-render-v3-atlas-sync-timestamp-vidfx"
+
     fun computeInputFingerprint(context: Context, ir: StudioTimelineIr.TimelineIr, baseDir: File?): String {
         val md = MessageDigest.getInstance("SHA-256")
+        // Renderer/engine salt: bump whenever rendering semantics change (atlas grid/sync,
+        // video-fx shader, shim behavior) so cached segments from older APK builds are never
+        // reused for a different renderer.
+        md.update(RENDER_CACHE_ENGINE_SALT.toByteArray(Charsets.UTF_8))
         md.update(ir.contentFingerprint().toByteArray(Charsets.UTF_8))
         for (c in ir.videoClips) {
             val uri = runCatching { resolveMediaUri(context, baseDir, c.src) }.getOrNull()
