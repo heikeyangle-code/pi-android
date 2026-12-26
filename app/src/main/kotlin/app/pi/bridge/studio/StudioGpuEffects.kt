@@ -1096,10 +1096,14 @@ void main() {
                                 val committed = AtomicBoolean(false)
                                 fun onCommitted() {
                                     if (committed.compareAndSet(false, true)) {
+                                        // iframe content commits asynchronously: discard any pre-commit
+                                        // frame signal (stale previous batch) and invalidate AFTER the
+                                        // commit so the frame we wait for is the newly committed batch.
+                                        frameAvailable.set(false)
+                                        runCatching { wv.invalidate() }
                                         jsLatch.countDown()
                                     }
                                 }
-                                runCatching { wv.invalidate() }
                                 postMainDelayed(150L) { onCommitted() }
                                 try {
                                     wv.postVisualStateCallback(
