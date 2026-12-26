@@ -311,6 +311,15 @@ iframe{border:0;display:block;overflow:hidden;margin:0;padding:0;background:$bgC
       if (anyPending) {
         __piPendingTimer = setTimeout(check, 2);
       } else {
+        // Async tile work (image decode / waitUntil) just settled: nudge each TILE iframe
+        // (never the host) so it repaints the decoded content and submits a fresh iframe
+        // surface; the tile-driven compositor draw after this carries the new content.
+        for (var k = 0; k < frames.length; k++) {
+          try {
+            var cw2 = frames[k].contentWindow;
+            if (cw2 && typeof cw2.__piStudioNudgeCompositor === 'function') cw2.__piStudioNudgeCompositor();
+          } catch(e){}
+        }
         window.__piStudioSeekPending = 0;
       }
     }
@@ -356,12 +365,13 @@ iframe{border:0;display:block;overflow:hidden;margin:0;padding:0;background:$bgC
     if (anyAsync) {
       window.__piStudioSeekPending = 1;
       watchPendingTiles(frames);
-      __piPulseAtlasCompositor();
+      // No host DOM mutation / nudge here: the tile iframes' own commits drive the
+      // compositor draw, so the drawn frame always aggregates the NEW iframe surfaces.
+      // A host-side commit would race ahead and draw the previous batch's iframes.
       return '2' + vfxSuffix;
     }
     window.__piStudioSeekPending = 0;
     if (!allUnchanged) {
-      __piPulseAtlasCompositor();
       return '1' + vfxSuffix;
     }
     return '3' + vfxSuffix;

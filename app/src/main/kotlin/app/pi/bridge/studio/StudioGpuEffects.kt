@@ -1151,6 +1151,11 @@ void main() {
                             return@postMainDelayed
                         }
                         val js = "(function(){return window.__piStudioSeekBatch?window.__piStudioSeekBatch([$arrLit], false):'0';})()"
+                        // Timestamp BEFORE the JS runs: the iframe-driven commit+compose that carries
+                        // the new tile content always happens after this moment, while any older frame
+                        // was composed before it. (Recording inside the evaluateJavascript callback is
+                        // too late: the BeginFrame commit can run before the callback task.)
+                        val seekStartNs = System.nanoTime()
                         wv.evaluateJavascript(js) { rawRes ->
                             if (released.get() || renderProcessDead.get()) {
                                 err.set(IllegalStateException("released"))
@@ -1173,9 +1178,9 @@ void main() {
                                 return@evaluateJavascript
                             }
                             if (status != 2) {
-                                // Sync DOM update finished: the host nudge mutation schedules the
-                                // compositor commit automatically (no extra invalidate needed).
-                                prefetchSeekNs = System.nanoTime()
+                                // Sync DOM update finished: the tile iframes' own commits drive the
+                                // compositor draw (no host nudge / no extra invalidate).
+                                prefetchSeekNs = seekStartNs
                                 latch.countDown()
                                 return@evaluateJavascript
                             }
@@ -1194,6 +1199,8 @@ void main() {
                                 tries++
                                 wv.evaluateJavascript("window.__piStudioSeekPending === 0 ? '1' : '0'") { doneStr ->
                                     if (doneStr?.contains("1") == true) {
+                                        // Async work (image decode / waitUntil) finished: the post-decode
+                                        // commit+compose happens after this moment.
                                         prefetchSeekNs = System.nanoTime()
                                         latch.countDown()
                                     } else {
@@ -1235,8 +1242,9 @@ void main() {
                  * Latches the newest OES frame produced AFTER [minTimestampNs] (the moment the tile
                  * JS seek finished). Any earlier frame (initial load, previous batch leftover) is
                  * rejected via the SurfaceTexture timestamp so the atlas can never show stale
-                 * content. If no automatic compositor frame arrives within 32ms, discards any
-                 * pending frame, nudges the WebView once and waits for the resulting fresh frame.
+                 * content. If no tile-driven compositor frame arrives within 500ms (e.g. a seek
+                 * that changed nothing), discards any pending frame, nudges the WebView once and
+                 * waits for the resulting fresh frame.
                  */
                 private fun awaitFreshAtlasFrame(minTimestampNs: Long, timeoutMs: Long): Boolean {
                     val startMs = android.os.SystemClock.uptimeMillis()
@@ -1268,7 +1276,7 @@ void main() {
                         val nowMs = android.os.SystemClock.uptimeMillis()
                         val remaining = deadlineMs - nowMs
                         if (remaining <= 0L) return false
-                        if (!invalidated && nowMs - startMs >= 32L) {
+                        if (!invalidated && nowMs - startMs >= 500L) {
                             invalidated = true
                             // Discard any stale pending frame before forcing a fresh draw of the
                             // current DOM so the next frame is guaranteed to be current content.
@@ -1323,6 +1331,10 @@ void main() {
                             return@postMainDelayed
                         }
                         val js = "(function(){return window.__piStudioSeekBatch?window.__piStudioSeekBatch([$arrLit], false):'1';})()"
+                        // Record the cutoff BEFORE the JS runs so the iframe-driven frame that
+                        // carries the new tile content is always accepted (its timestamp is after
+                        // this moment), while older frames composed before it are rejected.
+                        val seekStartNs = System.nanoTime()
                         wv.evaluateJavascript(js) { rawRes ->
                             val directive = parseSeekFrameDirective(rawRes, renderH)
                             val cleaned = rawRes?.trim()?.removeSurrounding("\"").orEmpty()
@@ -1342,7 +1354,7 @@ void main() {
                                 return@evaluateJavascript
                             }
                             if (status != 2) {
-                                seekNsRef.set(System.nanoTime())
+                                seekNsRef.set(seekStartNs)
                                 jsLatch.countDown()
                                 return@evaluateJavascript
                             }
