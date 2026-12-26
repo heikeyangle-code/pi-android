@@ -199,6 +199,20 @@ class StudioRenderOptimizationTest {
         assertEquals(2, lTrans.cols)
         assertEquals(2, lTrans.rows)
 
+        // Heavy DOM (>=16 <img>) gets 2x2 at 1080p regardless of available RAM.
+        val heavyHtml = "<html><body>" + "<img src=\"a.jpg\">".repeat(20) + "</body></html>"
+        val lHeavy = StudioTileAtlas.selectAtlasLayout(
+            tileW = 1920,
+            tileH = 1080,
+            html = heavyHtml,
+            totalFrames = 30,
+            staticSinglePaint = false,
+            transparentBackground = false,
+            availableRamBytes = 100L * 1024L * 1024L,
+        )
+        assertEquals(2, lHeavy.cols)
+        assertEquals(2, lHeavy.rows)
+
         // Canvas/WebGL and heavy DOM stay single-frame.
         assertFalse(
             StudioTileAtlas.selectAtlasLayout(

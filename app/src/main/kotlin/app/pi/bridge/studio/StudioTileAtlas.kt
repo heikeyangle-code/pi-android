@@ -83,18 +83,17 @@ internal object StudioTileAtlas {
             return single
         }
         val heavyDom = htmlIsHeavyDom(html)
-        val ramTight = availableRamBytes in 1L until 900L * 1024L * 1024L
-        if (ramTight && heavyDom) return single
         // 3x3 is enabled only for opaque pure-HTML (720p and below). Transparent overlays over
         // real footage stay at 2x2 max until device validation proves alpha/bandwidth headroom.
         val canUse3x3 = !transparentBackground &&
             totalFrames >= 9 &&
             !heavyDom &&
-            maxTiles >= 9 &&
-            (availableRamBytes <= 0L || availableRamBytes >= 1_200L * 1024L * 1024L)
+            maxTiles >= 9
+        // RAM gating removed on purpose: heavy-DOM pages (many <img>) get 2x2 as soon as the
+        // timeline is long enough (4 frames per commit); memory is bounded by the 4K pixel budget.
+        val heavyMax = if (totalFrames >= 12) 4 else 2
         val effectiveMax = when {
-            heavyDom -> min(maxTiles, 2)
-            ramTight -> min(maxTiles, 2)
+            heavyDom -> min(maxTiles, heavyMax)
             transparentBackground -> min(maxTiles, 4)
             else -> min(maxTiles, if (canUse3x3) 9 else 4)
         }
