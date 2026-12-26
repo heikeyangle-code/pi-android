@@ -2069,12 +2069,27 @@ ${willChangeRule}${transparentOverlayRules}.pi-hf-clip-hidden{display:none!impor
     if (__piSilencingMedia) return;
     var effectiveChanges = 0;
     var hasNewMedia = false;
+    var needResilence = false;
     for (var i = 0; i < records.length; i++) {
       var rec = records[i];
       if (rec.type === 'attributes') {
         var curVal = (rec.target && rec.target.getAttribute) ? rec.target.getAttribute(rec.attributeName) : null;
         if (curVal === rec.oldValue) continue;
         effectiveChanges++;
+        if (rec.target && rec.target.tagName === 'VIDEO' && rec.attributeName === 'style') {
+          // A page script touched video.style (possibly clearing our important opacity:0).
+          // Capture the intended opacity before re-silencing so the video layer fx stays in sync.
+          try {
+            var st = rec.target.style;
+            var iop = st ? st.getPropertyValue('opacity') : '';
+            var ipr = st ? st.getPropertyPriority('opacity') : '';
+            var ipv = iop ? parseFloat(iop) : NaN;
+            if (isFinite(ipv) && !(ipr === 'important' && ipv === 0)) {
+              rec.target.__piUserOpacity = Math.max(0, Math.min(1, ipv));
+            }
+            needResilence = true;
+          } catch(e){}
+        }
       } else if (rec.type === 'characterData') {
         if (rec.target && rec.target.nodeValue === rec.oldValue) continue;
         effectiveChanges++;
@@ -2099,6 +2114,7 @@ ${willChangeRule}${transparentOverlayRules}.pi-hf-clip-hidden{display:none!impor
     }
     if (effectiveChanges > 0) __piDomRev += effectiveChanges;
     if (hasNewMedia) silenceDomMedia();
+    if (needResilence) silenceDomMedia();
   }
   function computeVisibleVerticalBand(){
     try {
