@@ -130,7 +130,7 @@ void main() {
         float inB = step(0.0, src.x) * step(src.x, 1.0) * step(0.0, src.y) * step(src.y, 1.0);
         float clipA = 1.0;
         if (uVidClip.x > 0.5 && uVidClip.x < 1.5) {
-            clipA = step(uVidClip.y, ql.x) * step(ql.x, uVidClip.z) * step(uVidClip.w, ql.y) * step(ql.y, uVidClip2.x);
+            clipA = step(uVidClip.y, ql.x) * step(ql.x, uVidClip.w) * step(uVidClip.z, ql.y) * step(ql.y, uVidClip2.x);
         } else if (uVidClip.x > 1.5) {
             vec2 dd = (ql - vec2(uVidClip.y, uVidClip.z)) / max(vec2(uVidClip.w, uVidClip2.x), vec2(0.0001));
             clipA = step(dot(dd, dd), 1.0);
@@ -2253,6 +2253,18 @@ ${willChangeRule}${transparentOverlayRules}.pi-hf-clip-hidden{display:none!impor
     }
     return { m: m, blur: blur };
   }
+  function __piVidMul(a, b) {
+    var out = new Array(12);
+    for (var r = 0; r < 3; r++) {
+      for (var c = 0; c < 4; c++) {
+        var v = 0;
+        for (var k = 0; k < 3; k++) v += a[r*4+k] * b[k*4+c];
+        if (c === 3) v += a[r*4+3];
+        out[r*4+c] = v;
+      }
+    }
+    return out;
+  }
   function __piVideoFxPayload(){
     try {
       var vids = document.querySelectorAll('video');
@@ -2272,6 +2284,10 @@ ${willChangeRule}${transparentOverlayRules}.pi-hf-clip-hidden{display:none!impor
       if (el === document.documentElement) chain.unshift(el);
       var M = new DOMMatrix();
       var opacity = 1.0;
+      var cmTotal = [1,0,0,0, 0,1,0,0, 0,0,1,0];
+      var blurTotal = 0;
+      var clipStr = 'none';
+      var clipM = null, clipBoxW = 0, clipBoxH = 0;
       for (var k = 0; k < chain.length; k++) {
         var e = chain[k];
         var cs = window.getComputedStyle(e);
@@ -2290,6 +2306,25 @@ ${willChangeRule}${transparentOverlayRules}.pi-hf-clip-hidden{display:none!impor
           }
         }
         M = M.multiply(local);
+        // CSS filter on the video or any ancestor wrapper (outer filter applies after inner).
+        try {
+          var eflt = cs.filter || 'none';
+          if (eflt && eflt !== 'none') {
+            var ecm = __piVidColorMatrix(eflt);
+            cmTotal = __piVidMul(cmTotal, ecm.m);
+            blurTotal += (ecm.blur || 0);
+          }
+        } catch(_){}
+        // clip-path on the video or the nearest clipped ancestor wrapper.
+        try {
+          var ecp = cs.clipPath || 'none';
+          if (ecp && ecp !== 'none') {
+            clipStr = ecp;
+            clipM = new DOMMatrix([M.a, M.b, M.c, M.d, M.e, M.f]);
+            clipBoxW = e.offsetWidth || canvasW;
+            clipBoxH = e.offsetHeight || canvasH;
+          }
+        } catch(_){}
         if (e === active) {
           // silenceDomMedia() forces inline opacity:0!important on <video> so the DOM copy never
           // shows; the user-authored opacity was captured in __piUserOpacity BEFORE silencing.
@@ -2349,15 +2384,18 @@ ${willChangeRule}${transparentOverlayRules}.pi-hf-clip-hidden{display:none!impor
       var B = total.b * canvasW / canvasH;
       var D = total.d;
       var F = total.f / canvasH;
-      var La = Minv.a * canvasW / boxW;
-      var Lc = Minv.c * canvasH / boxW;
-      var Le = Minv.e / boxW;
-      var Lb = Minv.b * canvasW / boxH;
-      var Ld = Minv.d * canvasH / boxH;
-      var Lf = Minv.f / boxH;
-      // clip-path (basic shapes, element-local normalized coords)
+      // Clip-path is evaluated in the clipped element's border-box normalized coords.
+      var clipInv = clipM ? clipM.inverse() : Minv;
+      var cbW = clipM ? clipBoxW : boxW;
+      var cbH = clipM ? clipBoxH : boxH;
+      var La = clipInv.a * canvasW / cbW;
+      var Lc = clipInv.c * canvasH / cbW;
+      var Le = clipInv.e / cbW;
+      var Lb = clipInv.b * canvasW / cbH;
+      var Ld = clipInv.d * canvasH / cbH;
+      var Lf = clipInv.f / cbH;
       var clipType = 0, p0 = 0, p1 = 0, p2 = 0, p3 = 0;
-      var cp = (acs.clipPath || 'none') + '';
+      var cp = clipStr;
       if (cp && cp !== 'none') {
         function cpLen(s, base) {
           if (!s) return 0;
@@ -2367,7 +2405,7 @@ ${willChangeRule}${transparentOverlayRules}.pi-hf-clip-hidden{display:none!impor
         var mi = /^inset\(([^)]*)\)/i.exec(cp);
         if (mi) {
           var iv = mi[1].replace(/round[^)]*/i, '').trim().split(/\s+/);
-          var t1 = cpLen(iv[0], boxH), r1 = cpLen(iv[1] || iv[0], boxW), b1 = cpLen(iv[2] || iv[0], boxH), l1 = cpLen(iv[3] || iv[1] || iv[0], boxW);
+          var t1 = cpLen(iv[0], cbH), r1 = cpLen(iv[1] || iv[0], cbW), b1 = cpLen(iv[2] || iv[0], cbH), l1 = cpLen(iv[3] || iv[1] || iv[0], cbW);
           clipType = 1; p0 = l1; p1 = t1; p2 = 1 - r1; p3 = 1 - b1;
         } else {
           var mc = /^circle\(([^)]*)\)/i.exec(cp);
@@ -2375,21 +2413,21 @@ ${willChangeRule}${transparentOverlayRules}.pi-hf-clip-hidden{display:none!impor
           if (mc) {
             var cv = mc[1].trim();
             var atParts = cv.split(/\s+at\s+/i);
-            var rr = cpLen((atParts[0] || '50%').trim(), Math.min(boxW, boxH));
+            var rr = cpLen((atParts[0] || '50%').trim(), Math.min(cbW, cbH));
             var cxy = (atParts[1] || '50% 50%').trim().split(/\s+/);
-            var cx = cpLen(cxy[0], boxW), cy = cpLen(cxy[1] || '50%', boxH);
-            clipType = 2; p0 = cx; p1 = cy; p2 = rr * Math.min(boxW, boxH) / boxW; p3 = rr * Math.min(boxW, boxH) / boxH;
+            var cx = cpLen(cxy[0], cbW), cy = cpLen(cxy[1] || '50%', cbH);
+            clipType = 2; p0 = cx; p1 = cy; p2 = rr * Math.min(cbW, cbH) / cbW; p3 = rr * Math.min(cbW, cbH) / cbH;
           } else if (me) {
             var ev = me[1].trim();
             var eParts = ev.split(/\s+at\s+/i);
             var rr2 = (eParts[0] || '50% 50%').trim().split(/\s+/);
             var cxy2 = (eParts[1] || '50% 50%').trim().split(/\s+/);
-            clipType = 2; p0 = cpLen(cxy2[0], boxW); p1 = cpLen(cxy2[1] || '50%', boxH);
-            p2 = cpLen(rr2[0] || '50%', boxW); p3 = cpLen(rr2[1] || rr2[0] || '50%', boxH);
+            clipType = 2; p0 = cpLen(cxy2[0], cbW); p1 = cpLen(cxy2[1] || '50%', cbH);
+            p2 = cpLen(rr2[0] || '50%', cbW); p3 = cpLen(rr2[1] || rr2[0] || '50%', cbH);
           }
         }
       }
-      var cm = __piVidColorMatrix(acs.filter || 'none');
+      var cm = { m: cmTotal, blur: blurTotal };
       // No real visual effect (identity mapping, identity color matrix, no blur/clip, opacity 1):
       // return an empty payload so the native shader takes its fast default path.
       var mIdentity = Math.abs(A - 1) < 1e-4 && Math.abs(B) < 1e-4 && Math.abs(C) < 1e-4 &&
