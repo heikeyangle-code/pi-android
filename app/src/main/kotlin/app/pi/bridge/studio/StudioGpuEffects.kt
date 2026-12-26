@@ -1096,11 +1096,10 @@ void main() {
                                 val committed = AtomicBoolean(false)
                                 fun onCommitted() {
                                     if (committed.compareAndSet(false, true)) {
-                                        frameAvailable.set(false)
-                                        runCatching { wv.invalidate() }
                                         jsLatch.countDown()
                                     }
                                 }
+                                runCatching { wv.invalidate() }
                                 postMainDelayed(150L) { onCommitted() }
                                 try {
                                     wv.postVisualStateCallback(
@@ -1162,7 +1161,7 @@ void main() {
                     if (!unchangedRef.get()) {
                         synchronized(frameLock) {
                             if (!frameAvailable.get()) {
-                                frameLock.wait(if (!hasRenderedOverlayFrame) 1500 else 300)
+                                frameLock.wait(if (!hasRenderedOverlayFrame) 1500 else 200)
                             }
                         }
                         frameAvailable.set(false)
@@ -1237,17 +1236,16 @@ void main() {
                                     hasRenderedOverlayFrame = true
                                     jsLatch.countDown()
                                 } else {
-                                    // Hardware VirtualDisplay: wait for Chromium compositor activation
-                                    // (`DidActivate()`), then clear any pre-commit OES flag and trigger
-                                    // `wv.invalidate()` so SurfaceTexture delivers the newly activated frame.
+                                    // Hardware VirtualDisplay: trigger HWUI draw immediately so the
+                                    // newly committed frame reaches SurfaceTexture on the next VSync
+                                    // (invalidate BEFORE postVisualStateCallback: 1 VSync per frame).
                                     val committed = AtomicBoolean(false)
                                     fun onCommitted() {
                                         if (committed.compareAndSet(false, true)) {
-                                            frameAvailable.set(false)
-                                            runCatching { wv.invalidate() }
                                             jsLatch.countDown()
                                         }
                                     }
+                                    runCatching { wv.invalidate() }
                                     postMainDelayed(150L) { onCommitted() }
                                     try {
                                         wv.postVisualStateCallback(
@@ -1313,8 +1311,8 @@ void main() {
                         synchronized(frameLock) {
                             if (!frameAvailable.get()) {
                                 // Wakes immediately (2-15ms) via SurfaceTexture.onFrameAvailable;
-                                // give cold-start frame 0 extra room for Skia filter/blend shader compile.
-                                frameLock.wait(if (!hasRenderedOverlayFrame) 1500 else 300)
+                                // 200ms ceiling prevents heavy blur/SVG frames from grabbing stale textures.
+                                frameLock.wait(if (!hasRenderedOverlayFrame) 1500 else 200)
                             }
                         }
                         frameAvailable.set(false)
