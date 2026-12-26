@@ -1163,7 +1163,7 @@ internal fun HeadlessBrowserEngine.evalJsSync(session: BrowserSession, script: S
 private fun buildDeterministicEvalBody(script: String): String {
     return when (classifyEvalScript(script)) {
         EvalScriptKind.Expression -> {
-            val trimmedExpr = script.trim().trimEnd(';').trim()
+            val trimmedExpr = stripJsTrailingSemicolonsAndComments(script)
             if (trimmedExpr.isEmpty()) "return null;" else "return (\n$trimmedExpr\n);"
         }
         EvalScriptKind.Statements -> injectImplicitReturnIfNeeded(script)
@@ -1175,18 +1175,31 @@ private fun buildDeterministicEvalBody(script: String): String {
  * `new Function`/`eval` (strict CSP safe). Uses deterministic lexical classification
  * ([classifyEvalScript] + [injectImplicitReturnIfNeeded]) so scripts compile in a single shot
  * without trial-and-error SyntaxErrors triggering page `window.onerror` handlers.
+ *
+ * When [invokeFunctionAsBoolean] is true (used by `wait(waitForFunction=...)`), if the evaluated
+ * expression yields a function (e.g. `() => window.ready`), it is invoked and awaited, and the
+ * final value is coerced to a strict JS `Boolean` so thrown `{ error }` objects can never be
+ * misclassified as truthy.
  */
-internal fun HeadlessBrowserEngine.evalJsAsyncAware(session: BrowserSession, script: String, timeoutMs: Long): String {
+internal fun HeadlessBrowserEngine.evalJsAsyncAware(
+    session: BrowserSession,
+    script: String,
+    timeoutMs: Long,
+    invokeFunctionAsBoolean: Boolean = false,
+): String {
     requireBackgroundThread("evalJsAsyncAware")
     if (timeoutMs <= 0L || session.destroyed || session.renderProcessGone) return "null"
     val bodyJs = buildDeterministicEvalBody(script)
+    val syncIife = if (invokeFunctionAsBoolean) {
+        "(() => { try { let __v = (() => { $bodyJs })(); if (typeof __v === 'function') __v = __v(); return Boolean(__v); } catch (__e) { return { error: String(__e && __e.message ? __e.message : __e) }; } })()"
+    } else {
+        "(() => { try { $bodyJs } catch (__e) { return { error: String(__e && __e.message ? __e.message : __e) }; } })()"
+    }
     if (!session.supportsWebMessageForCurrentOrigin()) {
-        val syncIife = "(() => { try { $bodyJs } catch (__e) { return { error: String(__e && __e.message ? __e.message : __e) }; } })()"
         return evalJsSync(session, syncIife, timeoutMs)
     }
     val isolatedProxy = if (session.supportsIsolatedWorld) awaitIsolatedReplyProxy(session, 400L) else null
     if (session.supportsIsolatedWorld && isolatedProxy == null) {
-        val syncIife = "(() => { try { $bodyJs } catch (__e) { return { error: String(__e && __e.message ? __e.message : __e) }; } })()"
         return evalJsSync(session, syncIife, timeoutMs)
     }
     val channel = if (session.supportsIsolatedWorld) session.customEventChannel else null
@@ -1197,6 +1210,7 @@ internal fun HeadlessBrowserEngine.evalJsAsyncAware(session: BrowserSession, scr
         token = token,
         bodyJs = bodyJs,
         eventChannel = channel,
+        invokeFunctionAsBoolean = invokeFunctionAsBoolean,
     )
     return try {
         mainHandler.post {
@@ -1270,6 +1284,7 @@ internal fun HeadlessBrowserEngine.buildCspSafeAsyncEvalWrapper(
     token: String,
     bodyJs: String,
     eventChannel: String? = null,
+    invokeFunctionAsBoolean: Boolean = false,
 ): String {
     val secretJson = JSONObject.quote(secret)
     val tokenJson = JSONObject.quote(token)
@@ -1278,6 +1293,11 @@ internal fun HeadlessBrowserEngine.buildCspSafeAsyncEvalWrapper(
         "document.dispatchEvent(new CustomEvent($chQ, { detail: JSON.stringify({ secret: $secretJson, token: $tokenJson, payload }) }));"
     } else {
         "if (window.$bridgeName && typeof window.$bridgeName.postMessage === 'function') { window.$bridgeName.postMessage(JSON.stringify({ secret: $secretJson, token: $tokenJson, payload })); }"
+    }
+    val resolveStmt = if (invokeFunctionAsBoolean) {
+        "let __v = await (async () => { $bodyJs })(); if (typeof __v === 'function') __v = await __v(); __send(__serialize(Boolean(__v)));"
+    } else {
+        "const __v = await (async () => { $bodyJs })(); __send(__serialize(__v));"
     }
     return """
         (() => {
@@ -1288,8 +1308,7 @@ internal fun HeadlessBrowserEngine.buildCspSafeAsyncEvalWrapper(
           };
           (async () => {
             try {
-              const __v = await (async () => { $bodyJs })();
-              __send(__serialize(__v));
+              $resolveStmt
             } catch (__runErr) {
               __send(JSON.stringify({ error: String(__runErr && __runErr.message ? __runErr.message : __runErr) }));
             }

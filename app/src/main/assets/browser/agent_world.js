@@ -1846,14 +1846,19 @@
     };
   };
 
-  const opType = async (opts) => {
-    const hasCoords = Boolean(opts.hasCoords);
-    const hasLocator = Boolean(opts.ref || opts.selector || opts.role || opts.name);
-    const autoWaitMs = Math.min(Math.max(typeof opts.autoWaitMs === 'number' ? opts.autoWaitMs : 1000, 0), 3000);
-    const deadline = performance.now() + autoWaitMs;
-    const findNow = () => (hasCoords && !hasLocator)
+  const resolveTargetOrPoint = (opts) => {
+    const hasCoords = Boolean(opts && opts.hasCoords);
+    const hasLocator = Boolean(opts && (opts.ref || opts.selector || opts.role || opts.name));
+    return (hasCoords && !hasLocator)
       ? resolveElementAtPoint(opts.x || 0, opts.y || 0)
       : resolveTarget(opts);
+  };
+
+  const opType = async (opts) => {
+    const hasCoords = Boolean(opts.hasCoords);
+    const autoWaitMs = Math.min(Math.max(typeof opts.autoWaitMs === 'number' ? opts.autoWaitMs : 1000, 0), 3000);
+    const deadline = performance.now() + autoWaitMs;
+    const findNow = () => resolveTargetOrPoint(opts);
     let resolved = findNow();
     while ((!resolved.el || Boolean(resolved.el.disabled) || resolved.el.getAttribute?.('aria-disabled') === 'true') && resolved.reason !== 'stale_ref' && performance.now() < deadline) {
       await new Promise((r) => setTimeout(r, 60));
@@ -3165,7 +3170,7 @@
   };
 
   const opSelectContentEditable = (opts) => {
-    const res = resolveTarget(opts);
+    const res = resolveTargetOrPoint(opts);
     const el = res.el;
     if (!el || !el.isContentEditable) return { ok: false };
     const elDoc = el.ownerDocument || document;
@@ -3182,7 +3187,7 @@
   };
 
   const opReadEditableValue = (opts) => {
-    const res = resolveTarget(opts);
+    const res = resolveTargetOrPoint(opts);
     const el = res.el;
     const v = el ? (el.innerText || el.textContent || el.value || '') : '';
     return { valueLength: v.length, value: v.slice(0, 120) };

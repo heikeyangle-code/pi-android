@@ -1238,6 +1238,7 @@ internal fun HeadlessBrowserEngine.waitImpl(spec: JSONObject): JSONObject {
         var lastMeta = JSONObject()
         var matched = true
         var matchedResponseJson: JSONObject? = null
+        var waitError: String? = null
         var aborted = false
 
         if (hasDomCondition) {
@@ -1292,16 +1293,17 @@ internal fun HeadlessBrowserEngine.waitImpl(spec: JSONObject): JSONObject {
                     break
                 }
                 val rem = (deadline - System.currentTimeMillis()).coerceIn(300L, 4_000L)
-                val rawVal = runCatching { evalJsAsyncAware(session, waitForFunction, rem) }.getOrDefault("null")
+                val rawVal = runCatching {
+                    evalJsAsyncAware(session, waitForFunction, rem, invokeFunctionAsBoolean = true)
+                }.getOrDefault("null")
                 val decoded = decodeJsValue(rawVal)
-                val truthy = when (decoded) {
-                    null, JSONObject.NULL -> false
-                    is Boolean -> decoded
-                    is Number -> decoded.toDouble() != 0.0 && !decoded.toDouble().isNaN()
-                    is String -> decoded.isNotEmpty()
-                    else -> true
-                }
-                if (truthy) {
+                if (decoded is JSONObject && decoded.has("error")) {
+                    val errMsg = decoded.optString("error")
+                    if (errMsg.startsWith("SyntaxError:")) {
+                        waitError = errMsg
+                        break
+                    }
+                } else if (decoded == true) {
                     fnTruthy = true
                     break
                 }
@@ -1351,6 +1353,7 @@ internal fun HeadlessBrowserEngine.waitImpl(spec: JSONObject): JSONObject {
             put("matched", matched)
             if (!matched) put("ok", false)
             if (aborted) put("aborted", true)
+            waitError?.let { put("error", it) }
             matchedResponseJson?.let { put("matchedResponse", it) }
             put("elapsedMs", elapsed)
             put("url", url)

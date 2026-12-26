@@ -7,7 +7,6 @@ import android.view.MotionEvent
 import android.webkit.WebSettings
 import org.json.JSONArray
 import org.json.JSONObject
-import java.net.InetAddress
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.CountDownLatch
@@ -258,23 +257,53 @@ internal fun HeadlessBrowserEngine.dispatchNativeWebViewKeyEvent(
  * RFC1918 private IPs, `*.local`) where self-signed dev HTTPS certificates are safe to proceed.
  * Public internet hosts ALWAYS return false (must be explicitly opted in via `ignoreHttpsErrors=true`).
  */
+private fun isPrivateOrLoopbackIpv4Literal(host: String): Boolean {
+    val parts = host.split('.')
+    if (parts.size != 4) return false
+    val octets = IntArray(4)
+    for (i in 0 until 4) {
+        val p = parts[i]
+        if (p.isEmpty() || p.length > 3 || !p.all { it in '0'..'9' }) return false
+        val v = p.toIntOrNull() ?: return false
+        if (v !in 0..255) return false
+        octets[i] = v
+    }
+    return when (octets[0]) {
+        127 -> true
+        10 -> true
+        192 -> octets[1] == 168
+        172 -> octets[1] in 16..31
+        else -> false
+    }
+}
+
+private fun isPrivateOrLoopbackIpv6Literal(host: String): Boolean {
+    if (!host.contains(':')) return false
+    val bare = host.substringBefore('%')
+    if (bare == "::1" || bare == "0:0:0:0:0:0:0:1") return true
+    if (bare.startsWith("::ffff:")) {
+        return isPrivateOrLoopbackIpv4Literal(bare.removePrefix("::ffff:"))
+    }
+    val firstHextet = bare.substringBefore(':')
+    if (firstHextet.length in 1..4 && firstHextet.all { it in '0'..'9' || it in 'a'..'f' }) {
+        val v = firstHextet.toIntOrNull(16) ?: return false
+        // Unique local addresses (fc00::/7) and link-local addresses (fe80::/10)
+        if ((v and 0xFE00) == 0xFC00 || (v and 0xFFC0) == 0xFE80) {
+            return bare.all { it in '0'..'9' || it in 'a'..'f' || it == ':' }
+        }
+    }
+    return false
+}
+
 internal fun isLocalDevHttpsHost(rawHost: String?): Boolean {
     val host = rawHost?.trim()?.lowercase(Locale.US)?.trim('[', ']') ?: return false
     if (host.isEmpty()) return false
-    if (host == "localhost" || host == "127.0.0.1" || host == "::1" || host.endsWith(".localhost") || host.endsWith(".local")) {
+    if (host == "localhost" || host.endsWith(".localhost") || host.endsWith(".local")) {
         return true
     }
-    if (host.startsWith("127.") || host.startsWith("10.") || host.startsWith("192.168.")) {
-        return true
-    }
-    if (host.startsWith("172.")) {
-        val second = host.removePrefix("172.").substringBefore('.').toIntOrNull()
-        if (second != null && second in 16..31) return true
-    }
-    return runCatching {
-        val addr = InetAddress.getByName(host)
-        addr.isLoopbackAddress || addr.isSiteLocalAddress
-    }.getOrDefault(false)
+    if (isPrivateOrLoopbackIpv4Literal(host)) return true
+    if (isPrivateOrLoopbackIpv6Literal(host)) return true
+    return false
 }
 
 /**

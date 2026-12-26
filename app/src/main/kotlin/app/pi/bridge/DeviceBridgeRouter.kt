@@ -799,8 +799,7 @@ class DeviceBridgeRouter(
                 }
                 "/app/browser/abort" -> {
                     val sid = optNullableString(params, "sessionId")
-                    val abortedCount = HeadlessBrowserEngine.abortActiveOperations(sid)
-                    BridgeHttpResponse.okRaw(JSONObject().put("aborted", abortedCount))
+                    BridgeHttpResponse.okRaw(HeadlessBrowserEngine.abortActiveOperations(sid))
                 }
 
                 // --- Shizuku Official UserService (uid=2000 / root) ---

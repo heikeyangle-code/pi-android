@@ -351,6 +351,26 @@ class BrowserUiModelsTest {
         // Leaves statement-only endings untouched
         val loopCode = "let s = 0; for (let i = 0; i < 3; i++) { s += i; }"
         assertEquals(loopCode, injectImplicitReturnIfNeeded(loopCode))
+
+        // Trailing comments & semicolons must never break expression/return wrapping
+        assertEquals("1 + 2", stripJsTrailingSemicolonsAndComments("1 + 2; // sum"))
+        assertEquals("\"https://example.com/a//b\"", stripJsTrailingSemicolonsAndComments("\"https://example.com/a//b\"; // url"))
+        assertEquals(
+            "var x = 1; return (x + 2);",
+            injectImplicitReturnIfNeeded("var x = 1; x + 2 // comment"),
+        )
+        assertEquals(
+            "var x = 1; return (x + 2);",
+            injectImplicitReturnIfNeeded("var x = 1; x + 2; // comment"),
+        )
+        // Multi-line non-keyword ASI expression statements classify as Statements and return last expr
+        assertEquals(EvalScriptKind.Statements, classifyEvalScript("window.__a = 1\nwindow.__a + 2"))
+        assertEquals(
+            "window.__a = 1\nreturn (window.__a + 2);",
+            injectImplicitReturnIfNeeded("window.__a = 1\nwindow.__a + 2"),
+        )
+        // Multi-line fluent chain remains a single Expression
+        assertEquals(EvalScriptKind.Expression, classifyEvalScript("document.querySelector('a')\n  .getAttribute('href')"))
     }
 
     @Test

@@ -850,10 +850,20 @@ private fun readJsLeadingKeyword(s: String, start: Int): Pair<String, Int>? {
     return s.substring(i, j) to j
 }
 
+private val JS_PREFIX_CONTINUATION_KEYWORDS = setOf(
+    "return", "throw", "typeof", "void", "delete", "new", "await", "yield",
+    "in", "of", "instanceof", "else", "case",
+)
+
+private val JS_CLAUSE_CONTINUATION_KEYWORDS = setOf(
+    "else", "catch", "finally", "while", "in", "of", "instanceof",
+)
+
 private data class TopLevelJsScan(
     val hasTopLevelReturn: Boolean,
     val hasMultipleTopLevelStatements: Boolean,
     val lastStatementStart: Int,
+    val lastNonSemiEnd: Int,
 )
 
 private fun scanTopLevelJs(raw: String): TopLevelJsScan {
@@ -863,6 +873,7 @@ private fun scanTopLevelJs(raw: String): TopLevelJsScan {
     var hasTopReturn = false
     var stmtCount = if (i < n) 1 else 0
     var lastStmtStart = i
+    var lastNonSemiEnd = i
     val templateExprDepths = ArrayDeque<Int>()
     var prevSigChar = '\u0000'
     var prevIdent = ""
@@ -898,6 +909,7 @@ private fun scanTopLevelJs(raw: String): TopLevelJsScan {
                 if (raw[i] == q) { i++; break }
                 i++
             }
+            lastNonSemiEnd = i.coerceAtMost(n)
             prevSigChar = q
             prevIdent = ""
             continue
@@ -916,6 +928,7 @@ private fun scanTopLevelJs(raw: String): TopLevelJsScan {
                 }
                 i++
             }
+            lastNonSemiEnd = i.coerceAtMost(n)
             prevSigChar = '`'
             prevIdent = ""
             continue
@@ -938,6 +951,7 @@ private fun scanTopLevelJs(raw: String): TopLevelJsScan {
                 i++
             }
             while (i < n && raw[i].isLetter()) i++
+            lastNonSemiEnd = i.coerceAtMost(n)
             prevSigChar = '/'
             prevIdent = ""
             continue
@@ -951,6 +965,7 @@ private fun scanTopLevelJs(raw: String): TopLevelJsScan {
             if (depth == 0 && word == "return") {
                 hasTopReturn = true
             }
+            lastNonSemiEnd = i
             prevSigChar = 'a'
             prevIdent = word
             continue
@@ -961,6 +976,7 @@ private fun scanTopLevelJs(raw: String): TopLevelJsScan {
             prevSigChar = c
             prevIdent = ""
             i++
+            lastNonSemiEnd = i
             continue
         }
         if (c == ')' || c == ']' || c == '}') {
@@ -980,6 +996,7 @@ private fun scanTopLevelJs(raw: String): TopLevelJsScan {
                     }
                     i++
                 }
+                lastNonSemiEnd = i.coerceAtMost(n)
                 prevSigChar = '`'
                 prevIdent = ""
                 continue
@@ -987,11 +1004,14 @@ private fun scanTopLevelJs(raw: String): TopLevelJsScan {
             prevSigChar = c
             prevIdent = ""
             i++
+            lastNonSemiEnd = i
             // Top-level closing `}` of a function/if/for block followed by another statement
             if (c == '}' && depth == 0) {
                 val nextIdx = skipJsWhitespaceAndComments(raw, i)
-                if (nextIdx < n && raw[nextIdx] !in ".,);:?+-*/%&|^!=<>]}[" && !raw.startsWith("else", nextIdx) && !raw.startsWith("catch", nextIdx) && !raw.startsWith("finally", nextIdx) && !raw.startsWith("while", nextIdx)) {
-                    // Only count as a new statement if the block started with a statement keyword
+                val nextKw = if (nextIdx < n) readJsLeadingKeyword(raw, nextIdx)?.first else null
+                if (nextIdx < n && raw[nextIdx] !in ".,);:?+-*/%&|^!=<>]}[" &&
+                    (nextKw == null || nextKw !in JS_CLAUSE_CONTINUATION_KEYWORDS)
+                ) {
                     val leadKw = readJsLeadingKeyword(raw, lastStmtStart)?.first
                     if (leadKw != null && leadKw in JS_STATEMENT_START_KEYWORDS) {
                         advanceStmtBoundary(nextIdx)
@@ -1008,14 +1028,17 @@ private fun scanTopLevelJs(raw: String): TopLevelJsScan {
             advanceStmtBoundary(i)
             continue
         }
-        // Top-level newline ASI boundary when current statement starts with a statement keyword (e.g. `const a = 1\na + 1`)
-        if (c == '\n' && depth == 0 && prevSigChar != '\u0000' && prevSigChar !in "=,([!&|?:;+-*/%<>") {
+        // Top-level newline ASI boundary (e.g. `const a = 1\na + 1` or `window.x = 1\nwindow.x + 2`)
+        if (c == '\n' && depth == 0 && prevSigChar != '\u0000' &&
+            prevSigChar !in "=,([!&|?:;+-*/%<>{" &&
+            prevIdent !in JS_PREFIX_CONTINUATION_KEYWORDS
+        ) {
             val nextIdx = skipJsWhitespaceAndComments(raw, i + 1)
-            if (nextIdx < n && raw[nextIdx] !in ".,);:?+-*/%&|^!=<>]}[") {
-                val leadKw = readJsLeadingKeyword(raw, lastStmtStart)?.first
-                if (leadKw != null && leadKw in setOf("var", "let", "const", "return", "throw", "break", "continue", "debugger")) {
-                    advanceStmtBoundary(nextIdx)
-                }
+            val nextKw = if (nextIdx < n) readJsLeadingKeyword(raw, nextIdx)?.first else null
+            if (nextIdx < n && raw[nextIdx] !in ".,);:?+-*/%&|^!=<>]}[(`" &&
+                (nextKw == null || nextKw !in JS_CLAUSE_CONTINUATION_KEYWORDS)
+            ) {
+                advanceStmtBoundary(nextIdx)
             }
             i++
             continue
@@ -1023,6 +1046,7 @@ private fun scanTopLevelJs(raw: String): TopLevelJsScan {
         if (!c.isWhitespace()) {
             prevSigChar = c
             prevIdent = ""
+            lastNonSemiEnd = i + 1
         }
         i++
     }
@@ -1030,7 +1054,23 @@ private fun scanTopLevelJs(raw: String): TopLevelJsScan {
         hasTopLevelReturn = hasTopReturn,
         hasMultipleTopLevelStatements = stmtCount > 1,
         lastStatementStart = lastStmtStart,
+        lastNonSemiEnd = lastNonSemiEnd,
     )
+}
+
+/**
+ * Strips leading/trailing whitespace, comments, and trailing top-level semicolons from a single
+ * JS expression using lexical scanning so `//` inside URL strings (`"https://..."`) is untouched
+ * while `1 + 2; // comment` becomes `1 + 2`.
+ */
+internal fun stripJsTrailingSemicolonsAndComments(raw: String): String {
+    val trimmed = raw.trim()
+    if (trimmed.isEmpty()) return ""
+    val start = skipJsWhitespaceAndComments(trimmed, 0)
+    if (start >= trimmed.length) return ""
+    val scan = scanTopLevelJs(trimmed)
+    val end = scan.lastNonSemiEnd.coerceIn(start, trimmed.length)
+    return trimmed.substring(start, end).trim()
 }
 
 /**
@@ -1071,7 +1111,8 @@ internal fun injectImplicitReturnIfNeeded(raw: String): String {
     val scan = scanTopLevelJs(trimmed)
     if (scan.hasTopLevelReturn) return trimmed
     val start = scan.lastStatementStart.coerceIn(0, trimmed.length)
-    val lastRaw = trimmed.substring(start).trim().trimEnd(';').trim()
+    val end = scan.lastNonSemiEnd.coerceIn(start, trimmed.length)
+    val lastRaw = trimmed.substring(start, end).trim()
     if (lastRaw.isEmpty()) return trimmed
     if (lastRaw.startsWith("{") || lastRaw.startsWith("}")) return trimmed
     val lead = readJsLeadingKeyword(lastRaw, 0)
@@ -1081,7 +1122,11 @@ internal fun injectImplicitReturnIfNeeded(raw: String): String {
         if (kw == "async" && readJsLeadingKeyword(lastRaw, afterIdx)?.first == "function") return trimmed
     }
     val prefix = trimmed.substring(0, start)
-    return "${prefix}return ($lastRaw);"
+    return if (lastRaw.contains("//")) {
+        "${prefix}return (\n$lastRaw\n);"
+    } else {
+        "${prefix}return ($lastRaw);"
+    }
 }
 
 /**
