@@ -196,14 +196,13 @@ void main() {
     @Volatile
     private var cachedVirtualDisplayPreservesAlpha: Boolean? = null
 
-    internal fun createOesTextureId(nearestFilter: Boolean = false): Int {
+    private fun createOesTextureId(): Int {
         val ids = IntArray(1)
         GLES20.glGenTextures(1, ids, 0)
         val texId = ids[0]
-        val filter = if (nearestFilter) GLES20.GL_NEAREST else GLES20.GL_LINEAR
         GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, texId)
-        GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MIN_FILTER, filter)
-        GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MAG_FILTER, filter)
+        GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
+        GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
         GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
         GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
         GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, 0)
@@ -434,11 +433,8 @@ void main() {
                 private var prefetchLatch: CountDownLatch? = null
                 private var prefetchError: AtomicReference<Throwable?>? = null
                 private var prefetchUnchanged: Boolean = false
-                private var remotePool: StudioRemoteRenderPool? = null
                 private var activeOesTexId: Int = oesTexId
                 private var activeStMatrix: FloatArray = stMatrix
-                private var remoteBatchStart: Int = Int.MIN_VALUE
-                private var remoteSlotIdx: Int = -1
                 private var currentVideoFx: String = ""
                 private var batchVideoFx: List<String> = emptyList()
                 private var prefetchedVideoFx: List<String> = emptyList()
@@ -475,38 +471,6 @@ void main() {
                     am?.getMemoryInfo(info)
                     info.availMem
                 }.getOrDefault(-1L)
-
-                private fun createRemotePoolIfWorthIt(ctx: Context, cwd: String?): StudioRemoteRenderPool? {
-                    if (!atlasLayout.isTiled) return null
-                    if (staticSinglePaint || useBitmapAlphaOverlay) return null
-                    if (!StudioRemoteRenderPool.crossProcessSupported()) return null
-                    if (effectiveTotalFrames < 48) return null
-                    if (StudioTileAtlas.htmlIsAtlasIneligible(html)) return null
-                    if (StudioTileAtlas.htmlWebGlMaxTiles(html) <= 1) return null
-                    val heavy = StudioTileAtlas.htmlIsHeavyDom(html)
-                    val workers = if (heavy || effectiveTotalFrames < 240) 1 else 2
-                    val pool = StudioRemoteRenderPool(
-                        appContext = ctx,
-                        html = html,
-                        baseDir = baseDir,
-                        capturedCwd = cwd,
-                        layout = atlasLayout,
-                        authoredW = authoredWidth,
-                        authoredH = authoredHeight,
-                        fps = safeFps,
-                        timeOffsetMs = timeOffsetMs,
-                        bgColorArgb = bgColorArgb,
-                        transparent = transparentBackground,
-                        workerCount = workers,
-                        videoNaturalJson = videoNaturalJson,
-                    )
-                    val ok = runCatching { pool.initializeOnGlThread() }.getOrDefault(false)
-                    if (!ok) {
-                        runCatching { pool.releaseOnGlThread() }
-                        return null
-                    }
-                    return pool
-                }
 
                 private fun disableAtlasLayout() {
                     if (atlasLayout.isTiled) {
@@ -545,7 +509,6 @@ void main() {
                         }
                         surfaceTexture.setDefaultBufferSize(atlasLayout.atlasW, atlasLayout.atlasH)
                         initOffscreenWebView(appContext, atlasLayout.atlasW, atlasLayout.atlasH)
-                        remotePool = createRemotePoolIfWorthIt(appContext, capturedCwd)
                     } else {
                         surfaceTexture.setDefaultBufferSize(atlasLayout.atlasW, atlasLayout.atlasH)
                     }
@@ -1593,70 +1556,17 @@ void main() {
                             (presentationTimeUs.toDouble() / 1_000_000.0) * safeFps.toDouble(),
                         ).toInt().coerceAtLeast(0)
                         val batchStart = (frameIndex / atlasLayout.batchSize) * atlasLayout.batchSize
-                        val batchIndex = batchStart / atlasLayout.batchSize
-                        val pool = remotePool
-                        val owner = if (pool != null && pool.isActive()) pool.ownerOf(batchIndex) else 0
-                        var servedByRemote = false
                         try {
-                            if (owner > 0 && pool != null) {
-                                val slotIdx = owner - 1
-                                if (remoteBatchStart != batchStart || remoteSlotIdx != slotIdx) {
-                                    if (!pool.isPending(slotIdx, batchIndex)) {
-                                        pool.startRender(slotIdx, batchIndex, batchStart)
-                                    }
-                                    val ok = pool.awaitRender(slotIdx, batchIndex, 8000L)
-                                    if (ok) {
-                                        remoteBatchStart = batchStart
-                                        remoteSlotIdx = slotIdx
-                                        activeOesTexId = pool.slotOesTexId(slotIdx)
-                                        pool.slotStMatrix(slotIdx)?.let { activeStMatrix = it }
-                                        loadedBatchStartFrame = batchStart
-                                        servedByRemote = true
-                                        frameFxPayload = pool.slotVideoFx(slotIdx)?.split(';')?.getOrNull(frameIndex - batchStart).orEmpty()
-                                        val nextStart = batchStart + atlasLayout.batchSize
-                                        val nextIdx = nextStart / atlasLayout.batchSize
-                                        val nextOwner = pool.ownerOf(nextIdx)
-                                        if (nextOwner > 0) {
-                                            pool.startRender(nextOwner - 1, nextIdx, nextStart)
-                                        } else {
-                                            kickBatchPrefetch(nextStart)
-                                        }
-                                    }
-                                } else {
-                                    activeOesTexId = pool.slotOesTexId(slotIdx)
-                                    pool.slotStMatrix(slotIdx)?.let { activeStMatrix = it }
-                                    servedByRemote = true
-                                    frameFxPayload = pool.slotVideoFx(slotIdx)?.split(';')?.getOrNull(frameIndex - batchStart).orEmpty()
+                            if (batchStart != loadedBatchStartFrame) {
+                                val usedPrefetch = awaitBatchPrefetchOrFallback(batchStart)
+                                if (!usedPrefetch) {
+                                    waitJsBatch(batchStart, atlasLayout.batchSize)
                                 }
-                            }
-                            if (!servedByRemote) {
-                                val wasRemote = remoteBatchStart != Int.MIN_VALUE || remoteSlotIdx != -1
-                                if (wasRemote) {
-                                    remoteBatchStart = Int.MIN_VALUE
-                                    remoteSlotIdx = -1
-                                    loadedBatchStartFrame = Int.MIN_VALUE
                                 }
-                                activeOesTexId = oesTexId
-                                activeStMatrix = stMatrix
-                                if (batchStart != loadedBatchStartFrame) {
-                                    val usedPrefetch = awaitBatchPrefetchOrFallback(batchStart)
-                                    if (!usedPrefetch) {
-                                        waitJsBatch(batchStart, atlasLayout.batchSize)
-                                    }
-                                    loadedBatchStartFrame = batchStart
-                                    val nextStart = batchStart + atlasLayout.batchSize
-                                    val nextIdx = nextStart / atlasLayout.batchSize
-                                    val nextOwner = if (pool != null && pool.isActive()) pool.ownerOf(nextIdx) else 0
-                                    if (nextOwner > 0 && pool != null) {
-                                        pool.startRender(nextOwner - 1, nextIdx, nextStart)
-                                    } else {
-                                        kickBatchPrefetch(nextStart)
-                                    }
-                                }
+                                loadedBatchStartFrame = batchStart
+                                kickBatchPrefetch(batchStart + atlasLayout.batchSize)
                             }
-                            if (!servedByRemote) {
-                                frameFxPayload = batchVideoFx.getOrNull(frameIndex - batchStart).orEmpty()
-                            }
+                            frameFxPayload = batchVideoFx.getOrNull(frameIndex - batchStart).orEmpty()
                             currentTileBounds = StudioTileAtlas.computeTileUvBounds(
                                 atlasLayout,
                                 frameIndex - batchStart,
@@ -1665,14 +1575,10 @@ void main() {
                             // Atlas batch failed: degrade to per-frame seek on the same host page
                             // (host __piStudioSeek seeks every iframe to the same time, tile 0 is correct).
                             atlasBroken = true
-                            activeOesTexId = oesTexId
-                            activeStMatrix = stMatrix
                             waitJsFrame(globalMs)
                             currentTileBounds = StudioTileAtlas.computeTileUvBounds(atlasLayout, 0)
                         }
                     } else {
-                        activeOesTexId = oesTexId
-                        activeStMatrix = stMatrix
                         currentTileBounds = if (atlasLayout.isTiled) {
                             StudioTileAtlas.computeTileUvBounds(atlasLayout, 0)
                         } else {
@@ -1703,9 +1609,9 @@ void main() {
                     try {
                         program.use()
                         program.setSamplerTexIdUniform("uTexSampler", inputTexId, 0)
-                        program.setSamplerTexIdUniform("uOverlaySampler", activeOesTexId, 1)
+                        program.setSamplerTexIdUniform("uOverlaySampler", oesTexId, 1)
                         program.setSamplerTexIdUniform("uOverlay2dSampler", overlay2dTexId, 2)
-                        program.setFloatsUniform("uOverlayMatrix", activeStMatrix)
+                        program.setFloatsUniform("uOverlayMatrix", stMatrix)
                         program.setFloatsUniform("uTileBounds", currentTileBounds)
                         program.setFloatUniform("uOverlayAlpha", alpha)
                         program.setFloatUniform("uUse2dOverlay", if (useBitmapAlphaOverlay) 1f else 0f)
@@ -1735,8 +1641,6 @@ void main() {
 
                 override fun release() {
                     super.release()
-                    runCatching { remotePool?.releaseOnGlThread() }
-                    remotePool = null
                     releaseWebViewOnMain()
                     runCatching { surfaceTexture.setOnFrameAvailableListener(null) }
                     runCatching { oesCallbackThread.quitSafely() }
