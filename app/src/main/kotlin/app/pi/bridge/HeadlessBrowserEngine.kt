@@ -81,6 +81,7 @@ object HeadlessBrowserEngine {
     @Volatile internal var touchToTakeoverEnabled: Boolean = true
     @Volatile internal var currentSearchEngine: BrowserSearchEngine = BrowserSearchEngine.Bing
     @Volatile internal var lastAgentActionMs: Long = 0L
+    @Volatile internal var suppressVisualOverlayForCapture: Boolean = false
     @Volatile internal var latestVisualEvent: BrowserAgentVisualEvent? = null
     @Volatile internal var pendingUserRequestHolder: PendingUserRequestHolder? = null
     @Volatile internal var pendingPermissionHolder: PendingPermissionHolder? = null
@@ -272,6 +273,12 @@ object HeadlessBrowserEngine {
             runCatching { holder.callback.onCustomViewHidden() }
             publishUiState()
         }
+    }
+
+    internal fun clearDomFullscreenOnMain(session: BrowserSession) {
+        if (session.destroyed || session.renderProcessGone) return
+        val js = "(() => { try { if (document.fullscreenElement || document.webkitFullscreenElement) { const fn = document.exitFullscreen || document.webkitExitFullscreen; if (fn) Promise.resolve(fn.call(document)).catch(() => {}); } } catch (_) {} })();"
+        runCatching { session.webView.evaluateJavascript(js, null) }
     }
 
     fun resolvePermissionPrompt(promptId: String, grant: Boolean) {
@@ -576,11 +583,17 @@ object HeadlessBrowserEngine {
      * pauses AI into takeover mode so user gestures never fight automated actions.
      */
     fun onUserTouchWebView(sessionId: String): Boolean {
-        if (!touchToTakeoverEnabled || userTakeover || pendingUserRequestHolder != null) return false
         val s = sessions[sessionId] ?: return false
-        val aiActiveNow = s.activeActionLabel != null ||
-            (lastAgentActionMs > 0L && System.currentTimeMillis() - lastAgentActionMs < 8_000L && !s.userOpened)
-        if (!aiActiveNow) return false
+        val shouldPause = shouldTriggerTouchTakeover(
+            touchToTakeoverEnabled = touchToTakeoverEnabled,
+            userTakeover = userTakeover,
+            hasPendingUserRequest = pendingUserRequestHolder != null,
+            sessionActiveActionLabel = s.activeActionLabel,
+            sessionLastAgentActionMs = s.lastAgentActionMs,
+            sessionUserOpened = s.userOpened,
+            nowMs = System.currentTimeMillis(),
+        )
+        if (!shouldPause) return false
         setTakeoverState(true)
         publishUiState()
         return true
@@ -807,6 +820,10 @@ object HeadlessBrowserEngine {
             resumeSessionOnMain(s)
             val nextDesktop = !s.desktopMode
             s.desktopMode = nextDesktop
+            s.lastViewportOverrideNavSeq.set(-1L)
+            val targetW = if (nextDesktop) DEFAULT_DESKTOP_VIEWPORT_WIDTH else DEFAULT_MOBILE_VIEWPORT_WIDTH
+            val targetH = if (nextDesktop) DEFAULT_DESKTOP_VIEWPORT_HEIGHT else DEFAULT_MOBILE_VIEWPORT_HEIGHT
+            resizeSessionViewportOnMain(s, targetW, targetH)
             val defaultUa = runCatching { WebSettings.getDefaultUserAgent(appContext) }.getOrNull()
             s.webView.settings.apply {
                 userAgentString = if (nextDesktop) {
@@ -815,8 +832,8 @@ object HeadlessBrowserEngine {
                     buildMobileUserAgent(defaultUa) ?: defaultUa ?: userAgentString
                 }
                 applyClientHints(this, nextDesktop, defaultUa)
-                useWideViewPort = true
-                loadWithOverviewMode = true
+                useWideViewPort = s.isHeaded || !nextDesktop
+                loadWithOverviewMode = s.isHeaded || !nextDesktop
             }
             // Hot-reinstall document_start runtime init script so navigator.platform & maxTouchPoints match immediately.
             reinstallRuntimeInitScriptOnMain(s)
@@ -941,7 +958,10 @@ object HeadlessBrowserEngine {
                 return true
             }
 
-            override fun onSurfaceTextureUpdated(surface: android.graphics.SurfaceTexture) = Unit
+            override fun onSurfaceTextureUpdated(surface: android.graphics.SurfaceTexture) {
+                s.watchMirrorFrameSeq.incrementAndGet()
+                s.watchMirrorFrameWaitLatch.getAndSet(null)?.countDown()
+            }
         }
         if (textureView.isAvailable) {
             textureView.surfaceTexture?.let { bindSurface(it) }
@@ -976,11 +996,11 @@ object HeadlessBrowserEngine {
      * Re-evaluates the headed desktop viewport scale after an interactive container resize or
      * Floating <-> FullScreen toggle.
      */
-    fun refreshHeadedViewport(sessionId: String) {
+    fun refreshHeadedViewport(sessionId: String, force: Boolean = false) {
         val s = sessions[sessionId] ?: return
         mainHandler.post {
-            if (!s.destroyed && !s.renderProcessGone && s.isHeaded && s.desktopMode) {
-                applyHeadedViewportOverrideOnMain(s)
+            if (!s.destroyed && !s.renderProcessGone && s.isHeaded) {
+                applyHeadedViewportOverrideOnMain(s, force = force)
             }
         }
     }
@@ -1004,7 +1024,11 @@ object HeadlessBrowserEngine {
         }
         cancelIdleFreeze(s)
         resumeSessionOnMain(s)
+        val wasHeaded = s.isHeaded
         val wv = s.webView
+        // Defensive cleanup: if the page entered DOM fullscreen while offscreen/watch-mirror,
+        // exit DOM fullscreen before mounting headed so the WebView never paints a black frame.
+        clearDomFullscreenOnMain(s)
         (wv.parent as? ViewGroup)?.removeView(wv)
         runCatching { s.presentation?.hide() }
         s.contextWrapper.baseContext = activity
@@ -1025,7 +1049,9 @@ object HeadlessBrowserEngine {
             loadWithOverviewMode = true
             applyClientHints(this, s.desktopMode, defaultUa)
         }
-        wv.setInitialScale(0)
+        if (!wasHeaded) {
+            wv.setInitialScale(0)
+        }
         applySessionAudioMuteOnMain(s, s.userManuallyMuted)
         wv.isFocusable = true
         wv.isFocusableInTouchMode = true
@@ -1058,9 +1084,7 @@ object HeadlessBrowserEngine {
                 wv.requestFocusFromTouch()
             }
         }
-        if (s.desktopMode) {
-            applyHeadedViewportOverrideOnMain(s)
-        }
+        applyHeadedViewportOverrideOnMain(s)
         syncNavFlagsOnMain(s)
     }
 
@@ -1073,11 +1097,16 @@ object HeadlessBrowserEngine {
         if (s.destroyed || s.renderProcessGone) return
         val currentHost = s.attachedHostContainer?.get()
         if (host != null && currentHost != null && currentHost !== host) return
+        if (fullScreenCustomViewHolder?.sessionId == s.id) {
+            exitFullScreenVideo()
+        }
         val wv = s.webView
+        clearDomFullscreenOnMain(s)
         wv.setOnTouchListener(null)
         if (s.desktopMode) {
             restoreHeadedViewportOverrideOnMain(s)
         }
+        s.lastViewportOverrideNavSeq.set(-1L)
         runCatching {
             val imm = wv.context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
             imm?.hideSoftInputFromWindow(wv.windowToken, 0)
@@ -1093,8 +1122,10 @@ object HeadlessBrowserEngine {
         wv.settings.apply {
             setSupportZoom(false)
             builtInZoomControls = false
-            useWideViewPort = false
-            loadWithOverviewMode = false
+            // Keep headless desktop at useWideViewPort=false (fixed 1280x800 AI coords),
+            // while keeping mobile sessions at useWideViewPort=true without mode-flip reflows.
+            useWideViewPort = !s.desktopMode
+            loadWithOverviewMode = !s.desktopMode
         }
         val stillVisible = s.watchMirrorActive || s.watchMirrorSurface != null
         applySessionAudioMuteOnMain(s, if (stillVisible) s.userManuallyMuted else true)

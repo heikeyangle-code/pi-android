@@ -411,8 +411,7 @@ internal fun FullScreenBrowserOverlay(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .align(Alignment.TopCenter)
-                        .background(MaterialTheme.colorScheme.surface),
+                        .align(Alignment.TopCenter),
                 ) {
                     // Find-in-Page bar
                     BrowserFindInPageBar(

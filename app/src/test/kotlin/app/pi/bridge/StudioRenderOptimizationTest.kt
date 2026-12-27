@@ -397,7 +397,7 @@ class StudioRenderOptimizationTest {
 
     @Test
     fun `clock shim merges body transform for tiled stamp, strips inline video opacity, and walks parentElement`() {
-        val html = "<html><body><div class="vw"><video id="v1"></video></div></body></html>"
+        val html = "<html><body><div class=\"vw\"><video id=\"v1\"></video></div></body></html>"
         val tiled1to1 = StudioGpuEffects.injectDeterministicClockShim(
             html = html,
             authoredW = 1920,

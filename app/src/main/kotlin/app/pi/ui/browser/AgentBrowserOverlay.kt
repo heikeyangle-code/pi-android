@@ -13,7 +13,9 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
@@ -215,13 +217,6 @@ private fun ActiveBrowserOverlay(
         }
     }
 
-    LaunchedEffect(activeTab?.id, uiState.overlayMode, floatingWidthDp, floatingHeightDp, useWatchMirror) {
-        val tabId = activeTab?.id ?: return@LaunchedEffect
-        if (!useWatchMirror) {
-            delay(150L)
-            HeadlessBrowserEngine.refreshHeadedViewport(tabId)
-        }
-    }
 
     LaunchedEffect(activeTab?.id) {
         if (findOpen) {
@@ -553,11 +548,9 @@ private fun BrowserWatchMirrorSlot(
             modifier = Modifier
                 .fillMaxSize()
                 .background(MaterialTheme.colorScheme.surfaceContainerLowest)
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                    onClick = { currentOnTap() },
-                ),
+                .pointerInput(sessionId) {
+                    detectTapGestures(onTap = { currentOnTap() })
+                },
             contentAlignment = Alignment.Center,
         ) {
             Box(modifier = Modifier.aspectRatio(aspect)) {
@@ -576,13 +569,18 @@ private fun BrowserWatchMirrorSlot(
                     .align(Alignment.BottomEnd)
                     .padding(8.dp)
                     .clip(RoundedCornerShape(999.dp))
-                    .background(Color.Black.copy(alpha = 0.56f))
-                    .padding(horizontal = 8.dp, vertical = 3.dp),
+                    .background(Color.Black.copy(alpha = 0.64f))
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = { currentOnTap() },
+                    )
+                    .padding(horizontal = 10.dp, vertical = 5.dp),
             ) {
                 Text(
                     text = tr("观战 · 点击接管", "Watching · Tap to control"),
-                    style = PiType.label.copy(fontSize = 10.sp),
-                    color = Color.White.copy(alpha = 0.92f),
+                    style = PiType.label.copy(fontSize = 11.sp),
+                    color = Color.White.copy(alpha = 0.95f),
                     maxLines = 1,
                 )
             }

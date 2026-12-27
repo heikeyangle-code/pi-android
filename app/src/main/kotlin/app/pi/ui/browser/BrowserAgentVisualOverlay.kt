@@ -88,6 +88,7 @@ internal fun BrowserAgentVisualOverlay(
     sessionId: String,
     modifier: Modifier = Modifier,
 ) {
+    if (uiState.suppressVisualOverlayForCapture) return
     val palette = PiTheme.palette
     val density = LocalDensity.current
     val event = uiState.agentVisualEvent?.takeIf { it.sessionId == sessionId }
