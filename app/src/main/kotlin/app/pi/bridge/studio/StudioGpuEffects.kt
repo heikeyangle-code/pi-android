@@ -784,6 +784,7 @@ void main() {
                     android.opengl.Matrix.setIdentityM(this, 0)
                 }
                 private val frameAvailable = AtomicBoolean(false)
+                private val pendingFrameCount = AtomicInteger(0)
                 @Suppress("PLATFORM_CLASS_MAPPED_TO_KOTLIN")
                 private val frameLock = Object()
                 private val bitmapLock = Any()
@@ -843,6 +844,7 @@ void main() {
                     surfaceTexture.setOnFrameAvailableListener(
                         {
                             synchronized(frameLock) {
+                                pendingFrameCount.incrementAndGet()
                                 frameAvailable.set(true)
                                 frameLock.notifyAll()
                             }
@@ -1710,6 +1712,39 @@ void main() {
                 }
 
                 /**
+                 * Waits for Chromium's LayerTreeHost to finish TileManager GPU rasterization and
+                 * activate the pending tree across all same-origin tile iframes before latching
+                 * SurfaceTexture. Prevents half-rastered tile cuts (checkerboarded photos) and
+                 * mixed old/new scene tiles that would otherwise slip past the SolidColorDrawQuad
+                 * verification stamp. Intentionally omits wv.invalidate() to avoid premature draws.
+                 */
+                private fun awaitAtlasVisualStateCommit(wv: WebView, onDone: () -> Unit) {
+                    if (released.get() || renderProcessDead.get()) {
+                        onDone()
+                        return
+                    }
+                    val completed = AtomicBoolean(false)
+                    fun finish() {
+                        if (completed.compareAndSet(false, true)) {
+                            onDone()
+                        }
+                    }
+                    postMainDelayed(350L) { finish() }
+                    try {
+                        wv.postVisualStateCallback(
+                            visualStateSeq.incrementAndGet(),
+                            object : WebView.VisualStateCallback() {
+                                override fun onComplete(requestId: Long) {
+                                    finish()
+                                }
+                            },
+                        )
+                    } catch (_: Throwable) {
+                        finish()
+                    }
+                }
+
+                /**
                  * Depth-1 batch prefetch: after latching the current batch frame we issue the next
                  * batch's JS seek with a fresh monotonic [atlasBatchSeq] while the GL thread draws
                  * the current batch's tiles from the already-latched OES texture. Each prefetch owns
@@ -1760,7 +1795,7 @@ void main() {
                                 return@evaluateJavascript
                             }
                             if (status != 2) {
-                                job.latch.countDown()
+                                awaitAtlasVisualStateCommit(wv) { job.latch.countDown() }
                                 return@evaluateJavascript
                             }
                             var tries = 0
@@ -1784,7 +1819,7 @@ void main() {
                                         if (doneDir.videoBatchPayload != null) {
                                             job.videoFx.set(doneDir.videoBatchPayload.split(';'))
                                         }
-                                        job.latch.countDown()
+                                        awaitAtlasVisualStateCommit(wv) { job.latch.countDown() }
                                     } else {
                                         postMainDelayed(4L) { pollAsync() }
                                     }
@@ -1823,18 +1858,21 @@ void main() {
                     var nudgedInvalidate = false
                     var nudgedForceStamp = false
                     while (!released.get() && !renderProcessDead.get()) {
-                        var got = false
+                        var toDrain = 0
                         synchronized(frameLock) {
                             if (frameAvailable.get()) {
                                 frameAvailable.set(false)
-                                got = true
+                                toDrain = pendingFrameCount.getAndSet(0).coerceIn(1, 4)
                             }
                         }
-                        if (got) {
-                            val latched = runCatching {
-                                surfaceTexture.updateTexImage()
-                                surfaceTexture.getTransformMatrix(stMatrix)
-                            }.isSuccess
+                        if (toDrain > 0) {
+                            var latched = false
+                            for (step in 0 until toDrain) {
+                                latched = runCatching {
+                                    surfaceTexture.updateTexImage()
+                                    surfaceTexture.getTransformMatrix(stMatrix)
+                                }.isSuccess
+                            }
                             if (latched && verifyAllTileStamps(expectedSeq)) {
                                 hasRenderedOverlayFrame = true
                                 return true
@@ -1924,7 +1962,7 @@ void main() {
                                 return@evaluateJavascript
                             }
                             if (status != 2) {
-                                jsLatch.countDown()
+                                awaitAtlasVisualStateCommit(wv) { jsLatch.countDown() }
                                 return@evaluateJavascript
                             }
                             var tries = 0
@@ -1953,7 +1991,7 @@ void main() {
                                         if (doneDir.videoBatchPayload != null) {
                                             batchVideoFxRef.set(doneDir.videoBatchPayload.split(';'))
                                         }
-                                        jsLatch.countDown()
+                                        awaitAtlasVisualStateCommit(wv) { jsLatch.countDown() }
                                     } else {
                                         postMainDelayed(4L) { pollAsync() }
                                     }
