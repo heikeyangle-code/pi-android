@@ -1218,6 +1218,7 @@ internal object StudioMedia3Pipeline {
 
                     val holder = ProgressHolder()
                     val pureHtmlWithAudio = ir.videoClips.isEmpty() && !container.isAudioOnly && hasAudio
+                    val seqCount = composition.sequences.size.coerceAtLeast(1)
                     val poller = object : Runnable {
                         override fun run() {
                             if (doneLatch.count == 0L || cancelled.get()) return
@@ -1225,11 +1226,14 @@ internal object StudioMedia3Pipeline {
                             if (state == Transformer.PROGRESS_STATE_AVAILABLE) {
                                 // Media3 averages progress across sequences. For pure-HTML renders the
                                 // video sequence is a single blank PNG image whose ImageAssetLoader
-                                // reports ~100 immediately, while the audio sequence runs 0..100, so the
-                                // raw average starts at ~50 (visible as a 5% -> 50% jump). Re-map [50..100]
-                                // back to [0..100] so progress is linear from the start.
-                                val rawPct = if (pureHtmlWithAudio) {
-                                    ((holder.progress - 50) * 2).coerceIn(0, 100)
+                                // reports ~100 immediately, while the remaining (seqCount - 1) audio
+                                // sequences run 0..100, so raw progress starts at 100/seqCount.
+                                // Re-map [basePct..100] linearly back to [0..100].
+                                val rawPct = if (pureHtmlWithAudio && seqCount >= 2) {
+                                    val basePct = 100.0 / seqCount.toDouble()
+                                    (((holder.progress.toDouble() - basePct) * 100.0) / (100.0 - basePct))
+                                        .roundToInt()
+                                        .coerceIn(0, 100)
                                 } else {
                                     holder.progress
                                 }

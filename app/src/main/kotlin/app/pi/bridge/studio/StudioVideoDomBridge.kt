@@ -48,6 +48,11 @@ internal object StudioVideoDomBridge {
         """(?:\bvideo\b|video-wrap|video-box|video-container|video-stage|\.vw\b)[^\{]*\{[^}]*\b(?:transform|translate|rotate|scale|filter|clip-path|border-radius|perspective|backface-visibility|mix-blend-mode|mask-image|-webkit-mask-image|opacity)\s*:""",
         RegexOption.IGNORE_CASE,
     )
+    private val STYLE_RULE_REGEX = Regex("""([^{}@]+)\{([^{}]*)\}""")
+    private val CSS_VIDEO_EFFECT_PROP_REGEX = Regex(
+        """\b(?:transform|translate|rotate|scale|filter|clip-path|border-radius|perspective|backface-visibility|mix-blend-mode|mask-image|-webkit-mask-image|opacity|animation(?:-name)?|transition)\s*:""",
+        RegexOption.IGNORE_CASE,
+    )
 
     private val filterCacheLock = Any()
     private val filterCache = object : LinkedHashMap<String, CompiledCssFilter>(32, 0.75f, true) {
@@ -419,6 +424,7 @@ internal object StudioVideoDomBridge {
         val parts = raw.split('~', limit = 8)
         val hToken = parts.getOrNull(0)?.trim().orEmpty()
         var forwardDet = 1.0
+        var singularMatrix = false
         var inv0 = 1.0; var inv1 = 0.0; var inv2 = 0.0
         var inv3 = 0.0; var inv4 = 1.0; var inv5 = 0.0
         var inv6 = 0.0; var inv7 = 0.0; var inv8 = 1.0
@@ -461,6 +467,9 @@ internal object StudioVideoDomBridge {
                     inv6 *= nw; inv7 *= nw; inv8 *= nw
                 }
             } else {
+                // Degenerate/collapsed transform (e.g. scale(0), scaleY(0), rotateY(90deg)):
+                // must render invisible instead of flashing full-screen at identity!
+                singularMatrix = true
                 inv0 = 1.0; inv1 = 0.0; inv2 = 0.0
                 inv3 = 0.0; inv4 = 1.0; inv5 = 0.0
                 inv6 = 0.0; inv7 = 0.0; inv8 = 1.0
@@ -471,8 +480,8 @@ internal object StudioVideoDomBridge {
         val backfaceHidden = opRaw.endsWith("b")
         val opStr = if (backfaceHidden) opRaw.dropLast(1) else opRaw
         var opacity = parseFloatSafe(opStr, 1f).coerceIn(0f, 1f)
-        // Exact 3D backface-visibility: hidden check via forward homography Jacobian orientation.
-        if (backfaceHidden && forwardDet <= 1e-10) {
+        // Exact 3D backface-visibility: hidden check and collapsed/singular matrix hide.
+        if (singularMatrix || (backfaceHidden && forwardDet <= 1e-10)) {
             opacity = 0f
         }
 
@@ -660,12 +669,19 @@ internal object StudioVideoDomBridge {
         val doc = parsedDoc ?: runCatching { Jsoup.parse(html) }.getOrNull() ?: return false
         val videos = doc.select("video")
         if (videos.isEmpty()) return false
+        val chainTokens = HashSet<String>()
         for (v in videos) {
             var cur = v
             while (true) {
                 val tag = cur.tagName().lowercase(Locale.US)
                 if (tag == "html" || tag == "body") break
                 if (hasInlineVideoVisualStyling(cur.attr("style"))) return true
+                val id = cur.id().trim()
+                if (id.isNotEmpty()) chainTokens.add("#$id".lowercase(Locale.US))
+                for (cls in cur.classNames()) {
+                    val trimmedCls = cls.trim()
+                    if (trimmedCls.isNotEmpty()) chainTokens.add(".$trimmedCls".lowercase(Locale.US))
+                }
                 cur = cur.parent() ?: break
             }
         }
@@ -674,6 +690,21 @@ internal object StudioVideoDomBridge {
             val css = st.data().replace(Regex("""/\*[\s\S]*?\*/"""), "")
             if (STYLE_BLOCK_VIDEO_EFFECT_REGEX.containsMatchIn(css)) {
                 return true
+            }
+            if (chainTokens.isNotEmpty()) {
+                for (m in STYLE_RULE_REGEX.findAll(css)) {
+                    val sel = m.groupValues[1].lowercase(Locale.US)
+                    val body = m.groupValues[2]
+                    if (!CSS_VIDEO_EFFECT_PROP_REGEX.containsMatchIn(body)) continue
+                    if (chainTokens.any { tok ->
+                        val idx = sel.indexOf(tok)
+                        if (idx < 0) return@any false
+                        val after = idx + tok.length
+                        after >= sel.length || !(sel[after].isLetterOrDigit() || sel[after] == '-' || sel[after] == '_')
+                    }) {
+                        return true
+                    }
+                }
             }
         }
         return false

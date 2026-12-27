@@ -175,7 +175,8 @@ class StudioRenderOptimizationTest {
         assertEquals(2, lPortrait.cols)
         assertEquals(2, lPortrait.rows)
 
-        // Transparent 720x1280 portrait (real-footage overlay): 3x3 = 2160x3852 = 8.32M px fits.
+        // Transparent 720x1280 portrait (real-footage overlay): capped at 2x2 (4 tiles, 1440x2568)
+        // to avoid 4K transparent SurfaceFlinger + 9-iframe thermal throttling alongside video decode/encode.
         val lPortrait720 = StudioTileAtlas.selectAtlasLayout(
             tileW = 720,
             tileH = 1280,
@@ -185,9 +186,9 @@ class StudioRenderOptimizationTest {
             transparentBackground = true,
             availableRamBytes = 1L * 1024L * 1024L * 1024L,
         )
-        assertEquals(3, lPortrait720.cols)
-        assertEquals(3, lPortrait720.rows)
-        assertEquals(9, lPortrait720.batchSize)
+        assertEquals(2, lPortrait720.cols)
+        assertEquals(2, lPortrait720.rows)
+        assertEquals(4, lPortrait720.batchSize)
 
         // 4K: no multi-tile layout fits.
         val l4k = StudioTileAtlas.selectAtlasLayout(
@@ -201,7 +202,7 @@ class StudioRenderOptimizationTest {
         )
         assertFalse(l4k.isTiled)
 
-        // Transparent 720p landscape also fits 3x3 (3840x2172 = 8.34M px <= 8.45M budget).
+        // Transparent 720p landscape also caps at 2x2 (2560x1448).
         val lTrans = StudioTileAtlas.selectAtlasLayout(
             tileW = 1280,
             tileH = 720,
@@ -211,9 +212,9 @@ class StudioRenderOptimizationTest {
             transparentBackground = true,
             availableRamBytes = 2L * 1024L * 1024L * 1024L,
         )
-        assertEquals(3, lTrans.cols)
-        assertEquals(3, lTrans.rows)
-        assertEquals(9, lTrans.batchSize)
+        assertEquals(2, lTrans.cols)
+        assertEquals(2, lTrans.rows)
+        assertEquals(4, lTrans.batchSize)
 
         // Heavy DOM (>=16 <img>) gets 2x2 at 1080p regardless of available RAM.
         val heavyHtml = "<html><body>" + "<img src=\"a.jpg\">".repeat(20) + "</body></html>"
@@ -423,10 +424,13 @@ class StudioRenderOptimizationTest {
             atlasTileStampH = StudioTileAtlas.STAMP_HEIGHT_PX,
         )
         assertTrue(tiled1to1.contains("height:1084px!important"))
-        assertTrue(tiled1to1.contains("transform:translateZ(0)!important;"))
+        assertTrue(tiled1to1.contains("contain:layout!important;"))
+        assertFalse(tiled1to1.contains("transform:translateZ(0)!important;"))
         assertTrue(tiled1to1.contains("window.__piSetTileStamp"))
+        assertTrue(tiled1to1.contains("window.__piExtractVideoGpuState = __piExtractVideoGpuState;"))
         assertTrue(tiled1to1.contains("cur = cur.parentElement;"))
         assertTrue(tiled1to1.contains("function isVideoOnlyNode("))
+        assertTrue(tiled1to1.contains("[data-start][data-end]"))
         assertFalse(tiled1to1.contains("me.style.setProperty('opacity', '0'"))
 
         val tiledScaled = StudioGpuEffects.injectDeterministicClockShim(
@@ -439,7 +443,7 @@ class StudioRenderOptimizationTest {
             atlasTileStampH = StudioTileAtlas.STAMP_HEIGHT_PX,
         )
         assertTrue(tiledScaled.contains("height:724px!important"))
-        assertTrue(tiledScaled.contains("transform:translateZ(0) scale("))
+        assertTrue(tiledScaled.contains("contain:layout!important;transform-origin:0 0!important;transform:scale("))
 
         val untiled = StudioGpuEffects.injectDeterministicClockShim(
             html = html,
@@ -451,6 +455,17 @@ class StudioRenderOptimizationTest {
             atlasTileStampH = 0,
         )
         assertTrue(untiled.contains("height:1080px!important"))
-        assertFalse(untiled.contains("transform:translateZ(0)!important;"))
+        assertFalse(untiled.contains("contain:layout!important;"))
+    }
+
+    @Test
+    fun `scoped per-render local asset paths strip session prefix cleanly`() {
+        val scoped = WebViewLocalMediaResponder.classifyLocalPath("/local/__pi_r42/assets/hero.png", null)
+        assertEquals(WebViewLocalMediaResponder.LocalRoute.RelativeAsset("assets/hero.png"), scoped)
+        val plain = WebViewLocalMediaResponder.classifyLocalPath("/local/assets/hero.png", null)
+        assertEquals(WebViewLocalMediaResponder.LocalRoute.RelativeAsset("assets/hero.png"), plain)
+        // Non-numeric prefix must not be stripped.
+        val literal = WebViewLocalMediaResponder.classifyLocalPath("/local/__pi_rabc/hero.png", null)
+        assertEquals(WebViewLocalMediaResponder.LocalRoute.RelativeAsset("__pi_rabc/hero.png"), literal)
     }
 }

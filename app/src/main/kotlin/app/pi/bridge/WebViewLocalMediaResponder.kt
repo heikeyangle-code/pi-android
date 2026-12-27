@@ -207,7 +207,16 @@ internal object WebViewLocalMediaResponder {
             return null
         }
         if (decodedPath.startsWith(LOCAL_ASSET_PREFIX)) {
-            val rel = decodedPath.removePrefix(LOCAL_ASSET_PREFIX).trimStart('/')
+            var rel = decodedPath.removePrefix(LOCAL_ASSET_PREFIX).trimStart('/')
+            // Optional per-render session prefix (`__pi_r<digits>/`) allows tiled atlas iframes
+            // to share Blink's in-process MemoryCache within a render while guaranteeing zero
+            // stale asset reuse across separate renders.
+            if (rel.startsWith("__pi_r")) {
+                val slash = rel.indexOf('/')
+                if (slash > 6 && rel.substring(6, slash).all { it in '0'..'9' }) {
+                    rel = rel.substring(slash + 1).trimStart('/')
+                }
+            }
             return if (rel.isNotEmpty()) LocalRoute.RelativeAsset(rel) else null
         }
         if (decodedPath.startsWith("/") && decodedPath.length > 1) {

@@ -160,6 +160,23 @@ class StudioVideoDomBridgeTest {
 
         val cssStyled = "<html><head><style>.vw { filter: saturate(1.4); }</style></head><body><div class='vw'><video src='a.mp4'></video></div></body></html>"
         assertTrue(StudioVideoDomBridge.hasVideoDomVisualStyling(cssStyled))
+
+        val customClassStyled = "<html><head><style>.hero-card { transform: scale(1.15); }</style></head><body><div class='hero-card'><video src='a.mp4'></video></div></body></html>"
+        assertTrue(StudioVideoDomBridge.hasVideoDomVisualStyling(customClassStyled))
+
+        val keyframeAnimated = "<html><head><style>@keyframes z{from{transform:scale(1)}to{transform:scale(1.2)}} #stage { animation: z 2s; }</style></head><body><div id='stage'><video src='a.mp4'></video></div></body></html>"
+        assertTrue(StudioVideoDomBridge.hasVideoDomVisualStyling(keyframeAnimated))
+
+        val unrelatedClassStyled = "<html><head><style>.caption { transform: translateY(10px); }</style></head><body><video src='a.mp4'></video><div class='caption'>Hi</div></body></html>"
+        assertFalse(StudioVideoDomBridge.hasVideoDomVisualStyling(unrelatedClassStyled))
+    }
+
+    @Test
+    fun `singular homography such as scale(0) or rotateY(90deg) hides video instead of flashing full-screen`() {
+        val scaleZeroPayload = "0,0,0.5,0,0,0.5,0,0,1~1~I~I~~~0~"
+        val st = StudioVideoDomBridge.parseVideoTransformPayload(scaleZeroPayload, 1080)
+        assertEquals(0f, st.opacity, 1e-5f)
+        assertTrue(st.hasTransformOrClip)
     }
 
     @Test

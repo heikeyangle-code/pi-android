@@ -94,9 +94,12 @@ internal object StudioTileAtlas {
             return single
         }
         val heavyDom = htmlIsHeavyDom(html)
-        // 3x3 fits 720p (3840x2172) and 720x1280 portrait (2160x3852 = 8.32M px) inside the
-        // 4096 max dimension and 3840x2200 pixel budget; 1080p/4K still cap at 2x2 via bounds.
-        val canUse3x3 = totalFrames >= 9 &&
+        // 3x3 fits opaque 720p (3840x2172) inside the 4K pixel budget without a concurrent hardware
+        // video decoder. Transparent real-footage overlays cap at 2x2 (4 tiles) so SurfaceFlinger
+        // alpha compositing + 4 iframe reflows stay well below mobile SoC thermal throttling walls
+        // while depth-1 prefetch still hides the single VSync per 4 frames.
+        val canUse3x3 = !transparentBackground &&
+            totalFrames >= 9 &&
             !heavyDom &&
             maxTiles >= 9
         // Static MemAvailable gating is intentionally disabled: Android keeps RAM filled with
@@ -453,6 +456,24 @@ iframe{border:0;display:block;overflow:hidden;margin:0;padding:0;background:$bgC
       return '1' + vfxSuffix;
     }
     return '3' + vfxSuffix;
+  };
+
+  window.__piStudioReadBatchVideoFx = function(){
+    var frames = getFrames();
+    var out = [];
+    var hasAny = false;
+    for (var i = 0; i < frames.length; i++) {
+      var p = '';
+      try {
+        var cw = frames[i].contentWindow;
+        if (cw && typeof cw.__piExtractVideoGpuState === 'function') {
+          p = cw.__piExtractVideoGpuState() || '';
+        }
+      } catch(_){}
+      if (p) hasAny = true;
+      out.push(p);
+    }
+    return hasAny ? out.join(';') : '';
   };
 
   window.__piStudioSeek = function(ms, forceRepaint){

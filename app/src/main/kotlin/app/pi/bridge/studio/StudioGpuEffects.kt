@@ -93,6 +93,149 @@ void main() {
 }
 """
 
+    /**
+     * Tier 0 ultra-light shader (~v0.6.0 register footprint): used for pure HTML frames and
+     * real-footage frames with no active `<video>` CSS effects. Keeps Adreno/Mali GPU occupancy
+     * at maximum and avoids the register pressure of the full video-FX superset shader.
+     */
+    private const val OES_PASSTHROUGH_FRAG_SHADER = """
+#version 100
+#extension GL_OES_EGL_image_external : require
+#ifdef GL_FRAGMENT_PRECISION_HIGH
+precision highp float;
+#else
+precision mediump float;
+#endif
+uniform sampler2D uTexSampler;
+uniform samplerExternalOES uOverlaySampler;
+uniform sampler2D uOverlay2dSampler;
+uniform mat4 uOverlayMatrix;
+uniform float uOverlayAlpha;
+uniform float uUse2dOverlay;
+uniform float uSkipBaseSample;
+uniform vec4 uTileBounds;
+varying vec2 vTexSamplingCoord;
+void main() {
+    vec4 ov;
+    if (uUse2dOverlay > 0.5) {
+        vec2 ovUv2d = vec2(vTexSamplingCoord.x, 1.0 - vTexSamplingCoord.y);
+        ov = texture2D(uOverlay2dSampler, clamp(ovUv2d, 0.0, 1.0));
+    } else {
+        vec2 tileUv = mix(uTileBounds.xy, uTileBounds.zw, vTexSamplingCoord);
+        vec2 ovUv = (uOverlayMatrix * vec4(tileUv, 0.0, 1.0)).xy;
+        ov = texture2D(uOverlaySampler, clamp(ovUv, 0.0, 1.0));
+    }
+    if (uSkipBaseSample > 0.5) {
+        gl_FragColor = vec4(ov.rgb, 1.0);
+        return;
+    }
+    vec4 base = texture2D(uTexSampler, vTexSamplingCoord);
+    float a = clamp(ov.a * uOverlayAlpha, 0.0, 1.0);
+    vec3 premulOv = ov.rgb * uOverlayAlpha;
+    vec3 outRgb = premulOv + base.rgb * (1.0 - a);
+    gl_FragColor = vec4(outRgb, max(base.a, a));
+}
+"""
+
+    /**
+     * Tier 1 fast `<video>` FX shader: handles 3x3 projective homography (transform/scale/rotate/
+     * translate/perspective/object-fit), opacity, screen-space clipRect + 4-corner border-radius,
+     * and 3x4 W3C color filter matrix — without polygon SDF, 12-mode blend, gradient mask, or
+     * multi-tap blur register overhead (~3x lower GPR pressure on mobile TBDR GPUs).
+     */
+    private const val OES_FAST_VIDFX_FRAG_SHADER = """
+#version 100
+#extension GL_OES_EGL_image_external : require
+#ifdef GL_FRAGMENT_PRECISION_HIGH
+precision highp float;
+#else
+precision mediump float;
+#endif
+uniform sampler2D uTexSampler;
+uniform samplerExternalOES uOverlaySampler;
+uniform sampler2D uOverlay2dSampler;
+uniform mat4 uOverlayMatrix;
+uniform float uOverlayAlpha;
+uniform float uUse2dOverlay;
+uniform vec4 uTileBounds;
+uniform vec4 uVideoInvRow0;
+uniform vec4 uVideoInvRow1;
+uniform vec4 uVideoInvRow2;
+uniform vec4 uVideoClipRect;
+uniform vec4 uVideoClipRadii;
+uniform vec4 uVideoColorRow0;
+uniform vec4 uVideoColorRow1;
+uniform vec4 uVideoColorRow2;
+uniform vec4 uVideoTexelAndFlags;
+uniform vec4 uVideoBgAndMeta;
+varying vec2 vTexSamplingCoord;
+
+float sdRoundedBox4(vec2 p, vec2 b, vec4 r) {
+    vec2 rr = (p.x > 0.0) ? r.xy : r.zw;
+    float rad = (p.y > 0.0) ? rr.y : rr.x;
+    rad = min(rad, min(b.x, b.y));
+    vec2 q = abs(p) - b + vec2(rad);
+    return min(max(q.x, q.y), 0.0) + length(max(q, 0.0)) - rad;
+}
+
+void main() {
+    vec4 ov;
+    if (uUse2dOverlay > 0.5) {
+        vec2 ovUv2d = vec2(vTexSamplingCoord.x, 1.0 - vTexSamplingCoord.y);
+        ov = texture2D(uOverlay2dSampler, clamp(ovUv2d, 0.0, 1.0));
+    } else {
+        vec2 tileUv = mix(uTileBounds.xy, uTileBounds.zw, vTexSamplingCoord);
+        vec2 ovUv = (uOverlayMatrix * vec4(tileUv, 0.0, 1.0)).xy;
+        ov = texture2D(uOverlaySampler, clamp(ovUv, 0.0, 1.0));
+    }
+    vec2 domUv = vec2(vTexSamplingCoord.x, 1.0 - vTexSamplingCoord.y);
+    vec3 srcH = vec3(
+        dot(uVideoInvRow0.xyz, vec3(domUv, 1.0)),
+        dot(uVideoInvRow1.xyz, vec3(domUv, 1.0)),
+        dot(uVideoInvRow2.xyz, vec3(domUv, 1.0))
+    );
+    float validW = step(0.0001, srcH.z);
+    vec2 srcDom = srcH.xy / max(srcH.z, 0.0001);
+    float inBounds = validW * step(0.0, srcDom.x) * step(srcDom.x, 1.0)
+                            * step(0.0, srcDom.y) * step(srcDom.y, 1.0);
+    float clipMask = 1.0;
+    if (uVideoTexelAndFlags.z > 0.5) {
+        bool hasClipBox = uVideoClipRect.x > 1e-4 || uVideoClipRect.y > 1e-4 ||
+            uVideoClipRect.z < 0.9999 || uVideoClipRect.w < 0.9999 ||
+            uVideoClipRadii.x > 1e-4 || uVideoClipRadii.y > 1e-4 ||
+            uVideoClipRadii.z > 1e-4 || uVideoClipRadii.w > 1e-4;
+        if (hasClipBox) {
+            float aa = max(uVideoTexelAndFlags.y, 0.0005);
+            float aspect = max(uVideoBgAndMeta.w, 0.05);
+            vec2 cCenter = 0.5 * (uVideoClipRect.xy + uVideoClipRect.zw);
+            vec2 cHalf = 0.5 * (uVideoClipRect.zw - uVideoClipRect.xy);
+            vec2 pScr = vec2((domUv.x - cCenter.x) * aspect, domUv.y - cCenter.y);
+            vec2 bScr = vec2(cHalf.x * aspect, cHalf.y);
+            float dScr = sdRoundedBox4(pScr, bScr, uVideoClipRadii);
+            clipMask = 1.0 - smoothstep(-aa * 0.5, aa * 0.5, dScr);
+        }
+    }
+    float vAlpha = clamp(inBounds * clipMask * uVideoInvRow0.w, 0.0, 1.0);
+    vec3 vcol = uVideoBgAndMeta.rgb;
+    if (vAlpha > 0.001) {
+        vec2 sampleUv = vec2(srcDom.x, 1.0 - srcDom.y);
+        vec3 sampled = texture2D(uTexSampler, sampleUv).rgb;
+        if (uVideoTexelAndFlags.w > 0.5) {
+            sampled = clamp(vec3(
+                dot(uVideoColorRow0.xyz, sampled) + uVideoColorRow0.w,
+                dot(uVideoColorRow1.xyz, sampled) + uVideoColorRow1.w,
+                dot(uVideoColorRow2.xyz, sampled) + uVideoColorRow2.w
+            ), 0.0, 1.0);
+        }
+        vcol = mix(uVideoBgAndMeta.rgb, sampled, vAlpha);
+    }
+    float a = clamp(ov.a * uOverlayAlpha, 0.0, 1.0);
+    vec3 premulOv = ov.rgb * uOverlayAlpha;
+    vec3 outRgb = premulOv + vcol * (1.0 - a);
+    gl_FragColor = vec4(outRgb, 1.0);
+}
+"""
+
     private const val OES_COMPOSITE_FRAG_SHADER = """
 #version 100
 #extension GL_OES_EGL_image_external : require
@@ -223,21 +366,17 @@ vec3 sampleVideoWithBlur(vec2 uv, float blurPx) {
         sum += texture2D(uTexSampler, clamp(uv + vec2(-r.x, -r.y), 0.0, 1.0)).rgb * 0.0625;
         return sum;
     }
-    vec2 rIn = r * 0.45;
-    vec2 rDiag = r * 0.70;
-    vec3 sum = texture2D(uTexSampler, uv).rgb * 0.18;
-    sum += texture2D(uTexSampler, clamp(uv + vec2(rIn.x, 0.0), 0.0, 1.0)).rgb * 0.10;
-    sum += texture2D(uTexSampler, clamp(uv - vec2(rIn.x, 0.0), 0.0, 1.0)).rgb * 0.10;
-    sum += texture2D(uTexSampler, clamp(uv + vec2(0.0, rIn.y), 0.0, 1.0)).rgb * 0.10;
-    sum += texture2D(uTexSampler, clamp(uv - vec2(0.0, rIn.y), 0.0, 1.0)).rgb * 0.10;
-    sum += texture2D(uTexSampler, clamp(uv + vec2(rDiag.x, rDiag.y), 0.0, 1.0)).rgb * 0.065;
-    sum += texture2D(uTexSampler, clamp(uv + vec2(-rDiag.x, rDiag.y), 0.0, 1.0)).rgb * 0.065;
-    sum += texture2D(uTexSampler, clamp(uv + vec2(rDiag.x, -rDiag.y), 0.0, 1.0)).rgb * 0.065;
-    sum += texture2D(uTexSampler, clamp(uv + vec2(-rDiag.x, -rDiag.y), 0.0, 1.0)).rgb * 0.065;
-    sum += texture2D(uTexSampler, clamp(uv + vec2(r.x, 0.0), 0.0, 1.0)).rgb * 0.04;
-    sum += texture2D(uTexSampler, clamp(uv - vec2(r.x, 0.0), 0.0, 1.0)).rgb * 0.04;
-    sum += texture2D(uTexSampler, clamp(uv + vec2(0.0, r.y), 0.0, 1.0)).rgb * 0.04;
-    sum += texture2D(uTexSampler, clamp(uv - vec2(0.0, r.y), 0.0, 1.0)).rgb * 0.04;
+    vec2 rIn = r * 0.50;
+    vec2 rOut = r * 0.90;
+    vec3 sum = texture2D(uTexSampler, uv).rgb * 0.20;
+    sum += texture2D(uTexSampler, clamp(uv + vec2(rIn.x, 0.0), 0.0, 1.0)).rgb * 0.12;
+    sum += texture2D(uTexSampler, clamp(uv - vec2(rIn.x, 0.0), 0.0, 1.0)).rgb * 0.12;
+    sum += texture2D(uTexSampler, clamp(uv + vec2(0.0, rIn.y), 0.0, 1.0)).rgb * 0.12;
+    sum += texture2D(uTexSampler, clamp(uv - vec2(0.0, rIn.y), 0.0, 1.0)).rgb * 0.12;
+    sum += texture2D(uTexSampler, clamp(uv + vec2(rOut.x, rOut.y), 0.0, 1.0)).rgb * 0.08;
+    sum += texture2D(uTexSampler, clamp(uv + vec2(-rOut.x, rOut.y), 0.0, 1.0)).rgb * 0.08;
+    sum += texture2D(uTexSampler, clamp(uv + vec2(rOut.x, -rOut.y), 0.0, 1.0)).rgb * 0.08;
+    sum += texture2D(uTexSampler, clamp(uv + vec2(-rOut.x, -rOut.y), 0.0, 1.0)).rgb * 0.08;
     return sum;
 }
 
@@ -312,9 +451,12 @@ void main() {
 
         float gradMask = 1.0;
         if (uVideoMask0.x > 0.5) {
+            float mAsp = max(uVideoBgAndMeta.w, 0.05);
+            vec2 rd = domUv - uVideoMask0.yz;
+            float rNorm = sqrt((mAsp * mAsp + 1.0) * 0.5);
             float tVal = (uVideoMask0.x < 1.5)
                 ? (dot(domUv - vec2(0.5), uVideoMask0.yz) + 0.5)
-                : length(domUv - uVideoMask0.yz);
+                : (length(vec2(rd.x * mAsp, rd.y)) / rNorm);
             float u = clamp((tVal - uVideoMask0.w) / max(uVideoMask1.x - uVideoMask0.w, 0.0001), 0.0, 1.0);
             gradMask = mix(uVideoMask1.y, uVideoMask1.z, u);
         }
@@ -409,6 +551,8 @@ void main() {
     // false = OEM SurfaceFlinger forces opaque VirtualDisplay -> safe Software Bitmap + Dirty-Band path.
     @Volatile
     private var cachedVirtualDisplayPreservesAlpha: Boolean? = null
+
+    private val renderCacheSessionSeq = AtomicLong(0L)
 
     private fun createOesTextureId(): Int {
         val ids = IntArray(1)
@@ -602,13 +746,25 @@ void main() {
                 // on Looper-less GL threads or competing with UI/WebView work on the main Looper.
                 private val oesCallbackThread = HandlerThread("PiStudioOesCallback").apply { start() }
                 private val oesCallbackHandler = Handler(oesCallbackThread.looper)
-                private val program = GlProgram(VERTEX_SHADER, OES_COMPOSITE_FRAG_SHADER).apply {
-                    setBufferAttribute(
-                        "aFramePosition",
-                        GlUtil.getNormalizedCoordinateBounds(),
-                        GlUtil.HOMOGENEOUS_COORDINATE_VECTOR_SIZE,
-                    )
-                }
+                private fun compileCompositeProgram(fragShader: String): GlProgram =
+                    GlProgram(VERTEX_SHADER, fragShader).apply {
+                        setBufferAttribute(
+                            "aFramePosition",
+                            GlUtil.getNormalizedCoordinateBounds(),
+                            GlUtil.HOMOGENEOUS_COORDINATE_VECTOR_SIZE,
+                        )
+                    }
+
+                private val passthroughProgram = compileCompositeProgram(OES_PASSTHROUGH_FRAG_SHADER)
+                private var fastVidFxProgram: GlProgram? = null
+                private var fullVidFxProgram: GlProgram? = null
+                private var passthroughGlChecked = false
+                private var fastVidFxGlChecked = false
+                private var fullVidFxGlChecked = false
+                private val cacheSessionPrefix =
+                    "${WebViewLocalMediaResponder.LOCAL_ASSET_PREFIX}__pi_r${renderCacheSessionSeq.incrementAndGet()}/"
+                private val sessionTilePath = "${cacheSessionPrefix}index.html"
+                private val sessionHostPath = "${cacheSessionPrefix}__pi_atlas_host.html"
                 private val oesTexId = createOesTextureId()
                 private val overlay2dTexId = create2dTextureId()
                 private val surfaceTexture = SurfaceTexture(oesTexId)
@@ -646,17 +802,20 @@ void main() {
                 private var preparedTileHtml: String = ""
                 private var loadedBatchStartFrame: Int = Int.MIN_VALUE
                 private var effectiveTotalFrames: Int = 0
-                private var prefetchedBatchStart: Int = Int.MIN_VALUE
-                private var prefetchLatch: CountDownLatch? = null
-                private var prefetchError: AtomicReference<Throwable?>? = null
-                private var prefetchUnchanged: Boolean = false
-                private var activeOesTexId: Int = oesTexId
-                private var activeStMatrix: FloatArray = stMatrix
+                private class PrefetchJob(
+                    val batchStart: Int,
+                    val seq: Int,
+                    val latch: CountDownLatch = CountDownLatch(1),
+                    val error: AtomicReference<Throwable?> = AtomicReference(null),
+                    val unchanged: AtomicBoolean = AtomicBoolean(false),
+                    val videoFx: AtomicReference<List<String>> = AtomicReference(emptyList()),
+                )
+
+                @Volatile
+                private var activePrefetch: PrefetchJob? = null
                 private var currentVideoFx: String = ""
                 private var batchVideoFx: List<String> = emptyList()
-                private var prefetchedVideoFx: List<String> = emptyList()
                 private var atlasBatchSeq: Int = 0
-                private var prefetchedBatchSeq: Int = 0
                 private var stampFboId: Int = 0
                 private var stampTexId: Int = 0
                 private var stampTexW: Int = 0
@@ -674,7 +833,7 @@ void main() {
                 private val poly1Buf = FloatArray(4)
                 private val poly2Buf = FloatArray(4)
                 private val poly3Buf = FloatArray(4)
-                private var firstDrawGlChecked = false
+                // (Per-program first-draw GL checks tracked on passthroughGlChecked/fastVidFxGlChecked/fullVidFxGlChecked)
                 private val vidFxState = StudioVideoDomBridge.VideoGpuTransformState.mutableIdentity()
                 private var cachedFxPayload: String = ""
 
@@ -731,8 +890,11 @@ void main() {
                 }
 
                 override fun configure(inputWidth: Int, inputHeight: Int): Size {
-                    renderW = (if (outputWidth > 0) outputWidth else inputWidth).coerceIn(64, 4096)
-                    renderH = (if (outputHeight > 0) outputHeight else inputHeight).coerceIn(64, 4096)
+                    val newW = (if (outputWidth > 0) outputWidth else inputWidth).coerceIn(64, 4096)
+                    val newH = (if (outputHeight > 0) outputHeight else inputHeight).coerceIn(64, 4096)
+                    val dimsChanged = initialized && (newW != renderW || newH != renderH)
+                    renderW = newW
+                    renderH = newH
                     if (!initialized) {
                         initialized = true
                         effectiveTotalFrames = if (totalFrames > 0) {
@@ -759,6 +921,22 @@ void main() {
                         surfaceTexture.setDefaultBufferSize(atlasLayout.atlasW, atlasLayout.atlasH)
                         initOffscreenWebView(appContext, atlasLayout.atlasW, atlasLayout.atlasH)
                     } else {
+                        if (dimsChanged) {
+                            // Mid-stream resolution switch: rebuild stamp/atlas bounds cleanly so
+                            // stale stamp UVs or mismatched tile dimensions never fail verification.
+                            releaseStampVerifier()
+                            if (atlasLayout.isTiled) {
+                                disableAtlasLayout()
+                            } else {
+                                atlasLayout = StudioTileAtlas.AtlasLayout(1, 1, renderW, renderH, stampH = 0)
+                                rebuildTileUvTable()
+                            }
+                            if (useBitmapAlphaOverlay) {
+                                postMainDelayed(0L) {
+                                    webViewRef.get()?.let { sw -> layoutSoftwareWebView(sw, renderW, renderH) }
+                                }
+                            }
+                        }
                         surfaceTexture.setDefaultBufferSize(atlasLayout.atlasW, atlasLayout.atlasH)
                     }
                     return Size(renderW, renderH)
@@ -925,7 +1103,7 @@ void main() {
 
                     fun createConfiguredWebView(hostCtx: Context, software: Boolean): WebView =
                         WebView(hostCtx).apply {
-                            setBackgroundColor(if (transparentBackground) Color.TRANSPARENT else Color.BLACK)
+                            setBackgroundColor(if (transparentBackground) Color.TRANSPARENT else bgColorArgb)
                             settings.javaScriptEnabled = true
                             settings.domStorageEnabled = true
                             settings.mediaPlaybackRequiresUserGesture = false
@@ -936,7 +1114,15 @@ void main() {
                             // (no 980px fallback width, no <meta viewport> clamping to 1920x1080).
                             settings.useWideViewPort = false
                             settings.loadWithOverviewMode = false
-                            settings.cacheMode = WebSettings.LOAD_NO_CACHE
+                            // Tiled atlas loads 4-9 same-origin iframes under a unique per-render
+                            // `/local/__pi_r<seq>/` scope: LOAD_DEFAULT lets all tiles share one
+                            // Blink MemoryCache entry for images/fonts/CSS/JS while guaranteeing
+                            // zero stale asset reuse across separate renders.
+                            settings.cacheMode = if (!software && atlasLayout.isTiled) {
+                                WebSettings.LOAD_DEFAULT
+                            } else {
+                                WebSettings.LOAD_NO_CACHE
+                            }
                             settings.textZoom = 100
                             settings.offscreenPreRaster = true
                             // LAYER_TYPE_NONE on Presentation renders straight to the VirtualDisplay surface
@@ -956,7 +1142,7 @@ void main() {
                                         !useBitmapAlphaOverlay &&
                                         atlasLayout.isTiled &&
                                         reqUrl?.host == WebViewLocalMediaResponder.LOCAL_ASSET_DOMAIN &&
-                                        reqUrl.path == StudioTileAtlas.ATLAS_TILE_PATH
+                                        (reqUrl.path == sessionTilePath || reqUrl.path == StudioTileAtlas.ATLAS_TILE_PATH)
                                     ) {
                                         return WebResourceResponse(
                                             "text/html",
@@ -1059,12 +1245,12 @@ void main() {
                                     videoNaturalJson = videoNaturalJson,
                                     atlasTileStampH = atlasLayout.effectiveStampH,
                                 )
-                                val tileUrl = "https://${WebViewLocalMediaResponder.LOCAL_ASSET_DOMAIN}${StudioTileAtlas.ATLAS_TILE_PATH}"
-                                val hostUrl = "https://${WebViewLocalMediaResponder.LOCAL_ASSET_DOMAIN}${StudioTileAtlas.ATLAS_HOST_PATH}"
+                                val tileUrl = "https://${WebViewLocalMediaResponder.LOCAL_ASSET_DOMAIN}$sessionTilePath"
+                                val hostUrl = "https://${WebViewLocalMediaResponder.LOCAL_ASSET_DOMAIN}$sessionHostPath"
                                 val hostHtml = StudioTileAtlas.buildAtlasHostHtml(
                                     layout = atlasLayout,
                                     tileUrl = tileUrl,
-                                    bgColorArgb = Color.BLACK,
+                                    bgColorArgb = bgColorArgb,
                                     transparentBackground = transparentBackground,
                                 )
                                 targetWv.loadDataWithBaseURL(hostUrl, hostHtml, "text/html", "UTF-8", null)
@@ -1179,9 +1365,17 @@ void main() {
                     if (needsAlphaProbe.get() && loadError.get() == null && !released.get()) {
                         probePageLatch.await(1000, TimeUnit.MILLISECONDS)
                         postMainDelayed(0L) { runCatching { webViewRef.get()?.invalidate() } }
+                        val probeDeadlineMs = android.os.SystemClock.uptimeMillis() + 800L
+                        var nudgedProbe = false
                         synchronized(frameLock) {
-                            if (!frameAvailable.get()) {
-                                frameLock.wait(250)
+                            while (!frameAvailable.get() && !released.get() && !renderProcessDead.get()) {
+                                val rem = probeDeadlineMs - android.os.SystemClock.uptimeMillis()
+                                if (rem <= 0L) break
+                                if (!nudgedProbe && rem <= 700L) {
+                                    nudgedProbe = true
+                                    postMainDelayed(0L) { runCatching { webViewRef.get()?.invalidate() } }
+                                }
+                                frameLock.wait(minOf(rem, 50L))
                             }
                         }
                         val gotFrame = frameAvailable.getAndSet(false)
@@ -1194,7 +1388,11 @@ void main() {
                         } else {
                             false
                         }
-                        cachedVirtualDisplayPreservesAlpha = supportsAlpha
+                        // Only permanently cache when a real OES frame arrived; never let a one-off
+                        // cold-start timeout lock the entire process onto CPU software bitmaps.
+                        if (gotFrame) {
+                            cachedVirtualDisplayPreservesAlpha = supportsAlpha
+                        }
                         probePhase.set(false)
 
                         val loadActualLatch = CountDownLatch(1)
@@ -1228,12 +1426,12 @@ void main() {
                                             videoNaturalJson = videoNaturalJson,
                                             atlasTileStampH = atlasLayout.effectiveStampH,
                                         )
-                                        val tileUrl = "https://${WebViewLocalMediaResponder.LOCAL_ASSET_DOMAIN}${StudioTileAtlas.ATLAS_TILE_PATH}"
-                                        val hostUrl = "https://${WebViewLocalMediaResponder.LOCAL_ASSET_DOMAIN}${StudioTileAtlas.ATLAS_HOST_PATH}"
+                                        val tileUrl = "https://${WebViewLocalMediaResponder.LOCAL_ASSET_DOMAIN}$sessionTilePath"
+                                        val hostUrl = "https://${WebViewLocalMediaResponder.LOCAL_ASSET_DOMAIN}$sessionHostPath"
                                         val hostHtml = StudioTileAtlas.buildAtlasHostHtml(
                                             layout = atlasLayout,
                                             tileUrl = tileUrl,
-                                            bgColorArgb = Color.BLACK,
+                                            bgColorArgb = bgColorArgb,
                                             transparentBackground = transparentBackground,
                                         )
                                         targetWv.loadDataWithBaseURL(hostUrl, hostHtml, "text/html", "UTF-8", null)
@@ -1325,7 +1523,7 @@ void main() {
                         if (transparentBackground) {
                             bmp.eraseColor(Color.TRANSPARENT)
                         } else {
-                            bmp.eraseColor(Color.BLACK)
+                            bmp.eraseColor(bgColorArgb)
                         }
                         val canvas = Canvas(bmp)
                         if (safeTop > 0) {
@@ -1506,35 +1704,25 @@ void main() {
                 }
 
                 private fun clearPrefetch() {
-                    prefetchedBatchStart = Int.MIN_VALUE
-                    prefetchLatch = null
-                    prefetchError = null
-                    prefetchUnchanged = false
-                    prefetchedBatchSeq = 0
-                    prefetchedVideoFx = emptyList()
+                    activePrefetch = null
                 }
 
                 /**
                  * Depth-1 batch prefetch: after latching the current batch frame we issue the next
                  * batch's JS seek with a fresh monotonic [atlasBatchSeq] while the GL thread draws
-                 * the current batch's tiles from the already-latched OES texture. When the next
-                 * batch is needed, [awaitAtlasBatchSeq] verifies every tile's in-band stamp pixel
-                 * so no stale or partially committed frame can ever be latched.
+                 * the current batch's tiles from the already-latched OES texture. Each prefetch owns
+                 * an isolated [PrefetchJob] so a late callback after timeout/clear can never corrupt
+                 * subsequent batches.
                  */
                 private fun kickBatchPrefetch(nextStart: Int) {
                     if (!atlasLayout.isTiled || useBitmapAlphaOverlay || staticSinglePaint) return
                     if (released.get() || renderProcessDead.get()) return
                     if (effectiveTotalFrames > 0 && nextStart >= effectiveTotalFrames) return
-                    if (prefetchLatch != null) return
+                    if (activePrefetch != null) return
                     val wv = webViewRef.get() ?: return
-                    val latch = CountDownLatch(1)
-                    val err = AtomicReference<Throwable?>(null)
                     val seq = nextAtlasBatchSeq()
-                    prefetchedBatchStart = nextStart
-                    prefetchLatch = latch
-                    prefetchError = err
-                    prefetchUnchanged = false
-                    prefetchedBatchSeq = seq
+                    val job = PrefetchJob(batchStart = nextStart, seq = seq)
+                    activePrefetch = job
                     val arrLit = (0 until atlasLayout.batchSize).joinToString(",") { i ->
                         String.format(
                             java.util.Locale.US,
@@ -1544,51 +1732,57 @@ void main() {
                     }
                     postMainDelayed(0L) {
                         if (released.get() || renderProcessDead.get()) {
-                            err.set(IllegalStateException("released"))
-                            latch.countDown()
+                            job.error.set(IllegalStateException("released"))
+                            job.latch.countDown()
                             return@postMainDelayed
                         }
                         val js = "(function(){return window.__piStudioSeekBatch?window.__piStudioSeekBatch([$arrLit], false, $seq):'0';})()"
                         wv.evaluateJavascript(js) { rawRes ->
                             if (released.get() || renderProcessDead.get()) {
-                                err.set(IllegalStateException("released"))
-                                latch.countDown()
+                                job.error.set(IllegalStateException("released"))
+                                job.latch.countDown()
                                 return@evaluateJavascript
                             }
                             val directive = parseSeekFrameDirective(rawRes, renderH)
                             val cleaned = rawRes?.trim()?.removeSurrounding("\"").orEmpty()
                             val status = directive.statusCode
                             if (status == 0) {
-                                err.set(IllegalStateException("Atlas prefetch seek failed: ${cleaned.ifBlank { "0" }}"))
-                                latch.countDown()
+                                job.error.set(IllegalStateException("Atlas prefetch seek failed: ${cleaned.ifBlank { "0" }}"))
+                                job.latch.countDown()
                                 return@evaluateJavascript
                             }
-                            prefetchedVideoFx = directive.videoBatchPayload?.split(';') ?: emptyList()
+                            job.videoFx.set(directive.videoBatchPayload?.split(';') ?: emptyList())
                             if (status == 3) {
-                                prefetchUnchanged = true
-                                latch.countDown()
+                                job.unchanged.set(true)
+                                job.latch.countDown()
                                 return@evaluateJavascript
                             }
                             if (status != 2) {
-                                latch.countDown()
+                                job.latch.countDown()
                                 return@evaluateJavascript
                             }
                             var tries = 0
                             fun pollAsync() {
                                 if (released.get() || renderProcessDead.get()) {
-                                    err.set(IllegalStateException("released"))
-                                    latch.countDown()
+                                    job.error.set(IllegalStateException("released"))
+                                    job.latch.countDown()
                                     return
                                 }
                                 if (tries >= 1250) {
-                                    err.set(IllegalStateException("Atlas prefetch async seek timed out"))
-                                    latch.countDown()
+                                    job.error.set(IllegalStateException("Atlas prefetch async seek timed out"))
+                                    job.latch.countDown()
                                     return
                                 }
                                 tries++
-                                wv.evaluateJavascript("window.__piStudioSeekPending === 0 ? '1' : '0'") { doneStr ->
-                                    if (doneStr?.contains("1") == true) {
-                                        latch.countDown()
+                                val pollJs = "(function(){if(window.__piStudioSeekPending!==0)return '0';var b=window.__piStudioReadBatchVideoFx?window.__piStudioReadBatchVideoFx():'';return b?('1|VB:'+b):'1';})()"
+                                wv.evaluateJavascript(pollJs) { doneStr ->
+                                    val cleanedDone = doneStr?.trim()?.removeSurrounding("\"").orEmpty()
+                                    if (cleanedDone == "1" || cleanedDone.startsWith("1|")) {
+                                        val doneDir = parseSeekFrameDirective(doneStr, renderH)
+                                        if (doneDir.videoBatchPayload != null) {
+                                            job.videoFx.set(doneDir.videoBatchPayload.split(';'))
+                                        }
+                                        job.latch.countDown()
                                     } else {
                                         postMainDelayed(4L) { pollAsync() }
                                     }
@@ -1600,25 +1794,17 @@ void main() {
                 }
 
                 private fun awaitBatchPrefetchOrFallback(batchStart: Int): Boolean {
-                    val latch = prefetchLatch
-                    if (prefetchedBatchStart != batchStart || latch == null) {
-                        val inFlight = prefetchLatch
-                        if (inFlight != null) {
-                            runCatching { inFlight.await(3, TimeUnit.SECONDS) }
-                            clearPrefetch()
-                        }
+                    val job = activePrefetch ?: return false
+                    activePrefetch = null
+                    if (job.batchStart != batchStart) {
+                        runCatching { job.latch.await(3, TimeUnit.SECONDS) }
                         return false
                     }
-                    val completed = latch.await(6, TimeUnit.SECONDS)
-                    val err = prefetchError?.get()
-                    val unchanged = prefetchUnchanged
-                    val vfx = prefetchedVideoFx
-                    val expectedSeq = prefetchedBatchSeq
-                    clearPrefetch()
-                    if (!completed || err != null) return false
-                    batchVideoFx = vfx
-                    if (!unchanged) {
-                        if (!awaitAtlasBatchSeq(expectedSeq, 5000L)) return false
+                    val completed = job.latch.await(6, TimeUnit.SECONDS)
+                    if (!completed || job.error.get() != null) return false
+                    batchVideoFx = job.videoFx.get()
+                    if (!job.unchanged.get()) {
+                        if (!awaitAtlasBatchSeq(job.seq, 5000L)) return false
                     }
                     return true
                 }
@@ -1657,10 +1843,10 @@ void main() {
                         val remaining = deadlineMs - nowMs
                         if (remaining <= 0L) return false
                         val elapsed = nowMs - startMs
-                        if (!nudgedInvalidate && elapsed >= 120L) {
+                        if (!nudgedInvalidate && elapsed >= 35L) {
                             nudgedInvalidate = true
                             postMainDelayed(0L) { runCatching { webViewRef.get()?.invalidate() } }
-                        } else if (!nudgedForceStamp && elapsed >= 600L) {
+                        } else if (!nudgedForceStamp && elapsed >= 250L) {
                             nudgedForceStamp = true
                             postMainDelayed(0L) {
                                 runCatching {
@@ -1698,6 +1884,7 @@ void main() {
                     val jsLatch = CountDownLatch(1)
                     val unchangedRef = AtomicBoolean(false)
                     val frameError = AtomicReference<Throwable?>(null)
+                    val batchVideoFxRef = AtomicReference<List<String>>(emptyList())
                     val seq = nextAtlasBatchSeq()
                     val arrLit = (0 until batchCount).joinToString(",") { i ->
                         String.format(
@@ -1720,7 +1907,7 @@ void main() {
                             val directive = parseSeekFrameDirective(rawRes, renderH)
                             val cleaned = rawRes?.trim()?.removeSurrounding("\"").orEmpty()
                             val status = directive.statusCode
-                            batchVideoFx = directive.videoBatchPayload?.split(';') ?: emptyList()
+                            batchVideoFxRef.set(directive.videoBatchPayload?.split(';') ?: emptyList())
                             if (status == 0) {
                                 frameError.compareAndSet(
                                     null,
@@ -1756,8 +1943,14 @@ void main() {
                                     return
                                 }
                                 tries++
-                                wv.evaluateJavascript("window.__piStudioSeekPending === 0 ? '1' : '0'") { doneStr ->
-                                    if (doneStr?.contains("1") == true) {
+                                val pollJs = "(function(){if(window.__piStudioSeekPending!==0)return '0';var b=window.__piStudioReadBatchVideoFx?window.__piStudioReadBatchVideoFx():'';return b?('1|VB:'+b):'1';})()"
+                                wv.evaluateJavascript(pollJs) { doneStr ->
+                                    val cleanedDone = doneStr?.trim()?.removeSurrounding("\"").orEmpty()
+                                    if (cleanedDone == "1" || cleanedDone.startsWith("1|")) {
+                                        val doneDir = parseSeekFrameDirective(doneStr, renderH)
+                                        if (doneDir.videoBatchPayload != null) {
+                                            batchVideoFxRef.set(doneDir.videoBatchPayload.split(';'))
+                                        }
                                         jsLatch.countDown()
                                     } else {
                                         postMainDelayed(4L) { pollAsync() }
@@ -1778,6 +1971,7 @@ void main() {
                     if (renderProcessDead.get()) {
                         throw VideoFrameProcessingException("WebView render process exited after atlas batch seek")
                     }
+                    batchVideoFx = batchVideoFxRef.get()
                     if (!unchangedRef.get()) {
                         if (!awaitAtlasBatchSeq(seq, verifyTimeoutMs)) {
                             throw VideoFrameProcessingException("WebView atlas batch produced no verified frame for seq=$seq")
@@ -1795,6 +1989,7 @@ void main() {
                     val jsLatch = CountDownLatch(1)
                     val unchangedRef = AtomicBoolean(false)
                     val frameError = AtomicReference<Throwable?>(null)
+                    val videoFxRef = AtomicReference<String>("")
                     if (!useBitmapAlphaOverlay && frameAvailable.getAndSet(false)) {
                         // Drain any stale OES frame on the GL thread BEFORE issuing next seek
                         runCatching { surfaceTexture.updateTexImage() }
@@ -1810,7 +2005,7 @@ void main() {
                         val js = "window.__piStudioSeek ? window.__piStudioSeek($targetMs) : '1';"
                         wv.evaluateJavascript(js) { rawRes ->
                             val directive = parseSeekFrameDirective(rawRes, renderH)
-                            currentVideoFx = directive.videoPayload ?: directive.videoBatchPayload?.substringBefore(';').orEmpty()
+                            videoFxRef.set(directive.videoPayload ?: directive.videoBatchPayload?.substringBefore(';').orEmpty())
                             if (directive.statusCode == 3 && hasRenderedOverlayFrame && (overlayTexUploadedW > 0 || !useBitmapAlphaOverlay)) {
                                 // Overlay DOM/animations did not change since previous frame — zero-cost GPU reuse!
                                 unchangedRef.set(true)
@@ -1895,8 +2090,14 @@ void main() {
                                         return
                                     }
                                     tries++
-                                    wv.evaluateJavascript("window.__piStudioSeekPending === 0 ? '1' : '0'") { doneStr ->
-                                        if (doneStr?.contains("1") == true) {
+                                    val pollJs = "(function(){if(window.__piStudioSeekPending!==0)return '0';var p=window.__piExtractVideoGpuState?window.__piExtractVideoGpuState():'';return p?('1|V:'+p):'1';})()"
+                                    wv.evaluateJavascript(pollJs) { doneStr ->
+                                        val cleanedDone = doneStr?.trim()?.removeSurrounding("\"").orEmpty()
+                                        if (cleanedDone == "1" || cleanedDone.startsWith("1|")) {
+                                            val doneDir = parseSeekFrameDirective(doneStr, renderH)
+                                            if (doneDir.videoPayload != null) {
+                                                videoFxRef.set(doneDir.videoPayload)
+                                            }
                                             finishRenderTick(useFullBand = true)
                                         } else {
                                             postMainDelayed(4L) { pollAsync() }
@@ -1918,6 +2119,7 @@ void main() {
                     if (renderProcessDead.get()) {
                         throw VideoFrameProcessingException("WebView render process exited after frame seek at ${targetMs}ms")
                     }
+                    currentVideoFx = videoFxRef.get()
                     if (useBitmapAlphaOverlay) {
                         uploadBitmapTo2dTextureIfDirty()
                     } else if (!unchangedRef.get()) {
@@ -2012,14 +2214,6 @@ void main() {
                     }
 
                     try {
-                        program.use()
-                        program.setSamplerTexIdUniform("uTexSampler", inputTexId, 0)
-                        program.setSamplerTexIdUniform("uOverlaySampler", oesTexId, 1)
-                        program.setSamplerTexIdUniform("uOverlay2dSampler", overlay2dTexId, 2)
-                        program.setFloatsUniform("uOverlayMatrix", stMatrix)
-                        program.setFloatsUniform("uTileBounds", currentTileBounds)
-                        program.setFloatUniform("uOverlayAlpha", alpha)
-                        program.setFloatUniform("uUse2dOverlay", if (useBitmapAlphaOverlay) 1f else 0f)
                         val vidState = if (frameFxPayload.isEmpty()) {
                             StudioVideoDomBridge.VideoGpuTransformState.IDENTITY
                         } else {
@@ -2032,52 +2226,87 @@ void main() {
                         val safeW = renderW.coerceAtLeast(1).toFloat()
                         val safeH = renderH.coerceAtLeast(1).toFloat()
                         val vidActive = vidState.hasTransformOrClip || vidState.hasColorFilter || vidState.blurPx >= 0.25f
-                        val skipBase = !transparentBackground && alpha >= 0.999f && !vidActive
-                        program.setFloatUniform("uSkipBaseSample", if (skipBase) 1f else 0f)
-                        if (!skipBase) {
+                        val needsFullVidFx = vidActive && (
+                            vidState.blurPx >= 0.25f ||
+                                vidState.blendMode != 0 ||
+                                vidState.maskType != StudioVideoDomBridge.MASK_NONE ||
+                                vidState.shapeType != StudioVideoDomBridge.SHAPE_NONE
+                            )
+                        val activeProgram = when {
+                            !vidActive -> passthroughProgram
+                            !needsFullVidFx -> fastVidFxProgram ?: compileCompositeProgram(OES_FAST_VIDFX_FRAG_SHADER).also {
+                                fastVidFxProgram = it
+                            }
+                            else -> fullVidFxProgram ?: compileCompositeProgram(OES_COMPOSITE_FRAG_SHADER).also {
+                                fullVidFxProgram = it
+                            }
+                        }
+                        activeProgram.use()
+                        activeProgram.setSamplerTexIdUniform("uTexSampler", inputTexId, 0)
+                        activeProgram.setSamplerTexIdUniform("uOverlaySampler", oesTexId, 1)
+                        activeProgram.setSamplerTexIdUniform("uOverlay2dSampler", overlay2dTexId, 2)
+                        activeProgram.setFloatsUniform("uOverlayMatrix", stMatrix)
+                        activeProgram.setFloatsUniform("uTileBounds", currentTileBounds)
+                        activeProgram.setFloatUniform("uOverlayAlpha", alpha)
+                        activeProgram.setFloatUniform("uUse2dOverlay", if (useBitmapAlphaOverlay) 1f else 0f)
+                        if (!vidActive) {
+                            val skipBase = !transparentBackground && alpha >= 0.999f
+                            activeProgram.setFloatUniform("uSkipBaseSample", if (skipBase) 1f else 0f)
+                        } else {
                             texelFlagsBuf[0] = 1f / safeW
                             texelFlagsBuf[1] = 1f / safeH
                             texelFlagsBuf[2] = if (vidState.hasTransformOrClip) 1f else 0f
                             texelFlagsBuf[3] = if (vidState.hasColorFilter) 1f else 0f
-                            program.setFloatsUniform("uVideoTexelAndFlags", texelFlagsBuf)
-                            program.setFloatsUniform("uVideoInvRow1", vidState.invRow1)
-                        }
-                        if (vidActive) {
-                            program.setFloatsUniform("uVideoInvRow0", vidState.invRow0)
-                            program.setFloatsUniform("uVideoInvRow2", vidState.invRow2)
-                            program.setFloatsUniform("uVideoClipRect", vidState.clipRect)
-                            program.setFloatsUniform("uVideoClipRadii", vidState.clipRadii)
-                            program.setFloatsUniform("uVideoClipLocal0", vidState.clipLocal0)
-                            program.setFloatsUniform("uVideoClipLocal1", vidState.clipLocal1)
-                            program.setFloatsUniform("uVideoClipShape", vidState.clipShape)
-                            program.setFloatsUniform("uVideoClipShapeRadii", vidState.clipShapeRadii)
-                            if (vidState.shapeType == StudioVideoDomBridge.SHAPE_POLYGON) {
-                                val pp = vidState.polyPts
-                                System.arraycopy(pp, 0, poly0Buf, 0, 4)
-                                System.arraycopy(pp, 4, poly1Buf, 0, 4)
-                                System.arraycopy(pp, 8, poly2Buf, 0, 4)
-                                System.arraycopy(pp, 12, poly3Buf, 0, 4)
-                                program.setFloatsUniform("uVideoPoly0", poly0Buf)
-                                program.setFloatsUniform("uVideoPoly1", poly1Buf)
-                                program.setFloatsUniform("uVideoPoly2", poly2Buf)
-                                program.setFloatsUniform("uVideoPoly3", poly3Buf)
-                            }
-                            program.setFloatsUniform("uVideoMask0", vidState.mask0)
-                            program.setFloatsUniform("uVideoMask1", vidState.mask1)
-                            program.setFloatsUniform("uVideoColorRow0", vidState.colorRow0)
-                            program.setFloatsUniform("uVideoColorRow1", vidState.colorRow1)
-                            program.setFloatsUniform("uVideoColorRow2", vidState.colorRow2)
                             bgMetaBuf[0] = Color.red(bgColorArgb) / 255f
                             bgMetaBuf[1] = Color.green(bgColorArgb) / 255f
                             bgMetaBuf[2] = Color.blue(bgColorArgb) / 255f
                             bgMetaBuf[3] = safeW / safeH
-                            program.setFloatsUniform("uVideoBgAndMeta", bgMetaBuf)
+                            activeProgram.setFloatsUniform("uVideoTexelAndFlags", texelFlagsBuf)
+                            activeProgram.setFloatsUniform("uVideoInvRow0", vidState.invRow0)
+                            activeProgram.setFloatsUniform("uVideoInvRow1", vidState.invRow1)
+                            activeProgram.setFloatsUniform("uVideoInvRow2", vidState.invRow2)
+                            activeProgram.setFloatsUniform("uVideoClipRect", vidState.clipRect)
+                            activeProgram.setFloatsUniform("uVideoClipRadii", vidState.clipRadii)
+                            activeProgram.setFloatsUniform("uVideoColorRow0", vidState.colorRow0)
+                            activeProgram.setFloatsUniform("uVideoColorRow1", vidState.colorRow1)
+                            activeProgram.setFloatsUniform("uVideoColorRow2", vidState.colorRow2)
+                            activeProgram.setFloatsUniform("uVideoBgAndMeta", bgMetaBuf)
+                            if (needsFullVidFx) {
+                                activeProgram.setFloatUniform("uSkipBaseSample", 0f)
+                                activeProgram.setFloatsUniform("uVideoClipLocal0", vidState.clipLocal0)
+                                activeProgram.setFloatsUniform("uVideoClipLocal1", vidState.clipLocal1)
+                                activeProgram.setFloatsUniform("uVideoClipShape", vidState.clipShape)
+                                activeProgram.setFloatsUniform("uVideoClipShapeRadii", vidState.clipShapeRadii)
+                                if (vidState.shapeType == StudioVideoDomBridge.SHAPE_POLYGON) {
+                                    val pp = vidState.polyPts
+                                    System.arraycopy(pp, 0, poly0Buf, 0, 4)
+                                    System.arraycopy(pp, 4, poly1Buf, 0, 4)
+                                    System.arraycopy(pp, 8, poly2Buf, 0, 4)
+                                    System.arraycopy(pp, 12, poly3Buf, 0, 4)
+                                    activeProgram.setFloatsUniform("uVideoPoly0", poly0Buf)
+                                    activeProgram.setFloatsUniform("uVideoPoly1", poly1Buf)
+                                    activeProgram.setFloatsUniform("uVideoPoly2", poly2Buf)
+                                    activeProgram.setFloatsUniform("uVideoPoly3", poly3Buf)
+                                }
+                                activeProgram.setFloatsUniform("uVideoMask0", vidState.mask0)
+                                activeProgram.setFloatsUniform("uVideoMask1", vidState.mask1)
+                            }
                         }
-                        program.bindAttributesAndUniforms()
+                        activeProgram.bindAttributesAndUniforms()
                         GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
-                        if (!firstDrawGlChecked) {
-                            GlUtil.checkGlError()
-                            firstDrawGlChecked = true
+                        when {
+                            !vidActive && !passthroughGlChecked -> {
+                                GlUtil.checkGlError()
+                                passthroughGlChecked = true
+                            }
+                            vidActive && !needsFullVidFx && !fastVidFxGlChecked -> {
+                                GlUtil.checkGlError()
+                                fastVidFxGlChecked = true
+                            }
+                            needsFullVidFx && !fullVidFxGlChecked -> {
+                                GlUtil.checkGlError()
+                                fullVidFxGlChecked = true
+                            }
                         }
                     } catch (err: Exception) {
                         throw VideoFrameProcessingException("WebViewOesCompositeEffect draw failed: ${err.message}", err)
@@ -2094,7 +2323,11 @@ void main() {
                     runCatching { surfaceTexture.release() }
                     runCatching { GLES20.glDeleteTextures(1, intArrayOf(oesTexId), 0) }
                     runCatching { GLES20.glDeleteTextures(1, intArrayOf(overlay2dTexId), 0) }
-                    runCatching { program.delete() }
+                    runCatching { passthroughProgram.delete() }
+                    runCatching { fastVidFxProgram?.delete() }
+                    fastVidFxProgram = null
+                    runCatching { fullVidFxProgram?.delete() }
+                    fullVidFxProgram = null
                 }
             }
         }
@@ -2261,12 +2494,14 @@ void main() {
             ""
         }
         val hasScale = abs(sx - 1.0) > 0.002 || abs(sy - 1.0) > 0.002
-        // When tiled with a bottom stamp strip, promote body as the containing block for
-        // `position:fixed` descendants so `bottom:0` anchors at renderH instead of renderH+stampH.
+        // When tiled with a bottom stamp strip, make body the containing block for `position:fixed`
+        // descendants via `contain:layout` so `bottom:0` anchors at renderH (not renderH+stampH)
+        // WITHOUT overriding user `body { transform }` animations or allocating 4-9 extra full-screen
+        // GPU compositor layers via `translateZ(0)`.
         val bodyTransformCss = when {
-            hasScale && safeStampH > 0 -> "transform-origin:0 0!important;transform:translateZ(0) scale($sx,$sy)!important;"
+            hasScale && safeStampH > 0 -> "contain:layout!important;transform-origin:0 0!important;transform:scale($sx,$sy)!important;"
             hasScale -> "transform-origin:0 0!important;transform:scale($sx,$sy)!important;"
-            safeStampH > 0 -> "transform:translateZ(0)!important;"
+            safeStampH > 0 -> "contain:layout!important;"
             else -> ""
         }
         val transparentBgFlag = if (transparentBg) "true" else "false"
@@ -2372,6 +2607,7 @@ ${willChangeRule}${transparentOverlayRules}.pi-hf-clip-hidden{display:none!impor
     if (!im) return null;
     var srcKey = '';
     try { srcKey = im.currentSrc || im.src || ''; } catch(_){}
+    if (!srcKey) return null;
     var alreadyDecoded = __piDecodedImgs && __piDecodedImgs.has(im);
     if (alreadyDecoded) {
       var prevSrc = __piDecodedSrc ? __piDecodedSrc.get(im) : srcKey;
@@ -2381,7 +2617,7 @@ ${willChangeRule}${transparentOverlayRules}.pi-hf-clip-hidden{display:none!impor
     try { if (im.loading === 'lazy') im.loading = 'eager'; } catch(_){}
     if (typeof im.decode !== 'function') return null;
     var p = __piBounded(im.decode(), ms || 6000);
-    if (__piDecodedImgs) p.then(function(){ try { if (im.complete && im.naturalWidth > 0) { __piDecodedImgs.add(im); if (__piDecodedSrc) __piDecodedSrc.set(im, im.currentSrc || im.src || ''); } } catch(_){} });
+    if (__piDecodedImgs) p.then(function(){ try { if (im.complete) { __piDecodedImgs.add(im); if (__piDecodedSrc) __piDecodedSrc.set(im, im.currentSrc || im.src || srcKey); } } catch(_){} });
     return p;
   }
   window.__piSetTileStamp = function(cssColor){
@@ -2476,7 +2712,7 @@ ${willChangeRule}${transparentOverlayRules}.pi-hf-clip-hidden{display:none!impor
       if (__piDomObserver) { drainDomMutations(__piDomObserver.takeRecords()); }
       var nodes = __piTimedNodesCache;
       if (!nodes || __piTimedNodesDirty) {
-        nodes = document.querySelectorAll('.clip[data-start], [data-clip-id][data-start], [data-scene-id][data-start], [data-start][data-duration]');
+        nodes = document.querySelectorAll('.clip[data-start], [data-clip-id][data-start], [data-scene-id][data-start], [data-start][data-duration], [data-start][data-end]');
         __piTimedNodesCache = nodes;
         __piTimedNodesDirty = false;
       }
@@ -2518,14 +2754,40 @@ ${willChangeRule}${transparentOverlayRules}.pi-hf-clip-hidden{display:none!impor
     } catch(e){}
     return sig;
   }
+  var __piSeekVideoOnlyMap = null;
   function isVideoOnlyNode(el, depth){
     if (!__piTransparentBg || !el || el.nodeType !== 1) return false;
     var tag = el.tagName;
     if (tag === 'VIDEO' || tag === 'AUDIO' || tag === 'SOURCE') return true;
     if (el === document.documentElement || el === document.body) return false;
     if ((depth || 0) > 6) return false;
+    if (__piSeekVideoOnlyMap && __piSeekVideoOnlyMap.has(el)) {
+      return __piSeekVideoOnlyMap.get(el);
+    }
+    var result = false;
     try {
-      if (!el.querySelector || !el.querySelector('video,audio')) return false;
+      // Cheap child structure check BEFORE expensive getComputedStyle + ::before/::after queries
+      var hasMediaChild = false;
+      for (var c = el.firstChild; c; c = c.nextSibling) {
+        if (c.nodeType === 3) {
+          if (c.nodeValue && c.nodeValue.trim().length > 0) {
+            if (__piSeekVideoOnlyMap) __piSeekVideoOnlyMap.set(el, false);
+            return false;
+          }
+        } else if (c.nodeType === 1) {
+          var ct = c.tagName;
+          if (ct === 'SCRIPT' || ct === 'STYLE' || ct === 'META' || ct === 'LINK') continue;
+          if (!isVideoOnlyNode(c, (depth || 0) + 1)) {
+            if (__piSeekVideoOnlyMap) __piSeekVideoOnlyMap.set(el, false);
+            return false;
+          }
+          hasMediaChild = true;
+        }
+      }
+      if (!hasMediaChild) {
+        if (__piSeekVideoOnlyMap) __piSeekVideoOnlyMap.set(el, false);
+        return false;
+      }
       var cs = window.getComputedStyle(el);
       if (cs) {
         var bg = cs.backgroundColor;
@@ -2538,21 +2800,13 @@ ${willChangeRule}${transparentOverlayRules}.pi-hf-clip-hidden{display:none!impor
         var aft = window.getComputedStyle(el, '::after');
         if ((bef && bef.content && bef.content !== 'none' && bef.content !== 'normal') || (aft && aft.content && aft.content !== 'none' && aft.content !== 'normal')) return false;
       }
-      var hasMediaChild = false;
-      for (var c = el.firstChild; c; c = c.nextSibling) {
-        if (c.nodeType === 3) {
-          if (c.nodeValue && c.nodeValue.trim().length > 0) return false;
-        } else if (c.nodeType === 1) {
-          var ct = c.tagName;
-          if (ct === 'SCRIPT' || ct === 'STYLE' || ct === 'META' || ct === 'LINK') continue;
-          if (!isVideoOnlyNode(c, (depth || 0) + 1)) return false;
-          hasMediaChild = true;
-        }
-      }
-      return hasMediaChild;
+      result = true;
     } catch(_) {
-      return false;
+      result = false;
+    } finally {
+      if (__piSeekVideoOnlyMap) __piSeekVideoOnlyMap.set(el, result);
     }
+    return result;
   }
   function drainDomMutations(records){
     if (!records || records.length === 0) return;
@@ -2768,9 +3022,15 @@ ${willChangeRule}${transparentOverlayRules}.pi-hf-clip-hidden{display:none!impor
     var sc = cs.scale;
     if (sc && sc !== 'none') {
       var sp = sc.trim().split(/\s+/);
-      var sx = __piVidNum(sp[0]) || 1;
-      var sy = sp.length > 1 ? __piVidNum(sp[1]) : sx;
-      var sz = sp.length > 2 ? __piVidNum(sp[2]) : 1;
+      function parseSc(tok, defV){
+        if (tok == null || tok === '') return defV;
+        var v = parseFloat(tok);
+        if (!isFinite(v)) return defV;
+        return tok.indexOf('%') >= 0 ? (v / 100) : v;
+      }
+      var sx = parseSc(sp[0], 1);
+      var sy = sp.length > 1 ? parseSc(sp[1], sx) : sx;
+      var sz = sp.length > 2 ? parseSc(sp[2], 1) : 1;
       m = __piMat4Mul(m, __piMat4Scale(sx, sy, sz));
     }
     var tf = cs.transform;
@@ -3209,9 +3469,17 @@ ${willChangeRule}${transparentOverlayRules}.pi-hf-clip-hidden{display:none!impor
       var nh = (nat && nat[1] > 0) ? nat[1] : canvasH;
       var acs = selStyles.length ? selStyles[selStyles.length - 1] : window.getComputedStyle(active);
       var fit = ((acs.objectFit || 'fill') + '').toLowerCase();
-      var pos = ((acs.objectPosition || '50% 50%') + '').split(/\s+/);
-      function posFrac(p){ if (!p) return 0.5; if (p.indexOf('%') >= 0) return parseFloat(p)/100; var pv = parseFloat(p); return isFinite(pv) ? pv : 0.5; }
-      var px0 = posFrac(pos[0]), py0 = posFrac(pos[1]);
+      var pos = ((acs.objectPosition || '50% 50%') + '').trim().split(/\s+/);
+      function posOffset(p, slack){
+        if (!p) return slack * 0.5;
+        var ps = String(p).trim().toLowerCase();
+        if (ps === 'left' || ps === 'top') return 0;
+        if (ps === 'right' || ps === 'bottom') return slack;
+        if (ps === 'center') return slack * 0.5;
+        if (ps.indexOf('%') >= 0) { var pct = parseFloat(ps); return isFinite(pct) ? slack * (pct / 100) : slack * 0.5; }
+        var pv = parseFloat(ps);
+        return isFinite(pv) ? pv : slack * 0.5;
+      }
       var fitS = Math.min(canvasW / nw, canvasH / nh);
       var fw = nw * fitS, fh = nh * fitS;
       var fOffX = (canvasW - fw) / 2, fOffY = (canvasH - fh) / 2;
@@ -3226,7 +3494,7 @@ ${willChangeRule}${transparentOverlayRules}.pi-hf-clip-hidden{display:none!impor
         }
         var dw = nw * s, dh = nh * s;
         if (dw > boxW + 0.5 || dh > boxH + 0.5) overflowsBox = true;
-        var ox2 = (boxW - dw) * px0, oy2 = (boxH - dh) * py0;
+        var ox2 = posOffset(pos[0], boxW - dw), oy2 = posOffset(pos[1], boxH - dh);
         var kk = s / fitS;
         B = [kk * canvasW, 0, ox2 - kk * fOffX,  0, kk * canvasH, oy2 - kk * fOffY,  0, 0, 1];
       } else {
@@ -3262,10 +3530,13 @@ ${willChangeRule}${transparentOverlayRules}.pi-hf-clip-hidden{display:none!impor
       return [hTok, opTok, clipTok, radTok, localShapeToken, maskToken, String(blendMode), filterStr].join('~');
     } catch(e) { return ''; }
   }
+  window.__piExtractVideoGpuState = __piExtractVideoGpuState;
   function __piAppendVideoFx(sig){
     try { var p = __piExtractVideoGpuState(); return p ? (sig + '|V:' + p) : sig; } catch(e) { return sig; }
   }
   window.__piStudioSeek = function(ms, forceRepaint){
+    __piSeekVideoOnlyMap = (typeof Map === 'function') ? new Map() : null;
+    try {
     window.__piStudioTimeMs = ms;
     var sec = ms / 1000.0;
     window.__hfThreeTime = sec;
@@ -3294,27 +3565,30 @@ ${willChangeRule}${transparentOverlayRules}.pi-hf-clip-hidden{display:none!impor
         window.gsap.globalTimeline.time(sec, false);
       }
     } catch(e){}
-    try {
-      if (document.getAnimations) {
-        var anims = document.getAnimations();
-        for (var i = 0; i < anims.length; i++) {
-          try {
-            var a = anims[i];
-            var localMs = ms;
-            var tgt = a.effect && a.effect.target;
-            if (tgt && tgt.closest) {
-              var clipEl = tgt.closest('.clip[data-start], [data-clip-id][data-start], [data-scene-id][data-start], [data-start][data-duration]');
-              if (clipEl && !clipEl.hasAttribute('data-composition-id')) {
-                var cs = parseSec(clipEl.getAttribute('data-start'));
-                if (cs !== null && cs > 0) localMs = Math.max(0, ms - cs * 1000.0);
+    function syncDocAnimations(){
+      try {
+        if (document.getAnimations) {
+          var anims = document.getAnimations();
+          for (var i = 0; i < anims.length; i++) {
+            try {
+              var a = anims[i];
+              var localMs = ms;
+              var tgt = a.effect && a.effect.target;
+              if (tgt && tgt.closest) {
+                var clipEl = tgt.closest('.clip[data-start], [data-clip-id][data-start], [data-scene-id][data-start], [data-start][data-duration], [data-start][data-end]');
+                if (clipEl && !clipEl.hasAttribute('data-composition-id')) {
+                  var cs = parseSec(clipEl.getAttribute('data-start'));
+                  if (cs !== null && cs > 0) localMs = Math.max(0, ms - cs * 1000.0);
+                }
               }
-            }
-            a.pause();
-            a.currentTime = localMs;
-          } catch(e){}
+              a.pause();
+              a.currentTime = localMs;
+            } catch(e){}
+          }
         }
-      }
-    } catch(e){}
+      } catch(e){}
+    }
+    syncDocAnimations();
     try {
       var lotties = [];
       if (Array.isArray(window.__hfLottie)) lotties = lotties.concat(window.__hfLottie);
@@ -3372,6 +3646,8 @@ ${willChangeRule}${transparentOverlayRules}.pi-hf-clip-hidden{display:none!impor
         }
       }
     } catch(e){}
+    if (__piDomObserver) { try { drainDomMutations(__piDomObserver.takeRecords()); } catch(_){} }
+    var __piPreUserSeekRev = __piDomRev;
     try {
       window.dispatchEvent(new CustomEvent('hf-seek', {
         detail: {
@@ -3389,6 +3665,22 @@ ${willChangeRule}${transparentOverlayRules}.pi-hf-clip-hidden{display:none!impor
     try { if (window.__hyperframes && typeof window.__hyperframes.seek === 'function') window.__hyperframes.seek(ms); } catch(e){}
     try { if (typeof window.__hyperframesSeek === 'function') window.__hyperframesSeek(ms); } catch(e){}
     try { if (typeof window.seekTo === 'function') window.seekTo(sec); } catch(e){}
+    // Drain mutations caused by user seek hooks (hf-seek / __hf.seek / __piSeek / seekTo) so
+    // dynamically inserted/swapped <img> elements decode before stamp commit and newly triggered
+    // CSS animations are paused and seeked deterministically.
+    try {
+      if (__piDomObserver) { drainDomMutations(__piDomObserver.takeRecords()); }
+      var postImgs = document.querySelectorAll('img');
+      for (var pvi = 0; pvi < postImgs.length; pvi++) {
+        var pim = postImgs[pvi];
+        if (pim.closest && pim.closest('.pi-hf-clip-hidden')) continue;
+        var pvdp = __piDecodeImg(pim, 4000, false);
+        if (pvdp) pendingPromises.push(pvdp);
+      }
+      if (__piDomRev !== __piPreUserSeekRev) {
+        syncDocAnimations();
+      }
+    } catch(e){}
     try {
       if (document.fonts && document.fonts.status === 'loading' && document.fonts.ready) {
         pendingPromises.push(__piBounded(document.fonts.ready, 4000));
@@ -3416,6 +3708,9 @@ ${willChangeRule}${transparentOverlayRules}.pi-hf-clip-hidden{display:none!impor
       return __piAppendVideoFx('1:' + computeVisibleVerticalBand());
     }
     return __piAppendVideoFx('1');
+    } finally {
+      __piSeekVideoOnlyMap = null;
+    }
   };
   function transparentizeVideoAncestors(){
     if (!__piTransparentBg) return;

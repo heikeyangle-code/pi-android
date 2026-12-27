@@ -150,6 +150,7 @@ object StudioMedia3Effects {
     private data class FileStamp(val path: String, val size: Long, val lastModified: Long)
 
     private const val OVERLAY_IMAGE_CACHE_MAX = 8
+    private const val OVERLAY_IMAGE_CACHE_MAX_BYTES = 48L * 1024L * 1024L
 
     private val lutCubeCacheLock = Any()
     private val lutCubeCache = object : LinkedHashMap<FileStamp, Array<Array<IntArray>>>(16, 0.75f, true) {
@@ -159,6 +160,20 @@ object StudioMedia3Effects {
     private val overlayImageCache = object : LinkedHashMap<FileStamp, Bitmap>(16, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<FileStamp, Bitmap>?): Boolean =
             size > OVERLAY_IMAGE_CACHE_MAX
+    }
+
+    private fun trimOverlayImageCacheLocked() {
+        var totalBytes = 0L
+        for (b in overlayImageCache.values) {
+            if (!b.isRecycled) totalBytes += b.allocationByteCount.toLong()
+        }
+        val it = overlayImageCache.entries.iterator()
+        while (totalBytes > OVERLAY_IMAGE_CACHE_MAX_BYTES && it.hasNext()) {
+            val e = it.next()
+            val b = e.value
+            if (!b.isRecycled) totalBytes -= b.allocationByteCount.toLong()
+            it.remove()
+        }
     }
 
     /** Clears parsed immutable LUT cubes and decoded overlay bitmaps (never recycles in-flight bitmaps). */
@@ -602,7 +617,12 @@ object StudioMedia3Effects {
                     }.getOrNull() ?: throw DeviceActionException(
                         DeviceDenial(DeviceDenial.BAD_REQUEST, "无法解码叠加图片：${spec.path}"),
                     )
-                    synchronized(lutCubeCacheLock) { overlayImageCache[stamp] = decoded }
+                    synchronized(lutCubeCacheLock) {
+                        if (decoded.allocationByteCount.toLong() <= OVERLAY_IMAGE_CACHE_MAX_BYTES) {
+                            overlayImageCache[stamp] = decoded
+                            trimOverlayImageCacheLocked()
+                        }
+                    }
                     decoded
                 }
             } else {
